@@ -522,3 +522,30 @@ def test_a_proof_never_waits_on_this_machines_free_memory(tmp_path):
     from _proof_runner import attempt
     env = attempt.proof_env(str(tmp_path), 60, root=str(CLAUDE.parent))
     assert env.get("LAUNCH_MIN_COMMIT_GIB") == "0" and env.get("LAUNCH_MIN_PHYSICAL_GIB") == "0", env.get("LAUNCH_MIN_COMMIT_GIB")
+
+
+def test_a_proof_stamps_the_reaper_under_its_own_temp_root(tmp_path, monkeypatch):
+    """`proof_env` names the checkout as `CLAUDE_PROJECT_DIR`, which the reaper's cache falls back to, so a proof that ran a
+    real dispatcher stamped the live `.claude/.cache/runaway-scan-reaper.stamp` and moved it under the census proof's
+    snapshot of it (main check 46258198639). The runner plants the reaper's cache under the proof's temp root: the cache
+    resolves there, and a real dispatcher run in that environment stamps there."""
+    import runaway_scan_reaper
+    env = attempt.proof_env(str(tmp_path), 60, root=str(CLAUDE.parent))
+    for name in ("HARNESS_REAPER_CACHE_DIR", "CLAUDE_PROJECT_DIR"):
+        if name in env:
+            monkeypatch.setenv(name, env[name])
+        else:
+            monkeypatch.delenv(name, raising=False)
+    cache = Path(runaway_scan_reaper.cache_dir()).resolve()
+    assert tmp_path.resolve() in cache.parents, cache
+    if os.name != "nt":
+        return
+    payload = {"hook_event_name": "PostToolUse", "tool_name": "Write", "session_id": "reaper-stamp-proof",
+               "cwd": str(tmp_path), "tool_input": {"file_path": str(tmp_path / "note.md"), "content": "x"},
+               "tool_response": {"success": True}}
+    child = dict(env, HARNESS_HOOK_STATE_DIR=str(tmp_path / "state"), PYTHONIOENCODING="utf-8")
+    done = subprocess.run([sys.executable, str(CLAUDE / "hooks" / "post_edit_dispatch.py")], input=json.dumps(payload),
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", env=child,
+                          cwd=str(tmp_path), timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert (cache / runaway_scan_reaper.STAMP_NAME).is_file(), sorted(p.name for p in tmp_path.rglob("*stamp*"))

@@ -1349,6 +1349,8 @@ def group_worktree_budget(fx):
     # denial must name that checkout's ladder absolutely, never the one the session started in.
     worktree = os.path.join(project, ".claude", "worktrees", "wt1")
     os.makedirs(os.path.join(worktree, ".claude", "reference"), exist_ok=True)
+    with open(os.path.join(worktree, ".git"), "w", encoding="utf-8") as fh:
+        fh.write("gitdir: %s\n" % os.path.join(project, ".git", "worktrees", "wt1").replace("\\", "/"))
     primary_ladder = os.path.realpath(
         os.path.join(project, ".claude", "reference", "model_ladder_evidence.md"))
     worktree_ladder = os.path.realpath(

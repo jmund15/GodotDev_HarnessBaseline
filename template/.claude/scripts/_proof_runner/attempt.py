@@ -458,7 +458,8 @@ def add_git_config(env, pairs):
 def proof_env(temp_root, timeout, root=None, reuse_cases=None, *, pytest_lane=False):
     """The environment a proof runs in: the caller's, with the local git state (a private index, `GIT_DIR`) and the
     caller's run and identity variables removed, every temp and home variable pointed into `temp_root` (the folder
-    the caller made and removes), no global or system git config, and the `CLAUDE_*` variables a clean runner has.
+    the caller made and removes), no global or system git config, the reaper's stamp cache under `temp_root` (never the
+    checkout `CLAUDE_PROJECT_DIR` names), and the `CLAUDE_*` variables a clean runner has.
     `run_proof` runs a child in it; the tests conftest gives each in-process pytest case the same one."""
     env = {k: v for k, v in os.environ.items()
            if k not in _GIT_LOCAL_ENV_FALLBACK and k not in (_STAMP_INDEX_ENV, "HARNESS_CASES_REUSED")}
@@ -504,6 +505,9 @@ def proof_env(temp_root, timeout, root=None, reuse_cases=None, *, pytest_lane=Fa
         env.pop(name, None)
     if root:
         env["CLAUDE_PROJECT_DIR"] = root
+    # The reaper's cache falls back to `CLAUDE_PROJECT_DIR`, which names the live checkout: a proof that runs a real
+    # dispatcher would stamp that checkout's `.claude/.cache` and race the census proof's snapshot of it.
+    env["HARNESS_REAPER_CACHE_DIR"] = os.path.join(temp_root, "reaper-cache")
     env["HARNESS_CORE_ROOT"] = _core_root(root)
     home = os.path.join(temp_root, "home")
     os.makedirs(home, exist_ok=True)

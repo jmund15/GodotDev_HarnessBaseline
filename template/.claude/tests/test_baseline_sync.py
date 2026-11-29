@@ -412,18 +412,39 @@ def test_cli_root_stops_at_the_git_top_level() -> None:
 
 
 
+def _project_root_from(root: Path, cwd: Path) -> Path:
+    probe = "import sys; sys.path.insert(0, sys.argv[1]); import baseline_sync; print(baseline_sync.project_root())"
+    result = subprocess.run([sys.executable, "-c", probe, str(ENGINE.parent)], cwd=cwd,
+                            env=_env(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
+    assert result.returncode == 0, output
+    return Path(output.strip()).resolve()
+
+
 def test_cli_root_is_never_a_dot_claude_directory() -> None:
     # Run from inside `.claude/`, a stray `.claude/.claude/` made `.claude/` itself the project root.
     with _fixture() as path:
         root = path / "consumer"
         _init_repo(root)
         (root / ".claude" / ".claude" / "scratch").mkdir(parents=True)
-        probe = "import sys; sys.path.insert(0, sys.argv[1]); import baseline_sync; print(baseline_sync.project_root())"
-        result = subprocess.run([sys.executable, "-c", probe, str(ENGINE.parent)], cwd=root / ".claude",
-                                env=_env(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
-        assert result.returncode == 0, output
-        assert Path(output.strip()).resolve() == root.resolve(), output
+        assert _project_root_from(root, root / ".claude") == root.resolve()
+
+
+def test_cli_root_is_never_a_stray_claude_directory_below_the_root() -> None:
+    # A relative `.claude/...` write from a drifted cwd (a job run in `.claude/worktrees/` or in a source folder) leaves a
+    # `.claude/` of records. The root is the checkout, or the nested root a repo declares by tracking its `.claude/`.
+    with _fixture() as path:
+        root = path / "consumer"
+        _init_repo(root)
+        for stray in (root / ".claude" / "worktrees", root / "Scripts"):
+            (stray / ".claude" / "scratch" / "x").mkdir(parents=True)
+            assert _project_root_from(root, stray) == root.resolve(), stray
+        nested = root / "template"
+        (nested / ".claude" / "rules").mkdir(parents=True)
+        (nested / ".claude" / "rules" / "a.md").write_text("one", encoding="utf-8")
+        _commit(root, "nested root")
+        (nested / ".claude" / "scratch" / "x").mkdir(parents=True)
+        assert _project_root_from(root, nested / ".claude" / "scratch" / "x") == nested.resolve()
 
 
 PROJECT_PLACEHOLDER = "{{" + "PROJECT_NAME" + "}}"  # assembled so the residual-placeholder check never flags this file
@@ -5800,6 +5821,7 @@ def main() -> int:
         test_publish_cli_dispatches_to_baseline_publish,
         test_cli_root_stops_at_the_git_top_level,
         test_cli_root_is_never_a_dot_claude_directory,
+        test_cli_root_is_never_a_stray_claude_directory_below_the_root,
         test_v2_classify_success_refusal_and_repeat,
         test_v2_classify_layer_sets_overrides_from_and_refuses_unknown,
         test_v2_classify_tracked_refuses_planted_home_path,

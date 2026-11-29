@@ -64,6 +64,10 @@ class Hook(unittest.TestCase):
     def stub_tool(self, body):
         (self.project / '.claude/tools/vault_sync.py').write_text(body, encoding='utf-8')
 
+    def assert_stop_released_the_project(self):
+        """The tool ran with the project as its cwd: a stop that returned before its processes ended leaves it locked."""
+        shutil.rmtree(self.project)
+
     def test_silent_off_the_cloud(self):
         self.stub_tool('print("vault mirror: should not run")\n')
         result = self.run_hook(cloud=False)
@@ -174,6 +178,7 @@ class Hook(unittest.TestCase):
         line = hook.mirror_line(self.project, timeout=1)
         self.assertIn('UNAVAILABLE', line)
         self.assertLess(time.monotonic() - started, 15)
+        self.assert_stop_released_the_project()
 
     def test_a_hung_tool_times_out_to_unavailable(self):
         self.stub_tool('import time\ntime.sleep(30)\n')
@@ -181,6 +186,7 @@ class Hook(unittest.TestCase):
         hook = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(hook)
         self.assertIn('UNAVAILABLE', hook.mirror_line(self.project, timeout=1))
+        self.assert_stop_released_the_project()
 
     def test_real_tool_mirrors_a_planted_vault_branch(self):
         for tool in self.tool.parent.iterdir():

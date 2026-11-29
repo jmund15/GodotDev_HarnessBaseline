@@ -5,6 +5,7 @@ is built once per class; each case calls the owner function on a tracked `.claud
 root-relative answer."""
 import os
 import re
+import shutil
 import subprocess
 import sys
 import contextlib
@@ -243,6 +244,44 @@ class DefaultRoot(unittest.TestCase):
             with self.subTest(layout=name):
                 self.assertEqual(Path(_checkout_root.harness_root(sub)), root.resolve())
                 self.assertEqual(Path(_checkout_root.harness_root(root)), root.resolve())
+
+    def test_a_stray_claude_directory_below_the_root_is_no_root(self):
+        """A relative `.claude/...` write from a drifted cwd leaves a `.claude/` of records the repo never declared: the
+        cwd inside `.claude/scratch/`, inside `.claude/worktrees/` or inside a plain source folder."""
+        for name, (root, sub) in self.layouts.items():
+            for stray in (sub, root / ".claude/worktrees", root / "Scripts"):
+                with self.subTest(layout=name, stray=stray.relative_to(root).as_posix()):
+                    (stray / ".claude/scratch/x").mkdir(parents=True, exist_ok=True)
+                    self.addCleanup(shutil.rmtree, stray / ".claude", True)
+                    if stray.name == "Scripts":
+                        self.addCleanup(shutil.rmtree, stray, True)
+                    self.assertEqual(Path(_checkout_root.harness_root(stray)), root.resolve())
+                    self.assertEqual(Path(_checkout_root.call_root({"cwd": str(stray)})), root.resolve())
+
+    def test_a_nested_root_the_repo_tracks_stands_below_a_toplevel_that_holds_claude_too(self):
+        top = Path(self.tmp.name) / "both"
+        for rel in (".claude/rules/t.md", "template/.claude/rules/a.md"):
+            (top / rel).parent.mkdir(parents=True, exist_ok=True)
+            (top / rel).write_bytes(b"one\n")
+        git(top, "init", "-q", "-b", "main")
+        git(top, "add", "-A")
+        git(top, "commit", "-q", "-m", "base")
+        (top / "template/.claude/scratch/x").mkdir(parents=True)
+        self.assertEqual(Path(_checkout_root.harness_root(top / "template/.claude/scratch/x")), (top / "template").resolve())
+
+    def test_a_checkout_root_stands_with_no_file_of_its_claude_tracked(self):
+        top = Path(self.tmp.name) / "fresh"
+        (top / ".claude/scratch/x").mkdir(parents=True)
+        git(top, "init", "-q", "-b", "main")
+        self.assertEqual(Path(_checkout_root.harness_root(top / ".claude/scratch/x")), top.resolve())
+
+    def test_outside_any_repository_the_nearest_claude_stands(self):
+        plain = Path(self.tmp.name) / "plain"
+        (plain / ".claude").mkdir(parents=True)
+        (plain / "sub").mkdir()
+        self.assertEqual(Path(_checkout_root.harness_root(plain / "sub")), plain.resolve())
+        (plain / ".claude/.claude/scratch").mkdir(parents=True)
+        self.assertEqual(Path(_checkout_root.harness_root(plain / ".claude")), plain.resolve())
 
     def test_the_helper_stops_at_the_repository_boundary(self):
         outer = Path(self.tmp.name) / "outer"
