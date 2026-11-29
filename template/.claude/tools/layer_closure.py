@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import collections
 import fnmatch
 import functools
 import json
@@ -476,15 +477,10 @@ def _matched_use(node, parent: dict, keyed: bool) -> bool:
     return keyed and isinstance(up, ast.Attribute) and up.attr == "get"
 
 
-def _named_literals(module: ast.AST, parent: dict, constants: list) -> set[int]:
+def _named_literals(parent: dict, constants: list, loads: dict, bound: dict) -> set[int]:
     """Ids of the string literals that name a file the source only matches a value against or mentions, never
     opens: the literal itself, a member of a literal collection (a dict's key), or a name bound once to either,
     where every use is a `_matched_use`. A name with no use, or with any other use, stays a dependency."""
-    loads: dict[str, list] = {}
-    bound: dict[str, list] = {}
-    for node in ast.walk(module):
-        if isinstance(node, ast.Name):
-            (loads if isinstance(node.ctx, ast.Load) else bound).setdefault(node.id, []).append(node)
     named: set[int] = set()
     for constant in constants:
         node, up, keyed = constant, parent.get(id(constant)), False
@@ -506,7 +502,8 @@ def _named_literals(module: ast.AST, parent: dict, constants: list) -> set[int]:
     return named
 
 
-def _unread_literals(module: ast.AST, text: str) -> set[int]:
+def _unread_literals(parent: dict, path_nodes: list, constants: list, loads: dict, bound: dict,
+                     text: str) -> set[int]:
     """Ids of the string literals that name a file the source does not read: one it produces (a piece of a path
     placed under a gitignored folder, `HERE / "scratch" / "out.json"`, or a path it only writes, `open(p, "w")`,
     `p.write_text(...)`) and one it only matches against or mentions (`_named_literals`). A name is a dependency
@@ -514,18 +511,7 @@ def _unread_literals(module: ast.AST, text: str) -> set[int]:
     out: set[int] = set()
     if not FILE_NAME_TEXT.search(text):
         return out
-    parent: dict[int, ast.AST] = {}
-    path_nodes, constants, stack = [], [], [module]
-    while stack:
-        node = stack.pop()
-        for child in ast.iter_child_nodes(node):
-            parent[id(child)] = node
-            stack.append(child)
-            if _is_path_node(child):
-                path_nodes.append(child)
-            elif isinstance(child, ast.Constant) and isinstance(child.value, str):
-                constants.append(child)
-    out |= _named_literals(module, parent, constants)
+    out |= _named_literals(parent, constants, loads, bound)
     for node in path_nodes:
         if _is_path_node(parent.get(id(node))):
             continue
@@ -559,34 +545,59 @@ def _python_deps(text: str):
 # second scan reads the same texts.
 @functools.lru_cache(maxsize=4096)
 def _parsed_python_deps(text: str):
+    # One breadth-first pass collects every fact the three literal classifiers and the import reader need, so a
+    # parsed file is walked once instead of five times.
     tree = ast.parse(text)
-    outputs = _unread_literals(tree, text)
-    guarded: set[int] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Try) and any(_catches_import_error(h) for h in node.handlers):
-            for stmt in node.body:
-                for inner in ast.walk(stmt):
-                    guarded.add(id(inner))
-    docstrings = set()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+    parent: dict[int, ast.AST] = {}
+    path_nodes, constants, tries, import_nodes, calls = [], [], [], [], []
+    loads: dict[str, list] = {}
+    bound: dict[str, list] = {}
+    docstrings: set[int] = set()
+    loader = False
+    todo = collections.deque([tree])
+    while todo:
+        node = todo.popleft()
+        if isinstance(node, ast.Name):
+            (loads if isinstance(node.ctx, ast.Load) else bound).setdefault(node.id, []).append(node)
+        elif isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             body = getattr(node, "body", [])
             if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
                 docstrings.add(id(body[0].value))
+        elif isinstance(node, ast.Try) and any(_catches_import_error(h) for h in node.handlers):
+            tries.append(node)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            import_nodes.append(node)
+            if isinstance(node, ast.Import) and any(alias.name == OPTIONAL_LOADER for alias in node.names):
+                loader = True
+        elif isinstance(node, ast.Call):
+            calls.append(node)
+        if _is_path_node(node):
+            path_nodes.append(node)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            constants.append(node)
+        for child in ast.iter_child_nodes(node):
+            parent[id(child)] = node
+            todo.append(child)
+    guarded: set[int] = set()
+    for node in tries:
+        for stmt in node.body:
+            for inner in ast.walk(stmt):
+                guarded.add(id(inner))
+    outputs = _unread_literals(parent, path_nodes, constants, loads, bound, text)
     imports, strings, optional = set(), [], set()
-    loader = False
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import) and any(alias.name == OPTIONAL_LOADER for alias in node.names):
-            loader = True
-        if isinstance(node, ast.Import) and id(node) not in guarded:
+    for node in import_nodes:
+        if id(node) in guarded:
+            continue
+        if isinstance(node, ast.Import):
             imports.update(alias.name.split(".")[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level and id(node) not in guarded:
+        elif node.module and not node.level:
             imports.add(node.module.split(".")[0])
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and \
-                isinstance(node.func.value, ast.Name) and node.func.value.id == OPTIONAL_LOADER:
+    for node in calls:
+        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and \
+                node.func.value.id == OPTIONAL_LOADER:
             optional.update(a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str))
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings \
-                and id(node) not in guarded and id(node) not in outputs:
+    for node in constants:
+        if id(node) not in docstrings and id(node) not in guarded and id(node) not in outputs:
             strings.append(node.value)
     return frozenset(imports), tuple(strings), frozenset(optional), loader or OPTIONAL_LOADER in imports
 

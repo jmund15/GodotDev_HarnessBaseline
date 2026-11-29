@@ -27,6 +27,11 @@ import time
 import zlib
 from pathlib import Path
 
+_HOOKS = str(Path(__file__).resolve().parents[1] / "hooks")
+if _HOOKS not in sys.path:
+    sys.path.insert(0, _HOOKS)
+import _git_run  # noqa: E402  (the one git spawn; its resolution picks the direct binary on Windows)
+
 _IDENTITY = "fixture <fixture@example.invalid>"
 # gc and maintenance off: every commit otherwise spawns `maintenance run --auto` (~20 ms) that never has work here.
 _CONFIG = ("[user]\n\temail = fixture@example.invalid\n\tname = fixture\n"
@@ -41,16 +46,14 @@ def _repo_local_env():
 
 
 def git(cwd, *args):
-    """`git <args>` in `cwd` (the process's cwd when None), its stdout as bytes; a failure raises. The repo-local
-    variables of a caller committing from a temporary index are dropped, and git stops looking for a repository at the
-    folder above `cwd`, so a fixture never reaches the checkout the proof runs in."""
-    env = os.environ.copy()
-    for key in _repo_local_env():
-        env.pop(key, None)
+    """`git <args>` in `cwd` (the process's cwd when None), its stdout as bytes; a failure raises. It spawns through
+    `_git_run.run`, so a fixture read takes the same direct binary a hook's read does. The repo-local variables of a
+    caller committing from a temporary index are dropped, and git stops looking for a repository at the folder above
+    `cwd`, so a fixture never reaches the checkout the proof runs in."""
+    env = {key: None for key in _repo_local_env()}
     env["GIT_CEILING_DIRECTORIES"] = str((Path(cwd) if cwd else Path.cwd()).parent)
     env["GIT_TERMINAL_PROMPT"] = "0"
-    return subprocess.run(["git", *args], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          stdin=subprocess.DEVNULL, check=True).stdout
+    return _git_run.run(list(args), cwd=cwd, env=env, input=b"", timeout=None).check(args).stdout
 
 
 def built(name, build):

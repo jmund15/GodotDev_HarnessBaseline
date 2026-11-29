@@ -2403,8 +2403,8 @@ def _resolved_launcher_calls(command, cwd):
     path uses. Each call takes its own segment's variables and loops when calls and launcher
     segments pair one to one, else the first launcher's."""
     states, end = _launcher_states(command, cwd)
-    named = _launcher_calls_named(command)
     run_cwd = (states[0] if states else end)[0]
+    named = _launcher_calls_named(command, run_cwd)
     calls = []
     for index, (kind, script, args) in enumerate(named):
         _cwd, env, loops = states[index] if len(states) == len(named) else (states[0] if states else end)
@@ -2438,9 +2438,10 @@ def _expand_words(tokens, env):
     return words
 
 
-def _launcher_calls_named(command):
-    """Actual top-level launcher calls as (kind, script basename, launcher arguments)."""
-    return sidecar_argv.launcher_calls(command)
+def _launcher_calls_named(command, cwd=None):
+    """Actual top-level launcher calls as (kind, script basename, launcher arguments), a `prepare`
+    call's relative spec and out read from `cwd`."""
+    return sidecar_argv.launcher_calls(command, cwd)
 
 
 def _fanout_jobs_path(args, cwd):

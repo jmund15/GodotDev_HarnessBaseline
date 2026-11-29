@@ -49,7 +49,8 @@ recognizer: a gate keyed on the narrow recognizer fails open for every shape it 
    children off a checked call. Direct receipts remain one-use. Runtime capacity checks still run for each
    fan-out launch. An unplanned child runs the current doctrine check. A fan-out whose jobs file the same call
    writes has no readable contract here: `sidecar_fanout.py --detach` runs `fanout_doctrine_refusal` in the
-   foreground over the file it can then read, and each launcher checks at runtime. `--status`, `--dry-run` and `--help` fan-out calls
+   foreground over the file it can then read, refuses a brief that orders a wide run there too, and each
+   launcher checks at runtime. `--status`, `--dry-run` and `--help` fan-out calls
    dispatch nothing and get no output.
 3. APPROVAL. A validated fan-out or canonical direct launch gets `permissionDecision: allow`. A direct
    launch's `-G` must be a kind that writes nothing (`approving_gates._allowed_kinds`); shell compounds and
@@ -120,6 +121,9 @@ REQUIRED_JOB_FIELDS = frozenset({"label", "promptFile", "kind"})  # and `alias` 
 # Auto-approval rungs. `ultra` stays out on purpose: a job at it falls to owner approval.
 SAFE_EFFORTS = frozenset(model_registry.EFFORT_ORDER) - {"ultra"} if model_registry else frozenset()  # no registry: none auto-approves
 LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+# A prepare call may launch; its jobs file needs the call's cwd to find. A superset of the parser's matches, so
+# a mention costs an import and never hides a launch.
+_MAY_PREPARE = re.compile(r"lens_briefs\.py['\"]?\s+prepare\b")
 NON_DISPATCHING_FANOUT_ARGS = frozenset({"--status", "--dry-run", "--help", "-h"})
 # The whole budget stays below pre_bash_dispatch.py's 75 s settings timeout;
 # tests/test_sidecar_dispatch_context.py proves the bound.
@@ -153,9 +157,10 @@ def sidecar_launch(cmd):
     return None if inv is None or inv.args[:1] == ["--check"] else inv
 
 
-def fanout_launch(cmd):
-    """The first executed `sidecar_fanout.py` Invocation in `cmd` that can dispatch jobs, or None."""
-    for inv in sidecar_argv.launcher_invocations(cmd):
+def fanout_launch(cmd, cwd=None):
+    """The first executed `sidecar_fanout.py` Invocation in `cmd` that can dispatch jobs, or None.
+    `cwd` is where the call runs, for a `prepare` call's relative `--spec`."""
+    for inv in sidecar_argv.launcher_invocations(cmd, cwd):
         if inv.kind != "fanout":
             continue
         inv = _assigned(inv, cmd)
@@ -163,6 +168,20 @@ def fanout_launch(cmd):
             continue
         return inv
     return None
+
+
+def _launch_root(cmd, call_root):
+    """(where the call's launchers run, the reason that could not be resolved). A `cd` or assignment before the
+    launch moves a `prepare` call's relative `--spec`/`--out`, so the jobs file the checks read is that
+    directory's. Resolving it imports `orchestration_metrics`, so the caller asks only for a command that holds a
+    launch: every Bash call runs this hook."""
+    try:
+        import orchestration_metrics
+        return orchestration_metrics._command_cwd(sidecar_argv.strip_heredocs(cmd), call_root)[0] or call_root, None
+    except Exception as exc:
+        return call_root, ("the launcher could not resolve where this call runs (%s: %s), so its jobs file cannot be "
+                           "read; repair .claude/tools/orchestration_metrics.py and rerun the launch"
+                           % (type(exc).__name__, exc))
 
 
 def _assigned(inv, cmd):
@@ -982,21 +1001,22 @@ def main():
         return
     tool_input = data.get("tool_input") or {}
     cmd = tool_input.get("command") or ""
-    direct = sidecar_launch(cmd)
-    fanout = fanout_launch(cmd)
-    if not direct and not fanout:
-        return
     root = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     call_root = data.get("cwd") or os.getcwd()
-    launch_root = call_root
-    if fanout:
-        import orchestration_metrics
-        launch_root = orchestration_metrics._command_cwd(sidecar_argv.strip_heredocs(cmd), call_root)[0] or call_root
-    contracts = fanout_contract(fanout, launch_root)
-    unwritten = fanout_jobs_unwritten(fanout, cmd, call_root)
-    doctrine, doctrine_fault = (None, None) if unwritten else \
-        model_ladder_gate.doctrine_check(data, tiers=lambda: launch_tiers(direct, fanout, root, contracts),
-                                         embed_slice=True)
+    direct = sidecar_launch(cmd)
+    fanout = fanout_launch(cmd, call_root)
+    # A prepare call's jobs file is found only through the cwd its `cd` sets, so a missing spec there reads as no
+    # launch; the text pre-filter pays the cwd resolution's import for such a call and for nothing else, since
+    # every Bash call runs this hook. It may over-match a quoted mention, which costs the import and no decision.
+    may_prepare = bool(_MAY_PREPARE.search(cmd))
+    if not direct and not fanout and not may_prepare:
+        return
+    launch_root, cwd_fault = _launch_root(cmd, call_root) if (fanout or may_prepare) else (call_root, None)
+    if fanout is None and may_prepare:
+        fanout = fanout_launch(cmd, launch_root)
+    if not direct and not fanout and cwd_fault is None:
+        return
+    doctrine = None
 
     def deny(reason):
         # One deny names every unmet precondition (instruction_quality §3): the doctrine retry rides along.
@@ -1008,6 +1028,14 @@ def main():
             }
         }))
 
+    if cwd_fault:
+        deny(cwd_fault)
+        return
+    contracts = fanout_contract(fanout, launch_root)
+    unwritten = fanout_jobs_unwritten(fanout, cmd, call_root)
+    doctrine, doctrine_fault = (None, None) if unwritten else \
+        model_ladder_gate.doctrine_check(data, tiers=lambda: launch_tiers(direct, fanout, root, contracts),
+                                         embed_slice=True)
     if direct:
         if _variable_tracking_value(cmd, direct.args, root):
             deny(TRACKING_REASON)

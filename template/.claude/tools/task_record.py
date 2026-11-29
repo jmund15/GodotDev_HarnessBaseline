@@ -20,7 +20,7 @@ board is only the owner's view of them.
 
 `triage` records the six work-triage fields (values and litmus: `tools/triage.py --help`). Reach and oracle are
 derived from `--paths` through the tag registry (required) and may not sit below that derived floor; a second call is a re-triage that
-needs `--reason` and logs one decision per changed field; the commit check reads the result through
+needs `--reason` and records each changed field in the triage's `history`; the commit check reads the result through
 `triage_for_session`. Every write binds the record to the writer's session (`CLAUDE_CODE_SESSION_ID`): the session
 writing a record is driving it, so a drive picked up by a new session is re-injected at that session's compactions.
 
@@ -46,6 +46,7 @@ commands are never executed.
     task_record.py condition <task_id> --kind urgency|request|spend --quote TEXT --effect TEXT [--until ISO]
     task_record.py show <task_id> | active --session <sid> | block <task_id> [--max-bytes N]
     task_record.py check <task_id> [--rerun]
+    task_record.py migrate-retriage [--apply]
 
 **One-call open.** `open --spec <spec.json>` opens the record, its requirements and exclusions, and its scope in one
 transaction; the spec's keys are `session`, `title`, `requirements[]`, `exclusions[]` and `scope{owner,files[]}`, and
@@ -73,6 +74,8 @@ import hashlib
 import json
 import ntpath
 import os
+import re
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -85,7 +88,7 @@ for _d in (os.path.join(HERE, "..", "hooks"), HERE):
 import _hook_state  # noqa: E402
 import review_snapshot  # noqa: E402
 from _prompt_provenance import in_delegate  # noqa: E402
-from _checkout_root import harness_root, linked_main_root  # noqa: E402
+from _checkout_root import harness_root, main_root  # noqa: E402
 from _git_run import run as _run_git  # noqa: E402
 
 _DEFAULT_BLOCK_BYTES = 2048
@@ -155,7 +158,13 @@ def record_dir(start=None):
 
 @functools.lru_cache(maxsize=None)
 def _store_root(start):
-    return linked_main_root(start, review_snapshot.layout) or start
+    """The main checkout's copy of `start`'s harness root, at the same depth below the git toplevel, so a harness
+    root nested there (`template/`) keeps its segment; the main checkout itself is its own root."""
+    try:
+        found = review_snapshot.layout(start)
+    except (OSError, subprocess.SubprocessError):
+        return str(start)
+    return main_root(found, start)
 
 
 def path_for(task_id, *, directory=None):
@@ -258,8 +267,9 @@ def _strings(value, field=""):
             yield from _strings(item, field)
 
 
-def _mutate(task_id, mutation):
+def _mutate(task_id, mutation, *, touch=True):
     """Apply `mutation(record)` under the lock; refuse (unchanged) when it adds a string over STRING_BYTES.
+    `touch=False` is store maintenance: the write keeps the record's session binding and `updated` stamp.
 
     `update_json_locked` swallows every exception the updater raises and reports `written=False`, so a
     usage error (`_require`, an unknown decision id) is captured here and re-raised as itself; only a
@@ -284,9 +294,10 @@ def _mutate(task_id, mutation):
                             "and record its path." % (task_id, len(text.encode("utf-8")), field, STRING_BYTES))
             return None
         writer = os.environ.get("CLAUDE_CODE_SESSION_ID")
-        if writer and working.get("session_id") == bound:
+        if touch and writer and working.get("session_id") == bound:
             working["session_id"] = writer
-        working["updated"] = now()
+        if touch:
+            working["updated"] = now()
         _spill_closed(task_id, working)
         state.clear()
         state.update(working)
@@ -875,8 +886,8 @@ def _derive_floor(fields, paths):
 
 def record_triage(task_id, fields, paths, outward=None, reason=None, session_id=None):
     """Store the six triage fields with the registry-derived block. Refuses an empty `paths` (no floor to derive),
-    a reach below the derived reach or an oracle set missing a value an unconditional match sets. A second call is a re-triage: it needs `reason`, logs
-    one decision per changed field and rebinds the record to `session_id`."""
+    a reach below the derived reach or an oracle set missing a value an unconditional match sets. A second call is a re-triage: it needs `reason`, records
+    each changed field in the triage's `history` and rebinds the record to `session_id`."""
     if not paths:
         raise TriageRefused("triage needs --paths: the reach and oracle floor derive from them")
     fields, derived = _derive_floor(fields, paths)
@@ -886,15 +897,14 @@ def record_triage(task_id, fields, paths, outward=None, reason=None, session_id=
         old = (state.get("triage") or {}).get("fields")
         if old is not None and not reason:
             raise TriageRefused("task %s already has a triage; a re-triage needs --reason" % task_id)
+        history = list((state.get("triage") or {}).get("history") or [])
         if old is not None:
             for name in TRIAGE_ORDER:
                 before, after = _joined(old.get(name)), _joined(fields.get(name))
                 if before != after:
-                    state.setdefault("decisions", []).append(
-                        {"id": _next_decision_id(task_id, state), "evidence": [], "at": now(),
-                         "text": "re-triage: %s %s -> %s; %s" % (name, before, after, reason)})
+                    history.append({"field": name, "before": before, "after": after, "reason": reason, "at": now()})
         state["triage"] = {"fields": fields, "paths": list(paths or []), "outward": list(outward or []),
-                           "derived": derived, "at": now()}
+                           "derived": derived, "at": now(), "history": history}
         if session_id:
             state["session_id"] = session_id
         return state["triage"]
@@ -998,6 +1008,46 @@ def _condition_row(condition):
     elif condition.get("delegate"):
         row.update(status="DELEGATE", detail="recorded by a delegate")
     return row
+
+
+_LEGACY_RETRIAGE = re.compile(r"re-triage: (\w+) (\S+) -> (\S+); (.*)\Z", re.S)
+
+
+def _legacy_retriage(decision):
+    """The history row a decision in the format `record_triage` wrote before `triage.history` holds, else None."""
+    m = _LEGACY_RETRIAGE.match(str(decision.get("text") or ""))
+    if not m or m.group(1) not in TRIAGE_ORDER:
+        return None
+    before, after = (None if v == "None" else v for v in m.group(2, 3))
+    return {"field": m.group(1), "before": before, "after": after, "reason": m.group(4), "at": decision.get("at")}
+
+
+def migrate_retriage(task_id, *, apply=False):
+    """Move a record's live legacy re-triage decisions into `triage.history`, ordered by `at`. Each moved row is
+    archived with `movedTo`, so its id stays taken and its evidence stays readable. A record with no triage keeps
+    its rows (`no_triage`). Without `apply` nothing is written. Retire this once no store holds such a row."""
+    def plan(state):
+        found = [d for d in state.get("decisions") or [] if isinstance(d, dict) and _legacy_retriage(d)]
+        has_triage = bool((state.get("triage") or {}).get("fields"))
+        return (found if has_triage else []), ([] if has_triage else found)
+
+    def mutation(state):
+        moved, _ = plan(state)
+        if moved:
+            triage = state["triage"]
+            triage["history"] = sorted(list(triage.get("history") or []) + [_legacy_retriage(d) for d in moved],
+                                       key=lambda h: h.get("at") or "")
+            state["decisions"] = [d for d in state["decisions"] if not any(d is m for m in moved)]
+            state.setdefault("archived", []).extend(dict(d, movedTo="triage.history") for d in moved)
+        return moved
+
+    rec = load(task_id)
+    if not rec:
+        raise KeyError("no record for %s" % task_id)
+    moved, no_triage = plan(rec)
+    if apply and moved:
+        moved = _mutate(task_id, mutation, touch=False)
+    return {"task": task_id, "moved": [d.get("id") for d in moved], "no_triage": [d.get("id") for d in no_triage]}
 
 
 def _apply_evidence_status(row, evidence):
@@ -1147,6 +1197,7 @@ def main(argv=None):
     p = sub.add_parser("active"); p.add_argument("--session", required=True)
     p = sub.add_parser("block"); p.add_argument("task_id"); p.add_argument("--max-bytes", type=int, default=BLOCK_BYTES)
     p = sub.add_parser("check"); p.add_argument("task_id"); p.add_argument("--rerun", action="store_true")
+    p = sub.add_parser("migrate-retriage"); p.add_argument("--apply", action="store_true")
     a = ap.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8", errors="replace", newline="\n")
     try:
@@ -1207,6 +1258,18 @@ def main(argv=None):
                                                (" " + r["detail"]) if r.get("detail") else ""))
             bad = [r for r in rows if r["status"] != "fresh" or r.get("repro") in ("UNVERIFIED", "UNCHECKED")]
             return 1 if bad else 0
+        elif a.cmd == "migrate-retriage":
+            moved = 0
+            for name in sorted(os.listdir(record_dir())):
+                if not name.endswith(".json"):
+                    continue
+                got = migrate_retriage(name[:-5], apply=a.apply)
+                if got["moved"] or got["no_triage"]:
+                    moved += len(got["moved"])
+                    print("%s moved=%s no_triage=%s" % (got["task"], ",".join(got["moved"]) or "-",
+                                                         ",".join(got["no_triage"]) or "-"))
+            print("%s: %d row(s) %s to triage.history in %s" % ("applied" if a.apply else "dry run", moved,
+                                                              "moved" if a.apply else "would move", record_dir()))
     except RecordTooLarge as exc:
         print("REFUSED: %s" % exc, file=sys.stderr)
         return 1

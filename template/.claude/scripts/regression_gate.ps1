@@ -258,7 +258,7 @@ $script:ActivityKind = 'waiter' # 'waiter' until Enter-GateHeld holds the lease,
 $script:GateOwnerRoot = $null  # Resolve-GateOwnerRoot, once, before the first activity write
 $script:PeersSeenList = @()    # the peer records behind PeersSeen, for the starved BUSY line
 $script:Load        = $null    # peers and slot holders observed at the verdict, recorded in the ledger
-$script:Waited       = $false  # Enter-GateHeld saw a busy checkout; a gate that waited re-checks REUSE
+$script:Waited       = $false  # Enter-GateHeld saw a busy checkout or a taken machine lane; a gate that waited re-checks REUSE
 $script:WaitTickSec  = 60      # how often a long wait prints its WAIT line
 $suiteResults        = [ordered]@{}
 $script:Stages       = [System.Collections.Generic.List[object]]::new()
@@ -755,6 +755,7 @@ function Enter-GateHeld {
               "waited=$([int]($now - $t0).TotalSeconds)s left=$([int][math]::Max(0, ($deadline - $now).TotalSeconds))s")
     }
     $h = @()
+    $laneWaited = $false
     while ($true) {
         $h = @(Get-CheckoutHolders -Checkout $Checkout)
         if ($h.Count -gt 0) { & $say $h }
@@ -762,10 +763,15 @@ function Enter-GateHeld {
         if ($h.Count -eq 0 -or $lockOnly) {
             $takeMs = [int][math]::Min(5000, [math]::Max(0, ($deadline - (Get-Date)).TotalMilliseconds))
             $l = Enter-HeldCheckout -Repo $Checkout -Label "gate $runId" -TimeoutMs $takeMs
+            # A checkout can be free while every machine lane is taken: the take then waits its 5 s slice and comes
+            # back with no lane (or holds one after a wait). That is a wait too, and the REUSE re-check below wants it.
+            # The lane stage also counts the broker's own start, so only a full second is a lane wait.
+            $laneWait = if ($l.Acquired -and $l.Row) { [double]$l.Row.wait.lane } else { 0 }
+            $laneWaited = $laneWaited -or ($l.Blocker -eq 'machine-slots') -or ($laneWait -ge 1)
             if ($l.Acquired) {
                 $late = @(Get-CheckoutHolders -Checkout $Checkout -LateOnly)
                 if ($late.Count -eq 0) {
-                    $script:Waited = ($state.Key -ne '')
+                    $script:Waited = ($state.Key -ne '') -or $laneWaited
                     # A quiet checkout waited for nothing: the probe's own time is not a wait.
                     $waitedSec = if ($script:Waited) { [int]((Get-Date) - $t0).TotalSeconds } else { 0 }
                     Emit "WAIT site=$Site acquired=1 waited=${waitedSec}s abandoned=$([int][bool]$l.Abandoned)"

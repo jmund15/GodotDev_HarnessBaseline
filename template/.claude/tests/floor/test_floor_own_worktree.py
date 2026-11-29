@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from case import bash, derived
+from case import bash, derived, same_state
 from conftest import (LIVE_BACKGROUND_NOTICE, LIVE_LANE_CHAIN, LIVE_LANE_CREATED, LIVE_LANE_HEREDOC,
                       LIVE_TASK_NOTIFICATION, fill, write)
 
@@ -147,15 +147,17 @@ def own(tmp_path, monkeypatch, _own_template):
 # --- discards in the owned worktree (test_git_guardrails_checkout_own_worktree.py) -----------------------------
 def test_clean_owned_worktree_checkout_allows(own):
     own.dirty(own.wt)
-    for verb in ("checkout --", "restore"):
-        assert own.code('git -C "%s" %s .gitignore' % (own.wt.as_posix(), verb)) == 0
+    with same_state():
+        for verb in ("checkout --", "restore"):
+            assert own.code('git -C "%s" %s .gitignore' % (own.wt.as_posix(), verb)) == 0
 
 
 def test_bare_checkout_from_inside_own_worktree_allows(own):
     own.dirty(own.wt)
-    for command in ("git checkout -- .gitignore", "git checkout HEAD -- .gitignore", "git restore .gitignore"):
-        assert own.code(command, cwd=own.wt) == 0, command
-    assert own.code('cd "%s" && git checkout -- .gitignore && git status --short' % own.wt.as_posix()) == 0
+    with same_state():
+        for command in ("git checkout -- .gitignore", "git checkout HEAD -- .gitignore", "git restore .gitignore"):
+            assert own.code(command, cwd=own.wt) == 0, command
+        assert own.code('cd "%s" && git checkout -- .gitignore && git status --short' % own.wt.as_posix()) == 0
     own.dirty(own.root)
     assert own.code("git checkout HEAD -- .gitignore") == 2
 
@@ -173,13 +175,24 @@ def test_once_assigned_literal_is_checked_at_its_real_path(own):
     assert own.code(command) == 2
 
 
+def test_a_use_before_its_assignment_borrows_no_later_worktree(own):
+    """`git -C "$W"` runs with the inherited `W`; the assignment after it names a worktree this call never reaches."""
+    own.dirty(own.wt)
+    target = own.wt.as_posix()
+    with same_state():
+        assert own.code('W="%s"; git -C "$W" restore .gitignore' % target) == 0
+        for use, tail in (('"$W"', '; W="%s"'), ('"${W}"', '; W="%s"'), ('"$W"', '; export W="%s"')):
+            assert own.code('git -C %s restore .gitignore%s' % (use, tail % target)) == 2
+
+
 def test_repeated_chdir_uses_each_previous_directory(own):
     own.dirty(own.wt)
     own.dirty(own.root)
     peer = own.root.as_posix()
-    assert own.code('git -C "%s" -C . restore .gitignore' % peer, cwd=own.wt) == 2
-    assert own.code('git -C "%s" -C .claude/worktrees/mine restore .gitignore' % peer, cwd=own.wt) == 0
-    assert own.code('P="%s"; git -C "$P" -C "$PWD" restore .gitignore' % peer, cwd=own.wt) == 0
+    with same_state():
+        assert own.code('git -C "%s" -C . restore .gitignore' % peer, cwd=own.wt) == 2
+        assert own.code('git -C "%s" -C .claude/worktrees/mine restore .gitignore' % peer, cwd=own.wt) == 0
+        assert own.code('P="%s"; git -C "$P" -C "$PWD" restore .gitignore' % peer, cwd=own.wt) == 0
 
 
 def _add_submodule(own, parent):
@@ -198,8 +211,9 @@ def _add_submodule(own, parent):
 
 def test_submodule_owner_resolves(own):
     sub = _add_submodule(own, own.wt)
-    assert own.code('git -C "%s" checkout -- lib.txt' % sub.as_posix()) == 0
-    assert own.code("git -C Sub restore lib.txt", cwd=own.wt) == 0
+    with same_state():
+        assert own.code('git -C "%s" checkout -- lib.txt' % sub.as_posix()) == 0
+        assert own.code("git -C Sub restore lib.txt", cwd=own.wt) == 0
 
 
 def test_submodule_of_shared_checkout_denies(own):
@@ -236,40 +250,56 @@ def _tuple_loop_rows(own, command=None):
 
 
 def test_literal_tuple_loop_creation_allows_discard(own):
-    from _own_worktree import _first_visible_add, _unrolled_loops
+    from _own_worktree import _visible_adds, _unrolled_loops
     own.dirty(own.wt)
     rows = _tuple_loop_rows(own)
-    for verb in ("checkout --", "restore"):
-        assert own.code("W=.claude/worktrees/mine; git -C $W %s .gitignore" % verb, rows) == 0
-    command = rows[0]["message"]["content"][0]["input"]["command"]
-    assert set(_first_visible_add(_unrolled_loops(command) or "", str(own.root))) == {
-        own.wt, own.root / ".claude/worktrees/mine2"}
-    assert own.code("git branch -D peer", rows) == 2
+    with same_state():
+        for verb in ("checkout --", "restore"):
+            assert own.code("W=.claude/worktrees/mine; git -C $W %s .gitignore" % verb, rows) == 0
+        command = rows[0]["message"]["content"][0]["input"]["command"]
+        assert set(path for targets, _s, _f in _visible_adds(_unrolled_loops(command) or "", str(own.root))
+                   for path in targets) == {own.wt, own.root / ".claude/worktrees/mine2"}
+        assert own.code("git branch -D peer", rows) == 2
 
 
 def test_loop_with_echo_between_adds_counts_every_iteration(own):
-    from _own_worktree import _first_visible_add, _unrolled_loops
+    from _own_worktree import _visible_adds, _unrolled_loops
     wt = own.root / ".claude/worktrees"
+
+    def named(command):
+        return [path for targets, _s, _f in _visible_adds(command, str(own.root)) for path in targets]
+
     command = ('cd "%s"; for n in mine mine2; do git worktree add -q -b fx-$n .claude/worktrees/$n HEAD && '
                'echo ok-$n; done; git worktree list' % own.root.as_posix())
-    assert set(_first_visible_add(_unrolled_loops(command), str(own.root))) == {wt / "mine", wt / "mine2"}
-    for between in ("exit 1", "cd ..", "echo $X"):
+    assert set(named(_unrolled_loops(command))) == {wt / "mine", wt / "mine2"}
+    # A `;`-joined list runs every add; only a command that can end the shell before one takes it out.
+    for between, want in (("exit 1", [wt / "mine"]),
+                          # `cd ..` moves the add's own directory, but only a `cd` after a command the value walk
+                          # models exactly stays certain: the earlier add is not one, so the second is not named.
+                          ("cd ..", [wt / "mine"]),
+                          ("echo $X", [wt / "mine", wt / "mine2"])):
         command = "git worktree add .claude/worktrees/mine HEAD; %s; git worktree add .claude/worktrees/mine2 HEAD" % between
-        assert _first_visible_add(command, str(own.root)) == [wt / "mine"], between
+        assert named(command) == want, between
+    # A `cd` after a command the walk models exactly still moves the add's own directory.
+    assert named("mkdir -p x; cd ..; git worktree add .claude/worktrees/mine2 HEAD") == [
+        own.root.parent / ".claude/worktrees/mine2"]
     command = ("git worktree add .claude/worktrees/mine HEAD && echo ok && "
                "git worktree add .claude/worktrees/mine2 HEAD")
-    assert _first_visible_add(command, str(own.root)) == [wt / "mine"]
+    # Every success path runs the second add, so its own output proves it too; a failing result needs every
+    # failure path to run it, which an `&&` chain cannot promise (see the end-to-end rows).
+    assert named(command) == [wt / "mine", wt / "mine2"]
 
 
 def test_tuple_loop_ambiguous_creation_stays_denied(own):
     own.dirty(own.wt)
     base = _tuple_loop_rows(own)[0]["message"]["content"][0]["input"]["command"]
     target = 'git -C "%s" restore .gitignore' % own.wt.as_posix()
-    for command in (base.replace("set -- $spec", "set -- $OTHER"), base.replace("feat/alpha", "feat/*"),
-                    base.replace("set -- $spec;", "set -- $spec; continue;"),
-                    base.replace("set -- $spec;", "set -- $spec; shift;"), base.replace("$2 main", "$3 main"),
-                    base.replace("for spec", "IFS=/; for spec"), base.replace("done", "done || true")):
-        assert own.code(target, _tuple_loop_rows(own, command)) == 2, command
+    with same_state():
+        for command in (base.replace("set -- $spec", "set -- $OTHER"), base.replace("feat/alpha", "feat/*"),
+                        base.replace("set -- $spec;", "set -- $spec; continue;"),
+                        base.replace("set -- $spec;", "set -- $spec; shift;"), base.replace("$2 main", "$3 main"),
+                        base.replace("for spec", "IFS=/; for spec"), base.replace("done", "done || true")):
+            assert own.code(target, _tuple_loop_rows(own, command)) == 2, command
     rows = _tuple_loop_rows(own)
     rows[1]["message"]["content"][0]["content"] = "fatal: add failed"
     assert own.code(target, rows) == 2
@@ -277,9 +307,10 @@ def test_tuple_loop_ambiguous_creation_stays_denied(own):
 
 def test_shared_checkout_and_unknown_evidence_deny(own):
     own.dirty(own.root)
-    for command in ("git checkout -- .gitignore", "git restore .gitignore", "git checkout -- .",
-                    "git restore --source=HEAD -- .gitignore"):
-        assert own.code(command) == 2, command
+    with same_state():
+        for command in ("git checkout -- .gitignore", "git restore .gitignore", "git checkout -- .",
+                        "git restore --source=HEAD -- .gitignore"):
+            assert own.code(command) == 2, command
 
 
 @pytest.mark.parametrize("form", ["abs", "rel", "cd", "cwd"])
@@ -293,16 +324,18 @@ def test_reset_hard_of_clean_own_worktree_allows_in_every_form(own, form):
 
 def test_reset_hard_of_own_worktree_with_an_edit_denies(own):
     own.dirty(own.wt)
-    assert own.code('git -C "%s" reset --hard HEAD' % own.wt.as_posix()) == 2
-    assert own.code("git reset --hard HEAD", cwd=own.wt) == 2
+    with same_state():
+        assert own.code('git -C "%s" reset --hard HEAD' % own.wt.as_posix()) == 2
+        assert own.code("git reset --hard HEAD", cwd=own.wt) == 2
 
 
 def test_reset_hard_in_shared_checkout_or_a_peer_worktree_denies(own):
-    assert own.code("git reset --hard") == 2
-    assert own.code('git -C "%s" reset --hard HEAD' % own.root.as_posix(), cwd=own.wt) == 2
-    assert own.code('git -C "%s" reset --hard HEAD' % own.wt.as_posix(), rows=[]) == 2
-    row = own.created_row('git worktree add "%s/other/mine" HEAD' % own.tmp.as_posix())
-    assert own.code('git -C "%s" reset --hard HEAD' % own.wt.as_posix(), [row, own.result_row()]) == 2
+    with same_state():
+        assert own.code("git reset --hard") == 2
+        assert own.code('git -C "%s" reset --hard HEAD' % own.root.as_posix(), cwd=own.wt) == 2
+        assert own.code('git -C "%s" reset --hard HEAD' % own.wt.as_posix(), rows=[]) == 2
+        row = own.created_row('git worktree add "%s/other/mine" HEAD' % own.tmp.as_posix())
+        assert own.code('git -C "%s" reset --hard HEAD' % own.wt.as_posix(), [row, own.result_row()]) == 2
 
 
 def test_same_basename_peer_and_peer_recreation_deny(own):
@@ -322,11 +355,12 @@ def test_missing_failed_or_timestamp_free_creation_denies(own):
     failed["message"]["content"][0]["is_error"] = True
     no_time = own.created_row()
     no_time.pop("timestamp")
-    for rows in ([], [own.created_row()], [own.created_row(), failed], [no_time, own.result_row()]):
-        assert own.code('git -C "%s" restore .gitignore' % own.wt.as_posix(), rows) == 2
+    with same_state():
+        for rows in ([], [own.created_row()], [own.created_row(), failed], [no_time, own.result_row()]):
+            assert own.code('git -C "%s" restore .gitignore' % own.wt.as_posix(), rows) == 2
 
 
-SKIPPED_ADDS = ["false && {add}; sleep 2", "{add} || true", "true || {add}", "if false; then {add}; fi; true",
+SKIPPED_ADDS = ["false && {add}; sleep 2", "true || {add}", "if false; then {add}; fi; true",
                 'false && W=.claude/worktrees/mine; git worktree add "$W" HEAD']
 
 
@@ -334,8 +368,9 @@ SKIPPED_ADDS = ["false && {add}; sleep 2", "{add} || true", "true || {add}", "if
 def test_skipped_or_masked_add_cannot_claim_creation(own, shape):
     row = own.created_row(shape.format(add=ADD))
     own.dirty(own.wt)
-    assert own.code('git -C "%s" restore .gitignore' % own.wt.as_posix(), [row, own.result_row()]) == 2
-    assert own.blocked([row, own.result_row()])
+    with same_state():
+        assert own.code('git -C "%s" restore .gitignore' % own.wt.as_posix(), [row, own.result_row()]) == 2
+        assert own.blocked([row, own.result_row()])
 
 
 def test_all_must_deny_riders(own):
@@ -343,23 +378,25 @@ def test_all_must_deny_riders(own):
     own.dirty(own.root)
     allow = 'git -C "%s" restore .gitignore' % own.wt.as_posix()
     peer = 'git -C "%s" restore .gitignore' % own.root.as_posix()
-    for rider in ('echo "$(%s)"' % peer, 'echo "`%s`"' % peer, "sudo " + peer, "env " + peer,
-                  "printf .gitignore | xargs " + peer,
-                  'W="%s"; W="%s"; git -C "$W" restore .gitignore' % (own.wt.as_posix(), own.root.as_posix()),
-                  'P=other; P=.gitignore; git restore "$P"'):
-        assert own.code(allow + "; " + rider) == 2, rider
+    with same_state():
+        for rider in ('echo "$(%s)"' % peer, 'echo "`%s`"' % peer, "sudo " + peer, "env " + peer,
+                      "printf .gitignore | xargs " + peer,
+                      'W="%s"; W="%s"; git -C "$W" restore .gitignore' % (own.wt.as_posix(), own.root.as_posix()),
+                      'P=other; P=.gitignore; git restore "$P"'):
+            assert own.code(allow + "; " + rider) == 2, rider
 
 
 def test_unresolved_mutations_cannot_lend_ownership_to_aliases(own, monkeypatch):
     own.dirty(own.wt)
     own.dirty(own.root)
     monkeypatch.setenv("PEER", own.root.as_posix())
-    for mutation in ("A=$PEER", "A+=$PEER", "unset A", "read A"):
-        command = 'A="%s"; %s; B=$A; FINAL=$B; git -C "$FINAL" restore .gitignore' % (own.wt.as_posix(), mutation)
-        assert own.code(command) == 2, mutation
-        for original in (own.wt, own.root / ".claude/.cache/proof"):
-            command = 'A="%s"; %s; B=$A; FINAL=$B; rm -rf "$FINAL"' % (original.as_posix(), mutation)
-            assert own.run(command).denied, (mutation, original)
+    with same_state():
+        for mutation in ("A=$PEER", "A+=$PEER", "unset A", "read A"):
+            command = 'A="%s"; %s; B=$A; FINAL=$B; git -C "$FINAL" restore .gitignore' % (own.wt.as_posix(), mutation)
+            assert own.code(command) == 2, mutation
+            for original in (own.wt, own.root / ".claude/.cache/proof"):
+                command = 'A="%s"; %s; B=$A; FINAL=$B; rm -rf "$FINAL"' % (original.as_posix(), mutation)
+                assert own.run(command).denied, (mutation, original)
 
 
 @pytest.mark.parametrize("command", ['printf "%s" "git restore .gitignore"', 'sudo printf "%s" git restore .gitignore',
@@ -376,13 +413,15 @@ def test_shell_launcher_discards_cannot_borrow_ownership(own):
     ownership (the game project allowed the non-sudo forms; drop-list D-LB)."""
     own.dirty(own.wt)
     body = 'git -C "%s" checkout -- .gitignore' % own.wt.as_posix()
-    for launcher in LAUNCHERS + ("sudo bash -c",):
-        assert own.code(launcher + " " + shlex.quote(body)) == 2, launcher
-    assert own.code("bash -c " + shlex.quote("sh -c " + shlex.quote(body))) == 2
+    with same_state():
+        for launcher in LAUNCHERS + ("sudo bash -c",):
+            assert own.code(launcher + " " + shlex.quote(body)) == 2, launcher
+        assert own.code("bash -c " + shlex.quote("sh -c " + shlex.quote(body))) == 2
     own.dirty(own.root)
     peer = 'git -C "%s" checkout -- .gitignore' % own.root.as_posix()
-    for launcher in LAUNCHERS + ("sudo bash -c",):
-        assert own.code(launcher + " " + shlex.quote(peer)) == 2, launcher
+    with same_state():
+        for launcher in LAUNCHERS + ("sudo bash -c",):
+            assert own.code(launcher + " " + shlex.quote(peer)) == 2, launcher
 
 
 def test_substitution_and_shell_heredoc_discards_cannot_borrow_ownership(own):
@@ -390,9 +429,10 @@ def test_substitution_and_shell_heredoc_discards_cannot_borrow_ownership(own):
     shell like a `bash -c` body and borrows no worktree ownership."""
     own.dirty(own.wt)
     body = 'git -C "%s" restore .gitignore' % own.wt.as_posix()
-    for command in ('echo "$(%s)"' % body, "echo `%s`" % body, "cat <(%s)" % body, "bash <<'EOF'\n%s\nEOF" % body):
-        assert own.code(command) == 2, command
-    assert own.code(body) == 0
+    with same_state():
+        for command in ('echo "$(%s)"' % body, "echo `%s`" % body, "cat <(%s)" % body, "bash <<'EOF'\n%s\nEOF" % body):
+            assert own.code(command) == 2, command
+        assert own.code(body) == 0
 
 
 @pytest.mark.parametrize("body", ["git reset --hard", "git clean -fd", "git push --force", "git branch -D peer",
@@ -431,10 +471,11 @@ def test_an_owned_worktree_takes_its_ignored_files_with_it(own):
 
 def test_chained_delete_of_a_removable_worktree(own):
     (own.wt / "notes/evidence.txt").unlink()
-    for command in ('cd "%s" && rm -rf .claude/worktrees/mine' % own.root.as_posix(),
-                    "rm -rf .claude/worktrees/mine; git worktree prune"):
-        assert not own.blocked(own.rows(), command), command
-    assert own.blocked(own.rows(), 'cd "%s" && rm -rf .claude/worktrees/mine peer' % own.root.as_posix())
+    with same_state():
+        for command in ('cd "%s" && rm -rf .claude/worktrees/mine' % own.root.as_posix(),
+                        "rm -rf .claude/worktrees/mine; git worktree prune"):
+            assert not own.blocked(own.rows(), command), command
+        assert own.blocked(own.rows(), 'cd "%s" && rm -rf .claude/worktrees/mine peer' % own.root.as_posix())
 
 
 def test_an_unpushed_worktree_names_failed_retirement(own):
@@ -458,7 +499,9 @@ def test_unowned_worktree_names_the_retirement_failure(own):
      "0d317e5"),
     ("{add}; true", ""),
     ("cd {root}; {add} 2>&1 | tail -2; true", ""),
-    ("cd {root}; H=$(git rev-parse --short HEAD); git grep -n x; {add} 2>&1 | tail -1", ""),
+    # A successful result proves the `&&` link ran, and a clean text proves it did not fail.
+    ("git grep -q x && {add} 2>&1 | tail -1", ""), ("set -e; {add} 2>&1 | tail -1", ""),
+    ("{add} || true", ""),
 ])
 def test_first_add_with_visible_errors_owns_whatever_follows(own, command, output):
     row = own.created_row(command.format(add=ADD, root=own.root.as_posix()))
@@ -469,11 +512,42 @@ def test_first_add_with_visible_errors_owns_whatever_follows(own, command, outpu
     ("{add} 2>&1 | tail -1; true", "fatal: '.claude/worktrees/mine' already exists"),
     ("{add}; true", "error: could not lock config file"),
     ("{add} 2>/dev/null; true", ""), ("{add} 2>&1 | grep -v fatal; true", ""), ("{add} 2>&1 | head -1; true", ""),
-    ("cd elsewhere; {add} 2>&1 | tail -1; true", ""), ("git grep -q x && {add} 2>&1 | tail -1", ""),
-    ("set -e; {add} 2>&1 | tail -1", ""), ("exit 0; {add}", ""),
+    ("cd elsewhere; {add} 2>&1 | tail -1; true", ""), ("exit 0; {add}", ""),
 ])
 def test_failed_or_hidden_add_output_is_not_ours(own, command, output):
     assert own.blocked([own.created_row(command.format(add=ADD)), own.result_row(output)])
+
+
+def test_a_substitution_anywhere_in_the_call_leaves_the_cd_before_the_add_uncertain(own):
+    """A substitution body the walk does not trust (here `git rev-parse`) may have removed the directory a `cd` names,
+    wherever it stands in the call, so the add's directory is unknown and the add proves no ownership."""
+    row = own.created_row("cd {root}; H=$(git rev-parse --short HEAD); git grep -n x; {add} 2>&1 | tail -1".format(
+        add=ADD, root=own.root.as_posix()))
+    assert own.blocked([row, own.result_row("")])
+
+
+def test_a_later_or_turns_a_pre_add_failure_into_success(own):
+    """`|| true` after the add makes the call exit 0 with clean text when a failure before the `&&` link skipped it."""
+    row = own.created_row("git grep -q x && {add} 2>&1 | tail -1 || true".format(add=ADD))
+    assert own.blocked([row, own.result_row("")])
+
+
+def test_a_prefixed_shell_end_before_the_add_takes_it_out(own):
+    """The program reader steps past `builtin`/`command` and `NAME=value`, as the shell does: `builtin exec` ends the
+    shell, so the add runs on no path that reaches a later result."""
+    from _shell_lex import parse, simples
+    import _own_worktree as ow
+    assert [ow._program(simple) for simple in simples(parse("builtin exit 0; X=1 exec true; command return").tree)] == [
+        "exit", "exec", "return"]
+    row = own.created_row("builtin exec true; {add}; true".format(add=ADD))
+    assert own.blocked([row, own.result_row("")])
+
+
+def test_errexit_before_the_add_clears_the_failing_path_reading(own):
+    """`set -e` ends the shell at a failing earlier command, so a failed result with no `fatal:` line does not prove
+    the add ran."""
+    row = own.created_row("set -e; git grep -q x; {add} 2>&1 | tail -1".format(add=ADD))
+    assert own.blocked([row, own.result_row("Exit code 1", is_error=True)])
 
 
 OTHER_ADD = "git worktree add -q -b other .claude/worktrees/other HEAD"
@@ -483,7 +557,10 @@ OTHER_ADD = "git worktree add -q -b other .claude/worktrees/other HEAD"
     ("{other} && {add}; git worktree list", "", False), ("{other}; {add}", "", False),
     ("cd {root} && {other} && {add} 2>&1 | tail -1", "", False),
     ("{other} && {add}; git worktree list", "fatal: '.claude/worktrees/other' already exists", True),
-    ("{other} && {add} 2>/dev/null; true", "", True), ("{other} && {add} || true", "", True),
+    ("{other} && {add} 2>/dev/null; true", "", True),
+    # A later `||` turns a pre-add failure into a clean success: `git grep -q x && {add} || true` exits 0 with no
+    # output when grep matches nothing and the add never runs, so a clean text proves nothing about the add.
+    ("{other} && {add} || true", "", True),
 ])
 def test_each_leading_add_with_visible_errors_counts(own, command, output, blocked):
     row = own.created_row(command.format(other=OTHER_ADD, add=ADD, root=own.root.as_posix()))
@@ -533,11 +610,17 @@ def test_literal_loop_adds_prove_every_listed_worktree(own, loop):
 LOOP_ADD = "git worktree add -q -b x-$j .claude/worktrees/$j HEAD"
 
 
+def test_a_loop_add_masked_by_its_own_or_true_still_proves(own):
+    """`|| true` masks the add's status, never its own output: a clean text proves the add ran and printed no error."""
+    command = "for j in mine; do git worktree add -q -b x-$j .claude/worktrees/$j HEAD || true; done"
+    assert not own.blocked([_loop_row(own, command), own.result_row("")])
+
+
 @pytest.mark.parametrize("command", [
     "for j in $X; do %s; done" % LOOP_ADD, "for j in $(echo mine); do %s; done" % LOOP_ADD,
     "for j in mine $(echo a); do %s; done" % LOOP_ADD, "for j in min*; do %s; done" % LOOP_ADD,
     "for j in {mine,a}; do %s; done" % LOOP_ADD, "for j in mine; do for i in a b; do %s; done; done" % LOOP_ADD,
-    "for j in mine; do %s 2>/dev/null; done" % LOOP_ADD, "for j in mine; do %s || true; done" % LOOP_ADD,
+    "for j in mine; do %s 2>/dev/null; done" % LOOP_ADD,
     "for j in mine; do %s; done || true" % LOOP_ADD, "for j in mine; do %s; done | tail -1" % LOOP_ADD,
     "for j in mine; do %s; done 2>/dev/null" % LOOP_ADD, "for j in mine; do %s & done" % LOOP_ADD,
     "for j in mine; do break; %s; done" % LOOP_ADD, 'for j in mine; do [ -z "$X" ] && continue; %s; done' % LOOP_ADD,
@@ -549,12 +632,63 @@ def test_loop_that_cannot_prove_each_add_stays_unproven(own, command):
 
 def test_loop_with_a_failure_line_or_foreign_timestamp_stays_unproven(own):
     command = "for j in mine; do git worktree add -q -b x-$j .claude/worktrees/$j HEAD; done"
-    for text in ("fatal: '.claude/worktrees/mine' already exists", "error: could not lock config"):
-        assert own.blocked([_loop_row(own, command), own.result_row(text)])
+    with same_state():
+        for text in ("fatal: '.claude/worktrees/mine' already exists", "error: could not lock config"):
+            assert own.blocked([_loop_row(own, command), own.result_row(text)])
     early = _loop_row(own, command, shift=-7200)
     own.finished = datetime.fromtimestamp(datetime.fromisoformat(early["timestamp"]).timestamp() + 60,
                                           timezone.utc).isoformat()
     assert own.blocked([early, own.result_row("")])
+
+
+def _variable_rows(own, command):
+    """The creation row for `command` with `{root}` filled in, and its result, carrying the fixture's timestamps."""
+    return [own.created_row(command.format(root=own.root.as_posix())), own.result_row("")]
+
+
+def test_a_variable_path_loop_add_proves_ownership(own):
+    """The activation shape: the worktree root and the loop word build the add's path, and the add succeeds."""
+    command = ('P="{root}"; for j in mine; do git -C $P worktree add -q -b fx/$j '
+               '$P/.claude/worktrees/$j HEAD && echo "$j ok"; done')
+    assert own.code(PROBE, _variable_rows(own, command)) == 0
+
+
+def test_a_variable_path_chain_add_proves_ownership(own):
+    """The second activation shape: `$P` carries the repository through a `;` chain to a `&&` add."""
+    command = ('P="{root}"; git -C $P fetch -q origin main; git -C $P worktree add -q -b fx/mine '
+               '$P/.claude/worktrees/mine origin/main && echo ok; git -C $P rev-parse --short origin/main')
+    assert own.code(PROBE, _variable_rows(own, command)) == 0
+
+
+def test_a_variable_path_cd_prefix_add_proves_ownership(own):
+    command = 'P="{root}"; cd $P && git worktree add -q -b fx .claude/worktrees/mine HEAD'
+    assert own.code(PROBE, _variable_rows(own, command)) == 0
+
+
+NOT_ONE_LITERAL = [
+    'P="{root}"; P="{root}"; git worktree add $P/.claude/worktrees/mine HEAD',
+    'P="{root}"; P+=; git worktree add $P/.claude/worktrees/mine HEAD',
+    'P="{root}"; read P; git worktree add $P/.claude/worktrees/mine HEAD',
+    'P="{root}"; unset P; git worktree add $P/.claude/worktrees/mine HEAD',
+    'P="{root}"; for j in mine; do P="$P"; git worktree add $P/.claude/worktrees/$j HEAD; done',
+    'git worktree add $P/.claude/worktrees/mine HEAD; P="{root}"',
+    'true || P="{root}"; git worktree add $P/.claude/worktrees/mine HEAD',
+    'P="$(printf %s "{root}")"; git worktree add $P/.claude/worktrees/mine HEAD',
+    'P="$Q"; Q="{root}"; git worktree add $P/.claude/worktrees/mine HEAD',
+    'P="{root}/*"; git worktree add $P/.claude/worktrees/mine HEAD',
+    'P="{root}"; git worktree add \'$P/.claude/worktrees/mine\' HEAD',
+]
+
+
+@pytest.mark.parametrize("command", NOT_ONE_LITERAL)
+def test_a_variable_that_is_not_one_earlier_literal_proves_nothing(own, command):
+    assert own.code(PROBE, _variable_rows(own, command)) == 2
+
+
+def test_an_inherited_variable_is_not_the_calls_own_assignment(own, monkeypatch):
+    """The checking process's environment is no fact about a call that ran in another shell."""
+    monkeypatch.setenv("WTROOT", own.root.as_posix())
+    assert own.code(PROBE, _variable_rows(own, 'git worktree add "$WTROOT/.claude/worktrees/mine" HEAD')) == 2
 
 
 def _lineage_blocked(own, entries=(("parent", "clear"),), parent_head=(), began=60):
@@ -639,8 +773,9 @@ def test_owner_answer_does_not_decide_a_scratch_delete(own):
     said = {"type": "assistant", "message": {"role": "assistant", "content": [
         {"type": "text", "text": "Should I delete .claude/scratch/made? My pick: yes."}]}}
     typed = {"type": "user", "uuid": "owner-yes", "message": {"role": "user", "content": "Yes"}}
-    assert own.run("rm -rf .claude/scratch/made", rows=[]).kind == "allow"
-    assert own.run("rm -rf .claude/scratch/made", rows=[said, typed]).kind == "allow"
+    with same_state():
+        assert own.run("rm -rf .claude/scratch/made", rows=[]).kind == "allow"
+        assert own.run("rm -rf .claude/scratch/made", rows=[said, typed]).kind == "allow"
 
 
 def test_creation_named_only_in_prose_stays_denied(own):
@@ -668,30 +803,29 @@ def test_another_sessions_worktree_stays_denied(own):
     assert own.blocked([])
 
 
-# --- an empty pipeline segment in a recorded call (`split_at('', '|')` is `[]`) --------------------------------
+# --- an empty pipeline segment in a recorded call ------------------------------------------------------------
 CREATE = "git worktree add -q -b scratch/mine .claude/worktrees/mine HEAD"
 
 
-@pytest.mark.parametrize("tail", [";\n", " ; ; ", " && ;", " |", "\n\n", " ;\n# done"])
-def test_a_blank_or_trailing_segment_after_the_add_does_not_crash_the_floor(own, tail):
+@pytest.mark.parametrize("tail,allowed", [(";\n", True), ("\n\n", True), (" ;\n# done", True),
+                                          # bash refuses the whole line at a syntax error, so the add never runs
+                                          (" ; ; ", False), (" && ;", False), (" |", False)])
+def test_a_blank_or_trailing_segment_after_the_add_does_not_crash_the_floor(own, tail, allowed):
     own.dirty(own.wt)
     rows = [own.created_row(CREATE + tail), own.result_row()]
-    assert not own.run("git -C .claude/worktrees/mine checkout HEAD -- .gitignore", rows).denied
+    assert own.run("git -C .claude/worktrees/mine checkout HEAD -- .gitignore", rows).denied is not allowed
 
 
 def test_head_checkout_of_a_file_in_the_own_worktree_allows_after_a_blank_segment(own):
     own.dirty(own.wt)
-    rows = [own.created_row(CREATE + ";\n;"), own.result_row()]
+    rows = [own.created_row(CREATE + "\n\n"), own.result_row()]
     assert not own.run("git checkout HEAD -- .gitignore", rows, cwd=own.wt).denied
 
 
-def test_blank_segment_helpers_return_nothing_not_raise():
+def test_blank_commands_name_no_add():
     import _own_worktree as ow
-    for segment in ("", "  ", "|", "# note"):
-        assert ow._visible_git_invocation(segment, "/x") == []
-        assert ow._visible_add_target(segment, "/x") == []
-    for command in ("", "# note", "a && # c", " && "):
-        assert ow._first_visible_add(command, "/x") == []
+    for command in ("", "  ", "|", "# note", "a && # c", " && "):
+        assert ow._visible_adds(command, "/x") == []
 
 
 def test_a_blank_segment_does_not_hide_a_peer_checkout(own):
@@ -733,11 +867,11 @@ def _create_rows(own, command, output=None, background=False, notify=True):
 ROOT = Path("/repo/.claude/worktrees")
 
 
-def _names(command):
-    """The worktrees `_first_visible_add` names for `command` run in /repo, under the planted project rows."""
+def _names(command, root):
+    """The worktrees the parsed reader names for `command`, run in a real directory under the planted project rows."""
     import _own_worktree as ow
-    command = fill(command, root="/repo", name="mine", first="wl-leaks")
-    return [p.name for p in ow._first_visible_add(command, "/repo", ROOT)]
+    command = fill(command, root=root.as_posix(), name="mine", first="wl-leaks")
+    return [p.name for targets, _s, _f in ow._visible_adds(command, str(root), ROOT) for p in targets]
 
 
 @pytest.mark.parametrize("command,want", [
@@ -747,7 +881,9 @@ def _names(command):
     pytest.param(LIVE_LANE_HEREDOC, ["mine"], id="heredoc after the create"),
     pytest.param("false && " + SINGLE, [], id="skipped by &&"),
     pytest.param("exit 1; " + SINGLE, [], id="exit before"),
-    pytest.param(SINGLE + " || true", [], id="masked by ||"),
+    # A later `||` turns a pre-add failure into a clean success, so the create's clean text proves nothing: the
+    # visible reading is the only one this shape offers and it is not sound.
+    pytest.param(SINGLE + " || true", [], id="a masked exit: a `||` can hide a skipped create"),
     pytest.param(SINGLE.replace("--from main", "--from $BASE"), [], id="expansion"),
     pytest.param(SINGLE + " --import 2>&1 | tail -6 | cut -c1-250", ["mine"],
                  id="tail then a cut from column 1: every line start, and so any fatal:, stays visible"),
@@ -756,15 +892,28 @@ def _names(command):
     pytest.param(SINGLE + " 2>&1 | cut -c-5", [], id="an open-start cut shorter than error: cuts the marker"),
     pytest.param(SINGLE + " 2>&1 | tail -6 | grep created", [], id="a filter that drops lines can hide fatal:"),
 ])
-def test_a_listed_create_is_named_by_the_one_visible_add_analysis(create_tools, command, want):
-    assert _names(command) == want
+def test_a_listed_create_is_named_by_the_one_visible_add_analysis(create_tools, tmp_path, command, want):
+    root = tmp_path / "project"
+    root.mkdir()
+    assert _names(command, root) == want
 
 
-def test_a_tool_the_project_does_not_list_is_named_by_nothing(create_tools):
+def test_a_tool_the_project_does_not_list_is_named_by_nothing(create_tools, tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
     create_tools("another_tool.py")
-    assert _names(SINGLE) == []
+    assert _names(SINGLE, root) == []
     create_tools()
-    assert _names(SINGLE) == []
+    assert _names(SINGLE, root) == []
+
+
+def test_a_create_behind_a_cd_that_fails_proves_nothing(own, create_tools):
+    """A failed `cd X && create` prints no `fatal:`/`error:` line, so the visible reading must not own the worktree:
+    the add never ran, and only a concurrent creator's `.git` would fall inside the call."""
+    command = 'cd "%s/missing" && python3 .claude/tools/example_lane_tool.py create mine --from main' % own.root.as_posix()
+    rows = [own.created_row(command),
+            own.result_row("Exit code 1\ncd: no such file or directory", is_error=True)]
+    assert own.code(PROBE, rows) == 2
 
 
 @pytest.mark.parametrize("command,background", [(LIVE_LANE_CHAIN, True), (LIVE_LANE_HEREDOC, False)],
@@ -833,10 +982,12 @@ def _take_retire_line(own, tmp_path):
 
 
 def test_take_reads_ownership_from_the_session_as_the_preview_does(own, preview, tmp_path):
-    preview(own.rows())  # plants this session's transcript proving the create
-    assert "retired: safe to delete" in _take_retire_line(own, tmp_path)
+    with same_state():
+        preview(own.rows())  # plants this session's transcript proving the create
+        assert "retired: safe to delete" in _take_retire_line(own, tmp_path)
     preview([])
-    assert "blocked" in _take_retire_line(own, tmp_path)
+    with same_state():
+        assert "blocked" in _take_retire_line(own, tmp_path)
 
 
 def test_a_deny_names_ownership_only_when_ownership_would_have_cleared_the_loss(own):

@@ -61,7 +61,8 @@ NotebookEdit(path), and Glob(path) rules never match", so only Read and Edit rul
 directory segment, such as src/**" matches "a directory named secrets at any depth"; "paths are normalized to POSIX form
 before matching" (`/c/Users/...`). Every path a brief names is tested, whether or not it exists on disk. A job's route is
 what `sidecar_fanout.py` would launch: a job with a `promptFile` or a `workdir` is a sidecar job (a fan-out jobs file), a
-job with `promptPath` and neither is a Workflow job (a `dispatch.js` args file). A Workflow job runs from the session's
+job with `promptPath` and neither is a Workflow job (a `dispatch.js` args file); a synthetic job with no brief file states
+its route as a bool `sidecar`. A Workflow job runs from the session's
 project root, so a relative rule anchors there; a sidecar job runs from its `workdir`, so it anchors there (the project
 root when it gives none). A hit names its anchor: `against project root` or `against workdir`. Facts only.
 
@@ -356,7 +357,10 @@ def _rule_hits(rule: tuple, target: str, cwd: Path, project: Path) -> bool:
 
 def _is_sidecar(job: dict) -> bool:
     """`sidecar_fanout.py` launches a job that names its brief `promptFile` or gives a `workdir`; a `dispatch.js` job
-    names `promptPath` and has no `workdir`, and runs in the session."""
+    names `promptPath` and has no `workdir`, and runs in the session. A reading with no job row states `sidecar` itself
+    (a bool); any other value falls through to the job's shape."""
+    if isinstance(job.get("sidecar"), bool):
+        return job["sidecar"]
     return isinstance(job.get("promptFile"), str) or (isinstance(job.get("workdir"), str) and bool(job["workdir"].strip()))
 
 
@@ -765,7 +769,7 @@ def fit_lines(size: dict) -> list:
     return out
 
 
-RESIDENT_KINDS = ("lens", "reviewer")  # a seat that must keep one subject resident; any other kind compacts and carries on
+RESIDENT_KINDS = ("reviewer",)  # a seat that must keep one subject resident; any other kind compacts and carries on
 
 
 def over_window_lines(size: dict) -> list:

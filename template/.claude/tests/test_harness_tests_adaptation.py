@@ -120,7 +120,7 @@ def main():
                       corpus("test_project_scan.py") == (".claude/commands", ".claude/skills")))
         cases.append(("proof_corpus leaves the built-in corpus table in force",
                       corpus("test_hook_state.py") == (".claude/hooks",)))
-        cases.append(("a proof_corpus entry that is not a list of directories is skipped with one stderr line",
+        cases.append(("a proof_corpus entry that is not a list of paths is skipped with one stderr line",
                       corpus("test_bad_corpus.py") == () and err.count("\n") == 1 and "test_bad_corpus.py" in err))
 
         # --- wrong-typed: proof_excluded is not a dict --------------------------------------

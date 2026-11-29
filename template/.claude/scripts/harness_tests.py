@@ -15,7 +15,8 @@ proof's input-changing commits. Its close {head, base, verdict, red} record gate
 head. `--range-start REV` closes the commits from REV to HEAD that the default branch already holds (the main check): REV is the base,
 ahead of the upstream and default-branch lookups, and nothing the default branch carries is subtracted. A ranged
 close runs every proof: a red stops no other retry, and a proof whose timeout repeats alone is a red no bisect
-runs on. `--also PROOF` adds a proof to a ranged close's selection and runs it once, with no retry. Close waits for
+runs on. `--also PROOF` adds a proof to a ranged close's selection and runs it once; only a red it showed on a
+crowded machine gets the alone retry. Close waits for
 this session's author/fold dispatches writing in its checkout unless --now, then proves the HEAD of that
 moment once; a later commit never restarts it, and a newer close supersedes it.
 Never-committed proofs absent at the compared revision run their
@@ -32,7 +33,8 @@ range (kept open in `growth_path()`, which a commit touching one of them reads) 
 missed reuse. It starts by removing orphaned `.tmp_*.json` writes from the shared stores' folder.
 
 Scoped and close runs reuse passes while every reached input remains unchanged, from any checkout of
-the repository (`passes_path`). Runners share
+the repository (`passes_path`). A proof with a `proof_shards` row takes that many lanes and runs one child per
+shard, side by side, so a slow proof's cases spread without a part file. Runners share
 HARNESS_MACHINE_SLOTS (unset: the recorded width, else 4) in machine_slots.py's shared pool. HARNESS_DEADLINE stops new proofs
 and leaves the run incomplete (exit 3). rules/harness_tooling.md owns cadence and RED-first work.
 """
@@ -76,7 +78,7 @@ sys.path.insert(0, os.path.join(_CLAUDE_DIR, "tools"))
 import adaptation  # noqa: E402
 import machine_slots as _slot_pool  # noqa: E402
 from _proof_runner import attempt as _attempt, authority as _authority, catalog as _catalog, \
-    evidence as _evidence  # noqa: E402
+    deadline as _proof_deadline, evidence as _evidence, excerpt as _excerpt  # noqa: E402
 
 _DEFAULT_STAMP = os.path.join(_CLAUDE_DIR, "logs", "harness_tests_stamp.json")
 STAMP_PATH = os.environ.get("HARNESS_TEST_STAMP") or _DEFAULT_STAMP
@@ -104,34 +106,26 @@ def _beside_stamp(override, name):
     return override or os.path.join(os.path.dirname(os.path.abspath(STAMP_PATH)), name)
 
 
-_COMMON_DIRS = {}  # {claude dir: its repository's common git dir} (`_shared_path`)
-
-
 def _shared_path(claude_dir, name):
-    """`harness_<name>` as every checkout of `claude_dir`'s repository shares it, under its common git dir;
-    beside the stamp when git cannot name that dir. The pass cache lives here because its rows key on input
-    bytes, so a pass recorded in one worktree holds in any other whose reached inputs match. The common dir is
-    asked of git once per process: no command moves its own checkout's git dir. An unanswered ask is not kept."""
-    common = _COMMON_DIRS.get(claude_dir) or (_git_run.soft_text(
-        ["-C", claude_dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], timeout=None) or "").strip()
-    if common:
-        _COMMON_DIRS[claude_dir] = common
-    return (os.path.join(common, "harness", name) if common
-            else os.path.join(os.path.dirname(os.path.abspath(_DEFAULT_STAMP)), "harness_" + name))
+    """`harness_<name>` as every checkout of `claude_dir`'s repository shares it (`_proof_deadline.shared_path`,
+    which the pytest bridge reads the durations through too). The pass cache lives there because its rows key on
+    input bytes, so a pass recorded in one worktree holds in any other whose reached inputs match."""
+    return _proof_deadline.shared_path(claude_dir, name)
 
 
-def _shared_or_beside(override, name):
-    """`override`, else the shared file while the stamp is at its default home, else beside an overridden
-    stamp (a proof's private run)."""
+def _shared_or_beside(override, name, claude_dir=None):
+    """`override`, else the file `claude_dir`'s repository shares while the stamp is at its default home, else
+    beside an overridden stamp (a proof's private run)."""
     if override:
         return override
     if os.path.normcase(os.path.abspath(STAMP_PATH)) == os.path.normcase(os.path.abspath(_DEFAULT_STAMP)):
-        return _shared_path(_CLAUDE_DIR, name)
+        return _shared_path(claude_dir or _CLAUDE_DIR, name)
     return _beside_stamp(None, "harness_" + name)
 
 
-def passes_path():
-    return _shared_or_beside(PASSES_PATH, "proof_passes.json")
+def passes_path(repo_root=None):
+    """The one-file store; `repo_root` names another repository's, never this runner's."""
+    return _shared_or_beside(PASSES_PATH, "proof_passes.json", repo_root and os.path.join(repo_root, ".claude"))
 
 
 def case_passes_path():
@@ -140,10 +134,10 @@ def case_passes_path():
     return base + "_cases" + ext
 
 
-def pass_store_dir():
+def pass_store_dir(repo_root=None):
     """The pass store: a folder with one file per proof (`_store_file`). `passes_path()` names the one-file store
     it replaced, which `_migrate_legacy_store` still moves in."""
-    return os.path.splitext(passes_path())[0]
+    return os.path.splitext(passes_path(repo_root))[0]
 
 
 def case_store_dir():
@@ -168,44 +162,28 @@ def growth_path():
 def durations_path():
     """Shared like the pass cache: a recorded duration admits a failing proof to its alone retry, and a
     checkout that only reused another checkout's pass records none."""
-    return _shared_or_beside(DURATIONS_PATH, "proof_durations.json")
+    return _shared_or_beside(DURATIONS_PATH, _proof_deadline.DURATIONS)
 
 
 _PROOF_EXTS, _PATTERNS = _catalog.PROOF_EXTS, _catalog.PATTERNS
-_TIMEOUT_SEC = 120
-# A proof's timeout is its last whole pass times `_LOAD_FACTOR` (never under the default). A
-# `proof_timeouts` entry in adaptation.json overrides it for the proof it names.
+_TIMEOUT_SEC = _proof_deadline.DEFAULT_TIMEOUT
+# The deadline these feed is `_proof_deadline.timeout_for`'s decision.
 _PROOF_TIMEOUTS = {}
-_LOAD_FACTOR = 3
+_LOAD_FACTOR = _proof_deadline.LOAD_FACTOR
 # The wall seconds a run's alone retries wait, in all, for a machine its pool reds found crowded to quiet.
 _ROOM_WAIT_S = 600
 
 
-def _recorded_time(path, known):
-    """A proof's recorded seconds: its last whole pass (`known`, the durations file's `__last_passes__` receipt),
-    else its fastest pass; None when it has neither. The last pass carries the load the proof meets; the
-    fastest, which growth reads, carries none."""
-    name = os.path.basename(path)
-    receipts = known.get("__last_passes__")
-    receipt = receipts.get(name) if isinstance(receipts, dict) else None
-    for recorded in (receipt.get("run_s") if isinstance(receipt, dict) else None, known.get(name)):
-        if isinstance(recorded, (int, float)) and not isinstance(recorded, bool) and recorded > 0:
-            return float(recorded)
-    return None
-
-
 def _timeout_for(path, known):
-    """A proof's timeout at recorded pace: its `proof_timeouts` cap, else the cap of the proof it is a part of
-    (`_part_main`), else `_LOAD_FACTOR` times its `_recorded_time` when that beats `_TIMEOUT_SEC`, else
-    `_TIMEOUT_SEC`. While the proof runs, the run's live pace (`attempt.LivePace`) stretches it."""
-    name = os.path.basename(path)
-    if name in _PROOF_TIMEOUTS:
-        return _PROOF_TIMEOUTS[name]
-    main = _part_main(path)
-    if main and os.path.basename(main) in _PROOF_TIMEOUTS:
-        return _PROOF_TIMEOUTS[os.path.basename(main)]
-    recorded = _recorded_time(path, known)
-    return max(_TIMEOUT_SEC, _LOAD_FACTOR * recorded) if recorded else _TIMEOUT_SEC
+    """A proof's base deadline: `_proof_deadline.timeout_for` over this runner's tables, the decision the pytest
+    bridge makes too. While the proof runs, the run's live pace (`_proof_deadline.LivePace`) stretches it."""
+    return _proof_deadline.timeout_for(path, _PROOF_TIMEOUTS, known, _TIMEOUT_SEC, _LOAD_FACTOR)
+
+
+def _known_durations():
+    """The recorded passes every deadline reads: the shared durations file, or nothing in a checkout with none."""
+    durations = durations_path()
+    return read_json_salvage(durations) if os.path.exists(durations) else {}
 
 
 def _retry_timeout(path, known, timed_out):
@@ -231,7 +209,7 @@ def _launch_options(path, root, behavior_root, cases, receipts, keyed, reusable)
 def _merge_adaptation_proof_config(claude_dir=_CLAUDE_DIR) -> None:
     """Merge `claude_dir`'s `adaptation.json` `proof_excluded` into `EXCLUDED`, `proof_heavy` into `HEAVY` and
     `proof_serial` into `SERIAL` and `proof_timeouts` into `_PROOF_TIMEOUTS`. A `proof_timeouts` value that is not a positive int is skipped with
-    one stderr line, as is a `proof_corpus` value that is not a list of directories; `proof_excluded` values are reasons and need no
+    one stderr line, as is a `proof_corpus` value that is not a list of paths; `proof_excluded` values are reasons and need no
     further validation. `proof_bindings` fills `PROOF_BINDINGS`; `proof_corpus` fills `PROOF_CORPUS`."""
     policy = _catalog.Policy.read_worktree(claude_dir)
     EXCLUDED.update(policy.excluded)
@@ -271,8 +249,8 @@ def _policy_from(claude_dir):
 # of the mention rule: a file every commit touches but that most proofs only name as a fixture.
 PROOF_BINDINGS = {}
 
-# {proof basename: directories it scans whole}, a project's own entries beside the catalog's `CORPUS`. A directory
-# outside .claude joins the close's sparse checkout, so a proof that reads project data finds it there.
+# {proof basename: paths it reads (`_catalog.in_corpus`)}, a project's own entries beside the catalog's `CORPUS`. A
+# folder outside .claude joins the close's sparse checkout, so a proof that reads project data finds it there.
 PROOF_CORPUS = {}
 
 
@@ -282,24 +260,6 @@ discover = _catalog.discover
 
 
 _DETAIL_LINES = 20
-
-
-def _detail_excerpt(detail):
-    """A proof's output as printed: its failure-marked lines above the tail, each with the deeper-indented
-    lines under it (the detail a case prints beside its FAIL), then the last `_DETAIL_LINES`."""
-    lines = detail.strip().splitlines()
-    head, tail = lines[:-_DETAIL_LINES], lines[-_DETAIL_LINES:]
-    kept, marked_indent = [], None
-    for line in head:
-        indent = len(line) - len(line.lstrip())
-        if FAILURE_LINE.search(line.strip()):
-            kept.append(line)
-            marked_indent = indent
-        elif marked_indent is not None and line.strip() and indent > marked_indent:
-            kept.append(line)
-        else:
-            marked_indent = None
-    return kept + tail
 
 
 # What `git rev-parse --local-env-vars` printed on git 2.x; used only when git cannot answer.
@@ -331,13 +291,14 @@ _chmod_and_retry = _attempt._chmod_and_retry
 
 
 def run_proof(path, timeout=None, root=None, *, behavior_cases=None, receipt_sink=None, reads_sink=None,
-              reuse_cases=None, stretch=None, typed=False):
+              reuse_cases=None, stretch=None, typed=False, shard=None, shards=None):
     """(status, seconds, detail), or the typed `AttemptResult` with `typed=True`. The timeout policy lives with
     the runner's proof tables, so it resolves here; everything else is `_proof_runner.attempt.run_proof`."""
     if timeout is None:
-        timeout = _PROOF_TIMEOUTS.get(os.path.basename(path), _TIMEOUT_SEC)
+        timeout = _timeout_for(path, _known_durations())
     return _attempt.run_proof(path, timeout, root, behavior_cases=behavior_cases, receipt_sink=receipt_sink,
-                              reads_sink=reads_sink, reuse_cases=reuse_cases, stretch=stretch, typed=typed)
+                              reads_sink=reads_sink, reuse_cases=reuse_cases, stretch=stretch, typed=typed,
+                              shard=shard, shards=shards)
 
 
 def _default_launch(job):
@@ -345,20 +306,23 @@ def _default_launch(job):
     intercepts the scheduler's calls."""
     return run_proof(job.proof, job.timeout, job.root, behavior_cases=job.behavior_cases,
                      receipt_sink=job.receipt_sink, reads_sink=job.reads_sink, reuse_cases=job.reuse_cases,
-                     stretch=job.stretch, typed=True)
+                     stretch=job.stretch, typed=True, shards=job.shards)
 
 
 def _run_context(options=None, *, root=None, stop=None, pace=None):
     """The one `RunContext` a run builds. The proof cwd resolves here, never at launch: a `--repo` run proves
-    that checkout, and a run with none proves the runner's own."""
+    that checkout, and a run with none proves the runner's own. A runner on an inherited lane (one a proof drives
+    over its fixture) judges no room: the CPU it would read is its parent's load, a wait for room spends the parent
+    proof's deadline, and `contended` would replace the verdict its caller asserts. Its parent judges the room."""
     proof_root = root or (options.root if options else None) or REPO_ROOT
     if stop is None and options is not None:
         stop = options.stop
+    inherited = _slot_pool.inherited()
     return _attempt.RunContext(
-        root=proof_root, deadline=_deadline, pace=pace or _attempt.LivePace(), take=_take_slots,
+        root=proof_root, deadline=_deadline, pace=pace or _proof_deadline.LivePace(), take=_take_slots,
         release=_slot_pool.release_all, slot_error=SlotStoreError, stop=stop, launch=_default_launch,
-        default_timeout=lambda proof: _PROOF_TIMEOUTS.get(os.path.basename(proof), _TIMEOUT_SEC),
-        inherited=_slot_pool.inherited(), room=_slot_pool.Room())
+        default_timeout=lambda proof: _timeout_for(proof, _known_durations()),
+        inherited=inherited, room=None if inherited else _slot_pool.Room())
 
 
 # Windows caps a command line at 32,767 characters. `status` and `ls-files` print a per-path union, so a
@@ -479,7 +443,6 @@ def _write_stamp(repo_root, run, passed, excluded_list, indeterminate=(), entrie
 
 _norm = _catalog.norm
 _named_for = _catalog.named_for
-_part_main = _catalog.part_main
 _behavior_plan = _catalog.behavior_plan
 
 
@@ -491,11 +454,14 @@ def _is_record(path):
     return path.endswith(".jsonl")
 
 
-def _open_catalog(repo_root, proofs=None):
-    view = _catalog.View.worktree(repo_root)
+def _open_catalog(repo_root, proofs=None, view=None):
+    """The catalog over `repo_root`; `view` shares one worktree listing with a caller that already holds it. Its
+    observed binding reads `repo_root`'s own pass store, so a fixture repository never sees this one's rows."""
+    view = view or _catalog.View.worktree(repo_root)
     policy = _catalog.Policy(EXCLUDED, HEAVY, SERIAL, PROOF_BINDINGS, PROOF_CORPUS)
     ids = None if proofs is None else [_norm(os.path.relpath(p, repo_root)) for p in proofs]
-    catalog = _catalog.Catalog.open(view, policy, proofs=ids)
+    catalog = _catalog.Catalog.open(view, policy, proofs=ids,
+                                    observed=lambda: _evidence.stored_reads(pass_store_dir(repo_root)))
     catalog.sources.parse_code = _code_text
     return catalog
 
@@ -516,8 +482,8 @@ def shipped_proofs(repo_root, tool):
     return shipped_proofs_by_tool(repo_root, [tool])[tool]
 
 
-def select_for(repo_root, touched, include_excluded=False, proofs=None):
-    return _open_catalog(repo_root, proofs).full_selection(touched, include_excluded, behavior=_behavior_plan)
+def select_for(repo_root, touched, include_excluded=False, proofs=None, view=None):
+    return _open_catalog(repo_root, proofs, view).full_selection(touched, include_excluded, behavior=_behavior_plan)
 
 
 def _recorded_passes(repo_root, bound, cache):
@@ -542,7 +508,7 @@ def _commit_selection(repo_root, touched, cache=None):
     is proven for these inputs; every other bound proof is left to a run this commit never makes."""
     if not touched:
         return [], []
-    bound = select_for(repo_root, touched)
+    bound = select_for(repo_root, touched, view=cache.view if cache else None)
     held = _recorded_passes(repo_root, bound, cache)
     return [p for p in bound if p in held], [p for p in bound if p not in held]
 
@@ -1013,12 +979,15 @@ _unpack_manifest = _evidence.unpack_manifest
 
 _RUNNER_SOURCE = os.path.abspath(__file__)
 _ATTEMPT_SOURCE = os.path.abspath(_attempt.__file__)
+_DEADLINE_SOURCE = os.path.abspath(_proof_deadline.__file__)
 # Where the launcher's local imports resolve: its own package and the hooks it may start.
 _LAUNCH_HELPER_ROOTS = (_SCRIPTS_DIR, os.path.join(_CLAUDE_DIR, "hooks"))
 # The runner code a proof's launch depends on: the timeout that bounds it, the launch keywords and the delegation
 # to the launcher. Scheduling (slots, order, width, progress, whether a failed run is retried alone, the live pace)
 # and the pass store's bookkeeping stay out: neither changes what a passing proof's run returns.
 _LAUNCH_POLICY = ("run_proof", "_timeout_for", "_retry_timeout", "_launch_options")
+# The deadline decision itself, which `_timeout_for` delegates to so the pytest bridge makes the same one.
+_LAUNCH_DEADLINE_POLICY = ("recorded_time", "timeout_for")
 
 
 def _interpreter():
@@ -1028,21 +997,25 @@ def _interpreter():
 
 def _launch_fingerprint():
     """The launch world every pass key holds: the launcher's implementation (`attempt`), the local helper it
-    imports and the recorders it installs, the interpreter, the runner's launch-policy code and the declared proof
-    policy (`_PROOF_TIMEOUTS`, `_TIMEOUT_SEC`, `_LOAD_FACTOR`). No checkout path, session id or proof name joins
-    it, so a pass recorded in one checkout holds in a compatible one. None when an input cannot be read."""
+    imports and the recorders it installs, the interpreter, the runner's launch-policy code, the deadline
+    decision that code delegates to (`_proof_deadline`) and the declared proof policy (`_PROOF_TIMEOUTS`, `_TIMEOUT_SEC`,
+    `_LOAD_FACTOR`). No checkout path, session id or proof name joins it, so a pass recorded in one checkout holds
+    in a compatible one. None when an input cannot be read."""
     try:
         with open(_RUNNER_SOURCE, encoding="utf-8") as fh:
             source = fh.read()
+        with open(_DEADLINE_SOURCE, encoding="utf-8") as fh:
+            deadline_source = fh.read()
     except (OSError, UnicodeDecodeError):
         return None
     policy = _evidence.launch_policy(source, _LAUNCH_POLICY)
-    if policy is None:
+    deadline_policy = _evidence.launch_policy(deadline_source, _LAUNCH_DEADLINE_POLICY)
+    if policy is None or deadline_policy is None:
         return None
     return _evidence.launch_key(
         _ATTEMPT_SOURCE, _LAUNCH_HELPER_ROOTS,
         [os.path.join(_RECORDER_DIR, "sitecustomize.py"), _NODE_RECORDER], _interpreter(),
-        [policy, sorted(_PROOF_TIMEOUTS.items()), _TIMEOUT_SEC, _LOAD_FACTOR])
+        [policy, deadline_policy, sorted(_PROOF_TIMEOUTS.items()), _TIMEOUT_SEC, _LOAD_FACTOR])
 
 
 class _PassCache(_evidence.Reach):
@@ -1306,24 +1279,26 @@ class _PassCache(_evidence.Reach):
     def _objects_state(self, objects, memo):
         """What a key holds of the pinned `objects` (`_pinned_objects`): each id's `cat-file --batch-check` line, or
         None when its repository cannot be opened. An id fixes what git prints of it, so only an object that has
-        gone changes the answer."""
-        wanted = tuple(sorted(objects))
-        if ("objects", wanted) not in memo:
-            by_folder, state = {}, []
-            for entry in wanted:
-                sha, _, folder = entry.partition(" ")
-                by_folder.setdefault(folder, []).append(sha)
-            env = {k: None for k in GIT_REPO_ENV}
-            for folder, ids in sorted(by_folder.items()):
-                try:
-                    result = _git_run.run(["-C", folder, "cat-file", "--batch-check"],
-                                          input=("\n".join(ids) + "\n").encode("utf-8"), env=env, timeout=None)
-                    lines = result.stdout.decode("utf-8", "replace").splitlines() if result.returncode == 0 else []
-                except OSError:
-                    lines = []
-                state += [[sha, lines[i] if i < len(lines) else None] for i, sha in enumerate(ids)]
-            memo["objects", wanted] = state
-        return memo["objects", wanted]
+        gone changes the answer; each id is remembered on its own, so a later proof or case naming it again asks
+        git nothing."""
+        wanted = sorted(objects)
+        missing = [entry for entry in wanted if ("object", entry) not in memo]
+        by_folder = {}
+        for entry in missing:
+            sha, _, folder = entry.partition(" ")
+            by_folder.setdefault(folder, []).append(sha)
+        env = {k: None for k in GIT_REPO_ENV}
+        for folder, ids in sorted(by_folder.items()):
+            try:
+                result = _git_run.run(["-C", folder, "cat-file", "--batch-check"],
+                                      input=("\n".join(ids) + "\n").encode("utf-8"), env=env, timeout=None)
+                lines = result.stdout.decode("utf-8", "replace").splitlines() if result.returncode == 0 else []
+            except OSError:
+                lines = []
+            for i, sha in enumerate(ids):
+                memo["object", sha + " " + folder] = lines[i] if i < len(lines) else None
+        return [[entry.partition(" ")[0], memo["object", entry]]
+                for entry in sorted(wanted, key=lambda entry: entry.partition(" ")[2])]
 
     def _git_scope(self, argv, tokens, cwd, inside, resolved=None):
         """What one git process can observe of this checkout's repository: None when it runs elsewhere, `""`
@@ -2471,8 +2446,8 @@ class RunOptions(NamedTuple):
     one: queued proofs and retries skip while already running proofs drain and cache their passes. `red` is
     the `RedRule` a confirmation that failed alone is judged by: `always_red()` (the default) ends the
     confirmations, `never_red()` runs them all, `judge()` decides from the red set. `no_retry` names proofs
-    that run once, in the pool, with no timeout or alone retry: the close's `--also` proofs, whose hangs
-    would otherwise cost a serial timeout each."""
+    that run once, in the pool, with no timeout or alone retry unless they failed crowded: the close's `--also`
+    proofs, whose hangs would otherwise cost a serial timeout each."""
     cache: object = None
     root: object = None
     mode: object = None
@@ -2496,7 +2471,7 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
     unless a reached input moved since its key was taken. A Python proof the cache cannot reuse whole
     skips the `_case_pool` cases whose own pass rows hold; its pass then rests on their recorded reads
     too, and its time, which covers only some cases, is not recorded as the proof's duration.
-    Each passing proof feeds the run's live pace (`attempt.LivePace`), which stretches every running proof's deadline.
+    Each passing proof feeds the run's live pace (`_proof_deadline.LivePace`), which stretches every running proof's deadline.
     After releasing the initial `SERIAL` hold, confirm failures in a pool of the same width, each taking its
     own lane as a pool proof did. Only an assertion confirmation runs one at a time, and only where the latch can
     fire: it can fail alone, and when `options.red` may agree that makes the run red, the order is what stops
@@ -2508,7 +2483,7 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
     Assertion failures retry first, shortest recorded first. Once a confirmation fails and `options.red`
     agrees it makes the run red, no later confirmation runs.
     A pool red that ran while the machine's CPU was saturated (`_crowded`) is the exception: its failure may be
-    the load's, so it retries whatever the run's state, after waiting up to `_ROOM_WAIT_S` for the machine to quiet.
+    the load's, so it retries whatever the run's state, after waiting for the machine to quiet, up to `_ROOM_WAIT_S` and never past `HARNESS_DEADLINE`.
     A proof that fails again alone while crowded is `contended` (exit 2, never FAIL, never a pass). A proof that
     fails with room stays FAIL. Unconfirmed timeouts are `skipped`;
     unconfirmed assertions keep their first failure and gain a note. A proof in `options.no_retry`
@@ -2520,7 +2495,7 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
     it was reused) and the row is appended to `harness_runs.json`."""
     start = time.time()
     phases = {}
-    ctx = options.ctx if options.ctx is not None else _run_context(options, pace=_attempt.LivePace())
+    ctx = options.ctx if options.ctx is not None else _run_context(options, pace=_proof_deadline.LivePace())
     run_pace = ctx.pace
     run_pace.reset()
     cache, root, mode = options.cache, options.root, options.mode
@@ -2528,8 +2503,7 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
     plan = _behavior_plan(behavior_root, [_norm(os.path.relpath(p, behavior_root)) for p in selected])
     cases = {p: plan.get('cases', {}).get(_norm(os.path.relpath(p, behavior_root)), []) for p in selected}
     observations = {p: [] for p in selected}
-    durations = durations_path()
-    known = read_json_salvage(durations) if os.path.exists(durations) else {}
+    known = _known_durations()
     keys = {}
     deadline = _deadline()
     reused = set()
@@ -2636,7 +2610,7 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
         recorded seconds the unfinished proofs need at this pool width, and the pace: elapsed over the
         recorded time of the proofs that ran, so a reader sees whether the run keeps its recorded schedule."""
         if result[0] == "pass" and path not in reused and path not in partial:
-            run_pace.observe(result[1], _recorded_time(path, known))
+            run_pace.observe(result[1], _proof_deadline.recorded_time(path, known))
         with done_lock:
             done["n"] += 1
             done["left"] -= expected(path)
@@ -2689,11 +2663,15 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
 
     def wait_for_room(path, first):
         """Before the alone retry of a pool red that ran crowded: wait for the machine to quiet, within the phase's
-        `_ROOM_WAIT_S`, so the retry runs where its verdict means something. Past that budget it runs at once."""
+        `_ROOM_WAIT_S` and the run's `HARNESS_DEADLINE`, so the retry runs where its verdict means something. Past
+        either it runs at once, and a retry the deadline refuses is `skipped`."""
         with retry_lock:
             if not room_until:
                 room_until.append(time.time() + _ROOM_WAIT_S)
             left = room_until[0] - time.time()
+        stop = _deadline()
+        if stop is not None:
+            left = min(left, stop - time.time())
         if ctx.room is None or left <= 0:
             return
         _progress("%s ran with the machine %d%% busy; waiting up to %ds for room before its alone retry"
@@ -2724,6 +2702,10 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
                      _last_line(results[path][2])))
         if crowded:
             wait_for_room(path, first)
+        if cases[path]:
+            # A behavior proof's retry is the one whose receipts count: the failed attempt's partial case evidence
+            # must not be recorded beside a retry that passes.
+            observations[path].clear()
         again = attempt(path, _retry_timeout(path, known, timed_out))
         if crowded and again.status == "fail" and _crowded(again):
             again = _contended(first, again)
@@ -2750,10 +2732,12 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
             results[path] = progressed(path, attempt(path, _timeout_for(path, known)))
         phases["serial"] = time.time() - phase_start
     pool_s = time.time() - start
-    # Try the likely reds first: assertion failures before timeouts, shortest recorded first.
-    retrying[:] = sorted((p for p in selected if not cases[p] and results[p][0] == "fail"
+    # Try the likely reds first: assertion failures before timeouts, shortest recorded first. A proof that ran
+    # crowded gets its alone retry on every path that ran it: a behavior-case proof and a close's `--also` proof
+    # included, since a crowded red is not a verdict wherever it ran.
+    retrying[:] = sorted((p for p in selected if results[p][0] == "fail"
                           and (os.path.basename(p) in known or _timed_out(results[p]) or _crowded(results[p]))
-                          and p not in no_retry),
+                          and (_crowded(results[p]) or (not cases[p] and p not in no_retry))),
                          key=lambda p: (_timed_out(results[p]), expected(p)))
     # A confirmation takes its own lane as a pool proof did, and the batch that starved it has ended. They run
     # at the pool's width except where the latch can fire: only an assertion confirmation can fail alone and, under
@@ -2798,7 +2782,7 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
         if verbose or status != "pass":
             print("%s %.1fs %s" % (label[status], elapsed, path))
         if detail:
-            for line in _detail_excerpt(detail):
+            for line in _excerpt.excerpt(detail, _DETAIL_LINES, lead=1 if _timed_out(result) else 0, nested=True):
                 print("    | " + line)
         if status == "pass":
             passed += 1
@@ -2962,7 +2946,9 @@ def _failure_lines(detail, root=None):
 
 def _is_pre_existing(worktree_detail, head_detail, worktree_root=None, head_root=None):
     """True when the worktree's failure lines are non-empty and all appear at HEAD. An output with no
-    failure line (a count, a timeout) never excuses."""
+    failure line (a count, a timeout) never excuses, nor does a timeout whose captured output carries failure lines."""
+    if _timeout_detail(worktree_detail):
+        return False
     failures = _failure_lines(worktree_detail, worktree_root)
     return bool(failures) and failures <= _failure_lines(head_detail, head_root)
 
@@ -3032,7 +3018,7 @@ def _revision_checkout(repo_root, rev, proofs=()):
         if result.returncode != 0:
             raise RuntimeError("git worktree add failed: %s%s"
                                % (result.stderr.decode("utf-8", "replace").strip(), _admin_gaps(repo_root)))
-        corpus = sorted({_norm(d).strip("/") for dirs in PROOF_CORPUS.values() for d in dirs
+        corpus = sorted({_catalog.corpus_folder(_norm(d)).strip("/") for dirs in PROOF_CORPUS.values() for d in dirs
                          if not _norm(d).startswith(".claude")} - {""})
         git("sparse-checkout", "set", "--cone", ".claude", *corpus)
         git("checkout", "-q", "-f", "--detach", rev)
@@ -3137,8 +3123,7 @@ def _progress(message):
 def _selection_estimate(selected):
     """The close's pre-run line: how many proofs it selected and the recorded seconds they need at this pool
     width, before pass reuse. A proof with no recorded time is unknown, named as such, never counted as zero."""
-    durations = durations_path()
-    known = read_json_salvage(durations) if os.path.exists(durations) else {}
+    known = _known_durations()
     timed = [known[os.path.basename(p)] for p in selected
              if isinstance(known.get(os.path.basename(p)), (int, float))]
     return "close: %d selected proof(s), ~%ds at recorded times on %d job(s), %d with no recorded time (unknown)" % (
@@ -3919,14 +3904,15 @@ def main(argv=None):
         return run_close(args.repo, args.range_start or args.base, args.verbose, now=args.now,
                          ranged=bool(args.range_start), also=args.also or (), **extra)
     if args.proofs_for_paths:
-        selected = select_for(args.repo, args.proofs_for_paths)
+        cache = _pass_cache(args.repo, args.proofs_for_paths)
+        selected = select_for(args.repo, args.proofs_for_paths, view=cache.view if cache else None)
         if not selected:
             print("harness_tests: no proof selected for %s" % ", ".join(args.proofs_for_paths))
             return 1
         statuses = {}
         passed, failed, indeterminate, elapsed_total = _run_selected(
             selected, verbose=True, statuses=statuses,
-            options=RunOptions(_pass_cache(args.repo, selected), root=args.repo, repo=args.repo, mode="proofs-for",
+            options=RunOptions(cache, root=args.repo, repo=args.repo, mode="proofs-for",
                                paths=args.proofs_for_paths, behavior_out=args.behavior_report))
         reduction = _authority.reduce_statuses(selected, statuses)
         skipped = reduction.skipped

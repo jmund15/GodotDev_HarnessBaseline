@@ -31,9 +31,9 @@ console window; it is 0 elsewhere.
 
 On Windows, the `git` PATH finds first may be Git for Windows' launcher (`cmd\\git.exe`, `bin\\git.exe`; a pwsh
 runner's PATH holds only `cmd`), which prepends `mingw64\\bin`, `usr\\bin` and `$HOME\\bin` to PATH, sets MSYSTEM
-and spawns `mingw64\\bin\\git.exe`: one more process per call, 1.8-2.8x a direct spawn. A read in `_READS`
-spawns that binary itself with that environment, so git and every program it starts see what they would through
-the launcher (`tests/test_git_run.py` compares both live). Everything else keeps the launcher.
+and spawns `mingw64\\bin\\git.exe`: one more process per call, 1.8-2.8x a direct spawn. Every call, read or write,
+spawns that binary itself with that environment, so git and every program it starts (a hook, filter, alias or
+credential helper) sees what it would through the launcher (`tests/test_git_run.py` compares a hook's view live).
 """
 import os
 import shutil
@@ -117,33 +117,7 @@ def remaining(default):
 
 
 _WINDOWS = os.name == "nt"
-# Builtins that update no ref and take no alias (git ignores an alias named like a builtin), so the launcher adds
-# nothing to them but its environment. A value names the only tokens that may follow the builtin ("" for none).
-_ANY = None
-_READS = {"rev-parse": _ANY, "cat-file": _ANY, "hash-object": _ANY, "ls-files": _ANY, "ls-tree": _ANY,
-          "status": _ANY, "diff": _ANY, "for-each-ref": _ANY, "merge-base": _ANY, "rev-list": _ANY, "show": _ANY,
-          "log": _ANY, "blame": _ANY, "cherry": _ANY, "patch-id": _ANY, "check-ignore": _ANY,
-          "worktree": frozenset({"list"}), "remote": frozenset({"", "-v", "get-url"})}
-_GLOBAL_VALUED = frozenset({"-C", "-c", "--git-dir", "--work-tree"})
-_GLOBAL_FLAGS = frozenset({"--no-optional-locks", "--literal-pathspecs", "--no-pager", "-P", "--no-replace-objects"})
 _launchers = {}
-
-
-def _is_read(argv):
-    """Whether `argv` (after `git`) runs a `_READS` row; an unknown global option before the builtin says no."""
-    i = 0
-    while i < len(argv):
-        tok = argv[i]
-        if tok in _GLOBAL_VALUED:
-            i += 2
-        elif tok in _GLOBAL_FLAGS or tok.split("=", 1)[0] in _GLOBAL_VALUED and "=" in tok:
-            i += 1
-        else:
-            if tok not in _READS:
-                return False
-            follow = _READS[tok]
-            return follow is _ANY or (argv[i + 1] if i + 1 < len(argv) else "") in follow
-    return False
 
 
 def _launcher_root(path_value):
@@ -176,7 +150,7 @@ def run(args, *, cwd=None, env=None, input=None, timeout=30, prefix=(), optional
     if timeout is None:
         env = {"GIT_HTTP_LOW_SPEED_LIMIT": "1", "GIT_HTTP_LOW_SPEED_TIME": str(STALL_SECONDS), **(env or {})}
     executable, child_env = None, git_environ(env)
-    root = _launcher_root(os.environ.get("PATH", "")) if _WINDOWS and _is_read(argv[1:]) else None
+    root = _launcher_root(os.environ.get("PATH", "")) if _WINDOWS else None
     if root:
         executable = os.path.join(root, "mingw64", "bin", "git.exe")
         child_env = _launcher_env(os.environ if child_env is None else child_env, root)

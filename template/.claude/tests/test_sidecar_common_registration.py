@@ -20,6 +20,7 @@ CLAUDE = Path(__file__).resolve().parents[1]
 ROOT = CLAUDE.parent
 sys.path[:0] = [str(CLAUDE / 'hooks'), str(CLAUDE / 'tools'), str(CLAUDE / 'tests')]
 import _git_fixture
+import _hook_call
 import _mcp_plant
 import _transport_fixture
 import sidecar_launch
@@ -46,10 +47,11 @@ class LaunchFixture(unittest.TestCase):
         self.work = Path(self.tmp.name)
         self.sid = str(uuid.uuid4())
         self.state = self.work / 'state' / (self.sid[:8] + '.json')
-        # The dispatch doctrine check is not under test: the ladder is read and the orchestration skill loaded.
+        # The dispatch doctrine check is not under test: the ladder is read and the orchestration skill loaded,
+        # as a live session records them, for the project dir each case runs with.
         self.state.parent.mkdir(parents=True)
-        self.state.write_text(json.dumps({'model_ladder_ready': True, 'fired_since_compaction': {
-            'skill_in_context:orchestration': True}}), encoding='utf-8')
+        _hook_call.arm_doctrine(self.sid, self.state.parent, root=str(ROOT))
+        _hook_call.arm_doctrine(self.sid, self.state.parent, root=str(self.work), skill=False)
         self.calls = self.work / 'checks.jsonl'
         registry = json.loads((CLAUDE / 'reference/external_models.json').read_text(encoding='utf-8'))
         row = next(row for row in registry['models'] if row.get('transport') == 'codex' and 'fanout' in row.get('roles', []))
@@ -314,19 +316,11 @@ class Registration(LaunchFixture):
         self.assertEqual(self.counts(), {'tier': 1, 'preflight': 1})
 
 
-PARTS = 2
-
-
-def main(part=1):
-    """Run this part's share of the cases, round-robin; `test_sidecar_common_registration_part2.py` runs the other.
-    One file would run its launches one after another whenever the machine has no free lane (each launch spends
-    seconds on Python starts), so the shard stays: it is what gives
-    the second half its own lane."""
+def main():
+    """Every case, or this shard's share when the pool selected one. Its launches each spend seconds on Python
+    starts, so its `proof_shards` row gives the halves their own lane."""
     from _case_pool import run_cases, unittest_cases
-    for n in range(2, PARTS + 1):
-        name = 'test_sidecar_common_registration_part%d.py' % n
-        assert (CLAUDE / 'tests' / name).is_file(), 'missing part file ' + name
-    return run_cases(unittest_cases(Registration)[part - 1::PARTS])
+    return run_cases(unittest_cases(Registration))
 
 
 if __name__ == '__main__':

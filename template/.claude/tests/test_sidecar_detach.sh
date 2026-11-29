@@ -425,16 +425,19 @@ fi
 echo
 # --- 14. a detached launch releases the caller's output pipe ----------------------------------
 # A held pipe returns only once the 12 s job has ended and written its exit file; the order, not the
-# seconds, is the proof, so machine load cannot fail it.
+# seconds, is the proof, so machine load cannot fail it. The job is alive at the return (a spawn that never
+# ran has no exit file either); that it then runs to its exit file is case 6's decision, so the cleanup
+# stops it here instead of waiting out its sleep.
 REC14="$WORK/case14.record.json"
 FAKE_SLEEP=12 run_launcher out14 err14 rc14 -X -R "$REC14"
 c14_done_at_return=$( [ -e "${REC14}.exit" ] && echo yes || echo no )
 c14_pid="$(printf '%s\n' "$out14" | sed -n 's/^DETACHED pid=//p')"
 [ -n "$c14_pid" ] && record_owned_pid "$c14_pid"
-if [ "$rc14" = "0" ] && [ -n "$c14_pid" ] && [ "$c14_done_at_return" = no ] && poll_until 60 "${REC14}.exit"; then
+c14_alive=$( [ -n "$c14_pid" ] && kill -0 "$c14_pid" 2>/dev/null && echo yes || echo no )
+if [ "$rc14" = "0" ] && [ -n "$c14_pid" ] && [ "$c14_done_at_return" = no ] && [ "$c14_alive" = yes ]; then
   pass "14 detached launch returned while its 12 s job still ran"
 else
-  fail "14 detached launch releases the caller's pipe" "rc=$rc14 (want 0)" "job ended before the launch returned=$c14_done_at_return (want no)" "DETACHED pid=${c14_pid:-none}" "exit file present=$( [ -e "${REC14}.exit" ] && echo yes || echo no )"
+  fail "14 detached launch releases the caller's pipe" "rc=$rc14 (want 0)" "job ended before the launch returned=$c14_done_at_return (want no)" "DETACHED pid=${c14_pid:-none}" "job alive at the return=$c14_alive (want yes)"
 fi
 
 # --- 15. the atomic detached claim has a Windows identity on its first line ------------------

@@ -5,9 +5,15 @@ whose pattern names a shell operator and on `str.split` of a literal `&&`, `|` o
 build text and stay allowed.
 """
 import ast
+import sys
 from pathlib import Path
 
+import pytest
+
 HOOKS = Path(__file__).resolve().parent.parent / "hooks"
+sys.path.insert(0, str(HOOKS))
+
+from _shell_lex import lex, walk  # noqa: E402
 OWNER = "_shell_lex.py"
 # hook name -> why it still parses shell text itself; empty when every hook reads through the lexer. The loss floor
 # (dangerous_shell_guard, kill_guard, _git_commit, _delete_rule, _own_worktree, _shell_writes, _command_text) reads
@@ -104,3 +110,40 @@ def test_allow_list_names_live_files_that_still_offend():
     for name in ALLOWED:
         path = HOOKS / (name + ".py")
         assert not path.exists() or parsers(path.read_text(encoding="utf-8")), f"{name} is clean: drop it from ALLOWED"
+
+
+# bash 5.3 runs `${ cmd; }` and `${| cmd; }` in the current shell. The lexer records each as a Substitution with
+# `current` set, and its body is the text between the opener and the closing brace.
+CURRENT_BODIES = [
+    ("X=${ cd /; }", [(" cd /; ", True)]),
+    ("echo ${| rm -rf src; }", [(" rm -rf src; ", True)]),
+    ('echo "${ rm -rf src; }"', [(" rm -rf src; ", True)]),
+    ("X=${\n cd /; }", [("\n cd /; ", True)]),
+    ("cat <<EOF\n${ rm -rf src; }\nEOF", [(" rm -rf src; ", True)]),
+    ("echo ${X:-${ rm -rf src; }}", [(" rm -rf src; ", True)]),
+    ("echo ${ echo $(rm x); }", [(" echo $(rm x); ", True)]),
+    ("echo ${ echo \"}\"; }", [(' echo "}"; ', True)]),
+]
+# Every other brace stays what it was: a parameter expansion records only the bodies in its words, a brace group is no
+# substitution, and `$( )` stays a body that does not run in the current shell.
+ORDINARY_BRACES = [
+    ("echo ${X}", []), ("echo ${X:-y}", []), ("echo ${#X}", []), ("echo ${!X}", []), ("echo ${X/a/b}", []),
+    ("echo ${X@Q}", []), ('echo "${X}"', []), ("echo ${}", []), ("echo ${X:- }", []), ("{ echo hi; }", []),
+    ("echo ${X:-$(echo a)}", [("echo a", False)]), ('echo "${X:-$(echo a)}"', [("echo a", False)]),
+    ("echo $(echo a)", [("echo a", False)]), ("echo `echo a`", [("echo a", False)]),
+    ("cat <<EOF\n${X:-$(echo a)}\nEOF", [("echo a", False)]),
+]
+
+
+def _recorded(command):
+    return [(sub.body, sub.current) for segment in lex(command) for sub in segment.substitutions]
+
+
+@pytest.mark.parametrize("command, expected", CURRENT_BODIES + ORDINARY_BRACES)
+def test_the_lexer_records_a_current_shell_body_and_no_other_brace(command, expected):
+    assert _recorded(command) == expected
+
+
+def test_a_nested_current_shell_body_is_a_body_of_the_one_around_it():
+    texts = [text.strip() for _kind, text, _segments, depth in walk("echo ${ echo ${| cd /; }; }") if depth]
+    assert texts == ["echo ${| cd /; };", "cd /;"]

@@ -54,6 +54,9 @@ for line in pathlib.Path(os.environ["TEST_AGY_STREAM"]).read_text(encoding="utf-
         event["init"]["model"] = model
     print(json.dumps(event), flush=True)
 time.sleep(float(os.environ.get("TEST_AGY_LINGER", "0")))
+marker = os.environ.get("TEST_AGY_LINGERED")
+if marker:
+    pathlib.Path(marker).write_text("exited", encoding="utf-8")
 sys.exit(int(os.environ.get("TEST_AGY_EXIT", "0")))
 '''
 
@@ -187,6 +190,50 @@ class AntigravitySeat(unittest.TestCase):
         run = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]
         self.assertIn("[delegate rails", run["stdin"])
 
+    def test_full_disclosure_on_another_root_loads_whole_claude_chain_with_imports(self):
+        # A bare cell (no local CLAUDE.md) falls back to the launcher's .claude/ chain, loading CLAUDE.md and all @-imports.
+        got, _record = self.run_job(kind="judge")
+        self.assertEqual(got.returncode, 0, got.stderr[-800:])
+        run = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]
+        claude = ROOT / ".claude"
+        root_text = (claude / "CLAUDE.md").read_text(encoding="utf-8")
+        imports = [line[1:].strip() for line in root_text.splitlines() if line.startswith("@")]
+        expected_chain = [root_text] + [(claude / rel).read_text(encoding="utf-8")
+                                      for rel in imports if (claude / rel).is_file()]
+        pos = -1
+        for chunk in expected_chain:
+            nxt = run["stdin"].find(chunk, pos + 1)
+            self.assertNotEqual(nxt, -1, "missing or out-of-order chain file in stdin")
+            pos = nxt
+
+        # Another root with its own .claude/CLAUDE.md (without CLAUDE.core.md so agy_workspace skips it)
+        # loads its own whole chain with @ expansion, including nested and subdirectory imports.
+        other = self.work / "other_root"
+        (other / ".claude" / "sub").mkdir(parents=True)
+        (other / ".claude" / "CLAUDE.md").write_text("@layer_one.md\n@sub/layer_two.md\n# OTHER-ROOT-MAIN\n",
+                                                     encoding="utf-8", newline="\n")
+        (other / ".claude" / "layer_one.md").write_text("@nested_leaf.md\nOTHER-LAYER-ONE\n",
+                                                        encoding="utf-8", newline="\n")
+        (other / ".claude" / "nested_leaf.md").write_text("OTHER-NESTED-LEAF\n",
+                                                          encoding="utf-8", newline="\n")
+        (other / ".claude" / "sub" / "layer_two.md").write_text("OTHER-LAYER-TWO\n",
+                                                                encoding="utf-8", newline="\n")
+        got2, _record2 = self.run_job(kind="judge", workdir=other)
+        self.assertEqual(got2.returncode, 0, got2.stderr[-800:])
+        run2 = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]
+        pos = -1
+        for marker in ("# OTHER-ROOT-MAIN", "OTHER-LAYER-ONE", "OTHER-NESTED-LEAF", "OTHER-LAYER-TWO"):
+            nxt = run2["stdin"].find(marker, pos + 1)
+            self.assertNotEqual(nxt, -1, f"missing or out-of-order {marker} in stdin")
+            pos = nxt
+        self.assertNotIn("Development Guidelines", run2["stdin"])
+
+        # Non-full disclosure on another root loads no CLAUDE chain.
+        got3, _record3 = self.run_job(kind="arm", extra=("-D", "pointer", "-t", "Read,Glob,Grep"), workdir=other)
+        self.assertEqual(got3.returncode, 0, got3.stderr[-800:])
+        run3 = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]
+        self.assertNotIn("OTHER-ROOT-MAIN", run3["stdin"])
+
     def test_an_ungoverned_tool_stops_the_run_and_exits_nonzero(self):
         start = time.time()
         got, _record = self.run_job(env=dict(self.env, TEST_AGY_STREAM=str(FIX / "deny_probe.jsonl"),
@@ -223,6 +270,29 @@ class AntigravitySeat(unittest.TestCase):
         got, record = self.run_job(env=dict(self.env, TEST_AGY_EXIT="3"))
         self.assertEqual(got.returncode, 1, got.stdout[-800:] + got.stderr[-1500:])
         self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["exitCode"], 1)
+
+    def test_a_terminal_error_step_ends_the_launch_when_agy_then_stays_silent(self):
+        # Captured 2026-11-28 (wl-stall): the stream ended with an error_message step, agy went silent,
+        # and the launch waited 88 minutes with no record. The error step is the agent's own end; the
+        # marker the stub writes only after its whole linger proves the launch did not wait it out.
+        linger_marker = self.work / "agy_lingered"
+        got, record = self.run_job(env=dict(self.env, TEST_AGY_STREAM=str(FIX / "error_stall.jsonl"),
+                                           TEST_AGY_LINGER="60", TEST_AGY_LINGERED=str(linger_marker),
+                                           SIDECAR_RESULT_GRACE_SEC="2"))
+        self.assertNotEqual(got.returncode, 0, got.stdout[-800:] + got.stderr[-1500:])
+        self.assertTrue(record.exists(), got.stderr[-1500:])
+        self.assertFalse(linger_marker.exists(), "agy ran to its own exit; the launch did not end at the error step")
+        data = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual(data["stopReason"], "terminal-error-step")
+        self.assertEqual(data["exitCode"], 1)
+
+    def test_a_terminal_error_step_then_exit_ends_the_launch_with_a_record(self):
+        got, record = self.run_job(env=dict(self.env, TEST_AGY_STREAM=str(FIX / "error_stall.jsonl")))
+        self.assertNotEqual(got.returncode, 0, got.stdout[-800:] + got.stderr[-1500:])
+        self.assertTrue(record.exists(), got.stderr[-1500:])
+        data = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual(data["stopReason"], "terminal-error-step")
+        self.assertEqual(data["exitCode"], 1)
 
     def test_a_scout_in_the_own_checkout_runs_there_with_the_shell(self):
         got, _record = self.run_job(workdir=ROOT)

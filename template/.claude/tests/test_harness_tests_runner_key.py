@@ -2,7 +2,8 @@
 
 A pass is keyed on the world its proof ran in: the child launcher's implementation (`_proof_runner/attempt.py`),
 the local helper that launcher imports, the recorders it installs, the interpreter, the runner's launch-policy
-functions (`run_proof`, `_timeout_for`, `_retry_timeout`, `_launch_options`) and the declared proof policy
+functions (`run_proof`, `_timeout_for`, `_retry_timeout`, `_launch_options`), the deadline decision `_timeout_for`
+delegates to (`_proof_runner/deadline.py`'s `recorded_time` and `timeout_for`) and the declared proof policy
 (`_PROOF_TIMEOUTS`, `_TIMEOUT_SEC`, `_LOAD_FACTOR`). An edit to any of them reruns every recorded pass; an
 edit to scheduling, the close, the pass store or reporting keeps the pass. No checkout path or session id
 joins the key, so a pass recorded in one checkout holds in a compatible one. A key-version change costs one
@@ -30,10 +31,13 @@ FAILS = []
 TOTAL = 0
 RUNNER = os.path.join(_SCRIPTS_DIR, "harness_tests.py")
 ATTEMPT = os.path.join(_SCRIPTS_DIR, "_proof_runner", "attempt.py")
+DEADLINE = os.path.join(_SCRIPTS_DIR, "_proof_runner", "deadline.py")
 with open(RUNNER, encoding="utf-8") as _fh:
     SOURCE = _fh.read()
 with open(ATTEMPT, encoding="utf-8") as _fh:
     ATTEMPT_SOURCE = _fh.read()
+with open(DEADLINE, encoding="utf-8") as _fh:
+    DEADLINE_SOURCE = _fh.read()
 TMP = tempfile.mkdtemp(prefix="harnessrunnerkey_")
 
 
@@ -173,6 +177,14 @@ def case_an_edit_the_launch_world_depends_on_changes_the_key():
     for func in ("run_proof", "_timeout_for", "_retry_timeout", "_launch_options"):
         with patched(_RUNNER_SOURCE=write(insert_into(SOURCE, func, "_edited = 0"))):
             check("an edit to the launch policy's %s changes the key" % func, base is not None and fingerprint() != base)
+    # `_timeout_for` only delegates: the deadline decision itself is the module it delegates to.
+    for func in ("recorded_time", "timeout_for"):
+        with patched(_DEADLINE_SOURCE=write(insert_into(DEADLINE_SOURCE, func, "_edited = 0"))):
+            check("an edit to the deadline decision's %s changes the key" % func,
+                  base is not None and fingerprint() != base)
+    with patched(_DEADLINE_SOURCE=write(insert_into(DEADLINE_SOURCE, "LivePace", "_edited = 0"))):
+        check("an edit to the run's pace keeps the key (a scheduling decision)",
+              base is not None and fingerprint() == base)
     for name, value in (("_TIMEOUT_SEC", harness_tests._TIMEOUT_SEC + 1),
                         ("_LOAD_FACTOR", harness_tests._LOAD_FACTOR + 1)):
         with patched(**{name: value}):
@@ -190,7 +202,7 @@ def case_an_edit_elsewhere_keeps_the_pass():
     edits = {
         "the close (run_close)": insert_into(SOURCE, "run_close", "_edited = 0"),
         "the budget line (_budget_line)": insert_into(SOURCE, "_budget_line", "_edited = 0"),
-        "the report (_detail_excerpt)": insert_into(SOURCE, "_detail_excerpt", "_edited = 0"),
+        "the report (_last_line)": insert_into(SOURCE, "_last_line", "_edited = 0"),
         "the pass cache class (_PassCache)": insert_into(SOURCE, "_PassCache", "_edited = 0"),
         "slot admission (_launch)": insert_into(SOURCE, "_launch", "_edited = 0"),
         "the scheduling loop (_run_selected)": insert_into(SOURCE, "_run_selected", "_edited = 0"),

@@ -49,6 +49,7 @@ TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent.parent
 sys.path.insert(0, str(TOOLS))
 import model_registry  # noqa: E402
+from cli_usage import ShapeParser  # noqa: E402
 
 SCHEMA_VERSION = 1
 CACHE_TTL_SECONDS = 600
@@ -580,13 +581,10 @@ def floor_refusal(reading, now=None):
             (reading["transport"], name, row["usedPercent"], row["dispatchFloorPercent"], when, minutes))
 
 
-FIELD_SEP = "\x1f"
-
-
 def host_band_fields(reading, min_band=None):
-    """The host-band gate's fields, in the launcher's own band vocabulary.
+    """The host-band gate's facts, in the launcher's own band vocabulary.
 
-    `[status, band, pressure, satisfies]`: `band` is the window that routes, `pressure` its
+    `{status, band, pressure, satisfies}`: `band` is the window that routes, `pressure` its
     number (or the word that says why a spent allowance reads Hot), and `satisfies` is the
     floor comparison -- 0 at or above, 1 below, 2 a band name the roster does not know, empty
     when the reading names no band to compare. The launcher prints its refusals; this reduces
@@ -609,11 +607,11 @@ def host_band_fields(reading, min_band=None):
             satisfies = 0 if model_registry.band_satisfies(band, min_band) else 1
         except model_registry.RegistryError:
             satisfies = 2
-    return [status, band, pressure, satisfies]
+    return {"status": status, "band": band, "pressure": pressure, "satisfies": satisfies}
 
 
 def capacity_fields(reading):
-    """The amount gate's fields: `[status, dispatchBand, amount, sourceKind, unreadable, detail]`.
+    """The amount gate's facts: `{status, band, amount, source, unreadable, detail}`.
 
     `detail` is the floor refusal's evidence or the unreadable meter's own reason; a malformed
     reading raises so the caller can name that, rather than reading a missing key as empty.
@@ -632,7 +630,8 @@ def capacity_fields(reading):
     # One line per read: a provider message that carried a newline would otherwise cut the line
     # protocol, and the launcher prints this text into one refusal line anyway.
     detail = " ".join(str(detail).split())
-    return [status, quota.get("dispatchBand") or "", "" if amount is None else amount, source, unreadable, detail]
+    return {"status": status, "band": quota.get("dispatchBand") or "", "amount": "" if amount is None else amount,
+            "source": source, "unreadable": unreadable, "detail": detail}
 
 
 def _cache_fallback(cached, kind, now, message=None):
@@ -905,58 +904,54 @@ def _sample_usage(transport, cost_model, reading, now, cache_path=None):
         return
 
 
-USAGE = ("usage: provider_capacity.py <transport> [--fields] | "
-         "provider_capacity.py host-band <plan> [--min-band <band>]")
+# One parser per operation, like the registry's commands: a refusal prints the shape it accepts and one
+# call that works, never a hand-rolled usage line.
+def _host_band_parser():
+    ap = ShapeParser(prog="provider_capacity.py host-band", add_help=False)
+    ap.accepts = "<plan> [--min-band <band>]"
+    ap.example = "provider_capacity.py host-band my-plan --min-band Hot"
+    ap.add_argument("plan")
+    ap.add_argument("--min-band")
+    return ap
+
+
+def _transport_parser():
+    ap = ShapeParser(prog="provider_capacity.py", add_help=False)
+    ap.accepts = "<transport> [--fields]"
+    ap.example = "provider_capacity.py anthropic --fields"
+    ap.add_argument("transport")
+    ap.add_argument("--fields", action="store_true")
+    return ap
 
 
 def main(argv):
     if argv[:1] == ["host-band"]:
-        seat = None
-        min_band = None
-        rest = argv[1:]
-        index = 0
-        while index < len(rest):
-            if rest[index] == "--min-band" and index + 1 < len(rest):
-                min_band = rest[index + 1]
-                index += 2
-            elif rest[index].startswith("-") or seat is not None:
-                print(USAGE, file=sys.stderr)
-                return 2
-            else:
-                seat = rest[index]
-                index += 1
-        if not seat:
-            print(USAGE, file=sys.stderr)
-            return 2
+        args = _host_band_parser().parse_args(argv[1:])
         try:
-            value = reading(seat)
+            value = reading(args.plan)
         except CapacityError as exc:
             print("provider capacity failed: %s" % exc, file=sys.stderr)
             return 2
         try:
-            row = host_band_fields(value, min_band)
+            row = host_band_fields(value, args.min_band)
         except (AttributeError, TypeError) as exc:
             print("provider capacity output is malformed: %s" % exc, file=sys.stderr)
             return 3
-        print(FIELD_SEP.join(str(item) for item in row))
+        model_registry.print_launch_facts(row)
         return 0
-    fields = argv[-1:] == ["--fields"]
-    args = argv[:-1] if fields else argv
-    if len(args) != 1:
-        print(USAGE, file=sys.stderr)
-        return 2
+    args = _transport_parser().parse_args(argv)
     try:
-        value = reading(args[0])
+        value = reading(args.transport)
     except CapacityError as exc:
         print("provider capacity failed: %s" % exc, file=sys.stderr)
         return 2
-    if fields:
+    if args.fields:
         try:
             row = capacity_fields(value)
         except (KeyError, AttributeError, TypeError) as exc:
             print("provider capacity output is malformed: %s" % exc, file=sys.stderr)
             return 3
-        print(FIELD_SEP.join(str(item) for item in row))
+        model_registry.print_launch_facts(row)
         return 0
     print(json.dumps(value, separators=(",", ":")))
     return 0

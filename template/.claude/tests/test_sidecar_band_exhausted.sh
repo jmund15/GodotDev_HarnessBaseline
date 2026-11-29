@@ -107,8 +107,12 @@ reading = {"status": "available", "quota": {
 if sys.argv[1:2] == ["host-band"]:
     if os.environ.get("PLANT_MALFORMED") == "1":
         sys.exit(3)   # the reducer could not type the reading, as a broken meter's shape does
+    if os.environ.get("PLANT_CRASH") == "1":
+        sys.exit(1)   # the runner crashed outright
+    if os.environ.get("PLANT_STRAY") == "1":
+        print("not a fact")   # a stray print in the fact block, which the sourcing protocol refuses
     band = sys.argv[sys.argv.index("--min-band") + 1] if "--min-band" in sys.argv else None
-    print("\x1f".join(str(x) for x in real.host_band_fields(reading, band)))
+    real.model_registry.print_launch_facts(real.host_band_fields(reading, band))
 else:
     print(json.dumps(reading))
 PY
@@ -125,6 +129,24 @@ case "$_out" in
                    || bad "an untypeable reading refused: rc=$_rc $_out" ;;
   *) bad "an untypeable reading did not read as an unknown band: rc=$_rc $_out" ;;
 esac
+# A stray fact line and a crashed runner leave the same fact: the band could not be read. Both take one
+# answer: refused with 5 by default, and bypassed by -A, which authorizes spend past the band floor.
+for fault in PLANT_STRAY PLANT_CRASH; do
+  _out="$( (export "$fault=1"; SC_ROOT="$TMPD"; SC_REGISTRY_CLI="$R/tools/model_registry.py";
+            SC_MIN_BAND=Hot; SC_AUTHORIZED=0; CLAUDE_CODE_TRANSPORT=go;
+            sc_gate_band; printf 'launched') 2>&1 )"; _rc=$?
+  case "$_out" in
+    *launched) bad "$fault launched without -A: rc=$_rc $_out" ;;
+    *) [ "$_rc" = 5 ] && ok "$fault is refused with 5 without -A"          || bad "$fault did not refuse with 5: rc=$_rc $_out" ;;
+  esac
+  _out="$( (export "$fault=1"; SC_ROOT="$TMPD"; SC_REGISTRY_CLI="$R/tools/model_registry.py";
+            SC_MIN_BAND=Hot; SC_AUTHORIZED=1; CLAUDE_CODE_TRANSPORT=go;
+            sc_gate_band; printf 'launched') 2>&1 )"; _rc=$?
+  case "$_out" in
+    *"-A: host-band floor bypassed"*launched) [ "$_rc" = 0 ] && ok "$fault is bypassed by -A"                                                  || bad "$fault under -A: rc=$_rc $_out" ;;
+    *) bad "$fault was not bypassed by -A: rc=$_rc $_out" ;;
+  esac
+done
 
 echo
 echo "capacity migration: $PASS passed, $FAIL failed"

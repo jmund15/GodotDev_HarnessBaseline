@@ -6,11 +6,16 @@ toplevel and the superproject's work tree, from one `rev-parse`. `git_dirs`, `ma
 `linked_main_root` take an `ask` that answers it, so a tool that holds a command's answer passes its own.
 `main_checkout_root(start)` is the directory holding the repository's `.git` directory, whichever
 checkout `start` lies in; `start` itself when git cannot answer or the common dir is not a `.git`
-directory (a submodule's gitdir). `linked_main_root(start)` is that root only when `start` is in a linked
-worktree, else "". `worktree_chain(start, rev_parse)` yields each working-tree root from `start` outward
+directory (a submodule's gitdir). `main_root(found, start)` takes that same mapping one step further for a
+harness root below the toplevel: `start`'s own depth is kept, so a linked worktree's `template/` maps to
+`<main>/template`. `linked_main_root(start)` is that root only when `start` is in a linked
+worktree, else ""; `linked_main_copy(start)` is the main checkout's copy of `start` itself at that depth, and
+`main_homes(start)` the places a harness-root-relative path is looked for there, nearest first.
+`worktree_chain(start, rev_parse)` yields each working-tree root from `start` outward
 through its superprojects, nearest first (a submodule inside a linked worktree yields both).
 `session_checkout(payload)` is the checkout a hook payload's `cwd` lies in, the root that
-repository-relative paths resolve against. `repo_arg(argv)` pops a `--repo <path>` pair from an argv list and returns
+repository-relative paths resolve against. `call_root(payload)` is the harness root a hook call runs in, the root
+its own files and commands resolve against. `repo_arg(argv)` pops a `--repo <path>` pair from an argv list and returns
 that checkout resolved, or None. `nearest_checkout(path)` is the checkout a path lies in, found without git.
 `harness_root(start)` is the harness root a run belongs to (below). CLI: `_checkout_root.py <dir>` prints
 `linked_main_root` in posix form.
@@ -63,9 +68,51 @@ def main_checkout_root(start, ask=layout):
     return str(start)
 
 
+def main_root(found, start):
+    """The repository's main checkout at `start`'s depth below the git toplevel, from `start`'s `layout` answer:
+    a linked worktree's `template/` harness root maps to `<main>/template`, not `<main>`. `start` when git
+    answered nothing, or when the common dir is not a `.git` directory (a submodule). No git spawn: the caller
+    already holds the answer."""
+    if found is None:
+        return str(start)
+    common = Path(found.common_dir)
+    if common.name != ".git":
+        return str(start)
+    prefix = found.prefix.strip("/\\")
+    return str(common.parent / prefix) if prefix else str(common.parent)
+
+
+def _linked_layout(start, ask=layout):
+    """`start`'s layout answer when `start` lies in a linked worktree (its git dir is not the shared common
+    dir), else None. One `ask`, so a caller holding the answer spends nothing extra."""
+    try:
+        found = ask(start)
+    except (OSError, TypeError, subprocess.SubprocessError):
+        return None
+    if not found:
+        return None
+    git_dir, common = Path(found.git_dir).resolve(), Path(found.common_dir).resolve()
+    return found if git_dir != common and common.name == ".git" else None
+
+
 def linked_main_root(start, ask=layout):
-    dirs = git_dirs(start, ask)
-    return str(dirs[1].parent) if dirs and dirs[0] != dirs[1] and dirs[1].name == ".git" else ""
+    found = _linked_layout(start, ask)
+    return str(Path(found.common_dir).parent) if found else ""
+
+
+def linked_main_copy(start, ask=layout):
+    """The main checkout's copy of `start` itself, its depth below the git toplevel kept (a lane of a nested
+    harness root maps `template/` to `<main>/template`), or "" when `start` is not in a linked worktree. This is
+    the directory a lane reads shared, gitignored state from."""
+    found = _linked_layout(start, ask)
+    return main_root(found, start) if found else ""
+
+
+def main_homes(start, ask=layout):
+    """The homes a harness-root-relative path is looked for in, nearest first: `start`, then the main
+    checkout's copy of it when `start` is in a linked worktree."""
+    main = linked_main_copy(start, ask)
+    return [str(start)] + ([main] if main else [])
 
 
 def worktree_chain(start, rev_parse):
@@ -106,6 +153,22 @@ def session_checkout(payload):
     if not cwd:
         return ""
     return _git_line(cwd, "rev-parse", "--show-superproject-working-tree") or _git_line(cwd, "rev-parse", "--show-toplevel")
+
+
+def call_root(payload):
+    """The harness root a hook payload's call runs in: the root its `cwd` lies in (`harness_root`), when that
+    directory holds `.claude/`; None when the payload carries no usable `cwd` or the cwd lies in no harness root,
+    so a caller keeps its own fallback. A session started in one checkout and run from another (a worktree)
+    carries the first in `CLAUDE_PROJECT_DIR`, so a hook that judges or reads the call's own files reads through
+    this, never the environment."""
+    cwd = payload.get("cwd") if isinstance(payload, dict) else None
+    if not isinstance(cwd, str) or not cwd.strip():
+        return None
+    try:
+        found = Path(harness_root(cwd))
+    except (OSError, ValueError):
+        return None
+    return found if (found / ".claude").is_dir() else None
 
 
 def nearest_checkout(path):

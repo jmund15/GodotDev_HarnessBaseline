@@ -1604,6 +1604,33 @@ def test_kind_sets_agent_type_without_rewrite():
     assert "__coverage" not in args and "__skillIndex" not in args and "__toolProfileDefaults" not in args, raw
 
 
+def test_the_handoff_jobs_file_is_read_in_the_calls_checkout():
+    """A session started in P and run from B: the 5h deny's next step names the hand-off file only when the
+    call's own spill dir holds it, never the checkout CLAUDE_PROJECT_DIR names."""
+    with tempfile.TemporaryDirectory() as tmp:
+        p, b = os.path.join(tmp, "P"), os.path.join(tmp, "B")
+        for root in (p, b):
+            os.makedirs(os.path.join(root, ".claude", "scratch", "fanout"))
+        spill = ".claude/scratch/fanout"
+        with open(os.path.join(b, *spill.split("/"), "native.jobs.json"), "w", encoding="utf-8") as fh:
+            fh.write("{}\n")
+        payload = {"tool_name": "Workflow", "cwd": b, "tool_input": {"args": {"spillDir": spill}}}
+        saved = os.environ.get("CLAUDE_PROJECT_DIR")
+        os.environ["CLAUDE_PROJECT_DIR"] = p
+        try:
+            found = wpg._handoff_jobs_file(payload)
+            missing = wpg._handoff_jobs_file({"tool_name": "Workflow", "cwd": p,
+                                              "tool_input": {"args": {"spillDir": spill}}})
+        finally:
+            if saved is None:
+                os.environ.pop("CLAUDE_PROJECT_DIR", None)
+            else:
+                os.environ["CLAUDE_PROJECT_DIR"] = saved
+        assert found and os.path.normcase(os.path.realpath(os.path.join(b, found))) == \
+            os.path.normcase(os.path.realpath(os.path.join(b, spill, "native.jobs.json"))), found
+        assert missing is None, "the start checkout's empty spill dir names no hand-off"
+
+
 def main():
     fails = []
     results = (channel_cases() + implied_tier_cases() + supplementary_seat_cases() + injection_cases()

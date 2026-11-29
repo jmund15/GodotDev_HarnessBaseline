@@ -777,8 +777,8 @@ with tempfile.TemporaryDirectory(prefix="watch_wake_") as temp:
         Path(str(record) + ".pid").write_text(line(os.getpid()) + "\n")
     put_state(s.root, [entry("b1", b1, fan, inv), entry("b2", b2, fan, inv)])
     s.arm()
-    check(polled_after(s.root / "state", lambda: Path(str(b1) + ".exit").write_text("3"), polls=1, proc=s.proc),
-          "the watcher polled after the failure landed")
+    # No poll-count check: the poll that reads the exit ends the watcher before it counts, so one would race.
+    Path(str(b1) + ".exit").write_text("3")
     check(s.exits() and "DONE b1 exit=3" in s.text() and "STILL RUNNING 1" in s.text(),
           "a non-zero exit wakes with the sibling still running", s.text())
 

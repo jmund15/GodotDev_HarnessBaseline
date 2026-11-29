@@ -125,13 +125,18 @@ def typed_command_name(prompt):
 
 def _read_digest(payload):
     """The body digest of the `SKILL.md` a full Read just delivered, whichever checkout holds it; None when it
-    cannot be read."""
+    cannot be read. A relative Read path resolves in the call's checkout (`_checkout_root.call_root`), so a
+    worktree call's `.claude/skills/...` is the copy it read, never the checkout the session started in."""
     try:
+        import _checkout_root
         import _compaction_record
         import _win_path
         path = _win_path.native_path(str((payload.get("tool_input") or {}).get("file_path") or ""))
         if not os.path.isabs(path):
-            path = os.path.join(os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or os.getcwd(), path)
+            found = _checkout_root.call_root(payload)
+            base = str(found) if found is not None else (
+                os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or os.getcwd())
+            path = os.path.join(base, path)
         with open(path, encoding="utf-8") as fh:
             return _compaction_record.skill_body_digest(fh.read())
     except Exception:

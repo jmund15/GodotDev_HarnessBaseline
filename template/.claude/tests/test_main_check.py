@@ -15,7 +15,10 @@ Two kinds of case, split at the boundary each one decides on:
   run's chain from one range to the next. Two live cases need no repository and are plain TestCases: a real child
   ended at its cap (`RunLogged`) and a `gh` .cmd shim (`GhRead`).
 
-The repository and its remote (with a seeded state branch) are built once and copied per case.
+The repository and its remote (with a seeded state branch) are built once and copied per case. A case's git is the
+subject's own: the remote reads the case repository's objects, so a land is a ref write rather than a `git push`, and
+in a checkout with no `.gitmodules` the close's `git submodule update` (a shell script on Windows, seconds per call)
+answers in process; the submodule case runs it for real.
 
     python3 .claude/tests/test_main_check.py
 """
@@ -44,8 +47,11 @@ from _inprocess_hook import run_hook  # noqa: E402
 SCRIPT = ROOT / '.claude' / 'scripts' / 'main_check.py'
 sys.path.insert(0, str(SCRIPT.parent))
 import main_check  # noqa: E402
+from _git_run import GitResult  # noqa: E402
 
 REAL_RUN_LOGGED = main_check.run_logged
+REAL_PROCESS_TREE = main_check.ProcessTree
+REAL_REMOTE_GIT = main_check.remote_git
 FIXTURES = HERE / 'fixtures' / 'main_check'
 PLATFORM = 'windows' if os.name == 'nt' else 'linux' if sys.platform.startswith('linux') else 'macos'
 JOB_MINUTES = 777
@@ -132,13 +138,13 @@ class MainCheckCase(RepoCase):
         self.write('.claude/tests/test_main_check_planted.py', 'print("planted proof ran")\n')
         self.write('.gitignore', '.claude/scratch/\n/stamp.json\n/slots/\n/harness_*\n*.lock\n')
         self.commit('planted main check inputs')
-        self.base = self.git('rev-parse', 'HEAD')
+        self.base = self.head()
         # The remote and its state branch are built here once with the repository; each live case copies both.
         self.remote = self.repo.parent / 'origin.git'
         _git_fixture.init_repo(self.remote, bare=True)
         self.git('config', 'remote.origin.url', self.remote.as_uri())
-        MainCheckCase.push(self)  # the build is shared by the planted subclass, whose own `push` and `seed_state` plant nothing remote
-        MainCheckCase.seed_state(self, self.base)
+        self.git('push', '-q', 'origin', 'HEAD:refs/heads/main')
+        MainCheckCase.seed_state(self, self.base)  # shared by the planted subclass, whose own `seed_state` plants nothing remote
 
     def setUp(self):
         super().setUp()
@@ -146,9 +152,15 @@ class MainCheckCase(RepoCase):
         self.addCleanup(self.aux.cleanup)
         self.remote = Path(self.aux.name) / 'origin.git'
         copy_repo(type(self)._template()[0].parent / 'origin.git', self.remote)
-        self.git('config', 'remote.origin.url', self.remote.as_uri())
+        # The remote reads the case repository's objects, so a landed commit reaches it by a ref write (`push`).
+        (self.remote / 'objects' / 'info' / 'alternates').write_text(str(self.repo / '.git' / 'objects') + '\n',
+                                                                      encoding='utf-8', newline='\n')
+        config = self.repo / '.git' / 'config'
+        config.write_text(re.sub(r'(?m)^\turl = .*$', lambda _: '\turl = ' + self.remote.as_uri(),
+                                 config.read_text(encoding='utf-8')), encoding='utf-8', newline='\n')
         patch.dict(os.environ, SUB_ENV).start()
         patch.object(main_check, 'run_logged', self.run_child).start()
+        patch.object(main_check, 'remote_git', self.remote_git).start()
         self.gate_runs, self.caps = [], []
         self.tips = [self.base]
 
@@ -164,7 +176,7 @@ class MainCheckCase(RepoCase):
         self.declare_gate(**kwargs)
         self.commit_as('declare the gate')
         self.push()
-        self.seed_state(self.git('rev-parse', 'HEAD'))
+        self.seed_state(self.head())
 
     @contextlib.contextmanager
     def variant(self, label):
@@ -173,9 +185,32 @@ class MainCheckCase(RepoCase):
         except AssertionError as exc:
             raise AssertionError('[%s] %s' % (label, exc)) from None
 
+    def head(self):
+        return _git_fixture.branch_sha(self.repo)
+
+    def move_ref(self, git_dir, ref, sha):
+        """Point `ref` at `sha` by writing its loose file, as `update-ref` does in a files-backend repository."""
+        if (Path(git_dir) / 'reftable').exists():
+            subprocess.run(['git', '--git-dir', str(git_dir), 'update-ref', ref, sha], check=True, capture_output=True)
+            return
+        path = Path(git_dir, *ref.split('/'))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(sha + '\n', encoding='utf-8', newline='\n')
+
     def push(self):
-        self.git('push', '-q', 'origin', 'HEAD:refs/heads/main')
-        return self.git('rev-parse', 'HEAD')
+        """What `git push origin HEAD:refs/heads/main` leaves: the remote's `main` and the local `origin/main` at HEAD.
+        The remote already reads this repository's objects, so no pack moves."""
+        sha = self.head()
+        self.move_ref(self.remote, 'refs/heads/main', sha)
+        self.move_ref(self.repo / '.git', main_check.ORIGIN_MAIN, sha)
+        return sha
+
+    def remote_git(self, repo, *args, **kwargs):
+        """`main_check.remote_git`, except a submodule update in a checkout with no `.gitmodules`: there `git submodule`,
+        a shell script on Windows, costs seconds and has nothing to update. The submodule case runs it for real."""
+        if args[0] == 'submodule' and not (Path(repo) / '.gitmodules').exists():
+            return GitResult(0, b'', b'')
+        return REAL_REMOTE_GIT(repo, *args, **kwargs)
 
     def commit_as(self, message, session=None, **files):
         for rel, text in files.items():
@@ -183,11 +218,11 @@ class MainCheckCase(RepoCase):
         self.git('add', '--all')
         args = ['commit', '-q', '-m', message] + (['-m', 'Claude-Session: ' + session] if session else [])
         self.git(*args)
-        return self.git('rev-parse', 'HEAD')
+        return self.head()
 
     def land(self, message='landed', session=None, **files):
-        sha = self.commit_as(message, session, **files)
-        self.git('push', '-q', 'origin', 'HEAD:refs/heads/main')
+        self.commit_as(message, session, **files)
+        sha = self.push()
         self.tips.append(sha)
         return sha
 
@@ -261,11 +296,13 @@ class MainCheckCase(RepoCase):
         """The flags of each call the planted gate script got, as the stub's own calls file lists them."""
         return [','.join(run['flags']) for run in self.gate_runs if run['script'] == 'planted_gate']
 
-    def run_child(self, cmd, *, cwd, env, log_path, echo, cap_seconds):
+    def run_child(self, cmd, *, cwd, env, log_path, echo, cap_seconds, yielding=False):
         """`main_check.run_logged` for a stage's child: a planted plan answers unless the case names the child `live`."""
         kind = 'close' if echo is main_check.CLOSE_ECHO else 'gate'
-        self.caps.append((kind, cap_seconds))
+        self.caps.append((kind, cap_seconds, yielding))
         if kind in self.live:
+            # The live child runs at this process's priority: a below-normal one starves on a busy machine, and
+            # `RunLogged` proves what `yielding` sets.
             return REAL_RUN_LOGGED(cmd, cwd=cwd, env=env, log_path=log_path, echo=echo, cap_seconds=cap_seconds)
         scratch = Path(cwd) / '.claude' / 'scratch'
         if kind == 'close':
@@ -326,7 +363,7 @@ class MainCheckCase(RepoCase):
 
     def plant_start(self, run_id='r1', dispatched=False):
         """The `start` record the close stage leaves for a range from the state's `checkedTo` to HEAD."""
-        began, tip = time.time(), self.git('rev-parse', 'HEAD')
+        began, tip = time.time(), self.head()
         main_check.put_record(str(self.repo), run_id, 'start', {
             'tip': tip, 'rangeStart': self.remote_state()['checkedTo'], 'dispatched': dispatched, 'startedAt': began,
             'liveUntil': began + JOB_MINUTES * 60})
@@ -371,19 +408,14 @@ class StageCase(MainCheckCase):
         return self.state
 
     def push(self):
-        self.git('update-ref', main_check.ORIGIN_MAIN, self.git('rev-parse', 'HEAD'))
-        return self.git('rev-parse', 'HEAD')
-
-    def land(self, message='landed', session=None, **files):
-        sha = self.commit_as(message, session, **files)
-        self.push()
-        self.tips.append(sha)
+        sha = self.head()
+        self.move_ref(self.repo / '.git', main_check.ORIGIN_MAIN, sha)
         return sha
 
     def redeclare(self, **kwargs):
         self.declare_gate(**kwargs)
         self.commit_as('declare the gate')
-        self.seed_state(self.git('rev-parse', 'HEAD'))
+        self.seed_state(self.head())
 
     def publish_state(self, doc=None):
         """The local ref a clone holds after fetching the state branch, from the planted state (`--rows` and `--status`
@@ -582,7 +614,7 @@ class Verdict(StageCase):
     def test_a_malformed_declaration_is_no_verdict_not_a_silent_skip(self):
         self.write(ADAPTATION, json.dumps({'gate_cadence': {'main': {'command': 'run it'}}}))
         self.commit_as('malformed declaration')
-        start = self.git('rev-parse', 'HEAD')
+        start = self.head()
         self.seed_state(start)
         self.project_range()
         rc, out = self.run_planted('r1')
@@ -637,6 +669,26 @@ class Rows(StageCase):
                                           'red': [self.red('test_unit.py', 'AssertionError: a new break\n')]})
         lines = sorted(r['firstLine'] for r in self.open_rows() if r['name'] == 'test_unit.py')
         self.assertEqual(lines, ['AssertionError: a new break', 'TIMEOUT after 900s'], out)
+
+    def test_a_timeout_with_output_opens_no_second_row_beside_an_open_timeout_row(self):
+        self.land('first', **{'.claude__tests__test_unit.py': 'print("ok")\n'})
+        self.seed_state(self.base, rows=[self.row('test_unit.py', cause='timeout', first_line='TIMEOUT after 900s')])
+        rc, out = self.run_planted('r1', {'proofs': ['test_unit.py'], 'red': [
+            self.red('test_unit.py', 'TIMEOUT after 120s\nFAIL: planted partial output\n')]})
+        self.assertEqual([r['firstLine'] for r in self.open_rows() if r['name'] == 'test_unit.py'],
+                         ['TIMEOUT after 900s'], out)
+
+    def test_a_timeout_row_names_the_timeout_whatever_the_proof_printed_before_it_was_ended(self):
+        self.land('first', **{'.claude__tests__test_unit.py': 'print("ok")\n'})
+        rc, out = self.run_planted('r1', {'proofs': ['test_unit.py'], 'red': [
+            self.red('test_unit.py', 'TIMEOUT after 120s\nFAIL: planted partial output\n')]})
+        self.assertEqual([(r['cause'], r['firstLine']) for r in self.open_rows() if r['name'] == 'test_unit.py'],
+                         [('timeout', 'TIMEOUT after 120s')], out)
+        rc, out = self.run_planted('r2', {'proofs': ['test_unit.py'],
+                                          'red': [self.red('test_unit.py', 'FAIL: planted partial output\n')]})
+        self.assertEqual(sorted(((r['cause'], r['firstLine']) for r in self.open_rows() if r['name'] == 'test_unit.py'), key=str),
+                         [('timeout', 'TIMEOUT after 120s'), (None, 'FAIL: planted partial output')],
+                         'an assertion red is its own row, never absorbed by the timeout row: ' + out)
 
     def test_a_run_clears_only_its_own_platforms_rows(self):
         self.land('first', **{'.claude__tests__test_unit.py': 'print("ok")\n'})
@@ -733,7 +785,7 @@ class GateRuns(StageCase):
 
     def test_a_gate_the_cap_ends_is_recorded_once_and_is_no_verdict(self):
         # A child the cap ended answers no exit code, and nothing reruns it even though its exit would be a retry.
-        start = self.git('rev-parse', 'HEAD')
+        start = self.head()
         self.project_range()
         self.plan_gate({'stdout': '', 'exit': None}, self.gate_step('PASS'))
         self.plant_start('r1')
@@ -742,8 +794,9 @@ class GateRuns(StageCase):
         self.last_out = self.mc('gate', '--repo', str(self.repo), '--run-id', 'r1', '--cap-minutes', '10')[1]
         wall, kill = time.time() - began, 600 * main_check.KILL_SHARE
         self.assertEqual(len(self.gate_calls()), 1, self.last_out)
-        (_, cap), = self.caps
+        (_, cap, yielding), = self.caps
         self.assertTrue(kill - wall - 1 <= cap <= kill, 'the gate hands its child its share of --cap-minutes: %r' % cap)
+        self.assertFalse(yielding, 'the gate runs at the priority its caller has')
         self.assertTrue(self.record('r1', 'gate')['timedOut'], self.last_out)
         rc, out = self.stage('finalize', 'r1')
         self.assertEqual((self.state['checkedTo'], self.state['run']['outcome']), (start, 'no-verdict'), out)
@@ -785,10 +838,10 @@ class DiffReads(StageCase):
     from a real diff."""
 
     def owed(self, dispatched=False, **files):
-        before = self.git('rev-parse', 'HEAD')
+        before = self.head()
         if files:
             self.commit_as('change', **files)
-        return main_check.gate_owed(str(self.repo), before, self.git('rev-parse', 'HEAD'), dispatched)[0]
+        return main_check.gate_owed(str(self.repo), before, self.head(), dispatched)[0]
 
     def test_a_real_range_owes_the_gate_by_its_changed_paths_and_attribute_lines(self):
         self.redeclare(outputs=['out/gate_report.json'])
@@ -1130,7 +1183,9 @@ class RunLogged(unittest.TestCase):
         child = [sys.executable, '-c', 'import time; print("FAILED planted::proof - fail", flush=True); '
                  'print("progress", flush=True); time.sleep(60)']
         shown = io.StringIO()
-        with tempfile.TemporaryDirectory(prefix='run_logged_') as tmp, contextlib.redirect_stdout(shown):
+        # The killed child's log can stay locked a moment after it ends on Windows; the folder's removal decides nothing.
+        with tempfile.TemporaryDirectory(prefix='run_logged_', ignore_cleanup_errors=True) as tmp, \
+                contextlib.redirect_stdout(shown):
             began = time.monotonic()
             code, out = REAL_RUN_LOGGED(child, cwd=tmp, env=dict(os.environ), log_path=os.path.join(tmp, 'log', 'x.log'),
                                         echo=main_check.CLOSE_ECHO, cap_seconds=3)
@@ -1139,6 +1194,28 @@ class RunLogged(unittest.TestCase):
         self.assertIn('FAILED planted::proof - fail', out)
         self.assertEqual(shown.getvalue().splitlines(), ['  FAILED planted::proof - fail'])
 
+    def test_a_yielding_run_starts_its_child_below_normal_priority(self):
+        # Read from this process as the child starts, so a child that gets no CPU on a busy machine still answers;
+        # the cap ends it. Windows hands the class on to every process that child starts.
+        seen = []
+
+        def tree(proc):
+            if os.name == 'nt':
+                import ctypes
+                k32 = ctypes.WinDLL('kernel32')
+                k32.GetPriorityClass.argtypes = [ctypes.c_void_p]
+                seen.append(k32.GetPriorityClass(int(proc._handle)))
+            else:
+                seen.append(os.getpriority(os.PRIO_PROCESS, proc.pid))
+            return REAL_PROCESS_TREE(proc)
+
+        child = [sys.executable, '-c', 'import time; time.sleep(60)']
+        with tempfile.TemporaryDirectory(prefix='run_logged_', ignore_cleanup_errors=True) as tmp, \
+                patch.object(main_check, 'ProcessTree', tree), contextlib.redirect_stdout(io.StringIO()):
+            REAL_RUN_LOGGED(child, cwd=tmp, env=dict(os.environ), log_path=os.path.join(tmp, 'x.log'),
+                            echo=main_check.CLOSE_ECHO, cap_seconds=1, yielding=True)
+        expected = 0x4000 if os.name == 'nt' else min(19, os.getpriority(os.PRIO_PROCESS, 0) + main_check.YIELD_NICE)
+        self.assertEqual(seen, [expected], 'BELOW_NORMAL_PRIORITY_CLASS is 0x4000')
 
 class CloseStage(MainCheckCase):
     """The close stage over a real remote: the state fetch, the checkout and the child it starts."""
@@ -1186,28 +1263,23 @@ class CloseStage(MainCheckCase):
         with patch.object(main_check, 'pytest_passes', passes):
             self.mc('close', '--repo', str(self.repo), '--run-id', 'r1', '--cap-minutes', '10', env=env)
         wall, deadline = time.time() - began, 600 * main_check.DEADLINE_SHARE
-        (_, cap), = self.caps
+        (_, cap, yielding), = self.caps
         self.assertTrue(deadline - wall - 1 <= cap <= deadline, 'the close hands its child the rest of its deadline: %r' % cap)
+        self.assertTrue(yielding, 'the close runs its pytest passes below normal priority')
         self.assertEqual(json.loads(seen.read_text()), {'MC_PROBE': 'project', 'MC_BOTH': 'project'})
         self.assertEqual(asked, [({'test_main_check_planted.py': 'alone', 'test_gone.py': 'a file no longer there'}, '5')])
 
     def test_the_submodule_moves_to_the_tips_gitlink_and_an_unreachable_pin_is_no_verdict(self):
         sub = Path(self.aux.name) / 'sub'
-        subprocess.run(['git', 'init', '-q', '-b', 'main', str(sub)], check=True)
-        gitc = lambda *a, cwd=sub: subprocess.run(['git', '-C', str(cwd), '-c', 'user.name=t', '-c', 'user.email=t@t', *a],
-                                                   capture_output=True, text=True, check=True).stdout.strip()
-        (sub / 'f.txt').write_text('1\n')
-        gitc('add', '-A')
-        gitc('commit', '-q', '-m', 's1')
-        s1 = gitc('rev-parse', 'HEAD')
-        self.git('submodule', 'add', '-q', sub.as_uri(), 'vendor/sub')
-        self.commit_as('add the submodule')
+        _git_fixture.init_repo(sub)
+        s1, s2 = _git_fixture.history(sub, ({'f.txt': '1\n'}, 's1'), ({'f.txt': '2\n'}, 's2'))
+        # The submodule as a clone at its first pin: `git submodule add`, a shell script on Windows, costs seconds more.
+        self.git('clone', '-q', '--no-checkout', sub.as_uri(), 'vendor/sub')
+        self.git('-C', 'vendor/sub', 'checkout', '-q', s1)
+        self.commit_as('add the submodule', **{
+            '.gitmodules': '[submodule "vendor/sub"]\n\tpath = vendor/sub\n\turl = %s\n' % sub.as_uri()})
         self.push()
-        self.seed_state(self.git('rev-parse', 'HEAD'))
-        (sub / 'f.txt').write_text('2\n')
-        gitc('commit', '-q', '-am', 's2')
-        s2 = gitc('rev-parse', 'HEAD')
-        self.git('-C', 'vendor/sub', 'fetch', '-q', 'origin')
+        self.seed_state(self.head())
         self.git('-C', 'vendor/sub', 'checkout', '-q', s2)
         self.land('move the pin')
         self.git('-C', 'vendor/sub', 'checkout', '-q', s1)

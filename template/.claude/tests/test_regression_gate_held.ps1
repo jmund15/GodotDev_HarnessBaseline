@@ -72,7 +72,7 @@ if ($unknownCases.Count -gt 0) {
 if (-not $Case -and $Shards -gt 1) {
     # Cases share nothing (each shard builds its own fixture root and mutex scope), so shards run side by side.
     # Seconds a case takes alone (rounded, measured one shard at a time); the rest weigh 1. Deals the heavy cases out first.
-    $cost = @{ G11 = 18; G31 = 18; G30 = 17; G21 = 17; G1 = 16; G8 = 15; G7 = 13; G20 = 13; G27 = 12; G2 = 12; G10 = 10; G4 = 10; G6 = 9; G5 = 9; G26 = 9; G25 = 7; G18 = 7; G29 = 6; U8 = 6; G3 = 6; G17 = 5; G23 = 4; U5 = 3; U2 = 2 }
+    $cost = @{ G11 = 18; G31 = 18; G30 = 17; G21 = 17; G1 = 16; G8 = 15; G7 = 13; G20 = 13; G27 = 12; G2 = 12; G10 = 10; G4 = 10; G6 = 9; G5 = 9; G26 = 9; G25 = 7; G18 = 7; U8 = 6; G3 = 6; G17 = 5; G23 = 4; U5 = 3; U2 = 2 }
     $ids = $selected
     $load = @(0) * $Shards
     $lists = @(for ($k = 0; $k -lt $Shards; $k++) { , [System.Collections.Generic.List[string]]::new() })
@@ -306,6 +306,48 @@ try {
         try { Enter-GateHeld -Checkout 'C:\held-fixture\repo' -Site twin } catch { $msg = $_.Exception.Message }
         Assert-True 'U13 entering while a checkout lease is held throws' ($msg -match 'Enter-GateHeld\(twin\) entered holding a lock') "msg=$msg"
         $script:HeldLease = $null
+    }
+
+    # U17: a checkout can be free while every machine lane is taken. That lane wait is the gate's wait too, so a
+    # gate that waited on one never reports waited=0s (gate run 45777949862 printed waited=0s after a 10-minute wait).
+    Invoke-Case 'U17' {
+        $fn = ''
+        try { $fn = Get-FunctionText $gatePath @('Enter-GateHeld') } catch { }
+        Assert-True 'U17 the gate defines Enter-GateHeld' ([bool]$fn)
+        if (-not $fn) { return }
+        $script:U17Emit = [System.Collections.Generic.List[string]]::new()
+        $script:U17Takes = [System.Collections.Generic.Queue[object]]::new()
+        function Get-CheckoutHolders { param($Checkout, [switch] $LateOnly) @() }
+        function Enter-HeldCheckout {
+            param($Repo, $Label, $TimeoutMs)
+            $t = $script:U17Takes.Dequeue()
+            # Make the stubbed wait cost the wall time it reports, so the acquired line's integer seconds move.
+            if ([int]$t.WaitMs -ge 1000) { Start-Sleep -Milliseconds 1100 }
+            $t
+        }
+        function Exit-HeldCheckout { param($Lease) }
+        function Emit { param($Line) $script:U17Emit.Add([string]$Line) }
+        function Add-Detail { }
+        function Complete-Busy { param($Site, $Holders, $Next, $WaitedSec) }
+        function Update-ActivityRecord { param($Label) }
+        function Format-HolderLine { param($H) '' }
+        function Get-BusyNext { param($H) '' }
+        $WaitSec = 60; $runId = 'u15'; $script:WaitTickSec = 60
+        . ([scriptblock]::Create($fn))
+        # One take blocks on a fully taken machine lane; the next holds a lane after a wait of its own.
+        $script:U17Takes.Enqueue([pscustomobject]@{ Acquired = $false; Blocker = 'machine-slots'; WaitMs = 1100; Abandoned = $false; Reaped = @(); Row = $null })
+        $script:U17Takes.Enqueue([pscustomobject]@{ Acquired = $true; Blocker = $null; WaitMs = 900; Abandoned = $false; Reaped = @(); Row = [pscustomobject]@{ wait = @{ lane = 0.9 } } })
+        $script:Waited = $false; $script:HeldLease = $null; $script:ActivityKind = 'waiter'
+        [void](Enter-GateHeld -Checkout 'C:\held-fixture\repo' -Site entry)
+        $acq = @($script:U17Emit | Where-Object { $_ -match '^WAIT site=entry acquired=1' })
+        Assert-True 'U17 a lane-blocked take counts as a wait: Waited is set and the acquired line measures it from the wait start' (
+            $script:Waited -and $acq.Count -eq 1 -and $acq[0] -match 'waited=([1-9]\d*)s') ($script:U17Emit -join ' | ')
+        # A quiet checkout waited for nothing: the take's own broker start is not a wait.
+        $script:U17Emit.Clear(); $script:HeldLease = $null; $script:Waited = $false
+        $script:U17Takes.Enqueue([pscustomobject]@{ Acquired = $true; Blocker = $null; WaitMs = 200; Abandoned = $false; Reaped = @(); Row = [pscustomobject]@{ wait = @{ lane = 0.2 } } })
+        [void](Enter-GateHeld -Checkout 'C:\held-fixture\repo' -Site entry)
+        Assert-True 'U17 a quiet checkout reports waited=0s and does not set Waited' (
+            -not $script:Waited -and @($script:U17Emit | Where-Object { $_ -match 'waited=([1-9]\d*)s' }).Count -eq 0) ($script:U17Emit -join ' | ')
     }
 
     # U14: a verdict reaches the ledger before the lock is released, so a waiter that acquires next finds the producer's record.
@@ -1145,16 +1187,21 @@ exit 0
 
     function Get-Detail { param($R) if ($R.Text -match '(?m)^DETAIL=(.+)$') { [string](Get-Content -LiteralPath $Matches[1].Trim() -Raw -ErrorAction SilentlyContinue) } else { '' } }
 
-    # A fixture lock taker: a child that dot-sources the patched RuntimeSlots.ps1 and tries the checkout lock.
+    # A fixture lock taker: the patched RuntimeSlots.ps1 in a fresh runspace of this process. The lock is a named mutex
+    # the gate process holds, so the take decides as another process's would; take and release share one Invoke's thread.
     function Test-FixtureLock {
         param([ValidateSet('ordinary', 'held')] [string] $Kind, [int] $TimeoutMs = 1500)
-        $o = Join-Path $fix "lock-$Kind-$([guid]::NewGuid().ToString('N').Substring(0, 6)).json"
         $call = if ($Kind -eq 'held') { "Enter-HeldCheckout -Repo '$fxRepo' -TimeoutMs $TimeoutMs" } else { "Enter-RunLocks -Repo '$fxRepo' -Label probe -TimeoutMs $TimeoutMs" }
-        $cmd = "`$env:TEMP='$fxTemp'; . '$fxSlots'; `$l = $call; [ordered]@{ acquired = [bool]`$l.Acquired; blocker = [string]`$l.Blocker; abandoned = [bool]`$l.Abandoned } | ConvertTo-Json -Compress | Set-Content -LiteralPath '$o'; " +
+        $cmd = ". '$fxSlots'; `$l = $call; [pscustomobject]@{ acquired = [bool]`$l.Acquired; blocker = [string]`$l.Blocker; abandoned = [bool]`$l.Abandoned }; " +
                $(if ($Kind -eq 'held') { "if (`$l.Acquired) { Exit-HeldCheckout -Lease `$l }" } else { 'Exit-RunLocks -Lease $l' })
-        $p = Start-Owned $cmd "lock-$Kind"
-        [void]$p.WaitForExit(30000)
-        if (Test-Path -LiteralPath $o) { Get-Content -LiteralPath $o -Raw | ConvertFrom-Json } else { $null }
+        $temp = $env:TEMP; $tmp = $env:TMP
+        $ps = [powershell]::Create()
+        try {
+            $env:TEMP = $fxTemp; $env:TMP = $fxTemp
+            $out = @($ps.AddScript($cmd).Invoke())
+            if ($out.Count -ne 1) { throw "fixture lock probe ($Kind): $(@($ps.Streams.Error) -join ' | ')" }
+            $out[0]
+        } finally { $ps.Dispose(); $env:TEMP = $temp; $env:TMP = $tmp }
     }
 
     $ckRecord = { Get-ChildItem -LiteralPath $fxRec -Filter 'checkout-*.json' -ErrorAction SilentlyContinue }
@@ -1321,21 +1368,22 @@ exit 0
     }
 
     # G7 (R1): a refused held child and an ignored recompile opt-out end the gate INCOMPLETE, naming the status and the
-    # child's wrapper.out; neither is queued.
+    # child's wrapper.out; neither is queued. One Integration batch carries the opt-out: the decision reads no batch count.
     Invoke-Case 'G7' {
-        Reset-Fixture -Plan @{ Logic = 'refuse'; Integration_B3 = 'ignored' }
+        Reset-Fixture -Coalesced -Plan @{ Logic = 'refuse'; Integration_B1 = 'ignored' }
         $r = Wait-Gate (Start-FixtureGate)
         $d = Get-Detail $r
         Assert-True 'G7 the gate ends INCOMPLETE (exit 6)' ($r.Exit -eq 6 -and $r.Text -match '(?m)^VERDICT=INCOMPLETE') "exit=$($r.Exit)`n$($r.Text)"
         Assert-True 'G7 the detail names HELD_REFUSED with the Logic wrapper.out' ($d -match 'HELD_REFUSED' -and $d -match [regex]::Escape('\Logic\wrapper.out')) $d
-        Assert-True 'G7 the detail names SKIP_RECOMPILE_IGNORED with its wrapper.out' ($d -match 'SKIP_RECOMPILE_IGNORED' -and $d -match [regex]::Escape('\Integration_B3\wrapper.out')) $d
+        Assert-True 'G7 the detail names SKIP_RECOMPILE_IGNORED with its wrapper.out' ($d -match 'SKIP_RECOMPILE_IGNORED' -and $d -match [regex]::Escape('\Integration_B1\wrapper.out')) $d
         Assert-True 'G7 a harness fault is never BUSY' ($r.Text -notmatch '(?m)^VERDICT=BUSY')
     }
 
     # G8: a -Detach gate's children record the launcher's owner root. The launcher exits within about a second, so the
-    # detached child's own walk reaches no session; it must keep the live pair the launcher passed.
+    # detached child's own walk reaches no session; it must keep the live pair the launcher passed. One Integration batch
+    # stands for every pool child.
     Invoke-Case 'G8' {
-        Reset-Fixture
+        Reset-Fixture -Coalesced -Plan @{ Integration_B1 = 'green:30' }
         $root = Get-OwnerRoot
         $planted = $null
         if (-not $root) {
@@ -1360,15 +1408,18 @@ exit 0
         }
         Assert-True 'G8 the detached gate passes' ($text -match '(?m)^VERDICT=PASS') $text
         $calls = Get-StubCalls
-        Assert-True 'G8 every child of the detached gate receives the launcher''s owner root' ($calls.Count -ge 5 -and @($calls | Where-Object { [string]$_.ownerRootPid -ne [string]$root.RootPid }).Count -eq 0) "want=$($root.RootPid) got=$(($calls | ForEach-Object ownerRootPid) -join ',')"
+        Assert-True 'G8 every child of the detached gate receives the launcher''s owner root' ($calls.Count -ge 3 -and @($calls | Where-Object { [string]$_.ownerRootPid -ne [string]$root.RootPid }).Count -eq 0) "want=$($root.RootPid) got=$(($calls | ForEach-Object ownerRootPid) -join ',')"
         if ($dp) { [void]$dp.WaitForExit(30000) }
     }
 
     # G10: a -StaticOnly gate takes the checkout lease around its build, so no ad-hoc run rebuilds under a held pool's
-    # children, and holds it through its build, DOCS and the comment-only route check.
+    # children, and holds it through its build, DOCS and the comment-only route check. Its console is locked, which is
+    # advisory: the gate emits SESSION=LOCKED, names the one windowed unit exposed to the lock slowdown, and still builds.
+    # (G1 proves suites run, and no SESSION line, when unlocked.)
     Invoke-Case 'G10' {
         Reset-Fixture -HoldBuild
-        $g = Start-FixtureGate -StaticOnly
+        $env:HARNESS_SESSION_LOCKED = '1'
+        try { $g = Start-FixtureGate -StaticOnly } finally { $env:HARNESS_SESSION_LOCKED = '0' }
         $deadline = (Get-Date).AddSeconds(90)
         while ((Get-Date) -lt $deadline -and -not (Test-Path (Join-Path $fix 'build_started')) -and -not $g.Proc.HasExited) { Start-Sleep -Milliseconds 200 }
         Assert-True 'G10 setup: the static-only gate reached its build' (Test-Path (Join-Path $fix 'build_started')) (Get-Content $g.Out -Raw -ErrorAction SilentlyContinue)
@@ -1385,6 +1436,8 @@ exit 0
         $r = Wait-Gate $g
         Assert-True 'G10 the static-only gate passes with no suite child' ($r.Exit -eq 0 -and $r.Text -match '(?m)^VERDICT=STATIC_PASS' -and @(Get-StubCalls).Count -eq 0) "exit=$($r.Exit)`n$($r.Text)`n$($r.Err)"
         Assert-True 'G10 the lease is stamped built before the docs check' ($r.Text -match '(?s)BUILD=OK.*HELD stamp=built.*DOCS=OK') $r.Text
+        Assert-True 'G10 a locked console emits SESSION=LOCKED and does not block the gate' ($r.Text -match '(?m)^SESSION=LOCKED') $r.Text
+        Assert-True 'G10 the detail names the Render unit as the only one exposed to the lock' ((Get-Detail $r) -match 'only the windowed Render unit') (Get-Detail $r)
         Assert-True 'G10 release removes the checkout record' (@(& $ckRecord).Count -eq 0)
         $after = Test-FixtureLock -Kind ordinary
         Assert-True 'G10 release frees the checkout lock' ($after -and $after.acquired -and -not $after.abandoned) ($after | ConvertTo-Json -Compress)
@@ -1492,9 +1545,9 @@ exit 0
     }
 
     # G21: a waiter adopts the verdict of the run it waited on (REUSE re-checked after the wait): the fold's value, with no
-    # second run.
+    # second run. One Integration batch: the decision counts runs, not batches.
     Invoke-Case 'G21' {
-        Reset-Fixture -HoldBuild
+        Reset-Fixture -HoldBuild -Coalesced -Plan @{ Integration_B1 = 'green:30' }
         $a = Start-FixtureGate -Reuse
         $deadline = (Get-Date).AddSeconds(90)
         while ((Get-Date) -lt $deadline -and -not (Test-Path (Join-Path $fix 'build_started')) -and -not $a.Proc.HasExited) { Start-Sleep -Milliseconds 200 }
@@ -1508,7 +1561,7 @@ exit 0
         Assert-True 'G21 the second gate named the first as the holder while it waited' ($btext -match "(?m)^WAIT site=entry .*holder=gate pid=$($ra.GatePid) ") $btext
         Assert-True 'G21 after the wait the second gate adopts the first one''s verdict' (
             $rb.Text -match "(?s)WAIT site=entry acquired=1.*REUSE from=\d{8}-\d{6}-$($ra.GatePid) .*VERDICT=PASS" -and $rb.Exit -eq 0) "exit=$($rb.Exit)`n$($rb.Text)`n$($rb.Err)"
-        Assert-True 'G21 only one run of the suites happened' (((@($calls | ForEach-Object label) | Sort-Object) -join ',') -eq 'Integration_B1,Integration_B2,Integration_B3,Logic,Sanity') (($calls | ForEach-Object label) -join ',')
+        Assert-True 'G21 only one run of the suites happened' (((@($calls | ForEach-Object label) | Sort-Object) -join ',') -eq 'Integration_B1,Logic,Sanity') (($calls | ForEach-Object label) -join ',')
     }
 
     # G23: -WaitSec 0 probes once. A busy checkout ends BUSY at once and the site still prints its line.
@@ -1547,7 +1600,9 @@ exit 0
         Reset-Fixture
         $rs = Join-Path $fxRepo '.runsettings'
         $keep = [System.IO.File]::ReadAllText($rs)
-        foreach ($name in @('session_context_loader.py', 'session_context_loader_godot.py', '_optional_hooks.py', '_bounded_run.py', '_claude_scope.py', '_checkout_root.py', '_git_run.py', '_hook_parts.py', '_hook_state.py', '_msys.py', '_owner_text.py', '_prompt_provenance.py', '_win_path.py', 'amend_delivery.py')) { Copy-Item -LiteralPath (Join-Path (Split-Path $scriptsDir) "hooks\$name") -Destination (Join-Path $fxHooks $name) -Force }
+        # Every `_*.py` helper rides along, so a new import in the loader needs no list edit; the stub guards stay.
+        foreach ($name in @('session_context_loader.py', 'session_context_loader_godot.py', 'amend_delivery.py')) { Copy-Item -LiteralPath (Join-Path (Split-Path $scriptsDir) "hooks\$name") -Destination (Join-Path $fxHooks $name) -Force }
+        Get-ChildItem -LiteralPath (Join-Path (Split-Path $scriptsDir) 'hooks') -Filter '_*.py' -File | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $fxHooks $_.Name) -Force }
         # The loader imports adaptation at module level; the fixture tools dir must carry it.
         Copy-Item -LiteralPath (Join-Path (Split-Path $scriptsDir) 'tools\adaptation.py') -Destination $fxTools -Force
         [System.IO.File]::WriteAllText((Join-Path $fxRepo '.runsettings.template'), "<RunSettings><RunConfiguration><EnvironmentVariables><GODOT_BIN>{{GODOT_BIN}}</GODOT_BIN></EnvironmentVariables></RunConfiguration></RunSettings>")
@@ -1572,17 +1627,6 @@ exit 0
             [System.IO.File]::WriteAllText($rs, $keep)
             Remove-Item -LiteralPath (Join-Path $fxRepo '.runsettings.template') -Force -ErrorAction SilentlyContinue
         }
-    }
-
-    # G29: a locked console is advisory. The gate emits SESSION=LOCKED, names the one windowed unit exposed to the lock
-    # slowdown, and still builds. (The lock state emits and adds detail only; G1 proves suites run when unlocked.)
-    Invoke-Case 'G29' {
-        Reset-Fixture
-        $env:HARNESS_SESSION_LOCKED = '1'
-        try { $r = Wait-Gate (Start-FixtureGate -StaticOnly) } finally { $env:HARNESS_SESSION_LOCKED = '0' }
-        Assert-True 'G29 a locked console emits SESSION=LOCKED and does not block the gate' ($r.Exit -eq 0 -and $r.Text -match '(?m)^SESSION=LOCKED' -and $r.Text -match '(?m)^VERDICT=STATIC_PASS') "exit=$($r.Exit)`n$($r.Text)"
-        Assert-True 'G29 the build still runs' ($r.Text -match 'BUILD=OK')
-        Assert-True 'G29 the detail names the Render unit as the only one exposed' ((Get-Detail $r) -match 'only the windowed Render unit') (Get-Detail $r)
     }
 
     # G30: renderer-tagged classes leave every headless unit's filter and run as one windowed Render unit. A planted

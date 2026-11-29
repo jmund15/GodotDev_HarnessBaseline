@@ -6,4 +6,4 @@ When the godot layer is installed, the companion of this file (same name plus `_
 
 | Symptom | Likely cause | Discriminating check | Route |
 |---|---|---|---|
-| Bash test command hangs forever | Output piped through `\| tail`/`\| head` (buffers the whole stream), or the default 120s timeout orphaned a child process holding the pipe | Did the call set an explicit timeout and avoid pipes? | `CLAUDE.core.md` §Shell Discipline |
+| Bash test command hangs forever | Output piped through `\| tail`/`\| head` (buffers the whole stream), or the default 120s timeout orphaned a child process holding the pipe | Did the call set an explicit timeout and avoid pipes? | Set an explicit timeout and write the output to a log file; never pipe the stream |

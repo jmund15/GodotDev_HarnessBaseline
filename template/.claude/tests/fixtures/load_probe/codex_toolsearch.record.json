@@ -1,0 +1,11 @@
+{
+  "label": "probe-c-ts",
+  "exitCode": 0,
+  "turn1ContextTokens": 14727,
+  "briefChars": 453,
+  "appendChars": 856,
+  "hookChars": 13101,
+  "numTurns": 4,
+  "transport": "codex",
+  "requestedModel": "gpt-6-luna"
+}

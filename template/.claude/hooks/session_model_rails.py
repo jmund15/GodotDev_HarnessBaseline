@@ -432,7 +432,7 @@ def interactive_text() -> str:
 
 # The commands this hook is registered as in settings.base.json: `--part 1` .. `--part PARTS`. The client caps each
 # command's output at HOOK_TEXT_CAP, so `_hook_parts` slices the one whole text across them.
-PARTS = 2
+PARTS = 3
 
 
 def build_text(payload: dict, write_tier: bool = True) -> str:

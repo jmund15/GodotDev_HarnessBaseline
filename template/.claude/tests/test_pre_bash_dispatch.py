@@ -656,16 +656,6 @@ def main():
     print("all ok")
 
 
-PARTS = 4
-
-
-def parts_present():
-    """Every part file exists: a deleted one would silently drop its cases."""
-    for n in range(2, PARTS + 1):
-        part = os.path.join(HERE, "test_pre_bash_dispatch_part%d.py" % n)
-        assert os.path.isfile(part), "missing part file " + os.path.basename(part)
-
-
 def test_sidecar_doctrine_fault_denies_any_call_and_its_failed_import_only_a_launch(monkeypatch):
     # The sidecar gate stands in front of paid spend. A loaded gate that raises denies whatever the call: the crash left
     # it unjudged. Its failed import denies only a launch, the one command its matcher selects.
@@ -691,7 +681,8 @@ def test_the_sidecar_doctrine_gate_runs_in_the_bash_chain_and_is_not_listed_unwi
 
 
 if __name__ == "__main__":
-    from _case_pool import run_sharded
-    parts_present()
-    main()
-    sys.exit(run_sharded(__file__, 0, PARTS, jobs=1))
+    from _case_pool import run_sharded, shard
+    # The one script block is a case of its own: it runs on the first shard, and its decisions are not splittable.
+    chosen = shard()
+    script = main() if chosen is None or chosen[0] == 0 else 0
+    sys.exit(run_sharded(__file__) or script)

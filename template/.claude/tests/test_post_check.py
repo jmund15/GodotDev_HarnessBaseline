@@ -1564,19 +1564,10 @@ class VerdictVocabularyTests(unittest.TestCase):
         self.assertEqual(env.report()['counts'], {'VERIFIED': 0, 'UNVERIFIED': 0, 'UNCHECKED': 2})
 
 
-PARTS = 4
 HERE = Path(__file__).resolve().parent
-
-
-def parts_present():
-    """Every part file exists: a deleted one would silently drop its cases."""
-    for n in range(2, PARTS + 1):
-        part = HERE / ("test_post_check_part%d.py" % n)
-        assert part.is_file(), "missing part file " + part.name
 
 
 if __name__ == "__main__":
     sys.path.insert(0, str(HERE))
     from _case_pool import run_sharded
-    parts_present()
-    sys.exit(run_sharded(__file__, 0, PARTS, jobs=1))
+    sys.exit(run_sharded(__file__))

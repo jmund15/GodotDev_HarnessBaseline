@@ -52,7 +52,7 @@ _HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _HOOKS_DIR not in sys.path:
     sys.path.insert(0, _HOOKS_DIR)
 from _shell_lex import (OPAQUE_WRAPPERS, POWERSHELLS, SHELLS, PowerShellText, base, cmd_switches, command_index,  # noqa: E402
-                        command_words, executable_spans, executable_text, lex, options, ps_param, walk)
+                        command_words, executable_spans, executable_text, lex, options, ps_param, simples, walk)
 from _delete_rule import (ANY_SESSION_ID, empty_leftover, holds_only_ignored_output,  # noqa: E402
                           is_regenerable_clone, is_plant_exhaust, is_proof_plant, is_retired_worktree,
                           names_ignored_output, project_data, regenerable_segments, worktree_unstored)
@@ -60,8 +60,8 @@ from _own_worktree import session_created_worktree  # noqa: E402
 import _git_commit  # noqa: E402
 if _git_commit.lex is None:
     raise ImportError("_shell_lex failed to import: %s" % _git_commit.LEXER_ERROR)
-from _git_commit import (literal_assignments, expand_literal, resolve_cd,  # noqa: E402
-                         git_invocations, run_git, resolve_index, in_project, parse_commit_args, _pathspec_file,
+from _shell_walk import literal_values, expand_literal, resolve_cd  # noqa: E402
+from _git_commit import (git_invocations, run_git, resolve_index, in_project, parse_commit_args, _pathspec_file,
                          commit_options, GLOBAL_FLAGS_WITH_VALUE)
 from _commit_scope import (publication, publishes_index, stage_record_base, stage_record_path,  # noqa: E402
                            writes_index)
@@ -446,10 +446,11 @@ def rewrite_absent_forced_deletes(command: str, cwd: str | None = None) -> str |
     spans = list(executable_spans(command))
     if not spans:
         return None
-    assignments = literal_assignments(command)
-    here = cwd or _project_root()
+    values = literal_values(command, cwd or _project_root())
     elisions, found = [], False
     for start, end, segment in spans:
+        assignments = values.at(start)
+        here = assignments.get("PWD")
         delete_shape = any(row.tree for row, *_ in _deletes(segment))
         parsed = command_words(segment)
         if parsed is None:
@@ -458,10 +459,6 @@ def rewrite_absent_forced_deletes(command: str, cwd: str | None = None) -> str |
             continue
         words = [w.value for w in parsed[0]]
         if not delete_shape:
-            if words and words[0] == "cd" and len(words) == 2:
-                moved = expand_literal(words[1], assignments)
-                here = (resolve_cd(here, moved)
-                        if here is not None and moved and not _GLOB_CHARS.search(moved) else None)
             continue
         row = _delete_row(words, 0)
         if (here is None or row is None or row.absent_ok is None or base(words[0]) not in row.judged
@@ -611,18 +608,16 @@ def _is_regenerable_or_scratch(path: str) -> bool:
 
 
 def _mkdir_targets(command: str, cwd: str | None) -> list[str]:
-    """Normalized paths a flagless `mkdir` in `command` names, resolved through literal assignments and the
-    tracked `cd`. A heredoc body is data, so a `mkdir` written there names nothing."""
-    assignments = literal_assignments(executable_text(command), cwd)
-    here, out = cwd, []
+    """Normalized paths a flagless `mkdir` in `command` names, resolved through the literal values the shell has at
+    each one and the directory it certainly has there. A heredoc body is data, so a `mkdir` written there names
+    nothing."""
+    values = literal_values(command, cwd)
+    out = []
     for seg in lex(command):
+        assignments = values.at(seg.start)
+        here = assignments.get("PWD")
         tokens = [w.text for w in seg.words]
         if not tokens:
-            continue
-        if tokens[0] == "cd" and len(tokens) == 2:
-            moved = expand_literal(tokens[1], assignments)
-            here = (resolve_cd(here, moved)
-                    if here is not None and moved and not _GLOB_CHARS.search(moved) else None)
             continue
         if tokens[0] != "mkdir" or here is None or len(tokens) < 2 or any(t.startswith("-") for t in tokens[1:]):
             continue
@@ -669,31 +664,34 @@ def _is_regenerable_resolved(target: str, here: str) -> bool:
 
 def _delete_targets(raw: str, cwd: str | None):
     """Every target of every recursive-delete segment in `raw`, as (token, path, here): `path` is the literal the
-    delete removes, expanded through assignments the command makes and resolved later against the tracked `cd`
-    `here`, or its directory for a glob in the last part; None when it cannot be proved (an unexpanded value, `~`,
-    `%`, a glob in a directory part, an unknown cwd). None for the whole command when a delete does not head its
-    segment (inside `$(...)`, backticks, a launcher body, behind `sudo`/`xargs`), is typed as a name whose operands
-    its row does not judge, or names no target, or when no segment deletes."""
+    delete removes, expanded through the assignments the shell certainly holds there and resolved later against
+    `here`, the directory it certainly has at that point, or its directory for a glob in the last part; None when
+    it cannot be proved (an unexpanded value, `~`, `%`, a glob in a directory part, an unknown cwd). None for the
+    whole command when a delete is not the program its parsed segment runs (inside `$(...)`, backticks, a launcher
+    body, behind `sudo`/`xargs`), is typed as a name whose operands its row does not judge, or names no target, or
+    when no segment deletes. One parse serves the targets, their positions and the segments iterated."""
     deletes = [d for d in _deletes(raw) if d[0].tree]
-    if any(depth or k for _row, depth, _seg, k in deletes):
+    if not deletes:
+        return None
+    values = literal_values(raw, cwd or _project_root())
+    if values.tree is None:
+        return None
+    positions = {node.segment.start: node.at for node in simples(values.tree)}
+    if any(depth or positions.get(seg.start) != k for _row, depth, seg, k in deletes):
         return None
     heads = {seg.start: row for row, _depth, seg, _k in deletes}
-    assignments = literal_assignments(executable_text(raw))
-    here = cwd or _project_root()
     found = []
-    for seg in lex(raw):
+    for seg in values.segments:
+        assignments = values.at(seg.start)
+        here = assignments.get("PWD")
         tokens = [w.text for w in seg.words]
-        if tokens and tokens[0] == "cd" and len(tokens) == 2:
-            moved = expand_literal(tokens[1], assignments)
-            here = (resolve_cd(here, moved)
-                    if here is not None and moved and not _GLOB_CHARS.search(moved) else None)
-            continue
         if seg.start not in heads:
             continue
-        if base(tokens[0]) not in heads[seg.start].judged or seg.substitutions:
+        at = positions.get(seg.start)
+        if at is None or at >= len(tokens) or base(tokens[at]) not in heads[seg.start].judged or seg.substitutions:
             return None
         row = heads[seg.start]
-        targets = row.operands(tokens[1:]) if row.operands else [t for t in tokens[1:] if not t.startswith('-')]
+        targets = row.operands(tokens[at + 1:]) if row.operands else [t for t in tokens[at + 1:] if not t.startswith('-')]
         if not targets:
             return None
         for token in targets:
@@ -781,7 +779,7 @@ def _check_bash_command(command: str, cwd: str | None, transcript_path: str | No
         # command owns, passes; a drive format never does.
         if row.tree and _deletable(command, cwd, transcript_path):
             continue
-        message = row.message + " (CLAUDE.core.md §Shell Discipline: the owner's explicit go-ahead first)."
+        message = row.message + " (CLAUDE.core.md §Shell Discipline: the owner's explicit go-ahead first; this guard reads no reply, so on that go-ahead the owner runs it as a `! <command>` line written for the prompt's shell, PowerShell on Windows)."
         if row.tree:
             message += _CACHE_HINT + _delete_reason(command, cwd, transcript_path)
         return True, message
@@ -795,11 +793,22 @@ def _check_bash_command(command: str, cwd: str | None, transcript_path: str | No
 
 # Subcommands that can create the ref a later merge in the same command names.
 REF_MAKERS = ("fetch", "update-ref", "branch", "tag")
-# An opaque call is one whose repository cannot be proved; the parser reports it with cwd=None.
-UNPROVED_TARGET = ("BLOCKED `git %s` (CLAUDE.core.md §Shell Discipline): the guard cannot prove which "
-                   "repository this call targets (an unexpanded `-C` value, or a call behind env/sudo/xargs), so "
-                   "it cannot read the index or the peer work that call would publish. Name the repository with "
-                   "a literal `-C` path, and run the call directly rather than through a wrapper.")
+# An opaque call is one whose repository cannot be proved; the parser reports it with cwd=None and the cause in
+# `CommitInvocation.opaque`. Each cause row states the condition this call failed and the one step that serves the
+# guard (it reads the index and peer work of the repository the call publishes into).
+_UNPROVED_PREFIX = "BLOCKED `git %(sub)s` (CLAUDE.core.md §Shell Discipline): "
+_NAME_THE_REPOSITORY = " Name the repository with `git -C <absolute path> %(sub)s ...`."
+UNPROVED_TARGET = {
+    "cwd": ("the shell's directory is unknown here: it follows a command the guard cannot read (such as `python3`, "
+            "`dotnet test` or a loop), or a `cd` that may not have taken effect or names a directory that is not "
+            "there.", _NAME_THE_REPOSITORY),
+    "chdir": ("the call's `-C` value is not a literal path (it holds a `$` the shell expands after the hook reads "
+              "the command).", _NAME_THE_REPOSITORY),
+    # A `-C` path inside a wrapper is not read: the wrapper owns the directory, so naming the repository through
+    # the wrapper cannot unblock the call; dropping it can.
+    "wrapper": ("the call runs behind env, sudo, xargs, a trap, watch or a shell body, which own its directory and "
+                "environment.", " Drop the wrapper and run `git -C <absolute path> %(sub)s ...` directly."),
+}
 # Every commit check reads the index before the command runs, so a write earlier in the same command
 # lands after they judged the commit.
 SAME_COMMAND_WRITE = ("BLOCKED commit (CLAUDE.core.md §Shell Discipline: an index write runs in its own Bash call) — `%s` "
@@ -1310,12 +1319,12 @@ def _branch_denial(d, ev):
 
 def _stash_drop_denial(d, ev):
     target = d.targets[0] if d.targets else "stash@{0}"
-    return ("BLOCKED `git stash drop` (CLAUDE.core.md §Shell Discipline: the owner's explicit go-ahead first) — stashed work "
+    return ("BLOCKED `git stash drop` (CLAUDE.core.md §Shell Discipline: the owner's explicit go-ahead first; this guard reads no reply, so on that go-ahead the owner runs it as a `! <command>` line written for the prompt's shell, PowerShell on Windows) — stashed work "
             "is unreferenced once dropped. With the owner's go-ahead, keep it reachable and drop: "
             f"`git update-ref refs/preserve/<name> {target}`, then the same drop passes.")
 
 
-_GO_AHEAD = "(CLAUDE.core.md §Shell Discipline: the owner's explicit go-ahead first) — "
+_GO_AHEAD = "(CLAUDE.core.md §Shell Discipline: the owner's explicit go-ahead first; this guard reads no reply, so on that go-ahead the owner runs it as a `! <command>` line written for the prompt's shell, PowerShell on Windows) — "
 
 
 def _clean_forced(parsed):
@@ -1834,6 +1843,12 @@ def scope_verdict(sub, rest, cwd, git_env=None, inline_env=None, refs_pending=()
             and not ref_resolves(rest, cwd, git_env)):
         return None
     if paths is None:
+        # A ref or path the shell expands after the hook reads the command (a loop variable) names nothing yet.
+        unexpanded = next((word for word in rest if "$" in word and word in failed_cmd), None)
+        if unexpanded:
+            return ("BLOCKED harness `git %s` — `%s` is expanded by the shell after the hook reads the command, so "
+                    "the paths it publishes cannot be listed. Write it literally%s."
+                    % (sub, unexpanded, "" if sub == "commit" else ", one `git %s` call per ref" % sub))
         return ("BLOCKED harness commit — `git %s` failed; cannot verify commit scope." % failed_cmd
                 + unexpanded_hint(failed_cmd))
     return None
@@ -2007,7 +2022,8 @@ def git_verdict(command, cwd, transcript_path=None, session_id=None):
         if target is None:
             message = verdict(args, None, git_env, None)
             if not message and _unproved_publish(args) and not _keeps_local_changes(call.sub, call.rest):
-                message = UNPROVED_TARGET % call.sub
+                cause, step = UNPROVED_TARGET[call.opaque or "wrapper"]
+                message = (_UNPROVED_PREFIX + cause + step) % {"sub": call.sub}
             if message:
                 return message
             if writes_index(args):
@@ -2026,7 +2042,9 @@ def git_verdict(command, cwd, transcript_path=None, session_id=None):
             continue
         judged_args = [expand(arg) for arg in args] if args[0] in ('checkout', 'restore') else args
         message = verdict(judged_args, target, git_env, owner_transcript)
-        if not message and args[0] == "push":
+        if not message and args[0] == "push" and key not in born:
+            # A repository this same command's `git init` creates holds only this command's commits: no harness
+            # checkout exists yet for the close to prove, and its path is not on disk for the close to read.
             message = harness_push_verdict(args[1:], target, call.inline_env, git_env)
         if index_write and not message and key not in born and key not in initialized \
                 and publishes_index(args[0], args[1:]):

@@ -799,6 +799,19 @@ def main():
         got = checker.worklog_session_lines("probe-session-a", bare_root)
         check("worklog read: an unreadable worklog reads unknown and names why",
               len(got) == 1 and got[0].startswith("worklog items this session added: unknown ("), detail=got)
+    with tempfile.TemporaryDirectory() as home:
+        vault = os.path.join(home, "vault")
+        os.makedirs(os.path.join(vault, "DevProjects", "Proj", "Claude", "TODO"))
+        unread = planted_worklog.replace(
+            "- [ ] **Rename the beta probe**", "- [ ] a line the parse cannot read\n- [ ] **Rename the beta probe**", 1)
+        Path(vault, "DevProjects", "Proj", "Claude", "TODO", "Worklog.md").write_text(unread, encoding="utf-8")
+        root = os.path.join(home, "repo")
+        os.makedirs(os.path.join(root, ".claude"))
+        Path(root, ".claude", "baseline.lock.json").write_text(json.dumps({"substitutions": {
+            token % "VAULT_ROOT": vault, token % "PROJECT_NAME": "Proj"}}), encoding="utf-8")
+        got = checker.worklog_session_lines("probe-session-a", root)
+        check("worklog read: an item line the parse cannot read is named in the report",
+              any("a line the parse cannot read" in line for line in got), detail=str(got))
 
     print()
     n_checks = check.calls

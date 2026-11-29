@@ -6,6 +6,7 @@ file runs nothing, so it selects nothing: a runner edit used to select every pro
 A file whose text does not tokenize keeps its whole text, so a mention there still selects.
 """
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -37,7 +38,6 @@ FILES = {
     ".claude/tests/test_names_in_code.py": "NAMES = ['target.py', 'target_data.json']\n",
     ".claude/tests/test_runs.sh": "#!/bin/bash\npython3 .claude/tools/target.py\n",
     ".claude/tests/requires_test.js": "const m = require('../tools/target_mod');\n",
-    ".claude/tests/test_imports_part2.py": "import test_imports\n",
     ".claude/tests/test_imports_declared.py": "import declared\n",
     ".claude/tests/test_names_declared.py": "FIXTURE = 'declared.py'\n",
     ".claude/tests/test_broken.py": "# target.py\ndef broken(:\n",
@@ -76,7 +76,6 @@ def case_catalog_views(root):
     named = ".claude/tests/test_sensor.py"
     importer = ".claude/tests/test_adapter.py"
     mentioned = ".claude/tests/test_weak.py"
-    part = ".claude/tests/test_weak_part2.py"
     declared = ".claude/tests/test_declared.py"
     corpus = ".claude/tests/test_scan.py"
     missing = ".claude/tests/test_missing.py"
@@ -85,7 +84,7 @@ def case_catalog_views(root):
     files = {
         tool: "sensor = True\n",
         ".claude/tools/adapter.py": "import sensor\n",
-        named: "", importer: "", mentioned: "INPUT = 'sensor.py'\n", part: "",
+        named: "", importer: "", mentioned: "INPUT = 'sensor.py'\n",
         declared: "", corpus: "", excluded: "",
         policy: ('{"proof_bindings": {".claude/data/options.json": ["test_declared.py", "test_missing.py"]},'
                  ' "proof_corpus": {"test_scan.py": [".claude/data"]},'
@@ -106,7 +105,7 @@ def case_catalog_views(root):
     return {
         "all five interpreter suffixes": set(history.proofs) & {p for p in files if '/test_ext.' in p}
         == {p for p in files if '/test_ext.' in p},
-        "weak mentions select and inherit but do not ship": {named, mentioned, part} <= set(history.select([tool]).proofs)
+        "weak mentions select and inherit but do not ship": {named, mentioned} <= set(history.select([tool]).proofs)
         and set(history.shipped_for(tool)) == {named, importer},
         "revision and index use their own policy and bytes": history.select([".claude/data/options.json"]).proofs
         == index.select([".claude/data/options.json"]).proofs == [declared, corpus]
@@ -130,7 +129,6 @@ def case_deleted_file(root):
         ".claude/tests/test_uses_path.py": ("import os, subprocess, sys\n"
                                             "subprocess.run([sys.executable, os.path.join('tools', 'gone_tool.py')])\n"),
         ".claude/tests/test_uses_module.py": "import subprocess, sys\nsubprocess.run([sys.executable, '-m', 'gone_tool'])\n",
-        ".claude/tests/test_uses_import_part2.py": "import test_uses_import\n",
     }
     files = {
         gone: "x = 1\n", kept: "y = 1\n", **reaching,
@@ -161,6 +159,100 @@ def case_deleted_file(root):
         "a deleted path beside a live one leaves the live one's proofs alone":
         sorted(Catalog.open(View.worktree(str(root))).select([gone, kept]).proofs) == sorted(
             [*wanted, ".claude/tests/test_uses_kept.py"]),
+    }
+
+
+def case_live_corpus_binds(root):
+    """A proof that scans a live directory whole is selected by a file in it that the proof never names: the
+    re-attach cap proof reads every `commands/*.md`, so editing one must select it."""
+    from _proof_runner.catalog import Catalog, View
+
+    files = {
+        ".claude/commands/one.md": "a\n",
+        ".claude/commands/two.md": "b\n",
+        ".claude/tests/test_skill_bodies_under_reattach_cap.py": "",
+        ".claude/tests/test_unrelated.py": "",
+    }
+    for rel, text in files.items():
+        dest = root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8", newline="\n")
+    _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "-c", "user.email=fixture@example.invalid", "-c", "user.name=fixture", "commit", "-qm", "fixture")
+    got = sorted(Catalog.open(View.worktree(str(root))).select([".claude/commands/one.md"]).proofs)
+    return {"a changed command selects the re-attach cap proof, which scans commands/ whole":
+            got == [".claude/tests/test_skill_bodies_under_reattach_cap.py"]}
+
+
+def case_corpus_rows_bind_what_proofs_read(root):
+    """A corpus row names the files its proof reads, so selection and the pass key take an edit the proof can
+    judge and skip one it cannot. The census reads the CLAUDE chain and the loaded doctrine, reads every
+    `tools/*.py` for a selector catalog and runs the hooks; it reads nothing under scripts/ or plans/ and no
+    top-level file outside the CLAUDE chain."""
+    from _proof_runner.catalog import Catalog, View
+    from _proof_runner.evidence import Reach
+
+    census = ".claude/tests/test_load_census_live_budgets.py"
+    reads = [".claude/CLAUDE.core.md", ".claude/commands/one.md", ".claude/tools/sensor.py"]
+    skips = [".claude/scripts/helper.py", ".claude/plans/p.md", ".claude/harness-goal.md"]
+    for rel in [census, *reads, *skips]:
+        dest = root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text("x = 1\n" if rel.endswith(".py") and rel != census else "", encoding="utf-8", newline="\n")
+    _git(root, "add", "-A")
+    _git(root, "-c", "user.email=fixture@example.invalid", "-c", "user.name=fixture", "commit", "-qm", "fixture")
+    view = View.worktree(str(root))
+    got = Catalog.open(view).bindings(reads + skips)
+    reach = Reach(view).reach(str(root / census))
+    return {
+        "a CLAUDE chain, command or tools/ edit selects the census": all(census in got[rel] for rel in reads),
+        "a scripts/, plans/ or non-CLAUDE top-level edit does not select the census":
+            not any(census in got[rel] for rel in skips),
+        "the census pass key reads the CLAUDE chain and not scripts/":
+            ".claude/CLAUDE.core.md" in reach and ".claude/scripts/helper.py" not in reach,
+    }
+
+
+def case_observed_reads_bind(root):
+    """A module a proof reaches only through another module's import, here a function-level import of a hook the
+    importer never names a path for, is bound by what the proof's recorded pass read; static binding stays one hop.
+    A recorded read of another proof or of a data file binds nothing, and a proof with no recorded pass keeps the
+    static rules alone. The rows come from the selected repository's own pass store, never the runner's."""
+    from _proof_runner.evidence import pack_manifest
+
+    hook, front, data = ".claude/hooks/back_guard.py", ".claude/tools/front.py", ".claude/data/front.json"
+    reader, unrecorded = ".claude/tests/test_front.py", ".claude/tests/test_front_unrecorded.py"
+    other = ".claude/tests/test_other.py"
+    files = {
+        hook: "def armed():\n    return True\n",
+        front: "def mode():\n    import back_guard\n    return back_guard.armed()\n",
+        data: "{}\n",
+        reader: "import sys\nsys.path.insert(0, 'tools')\nimport front\n",
+        unrecorded: "import sys\nsys.path.insert(0, 'tools')\nimport front\n",
+        other: "import os\n",
+    }
+    for rel, text in files.items():
+        dest = root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8", newline="\n")
+    _git(root, "add", "-A")
+    _git(root, "-c", "user.email=fixture@example.invalid", "-c", "user.name=fixture", "commit", "-qm", "fixture")
+    store = Path(ht.pass_store_dir(str(root)))
+    store.mkdir(parents=True)
+    rows = {reader: [reader, front, hook], other: [other, reader, data]}
+    for rel, reads in rows.items():
+        row = {"okey": "k", "zm": pack_manifest({"files": reads})}
+        (store / (rel.replace("/", "~") + ".json")).write_text(json.dumps({rel: [row]}), encoding="utf-8")
+    got = {t: sorted(os.path.basename(p) for p in v) for t, v in ht.bindings(str(root), [hook, data, reader]).items()}
+    selected = sorted(os.path.basename(p) for p in ht.select_for(str(root), [hook]))
+    return {
+        "a hook the proof's recorded pass imported through a function-level import selects the proof":
+            "test_front.py" in got[hook] and selected == ["test_front.py"],
+        "a proof with no recorded pass keeps static binding: the hook its import reaches two hops away binds nothing":
+            "test_front_unrecorded.py" not in got[hook],
+        "a recorded read of a data file or another proof binds nothing":
+            "test_other.py" not in got[data] and "test_other.py" not in got[reader],
     }
 
 
@@ -198,7 +290,6 @@ def main() -> int:
              selects(DATA, "test_names_in_code.py")),
             ("a shell proof's command line selects the script", selects(TARGET, "test_runs.sh")),
             ("a JS `require` without the extension selects the module", selects(JS_TARGET, "requires_test.js")),
-            ("a part file follows its main proof's import", selects(TARGET, "test_imports_part2.py")),
             ("a file that does not tokenize keeps its whole text", selects(TARGET, "test_broken.py")),
             ("a declared binding replaces the naming rule, never the import rule",
              got[DECLARED] == ["test_imports_declared.py", "test_runs.py"]),
@@ -225,6 +316,24 @@ def main() -> int:
         root = Path(tmp)
         _git(root, "init", "-q")
         for label, ok in case_deleted_file(root).items():
+            print(("ok   " if ok else "FAIL ") + label)
+            failures += not ok
+    with tempfile.TemporaryDirectory(dir=os.environ.get("TMP")) as tmp:
+        root = Path(tmp)
+        _git(root, "init", "-q")
+        for label, ok in case_live_corpus_binds(root).items():
+            print(("ok   " if ok else "FAIL ") + label)
+            failures += not ok
+    with tempfile.TemporaryDirectory(dir=os.environ.get("TMP")) as tmp:
+        root = Path(tmp)
+        _git(root, "init", "-q")
+        for label, ok in case_corpus_rows_bind_what_proofs_read(root).items():
+            print(("ok   " if ok else "FAIL ") + label)
+            failures += not ok
+    with tempfile.TemporaryDirectory(dir=os.environ.get("TMP")) as tmp:
+        root = Path(tmp)
+        _git(root, "init", "-q")
+        for label, ok in case_observed_reads_bind(root).items():
             print(("ok   " if ok else "FAIL ") + label)
             failures += not ok
     print("%d failure(s)" % failures if failures else "all cases pass")

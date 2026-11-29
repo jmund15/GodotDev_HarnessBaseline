@@ -157,10 +157,10 @@ def engagement(progress_path, root, required=()):
     fam = re.match(r'(t\d+)-', leaf)
     rival = {}
     if fam:
-        # `(?:-r\d+)?` keeps a rerun root (t9-luna-low-r2) whole: without it every reference to
-        # the arm's own -rN root also counts as a hit on its prefix sibling and a clean rerun
-        # reads VOID at parity.
-        for hit in re.findall(r'\b%s-[a-z0-9]+-[a-z]+(?:-r\d+)?\b' % re.escape(fam.group(1)), text):
+        # A root is one whole hyphenated token (t9-luna-low-r2, t12-inkling-local-engine-192k-r1):
+        # matching a fixed number of segments split a longer name, so the arm's own root also
+        # counted as a hit on its own prefix and a clean cell read VOID at parity.
+        for hit in re.findall(r'\b%s(?:-[a-z0-9]+)+(?![a-z0-9-])' % re.escape(fam.group(1)), text):
             if hit != leaf:
                 rival[hit] = rival.get(hit, 0) + 1
 

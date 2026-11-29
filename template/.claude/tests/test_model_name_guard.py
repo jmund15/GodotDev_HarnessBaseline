@@ -3,10 +3,9 @@
 roles, never models (instruction_quality §12).
 
 Real PreToolUse payloads go to the hook on stdin against a planted registry with a
-synthetic roster (HARNESS_MODEL_REGISTRY) and a planted exemption file
-(HARNESS_MODEL_NAME_EXEMPTIONS). Each case asserts on the guard's own channel: a deny whose reason
-carries MARK, an additionalContext carrying MARK, or silence. An exit outside {0, 2} or a traceback
-is CRASH, never allow.
+synthetic roster (HARNESS_MODEL_REGISTRY). Each case asserts on the guard's own channel: a deny
+whose reason carries MARK, an additionalContext carrying MARK, or silence. An exit outside {0, 2}
+or a traceback is CRASH, never allow.
 
     python3 .claude/tests/test_model_name_guard.py
 """
@@ -20,7 +19,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CLAUDE = os.path.abspath(os.path.join(HERE, ".."))
 ROOT = os.path.abspath(os.path.join(CLAUDE, ".."))
 HOOK = os.path.join(CLAUDE, "hooks", "model_name_guard.py")
-EXEMPTIONS = os.path.join(CLAUDE, "hooks", "model_name_exemptions.json")
 MARK = "[model-name-guard]"
 FAILURES = []
 
@@ -34,9 +32,6 @@ REGISTRY = {
         {"id": "spark-9-free", "alias": "spark", "label": "Spark 9", "family": "spark", "transport": "t1"},
     ],
 }
-PLANTED_EXEMPTIONS = {"exemptions": [
-    {"glob": "skills/exempt_probe/**", "justification": "planted: a measurement names what it measures"},
-]}
 
 
 def check(label, ok, detail=""):
@@ -81,12 +76,9 @@ def main():
     registry = os.path.join(tmp, "registry.json")
     with open(registry, "w", encoding="utf-8") as fh:
         json.dump(REGISTRY, fh)
-    exemptions = os.path.join(tmp, "exemptions.json")
-    with open(exemptions, "w", encoding="utf-8") as fh:
-        json.dump(PLANTED_EXEMPTIONS, fh)
     env = dict(os.environ, HOME=home, USERPROFILE=home, HARNESS_HOOK_STATE_DIR=state_dir,
                CLAUDE_PROJECT_DIR=ROOT, PYTHONIOENCODING="utf-8",
-               HARNESS_MODEL_REGISTRY=registry, HARNESS_MODEL_NAME_EXEMPTIONS=exemptions)
+               HARNESS_MODEL_REGISTRY=registry)
     subprocess.run([sys.executable, os.path.join(CLAUDE, "hooks", "skill_load_marker.py")],
                    input=json.dumps({"tool_name": "Skill", "session_id": "mng00001",
                                      "tool_input": {"skill": "instruction_quality"}}),
@@ -102,10 +94,14 @@ def main():
     out = expect("an Edit adding `alpha` to skills/x/SKILL.md", edit(skill, "Dispatch it on `alpha`."), "deny")
     reason = ((json.loads(out or "{}").get("hookSpecificOutput") or {}).get("permissionDecisionReason") or "")
     check("the deny names the name, the file, the rule and both fixes",
-          all(s in reason for s in ("alpha", "skills/x/SKILL.md",
-                                    "model_registry.py for-role", "model_name_exemptions.json")), reason)
-    expect("the same Edit to an exempt path", edit(os.path.join(CLAUDE, "skills", "exempt_probe", "SKILL.md"),
-                                                   "Dispatch it on `alpha`."), "silent")
+          all(s in reason for s in ("alpha", "skills/x/SKILL.md", "model_registry.py for-role",
+                                    "reference/external_models.json")), reason)
+    planted_exemptions = os.path.join(tmp, "exemptions.json")
+    with open(planted_exemptions, "w", encoding="utf-8") as fh:
+        json.dump({"exemptions": [{"glob": "skills/exempt_probe/**", "justification": "planted"}]}, fh)
+    expect("a stray exemption file in the environment exempts nothing",
+           edit(os.path.join(CLAUDE, "skills", "exempt_probe", "SKILL.md"), "Dispatch it on `alpha`."), "deny",
+           dict(env, HARNESS_MODEL_NAME_EXEMPTIONS=planted_exemptions))
     expect("an Edit keeping an existing `alpha` unchanged",
            edit(skill, "Dispatch it on `alpha`, then review.", old="Dispatch it on `alpha`."), "silent")
     expect("`spark` in plain prose", edit(skill, "Add a spark effect when the projectile lands."), "silent")
@@ -147,16 +143,6 @@ def main():
         fh.write("{")
     expect("a registry that exists but does not parse advises", edit(skill, "Dispatch it on `alpha`."), "advise",
            dict(env, HARNESS_MODEL_REGISTRY=torn))
-
-    try:
-        with open(EXEMPTIONS, encoding="utf-8") as fh:
-            entries = json.load(fh)["exemptions"]
-        ok = isinstance(entries, list) and all(isinstance(e.get("glob"), str) and e["glob"].strip()
-                                   and isinstance(e.get("justification"), str) and e["justification"].strip()
-                                   for e in entries)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        ok, entries = False, exc
-    check("every shipped exemption is a glob plus its justification", ok, entries)
 
     print("\n%d failure(s)" % len(FAILURES) if FAILURES else "\nall ok")
     for f in FAILURES:

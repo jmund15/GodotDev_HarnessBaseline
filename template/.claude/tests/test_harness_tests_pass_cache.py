@@ -270,17 +270,6 @@ def case_opt_outs():
     run(repo, [proof])
     run(repo, [proof], {"HARNESS_NO_PASS_CACHE": "1"})
     check("HARNESS_NO_PASS_CACHE=1 runs a cached proof", runs(counter) == 2, "runs=%d" % runs(counter))
-    scanner_counter = counter + ".scan"
-    scanner = add_proof(repo, "test_uncorpused_scan.py", scanner_counter)
-    saved = harness_tests._catalog.ALWAYS
-    harness_tests._catalog.ALWAYS = saved + ("test_uncorpused_scan.py",)
-    try:
-        run(repo, [scanner])
-        run(repo, [scanner])
-    finally:
-        harness_tests._catalog.ALWAYS = saved
-    check("a dir-scanning proof with no corpus entry is never reused", runs(scanner_counter) == 2,
-          "runs=%d" % runs(scanner_counter))
     os.environ["HARNESS_SLOT_DIR"] = os.path.join(repo, "slots")
     harness_tests.run_proof = _planted_run_proof
     try:
@@ -574,9 +563,6 @@ def case_a_recorded_python_run_keys_what_it_read():
     check("a file added beside an imported module keeps the reuse", holds(repo, proof))
     write(repo, ".claude/tools/optional_mod.py", "O = 1\n")
     check("a module appearing where the proof's import failed reruns it", not holds(repo, proof))
-    os.remove(tool(repo, "optional_mod.py"))
-    write(repo, ".claude/tools/gamma.py", "G = 100000\n")
-    check("a python proof that stat-ed a file reruns when its size changes", not holds(repo, proof))
 
 
 def case_a_stat_of_a_checkout_file_keys_its_bytes():
@@ -1051,6 +1037,20 @@ def case_the_parts_of_the_repository_key_the_moves_that_can_change_them():
           with_private == names and _states(cache)["tracked"] != names)
 
 
+def case_object_rows_stay_ordered_by_folder_then_id():
+    """A pass key is its object rows in order. Objects pinned in two checkouts stay grouped by folder, then by
+    id, so a stored key with a multi-folder object set still matches its rerun."""
+    cache = object.__new__(harness_tests._PassCache)
+    real = harness_tests._git_run.run
+    harness_tests._git_run.run = lambda args, **kwargs: harness_tests._git_run.GitResult(0, b"line\n" * 3, b"")
+    try:
+        rows = cache._objects_state({"bbbb /b", "cccc /a", "aaaa /a"}, {})
+    finally:
+        harness_tests._git_run.run = real
+    check("pinned objects' rows are grouped by folder, then by id",
+          [row[0] for row in rows] == ["aaaa", "cccc", "bbbb"], rows)
+
+
 def case_a_full_object_id_is_keyed_by_the_object_not_the_worktree():
     """`git show <full id>:<path>` prints bytes the id fixes, so a pass whose only git is that read in a sibling worktree
     keeps across commits while the object exists, and reruns once the object is gone."""
@@ -1458,11 +1458,14 @@ def case_a_corpus_scanning_proof_is_keyed_by_the_corpus_it_scans():
     check("the corpus-scanning table names the proofs that read a whole directory",
           {"test_claudemd_citations.py", "test_guard_text.py"} <= set(table),
           "table=%s" % sorted(table))
+    # A scanner's row is judged by its observed key, so the planted reads decide every table row alike: one row whose
+    # folder holds files at the record and one whose folder the edit creates cover both listings the key can hold.
+    rows = {name: table[name] for name in ("test_claudemd_citations.py", "test_guard_text.py")}
     repo, _proof, counter = make_repo()
-    scanners = {name: write(repo, ".claude/tests/" + name, "# scanner\n") for name in table}
+    scanners = {name: write(repo, ".claude/tests/" + name, "# scanner\n") for name in rows}
     commit_all(repo, "the scanners")
     wrong = []
-    for name, folders in sorted(table.items()):
+    for name, folders in sorted(rows.items()):
         _scanning_plan(repo, scanners[name], counter, folders)
         record_pass(repo, scanners[name])
         corpus_file = folders[0] + "/unnamed_corpus_member.md"
@@ -1473,7 +1476,7 @@ def case_a_corpus_scanning_proof_is_keyed_by_the_corpus_it_scans():
         write(repo, corpus_file, "second\n")
         if holds(repo, scanners[name]):
             wrong.append("%s kept its pass when that file was edited" % name)
-    check("each corpus-scanning proof reruns when a file it scans but never names is added or edited", not wrong,
+    check("a corpus-scanning proof reruns when a file it scans but never names is added or edited", not wrong,
           "; ".join(wrong))
 
 

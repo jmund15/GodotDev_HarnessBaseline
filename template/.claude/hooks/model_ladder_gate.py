@@ -12,7 +12,8 @@ staged, so a command joined with `&&` earns credit and one cut by a pipe, filter
 Each recorded load is keyed by the digest of the text it delivered (the body of the SKILL.md read or invoked, the
 ladder file read, the ladder a `for-role` run or an embedded deny cut from), so a session holding a copy the file
 has since left behind is denied until it reloads, and one that loaded two checkouts' differing copies is current
-against each (`ladder_credit`, `_hook_state.skill_in_context`).
+against each (`ladder_credit`, `_hook_state.skill_in_context`). The checkout judged, named by the deny and cut into
+its embedded slice is the one the call runs in (`_root`), never the one the session started in.
 Class: process guard, blocking because the advisory that replaced it let the skip recur (instruction_quality §3)."""
 import json
 import os
@@ -23,6 +24,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _checkout_root  # noqa: E402
 from _hook_state import (fire_once_since_compaction, ladder_loads, ladder_text_digest, record_ladder_load,  # noqa: E402
                          mark_ladder_slice, read_json_salvage, state_path, update_json_locked, skill_in_context, consume_ladder_receipt, fail_ladder_receipt,
                          ladder_receipt_failure, normalize_stdout, stdout_sha256)
@@ -34,11 +36,23 @@ NOTICE_ONCE = "model_ladder_gate:advance_notice"
 
 
 def _root(payload):
-    return Path(os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or os.getcwd()).resolve()
+    """The checkout the call runs in: the harness root its `cwd` lies in when that root holds a ladder, else
+    `CLAUDE_PROJECT_DIR`, else this process's cwd. A session started in one checkout and run from another (a
+    worktree) carries the first in `CLAUDE_PROJECT_DIR`, so the call's own directory wins: the loads it can
+    perform and the ladder its run will read are that checkout's (`_checkout_root.call_root` walks up from a
+    subdirectory, and stops at a `.git`)."""
+    data = payload if isinstance(payload, dict) else {}
+    found = _checkout_root.call_root(data)
+    if found is not None and (found / RELATIVE_PATH).is_file():
+        return found.resolve()
+    cwd = data.get("cwd")
+    fallback = (cwd if isinstance(cwd, str) and cwd.strip() else "") or os.getcwd()
+    return Path(os.environ.get("CLAUDE_PROJECT_DIR") or fallback).resolve()
 
 
 def expected_path(payload):
-    """The absolute ladder path a Read must hit; denials print it so a worktree cwd cannot misresolve it."""
+    """The absolute ladder path a denial names as its next step, in the checkout the call runs in and printed
+    absolute so a worktree cwd cannot misresolve it; a Read credits by the text's digest, never by the path."""
     return os.path.realpath(_root(payload if isinstance(payload, dict) else {}) / RELATIVE_PATH)
 
 
@@ -70,8 +84,8 @@ class LadderCredit(NamedTuple):
 
 def ladder_credit(session_id="", root=None, state=None):
     """The one reading of a session's ladder loads, for every gate, notice and tool: its `LadderCredit` against the
-    ladder file under `root` (default: the hook's root, `CLAUDE_PROJECT_DIR` else the cwd), so a tool passes the
-    checkout it reads. `state` is the session state a caller already holds, else it is read for `session_id`;
+    ladder file under `root` (default: `_root`, the checkout the call runs in), so a tool passes the checkout it
+    reads. `state` is the session state a caller already holds, else it is read for `session_id`;
     unreadable state reads as NONE. Only the loads of that file's current text count, so loads of two checkouts'
     differing ladders each credit their own; a load with no digest cannot be told stale and stands."""
     if state is None:
@@ -82,7 +96,8 @@ def ladder_credit(session_id="", root=None, state=None):
     now = _digest_under(root if root is not None else _root({}))
     held = [load for digest, load in loads.items() if digest in ("", now)]
     if not held:
-        return LadderCredit(STALE, False, frozenset())
+        # No ladder under `root` (digest None) means no text was left behind, so the load cannot be told stale.
+        return LadderCredit(NONE if now is None else STALE, False, frozenset())
     return LadderCredit(CURRENT, any(load["full"] for load in held),
                         frozenset(tier for load in held for tier in load["tiers"]))
 
@@ -207,8 +222,16 @@ def _credit_delivered_slice(payload):
         fail_ladder_receipt(session_id, reason)
         return False
     tiers = [tier for tier in receipt.get("tiers") or [] if isinstance(tier, str) and tier]
-    # A receipt staged before receipts named their ladder falls back to the hook's root, the one record it can have.
-    ladder = receipt.get("ladder") if isinstance(receipt.get("ladder"), str) else ladder_digest(payload)
+    ladder = receipt.get("ladder")
+    if ladder is None:
+        # A receipt staged before receipts named their ladder falls back to the hook's root, the one record it can
+        # have.
+        ladder = ladder_digest(payload)
+    elif not isinstance(ladder, str) or not ladder:
+        # No key can name the text it was cut from, and the no-digest key stands current under every checkout, so a
+        # receipt naming no digest credits nothing rather than every root.
+        fail_ladder_receipt(session_id, "the receipt's ladder is no digest")
+        return False
     return bool(tiers and mark_ladder_slice(session_id, tiers, clear_receipt_failure=True, digest=ladder))
 
 
@@ -264,33 +287,39 @@ def _call_tiers(tiers):
 
 
 def _embedded_slice(session_id, payload):
-    """The whole `for-role` text for every tier the registry claims, recorded as loaded for all of them in one
-    write, else None when it cannot be produced or recorded (the deny then names the command and records
-    nothing). One write means a later call pinning a different tier is already covered. When the plan cannot be
-    resolved or the ladder cut fails, the ladder alone is embedded: the same doctrine, minus the room lines, and
-    the only text an unidentified session can be given."""
+    """The whole `for-role` text for every tier the call checkout's registry claims, recorded as loaded for all of
+    them in one write, else None when it cannot be produced or recorded (the deny then names the command and
+    records nothing). Both the cut and the recorded digest are the ladder under `_root(payload)`: the text printed
+    is the doctrine that checkout's own `for-role` prints, and the credit is the one the re-issued call, judged
+    against the same checkout, is met by. One write means a later call pinning a different tier is already
+    covered. When the plan cannot be resolved or the ladder cut fails, the ladder alone is embedded: the same
+    doctrine, minus the room lines, and the only text an unidentified session can be given."""
+    root = _root(payload if isinstance(payload, dict) else {})
+    ladder = root / RELATIVE_PATH
     try:
         tools = str(Path(__file__).resolve().parents[1] / "tools")
         if tools not in sys.path:
             sys.path.insert(0, tools)
         import model_registry
-        claimed = model_registry.claimed_tiers()
+        data = model_registry.load(start=str(root))
+        claimed = model_registry.claimed_tiers(data)
     except Exception:
         return None
     text = None
     try:
-        text, ladder_error = model_registry.for_role_text(claimed)
+        text, ladder_error = model_registry.for_role_text(claimed, data=data, path=str(ladder),
+                                                          session_id=session_id)
         if ladder_error:
             text = None
     except Exception:
         text = None
     if text is None:
         try:
-            text = model_registry.ladder_slice(claimed)
+            text = model_registry.ladder_slice(claimed, path=str(ladder), data=data)
         except Exception:
             return None
     try:
-        digest = ladder_text_digest(model_registry.ladder_path())
+        digest = ladder_text_digest(ladder)
     except Exception:
         return None
     return text if digest and mark_ladder_slice(session_id, claimed, digest=digest) else None

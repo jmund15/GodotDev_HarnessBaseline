@@ -180,14 +180,16 @@ def planted_reads(module):
         git_dir = (Path(root) / ".git").as_posix()
         return snapshot._checkout_root.Layout(git_dir, git_dir, "", "")
 
-    def hash_objects(root, paths, *, write=False):
+    def hash_objects(root, paths, *, write=False, raw=False):
         if not is_plain(root):
-            return real_hash(root, paths, write=write)
+            return real_hash(root, paths, write=write, raw=raw)
         out = {}
         for path in list(paths):
             data = (Path(root) / path).read_bytes()
-            if b"\r" in data:  # git hashes the checkout's clean filter (autocrlf) of the file, which a plant does not model
-                return real_hash(root, paths, write=write)
+            # `raw` is these very bytes; without it git hashes the checkout's clean filter (autocrlf), which a
+            # plant does not model.
+            if not raw and b"\r" in data:
+                return real_hash(root, paths, write=write, raw=raw)
             out[path] = write_object(Path(root), "blob", data) if write else blob_id(data)
         return out
 

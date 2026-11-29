@@ -898,7 +898,7 @@ def case_an_assertion_confirmation_holds_no_machine(failures):
 
 def case_live_pace_is_the_median_slowdown_of_passes_and_never_below_one(failures):
     """A run's pace is how much slower than recorded its passing proofs ran: the median ratio, floored at 1."""
-    pace = harness_tests._attempt.LivePace()
+    pace = harness_tests._proof_deadline.LivePace()
     empty = pace.factor()
     pace.observe(0.5, 1.0)
     floored = pace.factor()
@@ -1203,26 +1203,61 @@ def case_commit_runs_the_committed_checkouts_runner(failures):
         failures.append("commit runner: %r" % advisories)
 
 
+def _cut(detail):
+    """The terminal report's cut of a detail: the shared excerpt, nested, at the runner's tail."""
+    return harness_tests._excerpt.excerpt(detail.strip(), harness_tests._DETAIL_LINES, nested=True)
+
+
 def case_a_failure_line_above_the_tail_stays_in_the_excerpt(failures):
     detail = "\n".join(["ok   case %d" % i for i in range(3)] + ["FAIL the case that broke"]
                        + ["ok   later case %d" % i for i in range(harness_tests._DETAIL_LINES + 5)])
-    excerpt = harness_tests._detail_excerpt(detail)
+    excerpt = _cut(detail)
     if "FAIL the case that broke" not in excerpt:
         failures.append("a FAIL line above the last %d lines was dropped from the excerpt" % harness_tests._DETAIL_LINES)
     if excerpt[-harness_tests._DETAIL_LINES:] != detail.splitlines()[-harness_tests._DETAIL_LINES:]:
         failures.append("the excerpt no longer ends with the detail's tail")
-    if harness_tests._detail_excerpt("ok   a\nok   b") != ["ok   a", "ok   b"]:
+    if _cut("ok   a\nok   b") != ["ok   a", "ok   b"]:
         failures.append("a short detail is not printed whole and once")
     indented = "\n".join(["  PASS  case %d" % i for i in range(3)] + ["  FAIL  T8 the case that broke"]
                          + ["  PASS  later case %d" % i for i in range(harness_tests._DETAIL_LINES + 5)])
-    if "  FAIL  T8 the case that broke" not in harness_tests._detail_excerpt(indented):
+    if "  FAIL  T8 the case that broke" not in _cut(indented):
         failures.append("an indented FAIL line above the tail (test_runtime_slots.ps1's shape) was dropped from the excerpt")
     detailed = "\n".join(["  PASS  case %d" % i for i in range(3)]
                          + ["  FAIL  T37 the case that broke", "        coldWaitMs=9 warmWaitMs=1", "  PASS  a case after"]
                          + ["  PASS  later case %d" % i for i in range(harness_tests._DETAIL_LINES + 5)])
-    kept = harness_tests._detail_excerpt(detailed)
+    kept = _cut(detailed)
     if "        coldWaitMs=9 warmWaitMs=1" not in kept or "  PASS  a case after" in kept:
         failures.append("a failing case's deeper-indented detail line must ride with its FAIL line, and only that line: %r" % kept[:3])
+
+
+def case_the_flat_excerpt_caps_its_marked_lines_and_marks_the_gap(failures):
+    """The pytest bridge's message keeps at most `MARKED_CAP` marked lines (judged as printed, so an indented Error
+    line is no mark), a `...` line where the rest was cut, and the timeout line on top."""
+    cut = harness_tests._excerpt
+    detail = "\n".join(["TIMEOUT after 9s"] + ["FAIL case %d" % i for i in range(cut.MARKED_CAP + 5)]
+                       + ["  ValueError: indented"] + ["ok   later %d" % i for i in range(60)])
+    lines = cut.excerpt(detail, 60, lead=1)
+    marked = [line for line in lines if line.startswith("FAIL")]
+    ok = (lines[0] == "TIMEOUT after 9s" and len(marked) == cut.MARKED_CAP and lines[-61] == "..."
+          and lines[-60:] == detail.splitlines()[-60:] and "  ValueError: indented" not in lines
+          and cut.excerpt("ok   a\nok   b", 60) == ["ok   a", "ok   b"] and cut.excerpt(None, 60) == [])
+    print("%-4s the flat excerpt caps its marked lines and marks the gap" % ("ok" if ok else "FAIL"))
+    if not ok:
+        failures.append("flat excerpt: %r" % lines[:3])
+
+
+def case_a_timeout_prints_its_line_and_where_the_proof_stopped(failures):
+    """A timed-out proof's printed detail keeps the runner's `TIMEOUT after Ns` line above an output longer than the
+    excerpt's tail, and ends with the last line the proof printed before it was ended."""
+    repo, path = _timing_repo("test_hung.py", {"test_hung.py": 1.0})
+    detail = "TIMEOUT after 9s\n" + "\n".join("line %d" % n for n in range(harness_tests._DETAIL_LINES + 20))
+    hung = harness_tests._attempt.AttemptResult("fail", 9.0, detail, timeout=True)
+    out, _ = _run_stubbed_row(repo, path, [hung, hung])
+    last = "line %d" % (harness_tests._DETAIL_LINES + 19)
+    ok = "    | TIMEOUT after 9s" in out and "    | " + last in out
+    print("%-4s a timeout prints its line and where the proof stopped" % ("ok" if ok else "FAIL"))
+    if not ok:
+        failures.append("timeout excerpt: %s" % out[-600:])
 
 
 def case_platform_skip_is_counted_not_passed(failures):
@@ -1453,9 +1488,6 @@ def case_the_close_time_line_states_pool_retries_and_load_against_the_fastest_hi
           % ("ok" if ok else "FAIL"))
     if not ok:
         failures.append("time line: %r / %r" % (line, none))
-
-
-PARTS = 5
 
 
 def _lookup_repo(exit_code):
@@ -1776,13 +1808,11 @@ def case_the_shared_dir_is_asked_of_git_once_per_process(failures):
         failures.append("shared dir asks: %d, paths %r" % (len(asked), paths))
 
 
-def main(part=1):
-    """Part `part` of PARTS: the cases build their own temp repos, so they split round-robin over processes that run
-    beside each other. The heavy cases set `harness_tests.HEAVY` themselves and run first in part 1; every other case
-    expects it empty."""
-    for other in range(2, PARTS + 1):  # a deleted part file would silently drop its cases
-        assert os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                           "test_harness_tests_runner_part%d.py" % other)), "missing part %d" % other
+def main():
+    """Run every case, or this shard's share: the cases build their own temp repos, so they run beside each other in
+    processes. The heavy cases set `harness_tests.HEAVY` themselves, so they are one group, first in its shard's
+    order; every shard that did not get that group starts from an empty table."""
+    from _case_pool import select_cases
     failures, failed_cases = [], 0
     plain = list(CASES) + [case_each_alone_retry_prints_a_progress_line_and_the_row_counts_them,
                            case_confirmations_run_in_parallel_unless_a_red_policy_can_stop_them,
@@ -1793,6 +1823,8 @@ def main(part=1):
                            case_commit_runs_the_committed_checkouts_runner,
                            case_the_unproven_cause_is_the_set_of_proofs_not_its_size,
                            case_a_failure_line_above_the_tail_stays_in_the_excerpt,
+                           case_the_flat_excerpt_caps_its_marked_lines_and_marks_the_gap,
+                           case_a_timeout_prints_its_line_and_where_the_proof_stopped,
                            case_platform_skip_is_counted_not_passed,
                            case_a_node_proof_platform_skip_survives_the_tap_comment_prefix,
                            case_close_untracked_red_is_advisory_tracked_red_blocks,
@@ -1804,9 +1836,11 @@ def main(part=1):
                            case_concurrent_flaky_rows_are_not_lost,
                            case_append_diagnostic_prints_row_when_write_fails,
                            case_the_shared_dir_is_asked_of_git_once_per_process]
-    cases = list(HEAVY_CASES) * (part == 1) + plain[part - 1::PARTS]
-    if part != 1:
+    groups = [list(HEAVY_CASES)] + [[case] for case in plain]
+    selected = select_cases(groups)
+    if not any(group is groups[0] for group in selected):
         harness_tests.HEAVY = {}
+    cases = [case for group in selected for case in group]
     for case in cases:
         before = len(failures)
         case(failures)

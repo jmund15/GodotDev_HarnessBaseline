@@ -551,6 +551,12 @@ def main() -> int:
 
 
 def project_dir(payload: dict) -> Path:
+    """The checkout the call runs in (`_checkout_root.call_root`); the environment's only when the payload
+    carries no usable cwd."""
+    import _checkout_root
+    found = _checkout_root.call_root(payload)
+    if found is not None:
+        return found.resolve()
     return Path(os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or os.getcwd())
 
 

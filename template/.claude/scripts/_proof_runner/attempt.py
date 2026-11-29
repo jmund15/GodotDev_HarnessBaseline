@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -34,7 +35,9 @@ _NODE_RECORDER = os.path.join(_RECORDER_DIR, "node_recorder.js")
 RECORDABLE = (".py", ".js", ".mjs")
 
 sys.path.insert(0, os.path.join(_CLAUDE_DIR, "hooks"))
+sys.path.insert(0, os.path.join(_CLAUDE_DIR, "tools"))
 import _msys  # noqa: E402
+import adaptation  # noqa: E402
 from _bounded_run import ProcessTree  # noqa: E402
 
 
@@ -43,7 +46,8 @@ class AttemptJob(NamedTuple):
 
     `purpose` is `first` (the pool's uncached attempt), `confirm` (a retry), `diagnostic` (a red rerun outside
     a run's cache) or `judge` (the baseline shipped-set judge). `recheck` answers from the pass cache once the
-    slot is held. `exclusive` is the SERIAL proof's own whole-machine claim.
+    slot is held. `exclusive` is the SERIAL proof's own whole-machine claim. `shards` is how many pool entries the
+    proof runs as; `run()` resolves it from `proof_shards` so each shard takes its own machine lane.
     """
     proof: str
     purpose: str = "first"
@@ -56,6 +60,7 @@ class AttemptJob(NamedTuple):
     reuse_cases: object = None
     exclusive: bool = False
     stretch: object = None
+    shards: object = None
 
 
 class AttemptResult(NamedTuple):
@@ -94,37 +99,11 @@ SKIPPED = AttemptResult("skipped", 0.0, "not run: HARNESS_DEADLINE passed")
 MOVED = AttemptResult("skipped", 0.0, "not run: a newer close superseded this one")
 
 
-class LivePace:
-    """How much slower than recorded this run's passing proofs ran: the median of elapsed over recorded seconds,
-    never below 1. A proof's deadline stretches by it while the proof runs, so load every proof on the machine
-    shares never times one out, and a proof slower than its peers still does."""
-
-    def __init__(self):
-        self._lock = threading.Lock()
-        self._ratios = []
-
-    def reset(self):
-        with self._lock:
-            self._ratios = []
-
-    def observe(self, elapsed, recorded):
-        if recorded and recorded > 0 and elapsed > 0:
-            with self._lock:
-                self._ratios.append(elapsed / recorded)
-
-    def factor(self):
-        with self._lock:
-            ratios = sorted(self._ratios)
-        if not ratios:
-            return 1.0
-        mid = len(ratios) // 2
-        return max(1.0, ratios[mid] if len(ratios) % 2 else (ratios[mid - 1] + ratios[mid]) / 2)
-
-
 _PYTEST_CASE_RE = re.compile(r"^(?:async\s+)?def\s+test\w*\s*\(|^class\s+Test\w*\b", re.MULTILINE)
 _MAIN_GUARD_RE = re.compile(r"""^if\s+__name__\s*==\s*['"]__main__['"]""", re.MULTILINE)
 _TOP_TEST_RE = re.compile(r"^(?:async\s+)?def\s+(test\w*)\s*\(\s*(\S?)", re.MULTILINE)
-_PYTEST_HANDOFF_RE = re.compile(r"pytest\.main\(\s*\[\s*__file__")
+_PYTEST_HANDOFF_RE = re.compile(r"pytest\.main\(\s*\[\s*__file__"
+                                r"|run_sharded\(\s*(?:os\.path\.abspath\()?\s*__file__")
 _GLOBALS_COLLECTOR_RE = re.compile(r"globals\(\)[\s\S]{0,200}?startswith\(\s*['\"]test_")
 _PLATFORM_SKIP_RE = re.compile(r"^(?:# )?PLATFORM-SKIP-PROOF ", re.M)  # tests/_platform_skip.skip_proof
 
@@ -133,7 +112,7 @@ _TEMP_ENV = ("TMP", "TEMP", "TMPDIR")
 _CALLER_IDENTITY_ENV = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SIDECAR", "CLAUDE_CODE_SIDECAR_PROMPT_FILE",
                         "CLAUDE_CODE_SIDECAR_LABEL", "SIDECAR_PARENT_SESSION_ID")
 _CALLER_RUN_ENV = ("HARNESS_DEADLINE", "HARNESS_NO_PASS_CACHE", "HARNESS_REUSE_PASSES", "HARNESS_TEST_JOBS",
-                   "HARNESS_MACHINE_SLOTS", "HARNESS_CALLER_HOME")
+                   "HARNESS_MACHINE_SLOTS", "HARNESS_CALLER_HOME", "HARNESS_PROOF_SHARD", "HARNESS_PROOF_SHARDS")
 # Every run, local or main check, gives each proof what a clean runner has and a session does not, so a proof that
 # reads the ambient environment undeclared goes red at its writer's run, and a local pass answers the main check's
 # run of the same inputs. `_RUNNER_CLAUDE_DECLARED` is every `CLAUDE_*` name a proof may rely on, beside
@@ -225,6 +204,25 @@ def pytest_native(path):
         return False
 
 
+def shard_count(path, root=None):
+    """How many pool entries a run of `path` starts: `adaptation.json` `proof_shards` by file name, and 1 for a
+    proof with no row. A row that is not a whole count above 1 is no shard, so a malformed value runs the proof
+    whole rather than dropping its cases."""
+    rows = adaptation.get(os.path.join(root or REPO_ROOT, ".claude"), "proof_shards")
+    try:
+        count = int(rows.get(os.path.basename(path), 1))
+    except (AttributeError, TypeError, ValueError):
+        return 1
+    return count if count > 1 else 1
+
+
+def shard_plan(path, shards=None, root=None):
+    """`(index, count)` for each child a run of `path` starts: one `(None, 1)` when it is not sharded, else one pair
+    per shard. The bridge and `run_proof` read this, so both deal the same cases to the same shards."""
+    count = shards if shards else shard_count(path, root)
+    return [(None, 1)] if count <= 1 else [(index, count) for index in range(count)]
+
+
 def _runner_cmds(path):
     """The commands that run the proof, in order; the first failing one decides its result."""
     if path.endswith(".py"):
@@ -257,7 +255,8 @@ def _proof_path(value):
     `mingw64/bin/git.exe`. So a proof sees one PATH from either caller, and each `git` it spawns is one process. Placed
     last, the folder only fills names the caller's PATH lacks. The binary puts `mingw64/bin` and `usr/bin` on the PATH
     of what it runs (`sh` for a hook or a script command) only where MSYSTEM is unset, so `proof_env` unsets it too.
-    The install is the one `value`'s own `git` names (`_msys.git_root`), so its launcher is the one removed."""
+    The install is the one `value`'s own `git` names (`_msys.git_root`), so its launcher is the one removed; with
+    no git on `value`, or one inside no install, `_msys.git_root`'s default install supplies the folder."""
     if os.name != "nt":
         return value
     git_root = _msys.git_root(value)
@@ -301,7 +300,7 @@ def _run_child(cmd, env, timeout, out_path, cwd=None, stretch=None):
     grandchild that outlives the proof keeps a pipe open past the timeout. Every process the proof
     started ends with it, on timeout or not, so none keeps writing into the next proof's world.
     `stretch()`, read again while the child runs, multiplies `timeout`: a proof's deadline follows the load
-    the run measures (`LivePace`), while a fixed budget passes none."""
+    the run measures (`deadline.LivePace`), while a fixed budget passes none."""
     with open(out_path, "wb") as sink:
         proc = subprocess.Popen(cmd, stdout=sink, stderr=subprocess.STDOUT, env=env, cwd=cwd,
                                 start_new_session=(os.name != "nt"))
@@ -476,6 +475,8 @@ def proof_env(temp_root, timeout, root=None, reuse_cases=None, *, pytest_lane=Fa
     except OSError:
         pass
     env["HARNESS_CAPACITY_WARM"] = "0"
+    # A proof ended at its deadline is killed, and a Python child's buffered prints die with it.
+    env["PYTHONUNBUFFERED"] = "1"
     # No proof tests this machine's free memory; a proof of the launch gate plants its own floors.
     env["LAUNCH_MIN_COMMIT_GIB"] = "0"
     env["LAUNCH_MIN_PHYSICAL_GIB"] = "0"
@@ -522,17 +523,91 @@ def proof_env(temp_root, timeout, root=None, reuse_cases=None, *, pytest_lane=Fa
     return env
 
 
+def _run_shard(path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lane, index, count):
+    """One child's run of `path`: `(status, detail, timed_out, output, reads)`. `index` is this child's shard, or
+    None for a whole run; `count` is the proof's shard count. `reads` is the recorder's answer, or None."""
+    temp_root = tempfile.mkdtemp(prefix="harness_proof_")
+    env = proof_env(temp_root, timeout, root, reuse_cases, pytest_lane=pytest_lane)
+    env.pop("HARNESS_PROOF_SHARD", None)
+    env.pop("HARNESS_PROOF_SHARDS", None)
+    if index is not None:
+        # The shard is the parallel unit: one case process each, so a run of N shards starts N processes.
+        env["HARNESS_PROOF_SHARD"], env["HARNESS_PROOF_SHARDS"] = str(index), str(count)
+        env["HARNESS_CASE_JOBS"] = "1"
+    log_dir = None
+    if reads_sink is not None and path.endswith(RECORDABLE):
+        log_dir, recorder = _nested_log(temp_root)
+        env["HARNESS_READ_LOG"] = log_dir
+        env["HARNESS_READ_RECORDER"] = recorder
+        kept = [e for e in env.get("PYTHONPATH", "").split(os.pathsep)
+                if e and os.path.basename(os.path.normpath(e)) != os.path.basename(_RECORDER_DIR)]
+        env["PYTHONPATH"] = os.pathsep.join([recorder] + kept)
+        outer = re.sub(r'--require\s+(?:"(?:[^"\\]|\\.)*node_recorder\.js"|\S*node_recorder\.js)', "",
+                       env.get("NODE_OPTIONS", ""))
+        env["NODE_OPTIONS"] = " ".join(outer.split() + ["--require " + json.dumps(_NODE_RECORDER)])
+    out, reads, returncode = "", None, None
+    try:
+        for command in _runner_cmds(path):
+            pytest_run = command[1:3] == ["-m", "pytest"]
+            returncode, part = _run_child(command, env, timeout, os.path.join(temp_root, "proof_output.txt"),
+                                          cwd=root or REPO_ROOT, stretch=stretch)
+            out += part
+            if returncode != 0:
+                break
+        if log_dir:
+            base, per_case = _read_events(log_dir), _case_events(log_dir)
+            reads = {"events": base + [e for case in per_case.values() for e in case], "base": base,
+                     "cases": per_case, "temp": temp_root}
+            if not reads["events"]:
+                # Keep what discriminates the two causes of a zero-event pass: a recorder that never loaded
+                # (no beacon, and the output names the import fault) and one that loaded but wrote nothing.
+                reads.update(log=log_dir, log_files=_log_files(log_dir, ".jsonl"),
+                             beacons=_log_files(log_dir, ".beacon"), faults=_recorder_faults(out))
+        if returncode is None:
+            status, timed_out = "fail", True
+        elif returncode == 0 and _PLATFORM_SKIP_RE.search(out):
+            status, timed_out = "platform-skip", False
+        elif returncode == 0:
+            status, timed_out = "pass", False
+        elif returncode == 2 and not pytest_run:
+            status, timed_out = "cannot-run", False
+        else:
+            status, timed_out = "fail", False
+        detail = "" if status == "pass" else out  # a green proof carries no detail
+    except OSError as exc:
+        status, timed_out, detail = "cannot-run", False, "runner unavailable: %s" % exc
+    finally:
+        _remove_temp_root(temp_root)
+    return status, detail, timed_out, out, reads
+
+
+def _combine_shards(parts):
+    """The whole proof's `(status, detail, timed_out)` from its children's: a timeout outranks a failure, a failure
+    a missing interpreter, which outranks a platform skip; otherwise every child passed."""
+    for status, timed in (("fail", True), ("fail", False), ("cannot-run", False), ("platform-skip", False)):
+        hit = [part for part in parts if part[0] == status and part[2] == timed]
+        if hit:
+            return status, "\n".join(part[1] for part in hit), timed
+    return "pass", "", False
+
+
 def run_proof(path, timeout=None, root=None, *, behavior_cases=None, receipt_sink=None, reads_sink=None,
-              reuse_cases=None, stretch=None, typed=False, pytest_lane=False):
+              reuse_cases=None, stretch=None, typed=False, pytest_lane=False, shard=None, shards=None):
     """(status, seconds, detail) — status is "pass", "cannot-run", "platform-skip" or "fail"; `typed=True`
-    returns the same answer as an `AttemptResult` carrying the runner's own timeout as a field.
+    returns the same answer as an `AttemptResult` carrying the runner's own timeout as a field. A timeout's detail
+    is `TIMEOUT after Ns` followed by everything the proof printed before it was ended (Python unbuffered).
+
+    A proof with a `proof_shards` row runs as that many children, side by side, each with `HARNESS_PROOF_SHARD` and
+    `HARNESS_PROOF_SHARDS`, and `shard`/`shards` run one of them alone (the bridge's per-shard item). The children's
+    answers combine, so a pass covers every case. A direct run of the proof with no shard selected runs every case.
 
     A `reads_sink` dict turns on `scripts/_read_recorder` for a Python or JS proof and its inheriting Python and
     node children, and receives `events` (what they read, probed, listed and spawned), `cases` ({case name:
     events} of each `_case_pool` case that ran), `base` (the events outside every case) and `temp` (the
-    proof's temp root) for the pass cache's observed keys. `reuse_cases` names the `_case_pool` cases the proof
-    skips because their recorded passes hold (`HARNESS_CASES_REUSED`). `stretch()` multiplies `timeout` while the
-    proof runs (`_run_child`); the scheduler passes the run's live pace, a run-time measure kept out of the pass key.
+    proof's temp root) for the pass cache's observed keys; a sharded run merges its children's. `reuse_cases`
+    names the `_case_pool` cases the proof skips because their recorded passes hold (`HARNESS_CASES_REUSED`).
+    `stretch()` multiplies `timeout` while the proof runs (`_run_child`); the scheduler passes the run's live
+    pace, a run-time measure kept out of the pass key.
 
     Each proof runs with TMP, TEMP and TMPDIR pointed at its own temp root, deleted when the
     proof ends on every exit path, so fixture folders a proof never removes do not pile up in
@@ -551,52 +626,36 @@ def run_proof(path, timeout=None, root=None, *, behavior_cases=None, receipt_sin
     """
     if timeout is None:
         timeout = DEFAULT_TIMEOUT
-    temp_root = tempfile.mkdtemp(prefix="harness_proof_")
-    env = proof_env(temp_root, timeout, root, reuse_cases, pytest_lane=pytest_lane)
-    log_dir = None
-    if reads_sink is not None and path.endswith(RECORDABLE):
-        log_dir, recorder = _nested_log(temp_root)
-        env["HARNESS_READ_LOG"] = log_dir
-        env["HARNESS_READ_RECORDER"] = recorder
-        kept = [e for e in env.get("PYTHONPATH", "").split(os.pathsep)
-                if e and os.path.basename(os.path.normpath(e)) != os.path.basename(_RECORDER_DIR)]
-        env["PYTHONPATH"] = os.pathsep.join([recorder] + kept)
-        outer = re.sub(r'--require\s+(?:"(?:[^"\\]|\\.)*node_recorder\.js"|\S*node_recorder\.js)', "",
-                       env.get("NODE_OPTIONS", ""))
-        env["NODE_OPTIONS"] = " ".join(outer.split() + ["--require " + json.dumps(_NODE_RECORDER)])
+    plan = [(shard, shards or shard_count(path, root))] if shard is not None else shard_plan(path, shards, root)
     start = time.time()
-    out = ""
-    try:
-        for command in _runner_cmds(path):
-            pytest_run = command[1:3] == ["-m", "pytest"]
-            returncode, part = _run_child(command, env, timeout, os.path.join(temp_root, "proof_output.txt"),
-                                          cwd=root or REPO_ROOT, stretch=stretch)
-            out += part
-            if returncode != 0:
-                break
-        if log_dir:
-            base, per_case = _read_events(log_dir), _case_events(log_dir)
-            events = base + [e for case in per_case.values() for e in case]
-            reads_sink.update(events=events, base=base, cases=per_case, temp=temp_root)
-            if not events:
-                # Keep what discriminates the two causes of a zero-event pass: a recorder that never loaded
-                # (no beacon, and the output names the import fault) and one that loaded but wrote nothing.
-                reads_sink.update(log=log_dir, log_files=_log_files(log_dir, ".jsonl"),
-                                  beacons=_log_files(log_dir, ".beacon"), faults=_recorder_faults(out))
-        if returncode is None:
-            status, detail, timed_out = "fail", "TIMEOUT after %ds" % (time.time() - start), True
-        elif returncode == 0 and _PLATFORM_SKIP_RE.search(out):
-            status, detail, timed_out = "platform-skip", out, False
-        elif returncode == 0:
-            status, detail, timed_out = "pass", "", False
-        elif returncode == 2 and not pytest_run:
-            status, detail, timed_out = "cannot-run", out, False
-        else:
-            status, detail, timed_out = "fail", out, False
-    except OSError as exc:
-        status, detail, timed_out = "cannot-run", "runner unavailable: %s" % exc, False
-    finally:
-        _remove_temp_root(temp_root)
+    if len(plan) == 1:
+        index, count = plan[0]
+        status, detail, timed_out, out, reads = _run_shard(path, timeout, root, reuse_cases, reads_sink, stretch,
+                                                           pytest_lane, index, count)
+        readings = [reads] if reads else []
+    else:
+        with ThreadPoolExecutor(max_workers=len(plan)) as pool:
+            futures = [pool.submit(_run_shard, path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lane,
+                                   index, count) for index, count in plan]
+            parts = [future.result() for future in futures]
+        out = "\n".join(part[3] for part in parts)
+        status, detail, timed_out = _combine_shards(parts)
+        readings = [part[4] for part in parts if part[4]]
+    if timed_out:
+        # The output the proof printed before it was ended follows the runner's line, so the red names where it stopped.
+        detail = "TIMEOUT after %ds\n%s" % (time.time() - start, detail)
+    if reads_sink is not None and readings:
+        base = [event for reading in readings for event in reading.get("base") or []]
+        cases = {}
+        for reading in readings:
+            for name, events in (reading.get("cases") or {}).items():
+                cases.setdefault(name, []).extend(events)
+        reads_sink.update(events=base + [event for name in cases for event in cases[name]], base=base, cases=cases,
+                          temp=readings[0].get("temp"))
+        if not base and not cases:
+            for key in ("log", "log_files", "beacons", "faults"):
+                if key in readings[0]:
+                    reads_sink[key] = readings[0][key]
     if receipt_sink is not None:
         receipts = _case_receipts(path, behavior_cases, detail if "TIMEOUT" in detail else out, status)
         for receipt in receipts:
@@ -612,8 +671,9 @@ def run(ctx, job):
     typed `AttemptResult`; a missing slot store is cannot-run, an expired deadline or a cancel is skipped."""
     asked = time.time()
     split = {}
+    count = job.shards if job.shards else shard_count(job.proof, job.root or ctx.root)
     try:
-        handles = [] if ctx.held else ctx.take(job.exclusive, split=split)
+        handles = [] if ctx.held else ctx.take(job.exclusive, count=count, split=split)
     except ctx.slot_error as exc:
         return AttemptResult("cannot-run", 0.0, str(exc), wait_s=round(time.time() - asked, 2), wait_split=split)
     wait = round(time.time() - asked, 2)
@@ -623,7 +683,7 @@ def run(ctx, job):
         if ctx.stop is not None and ctx.stop():
             return MOVED._replace(wait_s=wait, wait_split=split)
         mark = ctx.room.mark() if ctx.room else None
-        result = _admitted_run(ctx, job)
+        result = _admitted_run(ctx, job._replace(shards=count))
         if ctx.room and result.status == "fail":
             result = result._replace(busy=ctx.room.busy(mark))
         return result._replace(wait_s=wait, wait_split=split)

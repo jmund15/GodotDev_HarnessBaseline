@@ -156,6 +156,20 @@ def whole_plan_cases():
                       anchor.rating_debt_text(3).startswith("[rating-debt] 3 unrated dispatches")))
         cases.append(("plan: the project directory is the payload's own, as the hook resolves it",
                       anchor.project_dir({"cwd": "X:/p"}) == Path(os.environ.get("CLAUDE_PROJECT_DIR") or "X:/p")))
+    with tempfile.TemporaryDirectory() as pair:
+        p, b = Path(pair) / "P", Path(pair) / "B"
+        for root in (p, b):
+            (root / ".claude").mkdir(parents=True)
+        saved = os.environ.get("CLAUDE_PROJECT_DIR")
+        os.environ["CLAUDE_PROJECT_DIR"] = str(p)
+        try:
+            cases.append(("plan: the project directory is the call's checkout, not the one the session started in",
+                          anchor.project_dir({"cwd": str(b)}) == b.resolve()))
+        finally:
+            if saved is None:
+                os.environ.pop("CLAUDE_PROJECT_DIR", None)
+            else:
+                os.environ["CLAUDE_PROJECT_DIR"] = saved
     return cases
 
 

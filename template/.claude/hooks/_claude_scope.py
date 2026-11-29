@@ -5,7 +5,8 @@
 prefix (`.claude/worktrees/<checkout>/` or `.claude/.cache/<name>-worktrees/<checkout>/`,
 e.g. `baseline-worktrees`), and returns the original-spelling
 tail below that checkout's `.claude/`. It returns ``None`` for project paths
-inside a worktree.
+inside a worktree. A `.claude` folder nested in the checkout's `scratch/` or `logs/` (a test fixture's
+fake home) is a record there, so its tail stays below the outer root.
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ _WORKTREE_RE = re.compile(
 )
 _CLAUDE_RE = re.compile(r"(?:^|/)\.claude(?:/|$)", re.IGNORECASE)
 _DRIVE_RE = re.compile(r"^[A-Za-z]:$")
+# Records and working notes below the outer root: whatever they hold, none of it is harness text.
+_RECORD_ROOT_RE = re.compile(r"(?:scratch|logs)(?:/|$)", re.IGNORECASE)
 
 
 def _canonicalize(norm: str) -> str:
@@ -72,6 +75,8 @@ def harness_tail(path: str) -> str | None:
     matches = list(_CLAUDE_RE.finditer(norm))
     if not matches:
         return None
+    if _RECORD_ROOT_RE.match(norm, matches[0].end()):
+        return norm[matches[0].end():]
     return norm[matches[-1].end():]
 
 

@@ -20,6 +20,7 @@ for _p in (str(HOOKS), str(TOOLS), str(CLAUDE / "tests"), str(Path(__file__).res
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import _git_commit
 from _hook_call import copy_repo
 
 # Per test file: seconds and process spawns by image, printed after every run (K2: the suite reads its own timings, so
@@ -68,17 +69,21 @@ GIT_ID = ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=fal
 
 
 def git(cwd, *args, check=True):
-    """Run git in `cwd` with a fixed identity; returns stdout text."""
+    """Run git in `cwd` with a fixed identity; returns stdout text. A run may change the tree, so the floor's read
+    memo is dropped and the next decision reads the state this run made."""
     done = subprocess.run(["git", *GIT_ID, *args], cwd=str(cwd), capture_output=True, text=True)
+    _git_commit.invalidate()
     if check and done.returncode:
         raise AssertionError("git %s failed in %s: %s" % (" ".join(args), cwd, done.stderr))
     return done.stdout
 
 
 def write(root, rel, text="x\n"):
+    """Write one file under `root`; the floor's read memo is dropped, as for `git`."""
     path = Path(root, *rel.split("/"))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8", newline="\n")
+    _git_commit.invalidate()
     return path
 
 

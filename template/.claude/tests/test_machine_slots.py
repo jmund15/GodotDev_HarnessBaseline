@@ -173,6 +173,19 @@ class MachineSlots(unittest.TestCase):
         self.assertIn('no_such_tool_xyz', out.stderr)
         self.assertNotIn('Traceback', out.stderr)
 
+    def test_run_reports_a_command_the_os_refuses_to_spawn_and_exits_2(self):
+        # A path with a separator resolves without a PATH lookup, so a file the OS will not execute reaches the
+        # spawn: that OSError is a named failure with the run path's exit 2, never a traceback.
+        bad = Path(self.tmp.name) / 'not-a-program.txt'
+        bad.write_text('plain text', encoding='utf-8')
+        env = dict(os.environ, HARNESS_SLOT_DIR=self.folder, HARNESS_MACHINE_SLOTS='2')
+        env.pop('HARNESS_SLOT_BUDGET', None)
+        out = subprocess.run([sys.executable, str(TOOLS / 'machine_slots.py'), 'run', '--', str(bad)],
+                             capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+        self.assertIn('not-a-program.txt', out.stderr)
+        self.assertNotIn('Traceback', out.stderr)
+
     def test_run_passes_a_proof_runner_through_without_a_lane(self):
         # A wrapped runner held one lane for its whole batch and ran every proof serially inside it, so an
         # exclusive head waited out the batch while the rest of the pool sat idle.

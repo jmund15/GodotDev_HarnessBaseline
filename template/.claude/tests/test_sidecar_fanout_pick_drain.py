@@ -338,12 +338,14 @@ def _drained_long_window():
     return {PA: reading(PA, 20, seven=92), PB: reading(PB, 99, seven=10, floor=98)}
 
 
-def a_roomy_plan_blocked_by_a_short_window_is_waited_for_over_a_drained_long_window():
+def a_roomy_plan_blocked_by_a_short_window_is_reported_over_a_drained_long_window():
     """The owner saw ten jobs placed on `anthropic` (7-day nearly out) rather than later on `anthropic-secondary`
-    (5-hour at its floor, resetting in minutes, 7-day roomy). Waiting costs minutes; the quota costs days."""
+    (5-hour at its floor, 7-day roomy). Whether that wait is worth hours of the result is the caller's judgment
+    (instruction_quality §3), so the tool places the fit that holds now and reports the trade it declined."""
     plant(PA, PB)
     got, err = run_pick([PA, PB], _drained_long_window())
-    return got == PB and "reopens" in err and PA in err and "waits for the reset" in err
+    return (got == PA and "reopens" in err and "not holding for" in err and PA in err
+            and "waits for the reset" not in err)
 
 
 def the_placement_line_names_an_unreadable_plan_once_and_drops_it():
@@ -489,17 +491,17 @@ def a_spent_plan_moves_a_job_to_a_route_sibling_with_room_at_its_decision():
     return got == ("launch", PB) and waves.plan_of("y") == PA and any(PB in line for line in said)
 
 
-def a_short_window_blocked_plan_waits_at_its_decision_instead_of_moving_to_the_drained_plan():
-    """A job placed on the roomy plan must wait for its 5-hour reset, not be moved off it to the plan whose long
-    window is nearly out."""
+def a_short_window_blocked_plan_moves_its_job_and_reports_the_hold_it_declined():
+    """A wait for a floor plan's reset beside a plan that holds now costs hours of the caller's time; the tool
+    moves the job to the fit and reports the trade instead of deciding the wait alone."""
     both = (PA, PB)
     slots = {"x": slot(PB, candidates=both), "y": slot(PB, candidates=both)}
     waves, said = waves_over(slots, {PB: (99, 10, 98), PA: (20, 92)}, both)
-    waves.pace()
-    verdict = waves.decide("x")
-    return (verdict.kind == "wait" and verdict.until is not None
-            and abs(verdict.until - (NOW + 3 * 3600)) < 5
-            and waves.plan_of("x") == PB and any("wait %s" % PB in line for line in said))
+    with patch.object(sf, "shared_resource_fact", return_value="heavy lanes 0 of 4 held"):
+        waves.pace()
+        verdict = waves.decide("x")
+    return (verdict.kind == "launch" and waves.plan_of("x") == PA
+            and any("not holding for" in line and "holds this job now" in line for line in said))
 
 
 def a_short_window_blocked_plan_moves_its_job_when_the_sibling_long_window_is_at_even_pace():
@@ -1100,7 +1102,7 @@ for fn in (incident_goes_to_the_plan_that_holds_it, incident_alone_is_admitted_w
            plan_job_counts_placements_without_refusing_a_forecast, live_launchers_charge_their_own_estimate,
            pick_and_admission_agree_on_the_same_readings, zero_headroom_on_every_plan_still_refuses,
            hook_admits_forecasts_but_refuses_spent_allowance,
-           a_roomy_plan_blocked_by_a_short_window_is_waited_for_over_a_drained_long_window,
+           a_roomy_plan_blocked_by_a_short_window_is_reported_over_a_drained_long_window,
            the_placement_line_names_an_unreadable_plan_once_and_drops_it,
            a_stated_unknown_prints_its_reason_without_malformed,
            plan_job_records_each_jobs_plan_signature_and_route_candidates,
@@ -1109,7 +1111,7 @@ for fn in (incident_goes_to_the_plan_that_holds_it, incident_alone_is_admitted_w
            a_bigger_forecast_job_is_priced_bigger_under_the_same_observed_rate,
            a_first_job_on_a_plan_that_cannot_hold_its_drain_stays_on_the_picked_plan,
            a_spent_plan_moves_a_job_to_a_route_sibling_with_room_at_its_decision,
-           a_short_window_blocked_plan_waits_at_its_decision_instead_of_moving_to_the_drained_plan,
+           a_short_window_blocked_plan_moves_its_job_and_reports_the_hold_it_declined,
            a_short_window_blocked_plan_moves_its_job_when_the_sibling_long_window_is_at_even_pace,
            a_named_plan_job_never_moves_and_stops_when_its_plan_is_spent,
            a_route_with_every_plan_spent_stops_the_job_naming_the_reset,

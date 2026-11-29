@@ -67,7 +67,6 @@ __all__ = [
     "record_ladder_load",
     "ladder_loads",
     "ladder_text_digest",
-    "ladder_slice_tiers",
     "stage_ladder_receipt",
     "consume_ladder_receipt",
     "fail_ladder_receipt",
@@ -353,9 +352,10 @@ def skill_in_context(session_id, name, agent_id="", transcript_path=None, root=N
     `SKILL.md` under `root` (`_compaction_record.skill_file_digest`); the attachment is a session-start snapshot,
     so a whole copy can be stale. The first such read marks every current skill of that attachment. A skill with
     no `SKILL.md` on disk (bundled or plugin) cannot go stale, so it counts. `root` defaults to
-    `CLAUDE_PROJECT_DIR` (a Git Bash `/c/...` spelling is converted for Windows Python) else the cwd; a root
-    that is no readable directory is an unknown, so no copy counts. An attachment not yet on disk, or an
-    unreadable transcript, counts as not re-attached."""
+    `CLAUDE_PROJECT_DIR` (a Git Bash `/c/...` spelling is converted for Windows Python) else the cwd: that is the
+    copy a Skill call delivers. A caller holding the payload passes the call's own checkout instead, so a
+    worktree call is judged against the copy it read there. A root that is no readable directory is an unknown,
+    so no copy counts. An attachment not yet on disk, or an unreadable transcript, counts as not re-attached."""
     fired = (state := read_json_salvage(state_path(session_id))).get(_COMPACTION_KEY)
     records = [fired.get(k) for k in _skill_keys(name, agent_id)] if isinstance(fired, dict) else []
     held = True if True in records else [d for r in records for d in _skill_digests(r)]
@@ -445,13 +445,6 @@ def mark_ladder_slice(session_id, tiers, clear_receipt_failure=False, digest=Non
 
     written, _ = update_json_locked(state_path(session_id), update)
     return bool(written)
-
-
-def ladder_slice_tiers(session_id):
-    """Every tier a ladder slice printed into this context window, whichever ladder text it was cut from, else [].
-    Reads only; the credit against one checkout's ladder is `model_ladder_gate.ladder_credit`."""
-    loads = ladder_loads(read_json_salvage(state_path(session_id)))
-    return sorted({t for entry in loads.values() for t in entry["tiers"]})
 
 
 def normalize_stdout(text):

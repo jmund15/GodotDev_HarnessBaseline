@@ -1,0 +1,3 @@
+{"event": "init", "conversation_id": "00000000-0000-4000-8000-000000000001", "init": {"model": "gemini-4-neon", "cwd": "C:\\Users\\alice\\Work\\project"}, "timestamp": "2026-11-28T20:05:02.210Z"}
+{"event": "step_update", "step_update": {"conversation_id": "00000000-0000-4000-8000-000000000001", "step_index": 164, "state": "DONE", "step_type": "checkpoint", "duration_seconds": 85.7772658, "usage": {"input_tokens": 5157, "output_tokens": 9713, "thinking_tokens": 1396, "cache_read_tokens": 508001, "total_tokens": 14870}}, "timestamp": "2026-11-28T20:38:11.231Z"}
+{"event": "step_update", "step_update": {"conversation_id": "00000000-0000-4000-8000-000000000001", "step_index": 165, "state": "DONE", "step_type": "error_message"}, "timestamp": "2026-11-28T20:38:12.526Z"}

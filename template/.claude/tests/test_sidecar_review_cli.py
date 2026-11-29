@@ -110,7 +110,7 @@ class SidecarReviewCliTests(unittest.TestCase):
                          "contextFiles": [str(ROOT / ".claude/CLAUDE.md")], "mustRead": [CLAUDE_MD],
                          "workdir": str(subject)})
 
-        def plan(job, _data, out, _authorize, stage=None):
+        def plan(job, _data, out, _authorize, stage=None, prefer=None):
             label = job["label"]
             return label, ["stub", "-R", str(out / f"{label}.record.json")], str(out / f"{label}.out.json")
 
@@ -164,7 +164,7 @@ class SidecarReviewCliTests(unittest.TestCase):
         before = {p.name: p.read_bytes() for p in self.out.iterdir() if p.is_file()}
         planned = []
 
-        def plan(job, _data, directory, _authorize, stage=None):
+        def plan(job, _data, directory, _authorize, stage=None, prefer=None):
             planned.append(job["label"])
             return job["label"], ["stub", "-R", str(directory / (job["label"] + ".record.json"))], "unused"
 
@@ -504,7 +504,7 @@ class SidecarFoldCliTests(unittest.TestCase):
                  "contextFiles": [str(ROOT / ".claude/CLAUDE.md")], "mustRead": [CLAUDE_MD]} for label in seats]
         self.launched, self.fold_prompts, self.fold_texts, self.specs = [], {}, [], {}
 
-        def plan(job, _data, out, _authorize, stage=None):
+        def plan(job, _data, out, _authorize, stage=None, prefer=None):
             label = job["label"]
             self.specs[label] = job
             return label, ["stub", "-f", job.get("promptFile", ""), "-R", str(out / f"{label}.record.json")], \
@@ -940,16 +940,20 @@ class SidecarFoldCliTests(unittest.TestCase):
         self.assertIn("post-check failed before its report", err)
 
     def test_fold_pays_the_plan_its_seats_pay(self):
-        # The fold is one more job on the review's currency: with every seat on one paying plan it
-        # pays that plan too, an explicit --fold-plan wins, and seats on several plans leave it unset.
+        # The fold is one more job on the review's currency: with every seat on one paying plan that plan is
+        # the placement's PREFERENCE (never a name: `plan_job(prefer=...)` places it through the capacity
+        # check), an explicit --fold-plan wins as a named plan, and seats on several plans leave it unset.
         ns = lambda **kw: type("A", (), dict({"fold": "t.md", "fold_alias": "a", "fold_effort": "medium",
                                               "fold_plan": None}, **kw))()
         seats = [{"label": "a", "plan": "anthropic-secondary"}, {"label": "b", "plan": "anthropic-secondary"}]
-        self.assertEqual(fanout.fold_probe(ns(), seats).get("plan"), "anthropic-secondary")
+        self.assertEqual(fanout.fold_payer(ns(), seats), "anthropic-secondary")
+        self.assertNotIn("plan", fanout.fold_probe(ns(), seats))
         self.assertEqual(fanout.fold_probe(ns(fold_plan="go"), seats).get("plan"), "go")
         mixed = seats + [{"label": "c", "plan": "go"}]
         self.assertNotIn("plan", fanout.fold_probe(ns(), mixed))
+        self.assertIsNone(fanout.fold_payer(ns(), mixed))
         self.assertNotIn("plan", fanout.fold_probe(ns(), [{"label": "d"}]))
+        self.assertIsNone(fanout.fold_payer(ns(), [{"label": "d"}]))
 
     def test_the_author_job_keeps_its_paying_plan_when_its_workdir_changes(self):
         self.run_fold({"one": [plan_finding(self.plans[0])]}, 1, extra=["--fold-plan", "anthropic-secondary"])
@@ -967,12 +971,13 @@ class SidecarFoldCliTests(unittest.TestCase):
         saved = fanout.plan_room
         fanout.plan_room = lambda t, d, r, n: {"transport": t, "room": rooms[t]}
         self.addCleanup(setattr, fanout, "plan_room", saved)
-        self.assertEqual(fanout.fold_probe(ns(), defaulted, data).get("plan"), "ta-secondary")
-        self.assertNotIn("plan", fanout.fold_probe(ns(fold_alias="m3"), defaulted, data))
+        self.assertEqual(fanout.fold_payer(ns(), defaulted, data), "ta-secondary")
+        self.assertNotIn("plan", fanout.fold_probe(ns(), defaulted, data))
+        self.assertIsNone(fanout.fold_payer(ns(fold_alias="m3"), defaulted, data))
         mixed = defaulted + [{"label": "c", "alias": "m1", "plan": "ta"}]
-        self.assertNotIn("plan", fanout.fold_probe(ns(), mixed, data))
-        self.assertEqual(fanout.fold_probe(ns(), [{"label": "a", "alias": "m1", "plan": "ta-secondary"}],
-                                           data).get("plan"), "ta-secondary")
+        self.assertIsNone(fanout.fold_payer(ns(), mixed, data))
+        self.assertEqual(fanout.fold_payer(ns(), [{"label": "a", "alias": "m1", "plan": "ta-secondary"}],
+                                           data), "ta-secondary")
 
     def test_fold_arguments_are_checked_before_any_launch(self):
         retired = ["--plan", str(self.plans[0])]

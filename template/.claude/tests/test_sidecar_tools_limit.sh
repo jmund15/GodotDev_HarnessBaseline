@@ -34,9 +34,11 @@ check() {  # $1 label, $2 expected, $3 actual
   if [ "$3" = "$2" ]; then echo "OK   $1 -> '$3'"; else echo "FAIL $1: expected '$2', got '$3'"; fail=1; fi
 }
 
+# The lib is sourced once, here; every case runs in a subshell, which starts from this pristine state.
+. "$LIB" >/dev/null 2>&1
+
 builtin_for() {  # $1 -t value
-  ( . "$LIB" >/dev/null 2>&1
-    if declare -F sc_builtin_tools >/dev/null; then sc_builtin_tools "$1"; else printf '<no sc_builtin_tools>'; fi )
+  ( if declare -F sc_builtin_tools >/dev/null; then sc_builtin_tools "$1"; else printf '<no sc_builtin_tools>'; fi )
 }
 
 check "read-only list is unchanged"          "Read,Glob,Grep" "$(builtin_for "Read,Glob,Grep")"
@@ -55,26 +57,35 @@ printf '{"version":2,"plugins":{"semantic-search@dreb":[{"scope":"user","install
 printf '%s' '{"mcpServers":{"projsrv":{"command":"p"}}}' > "$WORK/.mcp.json"
 SS=mcp__plugin_semantic-search_semantic-search__search
 
-servers_of() {  # $1 --mcp-config json -> sorted server names, comma-joined; <bad json> if unparseable
+# Server names of --mcp-config JSON values, parsed in one process: sorted, comma-joined, one line per value.
+servers_of_all() {  # $@ JSON values
   python3 -c 'import json,sys
-try: print(",".join(sorted(json.loads(sys.argv[1])["mcpServers"])))
-except Exception: print("<bad json>")' "$1"
+for value in sys.argv[1:]:
+    try: print(",".join(sorted(json.loads(value)["mcpServers"])))
+    except Exception: print("<bad json>")' "$@" | tr -d '\r'
 }
-mcp_for() {  # $1 -t value -> server names the helper resolves
-  ( . "$LIB" >/dev/null 2>&1
-    if declare -F sc_mcp_config >/dev/null; then
-      SC_WORKDIR="$WORK" CLAUDE_CONFIG_DIR="$CFG" servers_of "$(SC_WORKDIR="$WORK" CLAUDE_CONFIG_DIR="$CFG" sc_mcp_config "$1" 2>/dev/null)"
-    else printf '<no sc_mcp_config>'; fi )
+MCP_LABELS=(); MCP_WANT=(); MCP_JSON=()
+mcp_case() {  # $1 label, $2 expected servers, $3 -t value: queues the helper's answer for the one parse below
+  MCP_LABELS+=("$1"); MCP_WANT+=("$2")
+  if declare -F sc_mcp_config >/dev/null; then
+    MCP_JSON+=("$( SC_WORKDIR="$WORK" CLAUDE_CONFIG_DIR="$CFG" sc_mcp_config "$3" 2>/dev/null )")
+  else MCP_JSON+=('<no sc_mcp_config>'); fi
+}
+check_mcp_cases() {
+  local keys i; mapfile -t keys < <(servers_of_all "${MCP_JSON[@]}")
+  for i in "${!MCP_LABELS[@]}"; do check "${MCP_LABELS[i]}" "${MCP_WANT[i]}" "${keys[i]-<no parse>}"; done
+  MCP_LABELS=(); MCP_WANT=(); MCP_JSON=()
 }
 
-check "no mcp__ name loads no server"        ""                                       "$(mcp_for "Read,Glob,Grep")"
-check "plugin tool loads its plugin server"  "plugin:semantic-search:semantic-search" "$(mcp_for "Read,$SS")"
-check "user tool loads its server only"      "godot"                                  "$(mcp_for "mcp__godot__get_uid")"
-check "server-level name loads the server"   "godot"                                  "$(mcp_for "mcp__godot")"
-check "project .mcp.json server resolves"    "projsrv"                                "$(mcp_for "mcp__projsrv__a")"
-check "unknown server loads nothing"         ""                                       "$(mcp_for "mcp__nosuch__x")"
-check "rule specifier beside mcp name"       "godot"                                  "$(mcp_for "Bash(git *),mcp__godot__get_uid")"
-plugin_arg="$( ( . "$LIB" >/dev/null 2>&1; declare -F sc_mcp_config >/dev/null && SC_WORKDIR="$WORK" CLAUDE_CONFIG_DIR="$CFG" sc_mcp_config "$SS" 2>/dev/null ) \
+mcp_case "no mcp__ name loads no server"        ""                                       "Read,Glob,Grep"
+mcp_case "plugin tool loads its plugin server"  "plugin:semantic-search:semantic-search" "Read,$SS"
+mcp_case "user tool loads its server only"      "godot"                                  "mcp__godot__get_uid"
+mcp_case "server-level name loads the server"   "godot"                                  "mcp__godot"
+mcp_case "project .mcp.json server resolves"    "projsrv"                                "mcp__projsrv__a"
+mcp_case "unknown server loads nothing"         ""                                       "mcp__nosuch__x"
+mcp_case "rule specifier beside mcp name"       "godot"                                  "Bash(git *),mcp__godot__get_uid"
+check_mcp_cases
+plugin_arg="$( ( declare -F sc_mcp_config >/dev/null && SC_WORKDIR="$WORK" CLAUDE_CONFIG_DIR="$CFG" sc_mcp_config "$SS" 2>/dev/null ) \
   | python3 -c 'import json,sys
 try: print(json.load(sys.stdin)["mcpServers"]["plugin:semantic-search:semantic-search"]["args"][0])
 except Exception: print("<missing>")')"
@@ -100,8 +111,7 @@ for launcher in "${LAUNCHERS[@]}"; do
   fi
   for tools in "Read,Glob,Grep" "Read,mcp__x" "Read,mcp__godot__get_uid"; do
     argv="$WORK/argv.$launcher.$ran"
-    ( . "$LIB" >/dev/null 2>&1
-      set +u
+    ( set +u
       SC_CLAUDE="$WORK/stub_claude" SC_RUN_CWD="$WORK" SC_WORKDIR="$WORK" SC_TOOLS="$tools"
       SC_MODEL=m SC_FORMAT=json SC_PROMPT=p SC_TIMEOUT="" SC_DISALLOWED="" SC_MAX_TURNS=""
       export CLAUDE_CONFIG_DIR="$CFG"
@@ -117,42 +127,47 @@ for launcher in "${LAUNCHERS[@]}"; do
     check "$launcher -t $tools: --allowedTools" "$tools"      "$(argv_value "$argv" --allowedTools)"
     check "$launcher -t $tools: --strict-mcp-config" "yes" "$(grep -qx -- --strict-mcp-config "$argv" && echo yes || echo no)"
     case "$tools" in *mcp__godot*) want_mcp="godot" ;; *) want_mcp="" ;; esac
-    check "$launcher -t $tools: --mcp-config"  "$want_mcp"    "$(servers_of "$(argv_value "$argv" --mcp-config)")"
+    MCP_LABELS+=("$launcher -t $tools: --mcp-config"); MCP_WANT+=("$want_mcp"); MCP_JSON+=("$(argv_value "$argv" --mcp-config)")
   done
 done
+check_mcp_cases
 
 # --- -G <kind>: the kind row sets --tools on every Claude-client launcher; flags that contradict it refuse
 KINDS="scout lens reviewer author judge"
-builtins_of_kind() {  # $1 kind -> the row's built-ins, comma-joined, read from the table
-  python3 -c 'import json,sys
-t=json.load(open(sys.argv[1]))["kinds"][sys.argv[2]]
-print(",".join(t["builtins"]))' "$SCRIPTS/../guards/tool_profiles.json" "$1" | tr -d '\r'
+declare -A KIND_BUILTINS   # each kind row's built-ins, comma-joined, read from the table in one process
+while IFS='=' read -r k v; do KIND_BUILTINS[$k]="$v"; done < <(python3 -c 'import json,sys
+t=json.load(open(sys.argv[1]))["kinds"]
+for k in sys.argv[2:]: print("%s=%s" % (k, ",".join(t[k]["builtins"])))' "$SCRIPTS/../guards/tool_profiles.json" $KINDS | tr -d '\r')
+kind_state() {  # $1 kind -> every SC_ variable and argv array after the launcher's flag parse and validation, as `declare -p` lines
+  ( set +u
+    SC_CLAUDE="$WORK/stub_claude" SC_RUN_CWD="$WORK" SC_WORKDIR="$WORK"
+    SC_TIMEOUT="" SC_DISALLOWED="" SC_MAX_TURNS=""
+    SC_RESUME_SID="" SC_SCRUB=() SC_APPEND_ARGS=() EXTRA_ARGS=() VERBOSE_ARGS=() EFFORT_ARGS=() SC_ADD_DIRS=()
+    export CLAUDE_CONFIG_DIR="$CFG"
+    sc_parse_flags -m m -G "$1" -f "$WORK/.mcp.json" >/dev/null 2>&1
+    SC_FORMAT=json SC_PROMPT=p
+    sc_validate_common >/dev/null 2>&1
+    declare -p $(compgen -v SC_) EXTRA_ARGS VERBOSE_ARGS EFFORT_ARGS 2>/dev/null )
 }
-for launcher in "${LAUNCHERS[@]}"; do
-  body="$(awk '/^run_claude\(\) \{/ { on = 1 } on { print } on && /^}/ { exit }' "$SCRIPTS/$launcher")"
-  for kind in $KINDS; do
+for kind in $KINDS; do
+  state="$(kind_state "$kind")"
+  for launcher in "${LAUNCHERS[@]}"; do
+    body="$(awk '/^run_claude\(\) \{/ { on = 1 } on { print } on && /^}/ { exit }' "$SCRIPTS/$launcher")"
     argv="$WORK/argv.kind.$launcher.$kind"
-    ( . "$LIB" >/dev/null 2>&1
-      set +u
-      SC_CLAUDE="$WORK/stub_claude" SC_RUN_CWD="$WORK" SC_WORKDIR="$WORK"
-      SC_TIMEOUT="" SC_DISALLOWED="" SC_MAX_TURNS=""
-      SC_RESUME_SID="" SC_SCRUB=() SC_APPEND_ARGS=() EXTRA_ARGS=() VERBOSE_ARGS=() EFFORT_ARGS=() SC_ADD_DIRS=()
+    ( set +u
+      eval "$state"
       export STUB_ARGV="$argv" CLAUDE_CONFIG_DIR="$CFG"
-      sc_parse_flags -m m -G "$kind" -f "$WORK/.mcp.json" >/dev/null 2>&1
-      SC_FORMAT=json SC_PROMPT=p
-      sc_validate_common >/dev/null 2>&1
       eval "$body"
       run_claude </dev/null >/dev/null 2>&1 )
     if [ ! -s "$argv" ]; then
       ran=$((ran + 1)); echo "FAIL $launcher -G $kind: stub CLI never ran"; fail=1; continue
     fi
-    check "$launcher -G $kind: --tools equals the kind's built-ins" "$(builtins_of_kind "$kind")" "$(argv_value "$argv" --tools)"
+    check "$launcher -G $kind: --tools equals the kind's built-ins" "${KIND_BUILTINS[$kind]:-<no row>}" "$(argv_value "$argv" --tools)"
   done
 done
 
 launch_text() {  # launcher flags -> combined output and exit code of parse + validate, in a subshell
-  ( . "$LIB" >/dev/null 2>&1
-    export CLAUDE_CONFIG_DIR="$CFG"
+  ( export CLAUDE_CONFIG_DIR="$CFG"
     SC_WORKDIR="$WORK"
     ( sc_parse_flags "$@" && SC_FORMAT=json && sc_validate_common ) 2>&1
     echo "rc=$?" ) | tr -d '\r'
@@ -182,15 +197,15 @@ refuses "-D on a kind refuses, naming -G <kind>" "disclosure follows the kind: p
 refuses "-D that matches the kind's own disclosure still refuses" "disclosure follows the kind: pass -G <kind>" -m m -G reviewer -D full
 accepts "-D rides -G arm" -m m -G arm -D bare -t Read,Glob,Grep
 refuses "-G arm without -D refuses" "-D" -m m -G arm -t Read,Glob,Grep
-for kind in $KINDS; do
-  refuses "an unsigned -t on $kind names -G <kind> and a signed delta" "-t -mcp:ai-worker" -m m -G "$kind" -t Read,Glob,Grep
-done
+# Parse and validate carry the resolver's refusal out as exit 2 the same way for every kind; the refusal on each
+# kind is test_tool_profiles.py's `packed: refusing <kind> 'Read,Glob,Grep'`.
+refuses "an unsigned -t on scout names -G <kind> and a signed delta" "-t -mcp:ai-worker" -m m -G scout -t Read,Glob,Grep
 accepts "a signed +Bash delta on a scout resolves" -m m -G scout -t +Bash
 accepts "a signed removal resolves" -m m -G lens -t -mcp:ai-worker
 refuses "-B refuses off arm" "arm" -m m -G scout -B Read
 accepts "-G bench-review resolves" -m m -G bench-review
 
-expected=$((14 + ${#LAUNCHERS[@]} * 3 * 4 + ${#LAUNCHERS[@]} * 5 + 16))
+expected=$((14 + ${#LAUNCHERS[@]} * 3 * 4 + ${#LAUNCHERS[@]} * 5 + 12))
 [ "$ran" -eq "$expected" ] || { echo "FAIL expected $expected cases, ran $ran"; fail=1; }
 [ "$fail" = 0 ] && echo "PASS test_sidecar_tools_limit" || echo "FAIL test_sidecar_tools_limit"
 exit "$fail"

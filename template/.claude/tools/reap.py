@@ -216,9 +216,15 @@ JOB_ID_KEYS = (b"REAP_JOB_ID=", b"SIDECAR_LAUNCH_ID=")
 
 # Never a target, whoever owns it: a session host, a background pty host, an MCP server. A shared transport
 # proxy is judged by image name and environment in never_reason, not by command-line text.
+# A host is the command line's executable, quoted or bare, or the script right after a node interpreter (an npm
+# install: `node <bin>/claude`, `node ...\claude-code\cli.js`): an argument ending in `claude` (a `...\.claude`
+# path) is not one.
+_NODE = r"(?:\"[^\"]*[\\/]node(?:\.exe)?\"|(?:[^\s\"]*[\\/])?node(?:\.exe)?)\s+"
+_CLAUDE_FILE = r"(?:claude(?:\.exe)?|claude-code[\\/]cli\.js)"
+CLAUDE_EXE = (r"^\s*(?:%s)?(?:\"(?:[^\"]*[\\/])?%s\"|(?:[^\s\"]*[\\/])?%s)" % (_NODE, _CLAUDE_FILE, _CLAUDE_FILE))
 NEVER = (
-    (re.compile(r"claude(?:\.exe)?\"?\s+(?:.*\s)?--(?:session-id|bg-pty-host)\b", re.I), "a Claude Code session HOST"),
-    (re.compile(r"claude(?:\.exe)?\"?\s*$", re.I), "an interactive Claude Code session HOST"),
+    (re.compile(CLAUDE_EXE + r"\s+(?:.*\s)?--(?:session-id|bg-pty-host)\b", re.I), "a Claude Code session HOST"),
+    (re.compile(CLAUDE_EXE + r"\s*$", re.I), "an interactive Claude Code session HOST"),
     # Executable + server name in any argument (flags may precede the script), not a bare word: `-u ENABLE_LSP_TOOL`
     # sits in every sidecar's env cleanup.
     (re.compile(r"(?:node|python3?|pwsh|dotnet)(?:\.exe)?\"?\s+(?:\S+\s+)*?\S*(?:mcp[-_]|[-_]mcp|semantic-search|[\w.-]+-ls(?:\.|\s|$))", re.I),
@@ -228,7 +234,7 @@ HOST_PATTERNS = tuple(pat for pat, _ in NEVER[:2])
 # A headless seat (`claude.exe -p ...`) is a session host for its own session. Its registry row
 # names the session; with no row, its children carrying a session id make the answer unknown
 # (fail closed) instead of proving the session dead.
-SEAT_HOST = re.compile(r"claude(?:\.exe)?\"?\s+(?:.*\s)?-p(?:\s|$)", re.I)
+SEAT_HOST = re.compile(CLAUDE_EXE + r"\s+(?:.*\s)?-p(?:\s|$)", re.I)
 HOST_SESSION = re.compile(r"--(?:session-id|resume)[=\s]+\"?([A-Za-z0-9_-]+)")
 SEAT_RESUME = re.compile(r"--resume[=\s]+\"?([A-Za-z0-9_-]+)")
 LAUNCHER_SCRIPT = re.compile(r"[\w.-]*_sidecar\.sh\b", re.I)
@@ -1882,8 +1888,10 @@ def leftovers_main(argv, env=None):
     return 0
 
 
-def end_seat_main(argv):
-    """`end-seat <launch>` (module docstring): stop every process carrying SIDECAR_SEAT_LAUNCH_ID=<launch>."""
+def end_seat_main(argv, env=None):
+    """`end-seat <launch>` (module docstring): stop every process carrying SIDECAR_SEAT_LAUNCH_ID=<launch>.
+    The launcher runs it, so `env` holds the job id the launcher inherited; a seat member carrying another is a job
+    the seat detached on purpose (a bench roster, a nested launch's proxy) and outlives the seat."""
     if len(argv) != 1 or not argv[0]:
         print("usage: reap.py end-seat <launch id>", file=sys.stderr)
         return 2
@@ -1894,11 +1902,18 @@ def end_seat_main(argv):
         return 1
     seat = {p for p in table if _env_value(launch_block(p), SEAT_ENV) == launch}
     killed, failed, spared = [], [], []
+    inherited = (os.environ if env is None else env).get("REAP_JOB_ID")
+
+    def own_job(pid):
+        block = launch_block(pid)
+        return (_env_value(block, b"REAP_JOB_ID=") not in (None, inherited)
+                or _env_value(block, LAUNCH_ENV) not in (None, launch))
+
     def kept(row):  # shared infra, a dispatch server, or a nested launch (its own job, ended by its own launcher)
         return bool(never_reason(row, table)) or is_server_image(row) or is_launcher(row)
 
     for root in sorted(p for p in seat if table[p].get("ppid") not in seat):
-        if kept(table[root]):
+        if kept(table[root]) or own_job(root):
             spared.append(root)
             continue
         never = [m for m in descendants(table, root) if kept(table[m])]
@@ -1920,7 +1935,7 @@ def _main(argv=None, env=None):
     if argv and argv[0] == "live-launch":
         return live_launch_main(argv[1:])
     if argv and argv[0] == "end-seat":
-        return end_seat_main(argv[1:])
+        return end_seat_main(argv[1:], env)
     if argv and argv[0] == "inspect":
         return inspect_main(argv[1:], env)
     if argv and argv[0] == "leftovers":

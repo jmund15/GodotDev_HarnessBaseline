@@ -77,6 +77,11 @@ if (-not $Case -and $Shards -gt 1) {
 
 $work = Join-Path ([System.IO.Path]::GetTempPath()) "slots-test-$PID-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+# Each holder takes a machine lane, and the proof plants every ambient input it reads: a private pool under its own
+# temp root, wide enough for the holders one case starts at once. The live pool is a peer's load, not a fixture; run
+# directly without this, holders queued behind peers and cases went red with "holder ... not ready".
+$env:HARNESS_SLOT_DIR = Join-Path $work 'slots'
+$env:HARNESS_MACHINE_SLOTS = '64'
 # Linux StartTime differs between two readers of one process, so every recorded identity goes through the product's stamp.
 function Get-ProofStamp { param([int] $ProcessId) (Get-ProcessStartStamp -ProcessId $ProcessId).ToString('o') }
 $ownerStart = Get-ProofStamp $PID

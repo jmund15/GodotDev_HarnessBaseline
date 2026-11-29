@@ -372,19 +372,6 @@ def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
     return _git(repo, ["merge-base", "--is-ancestor", ancestor, descendant]).returncode == 0
 
 
-def _patch_id(repo: Path, sha: str, cache: dict) -> str | None:
-    """`git patch-id --stable` of `sha`'s own change; None for a commit absent here or with no patch."""
-    if sha not in cache:
-        cache[sha] = None
-        if _commit_present(repo, sha):
-            show = _git(repo, ["show", "--no-color", "--format=", sha])
-            if show.returncode == 0 and show.stdout.strip():
-                out = _git(repo, ["patch-id", "--stable"], stdin=show.stdout)
-                words = out.stdout.decode("ascii", errors="replace").split()
-                cache[sha] = words[0] if out.returncode == 0 and words else None
-    return cache[sha]
-
-
 def _commit_present(repo: Path, sha: str) -> bool:
     return _git(repo, ["cat-file", "-e", f"{sha}^{{commit}}"]).returncode == 0
 
@@ -459,8 +446,11 @@ def _remerge_rows(text: str) -> list[tuple[str, int]]:
 
 def _changed(repo: Path, commits: list[str], merges: list[str]) -> dict:
     counts: dict[str, int] = {}
-    for sha in commits:
-        text = _git_text(repo, ["show", "--numstat", "--relative", "--format=", "--no-renames", sha])
+    # `git show` takes several revisions and prints one numstat block each, so a range costs one call per chunk
+    # rather than one per commit. Each call takes at most 80 commits, which keeps its command line short.
+    for start in range(0, len(commits), 80):
+        text = _git_text(repo, ["show", "--numstat", "--relative", "--format=", "--no-renames",
+                                *commits[start:start + 80]])
         for path, count in _numstat_rows(text):
             counts[path] = counts.get(path, 0) + count
     for sha in merges:
@@ -941,9 +931,8 @@ def _shared_ledger_path(repo: Path) -> Path:
     if found.superproject:
         raise ToolError(f"{repo} is a submodule checkout: the review ledger keys superproject paths, so run this "
                         f"from the superproject {found.superproject}")
-    # `repo` is the harness root and may sit below its git toplevel (`prefix`): the shared store is the main
-    # checkout's copy of that same root, so one ledger serves every worktree.
-    return Path(found.common_dir).parent / found.prefix / ".claude" / "logs" / "review_ledger.jsonl"
+    # The shared store is the main checkout's copy of the same harness root, so one ledger serves every worktree.
+    return Path(review_snapshot._checkout_root.main_root(found, repo)) / ".claude" / "logs" / "review_ledger.jsonl"
 
 
 def escape_log_path(repo: Path) -> Path:
@@ -1277,10 +1266,10 @@ class Cover:
         """The audited commit `premise` replays: a rebase or land rewrites a commit's id but keeps its patch.
         A conflict resolution changes the patch, so that commit matches nothing and owes its audit."""
         cache = self.__dict__.setdefault("_patch_ids", {})
-        want = _patch_id(self.ctx.repo, premise, cache)
+        want = review_snapshot.patch_id(self.ctx.repo, premise, cache)
         if want is None:
             return None
-        return next((sha for sha in inputs if _patch_id(self.ctx.repo, sha, cache) == want), None)
+        return next((sha for sha in inputs if review_snapshot.patch_id(self.ctx.repo, sha, cache) == want), None)
 
     def fold_applied(self, mandate: str, path: str, commit: str) -> bool:
         """True when a fold row of `mandate` recorded `path` at the bytes `commit` holds: the commit applies that
@@ -2580,24 +2569,61 @@ def _ledger_new(ctx: Ctx, earlier, mandates: list, paths: list[str]):
     return sum(1 for path in paths if path not in reported)
 
 
+def _blamed_lines(repo: Path, wanted: dict) -> dict:
+    """{(path, line): the sha blaming that line at HEAD, or None}: one `git blame` per path, every cited line
+    passed as its own `-L` range. A path whose batched blame fails falls back to one call per line, so one line
+    out of range drops only itself."""
+    blamed: dict = {}
+    for path, lines in wanted.items():
+        ranges = [arg for line in sorted(lines) for arg in ("-L", f"{line},{line}")]
+        batch = _git(repo, ["blame", "--porcelain", "HEAD", *ranges, "--", path])
+        got: dict = {}
+        if batch.returncode == 0:
+            for header in batch.stdout.decode("utf-8", errors="replace").splitlines():
+                fields = header.split()
+                if header[:1] == "\t" or len(fields) != 4 or not fields[3].isdigit() \
+                        or not re.fullmatch(r"[0-9a-f]{40}", fields[0]):
+                    continue
+                for line in range(int(fields[2]), int(fields[2]) + int(fields[3])):
+                    got[str(line)] = fields[0]
+        for line in lines:
+            if batch.returncode != 0:
+                single = _git(repo, ["blame", "-L", f"{line},{line}", "--porcelain", "HEAD", "--", path])
+                first = single.stdout.decode("utf-8", errors="replace").split(None, 1)
+                blamed[(path, line)] = (first[0] if single.returncode == 0 and first
+                                        and re.fullmatch(r"[0-9a-f]{40}", first[0]) else None)
+            else:
+                blamed[(path, line)] = got.get(line)
+    return blamed
+
+
 def _escape_candidates(repo: Path, findings: list, base_ref: str) -> list[dict]:
     """Findings whose cited line was last changed by a commit that landed before this work began."""
     base = _git(repo, ["merge-base", base_ref, "HEAD"])
     if base.returncode != 0:
         return []
     base_sha = base.stdout.decode().strip()
-    out = []
+    located, wanted = [], {}
     for finding in findings:
         match = _FINDING_LOCATION.match(str(finding.get("file", "")))
         if not match:
             continue
         path, line = match.group(1), match.group(2)
-        blame = _git(repo, ["blame", "-L", f"{line},{line}", "--porcelain", "HEAD", "--", path])
-        first = blame.stdout.decode("utf-8", errors="replace").split(None, 1)
-        if blame.returncode != 0 or not first or not re.fullmatch(r"[0-9a-f]{40}", first[0]):
+        located.append((finding, match, path, line))
+        wanted.setdefault(path, set()).add(line)
+    blamed = _blamed_lines(repo, wanted)
+    ancestor: dict = {}
+    out = []
+    for finding, match, path, line in located:
+        sha = blamed.get((path, line))
+        if sha is None:
             continue
-        if first[0] == base_sha or _is_ancestor(repo, first[0], base_sha):
-            out.append({"id": finding.get("id"), "file": path, "location": match.group(0), "sha": first[0]})
+        if sha != base_sha:
+            if sha not in ancestor:
+                ancestor[sha] = _is_ancestor(repo, sha, base_sha)
+            if not ancestor[sha]:
+                continue
+        out.append({"id": finding.get("id"), "file": path, "location": match.group(0), "sha": sha})
     return out
 
 

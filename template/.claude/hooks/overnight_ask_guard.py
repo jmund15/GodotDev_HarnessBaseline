@@ -4,14 +4,15 @@
 Homes: commands/overnight.md §Step 2 (the guard); commands/overnight_review.md (--open-questions
 and --archive-closed, which read Close docs and never touch markers). State is active-<session-id>.json under
 .claude/scratch/overnight; legacy anonymous active.json is never claimed.
-Expired owned state is removed. Only the owner typing `/overnight off` or running `/overnight_review`
+Only the owner typing `/overnight off` or running `/overnight_review`
 ends the run: a UserPromptSubmit whose owner text holds either (prompt_dispatch CHAIN member) removes
-the marker; any other owner text keeps it and prints a one-line reminder. The model has no disarm command, so work
+the marker; any other owner text keeps it and prints a one-line reminder. The marker has no expiry: its age
+is no sign the owner is back. The model has no disarm command, so work
 after the Close doc (a /session_end the goal names) stays unattended.
 Ending a run writes ended-<session-id>.json with the Q numbers then open in this session's Close doc, and the
 end line names them (home: commands/overnight.md §Step 4). Until the session calls AskUserQuestion, each later
 owner prompt names the rows still open. `--validate-close` then refuses a Q row opened after the end (class:
-floor, the owner's stop). The record lapses TTL_HOURS after the end; `--arm` clears it.
+floor, the owner's stop). The record lapses ENDED_RECORD_HOURS after the end; `--arm` clears it.
 `--validate-close` checks each `Q` row's Park reason and Default, plus Reversibility (clean, residue
 or none) when supplied, requires each open `Q` row's next line to be an `Evidence: {...}` file or
 command item that tools/verify_claims.py VERIFIES, and, when the doc holds a `Q` row, the `Next session: <currency> · <model>`
@@ -19,7 +20,7 @@ line in `## Outcome`. `--open-questions` retains legacy missing-Default rows as 
 Both Close-doc readers default `<dir>` to `<VAULT_ROOT>/DevProjects/<PROJECT_NAME>/Claude/TODO/Overnight`
 from `baseline.lock.json` substitutions.
 `--archive-closed <dir>` moves each session's docs to <dir>/archive/ once none holds an open,
-malformed or unreadable row and none of its sessions is armed; it never overwrites an archived file.
+malformed or unreadable row and none of its sessions is armed and still running; it never overwrites an archived file.
 Invalid state and hook errors fail open for AskUserQuestion but fail closed for CLI state changes.
 Proof: tests/test_overnight_ask_guard.py.
 """
@@ -35,7 +36,7 @@ from _checkout_root import main_checkout_root as checkout_root
 from _hook_state import replace_path, update_json_locked, write_json_atomic
 from _owner_text import ENVELOPE_RE, LEADING_INJECTION_RE
 
-TTL_HOURS = 16
+ENDED_RECORD_HOURS = 16
 TOKEN = "{" + "{%s}" + "}"  # a literal token here would be expanded by a consumer's install
 _ALLOWED_HEADINGS = {"Outcome", "Decisions made", "Decisions for you", "Left undone"}
 _REQUIRED_HEADINGS = {"Outcome", "Decisions for you", "Left undone"}
@@ -125,7 +126,7 @@ def ended_state(root=None, sid=None):
     if doc is None or stamp is None or doc.get("session_id") != sid or isinstance(stamp, bool) \
             or not isinstance(stamp, (int, float)) or not math.isfinite(stamp):
         return None
-    if time.time() - stamp > TTL_HOURS * 3600:
+    if time.time() - stamp > ENDED_RECORD_HOURS * 3600:
         try:
             os.unlink(path)
         except OSError:
@@ -305,12 +306,22 @@ def open_questions(folder, pattern="*.md"):
 _DOC_SESSION = re.compile(r"^\d{4}-\d{2}-\d{2}-(?P<sid8>[0-9a-f]{8})(?:-|\.md$)")
 
 
-def _live(doc):
-    return doc is not None and time.time() - doc["armed_at"] <= TTL_HOURS * 3600
+def _host_gone(sid):
+    """True only when `reap.session_live` proves no live host serves `sid` on a readable process table; an
+    unreadable table or a failed lookup is no proof, so the session counts as running."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+        import reap
+        with reap.invocation():
+            table = reap.process_table()
+            return bool(table) and reap.session_live(table, sid) is False
+    except Exception:
+        return False
 
 
 def _armed_ids(root):
-    """Session ids holding a live overnight marker, read without removing an expired one."""
+    """Session ids whose overnight marker still holds: the marker exists and its session still runs. A session
+    that ended without the owner's stop leaves its marker, and that run is over."""
     ids = set()
     for path in Path(root, ".claude", "scratch", "overnight").glob("active-*.json"):
         sid = path.stem[len("active-"):]
@@ -318,7 +329,7 @@ def _armed_ids(root):
             doc = owned_state(root, sid)
         except ValueError:
             continue
-        if _live(doc):
+        if doc is not None and not _host_gone(sid):
             ids.add(sid)
     return ids
 
@@ -327,7 +338,7 @@ def archive_closed(folder, root=None):
     """Move every top-level doc that needs no owner action into `folder`/archive/.
 
     A doc's session group (`<date>-<sid8>…`: its Close doc plus same-session packets) moves only
-    when no doc in it has an open, malformed or unreadable row and no session of it is armed.
+    when no doc in it has an open, malformed or unreadable row and no session of it is armed and still running.
     An existing archive file of the same name is never overwritten.
     """
     folder = Path(folder)
@@ -462,16 +473,7 @@ def owner_return(payload):
 
 
 def armed(root=None, sid=None):
-    doc = owned_state(root, sid)
-    if doc is None:
-        return False
-    if not _live(doc):
-        try:
-            os.unlink(marker_path(root, sid))
-        except OSError:
-            pass
-        return False
-    return True
+    return owned_state(root, sid) is not None
 
 
 def main(argv=None):

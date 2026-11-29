@@ -6,7 +6,7 @@ description: Run a goal unattended; decide or park every fork
 
 **Input:** the goal text, or no argument to resume the armed goal through `--status`.
 **Enters at:** intake of the goal's own triage.
-**Owner stop:** the owner typing `/overnight off` or running `/overnight_review`, or the marker's expiry. An owner message without it leaves the run armed; Step 2 turns every would-be stop into a Decide or Park row.
+**Owner stop:** the owner typing `/overnight off` or running `/overnight_review`; the marker has no expiry. An owner message without it leaves the run armed; Step 2 turns every would-be stop into a Decide or Park row.
 
 The user is leaving for hours. Every question you would normally ask has no one to answer it, and a session that ends on one has delivered nothing. This command turns the goal into an unattended run: decide what you can defend, park what you cannot, and finish everything that does not depend on a parked item.
 
@@ -24,7 +24,7 @@ Pair it with `/goal <same text>` so the Stop hook blocks an early exit. This com
 python3 .claude/hooks/overnight_ask_guard.py --arm "<goal>"
 ```
 
-Writes `.claude/scratch/overnight/active-<session-id>.json` atomically. The hook checks the payload's session identity and the marker's goal and timestamp; only that session's valid marker under 16 h old denies questions (`hooks/overnight_ask_guard.py` enforces `TTL_HOURS = 16`). The arming message tells the owner the goal and what completes it, in plain words; an internal label never reaches the owner. Done: `--status` reports `armed: true` and the exact goal. Other sessions' markers and anonymous legacy state stay untouched.
+Writes `.claude/scratch/overnight/active-<session-id>.json` atomically. The hook checks the payload's session identity and the marker's goal and timestamp; only that session's valid marker denies questions. The arming message tells the owner the goal and what completes it, in plain words; an internal label never reaches the owner. Done: `--status` reports `armed: true` and the exact goal. Other sessions' markers and anonymous legacy state stay untouched.
 
 ## Step 2 — Decide or park (the one rule)
 

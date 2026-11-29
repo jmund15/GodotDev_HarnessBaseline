@@ -22,6 +22,7 @@ import types
 _HOOKS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks")
 if _HOOKS not in sys.path:
     sys.path.insert(0, _HOOKS)
+import _git_commit  # noqa: E402
 import _inprocess_hook  # noqa: E402
 
 _serial = itertools.count()
@@ -150,13 +151,16 @@ def call(hook_path, payload, env=None, cwd=None, argv=(), script=False):
 
 def copy_repo(template, dest, overlay=False):
     """Make `dest` an exact copy of the built repository tree `template`, `.git` included, replacing what is there.
-    `overlay` lays the tree over what `dest` already holds instead: files the case wrote first stay."""
+    `overlay` lays the tree over what `dest` already holds instead: files the case wrote first stay. The copy is a
+    repository change, so the floor's read memo is dropped."""
     if overlay:
         shutil.copytree(template, dest, symlinks=True, dirs_exist_ok=True)
+        _git_commit.invalidate()
         return
     if os.path.lexists(dest):
         shutil.rmtree(dest, onerror=_writable)
     shutil.copytree(template, dest, symlinks=True)
+    _git_commit.invalidate()
 
 
 def _writable(func, path, _exc):

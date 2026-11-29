@@ -2,7 +2,7 @@
 # antigravity_sidecar.sh — the Antigravity CLI seat (transport antigravity).
 #
 # Google's official Antigravity CLI (`agy`), run unchanged and headless on the owner's Google AI Pro login,
-# serves one job of kind scout, lens, reviewer, author, judge, gate or arm. The launcher never reads, copies or
+# serves one job of kind scout, reviewer, author, judge, gate or arm. The launcher never reads, copies or
 # forwards anything under ~/.gemini and calls no Google endpoint itself: agy holds its own login.
 # Every agy-specific decision lives in tools/agy_seat.py: the run's --settings (the kind's built-in
 # families allowed, the rest denied, no access outside the workspace), the live stop (the run ends at the
@@ -145,7 +145,9 @@ shift "$SC_SHIFT"
 sc_read_prompt "$@"
 sc_validate_enums
 
-case "${SC_SHAPE:-}" in scout|lens|reviewer|author|judge|gate) ;; arm) ;; *) sc_die 2 "-G ${SC_SHAPE:-(missing)} refused: the antigravity seat serves scout, lens, reviewer, author, judge, gate and arm only" ;; esac
+# `lens` passes this fast check so `sc_resolve_tools` refuses it with its replacement
+# (tools/tool_profiles.py RETIRED_KINDS), the one home for the map.
+case "${SC_SHAPE:-}" in scout|lens|reviewer|author|judge|gate) ;; arm) ;; *) sc_die 2 "-G ${SC_SHAPE:-(missing)} refused: the antigravity seat serves scout, reviewer, author, judge, gate and arm only" ;; esac
 [ "$SC_SHAPE" != reviewer ] || [ -n "$SC_SCHEMA_FILE" ] || sc_die 2 '-G reviewer requires -S <schema>'
 [ -d "$SC_WORKDIR" ] || sc_die 2 "-d directory missing: $SC_WORKDIR"
 [ -z "$SC_SCHEMA_FILE" ] || [ -f "$SC_SCHEMA_FILE" ] || sc_die 2 "-S schema missing: $SC_SCHEMA_FILE"
@@ -188,7 +190,14 @@ sc_build_disclosure
   printf '\n'
   case "$AG_WORKSPACE" in
     wrote*) ;;  # agy loads the CLAUDE layers itself, as always-on rules
-    *) if [ "$SC_DISCLOSURE" = full ]; then cat "$SC_ROOT/CLAUDE.md" "$SC_ROOT/CLAUDE.core.md"; printf '\n'; fi ;;
+    *)
+      if [ "$SC_DISCLOSURE" = full ]; then
+        sc_claude_chain
+        for sc_chain_file in ${SC_CLAUDE_CHAIN[@]+"${SC_CLAUDE_CHAIN[@]}"}; do
+          cat "$sc_chain_file"
+          printf '\n'
+        done
+      fi ;;
   esac
   [ -z "$SC_SCHEMA_FILE" ] || printf 'Return ONLY one JSON object that matches the schema given to the CLI: no markdown fence, no prose.\n\n'
   printf '%s\n' "$SC_PROMPT"
@@ -208,7 +217,7 @@ brief_abs=""
 SC_RUN_STARTED=1
 ( cd "$SC_WORKDIR" && export CLAUDE_CODE_SIDECAR="$SC_TRANSPORT" CLAUDE_CODE_SIDECAR_KIND="$SC_SHAPE" \
     ${brief_abs:+CLAUDE_CODE_SIDECAR_PROMPT_FILE="$brief_abs"} &&
-  exec python3 "$(sc_to_native "$AG_SEAT")" run --stream "$(sc_to_native "$AG_STREAM")" --servers "$AG_SERVERS" -- "$(sc_to_native "$SC_BIN")" "${AG_ARGS[@]}" < "$SC_PROMPT_TMP" )
+  exec python3 "$(sc_to_native "$AG_SEAT")" run --stream "$(sc_to_native "$AG_STREAM")" --result-grace "$SC_RESULT_GRACE_SEC" --servers "$AG_SERVERS" -- "$(sc_to_native "$SC_BIN")" "${AG_ARGS[@]}" < "$SC_PROMPT_TMP" )
 rc=$?
 OUTPUT="$(python3 "$AG_SEAT" parse --stream "$(sc_to_native "$AG_STREAM")" --model "$SC_UPSTREAM" --rc "$rc" \
   --allowed "$(python3 "$AG_SEAT" allowed --builtins "$AG_BUILTINS" --servers "$AG_SERVERS")" --root "$(sc_to_native "$SC_WORKDIR")" "${AG_DIRS[@]}" \

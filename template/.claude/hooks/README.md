@@ -33,7 +33,9 @@ command CLIs; each of those files documents itself in its docstring.
    dispatchers (`semantic_search_scope_guard.py`) keep
    standalone `main()` for testing.
 2. **Libraries** — imported, never registered: `_transcript_summary.py`, `_owner_text.py` (the one
-   owner-row parser; kill_guard and the digest each project it) and
+   owner-row parser; kill_guard and the digest each project it),
+   `_job_prompt.py` (a job's own dispatch prompt: amend_delivery's key line and the pass a delegate's
+   ledger row is admitted on) and
    `_file_lock.py` (the open-handle lock behind `_hook_state` and orchestration metrics).
 3. **Command CLIs** — invoked by slash commands, not events. The pure layer ships none; the higher
    layers name theirs from the command that runs them.

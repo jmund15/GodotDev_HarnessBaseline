@@ -24,7 +24,7 @@ A separate 90 s runtime-boot watchdog stops an attempt whose fresh Godot log nev
 
 ## On-demand batteries outside the gate
 
-A `Tests/<X>/` directory outside `/regression_gate`'s filters is an on-demand battery. `test_suite_gate_coverage_guard.py` `EXCLUDED` names each one with its reason and where its run instructions live. Size a battery's `-TimeoutMs` by the rule above, because its slowest case stays silent for the `[TestCase(Timeout=)]` it declares.
+A `Tests/<X>/` directory outside `/regression_gate`'s filters is an on-demand battery. `adaptation.json` `ungated_test_dirs` names each one with its reason and where its run instructions live. Size a battery's `-TimeoutMs` by the rule above, because its slowest case stays silent for the `[TestCase(Timeout=)]` it declares.
 
 ## Runtime slots and parallel dev
 

@@ -17,6 +17,11 @@ per section (`--section K`), each child ends with `emit_section(cases)`, and the
 borrows free machine slots, or takes a base lane when run directly; under pytest the proof environment points the
 pool at a private folder that is never full, so the width is the request.
 
+A proof whose cases are slow runs as several pool entries: `tests/conftest.py`'s bridge and the runner read its
+shard count (`adaptation.json` `proof_shards`), and each child gets `HARNESS_PROOF_SHARD`/`HARNESS_PROOF_SHARDS`.
+`select_cases` is the one rule that decides a shard's cases, so every route deals the same cases to the same
+shards, and a direct run with no shard selected runs every case.
+
 Under the harness runner's read recorder, each `run_cases` case logs its reads to its own folder (`case_log_dir`),
 so the runner records a pass per case and later skips a case whose recorded pass still holds
 (`HARNESS_CASES_REUSED`)."""
@@ -30,6 +35,55 @@ import unittest
 import urllib.parse
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
+
+
+SHARD_ENV, SHARDS_ENV = "HARNESS_PROOF_SHARD", "HARNESS_PROOF_SHARDS"
+
+
+def shard():
+    """The `(index, count)` of the shard this process runs, or None when no shard is selected: an absent, malformed
+    or out-of-range value selects no shard, so a direct run of a proof runs every case."""
+    try:
+        index, count = int(os.environ.get(SHARD_ENV, "")), int(os.environ.get(SHARDS_ENV, "1"))
+    except (TypeError, ValueError):
+        return None
+    return (index, count) if count > 1 and 0 <= index < count else None
+
+
+def node_group(node_id):
+    """A pytest node id's fixture group: a class's cases share `file::Class`; a top-level function is its own group,
+    and a parameter of a case keeps its function's group."""
+    head = node_id.split("[", 1)[0]
+    parts = head.split("::")
+    return "::".join(parts[:2]) if len(parts) > 2 else head
+
+
+def select_cases(cases, group=None):
+    """The cases this shard runs: every case in order when no shard is selected, else its share. `group(case)` names
+    a case's group; without it each case is its own group, which is right for `run_cases`, whose cases are
+    independent, and the cases are dealt round-robin. With groups, the whole groups are packed largest first onto
+    the least-loaded shard, so a shard's cost stays even, a group stays in one process, so a built-once fixture
+    builds once, and every case runs exactly once across the shards. A shard's cases keep their original order."""
+    cases = list(cases)
+    chosen = shard()
+    if chosen is None:
+        return cases
+    index, count = chosen
+    if group is None:
+        return cases[index::count]
+    groups = []
+    for case in cases:
+        key = group(case)
+        if groups and groups[-1][0] == key:
+            groups[-1][1].append(case)
+        else:
+            groups.append((key, [case]))
+    loads, assigned = [0] * count, [set() for _ in range(count)]
+    for position in sorted(range(len(groups)), key=lambda pos: -len(groups[pos][1])):
+        target = loads.index(min(loads))
+        assigned[target].add(position)
+        loads[target] += len(groups[position][1])
+    return [case for position, (_, members) in enumerate(groups) if position in assigned[index] for case in members]
 
 
 def _budget(jobs):
@@ -109,6 +163,7 @@ def run_cases(cases, jobs=None):
     """0 when every case passes, else 1. Prints `ok <case>` / `FAIL <case>: <error>` / `reused <case>` and a
     count. A case the runner reuses (`_reused`) does not run: its recorded pass still holds.
     `HARNESS_CASES_ONLY=<name part>[,<name part>]` runs the matching cases alone, for a fix loop on one case."""
+    cases = select_cases(cases)
     only = _only(cases)
     if only is not None:
         if not only:
@@ -215,12 +270,13 @@ def unittest_cases(*classes):
     return [_Method(cls, name) for cls in classes for name in unittest.TestLoader().getTestCaseNames(cls)]
 
 
-def run_sharded(path, part=0, parts=1, jobs=None):
-    """Run a pytest file as `jobs` shard processes (default `HARNESS_CASE_JOBS`) of round-robin node ids, or only
-    the `part`-th of `parts` shares of them for a `_part<N>` file. 0 when all pass."""
+def run_sharded(path, jobs=None):
+    """Run a pytest file's cases in `jobs` processes (default `HARNESS_CASE_JOBS`). With a shard selected
+    (`HARNESS_PROOF_SHARD`), run only its share, in one process, each class's cases together; with no shard, run
+    every case."""
     base = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider"]
     # Both children are pytest runs inside a proof: the marker the runner sets keeps the tests conftest's bridge from
-    # taking the file as one `::proof` item, which a part file run directly would otherwise shard to nothing.
+    # taking the file as one `::proof` item, which a nested run would otherwise shard to nothing.
     child_env = dict(os.environ)
     child_env.setdefault("HARNESS_PROOF_TIMEOUT_S", "300")
     listing = subprocess.run(base + ["--collect-only", "-q", path], stdin=subprocess.DEVNULL, env=child_env,
@@ -230,12 +286,14 @@ def run_sharded(path, part=0, parts=1, jobs=None):
     if listing.returncode != 0 or not ids:
         sys.stdout.write(listing.stdout + listing.stderr)
         return listing.returncode or 1
-    if parts > 1:
-        ids = ids[part::parts]
+    chosen = shard()
+    if chosen is not None:
+        ids = select_cases(ids, group=node_group)
         if not ids:
-            print("run_sharded: part %d of %d names no case" % (part, parts))
-            return 1
-    shards = [ids[i::(jobs or _jobs(None))] for i in range(jobs or _jobs(None))]
+            print("run_sharded: shard %d of %d names no case" % chosen)
+            return 0
+    width = jobs or (1 if chosen is not None else _jobs(None))
+    shards = [ids[i::width] for i in range(width)]
     shards = [shard for shard in shards if shard]
 
     def run(shard):

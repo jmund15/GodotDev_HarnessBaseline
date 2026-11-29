@@ -192,5 +192,23 @@ else
   say "FAIL POSIX tree kill order: got '$order', want '10 11 12 '"; fail=1
 fi
 
+# 10. A seat that exits by itself, with no grace kill, still has its tag swept once the launcher exits: a tool's pool
+#     worker or loop whose parent died would otherwise run on for hours. Planted: the launcher's python3 call to
+#     reap.py is recorded instead of run (what end-seat stops is test_reap.py's), so the case asserts the call itself.
+clean_exit() { printf '{"type":"assistant","n":1}\n{"type":"result","is_error":false,"result":"done10"}\n'; return 0; }
+(
+  python3() { case "${1:-}" in */tools/reap.py) printf '%s\n' "$*" >> "$d/reap.calls" ;; *) command python3 "$@" ;; esac; }
+  SC_RECORD="$d/c10.record.json" SC_STALL_SEC=0 SC_WATCH_POLL_SEC=1 SC_RESULT_GRACE_SEC=0 OUTPUT="" rc=""
+  sc_run_watched clean_exit "$d/c10.stream" 2> "$d/c10.err"
+  printf '%s' "$rc" > "$d/c10.rc"; printf '%s' "$SC_LAUNCH_ID" > "$d/c10.launch"
+)
+launch10="$(cat "$d/c10.launch" 2>/dev/null)"
+if [ "$(field c10 rc)" = 0 ] && [ -n "$launch10" ] && grep -q "end-seat $launch10\$" "$d/reap.calls" 2>/dev/null \
+    && [ "$(grep -c end-seat "$d/reap.calls")" = 1 ]; then
+  say "OK   a clean seat exit runs end-seat for its launch once, at launcher exit"
+else
+  say "FAIL clean-exit sweep: rc=$(field c10 rc) launch=$launch10 calls=$(cat "$d/reap.calls" 2>/dev/null) err=$(cat "$d/c10.err" 2>/dev/null)"; fail=1
+fi
+
 rm -rf "$d"
 exit $fail

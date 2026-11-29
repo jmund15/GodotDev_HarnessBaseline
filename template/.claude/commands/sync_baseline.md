@@ -48,6 +48,7 @@ Before judging, read [Verdicts](reference/sync_baseline_publish.md#verdicts).
    - `upstream-updated`, `new-upstream`, `diverged`: **Pull**. A `new-upstream` file this project deliberately does not carry is declined with `classify <relpath> --status local`: the row records the absence, and `gc` keeps it;
    - `offered` (a manifest `sync: offer` file, such as another project's memory; never taken by a bare pull, never a `--strict` finding): adopt one with `pull <relpath>` when it applies to this project, adding its MEMORY.md pointer in the same turn when it is a hot memory; decline it with `ignore <relpath>`; otherwise leave it. A `removed-upstream` memory whose file name reappears `offered` under `archive/` was demoted upstream: `forget` the old row, then `pull` the archive path;
    - judged `push`: **Publish**;
+   - `status-verdict`: a `local`, `forked` or `composed` row judged `push`, which **Publish** would ship against its status. Settle it first: `classify <relpath> --status tracked` ships it, `judge <relpath> --verdict keep-local` keeps it;
    - `forked-upstream-moved`: a bare `pull` combines upstream's change with the fork and keeps it forked on the new base (a conflict is handled as for `diverged`); `fork <relpath>` records the new base without taking upstream's change; `pull --force <relpath>` then `track <relpath>` un-forks;
    - `forked-base-unknown`: read `diff <relpath>`, then keep the fork (`fork <relpath>` records the new base) or un-fork (`pull --force <relpath>`, then `track <relpath>`);
    - `composed-drift`: `compose`;

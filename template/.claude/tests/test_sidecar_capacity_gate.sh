@@ -20,9 +20,9 @@ if mode == "invalid": print("not-json"); sys.exit(0)
 reading = json.loads(os.environ["CAP_JSON"])
 if sys.argv[1:2] == ["host-band"]:
     band = sys.argv[sys.argv.index("--min-band") + 1] if "--min-band" in sys.argv else None
-    print("\x1f".join(str(x) for x in real.host_band_fields(reading, band)))
+    real.model_registry.print_launch_facts(real.host_band_fields(reading, band))
 elif sys.argv[-1] == "--fields":
-    print("\x1f".join(str(x) for x in real.capacity_fields(reading)))
+    real.model_registry.print_launch_facts(real.capacity_fields(reading))
 else:
     print(json.dumps(reading))
 PY
@@ -132,6 +132,15 @@ expect_rc "...with or without -A: the ceiling it overrode is gone" 0 available H
 expect_rc "a plan-quota window with no readable band launches with a warning" 0 available "" live plan-quota 0
 expect_rc "runner failure refuses with 8" 8 available "On pace" live plan-quota 0 0 runner-fail
 expect_rc "invalid JSON refuses with 8" 8 available "On pace" live plan-quota 0 0 invalid
+# A stray stdout line is a malformed fact block, never a shell command: the runner above printed
+# "not-json" and exited 0, so the gate must refuse (8) without running the line. The refusal alone does
+# not discriminate (the old sourcing path also ended at 8, with an empty status); not executing it does.
+stray="$(gate available "On pace" live plan-quota 0 0 invalid)"
+executed=0
+case "$stray" in *"not-json: command not found"*|*"not-json: not found"*) executed=1 ;; esac
+{ [ "${stray%%|*}" = 8 ] && [ "$executed" -eq 0 ]; } \
+  && ok "a stray stdout line refuses (8) and is never executed" \
+  || bad "a stray stdout line refuses (8) and is never executed" "$stray"
 
 # A launcher `--check` itself: sc_check_gates runs the same refusal gates a dispatch runs, with the
 # REAL registry resolving a codex row and the planted runner answering capacity. The exhausted-marker

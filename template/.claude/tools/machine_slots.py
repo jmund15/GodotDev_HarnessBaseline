@@ -624,6 +624,16 @@ def _broker_holder(given):
     return json.dumps(note)
 
 
+def _spawn(command, env=None):
+    """Run a command that resolved to a path: a spawn the OS refuses (a file it will not execute, say) is a
+    named failure with `run`'s exit 2, never a traceback out of `main`."""
+    try:
+        return subprocess.call(command, env=env)
+    except OSError as exc:
+        print('cannot run %s: %s' % (command[0], exc), file=sys.stderr, flush=True)
+        return 2
+
+
 def main():
     from cli_usage import usage
     parser = argparse.ArgumentParser(description=usage(__doc__), formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -649,7 +659,7 @@ def main():
             print(problem, file=sys.stderr, flush=True)
             return 2
     if args.mode == 'run' and _no_lane(command):
-        return subprocess.call(command)
+        return _spawn(command)
     held = None
     deadline = args.deadline
     bounded = None
@@ -673,7 +683,7 @@ def main():
         busy = busy_lanes(args.folder or slot_dir(), width, held) if held else None
         env = dict(os.environ, HARNESS_SLOT_BUDGET='1', HARNESS_MACHINE_ROOT=machine_root(),
                    HARNESS_LANE_CORES=str(lane_cores(lanes, width, busy)))
-        return subprocess.call(command, env=env)
+        return _spawn(command, env)
     except SlotStoreError as exc:
         print(json.dumps({'error': str(exc)}) if args.mode == 'broker' else str(exc), flush=True)
         return 2

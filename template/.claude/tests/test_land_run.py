@@ -349,18 +349,10 @@ CASES = [case_land_runs_no_close_or_gate, case_args_refused, case_commit_main_ho
          case_rebase_disjoint_lands, case_rebase_conflict_stops, case_lock_rows_both_land,
          case_push_losing_twice_lands_on_the_next_round, case_push_refused_with_main_unmoved_is_red]
 
-PARTS = 3
-
-
-def main(part=1):
-    """Part `part` of PARTS: each case builds its own repos, so the cases split round-robin over
-    processes that run beside each other. A missing part file fails the run, not silently drops cases."""
-    for other in range(2, PARTS + 1):
-        sibling = os.path.join(HERE, "test_land_run_part%d.py" % other)
-        if not os.path.isfile(sibling):
-            print("missing part %d: %s" % (other, sibling))
-            return 1
-    return run_cases(CASES[part - 1::PARTS])
+def main():
+    """Every case, or this shard's share when the pool selected one: each case builds its own repos, so the cases
+    run in processes beside each other."""
+    return run_cases(CASES)
 
 
 if __name__ == "__main__":

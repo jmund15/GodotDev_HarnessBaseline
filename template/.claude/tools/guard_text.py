@@ -39,6 +39,9 @@ CLI:  guard_text.py <kind> <tier> [model]   -> the text on stdout, exit 0; a mod
       tier `auto`                    -> the model's registry `railTier` (`model_registry.rail_tier`, which
                                         `workflow_provider_guard._rails_map` also reads for a native seat):
                                         every route gives one model one tier, and the launcher names none
+      guard_text.py --section <kind> <tier> -> that guard file's section body alone, LF, with no `common`
+                                        chain and no header: the opencode arm's seat is a benchmark kind
+                                        whose prompt is a frozen frame, so it prints exactly this text
       bad arguments                  -> the legal set on stderr, exit 2
 """
 import os
@@ -204,23 +207,34 @@ def guard_text(shape: str, tier: str) -> str:
 
 
 def main() -> int:
-    if len(sys.argv) not in (3, 4):
+    args = sys.argv[1:]
+    section = args[:1] == ["--section"]
+    if section:
+        args = args[1:]
+        if len(args) != 2:
+            print("usage: guard_text.py --section <kind> <tier>", file=sys.stderr)
+            return 2
+    elif len(args) not in (2, 3):
         print("usage: guard_text.py <kind> <tier> [model]", file=sys.stderr)
         print("  kind:  a kind in guards/tool_profiles.json (its `guard` field names the files)", file=sys.stderr)
         print("  tier:  %s, or `auto` with a model: that model's registry railTier" % ", ".join(VALID_TIERS),
               file=sys.stderr)
         return 2
     try:
-        sys.stdout.reconfigure(encoding="utf-8")
-        tier = sys.argv[2]
+        sys.stdout.reconfigure(encoding="utf-8", newline="\n" if section else None)
+        if section:
+            name = _guard_name(args[0])
+            sys.stdout.write(_section(os.path.join(_GUARDS, name + ".md"), args[1]))
+            return 0
+        tier = args[1]
         if tier == "auto":
-            if len(sys.argv) != 4:
+            if len(args) != 3:
                 raise ValueError("tier auto needs a model: guard_text.py <kind> auto <model>")
             import model_registry
-            tier = model_registry.rail_tier(sys.argv[3])
-        text = guard_text(sys.argv[1], tier)
-        if len(sys.argv) == 4:
-            text += _driver_notes(sys.argv[3])
+            tier = model_registry.rail_tier(args[2])
+        text = guard_text(args[0], tier)
+        if len(args) == 3:
+            text += _driver_notes(args[2])
         sys.stdout.write(text)
     except Exception as exc:
         print("guard_text: %s" % exc, file=sys.stderr)

@@ -14,7 +14,8 @@ nonzero when it could not do its job, and `finalize` ends nonzero when the run r
 
 close     Fetches `origin/main` and the state branch, resets the worktree to the tip, updates its submodules to the
           tip's gitlinks, writes the run's start to the state, and runs the project's pytest over `.claude/tests`
-          (`pytest -n $MAIN_CHECK_WORKERS`, `auto` when the env sets none, then the tip's `proof_serial` proofs alone) with a junit file, printing each pass's command and its exit with its last line. The junit file becomes the close
+          (`pytest -n $MAIN_CHECK_WORKERS`, `auto` when the env sets none, then the tip's `proof_serial` proofs alone) with a junit file,
+          below normal priority (`yield_options`), so the sessions sharing the machine keep the CPU and the passes take the idle share, printing each pass's command and its exit with its last line. The junit file becomes the close
           record: a file with a failing case is a red proof row (its first failing line, or `timeout` for a case that
           outran its bound), and each `proof_quarantine` entry prints with its cause and its result. A red never stops
           another test and nothing is retried or bisected, so a row carries no culprit commit. The run is killed at
@@ -90,6 +91,7 @@ CLOSE_ECHO = re.compile(r"^(FAILED |ERROR |QUARANTINE )")
 PROOF_FILE = re.compile(r"^(?:test_.+|.+_test)\.(?:py|js|mjs|sh|ps1)$")
 TIMEOUT_LINE = re.compile(r"TIMEOUT after \d+s")
 CRASH_LINE = re.compile(r"worker '\S+' crashed while running")
+CAUSE_LINES = {"timeout": TIMEOUT_LINE, "crash": CRASH_LINE}  # a case that outran its bound, in the order a red is classified
 CLOSE_TESTS = ".claude/tests"
 GATE_STREAM = ("STAGE", "FAILED_TEST", "VERDICT", "BUSY", "WAIT")
 GATE_PROJECT_STREAM = ("BUILD", "IMPORT_GATE", "SUITE", "BATCH", "DIAGNOSE", "DETAIL", "GATE_ERROR", "TREE_CHANGED", "MANIFEST")
@@ -212,9 +214,20 @@ def settings_env(repo):
     return env
 
 
-def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds):
+YIELD_NICE = 10
+
+
+def yield_options():
+    """The Popen keywords that start a process tree below normal priority: on Windows the below-normal priority class,
+    which every child inherits unless it asks for its own class; elsewhere a nice increment, which children inherit."""
+    if os.name == "nt":
+        return {"creationflags": subprocess.BELOW_NORMAL_PRIORITY_CLASS}
+    return {"preexec_fn": lambda: os.nice(YIELD_NICE)}
+
+
+def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds, yielding=False):
     """(returncode or None when the cap ended it, output). Every line of the log that `echo` matches streams to
-    stdout as it appears; the process tree ends with the cap."""
+    stdout as it appears; the process tree ends with the cap. A `yielding` run starts its tree below normal priority."""
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     shown = 0
 
@@ -231,7 +244,7 @@ def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds):
 
     with open(log_path, "wb") as sink:
         proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=sink, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                start_new_session=(os.name != "nt"))
+                                start_new_session=(os.name != "nt"), **(yield_options() if yielding else {}))
         tree = ProcessTree(proc)
         began = time.monotonic()
         try:
@@ -438,7 +451,7 @@ def close_record(junit_paths, head, base, quarantine):
                 results[name] = "failed" if xfailed or bad is not None else results.get(name, "passed")
             if bad is not None and name not in quarantine:
                 text = ((bad.get("message") or "") + "\n" + (bad.text or "")).strip()
-                cause = "timeout" if TIMEOUT_LINE.search(text) else "crash" if CRASH_LINE.search(text) else None
+                cause = next((kind for kind, line in CAUSE_LINES.items() if line.search(text)), None)
                 red.setdefault(name, {"proof": name, "detail": text, "cause": cause, "commit": None})
     return {"head": head, "base": base, "ts": time.time(), "verdict": "red" if red else "green",
             "red": sorted(red.values(), key=lambda r: r["proof"]), "proofs": sorted(ran),
@@ -533,7 +546,7 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES):
         label = os.path.basename(junit)[len("close_"):-len(".xml")]
         say("pytest %s pass: %s" % (label, " ".join(command)))
         code, out = run_logged(command, cwd=repo, env=env, log_path=junit.replace(".xml", ".log"),
-                               echo=CLOSE_ECHO, cap_seconds=max(1, deadline - time.time()))
+                               echo=CLOSE_ECHO, cap_seconds=max(1, deadline - time.time()), yielding=True)
         say(pass_line(label, code, out or ""))
         text += out or ""
         junits.append(junit)
@@ -780,9 +793,12 @@ def judge_gate(gate, owed):
     return False, "gate: exit %s is no verdict" % code, [], False
 
 
-def first_failure_line(detail):
+def first_failure_line(detail, cause=None):
+    """The line that names a red: a timeout or crash names itself (`TIMEOUT after Ns`), whatever the proof printed
+    before it was ended; any other red names its first failure-marked line, else its first line."""
     lines = [l.strip() for l in (detail or "").splitlines() if l.strip()]
-    line = next((l for l in lines if FAILURE_MARK.search(l)), lines[0] if lines else "")
+    mark = CAUSE_LINES.get(cause) or FAILURE_MARK
+    line = next((l for l in lines if mark.search(l)), lines[0] if lines else "")
     return line[:FIRST_LINE_MAX]
 
 
@@ -852,7 +868,7 @@ def run_finalize(repo, run_id):
     for red in reds:
         name, detail = red.get("proof"), red.get("detail")
         cause = red.get("cause")  # `timeout` or `crash`: a case that outran its bound
-        rows.append(new_row(name, "proof", None, session, first_failure_line(detail), now, cause=cause))
+        rows.append(new_row(name, "proof", None, session, first_failure_line(detail, cause), now, cause=cause))
         if cause is None:
             new_reds.add(name)
     if failed:

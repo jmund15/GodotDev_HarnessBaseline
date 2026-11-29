@@ -672,18 +672,24 @@ def main():
     #      its command line, and spawn no CIM call.
     if sys.platform == "win32":
         spawned = []
+        before = reap._cim_table()
         reap.subprocess.run = lambda *a, **k: spawned.append(a) or real_run(*a, **k)
         try:
             live = REAL_PROCESS_TABLE()
         finally:
             reap.subprocess.run = real_run
+        after = reap._cim_table()
         me = live.get(os.getpid(), {})
         ck("on Windows the process table reads the Win32 snapshot: this process, its parent and its command line",
            not spawned and me.get("ppid") == os.getppid() and os.path.basename(sys.argv[0]) in me.get("cmd", "")
            and me.get("start") and me.get("cpu") is not None,
            f"spawned {spawned!r}, row {me!r}")
-        ck("the Win32 snapshot lists as many processes as CIM, give or take those that started or ended meanwhile",
-           abs(len(live) - len(reap._cim_table())) <= 25, f"win32 {len(live)} rows")
+        # Every process CIM lists before and after the snapshot, under the same name, lived across it. A count
+        # comparison failed under a main check's process churn.
+        stable = {pid for pid, row in before.items() if after.get(pid, {}).get("name") == row["name"]}
+        missing = sorted(stable - set(live))
+        ck("the Win32 snapshot lists every process CIM lists both before and after it",
+           stable and not missing, f"{len(stable)} stable, missing {missing[:10]}")
 
     # 14. a native Windows process (Godot, python, dotnet) is invisible to MSYS /proc, so an orphan whose
     #     launcher died was unprovable and unreapable. Its environment block is read from its own PEB. This
@@ -1393,6 +1399,47 @@ def main():
        bool(explicit) and bool(listed) and classed == "dead",
        f"explicit={explicit!r} listed={listed!r} classed={classed!r}")
 
+    # 19c. a host is the claude executable, never an argument ending in `claude` (2026-11-28: a floor_replay judge,
+    #      `python.exe ...\floor_replay.py --judge ...\.claude`, read as an interactive host; its git child carried
+    #      a live session's id, so every dead session read unknown and the handoff digest adopted nothing).
+    #      The control keeps the fail-closed branch: an unregistered claude.exe with such a child is unknown.
+    tool = r"C:\x\pp\.claude\tools\floor_replay.py"
+    args = [(r"C:\x\python.exe %s --judge C:\x\pp\.claude" % tool, D),
+            (r"C:\x\python.exe %s C:\x\pp\.claude --session-id %s" % (tool, L), L),
+            (r'C:\x\python.exe %s "C:\x\pp\.claude" -p judge' % tool, D)]
+    reap.launch_environ = lambda pid: env18(session=L) if pid == 601 else b""
+    reap.session_registry_dirs = lambda: [plant_registry(sess)]
+
+    def live_beside(name, cmd, session):
+        """`session`'s verdict with one unregistered `name` process beside this session, its git child carrying
+        L's id; one invocation each, since the verdict is cached per invocation."""
+        with reap.invocation(SID, "C--x-{{PROJECT_NAME}}"):
+            return reap.session_live({SESSION_PID: table()[SESSION_PID], 600: row(600, 1, name, cmd),
+                                      601: row(601, 600, "git.exe", "git status")}, session)
+    verdicts = [live_beside("python.exe", c, s) for c, s in args]
+    unknown = live_beside("claude.exe", r'"C:\Users\x\.local\bin\claude.exe"', D)
+    ck("a process whose argument ends in `claude` is no host: a session with no host reads dead",
+       verdicts == [False, False, False], repr(verdicts))
+    ck("an unregistered claude.exe whose child carries a session id keeps the dead session unknown",
+       unknown is None, repr(unknown))
+
+    # 19d. a host launched through node is still a host (an npm install: the shebang shows
+    #      `node <bin>/claude ...`, the Windows shim runs `node ...\claude-code\cli.js ...`); a node script that
+    #      merely sits under a `.claude` folder is not.
+    def is_host(cmd):
+        return any(p.search(cmd) for p in reap.HOST_PATTERNS)
+    node_hosts = ["node /usr/local/bin/claude --session-id abc",
+                  "node /usr/local/bin/claude",
+                  r'"C:\Program Files\nodejs\node.exe" "C:\Users\x\AppData\Roaming\npm\node_modules'
+                  r'\@anthropic-ai\claude-code\cli.js" --session-id abc']
+    not_hosts = [r"node C:\x\pp\.claude\tools\replay.mjs --session-id abc",
+                 r"node C:\x\pp\.claude"]
+    ck("a claude host launched through node is a host; a node script under a .claude folder is not",
+       [is_host(c) for c in node_hosts] == [True, True, True] and [is_host(c) for c in not_hosts] == [False, False],
+       repr([is_host(c) for c in node_hosts + not_hosts]))
+    ck("a headless seat launched through node is a seat host",
+       bool(reap.SEAT_HOST.search("node /usr/local/bin/claude -p hi")), "")
+
     # 20. `leftovers` stops nothing. A dead session's live launcher and its seat are NOT targeted
     #     here, and nothing can prove the pane shell's job is unwanted: the launch is built to
     #     outlive its session. The case starts its own two children (they expire on their own),
@@ -1416,6 +1463,25 @@ def main():
     rc, killed, out = run(["end-seat", "L1"], tbl, peb=lambda pid: envs.get(pid, b""))
     ck("end-seat stops the seat by tag, sparing a dispatch server and a nested launch, leaving another launch",
        rc == 0 and sorted(killed) == [7101, 7102, 7103, 7110], f"rc={rc} killed={killed} out={out!r}")
+
+    # 22. A job the seat detached under its own job id (a bench roster: REAP_JOB_ID; a nested launch's proxy:
+    #     another SIDECAR_LAUNCH_ID) outlives the seat by design, so end-seat spares it with its subtree even
+    #     though it inherited the seat tag. The seat and its shells still die, though they carry the job id
+    #     the launcher itself inherited from a detached fan-out: that id is not theirs.
+    own = b"SIDECAR_SEAT_LAUNCH_ID=L1\0SIDECAR_LAUNCH_ID=L1\0REAP_JOB_ID=job-fanout\0"
+    tbl = {p: row(p, pp, n, c) for p, pp, n, c in (
+        (7301, 4, "claude.exe", "claude.exe -p --model x"),
+        (7302, 9, "bash.exe", "bash /c/arms/roster.sh --worker"),
+        (7303, 7302, "bash.exe", "bash kick_off.sh campaign arm:1"),
+        (7304, 8, "python.exe", "python.exe -m litellm --port 57454"),
+        (7305, 7301, "bash.exe", "bash -c work/wait.sh"))}
+    roster = b"SIDECAR_SEAT_LAUNCH_ID=L1\0SIDECAR_LAUNCH_ID=L1\0REAP_JOB_ID=roster:roster.sh\0"
+    envs = {7301: own, 7305: own, 7302: roster, 7303: roster,
+            7304: b"SIDECAR_SEAT_LAUNCH_ID=L1\0SIDECAR_LAUNCH_ID=C9\0REAP_JOB_ID=job-fanout\0"}
+    rc, killed, out = run(["end-seat", "L1"], tbl, peb=lambda pid: envs.get(pid, b""),
+                          env={"REAP_JOB_ID": "job-fanout"})
+    ck("end-seat spares a job the seat detached under its own job id, with its subtree",
+       rc == 0 and sorted(killed) == [7301, 7305], f"rc={rc} killed={killed} out={out!r}")
 
     helped = subprocess.run([sys.executable, str(HERE.parent / "tools" / "reap.py"), "--help"],
                             capture_output=True, text=True)

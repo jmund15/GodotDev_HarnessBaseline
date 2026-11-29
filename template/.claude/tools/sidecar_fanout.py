@@ -105,7 +105,7 @@ may use dispatch.js's names `promptPath`, `model` and `contextPath` for `promptF
 `contextFiles`; a job carrying both names of one field with different values refuses. dispatch.js
 fields this route has no use for (`readOnly`) are ignored; `agentType` refuses, like `shape` and
 `disclosure`: the `kind` sets them. A jobs file's top-level `task` names the record whose acceptance test every job
-carries (default: the session's active record; `false` opts out). Per job:
+carries; a file naming none carries none (`false` states it). Per job:
     label       required  attribution key; becomes `-l` and names the output files
     mandates              required by --review; catalog or lens keys the seat reports in checked.mandates
                           (findings|clean|not-reached per key; per-key checked.basis text is the fallback)
@@ -120,7 +120,7 @@ carries (default: the session's active record; `false` opts out). Per job:
     promptFile  required  path to the prompt; NEVER argv (Windows caps argv near 8K)
     effort                vendor rung -> `-e`; refused unless the transport's vocabulary serves it. Also refused
                           when the row's registry `effort.avoid` lists it, unless this run is --compare (SC_COMPARISON)
-    kind        required  scout|lens|reviewer|author|judge|gate (`guards/tool_profiles.json` `kinds`): sets the
+    kind        required  scout|reviewer|author|judge|gate (`guards/tool_profiles.json` `kinds`): sets the
                           tools, `-D`, `-G` and agent type. A job carrying `shape`, `disclosure` or
                           `agentType` refuses. The internal `arm` kind (the /pin_ab benchmark arms) and
                           `bench-review` (the offkey review benchmark seat) are the other fan-out kinds
@@ -153,8 +153,8 @@ carries (default: the session's active record; `false` opts out). Per job:
     wakeWith              a group name -> the job's inventory row. The session watcher wakes the orchestrator
                           when a job ends cleanly unless another job of the same group in this fan-out still
                           runs; `reference/sidecar_dispatch.md` step 6 says when to group. Without one, a
-                          job of a file with a top-level `measurement` joins group `measurement`, and a lens
-                          or reviewer joins `lenses`, and an author is `alone`; any other job joins group `call`, shared by every job
+                          job of a file with a top-level `measurement` joins group `measurement`, a reviewer
+                          joins `lenses`, and an author is `alone`; any other job joins group `call`, shared by every job
                           launched together, so the call wakes the session once. `alone` is a group of
                           one: that job wakes the session on its own end. A failure wakes at once
 
@@ -466,7 +466,7 @@ def _chain_jobs(chains, where):
     return flat
 
 
-SYNTHESIS_KINDS = ("lens", "reviewer")
+SYNTHESIS_KINDS = ("reviewer",)
 
 
 def wake_groups(jobs, measurement=None):
@@ -475,7 +475,7 @@ def wake_groups(jobs, measurement=None):
     Jobs launched together wake the session once, at the last end, because each wake re-reads the whole context.
     A job's own `wakeWith` names its group; `alone` (`watch_records.WAKE_ALONE`) makes it a group of one, for a job
     whose result the session needs before the others. Without one, every job of a declared `measurement` joins the
-    group `measurement`, and a lens or reviewer joins `lenses`, since its findings feed one synthesis. An author is
+    group `measurement`, and a reviewer joins `lenses`, since its findings feed one synthesis. An author is
     alone, since its result is actionable on its own (merge it, launch what it gates). Any other job joins the call's
     group (`watch_records.WAKE_CALL`)."""
     groups = {}
@@ -589,7 +589,7 @@ def normalize_job(job, data=None, shared_context=None):
         legal = model_registry._LEGAL_INPUT_TYPES
         if not isinstance(needs, list) or not needs or any(n not in legal for n in needs):
             raise JobError(f"job {label}: `needs` must be a non-empty list of input types ({', '.join(legal)})")
-    # The launcher appends `[1m]` itself for a 1M-window row (`model_registry anthropic-window`), so the
+    # The launcher appends `[1m]` itself for a 1M-window row (`launch-fields --client anthropic`), so the
     # bare row carries the long-context intent; the suffix would only fail the registry lookup.
     if "alias" in out:
         out["alias"] = _bare_model(out["alias"])
@@ -602,14 +602,16 @@ def normalize_job(job, data=None, shared_context=None):
 
 
 def jobs_task(path):
-    """The jobs file's `task`: an id, `false` (no acceptance test), or None when it names none (the session's
-    active record then applies). A bare list names none."""
+    """The jobs file's `task`: a record id, or `false` for no acceptance test. A file that names no task (a bare
+    list, or no `task` key) carries none: the session's active record is not the jobs file's to assume."""
     try:
         spec = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as err:
         raise JobError(f"cannot read jobs file {path}: {err}")
     value = spec.get("task") if isinstance(spec, dict) else None
-    if value is None or value is False or (isinstance(value, str) and value.strip()):
+    if value is None:
+        return False
+    if value is False or (isinstance(value, str) and value.strip()):
         return value
     raise JobError(f"{path}: `task` must be a task record id, or false to carry no acceptance test")
 
@@ -617,7 +619,9 @@ def jobs_task(path):
 def carry_acceptance(jobs, task_value, out_dir):
     """Carry the task record's acceptance test into every job: written once to `<out_dir>/acceptance_<id>.md`,
     listed first in each job's contextFiles. A job whose prompt already holds the heading (a lens_briefs brief)
-    gets no second copy."""
+    gets no second copy. No id (None or `false`) carries nothing: a jobs file's session is not its own."""
+    if not task_value:
+        return jobs
     task = task_record.task_for(task_value)
     if not task:
         return jobs
@@ -1016,9 +1020,11 @@ def place_job(candidates, data, read, now, load, signature):
 
 
 def worth_waiting(fit, reopen_room):
-    """True when holding a job for a short window's reset beats `fit`, the best plan that takes it now: there is
-    none, or it spends its long window faster than time (`longRoom` below 1.0, even pace) and the reopening
-    plan's long window has more room. Spending a scarce long window costs days; the reset costs minutes."""
+    """True when waiting for the reopening plan's reset would save quota the fit plan cannot spare: there is no
+    fit, or it spends its long window faster than time (`longRoom` below 1.0, even pace) and the reopening
+    plan's long window has more room. It says whether the trade exists, never whether the tool may take it: a
+    wait beside a fitting plan costs hours of the caller's time, so `pick_plan` and `Waves` report it
+    (`hold_facts`) and start on the fit; only a job no plan holds now is waited for."""
     if fit is None:
         return True
     scarcer = fit.get("longRoom")
@@ -1026,13 +1032,41 @@ def worth_waiting(fit, reopen_room):
             and reopen_room > scarcer)
 
 
+def shared_resource_fact():
+    """`the machine's heavy lanes: N of M held (K free)` from the local slot pool, or None when the pool cannot
+    be read: the shared resource a GPU-bound job uses while a hold leaves it waiting. A fact for the caller's
+    judgment, never a reason for one."""
+    try:
+        import machine_slots
+        width = machine_slots.capacity()
+        held = machine_slots.busy_lanes(machine_slots.slot_dir(), width, [])
+        return "the machine's heavy lanes: %d of %d held (%d free)" % (held, width, width - held)
+    except Exception:
+        return None
+
+
+def hold_facts(fit, reopening, now):
+    """The facts of a hold the tool declines: how long the wait is, the room each plan would spend, and the
+    shared resource the job would leave idle. Whether the result can wait is the caller's to judge."""
+    reset = provider_bands.reset_text(reopening["at"], now)
+    fact = ("not holding for %s's reset %s: %s holds this job now, and spending its %s room %.2f instead of "
+            "waiting depends on how soon the result is needed" %
+            (reopening["transport"], reset, fit["transport"],
+             provider_bands.window_name({"name": fit.get("longWindow")}), fit.get("longRoom") or 0.0))
+    lanes = shared_resource_fact()
+    return fact + ("; " + lanes if lanes else "")
+
+
 def choose_plan(placed):
-    """(row, reopening) the plan `pick_plan` and `admission_refusal` choose: the best fitting row, unless the
-    first reopening plan is `worth_waiting` for; with no readable row, the first plan whose reading could
-    not be taken, since an unreadable meter is not exhaustion and the launcher's own gate decides.
-    `reopening` is the reopen entry then, else None."""
+    """(row, reopening) the plan `pick_plan` and `admission_refusal` choose: the best fitting row, else the
+    first reopening plan when no plan holds the job now (a wait is then the only placement); with no readable
+    row, the first plan whose reading could not be taken, since an unreadable meter is not exhaustion and the
+    launcher's own gate decides. `reopening` is the reopen entry then, else None.
+
+    A reopening plan beside a fitting one is never taken here: spending a scarce long window against hours of
+    the caller's time is the caller's judgment, so the fitting row is placed and the trade is reported."""
     best = placed.fit[0] if placed.fit else None
-    if placed.reopen and worth_waiting(best, placed.reopen[0]["room"]):
+    if best is None and placed.reopen:
         return placed.reopen[0]["row"], placed.reopen[0]
     if best is None:
         unknown = [row for row in placed.rows if _decides_nothing(row)]
@@ -1051,14 +1085,18 @@ def _why_text(row):
     return why if why.startswith(str(row.get("transport")) + " ") else f"{row['transport']} {why}"
 
 
-def pick_plan(label, transport, plans, data, read=None, rest=None, quiet=False, load=None, job=None):
+def pick_plan(label, transport, plans, data, read=None, rest=None, quiet=False, load=None, job=None,
+              prefer=None, wait=True):
     """The paying plan, or a JobError when every candidate has no room. Forecast fits rank as before;
     otherwise most positive headroom wins. A plan a short window blocks while its long window has more room
-    than the fit is chosen and waited for at its reset (`choose_plan`). A caller restricting `plans` to a
-    named plan keeps it named.
+    than the fit is REPORTED (`hold_facts`) and the fit is placed; only a job no plan holds now is waited for
+    at its reset (`choose_plan`). `prefer` names a plan to take among those that hold the job now (a caller's
+    currency preference, never a name), and `wait=False` refuses rather than place onto a plan whose reset the
+    launch cannot wait for.
+    A caller restricting `plans` to a named plan keeps it named.
     `load` is {plan: [signature]}, default `plan_load`; `job` is priced by `provider_bands.job_drain`.
     `read` is the capacity reader (default `provider_bands.read_capacity`); a caller with a deadline passes
-    its own. A list `rest` receives other forecast fits, or other positive-headroom plans when none fits:
+    its own. A list `rest` receives the other forecast fits, or other positive-headroom plans when none fits:
     the launch fallbacks. `quiet` drops the stderr note for a hook's output channel."""
     if not plans:
         return transport
@@ -1069,6 +1107,17 @@ def pick_plan(label, transport, plans, data, read=None, rest=None, quiet=False, 
     if len(plans) == 1 and not held and placed.blind:
         return plans[0]
     best, reopening = choose_plan(placed)
+    if prefer:
+        chosen = next((row for row in fit if row["transport"] == prefer), None)
+        if chosen is not None:
+            best, reopening = chosen, None
+    if reopening is not None and not wait:
+        entry = placed.reopen[0]
+        raise JobError(
+            f"job {label}: no plan of {transport} holds it now and this launch cannot wait: "
+            f"{entry['transport']} reopens {provider_bands.reset_text(entry['at'], now)}, "
+            f"room {entry['room']:.2f} on {provider_bands.window_name({'name': entry.get('longWindow')})}"
+            + ". Name a plan with room, or rerun after the reset.")
     if best is None:
         if not held:
             raise JobError(f"job {label}: no plan of {transport} has room -- "
@@ -1077,9 +1126,14 @@ def pick_plan(label, transport, plans, data, read=None, rest=None, quiet=False, 
         raise JobError(f"job {label}: no plan of {transport} holds this job -- "
                        + "; ".join(placed.unfit[row["transport"]] for row in rows if row["transport"] in held)
                        + ". Wait for the reset, or move the job to a plan with room.")
-    # A job held for a reopening plan falls back only to plans that hold it now; the fit plans are the safe spare.
+    # A job waited for a reopening plan falls back only to plans that hold it now; the other fit plans are
+    # the safe spare a pre-spawn refusal re-places to.
     if rest is not None:
-        rest.extend(row["transport"] for row in (fit if reopening else fit[1:]))
+        rest.extend(row["transport"] for row in fit if row is not best)
+    declined = placed.reopen[0] if (placed.reopen and best is not None and worth_waiting(
+        best, placed.reopen[0]["room"])) else None
+    if declined is not None and not quiet:
+        print(f"[fanout] {label}: " + hold_facts(best, declined, now), file=sys.stderr)
     if not quiet:
         reopening_by_name = {entry["transport"]: entry for entry in placed.reopen}
 
@@ -1293,6 +1347,8 @@ class Verdict(NamedTuple):
 
 
 LAUNCH = Verdict("launch")
+# child()'s answer when it launched nothing and already recorded why: never a launcher exit code.
+LAUNCH_CANCELLED = object()
 
 
 class _Track:
@@ -1583,19 +1639,23 @@ class Waves:
                     continue
                 return Verdict("wait")
             tried.add(plan)
-            # A plan its short window blocks is waited for when no sibling is a better spend (`worth_waiting`).
+            # A plan its short window blocks with no sibling holding the job now is waited for: the wait is the
+            # only placement, and facts settle it. A sibling that holds it now makes the wait a judgment about
+            # how soon the result is needed, so the job moves there and the trade is reported (`hold_facts`).
             # A named plan never moves, so it keeps the old stop-and-name-the-reset path.
             info = None if (self.limited.get(plan) or not slot.candidates) else provider_bands.reopen(row, time.time())
             siblings = self._siblings(slot, tried) if info else None
-            if (info and time.time() < info["at"]
-                    and worth_waiting(siblings.fit[0] if siblings and siblings.fit else None, info["room"])):
-                key = (plan, info["at"])
-                if key not in self._waits:
-                    self._waits.add(key)
-                    self._say(f"[fanout] wait {plan}: {provider_bands.window_name({'name': info.get('window')})} "
-                              f"resets {provider_bands.reset_text(info['at'], time.time())}; holding its jobs for "
-                              f"the reset rather than spending a plan whose long window is running out")
-                return Verdict("wait", until=info["at"])
+            best = siblings.fit[0] if siblings and siblings.fit else None
+            if info and time.time() < info["at"] and worth_waiting(best, info["room"]):
+                if best is None:
+                    key = (plan, info["at"])
+                    if key not in self._waits:
+                        self._waits.add(key)
+                        self._say(f"[fanout] wait {plan}: {provider_bands.window_name({'name': info.get('window')})} "
+                                  f"resets {provider_bands.reset_text(info['at'], time.time())}; holding its jobs for "
+                                  f"the reset rather than spending a plan whose long window is running out")
+                    return Verdict("wait", until=info["at"])
+                self._say(f"[fanout] {label}: " + hold_facts(best, dict(info, transport=plan), time.time()))
             reset = self.limited.get(plan) or self._reset(plan)
             if self._move(label, slot, tried):
                 continue
@@ -1694,13 +1754,14 @@ def check_row(job, label, alias, effort, data):
     return transport
 
 
-def plan_job(job, data, out_dir, authorize, stage=None):
+def plan_job(job, data, out_dir, authorize, stage=None, prefer=None):
     """One job -> (label, argv, stdout path). Validates everything BEFORE any process starts.
 
     `FALLBACKS[label]` becomes `[(plan, launcher), ...]` for a job that names no plan: the other
     candidates `pick_plan` ranked, which `run_jobs` tries when the picked plan's launcher refuses.
     `SLOTS[label]` records the plan, signature and route plans the job may move among (none for a named plan),
-    which `Waves` paces from.
+    which `Waves` paces from. `prefer` is a caller's currency preference among the plans that hold the job now
+    (the review fold's), never a name: it is placed through the capacity check and keeps its own fallbacks.
 
     Every refusal the planning pass can see happens in this pass, capacity included (`admission_refusal`), so
     a bad job in a 10-job file costs nothing rather than nine paid runs and one error. A queued job can still
@@ -1754,7 +1815,7 @@ def plan_job(job, data, out_dir, authorize, stage=None):
     if refusal:
         raise JobError(refusal)
     rest = []
-    plan = job.get("plan") or pick_plan(label, transport, plans, data, rest=rest, job=job)
+    plan = job.get("plan") or pick_plan(label, transport, plans, data, rest=rest, job=job, prefer=prefer)
     if plan not in plans:
         raise JobError(f"job {label}: plan {plan!r} does not pay for {transport}'s rows -- live plans "
                        f"of {transport}: {', '.join(plans)}. Drop `plan`, or name one of those.")
@@ -2369,9 +2430,10 @@ def write_record_launch_intent(record, call, session, labels):
 
 
 def claim_launch_intent(directory, jobs_path, labels, claimant):
-    """The call whose intent launched these labels: the newest unclaimed intent for the same jobs file
-    that covers every label, within LAUNCH_INTENT_GRACE_S. The claim renames the file, so one claimer
-    wins and a second claim finds nothing. None when no intent matches."""
+    """`(call, at)` of the intent that launched these labels: the newest unclaimed intent for the same jobs file
+    that covers every label, within LAUNCH_INTENT_GRACE_S. `at` is when that call was issued, the basis a later
+    intent supersedes it by. The claim renames the file, so one claimer wins and a second claim finds nothing.
+    None when no intent matches."""
     key, wanted, now = jobs_key(jobs_path), set(labels), time.time()
     found = []
     for path in Path(directory).glob(".launch-intent-*.json"):
@@ -2390,8 +2452,32 @@ def claim_launch_intent(directory, jobs_path, labels, claimant):
             replace_path(path, path.with_name(path.name + ".claimed-" + claimant))
         except OSError:
             continue
-        return row.get("call")
+        at = row.get("at")
+        return row.get("call"), (at if isinstance(at, (int, float)) and not isinstance(at, bool) else None)
     return None
+
+
+def newer_launch_intent(directory, jobs_path, labels, after):
+    """The call of the newest launch intent for `jobs_path` that covers one of `labels` and was issued after
+    `after`, else None. It is a newer authorization of a launch of these labels: the held job's pending launch
+    belongs to an older call the session has already moved past, so it must not fire. Claimed intents count
+    too, since a newer call's driver may already be running."""
+    if not jobs_path or not isinstance(after, (int, float)) or isinstance(after, bool):
+        return None
+    key, wanted, newest = jobs_key(jobs_path), set(labels), None
+    for path in Path(directory).glob(".launch-intent-*.json*"):
+        try:
+            row = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        at = row.get("at")
+        if row.get("jobsPath") != key or not (wanted & set(row.get("labels") or [])):
+            continue
+        if not isinstance(at, (int, float)) or isinstance(at, bool) or at <= after:
+            continue
+        if newest is None or at > newest[0]:
+            newest = (at, row.get("call"))
+    return newest[1] if newest else None
 
 
 def _inventory_job(label, argv, launch_id, record_path, wake_with=None, call=None):
@@ -2446,8 +2532,12 @@ def run_jobs(planned, max_parallel, out_dir, fallbacks=None, lanes=None, after_s
         time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "winpid=%d " % process if os.name == "nt" else "", process)
     if _LAUNCH.get("call") is None and _LAUNCH.get("jobs"):
-        _LAUNCH["call"] = claim_launch_intent(out_dir, _LAUNCH["jobs"], [a[0] for a in allocated], fanout_id)
+        claimed = claim_launch_intent(out_dir, _LAUNCH["jobs"], [a[0] for a in allocated], fanout_id)
+        if claimed:
+            _LAUNCH["call"], _LAUNCH["claimed_at"] = claimed
     call = _LAUNCH.get("call")
+    # A stop (an interrupt, or a caller's own event) ends the held wave without firing its pending launch.
+    stop = threading.Event()
     inventory = {"schemaVersion": 1, "fanoutId": fanout_id,
                  "parentSessionId": parent_session, "fanoutProcess": process_line, "afterSeats": after_seats,
                  # The watcher times an attempt by this stamp, so it is set once here: `save_inventory`
@@ -2560,6 +2650,18 @@ def run_jobs(planned, max_parallel, out_dir, fallbacks=None, lanes=None, after_s
                 if retry and detached:
                     rebind_record()
                 while True:
+                    if stop.is_set():
+                        results[label] = {**identity, "exit": None, "stdout": out_path, "stderr": err_path,
+                                          "stream": None, "record": None,
+                                          "error": "not run: the launch was stopped before this job started"}
+                        return LAUNCH_CANCELLED
+                    newer = newer_launch_intent(out_dir, _LAUNCH.get("jobs"), [label], _LAUNCH.get("claimed_at"))
+                    if newer:
+                        results[label] = {**identity, "exit": None, "stdout": out_path, "stderr": err_path,
+                                          "stream": None, "record": None, "supersededBy": newer,
+                                          "error": f"not run: launch call {newer} was issued after "
+                                                   f"{_LAUNCH.get('call')}, so this held launch was superseded"}
+                        return LAUNCH_CANCELLED
                     began = time.time()
                     code = launch()
                     # A detached launcher exits 0 once it spawned, so a plan-refusal code from the launch call
@@ -2593,6 +2695,8 @@ def run_jobs(planned, max_parallel, out_dir, fallbacks=None, lanes=None, after_s
                 results[label] = {**identity, "exit": None, "error": str(err),
                                   "frozenInput": {"before": before, "after": before, "held": True}}
                 return
+            if code is LAUNCH_CANCELLED:
+                return  # child() recorded why the job did not launch (stopped or superseded)
             if died:
                 after = freeze_fingerprint(wd, reads)
                 results[label] = {
@@ -2658,6 +2762,8 @@ def run_jobs(planned, max_parallel, out_dir, fallbacks=None, lanes=None, after_s
         now. While every head waits, a running job's end or the soonest named reset wakes this worker."""
         with turn:
             while pending:
+                if stop.is_set():
+                    return None
                 if waves is None:
                     lane, unit = pending.pop(0)
                     return lane, unit, LAUNCH
@@ -2678,6 +2784,8 @@ def run_jobs(planned, max_parallel, out_dir, fallbacks=None, lanes=None, after_s
             return LAUNCH
         with turn:
             while True:
+                if stop.is_set():
+                    return Verdict("stop", "not run: the launch was stopped before this job started")
                 waves.round()
                 verdict = waves.decide(label)
                 if verdict.kind != "wait":
@@ -2800,8 +2908,16 @@ def run_jobs(planned, max_parallel, out_dir, fallbacks=None, lanes=None, after_s
         t = threading.Thread(target=worker, daemon=False)
         t.start()
         threads.append(t)
-    for t in threads:
-        t.join()
+    try:
+        for t in threads:
+            t.join()
+    except BaseException:
+        # A driver stopped mid-run must not keep its held wave alive: the workers stop taking jobs and wake from
+        # the reset wait, so no pending launch fires after the caller has stopped the launch.
+        stop.set()
+        with turn:
+            turn.notify_all()
+        raise
     return results
 
 
@@ -3088,11 +3204,14 @@ def resume_plan(jobs, results, out_dir, lanes):
         lines.append(f"    on disk: workdir {f['workdir'] or 'not recorded'}; report {f['report']} "
                      f"({str(f['reportBytes']) + ' bytes' if f['reportBytes'] is not None else 'not written'}); partial output "
                      f"{f['salvage'] or 'none kept (no -P stream)'}")
+    # Absolute paths: a session copies these calls from wherever it runs, so neither the tool nor the jobs
+    # file may depend on the cwd the fan-out happened to use.
+    tool = _posix(Path(__file__).resolve())
     lines.append(f"  continue fresh on the same plan, from the brief and a note of what the stopped run left: "
-                 f"python3 .claude/tools/sidecar_fanout.py {_posix(path)} --detach  ({count} job(s))")
+                 f"python3 {tool} {_posix(path.resolve())} --detach  ({count} job(s))")
     if session_path:
         lines.append(f"  resume the saved session ({', '.join(saved)}): "
-                     f"python3 .claude/tools/sidecar_fanout.py {_posix(session_path)} --detach  ({session_count} job(s))")
+                     f"python3 {tool} {_posix(session_path.resolve())} --detach  ({session_count} job(s))")
     lines.append("  Choose per job: what its remaining work needs from the stopped history against the cost of "
                  "re-sending it (reference/sidecar_runs.md §Provider usage limit). A job runs from one file only; "
                  "the plan refuses launches until its reset.")
@@ -3200,24 +3319,35 @@ def _seat_payer(seat, data):
         return None
 
 
-def fold_probe(args, seats=(), data=None):
-    """The author job shape --fold launches, planned once before any seat spends. It pays
-    `--fold-plan`, else the one plan every seat pays when that plan is legal for the fold's transport (a plan
-    outside `plans_of` that transport would be refused), so the fold spends the review's currency. Otherwise
-    the fold keeps its own default plan."""
-    spec = {"label": FOLD_LABEL.format(0), "alias": args.fold_alias, "effort": args.fold_effort,
-            "promptFile": args.fold, "kind": "author",
-            "contextFiles": [args.fold]}
+def fold_payer(args, seats=(), data=None):
+    """The plan every seat pays when they agree on one and it is legal for the fold's transport, else None.
+    The review's currency is a PREFERENCE the fold's placement weighs among the plans that hold the fold job
+    now (`plan_job(prefer=...)`), never a name: a plan at its dispatch floor must not be launched onto, and an
+    unnamed job keeps the other fitting plans as fallbacks. `--fold-plan` is the caller's own choice and stays
+    a named plan on the spec, so this returns None for it."""
+    if getattr(args, "fold_plan", None):
+        return None
     payers = {_seat_payer(seat, data) for seat in seats}
-    payer = getattr(args, "fold_plan", None) or (payers.pop() if len(payers) == 1 else None)
-    if payer and not getattr(args, "fold_plan", None) and data:
+    payer = payers.pop() if len(payers) == 1 else None
+    if payer and data:
         try:
             legal = model_registry.plans_of(model_registry.resolve(args.fold_alias, data)["transport"], data)
         except Exception:
             legal = []
         payer = payer if payer in legal else None
-    if payer:
-        spec["plan"] = payer
+    return payer
+
+
+def fold_probe(args, seats=(), data=None):
+    """The author job shape --fold launches, planned once before any seat spends. Only `--fold-plan` names a
+    plan (the caller's override); otherwise the fold is placed through the capacity check with the review's
+    currency as its preference (`fold_payer`), so it never launches onto a plan at its dispatch floor and a
+    capacity-refused launch is re-placed onto another fitting plan."""
+    spec = {"label": FOLD_LABEL.format(0), "alias": args.fold_alias, "effort": args.fold_effort,
+            "promptFile": args.fold, "kind": "author",
+            "contextFiles": [args.fold]}
+    if getattr(args, "fold_plan", None):
+        spec["plan"] = args.fold_plan
     return spec
 
 
@@ -3461,7 +3591,10 @@ def hand_off(routed, jobs, lanes, session, shared_context, out_dir, data, write)
              if PAID_BY.get(job.get("label")) != session or routed.get(job.get("label")) == WIDTH_CUT}
     if write:
         if native:
-            write_json(Path(out_dir) / NATIVE_ARGS, native_document(native, session, data, shared_context, spill))
+            # The native args' spillDir is absolute: the Workflow may run from the session's checkout, not this
+            # worktree, and a relative path would resolve there (dispatch.js honors an absolute one verbatim).
+            write_json(Path(out_dir) / NATIVE_ARGS,
+                       native_document(native, session, data, shared_context, _posix(Path(out_dir).resolve())))
             write_json(Path(out_dir) / NATIVE_JOBS,
                        fanout_document(native, spill, lambda j: {"excludePlans": [session]}))
         if rest:
@@ -3471,7 +3604,9 @@ def hand_off(routed, jobs, lanes, session, shared_context, out_dir, data, write)
             write_json(Path(out_dir) / RESUME_FILE, fanout_document(waiting, spill))
     if native:
         script = "dispatch_chains.js" if any("_lane" in job for job in native) else "dispatch.js"
-        call = {"scriptPath": f".claude/workflows/{script}", "args": {"jobsFile": f"{spill}/{NATIVE_ARGS}"}}
+        # Absolute paths: the session pastes this call from wherever it runs, which is not this checkout's cwd.
+        call = {"scriptPath": _posix((ROOT / "workflows" / script).resolve()),
+                "args": {"jobsFile": _posix((Path(out_dir) / NATIVE_ARGS).resolve())}}
         print(f"NATIVE {len(native)} on {session}" + ("" if write else " (dry run: nothing written)")
               + f": Workflow({json.dumps(call)})", flush=True)
     return [job.get("label") for job in native + waiting]
@@ -3510,6 +3645,7 @@ def run_review_fold(review, args, data, out_dir, seats=()):
                      "rows": [row for row in rows if routed.get(row["id"]) == index - 1]})
     _independent, verdicts = fold_check.independent_verdicts(rows, subjects, out_dir / "fold_input")
     rigor = finding_bar.run_rigor(args.ledger_task, getattr(args, "root", None) or REPO)
+    payer = fold_payer(args, seats, data)
     authors = []
     for job in jobs:
         if not job["rows"]:
@@ -3544,7 +3680,8 @@ def run_review_fold(review, args, data, out_dir, seats=()):
         ] if line is not None), encoding="utf-8", newline="\n")
         authors.append((job, dict(fold_probe(args, seats, data), label=job["label"], promptFile=str(prompt),
                                   workdir=str(subject.root))))
-    planned = add_concurrency_guard([plan_job(spec, data, out_dir, args.authorize) for _job, spec in authors],
+    planned = add_concurrency_guard([plan_job(spec, data, out_dir, args.authorize, prefer=payer)
+                                     for _job, spec in authors],
                                     [spec for _job, spec in authors], args.max_parallel, out_dir)
     if getattr(args, "dry_run", False):
         print_plan(planned, args.max_parallel)
@@ -3777,7 +3914,9 @@ def recover_returns(jobs, results):
 def close_call(argv, jobs_path):
     """The `--review-close` call that closes the run `argv` started: its flags without the launch-only ones, the
     original jobs file, and one `--workflow-dir` slot for each NATIVE call."""
-    call, skip = ["python3", ".claude/tools/sidecar_fanout.py", _posix(jobs_path)], False
+    # Absolute paths: a session pastes this call from wherever it runs, so neither the tool nor the jobs file may
+    # depend on the cwd the fan-out happened to use.
+    call, skip = ["python3", _posix(Path(__file__).resolve()), _posix(Path(jobs_path).resolve())], False
     for token in argv:
         if skip:
             skip = False
@@ -3991,6 +4130,26 @@ def doctrine_refusal(argv):
             [a for a in argv if a != "--detach"], os.getcwd())
     except Exception:
         return None  # the check could not run; each launcher still runs its own
+
+
+def wide_run_refusal(jobs):
+    """The wide-test-run deny for these jobs, else None. The PreToolUse hook cannot read a jobs file the same call
+    writes, so the fan-out hands each job's brief to the hook's own match (`_dispatch_checks.wide_run_refusals`)."""
+    sys.path.insert(0, str(ROOT / "hooks"))
+    try:
+        import _dispatch_checks
+    except Exception:
+        return None  # the check could not load; the hook still checks a jobs file it can read
+    items = []
+    for job in jobs:
+        path = job.get("promptFile") or job.get("promptPath")
+        try:
+            text = Path(path).read_text(encoding="utf-8") if path else None
+        except OSError:
+            text = None
+        if text is not None:
+            items.append((str(job.get("label") or "job"), job.get("kind"), text))
+    return _dispatch_checks.wide_run_refusals(items, str(ROOT.parent))
 
 
 def launcher_fit_refusal(argv):
@@ -4294,7 +4453,7 @@ def await_admission(driver, out_dir, planned, fallbacks, max_parallel, since, wa
 
 
 REFUSED_FILE = "launch-refused.txt"
-_LAUNCH = {"inventory": False, "out_dir": None, "jobs": None, "call": None}
+_LAUNCH = {"inventory": False, "out_dir": None, "jobs": None, "call": None, "claimed_at": None}
 
 
 class _Tee:
@@ -4350,7 +4509,7 @@ def main(argv=None):
     global REFUSED
     REFUSED = None
     argv = list(sys.argv[1:] if argv is None else argv)
-    _LAUNCH.update(inventory=False, out_dir=None, jobs=None, call=None)
+    _LAUNCH.update(inventory=False, out_dir=None, jobs=None, call=None, claimed_at=None)
     tees = (_Tee(sys.stdout), _Tee(sys.stderr))
     real = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = tees
@@ -4434,8 +4593,8 @@ def _main(argv):
         return 2
     if args.plan:
         print("--plan is retired: pass --fold-subject <root>::<snapshot manifest>::<file>[,<file>...] "
-              "(take the snapshot first: python3 .claude/tools/post_check.py snapshot --root <root> "
-              "--files <file>... --out <manifest>)", file=sys.stderr)
+              f"(take the snapshot first: python3 {_posix(Path(__file__).resolve().parent / 'post_check.py')} "
+              "snapshot --root <root> --files <file>... --out <manifest>)", file=sys.stderr)
         return 2
     ledger_flags = (args.ledger_stage, args.ledger_subject, args.ledger_roster)
     if (any(ledger_flags) or args.ledger_scope_json or args.ledger_task or args.no_new_decision
@@ -4583,17 +4742,19 @@ def _main(argv):
         planned = [] if args.refold or args.review_close else [
             plan_job(j, data, out_dir, args.authorize, stage=args.ledger_stage) for j in jobs]
         if args.fold and not args.refold and not args.review_close:
-            plan_job(fold_probe(args, jobs, data), data, out_dir, args.authorize)
+            plan_job(fold_probe(args, jobs, data), data, out_dir, args.authorize,
+                     prefer=fold_payer(args, jobs, data))
     except (JobError, model_registry.RegistryError) as err:
         return _refused(str(err))
 
-    # One refusal names every unmet precondition of this stage (tier fit, window, doctrine), so a corrected call
+    # One refusal names every unmet precondition of this stage (tier fit, window, wide run, doctrine), so a corrected call
     # passes the whole stage; the doctrine deny keeps stdout, the channel its text has always reached the session on.
     refusals, size = [], None
     if not args.review_close:
         fit = launcher_fit_refusal(argv if argv is not None else sys.argv[1:])
         size = fit_size(jobs)
-        refusals += [text for text in (fit, over_window_refusal(size)) if text]
+        wide = wide_run_refusal(jobs)
+        refusals += [text for text in (fit, over_window_refusal(size), wide) if text]
     doctrine = None
     if args.detach and not args.dry_run:
         doctrine = doctrine_refusal(argv if argv is not None else sys.argv[1:])
@@ -4622,7 +4783,8 @@ def _main(argv):
                 return 2
             handed = set(hand_off(routed, jobs, lanes, session, shared_context, out_dir, data, not args.dry_run))
             if handed and args.review:
-                print("then, once the Workflow call and every sidecar seat have ended, consolidate the panel: "
+                print("then, once the Workflow call and every sidecar seat have ended, consolidate the panel "
+                      "(replace <transcriptDir> with the transcriptDir the Workflow result returned): "
                       + close_call(argv if argv is not None else sys.argv[1:], args.jobs), flush=True)
             if handed:
                 split_run = True

@@ -253,24 +253,18 @@ PY
 }
 cycle_end_of() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))[sys.argv[2]])' "$NATIVE/cycles.json" "$1"; }
 
-rm -f "$MARKER" "$RECORD" "$LEDGER"
-( export CLAUDE_BIN="$STUB_EXHAUSTED"
-  launch "$CONSOLE" "$RECORD" ) >/dev/null 2>"$NATIVE/exhausted.err"
-rc=$?
-[ -s "$RECORD" ]
-check "the credit-exhausted launch still writes its run record (the marker hook is after it in the launcher)" $? "rc=$rc $(tail -2 "$NATIVE/exhausted.err")"
-entries="$(marker_entries)"
-[ "$entries" = "anthropic-console=$(cycle_end_of anthropic-console)" ]
-check "a Console child result carrying the credit error marks that plan for the cycle the registry names" $? "$entries"
-
-# The SECOND plan's own launch, so a launcher that marked a hardcoded default plan instead of the
-# plan it is running fails here. The marker is removed first, so its single entry is the proof.
+# One credit-exhausted launch, on the SECOND plan: both Console launchers run one exhausted path, and a launcher
+# that marked a hardcoded default plan (the first) instead of the plan it is running fails here. The marker is
+# removed first, so its single entry is the proof.
 rm -f "$MARKER" "$RECORD" "$LEDGER"
 ( export CLAUDE_BIN="$STUB_EXHAUSTED"
   launch "$CONSOLE_SECOND" "$RECORD" ) >/dev/null 2>"$NATIVE/exhausted2.err"
+rc=$?
+[ -s "$RECORD" ]
+check "the credit-exhausted launch still writes its run record (the marker hook is after it in the launcher)" $? "rc=$rc $(tail -2 "$NATIVE/exhausted2.err")"
 entries="$(marker_entries)"
 [ "$entries" = "anthropic-console-secondary=$(cycle_end_of anthropic-console-secondary)" ]
-check "...and the marker names the plan that ran, not a default one" $? "$entries"
+check "a Console child result carrying the credit error marks the plan that ran, not a default one, for the cycle the registry names" $? "$entries"
 
 python3 - "$NATIVE/launch.out" "$NATIVE/launch.err" "$NATIVE/prompt.md" "$KEY_PRIMARY" "$KEY_SECONDARY" <<'PY'
 import sys

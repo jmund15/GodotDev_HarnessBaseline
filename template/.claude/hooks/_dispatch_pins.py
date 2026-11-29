@@ -122,10 +122,10 @@ def expanded_args(tool_input, root=None):
     return _jobs_file_load(args, root)[0]
 
 
-def _args(tool_input):
+def _args(tool_input, root=None):
     a = _call_args(tool_input)
     if "jobsFile" in a:
-        return _jobs_file_load(a)[0] or a
+        return _jobs_file_load(a, root)[0] or a
     return a
 
 
@@ -134,7 +134,13 @@ def _is_review_fanout(tool_input):
         str(tool_input.get("scriptPath") or tool_input.get("name") or "")).replace("-", "_")
 
 
-def _project_dir():
+def _project_dir(payload=None):
+    """The checkout the call runs in (`_checkout_root.call_root`), so a relative `jobsFile`/`scriptPath` is
+    read where the call resolves it; the environment's checkout only with no usable payload cwd."""
+    import _checkout_root
+    found = _checkout_root.call_root(payload if isinstance(payload, dict) else {})
+    if found is not None:
+        return str(found)
     return os.environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
 
 
@@ -144,14 +150,14 @@ def _tools_on_path():
         sys.path.insert(0, tools)
 
 
-def _writes_tracked(prompt_path):
+def _writes_tracked(prompt_path, root=None):
     """Whether an author job can change tracked files: False only when every path in its brief's `task`
     block writeSet is git-ignored or outside the checkout (scratch output or a vault doc cannot change the
     commits close proves). A brief that is absent, unreadable or declares no writeSet is unknown, so it
-    counts as a writer."""
+    counts as a writer. `root` is the call's checkout; the environment's when not given."""
     if not prompt_path or not isinstance(prompt_path, str):
         return True
-    root = _project_dir()
+    root = root or _project_dir()
     path = prompt_path if os.path.isabs(prompt_path) else os.path.join(root, prompt_path)
     _tools_on_path()
     try:
@@ -175,22 +181,25 @@ def _writes_tracked(prompt_path):
     return not all(p in ignored for p in write_set)
 
 
-def author_writes(job):
+def author_writes(job, root=None):
     """Whether one declared job is an author that can change tracked files."""
     job = job or {}
-    return job.get("kind") == "author" and _writes_tracked(job.get("promptPath") or job.get("promptFile"))
+    return job.get("kind") == "author" and _writes_tracked(
+        job.get("promptPath") or job.get("promptFile"), root)
 
 
-def writes(tool_name, tool_input):
-    """Whether a dispatch declares an author or fold that can change tracked files, for close's writer wait."""
+def writes(tool_name, tool_input, root=None):
+    """Whether a dispatch declares an author or fold that can change tracked files, for close's writer wait.
+    `root` is the call's checkout; the environment's when not given."""
     ti = tool_input or {}
+    root = root or _project_dir()
     if tool_name == "Workflow":
         name = os.path.basename(str(ti.get("scriptPath") or ti.get("name") or "")).replace("-", "_")
         if _is_review_fanout(ti):
-            return bool(_args(ti).get("fold"))
+            return bool(_args(ti, root).get("fold"))
         if name in ("dispatch.js", "dispatch_chains.js", "dispatch", "dispatch_chains"):
-            return any(author_writes(j) for j in dispatch_jobs(
-                {"tool_name": tool_name, "tool_input": ti}))
+            return any(author_writes(j, root) for j in dispatch_jobs(
+                {"tool_name": tool_name, "tool_input": ti, "cwd": root}))
     if tool_name == "Bash":
         _tools_on_path()
         import sidecar_argv
@@ -198,12 +207,11 @@ def writes(tool_name, tool_input):
         command = str(ti.get("command") or "")
         for inv in sidecar_argv.launcher_invocations(command):
             flags = sidecar_argv.sidecar_flags(inv.args) if inv.kind == "sidecar" else {}
-            if flags.get("G") == "author" and _writes_tracked(flags.get("f")):
+            if flags.get("G") == "author" and _writes_tracked(flags.get("f"), root):
                 return True
             if inv.kind == "fanout" and any(a == "--fold" or a.startswith("--fold=") for a in inv.args):
                 return True
-        cwd, calls = orchestration_metrics._resolved_launcher_calls(
-            command, os.environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
+        cwd, calls = orchestration_metrics._resolved_launcher_calls(command, root)
         for kind, _script, args in calls:
             if kind != "fanout":
                 continue
@@ -214,7 +222,7 @@ def writes(tool_name, tool_input):
             try:
                 with open(path, encoding="utf-8") as fh:
                     jobs = orchestration_metrics.fanout_spec_jobs(json.load(fh), path)
-                if any(author_writes(j) for j in jobs or []):
+                if any(author_writes(j, root) for j in jobs or []):
                     return True
             except (OSError, ValueError):
                 pass
@@ -225,8 +233,8 @@ def writes(tool_name, tool_input):
 # names its replacement, and the engines and the hook refuse a job that still carries one.
 RETIRED_JOB_KEYS = {
     "agentType": "the `kind` row sets the agent type",
-    "shape": "use `kind` (scout|lens|reviewer|author|judge|gate)",
-    "readOnly": "a reviewer, scout, lens, judge or gate job cannot write and an author job can: pick the kind",
+    "shape": "use `kind` (scout|reviewer|author|judge|gate)",
+    "readOnly": "a reviewer, scout, judge or gate job cannot write and an author job can: pick the kind",
 }
 
 
@@ -239,7 +247,7 @@ def dispatch_jobs(payload):
     if tool == "Agent":
         return [{"label": str(ti.get("description") or "agent"), "model": ti.get("model") or None,
                  "effort": None, "agentType": str(ti.get("subagent_type") or "general-purpose")}]
-    a = _args(ti)
+    a = _args(ti, _project_dir(payload))
     out = []
 
     def job(j, label_key, default_label):
@@ -296,8 +304,8 @@ def script_blobs(payload):
     path = str(ti.get("scriptPath") or "")
     if path:
         try:
-            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            full = path if os.path.isabs(path) else os.path.join(os.path.dirname(root), path)
+            root = _project_dir(payload)
+            full = path if os.path.isabs(path) else os.path.join(root, path)
             # Bounded: this runs on EVERY Workflow PreToolUse, and `scriptPath` is caller-supplied.
             # A mispointed path at a multi-MB file would spend the hook's whole budget on a read
             # whose pins all sit in the first few KB anyway. But a TRUNCATED scan is an incomplete

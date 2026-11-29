@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
   The content digest that names the tree a verdict was produced on (Get-TreeDigest), and the comparison that decides
-  whether two digests name the same tree (Test-DigestMatch). Dot-sourced by regression_gate.ps1, run_integration_batched.ps1,
-  TwinCheckout.ps1 and tools/boot_artifact.py.
+  whether two digests name the same tree (Test-DigestMatch). Dot-sourced by regression_gate.ps1, run_integration_batched.ps1
+  and TwinCheckout.ps1.
 
 .THE SOUNDNESS RULE
   A verdict transfers to another run only when their digests are equal. The digest is content-exact over every

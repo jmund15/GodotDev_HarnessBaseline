@@ -23,13 +23,13 @@ try {
   A = { scope: args }
 }
 
-// KIND PROFILE. The call names one `kind` (scout|lens|reviewer|author|judge|gate) for every child it spawns;
+// KIND PROFILE. The call names one `kind` (scout|reviewer|author|judge|gate) for every child it spawns;
 // hooks/workflow_provider_guard.py resolves that row of guards/tool_profiles.json into args.__kindProfile. Each
 // child runs as the row's generated agent type, whose `tools` frontmatter is the whole inventory, so a recorded
 // entry is `agent-type`; the runtime restricts no per-child MCP server, so effectiveMcp is the row's list.
 const KP = (A.__kindProfile && typeof A.__kindProfile === 'object') ? A.__kindProfile : null
 if (typeof A.kind !== 'string' || !A.kind.trim() || !KP || KP.kind !== A.kind || !KP.agentType) {
-  return { error: 'worklog-relevance: args.kind is required (scout|lens|reviewer|author|judge|gate), resolved by hooks/workflow_provider_guard.py into args.__kindProfile. The relevance delegate runs as that kind.' }
+  return { error: 'worklog-relevance: args.kind is required (scout|reviewer|author|judge|gate), resolved by hooks/workflow_provider_guard.py into args.__kindProfile. The relevance delegate runs as that kind.' }
 }
 const KP_RECORD = Object.assign({}, KP, { enforcement: 'agent-type', effectiveMcp: (KP.mcpServers || []).join(', ') })
 // EVIDENCE-SSOT-BEGIN
@@ -408,6 +408,10 @@ log('TOOL-PROFILES ' + JSON.stringify(RECORDED))
 // A result whose own fields contradict each other is a failed output step (an agent whose real answer was lost
 // can leave a schema-valid placeholder), never a clean sweep. Each rule follows from the mandate's definition of
 // `checked.stoppedAt` (worklog_relevance.prompt.md, Output contract) and is decided by the object alone.
+// The twin of the wrapper's heredoc check (scripts/worklog_relevance_sidecar.sh): the sandbox has no require, so
+// the rules live in both copies, and tests/test_worklog_relevance_sidecar.py runs both over one fixture list.
+// A contradiction here is re-asked once with it named, since this route still holds its agent; the one-shot
+// sidecar CLI has none to re-ask and exits 1 for a rerun.
 const contradictions = (res) => {
   const c = res && typeof res === 'object' && res.checked && typeof res.checked === 'object' ? res.checked : null
   if (!c || !Array.isArray(res.overlaps)) return ['the result holds no `checked` record or no `overlaps` array']

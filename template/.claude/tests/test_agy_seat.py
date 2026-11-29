@@ -227,6 +227,21 @@ def every_mcp_tool_naming_a_server_outside_the_jobs_list_is_a_live_stop():
 
 
 @case
+def an_mcp_tool_agy_names_mcp_server_tool_is_judged_by_its_server():
+    # agy 2026-11 names an MCP call `mcp_<server>_<tool>` (captured: `mcp_git_git_grep`), not `call_mcp_tool`.
+    seat = load()
+
+    def step(tool, state="ACTIVE"):
+        return json.dumps({"event": "step_update", "step_update": {"step_index": 2, "state": state, "step_type": "tool",
+                                                                   "tool_name": tool, "tool_info": {"name": tool, "parameters": {"args": ["-n", "x"]}}}})
+    got = [seat.ungoverned_start(step("mcp_git_git_grep"), ["semantic-search", "git"]),
+           seat.ungoverned_start(step("mcp_semantic-search_search"), ["semantic-search", "git"]),
+           seat.ungoverned_start(step("mcp_git_git_grep"), ["semantic-search"]),
+           seat.ungoverned_start(step("mcp_godot_run_project"), ["semantic-search", "git"])]
+    return got[0] is None and got[1] is None and bool(got[2]) and bool(got[3]), str(got)
+
+
+@case
 def a_read_of_the_runs_own_spilled_tool_output_is_inside():
     # agy spills a large tool output under brain/<conversation>/.system_generated and reads it back (live capture,
     # rootcause-neon 2026-11-22). Another conversation's spill, and a write there, stay outside.
@@ -363,13 +378,14 @@ STUB = textwrap.dedent('''
 ''')
 
 
-def stub_run(seat, fixture, linger):
+def stub_run(seat, fixture, linger, grace=None):
     script = os.path.join(TMP, "stub.py")
     with open(script, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(STUB)
     stream = os.path.join(TMP, fixture + ".out")
     start = time.time()
-    rc, stopped = seat.run(stream, [sys.executable, script, os.path.join(FIX, fixture), str(linger)])
+    rc, stopped = seat.run(stream, [sys.executable, script, os.path.join(FIX, fixture), str(linger)],
+                           result_grace=grace)
     return rc, stopped, time.time() - start, stream
 
 
@@ -396,6 +412,74 @@ def run_passes_a_governed_stream_through_and_keeps_its_rc():
     with open(stream, encoding="utf-8") as fh:
         kept = fh.read()
     return rc == 0 and stopped is None and '"event": "result"' in kept, f"rc={rc} stopped={stopped}"
+
+
+@case
+def run_ends_at_the_terminal_error_step_when_the_cli_stays_alive():
+    # Captured 2026-11-28 (wl-stall): agy wrote an error_message step and then nothing for 88 minutes,
+    # so the launch never ended and wrote no record. The step is agy's own report that the agent ended;
+    # the result row a healthy error path writes still gets the launcher's result grace to land.
+    seat = load()
+    rc, stopped, took, _stream = stub_run(seat, "error_stall.jsonl", 60, grace=2)
+    return (rc == seat.ERRORED_RC and stopped is None and took < 30,
+            f"rc={rc} stopped={stopped} took={took:.1f}")
+
+
+ORPHAN_STUB = textwrap.dedent('''
+    import subprocess, sys
+    print('{"event": "init", "conversation_id": "orphan", "init": {"model": "m"}}', flush=True)
+    subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+''')
+
+
+@case
+def run_ends_when_the_cli_exits_even_if_a_process_it_started_holds_the_pipe():
+    # A process agy started inherits its stdout, so agy's own exit does not close the pipe and a
+    # `for raw in proc.stdout` read waits for a descendant that may run for the whole job.
+    script = os.path.join(TMP, "orphan_stub.py")
+    with open(script, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(ORPHAN_STUB)
+    stream = os.path.join(TMP, "orphan.out")
+    start = time.time()
+    rc, stopped = load().run(stream, [sys.executable, script])
+    took = time.time() - start
+    return rc == 0 and stopped is None and took < 15, f"rc={rc} stopped={stopped} took={took:.1f}"
+
+
+SLOW_TAIL_STUB = textwrap.dedent('''
+    import time
+    rows = [('{"event": "step_update", "step_update": {"step_index": 1, "state": "DONE", "step_type": "error_message"}}', 1),
+            ('{"event": "step_update", "step_update": {"step_index": 2, "state": "DONE", "step_type": "system_message"}}', 1.5),
+            ('{"event": "result", "result": {"status": "ERROR", "response": "", "error": "late"}}', 60)]
+    for row, nap in rows:
+        print(row, flush=True)
+        time.sleep(nap)
+''')
+
+
+@case
+def the_error_grace_counts_silence_not_the_step_so_a_late_result_still_lands():
+    # The captured quota refusal wrote its error step, a system row, another error step and the result
+    # row over about 1.5s. A line after the step proves agy is still reporting, so the grace restarts;
+    # ending at the step alone would lose the provider's refusal text and the usage-limit reading of it.
+    seat = load()
+    script = os.path.join(TMP, "slow_tail_stub.py")
+    with open(script, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(SLOW_TAIL_STUB)
+    stream = os.path.join(TMP, "slow_tail.out")
+    start = time.time()
+    rc, stopped = seat.run(stream, [sys.executable, script], result_grace=2)
+    took = time.time() - start
+    with open(stream, encoding="utf-8") as fh:
+        kept = fh.read()
+    return (rc == seat.ERRORED_RC and stopped is None and '"event": "result"' in kept and took < 20,
+            f"rc={rc} stopped={stopped} took={took:.1f} result={'result' in kept}")
+
+
+@case
+def an_error_step_with_no_result_names_the_ending_in_the_envelope():
+    env = parse(load(), text("error_stall.jsonl"))
+    return env["is_error"] is True and env.get("stop_reason") == "terminal-error-step", str(env)
 
 
 @case

@@ -163,7 +163,8 @@ class ReviewPreparation(unittest.TestCase):
             self.assertEqual(row['namedKb'], round(len(text.encode('utf-8')) / 1024))
             context = root / 'context.md'
             context.write_text('', encoding='utf-8')
-            with mock.patch.object(dispatch_size.model_registry, 'resolve', return_value={}), \
+            with mock.patch.dict(os.environ, {'SIDECAR_LEDGER_PATH': str(root / 'no_ledger.jsonl')}), \
+                    mock.patch.object(dispatch_size.model_registry, 'resolve', return_value={}), \
                     mock.patch.object(dispatch_size.model_registry, 'compaction_point', return_value=(1300, 'fixture')):
                 arguments = dict(key='unicode', token='fixture', body='', context_path=str(context),
                                  entries=[{'path': str(root / 'subject.md'), 'lines': 1}], data={})

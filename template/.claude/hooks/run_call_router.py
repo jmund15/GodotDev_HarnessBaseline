@@ -13,7 +13,7 @@ The rewrite reaches the call as pre_bash_dispatch's updatedInput, with an additi
     going at the clamp is moved to the background by the client, and run_wait.py waits on its log or output file.
   - A LONG_RUNS run (scope, batched, gate) and any run the caller backgrounded run in the background. The client of a
     `claude -p` child stops a command it moved to the background 10 minutes after the move, and a LONG_RUNS run can
-    outlast that: a scope run's hold reached 977 s over one drive, past the 870 s a moved command lives.
+    outlast that: a scope run's hold reached 977 s over one drive, past the 600 s a moved command lives.
   - Any caller's regression_gate run without -Detach runs in the background.
 - A run it routes to the background carries the Bash tool's ceiling as its `timeout`, whatever the caller sent. A
   `claude -p` child's client kills a background call at that `timeout`; the runner bounds its own life
@@ -26,7 +26,7 @@ import os
 import re
 from pathlib import Path
 
-import _git_commit
+import _shell_walk
 import foreground_wait_guard
 from _hook_state import fire_once_since_compaction
 from _prompt_provenance import in_delegate
@@ -146,7 +146,7 @@ def _route_runner(tokens, index, cwd, delegate):
         place = 'foreground' if delegate else None
     if name not in ENTRYPOINTS:
         return place, None
-    target = _linked_target(_git_commit.resolve_cd(cwd, path))
+    target = _linked_target(_shell_walk.resolve_cd(cwd, path))
     if not target:
         return place, None
     replacement = _quote((MAIN / '.claude' / 'scripts' / (name + '.ps1')).as_posix(), tokens[index].group())
@@ -214,7 +214,7 @@ def _scan(payload):
             continue
         head = _command_name(tokens[i])
         if head in ('cd', 'set-location') and i + 1 < len(tokens):
-            cwd = _git_commit.resolve_cd(cwd, _value(tokens[i + 1].group()))
+            cwd = _shell_walk.resolve_cd(cwd, _value(tokens[i + 1].group()))
             continue
         if head == 'dotnet':
             if i + 1 < len(tokens) and _value(tokens[i + 1].group()).lower() in ('build', 'test'):

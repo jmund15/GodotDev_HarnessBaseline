@@ -226,6 +226,14 @@ def main():
             fails.append("unknown evidence id should fail loudly")
         except ValueError:
             pass
+        # Parallel tool calls answer on one transcript line, so their friction rows share an id.
+        same_line = dict(digest, friction=friction + [dict(friction[3], error="second call")])
+        try:
+            rows = [s["row"] for s in sd.select_evidence(same_line, ["F1003"])]
+            if rows != [friction[3], same_line["friction"][-1]]:
+                fails.append("a shared friction id did not select every row on its line")
+        except ValueError as exc:
+            fails.append(f"a shared friction id failed selection: {exc}")
         rendered = sd.render(digest, Path("session.jsonl"), "done", sd.SESSION, tools=False)
         if len(rendered.encode("utf-8")) > sd.HANDOFF_MAX_BYTES:
             fails.append(f"current-session handoff exceeded byte cap: {len(rendered.encode('utf-8'))}")

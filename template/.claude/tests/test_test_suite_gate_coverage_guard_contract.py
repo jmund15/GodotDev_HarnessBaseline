@@ -4,6 +4,7 @@
 Plants the two gate filter sources naming every GATED prefix, then a runnable [TestSuite] under a gated
 prefix (exit 0) and one under an un-gated top-level directory (exit 1). Writes only under its temp root.
 """
+import json
 import shutil
 import subprocess
 import sys
@@ -60,6 +61,15 @@ class TestSuiteGateCoverageContract(unittest.TestCase):
         done = self.run_guard()
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("ungated  Tests/Stray", done.stderr)
+
+    def test_a_directory_the_project_excludes_passes_from_its_adaptation_file(self):
+        self.plant_suite("Soak", "Soak", "SoakTests")
+        adaptation = self.temp / ".claude" / "skills" / "project_subsystems" / "adaptation.json"
+        adaptation.parent.mkdir(parents=True)
+        adaptation.write_text(json.dumps({"ungated_test_dirs": {"Soak": "timing battery"}}), encoding="utf-8")
+        done = self.run_guard()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("Soak", done.stdout)
 
 
 if __name__ == "__main__":

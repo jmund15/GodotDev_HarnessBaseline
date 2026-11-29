@@ -8,12 +8,13 @@ advisory, skill, density and layer-closure sections are V1's Lost column (`test_
 """
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from case import bash
+from case import bash, same_state
 from conftest import CLAUDE, seed_repo
 
 
@@ -221,9 +222,11 @@ def test_init_on_a_temp_named_repo_that_already_is_one_then_add_and_commit_allow
 @pytest.mark.parametrize("command,token", [
     ('P="$TEMP/already_here"; cd "$P"; git add -A; git -c user.email=t@t -c user.name=t commit -qm x',
      "earlier in this command"),
+    # `git init` is a command the value walk does not model, so the second `cd` is read from both outcomes and the
+    # add's repository cannot be proved: the deny names that, before the same-command index-write rule is reached.
     ('P="$TEMP/already_here"; Q="$TEMP/second"; cd "$P"; git init -q; cd "$Q"; git add -A; '
-     'git -c user.email=t@t -c user.name=t commit -qm x', "earlier in this command"),
-    ('git -C "$UNSET_DIR" add f; git -C "$UNSET_DIR" commit -F msg', "literal `-C` path"),
+     'git -c user.email=t@t -c user.name=t commit -qm x', "git -C"),
+    ('git -C "$UNSET_DIR" add f; git -C "$UNSET_DIR" commit -F msg', "git -C"),
 ])
 def test_writes_into_a_repo_the_command_never_creates_deny(probe_root, command, token):
     got = bash(command, probe_root / "already_here")
@@ -246,7 +249,49 @@ def test_an_unproved_commit_target_denies_whichever_repository_the_hook_process_
     files = (("README.md", "seed\n"),) + ((".claude/baseline.lock.json", LOCK),) * (process_repo != "no lock")
     monkeypatch.chdir(seed_repo(tmp_path / "hook_process", files))
     got = bash(command, make_repo(tmp_path, "target"))
-    assert got.denied and "cannot prove which repository" in got.reason, got.reason
+    assert got.denied and "git -C" in got.reason, got.reason
+
+
+# Each cause of an unproved target gets its own deny (the call's cwd is None for three reasons), and the next step it
+# names is the one that serves the guard: the repository named by an absolute `-C`.
+UNPROVED_CAUSES = {
+    "cwd": "python3 -c 1 ; cd {repo} ; git stash push -- f",
+    "cwd_relative": "source ./e.sh; git -C sub stash push -- f",
+    "chdir": 'git -C "$UNSET_DIR" stash push -- f',
+    "wrapper": "env GIT_AUTHOR_NAME=x git stash push -- f",
+}
+
+
+def test_each_cause_of_an_unproved_target_has_its_own_deny(tmp_path):
+    repo = posix(make_repo(tmp_path, "target"))
+    got = {name: bash(command.format(repo=repo), tmp_path) for name, command in UNPROVED_CAUSES.items()}
+    assert all(d.denied and "git -C" in d.reason for d in got.values()), got
+    assert len({d.reason for d in got.values()}) == 3
+    # A literal relative `-C` after an unreadable command has no `$`: its cause is the unknown shell directory.
+    assert got["cwd_relative"].reason == got["cwd"].reason, got["cwd_relative"].reason
+
+
+def test_the_step_a_wrapper_deny_names_allows_when_followed(tmp_path):
+    """A git call behind a wrapper is opaque whatever its `-C`; the step is to drop the wrapper and run the call
+    directly, so the same call without it allows."""
+    repo = posix(make_repo(tmp_path, "target"))
+    assert bash("env GIT_AUTHOR_NAME=x git -C %s stash push -- f" % repo, tmp_path).denied
+    assert bash("git -C %s stash push -- f" % repo, tmp_path).kind == "allow"
+
+
+@pytest.mark.parametrize("command", [
+    "python3 -c 1 ; cd {repo} && git stash push -- f", "python3 -c 1 ; git -C {repo} stash push -- f",
+])
+def test_an_unread_command_before_the_directory_is_named_allows_when_the_call_proves_its_repository(tmp_path, command):
+    repo = posix(make_repo(tmp_path, "target"))
+    assert bash(command.format(repo=repo), tmp_path).kind == "allow"
+
+
+@pytest.mark.parametrize("sub", ["merge", "cherry-pick"])
+def test_a_ref_a_loop_sets_denies_naming_the_variable_and_one_call_per_ref(tmp_path, sub):
+    repo = make_repo(tmp_path, "target")
+    got = bash("for b in side other; do git %s $b; done" % sub, repo)
+    assert got.denied and "$b" in got.reason, got.reason
 
 
 # --- G1: an index the floor cannot read -----------------------------------------------------------------------
@@ -273,12 +318,46 @@ def test_g1_unreadable_index_denies(g1, command, tokens):
     assert got.denied and all(t in got.reason for t in tokens), got.reason
 
 
+# Every builtin that exports or un-exports a name counts as `export` and `unset` do. A declaration builtin takes the
+# export flag as `-x` (`-gx` and `-xr` too); a name or flag the walk cannot read leaves the exported state unknown.
+@pytest.mark.parametrize("builtin", ["declare -x", "declare -gx", "declare -xr", "typeset -x", "local -x"])
+def test_g1_a_declaration_builtin_exports_the_index_as_export_does(g1, builtin):
+    """The walk holds an `export` value only; a declaration's value is no value it holds, so the commit denies as
+    unprovable (the deny `export` reaches only for an index it cannot read)."""
+    repo, _ = g1
+    got = bash(builtin + ' GIT_INDEX_FILE="$PWD/alt.index" && git commit -F msg', repo)
+    assert got.denied and "GIT_INDEX_FILE" in got.reason, got.reason
+
+
+@pytest.mark.parametrize("command", [
+    'n=GIT_INDEX_FILE; export $n="$PWD/alt.index" && git commit -F msg',
+    'f=-x; declare $f GIT_INDEX_FILE="$PWD/alt.index" && git commit -F msg',
+    'unset $PE_UNSET_NAME; git commit -F msg',
+    'readonly $PE_UNSET_NAME=1; git commit -F msg',
+])
+def test_g1_a_name_or_flag_the_walk_cannot_read_leaves_the_index_unprovable(g1, command, monkeypatch):
+    monkeypatch.delenv("PE_UNSET_NAME", raising=False)
+    repo, _ = g1
+    got = bash(command, repo)
+    assert got.denied and "GIT_INDEX_FILE" in got.reason, got.reason
+
+
+@pytest.mark.parametrize("off", ["export -n GIT_INDEX_FILE", "declare +x GIT_INDEX_FILE", "typeset +x GIT_INDEX_FILE"])
+def test_g1_an_unexport_is_read_the_same_whatever_builtin_spells_it(g1, off):
+    """The index is exported, then un-exported: the commit reads the default index, whichever builtin did it."""
+    repo, _ = g1
+    exported = 'export GIT_INDEX_FILE="$PWD/alt.index"; %s; git commit -F msg'
+    assert bash(exported % off, repo).kind == bash(exported % "unset GIT_INDEX_FILE", repo).kind
+
+
 def test_g1_built_index_is_judged_and_allowed(g1):
     repo, built = g1
     msys = "/" + built[0].lower() + built[2:] if built[1] == ":" else built
-    for command in ("GIT_INDEX_FILE=%s git commit -F msg" % built, 'IDX=%s && GIT_INDEX_FILE="$IDX" git commit -F msg' % built,
-                    "GIT_INDEX_FILE=%s git commit -F msg" % msys):
-        assert bash(command, repo).kind == "allow", command
+    with same_state():
+        for command in ("GIT_INDEX_FILE=%s git commit -F msg" % built,
+                        'IDX=%s && GIT_INDEX_FILE="$IDX" git commit -F msg' % built,
+                        "GIT_INDEX_FILE=%s git commit -F msg" % msys):
+            assert bash(command, repo).kind == "allow", command
 
 
 # --- G2: a stale index reverting a peer's blob ----------------------------------------------------------------
@@ -294,11 +373,12 @@ def test_g2_temp_index_from_an_older_head(tmp_path):
     write(repo, "mine.txt", "mine\n")
     alt(repo, stale, "add", "mine.txt")
     s = posix(stale)
-    for command in ("GIT_INDEX_FILE=%s git commit -F msg" % s,
-                    'cd "%s" && GIT_INDEX_FILE=%s git commit -F msg 2>&1 | tail -4' % (repo, s),
-                    "GIT_INDEX_FILE=%s git commit -F msg > out.log" % s):
-        got = bash(command, repo)
-        assert got.denied and "peer.txt" in got.reason, command
+    with same_state():
+        for command in ("GIT_INDEX_FILE=%s git commit -F msg" % s,
+                        'cd "%s" && GIT_INDEX_FILE=%s git commit -F msg 2>&1 | tail -4' % (repo, s),
+                        "GIT_INDEX_FILE=%s git commit -F msg > out.log" % s):
+            got = bash(command, repo)
+            assert got.denied and "peer.txt" in got.reason, command
     write(repo, "peer.txt", "v2\nuncommitted\n")
     got = bash("GIT_INDEX_FILE=%s git commit -F msg" % s, repo)
     assert got.denied and "peer.txt" in got.reason
@@ -452,8 +532,9 @@ def test_staged_blob_shapes_allow(tmp_path):
     write(repo, ".claude/hooks/x.py", "x = 2\n")
     g(repo, "add", ".claude/hooks/x.py")
     write(repo, ".claude/hooks/x.py", "x = 2\npeer = 1\n")
-    for command in ("git commit -F msg", "git commit -F msg -- .claude/hooks/x.py", "git commit -a -F msg"):
-        assert bash(command, repo).kind == "allow", command
+    with same_state():
+        for command in ("git commit -F msg", "git commit -F msg -- .claude/hooks/x.py", "git commit -a -F msg"):
+            assert bash(command, repo).kind == "allow", command
     write(repo, "spec.txt", ".claude/hooks/x.py\n")
     assert bash("git commit -i -F msg --pathspec-from-file=spec.txt", repo).kind == "allow"
     private = repo / "private.idx"
@@ -610,6 +691,18 @@ def test_the_harness_push_close(pushrepo, adapted, seed, operands, kind, token):
     adapted(seed)
     got = bash("git push " + operands.replace("BASE", base), repo, session_id="s1")
     assert got.kind == kind and (token is None or token in got.reason), (got.kind, got.reason[:300])
+
+
+def test_a_push_from_a_repository_the_same_command_creates_is_not_checked(tmp_path, adapted):
+    """`cd <new>/w && git push ...` names a repository that does not exist when the guard runs, so there is no
+    harness checkout to close; the command's own `git init` proves it holds only this command's commits."""
+    adapted({"land_prefix": "land/"})
+    command = ("cd %s && rm -rf exp && mkdir exp && cd exp && git init -q --bare origin.git && "
+               "git init -q -b main w && cd w && git commit -q --allow-empty -m one && "
+               "git remote add origin ../origin.git && git push -q origin main"
+               % shlex.quote(str(tmp_path)))
+    got = bash(command, tmp_path, session_id="s1")
+    assert got.kind == "allow", got.reason[:300]
 
 
 # --- V15: a pathspec the shell expands is v1's verdict (S-F7) --------------------------------------------------------

@@ -47,6 +47,9 @@ class RepoCase(unittest.TestCase):
         self.git('config', 'branch.' + branch + '.remote', 'origin')
         self.git('config', 'branch.' + branch + '.merge', 'refs/heads/main')
         self.git('config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*')
+        # A path, so a push destination reads the harness's own local forms. Every case's copy carries the
+        # template's config, so the value is written once here rather than per case.
+        self.git('config', 'remote.origin.url', str(self.repo / 'unused.git'))
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='harness_close_')
@@ -54,7 +57,6 @@ class RepoCase(unittest.TestCase):
         self.repo = Path(self.tmp.name)
         template, self.base = type(self)._template()
         copy_repo(template, self.repo)
-        self.git('config', 'remote.origin.url', str(self.repo / 'unused.git'))  # a path, so it is set per case
         self.stamp = self.repo / 'stamp.json'
         self.env = {'HARNESS_TEST_STAMP': str(self.stamp), 'HARNESS_NO_PASS_CACHE': '1',
                     'HARNESS_SLOT_DIR': str(self.repo / 'slots'),

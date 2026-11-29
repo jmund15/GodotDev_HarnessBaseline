@@ -292,6 +292,16 @@ def main():
         drift_dir = _claude_dir_with(os.path.join(tmp, "drift_bad"), json.dumps({"drift_scan": ["x"]}))
         result, err = _capture_stderr(lambda: adaptation.load(drift_dir))
         cases.append(("a non-dict drift_scan is an error and keeps {}", result["drift_scan"] == {} and "drift_scan" in err))
+        cases.append(("land_refresh defaults to [] and a wrong type keeps it",
+                      adaptation.DEFAULTS.get("land_refresh") == []
+                      and adaptation.get(_claude_dir_with(os.path.join(tmp, "refresh_bare"), None), "land_refresh") == []
+                      and adaptation.get(_claude_dir_with(os.path.join(tmp, "refresh_bad"),
+                                                          json.dumps({"land_refresh": "x.json"})), "land_refresh") == []))
+        cases.append(("ungated_test_dirs defaults to {} and a wrong type keeps it",
+                      adaptation.DEFAULTS.get("ungated_test_dirs") == {}
+                      and adaptation.get(_claude_dir_with(os.path.join(tmp, "ungated_bare"), None), "ungated_test_dirs") == {}
+                      and adaptation.get(_claude_dir_with(os.path.join(tmp, "ungated_bad"),
+                                                          json.dumps({"ungated_test_dirs": ["Stress"]})), "ungated_test_dirs") == {}))
         # --- layered defaults: DEFAULTS, then pure/coding/godot defaults files, then adaptation.json ----
         def put(claude_dir, name, doc):
             with open(os.path.join(claude_dir, "skills", "project_subsystems", name), "w",
@@ -404,7 +414,7 @@ def main():
         bad_cmd = "%s -c \"import sys; sys.exit(3)\"" % sys.executable.replace("\\", "/")
         with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
             json.dump({"index_prebuild": [bad_cmd, ok_cmd], "tests_root": "T", "usage_reset": {"weekday": "monday", "hour": 2},
-                       "gate_cadence": good}, fh)
+                       "gate_cadence": good, "seat_forbidden_trees": ["TreeA", "TreeB"]}, fh)
         tools_copy = os.path.join(cdir, "tools")
         copy_closure(cdir, "tools/adaptation.py", "tools/gate_cadence.py", "hooks/_msys.py")
 
@@ -420,6 +430,14 @@ def main():
                       code == 0 and len(out.splitlines()) == 1 and json.loads(out) == {"weekday": "monday", "hour": 2}))
         code, out, _ = cli("get", "tests_root")
         cases.append(("get prints a scalar as is", code == 0 and out.strip() == "T"))
+        # A `|`-joined reader (`scripts/opencode_run_sidecar.sh`) splits list output on newlines, so a value
+        # that crosses the process boundary must carry no platform CR. Read the raw bytes: the text-mode helper
+        # above translates newlines and would hide it.
+        raw = subprocess.run([sys.executable, os.path.join(tools_copy, "adaptation.py"), "get", "seat_forbidden_trees"],
+                             capture_output=True, cwd=tmp)
+        cases.append(("get prints a list with LF endings on this host",
+                      raw.returncode == 0 and b"\r" not in raw.stdout
+                      and raw.stdout.decode("utf-8").splitlines() == ["TreeA", "TreeB"]))
         code, _, _ = cli("get", "no_such_key")
         cases.append(("get of an unknown key exits 2", code == 2))
         code, out, _ = cli("get", "gate_cadence")
@@ -482,6 +500,22 @@ def main():
         cases.append(("get of a dotted name under an unknown key exits 2", code == 2))
         code, out, _ = cli("get", "instruction_scope.rows_dir")
         cases.append(("a dotted entry that holds null prints it rather than exiting 2", code == 0 and out.strip() == "None"))
+        # A boundary reader must tell an unset key from a config it could not read: the seat's confinement
+        # is the one consumer that cannot launch on a defaulted answer.
+        with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({"tests_root": "T"}, fh)
+        code, out, err = cli("get", "seat_forbidden_trees")
+        cases.append(("an unset key prints nothing and exits 0", code == 0 and out == "" and err == ""))
+        with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("{not json")
+        code, out, err = cli("get", "seat_forbidden_trees")
+        cases.append(("an unparseable config exits 1 naming the file, with no value on stdout",
+                      code == 1 and out == "" and "unparseable" in err and "adaptation.json" in err))
+        with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({"seat_forbidden_trees": "TreeA"}, fh)
+        code, out, err = cli("get", "seat_forbidden_trees")
+        cases.append(("a wrong-typed key exits 1 rather than reading as its default",
+                      code == 1 and out == "" and "wrong-typed" in err))
         plugin_cases(cases, tmp)
     finally:
         _rm(tmp)

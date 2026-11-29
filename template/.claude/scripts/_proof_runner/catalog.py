@@ -25,7 +25,7 @@ FLOOR = TESTS + "/floor"
 FLOOR_MODULES = tuple(".claude/hooks/%s.py" % name for name in (
     "pre_bash", "pre_bash_dispatch", "dangerous_shell_guard", "kill_guard", "baseline_classification_guard",
     "editor_live_build_guard", "sidecar_dispatch_context", "_delete_rule", "_own_worktree", "_session_lineage",
-    "_shell_lex", "_git_commit", "_commit_scope", "_git_run")) + (".claude/githooks/commit-msg",)
+    "_shell_lex", "_shell_walk", "_git_commit", "_commit_scope", "_git_run")) + (".claude/githooks/commit-msg",)
 ALWAYS = ("test_hook_state.py",)
 CORPUS = {
     "test_hook_state.py": (".claude/hooks",),
@@ -39,8 +39,28 @@ CORPUS = {
     "test_tool_profiles.py": (".claude/guards", ".claude/tools", ".claude/hooks"),
     "test_dispatch_mechanism_guard.py": (".claude/commands",),
     "test_machine_slots.py": (".claude/tests",),
+    # Proofs whose verdict live files decide, though their text names none of them. A row is only the paths
+    # (`in_corpus`) whose files can flip the verdict, so a proof is not selected by an edit it cannot judge
+    # (`harness_tests.py --tiers` flags a proof no changed path selects).
+    "test_GodotProcess.py": (".claude/scripts",),
+    "test_adaptation.py": (".claude/skills/project_subsystems",),
+    "test_drive_phase_links.py": (".claude/CLAUDE*.md", ".claude/commands", ".claude/skills", ".claude/rules",
+                                  ".claude/guards"),
+    "test_fresh_consumer.py": (".claude/commands", ".claude/skills/project_subsystems"),
+    "test_lens_briefs_prepare.py": (".claude/tools", ".claude/commands", ".claude/workflows"),
+    # The census reads the CLAUDE chain, memory index, settings and loaded doctrine, reads every tools/*.py for
+    # a selector CATALOG, and runs the hooks, which read guards/ and reference/ data files.
+    "test_load_census_live_budgets.py": (".claude/CLAUDE*.md", ".claude/settings*.json", ".claude/auto-memory/MEMORY.md",
+                                         ".claude/commands", ".claude/skills", ".claude/rules", ".claude/guards",
+                                         ".claude/hooks", ".claude/tools", ".claude/workflows", ".claude/output-styles",
+                                         ".claude/reference/*.json", ".claude/reference/*.txt"),
+    "test_session_transport.py": (".claude/scripts",),
+    "test_sidecar_argv.py": (".claude/scripts",),
+    "test_sidecar_replace_retry.py": (".claude/scripts",),
+    "test_skill_bodies_under_reattach_cap.py": (".claude/skills", ".claude/commands"),
+    "test_watch_records.py": (".claude/hooks", ".claude/tools"),
 }
-_PART = re.compile(r"^(.+)_part\d+(\.\w+)$")
+_STAGED = re.compile(r"[0-7]{6} [0-9a-f]+ [0-3]\t")
 _IMPORT_DIRS = tuple(f".claude/{d}{sub}" for d in ("hooks", "tools", "scripts") for sub in ("", "/lib"))
 _IMPORT = re.compile(r"^[ \t]*(?:from[ \t]+([\w.]+)[ \t]+import\b[ \t]*(\([^)]*\)|[^\n#;]*)|import[ \t]+([\w., \t]+))", re.MULTILINE)
 _STRING_MODULE = re.compile(r"""(?<![\w.])[rRuU]?(['"])([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\1""")
@@ -76,15 +96,35 @@ def floor_rows(files):
                   and proof_name(posixpath.basename(rel)))
 
 
+def _corpus_pattern(entry):
+    folder, _, name = entry.rstrip('/').rpartition('/')
+    return (folder, name) if any(c in name for c in '*?[') else None
+
+
+def in_corpus(rel, entries):
+    """Whether repository path `rel` is in a corpus row. An entry whose last part holds a glob character matches
+    the files of its own folder by name (`.claude/CLAUDE*.md`); any other entry matches itself and every file
+    below it."""
+    for entry in entries:
+        pattern = _corpus_pattern(entry)
+        if pattern is None:
+            entry = entry.rstrip('/')
+            if rel == entry or rel.startswith(entry + '/'):
+                return True
+        elif posixpath.dirname(rel) == pattern[0] and fnmatch.fnmatchcase(posixpath.basename(rel), pattern[1]):
+            return True
+    return False
+
+
+def corpus_folder(entry):
+    """The folder a corpus entry reads in: the entry itself, or a pattern's folder."""
+    pattern = _corpus_pattern(entry)
+    return entry.rstrip('/') if pattern is None else pattern[0]
+
+
 def named_for(name, stem):
     return (name.startswith("test_" + stem) or name.startswith(stem + "_test")
             or (name.startswith(stem + "_") and re.search(r"_test\.\w+$", name) is not None))
-
-
-def part_main(path, exists=os.path.isfile):
-    found = _PART.match(os.path.basename(path))
-    main = os.path.join(os.path.dirname(path), ''.join(found.groups())) if found else None
-    return main if main and exists(main) else None
 
 
 def shipped_row(path):
@@ -118,7 +158,7 @@ def _lists(doc, key):
         if isinstance(items, list) and all(isinstance(item, str) for item in items):
             valid[name] = items
         else:
-            label = "proof names" if key == "proof_bindings" else "directories"
+            label = "proof names" if key == "proof_bindings" else "paths"
             print(f"harness_tests: {key} entry {name!r} is not a list of {label} -- skipped", file=sys.stderr)
     return valid
 
@@ -188,14 +228,31 @@ class View:
 
     @cached_property
     def tracked(self):
+        if self.tree is None:
+            return sorted(self._worktree_listing[0])
         args = ["ls-tree", "-rz", "--name-only", self.tree] if self.tree else ["ls-files", "-z"]
-        return sorted(set(self._git([*args, "--", ".claude"], required=self.tree is not None).split('\0')) - {""})
+        return sorted(set(self._git([*args, "--", ".claude"], required=True).split('\0')) - {""})
+
+    @cached_property
+    def _worktree_listing(self):
+        """(tracked, untracked not ignored) under `.claude`, from one `ls-files`: every cache and catalog opens a
+        worktree view, so a second call is a process per open. `-s` prefixes an index entry with its mode, object
+        and stage, and leaves an untracked path bare."""
+        tracked, untracked = set(), set()
+        for entry in filter(None, self._git(["ls-files", "-z", "-s", "-c", "-o", "--exclude-standard",
+                                             "--", ".claude"]).split('\0')):
+            staged = _STAGED.match(entry)
+            if staged:
+                tracked.add(entry[staged.end():])
+            else:
+                untracked.add(entry)
+        return tracked, untracked
 
     @cached_property
     def files(self):
         files = set(self.tracked)
         if self.tree is None:
-            files.update(filter(None, self._git(["ls-files", "-zo", "--exclude-standard", "--", ".claude"]).split('\0')))
+            files.update(self._worktree_listing[1])
             for folder, subdirs, names in os.walk(self.full(TESTS)):
                 subdirs[:] = [d for d in subdirs if d not in ("__pycache__", "logs")]
                 files.update(norm(os.path.relpath(os.path.join(folder, n), self.root)) for n in names)
@@ -401,17 +458,24 @@ class Candidate(NamedTuple):
 
 class Catalog:
     """`proofs` are the files `discover` lists. `floor` are the floor's table rows, which `select` binds to the floor's
-    modules beside them and no other view of the catalog (`candidates`, `tiers`) counts as a proof."""
+    modules beside them and no other view of the catalog (`candidates`, `tiers`) counts as a proof. `observed` gives,
+    when called, {proof: the files its recorded passes read}; `bindings` calls it at most once."""
 
-    def __init__(self, view, policy, proofs, floor=()):
+    def __init__(self, view, policy, proofs, floor=(), observed=None):
         self.view, self.policy, self.proofs, self.floor = view, policy, proofs, list(floor)
         self.sources = Sources(view)
+        self._observed = observed
 
     @classmethod
-    def open(cls, view, policy=None, *, proofs=None):
+    def open(cls, view, policy=None, *, proofs=None, observed=None):
         return cls(view, Policy.read(view) if policy is None else policy,
                    view.discover() if proofs is None else list(proofs),
-                   floor_rows(view.files) if proofs is None else ())
+                   floor_rows(view.files) if proofs is None else (), observed)
+
+    @cached_property
+    def observed(self):
+        """{proof: files its recorded passes read}; empty when no store was given or it holds no observed row."""
+        return (self._observed() if self._observed else None) or {}
 
     @cached_property
     def _tracked_names(self):
@@ -421,37 +485,41 @@ class Catalog:
         return names
 
     def bindings(self, touched, include_excluded=False):
+        """{touched path: the proofs bound to it}. Static rules bind what a proof's own text names, runs or imports,
+        one hop. A code module that is not itself a proof also binds every proof whose recorded pass read it
+        (`observed`): that read is the evidence for an import the static rules cannot follow (another module's
+        import, a function-level or conditional import, a path built at run time). A proof with no recorded pass
+        keeps the static rules alone; the main check runs it whatever selection says."""
         self.sources.admit_absent(map(norm, touched))
         rules = {}
         for rel in dict.fromkeys(map(norm, touched)):
             folder, name = posixpath.split(rel)
             token = posixpath.basename(folder) + '/' + name if folder and self._tracked_names.get(name, set()) - {rel} else name
             rules[rel] = (posixpath.splitext(name)[0], None if rel in self.policy.declared else token,
-                          self.policy.declared.get(rel, ()))
+                          self.policy.declared.get(rel, ()), rel.endswith(CODE_EXT) and not proof_name(name))
 
         floor = set(self.floor)
+        observed = self.observed if any(rule[3] for rule in rules.values()) else {}
 
-        def binds(proof, rel, stem, token, declared):
+        def binds(proof, rel, stem, token, declared, module):
             name = posixpath.basename(proof)
             if proof in floor and (rel in FLOOR_MODULES or (posixpath.dirname(rel) == FLOOR and rel.endswith('.py')
                                                             and not proof_name(posixpath.basename(rel)))):
                 return True
             return proof == rel or (not rel.endswith('.jsonl') and (
                 name in ALWAYS or name in declared
-                or any(rel.startswith(folder.rstrip('/') + '/') for folder in self.policy.corpus_dirs(name))
+                or in_corpus(rel, self.policy.corpus_dirs(name))
                 or named_for(name, stem)
                 or (token is not None and token in self.sources._text(proof) and token in self.sources._code_of(proof))
-                or (rel.endswith(CODE_EXT) and stem in self.sources._text(proof) and rel in self.sources._imports(proof))))
+                or (rel.endswith(CODE_EXT) and stem in self.sources._text(proof) and rel in self.sources._imports(proof))
+                or (module and rel in observed.get(proof, ()))))
 
         result = {rel: [] for rel in rules}
         for proof in self.proofs + self.floor:
             if not include_excluded and posixpath.basename(proof) in self.policy.excluded:
                 continue
-            main = part_main(proof, self.view.exists)
-            if main:
-                main = norm(main)
             for rel, rule in rules.items():
-                if binds(proof, rel, *rule) or (main and binds(main, rel, *rule)):
+                if binds(proof, rel, *rule):
                     result[rel].append(proof)
         return result
 
@@ -552,7 +620,7 @@ def build_parser(repo_root):
                       help="scoped: run only the proofs bound to these harness files and refresh their stamp entries")
     mode.add_argument("--commit", dest="commit_paths", nargs="+", metavar="PATH", help=argparse.SUPPRESS)
     mode.add_argument("--proofs-for", dest="proofs_for_paths", nargs="+", metavar="PATH",
-                      help="run only proofs bound to these paths without reading or writing a stamp")
+                      help="run only proofs bound to these paths without reading or writing a stamp; reuses a recorded pass for an unchanged proof, so set HARNESS_NO_PASS_CACHE=1 for a cold timing")
     parser.add_argument('--behavior-report', metavar='OUT', help='write typed claim results and named-case observations')
     parser.add_argument("--verbose", action="store_true", help="print every proof result, not only failures and summary")
     mode.add_argument("--close", action="store_true", help="prove outgoing harness changes at committed HEAD")

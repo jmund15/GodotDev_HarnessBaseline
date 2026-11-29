@@ -228,6 +228,29 @@ def test_behavior_check_reports_only_changed_units(tmp_path):
     assert report["scope"]["source"] == "revision"
 
 
+def test_an_empty_behavior_scope_means_the_ledger_is_not_adopted(tmp_path):
+    path = ".claude/rules/a.md"
+    opted_out = dict(SCOPE, behavior_paths=[])
+    repo = mkrepo(str(tmp_path), "optout", {path: "Keep it.\n"}, scope=opted_out)
+    write(repo, path, "Keep it changed.\n")
+    report = en.behavior_report(repo, paths=[path], proof_results=[])
+    assert report["status"] == "not-adopted", report["status"]
+    assert report["units"] == [] and report["uncovered"] == [] and report["scope"]["errors"] == []
+    assert en.behavior_proofs(repo, [path]) == {"proofs": [], "cases": {}, "dependencies": {}, "unresolved": []}
+    rc, out, err = run(repo, "check", "--paths", path, "--json")
+    assert rc == 0 and json.loads(out)["status"] == "not-adopted", (rc, out, err)
+    rows = os.path.join(str(tmp_path), "rows.jsonl")
+    write(str(tmp_path), "rows.jsonl", "{}\n")
+    rc, out, err = run(repo, "add", rows)
+    assert rc == 2 and "behavior_paths" in out + err, (rc, out, err)
+    assert not os.path.exists(os.path.join(repo, ".claude/instruction_rows/behaviors.jsonl"))
+    # The rule-unit scope restate_scan reads keeps its `paths`.
+    assert en.load_scope(os.path.join(repo, ".claude")).paths == SCOPE["paths"]
+    # A scope with no behavior_paths key and no paths is still missing, never a quiet opt-out.
+    missing = mkrepo(str(tmp_path), "missing", {path: "Keep it.\n"}, scope={"rows_dir": SCOPE["rows_dir"]})
+    assert en.behavior_report(missing, paths=[path], proof_results=[])["status"] == "uncovered"
+
+
 if __name__ == "__main__":
     import pytest
     sys.exit(pytest.main([__file__, "-q"]))

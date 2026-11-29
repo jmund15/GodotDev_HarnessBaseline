@@ -18,7 +18,8 @@ A template's header block (between its `###` heading and its fenced prompt) may 
 declared file once per output, every line blockquoted under `> Preloaded doctrine: <path>`, so a
 lens receives the doctrine its mandate cites. `index` sizes include those bytes. A declared path
 that does not resolve exits 2 naming it. A project may attach more files to a lens through `adaptation.json`
-`lens_preloads` ({lens key: [path]}); they follow the declared ones, each file once.
+`lens_preloads` ({lens key: [path]}); they follow the declared ones, each file once. `parse` given an agents dir
+reads that key from the dir's own `.claude/` root, so a planted registry never takes the live project's rows.
 
 A header block also declares `mandates: <key>, <key>` (one line): the review-ledger catalog keys
 (adaptation.json `review_mandates`) the lens owns. `Lens.mandates` lists them; `index` prints them; the
@@ -135,10 +136,11 @@ ADMISSION_RE = re.compile(r"^admission:\s*(.+?)\s*$")
 
 
 class Lens:
-    def __init__(self, key: str, descriptor: str, registry: str):
+    def __init__(self, key: str, descriptor: str, registry: str, extra_preloads: dict | None = None):
         self.key = key
         self.descriptor = descriptor
         self.registry = registry
+        self.extra_preloads = EXTRA_PRELOADS if extra_preloads is None else extra_preloads
         self.lines: list[str] = []
 
     @property
@@ -173,7 +175,7 @@ class Lens:
     def preloads(self) -> list[str]:
         found = (PRELOAD_RE.match(line) for line in self.lines[:self._header_len()])
         declared = [m.group(1) for m in found if m]
-        return list(dict.fromkeys(declared + list(EXTRA_PRELOADS.get(self.key) or [])))
+        return list(dict.fromkeys(declared + list(self.extra_preloads.get(self.key) or [])))
 
     @property
     def mandates(self) -> list[str]:
@@ -235,7 +237,7 @@ def shipped() -> list[str]:
     return [reg for reg, (filename, _prefix) in REGISTRIES.items() if (AGENTS / filename).exists()]
 
 
-def _scan(registry: str, lines: list[str], start: int) -> tuple[int, list[Lens]]:
+def _scan(registry: str, lines: list[str], start: int, extra_preloads: dict | None = None) -> tuple[int, list[Lens]]:
     """The lens blocks of one registry file, and the line index where the first begins."""
     prefix = REGISTRIES[registry][1]
     head_re = re.compile(rf"^### ({re.escape(prefix)}[a-z0-9][a-z0-9-]*)\s*(.*)$")
@@ -247,7 +249,7 @@ def _scan(registry: str, lines: list[str], start: int) -> tuple[int, list[Lens]]
         if m:
             if current is None:
                 first = n
-            current = Lens(m.group(1), m.group(2).strip(), registry)
+            current = Lens(m.group(1), m.group(2).strip(), registry, extra_preloads)
             lenses.append(current)
             continue
         if current is not None:
@@ -265,7 +267,8 @@ def _refuse(message: str) -> None:
     raise SystemExit(2)
 
 
-def parse_companion(registry: str, agents: Path | None, shipped_path: Path, shipped_keys: set[str]) -> list[Lens]:
+def parse_companion(registry: str, agents: Path | None, shipped_path: Path, shipped_keys: set[str],
+                    extra_preloads: dict | None = None) -> list[Lens]:
     """A registry's project companion lenses; [] when the project keeps none.
 
     Refuses, exit 2 naming the file: unreadable text, no lens, a lens heading outside the registry's key
@@ -287,7 +290,7 @@ def parse_companion(registry: str, agents: Path | None, shipped_path: Path, ship
         if stray and not stray.group(1).startswith(prefix):
             _refuse(f"project lens companion {path}:{n}: heading `{stray.group(1)}` is outside the "
                     f"{registry} registry's key prefix `{prefix}`")
-    _, lenses = _scan(registry, lines, 0)
+    _, lenses = _scan(registry, lines, 0, extra_preloads)
     if not lenses:
         _refuse(f"project lens companion defines no lens: {path} (a lens is a `### {prefix}<key>` heading)")
     seen = set(shipped_keys)
@@ -308,8 +311,9 @@ def parse(registry: str, agents: Path | None = None) -> tuple[str, list[Lens]]:
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
     # Lenses start under the templates heading; `###` sections above it belong to the preamble.
     start = next((n for n, line in enumerate(lines) if TEMPLATES_RE.match(line)), 0)
-    first, lenses = _scan(registry, lines, start)
-    lenses += parse_companion(registry, agents, path, {item.key for item in lenses})
+    extra = None if agents is None else adaptation.get(agents.parent.parent, "lens_preloads")
+    first, lenses = _scan(registry, lines, start, extra)
+    lenses += parse_companion(registry, agents, path, {item.key for item in lenses}, extra)
     return "".join(lines[:first]), lenses
 
 

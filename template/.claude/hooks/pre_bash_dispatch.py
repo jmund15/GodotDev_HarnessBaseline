@@ -190,7 +190,7 @@ _FLOOR_MEMBERS = {
     'editor_live_build_guard': (lambda command, _cwd: 'dotnet' in command or '-ignoreeditor' in command.lower(),
                                 'build into a checkout'),
     # Paid spend: the dispatch-doctrine and pin checks stand in front of every sidecar launch.
-    'sidecar_dispatch_context': (lambda command, _cwd: bool(sidecar_argv.launcher_invocations(command)),
+    'sidecar_dispatch_context': (lambda command, cwd: bool(sidecar_argv.launcher_invocations(command, cwd)),
                                  'sidecar launch'),
 }
 _IMPORT_ERRORS = {}

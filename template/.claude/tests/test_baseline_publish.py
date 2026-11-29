@@ -503,30 +503,52 @@ def _make_author_worktree(path: Path, root: Path, remote: Path, name: str) -> tu
 
 
 def test_tracer_publishes_one_row_to_fixture_remote() -> None:
+    """One green publication, read for every fact it settles: the eight steps and their order, the remote's merged
+    tree, the lock, the journal, the PR and CI run urls, the working-tree edit a peer makes after the source commit,
+    and the Linux preview the push never runs."""
     rel = ".claude/tools/fixture.py"
     placeholder = "{{" + "PROJECT_NAME" + "}}"
     baseline_content = b"value = 'old'\n"
     published_content = ("value = '" + placeholder + "'\n").encode()
     local_content = b"value = 'fixture'\n"
+    peer_content = b"value = 'a peer edited this after the commit'\n"
+    sys.path.insert(0, str(PUBLISH.parent))
+    import baseline_linux_preview as preview_module
+    # The PR's CI runs every Linux lane's battery after the push. A local WSL preview before it was measured
+    # slower than CI each time it was tried (0aad5783c, 18c0fa1a8, a 441-row publish's 54+ min run), so the
+    # push never runs one; this case is what holds that.
+    saved_preview = preview_module.preview
+    previews = []
+
+    def recorded_preview(worktree, only=None, paths=None):
+        previews.append(paths)
+        return 1, RED_PREVIEW
+
     with _fixture() as path:
         remote, baseline_commit, root = _seed_commit_fixture(path, rel, baseline_content, local_content)
         source_commit = _branch_sha(root)
+        # A peer edits the published row after the source commit: step 8 checks the commit's bytes, not the tree.
+        _write(root / rel, peer_content)
 
         publish = _load_publish()
         env = _install_fake_gh(path)
         # The one case that proves the `gh` executable boundary: the fake runs as the child process
         # `_gh` starts, through the `.cmd` launcher, as it does for a real publish.
         env["HARNESS_FAKE_GH_SUBPROCESS"] = "1"
-        with _patched_env(env):
-            journal = publish.run(
-                root,
-                {"kind": "commit", "repo": str(root), "commit": source_commit},
-                [rel],
-                [],
-                False,
-                True,
-                None,
-            )
+        preview_module.preview = recorded_preview
+        try:
+            with _patched_env(env):
+                journal = publish.run(
+                    root,
+                    {"kind": "commit", "repo": str(root), "commit": source_commit},
+                    [rel],
+                    [],
+                    False,
+                    False,
+                    None,
+                )
+        finally:
+            preview_module.preview = saved_preview
         steps = _field(journal, "steps")
         assert [step["name"] for step in steps] == [
             "collect", "classify", "materialize", "scrub",
@@ -545,29 +567,12 @@ def test_tracer_publishes_one_row_to_fixture_remote() -> None:
         for journal_path in journals:
             assert b"\r" not in journal_path.read_bytes()
         assert _field(journal, "pr_url"), "step 6 did not record a PR url"
-
-
-def test_peer_edit_after_the_source_commit_leaves_step_eight_green() -> None:
-    """Step 8 checks what was published -- the source commit's bytes -- not the working
-    tree. In a shared checkout a peer may edit a published row after the source commit;
-    that edit is new local work for `triage`, not a failed publication."""
-    rel = ".claude/tools/fixture.py"
-    with _fixture() as path:
-        remote, _baseline_commit, root = _seed_commit_fixture(
-            path, rel, b"value = 'old'\n", b"value = 'fixture'\n")
-        source_commit = _branch_sha(root)
-        _write(root / rel, b"value = 'a peer edited this after the commit'\n")
-
-        publish = _load_publish()
-        env = _install_fake_gh(path)
-        with _patched_env(env):
-            journal = publish.run(
-                root, {"kind": "commit", "repo": str(root), "commit": source_commit},
-                [rel], [], False, True, None,
-            )
-        steps = _field(journal, "steps")
-        assert all(step["status"] == "green" for step in steps), steps
-        assert (root / rel).read_bytes() == b"value = 'a peer edited this after the commit'\n"
+        assert journal["ci_run_url"] == "https://example.invalid/actions/runs/77", journal["ci_run_url"]
+        # The peer's edit is new local work, not a red step, and the pull side still reads the source commit.
+        assert (root / rel).read_bytes() == peer_content
+        assert previews == [], previews
+        refs = _git(remote, "for-each-ref", "--format=%(refname)", "refs/heads/").decode().split()
+        assert any(ref.startswith("refs/heads/publish/") for ref in refs), refs
 
 
 def test_collect_without_rows_takes_only_push_verdicts() -> None:
@@ -883,14 +888,12 @@ def test_full_battery_upgrade_refuses_a_published_journal() -> None:
     with _fixture() as path:
         remote, baseline_commit, root = _seed_commit_fixture(path, rel, b"value = 'old'\n", b"value = 'fixture'\n")
         commit = _branch_sha(root)
+        source = {"kind": "commit", "repo": str(root), "commit": commit}
         publish = _load_publish()
+        journal = _plant_complete_journal(publish, root, source, [rel], baseline_commit,
+                                          "20260101T000001Z-published")
+        assert journal["full_battery"] is False
         env = _install_fake_gh(path)
-        with _patched_env(env):
-            journal = publish.run(root, {"kind": "commit", "repo": str(root), "commit": commit},
-                                   [rel], [], True, True, None)
-            published = publish.run(root, None, None, [], False, False, journal["id"])
-        assert published["full_battery"] is False
-        assert all(s["status"] == "green" for s in published["steps"]), published["steps"]
         publish2 = _load_publish()
         with _patched_env(env):
             try:
@@ -1025,23 +1028,54 @@ def test_abbreviated_commit_source_resumes_instead_of_deadlocking() -> None:
         assert _git(remote, "show", "main:template/" + rel)
 
 
+def _plant_journal(publish, root: Path, source: dict, rows: list[str],
+                   baseline_before: str, journal_id: str, *, red_at: int | None = None) -> dict:
+    """A journal file as a publication leaves one: `_new_journal`'s own construction with each step
+    `_step` would report. `red_at` is the step a failed publication stopped at; None means every step
+    green. A case whose decision is what a later run reads from a journal plants it instead of paying a
+    publication to produce it; the tracer proves that publication writes this shape."""
+    journal = publish._new_journal(source, list(rows), {rel: {"relpath": rel} for rel in rows},
+                                   False, True, False, baseline_before, journal_id, None)
+    for index, step in enumerate(journal["steps"]):
+        if red_at is not None and index == red_at:
+            step.update(status="red", started_at=journal["started_at"],
+                        finished_at=journal["started_at"], evidence="injected")
+            break
+        step.update(status="green", started_at=journal["started_at"],
+                    finished_at=journal["started_at"], evidence="ok")
+    journal["baseline_sha_after"] = (None if red_at is not None
+                                     else journal["baseline_sha_before"])
+    journal["worktree"] = {"path": str(publish._journal_dir(root) / (journal_id + "-worktree")),
+                           "branch": "publish/" + journal_id, "head": None, "committed": False}
+    if red_at is None:
+        journal["owner_confirmed_at"] = journal["started_at"]
+        journal["finished_at"] = journal["started_at"]
+    path = publish._journal_path(root, journal_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    publish._write_json_atomic(path, journal)
+    return journal
+
+
+def _plant_complete_journal(publish, root: Path, source: dict, rows: list[str],
+                            baseline_before: str, journal_id: str) -> dict:
+    return _plant_journal(publish, root, source, rows, baseline_before, journal_id)
+
+
 def test_repeat_publish_prints_already_published() -> None:
     rel = ".claude/tools/fixture.py"
     with _fixture() as path:
         remote, baseline_commit, root = _seed_commit_fixture(path, rel, b"value = 'old'\n", b"value = 'fixture'\n")
         commit = _branch_sha(root)
+        source = {"kind": "commit", "repo": str(root), "commit": commit}
         publish = _load_publish()
+        first = _plant_complete_journal(publish, root, source, [rel], baseline_commit,
+                                        "20260101T000000Z-planted")
         env = _install_fake_gh(path)
-        with _patched_env(env):
-            first = publish.run(root, {"kind": "commit", "repo": str(root), "commit": commit},
-                                 [rel], [], False, True, None)
-        assert all(s["status"] == "green" for s in first["steps"])
 
         publish2 = _load_publish()
         buffer = io.StringIO()
         with _patched_env(env), contextlib.redirect_stdout(buffer):
-            second = publish2.run(root, {"kind": "commit", "repo": str(root), "commit": commit},
-                                   [rel], [], False, True, None)
+            second = publish2.run(root, source, [rel], [], False, True, None)
         assert ("already published " + first["id"]) in buffer.getvalue(), buffer.getvalue()
         assert second["id"] == first["id"]
 
@@ -1105,30 +1139,18 @@ def test_repeat_incomplete_same_baseline_refuses_naming_resume() -> None:
     with _fixture() as path:
         remote, baseline_commit, root = _seed_commit_fixture(path, rel, b"value = 'old'\n", b"value = 'fixture'\n")
         commit = _branch_sha(root)
+        source = {"kind": "commit", "repo": str(root), "commit": commit}
         publish = _load_publish()
-
-        def _boom(*_a, **_k):
-            raise publish.PublishError("injected")
-
-        setattr(publish, "_publish", _boom)
+        first = _plant_journal(publish, root, source, [rel], baseline_commit,
+                               "20260101T000003Z-incomplete", red_at=5)
         env = _install_fake_gh(path)
-        with _patched_env(env):
-            try:
-                publish.run(root, {"kind": "commit", "repo": str(root), "commit": commit},
-                            [rel], [], False, True, None)
-            except publish.PublishError:
-                pass
-        journals = list((root / ".claude" / ".cache" / "baseline-publish").glob("*.json"))
-        assert len(journals) == 1
-        first_id = json.loads(journals[0].read_text(encoding="utf-8"))["id"]
 
         publish2 = _load_publish()
         with _patched_env(env):
             try:
-                publish2.run(root, {"kind": "commit", "repo": str(root), "commit": commit},
-                             [rel], [], False, True, None)
+                publish2.run(root, source, [rel], [], False, True, None)
             except publish2.PublishError as exc:
-                assert first_id in str(exc), str(exc)
+                assert first["id"] in str(exc), str(exc)
                 assert "--resume" in str(exc), str(exc)
             else:
                 raise AssertionError("expected the repeat rule to refuse a same-baseline incomplete match")
@@ -1139,21 +1161,12 @@ def test_repeat_incomplete_older_baseline_records_supersedes() -> None:
     with _fixture() as path:
         remote, baseline_commit, root = _seed_commit_fixture(path, rel, b"value = 'old'\n", b"value = 'fixture'\n")
         commit = _branch_sha(root)
+        source = {"kind": "commit", "repo": str(root), "commit": commit}
         publish = _load_publish()
-
-        def _boom(*_a, **_k):
-            raise publish.PublishError("injected")
-
-        setattr(publish, "_publish", _boom)
+        first = _plant_journal(publish, root, source, [rel], "0" * 40,
+                               "20260101T000004Z-older-baseline", red_at=5)
+        first_id = first["id"]
         env = _install_fake_gh(path)
-        with _patched_env(env):
-            try:
-                publish.run(root, {"kind": "commit", "repo": str(root), "commit": commit},
-                            [rel], [], False, True, None)
-            except publish.PublishError:
-                pass
-        journals = list((root / ".claude" / ".cache" / "baseline-publish").glob("*.json"))
-        first_id = json.loads(journals[0].read_text(encoding="utf-8"))["id"]
 
         # baseline `main` advances between the failed attempt and the retry, simulating
         # another publish landing meanwhile.
@@ -1311,21 +1324,6 @@ def test_unreadable_poll_answers_fail_step_six_after_the_wait() -> None:
                 raise AssertionError("expected step 6 to fail when no poll answer is readable")
         assert journal["steps"][5]["status"] == "red"
         assert _remote_main_sha(remote) == journal["baseline_sha_before"]
-
-
-def test_ci_on_publish_records_the_ci_run_url() -> None:
-    # S6's done-condition reads `ci_run_url`; the first CI-on publication left it null.
-    rel = ".claude/tools/fixture.py"
-    with _fixture() as path:
-        _remote_path, _baseline_commit, root = _seed_commit_fixture(path, rel, b"value = 'old'\n", b"value = 'fixture'\n")
-        commit = _branch_sha(root)
-        publish = _load_publish()
-        env = dict(_install_fake_gh(path))
-        with _patched_env(env):
-            journal = publish.run(root, {"kind": "commit", "repo": str(root), "commit": commit},
-                                  [rel], [], False, False, None)
-        assert all(s["status"] == "green" for s in journal["steps"]), journal["steps"]
-        assert journal["ci_run_url"] == "https://example.invalid/actions/runs/77", journal["ci_run_url"]
 
 
 def test_ci_red_checks_record_the_ci_run_url() -> None:
@@ -1825,31 +1823,24 @@ def _is_ancestor(repo: Path, ancestor: str) -> bool:
     return subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", ancestor, "HEAD"]).returncode == 0
 
 
-def test_absorb_keeps_a_later_author_deletion_and_carries_the_publish_rows() -> None:
+def test_absorb_keeps_a_later_author_edit_and_deletion_and_carries_the_publish_rows() -> None:
+    """One absorb over both kinds of author change after a publication: the edited row keeps the author's bytes, the
+    deleted one stays deleted, both keep their layer rows, and the only record left to publish is the deletion."""
     with _fixture() as path:
         publish, root, cache, line = _squash_published_line(path)
         _git(line, "rm", "-q", "template/.claude/tools/doomed.py")
-        _commit(line, "author deletes the file")
+        _write(line / "template" / ".claude" / "tools" / "kept.py", b"x = 2\n")
+        _commit(line, "author edits one file and deletes another")
         pinned = _absorb(publish, root, cache, line)
         assert _is_ancestor(line, pinned)
         assert not (line / "template" / ".claude" / "tools" / "doomed.py").exists()
-        carried = json.loads((line / LAYER_FILE).read_text(encoding="utf-8"))["entries"]
-        assert ".claude/tools/doomed.py" in carried and ".claude/tools/kept.py" in carried, carried
-        # the only thing left to publish is the author's own deletion
-        records = publish._diff_records(line, pinned)
-        assert [(r["relpath"], r["op"]) for r in records] == [(".claude/tools/doomed.py", "D")], records
-
-
-def test_absorb_keeps_a_later_author_edit() -> None:
-    with _fixture() as path:
-        publish, root, cache, line = _squash_published_line(path)
-        _write(line / "template" / ".claude" / "tools" / "kept.py", b"x = 2\n")
-        _commit(line, "author edits the file")
-        pinned = _absorb(publish, root, cache, line)
-        assert _is_ancestor(line, pinned)
         assert (line / "template" / ".claude" / "tools" / "kept.py").read_bytes() == b"x = 2\n"
         carried = json.loads((line / LAYER_FILE).read_text(encoding="utf-8"))["entries"]
-        assert ".claude/tools/kept.py" in carried, carried
+        assert ".claude/tools/doomed.py" in carried and ".claude/tools/kept.py" in carried, carried
+        records = publish._diff_records(line, pinned)
+        assert sorted((r["relpath"], r["op"]) for r in records) == [
+            (".claude/tools/doomed.py", "D"), (".claude/tools/kept.py", "M"),
+        ], records
 
 
 def test_absorb_stops_on_a_publish_change_that_conflicts_with_a_later_author_edit() -> None:
@@ -2972,12 +2963,6 @@ def test_classify_lists_exactly_what_the_candidates_command_lists():
         assert found == [".claude/tools/new_tool.py"], found
 
 
-# The cases run as PARTS proof files side by side in the runner's pool: this file is part 1 and
-# `test_baseline_publish_part<K>.py` run the rest, each case in exactly one part (round-robin), so the close waits on one
-# part's time, not the whole proof's.
-PARTS = 2
-
-
 RED_PREVIEW = {"status": "red", "log": "linux.log", "lanes": [
     {"lane": "pure", "status": "red", "seconds": 40, "failed_steps": ["baseline-repo-root proofs"],
      "failed_proofs": ["tests/test_sync_guard.py"], "counts": None},
@@ -2985,40 +2970,8 @@ RED_PREVIEW = {"status": "red", "log": "linux.log", "lanes": [
 ]}
 
 
-def test_the_push_runs_no_local_linux_preview_the_prs_ci_is_the_linux_check() -> None:
-    # The PR's CI runs every Linux lane's whole battery after the push, and a red required check blocks
-    # the merge. A local WSL run before the push was measured slower than CI each time it was tried
-    # (sync_baseline Publish; 0aad5783c, 18c0fa1a8, and a 441-row publish's 54+ min run).
-    rel = ".claude/tools/fixture.py"
-    sys.path.insert(0, str(PUBLISH.parent))
-    import baseline_linux_preview as preview_module
-    saved = preview_module.preview
-    calls = []
-
-    def recorded(worktree, only=None, paths=None):
-        calls.append(paths)
-        return 1, RED_PREVIEW
-
-    with _fixture() as path:
-        remote, _baseline_commit, root = _seed_commit_fixture(path, rel, b"value = 'old'\n", b"value = 'fixture'\n")
-        source_commit = _branch_sha(root)
-        publish = _load_publish()
-        env = _install_fake_gh(path)
-        preview_module.preview = recorded
-        try:
-            with _patched_env(env):
-                publish.run(root, {"kind": "commit", "repo": str(root), "commit": source_commit},
-                            [rel], [], False, True, None)
-        finally:
-            preview_module.preview = saved
-        refs = _git(remote, "for-each-ref", "--format=%(refname)", "refs/heads/").decode().split()
-    assert calls == [], calls
-    assert any(ref.startswith("refs/heads/publish/") for ref in refs), refs
-
-
-def main(part: int = 1) -> int:
-    for other in range(2, PARTS + 1):  # a deleted part file would silently drop its cases
-        assert (Path(__file__).parent / ("test_baseline_publish_part%d.py" % other)).is_file(), "missing part %d" % other
+def main() -> int:
+    """Every case, or this shard's share when the pool selected one."""
     cases = [
         test_classify_lists_exactly_what_the_candidates_command_lists,
         test_open_only_opens_the_pr_before_the_land_and_the_merge_waits_for_it,
@@ -3042,11 +2995,9 @@ def main(part: int = 1) -> int:
         test_sweep_removes_terminal_and_journalless_worktrees_and_keeps_a_live_one,
         test_abandon_releases_the_worktree_and_resume_refuses_the_journal,
         test_an_abandoned_journal_never_blocks_a_fresh_publication,
-        test_the_push_runs_no_local_linux_preview_the_prs_ci_is_the_linux_check,
         test_publish_renames_project_identifiers_without_touching_the_local_file,
         test_journal_and_lock_writes_wait_out_a_reader_holding_the_target,
         test_tracer_publishes_one_row_to_fixture_remote,
-        test_peer_edit_after_the_source_commit_leaves_step_eight_green,
         test_collect_without_rows_takes_only_push_verdicts,
         test_collect_publishes_a_committed_deletion_of_a_push_row,
         test_materialize_keeps_a_100755_source_entry_executable,
@@ -3079,7 +3030,6 @@ def main(part: int = 1) -> int:
         test_pending_checks_are_polled_until_green,
         test_unreadable_poll_answers_are_polled_again,
         test_unreadable_poll_answers_fail_step_six_after_the_wait,
-        test_ci_on_publish_records_the_ci_run_url,
         test_ci_red_checks_record_the_ci_run_url,
         test_a_red_non_required_lane_does_not_refuse_the_merge,
         test_a_red_required_check_still_refuses_the_merge,
@@ -3095,8 +3045,7 @@ def main(part: int = 1) -> int:
         test_step_keeps_the_red_attempt_when_it_reruns_green,
         test_corrupt_journal_resume_exits_nonzero,
         test_from_worktree_refuses_dirty_foreign_sibling_and_nested,
-        test_absorb_keeps_a_later_author_deletion_and_carries_the_publish_rows,
-        test_absorb_keeps_a_later_author_edit,
+        test_absorb_keeps_a_later_author_edit_and_deletion_and_carries_the_publish_rows,
         test_absorb_stops_on_a_publish_change_that_conflicts_with_a_later_author_edit,
         test_author_history_never_publishes_ancestor_token,
         test_from_worktree_publishes_root_files_and_lock_rows,
@@ -3128,7 +3077,7 @@ def main(part: int = 1) -> int:
     os.environ["HARNESS_SLOT_DIR"] = slots
     try:
         _baseline_seed()  # case processes copy the committed baseline and the Git layout it warms
-        return run_cases(cases[part - 1::PARTS])
+        return run_cases(cases)
     finally:
         shutil.rmtree(slots, ignore_errors=True)
 

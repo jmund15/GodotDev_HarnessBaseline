@@ -4,9 +4,10 @@ static reach.
 A recorded pass is evidence: a row, the receipts it recorded and the inputs it read. `lookup` asks the row
 matcher once and answers `Hit` (the receipts travel with the match) or `Miss` (the parts that moved);
 `lookup_cases` does the same for a `_case_pool` proof's per-case rows. `pack_manifest` and `unpack_manifest` are
-the one codec both kinds of row use. `stored_receipts` reads a store with no key and no write (the behavior
-checker's coverage read). `launch_key` is the digest of the world a proof's launch puts it in; `Reach` is the
-static reach a proof's key is taken over when its observed reads cannot judge a row.
+the one codec both kinds of row use. `stored_receipts` and `stored_reads` read a store with no key and no
+write (the behavior checker's coverage read; the catalog's observed binding). `launch_key` is the digest of the
+world a proof's launch puts it in; `Reach` is the static reach a proof's key is taken over when its observed reads
+cannot judge a row.
 """
 import ast
 import base64
@@ -148,26 +149,41 @@ def lookup_cases(cache, proof):
     return CaseReuse(held, missed)
 
 
-def stored_receipts(store_dir):
-    """Every receipt the pass store `store_dir` holds, read-only: each row's `observations`, flattened. It
-    needs no key, migrates nothing and writes nothing; a damaged file or a row that recorded none contributes
-    nothing."""
-    receipts = []
+def _stored_rows(store_dir):
+    """(row name, row) for every row the pass store `store_dir` holds, read-only: no key, no migration, no write.
+    A damaged file contributes nothing."""
     try:
         names = sorted(n for n in os.listdir(store_dir) if n.endswith(".json") and not n.startswith(".tmp_"))
     except OSError:
-        return receipts
+        return
     for name in names:
         try:
             with open(os.path.join(store_dir, name), encoding="utf-8") as fh:
                 doc = json.load(fh)
         except (OSError, ValueError):
             continue
-        for entry in doc.values() if isinstance(doc, dict) else ():
+        for key, entry in doc.items() if isinstance(doc, dict) else ():
             for row in entry if isinstance(entry, list) else [entry]:
                 if isinstance(row, dict):
-                    receipts.extend(r for r in row.get("observations") or [] if isinstance(r, dict))
-    return receipts
+                    yield key, row
+
+
+def stored_receipts(store_dir):
+    """Every receipt the pass store `store_dir` holds: each row's `observations`, flattened. A row that recorded
+    none contributes nothing."""
+    return [r for _, row in _stored_rows(store_dir) for r in row.get("observations") or [] if isinstance(r, dict)]
+
+
+def stored_reads(store_dir):
+    """{proof: the files its recorded passes read} over every observed row the pass store `store_dir` holds, one
+    union per proof across checkouts. A row with no observed manifest, or one that does not decode, contributes
+    nothing."""
+    reads = {}
+    for proof, row in _stored_rows(store_dir):
+        manifest = unpack_manifest(row) if row.get("okey") else None
+        if isinstance(manifest, dict):
+            reads.setdefault(proof, set()).update(manifest.get("digests") or manifest.get("files") or ())
+    return reads
 
 
 def pack_manifest(manifest):
@@ -257,18 +273,15 @@ class Reach(_catalog.Sources):
         load, transitively. The proof's whole text names, prose included, so the reach holds every file
         `bindings` binds the proof to from its runnable text and loads; past the proof, a file only
         a comment or docstring names is not reached: that chain joins every file to every other and would
-        reuse nothing. A part file (`_catalog.part_main`) also reaches all its proof reaches."""
+        reuse nothing."""
         rel = _catalog.norm(os.path.relpath(proof, self.view.root))
-        main = _catalog.part_main(rel, lambda candidate: self.view.exists(_catalog.norm(candidate)))
-        seen = set()
-        for own in [rel] + ([_catalog.norm(main)] if main else []):
-            name = own.rsplit("/", 1)[-1]
-            seen |= {own} | self.declared.get(name, set()) | self._names(own, raw=True)
-            for stem, rels in self.by_stem.items():
-                if _catalog.named_for(name, stem):
-                    seen |= rels
-            for folder in (_catalog.CORPUS.get(name) or self.corpus.get(name, ())):
-                seen |= {r for r in self.files if r.startswith(folder + "/")}
+        name = rel.rsplit("/", 1)[-1]
+        seen = {rel} | self.declared.get(name, set()) | self._names(rel, raw=True)
+        for stem, rels in self.by_stem.items():
+            if _catalog.named_for(name, stem):
+                seen |= rels
+        corpus = _catalog.CORPUS.get(name) or self.corpus.get(name, ())
+        seen |= {r for r in self.files if _catalog.in_corpus(r, corpus)}
         return self._expand(seen, rel)
 
     def _expand(self, seen, rel):

@@ -33,13 +33,13 @@ Each agent compares its batch's statements, which are in its prompt file; it doe
 
 Put each batch's mandate and statements in its own file (the job's `promptFile`), with the shared mandate in one context file. The batch file is its seat's must-read entry: pass it as the seat's `mustRead`, the entries that `python3 .claude/tools/lens_briefs.py must-read <list file>` prints.
 
-Write the jobs file (`reference/sidecar_dispatch.md` §review panel), one job per batch: `{label: "<batch>", mandates: ["<batch>"], mustRead: [<must-read entries>], alias: "<registry row>", promptFile: ".claude/scratch/rule_consistency/<batch>.md", tier: "fanout", effort: "<resolved effort>", kind: "reviewer", schemaFile, workdir, contextFiles: [".claude/scratch/rule_consistency/context.md"]}`. Resolve each row through orchestration; never inherit the session model. Then:
+Write the jobs file (`reference/sidecar_dispatch.md` §Procedure *Review panel*), one job per batch: `{label: "<batch>", mandates: ["<batch>"], mustRead: [<must-read entries>], alias: "<registry row>", promptFile: ".claude/scratch/rule_consistency/<batch>.md", tier: "fanout", effort: "<resolved effort>", kind: "reviewer", schemaFile, workdir, contextFiles: [".claude/scratch/rule_consistency/context.md"]}`. Resolve each row through orchestration; never inherit the session model. Then:
 
 ```bash
 python3 .claude/tools/sidecar_fanout.py .claude/scratch/rule_consistency/jobs.json --review --out .claude/scratch/rule_consistency/out --detach
 ```
 
-The fan-out places each batch by the ladder's selection line: a batch it keeps on this session's plan is a printed `NATIVE` Workflow call (issue it), and the `--review-close` call it prints consolidates every batch once they have all ended.
+The fan-out places and closes the batches per `reference/sidecar_dispatch.md` §Procedure *Review panel*; issue the `NATIVE` Workflow call it prints.
 
 ## Step 2: Present grouped by batch
 

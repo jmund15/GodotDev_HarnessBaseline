@@ -27,7 +27,6 @@ Fail posture: process class, never a floor. A failure delivers nothing and block
 it reports the lost delivery once per session through `additionalContext`.
 """
 import datetime
-import glob
 import hashlib
 import json
 import os
@@ -49,6 +48,7 @@ STOP_HEAD = "[amendment] Your parent amended your brief after your last tool cal
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _job_prompt import job_transcript  # noqa: E402
 from _win_path import native_path  # noqa: E402
 
 
@@ -93,32 +93,13 @@ def _prompt_text(record):
     return ""
 
 
-def _job_transcript(payload):
-    agent = str(payload.get("agent_id") or "").strip()
-    if not agent:
-        return payload.get("transcript_path") or ""
-    given = payload.get("agent_transcript_path")
-    if given and os.path.isfile(given):
-        return given
-    parent = str(payload.get("transcript_path") or "")
-    if not parent.endswith(".jsonl"):
-        return ""
-    base = glob.escape(parent[:-len(".jsonl")])
-    name = "agent-%s.jsonl" % glob.escape(agent)
-    for pattern in (os.path.join(base, "subagents", name), os.path.join(base, "subagents", "workflows", "*", name)):
-        hits = glob.glob(pattern)
-        if hits:
-            return hits[0]
-    return ""
-
-
 def job_amend_path(payload):
     """The amendment file the job's own first prompt names, absolute, else None; a transcript-less seat's comes from
     its exported brief (module docstring)."""
     if not payload.get("transcript_path") and not payload.get("agent_id"):
         brief = os.environ.get("CLAUDE_CODE_SIDECAR_PROMPT_FILE")
         return brief + ".amend.md" if brief else None
-    transcript = _job_transcript(payload)
+    transcript = job_transcript(payload)
     if not transcript or not os.path.isfile(transcript):
         return None
     with open(transcript, encoding="utf-8", errors="replace") as fh:

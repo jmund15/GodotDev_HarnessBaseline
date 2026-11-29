@@ -2,10 +2,13 @@
 
     lex(command)               -> [Segment]  each simple command: words, redirects, heredocs, substitutions, the
                                              operator that ends it, its source span
+    parse(command)             -> Parsed(segments, tree)  the same segments and the structure bash gives them: lists,
+                                  and-or chains, pipelines, `&` jobs, `( )`/`{ }` groups, if/while/until/for/case,
+                                  functions; tree None when the command does not parse
     walk(command)              -> (kind, text, [Segment], depth) for the command and every body it runs: `$(...)`,
                                   backticks, `<(...)`, `bash -c`, `eval`, `watch`, `cmd /c`, `pwsh -Command`, and a
                                   heredoc fed to a shell
-    split_at(command, op)      -> [str]  the text cut only at one operator (`|`, `&&`), other operators kept inside
+    simples(node)              -> [Simple]  every simple command of a parsed tree, in source order
     options(args, ...)         -> Options  GNU/git option parsing: bundled and split short flags, a value in the
                                   bundle or the next word, unique long prefixes, `--name=value`, options after
                                   operands, `--`
@@ -27,11 +30,14 @@ from collections import namedtuple
 Word = namedtuple("Word", "value text raw start end")
 Redirect = namedtuple("Redirect", "op target start end")
 Heredoc = namedtuple("Heredoc", "delimiter quoted body start end reader")
-Substitution = namedtuple("Substitution", "body start end")
+# `current`: bash 5.3's `${ cmd; }` and `${| cmd; }`, whose body runs in the parent shell, not a child.
+Substitution = namedtuple("Substitution", "body start end current", defaults=(False,))
 Segment = namedtuple("Segment", "words redirects heredocs substitutions start end op")
+Op = namedtuple("Op", "op start")
 Options = namedtuple("Options", "flags exact values operands")
 
 _BLANKS = " \t\r"
+_CURRENT_OPEN = " \t\n|"  # what may follow `${` in a current-shell substitution
 _OPERATORS = ("&&", "||", "|&", ";;&", ";;", ";&", "|", "&", ";", "(", ")")
 _REDIRECT_OPS = ("&>>", "&>", "<<<", "<<-", "<<", "<>", "<&", ">>", ">&", ">|", "<", ">")
 _WORD_STOP = set(_BLANKS) | set("\n;&|()<>")
@@ -69,11 +75,14 @@ class _Lexer:
         return self.n if j < 0 else j
 
     def _dquote_end(self, i):
-        """Index of the `"` closing a double-quoted span whose text starts at `i`."""
+        """Index of the `"` closing a double-quoted span whose text starts at `i`. A `${...}` in it holds its own quotes
+        (`"${X:-"a"}"` is one span), as `_dquote` reads it."""
         s, n = self.s, self.n
         while i < n and s[i] != '"':
             if s[i] == "\\":
                 i += 2
+            elif s.startswith("${", i):
+                i = self._brace_end(i + 2) + 1
             elif s.startswith("$(", i):
                 i = self._paren_end(i + 2) + 1
             elif s[i] == "`":
@@ -105,6 +114,23 @@ class _Lexer:
                 return i
             i += 1
         return n
+
+    def _brace(self, i, subs, limit=None):
+        """Index of the `}` closing the `${` at `i`, recording in `subs` each body it runs. `${` then whitespace or `|`
+        is bash 5.3's current-shell substitution: its text is one body. Any other `${...}` is a parameter expansion,
+        which runs the bodies in its words (`${X:-$(...)}`). Before 5.3 the same text is a "bad substitution" error,
+        so reading it as a body never hides a real expansion."""
+        s = self.s
+        end = self._brace_end(i + 2)
+        if limit is not None:
+            end = min(end, limit)
+        opener = s[i + 2:i + 3]
+        if opener and opener in _CURRENT_OPEN:
+            start = i + 2 + (opener == "|")
+            subs.append(Substitution(s[start:end], start, end, True))
+        else:
+            self._body_substitutions(i + 2, end, subs)
+        return end
 
     def _paren_end(self, i):
         """Index of the `)` closing a `$(`/`<(`/`>(` whose body starts at `i`. A `)` inside `case ... esac` closes a
@@ -188,7 +214,7 @@ class _Lexer:
                 i = self._substitution(i, value, text, subs)
                 continue
             if s.startswith("${", i):
-                end = self._brace_end(i + 2)
+                end = self._brace(i, subs)
                 value.append(s[i:end + 1])
                 text.append(s[i:end + 1])
                 i = end + 1
@@ -218,14 +244,28 @@ class _Lexer:
         text.append(self.s[i:end])
         return end + 1
 
+    def _dollar_paren(self, i, subs, limit=None):
+        """Index of the last `)` of the `$(...)` or `$((...))` at `i`, recording in `subs` each body it runs. `$((` is
+        an arithmetic expansion, which runs no command, only when its parentheses close as `))`: then only the
+        substitutions inside it are bodies. Bash reads any other `$((` text as a command substitution holding a
+        subshell, and so does this. `limit` bounds a command substitution's body to an enclosing span."""
+        s = self.s
+        if s.startswith("$((", i):
+            close = self._paren_end(i + 3)
+            if s.startswith("))", close) and (limit is None or close < limit):
+                self._body_substitutions(i + 3, close, subs)
+                return close + 1
+        end = self._paren_end(i + 2) if limit is None else min(self._paren_end(i + 2), limit)
+        subs.append(Substitution(s[i + 2:end], i + 2, end))
+        return end
+
     def _substitution(self, i, value, text, subs):
         s = self.s
         if s[i] == "`":
             end = self._backtick_end(i + 1)
             subs.append(Substitution(s[i + 1:end], i + 1, end))
         else:
-            end = self._paren_end(i + 2)
-            subs.append(Substitution(s[i + 2:end], i + 2, end))
+            end = self._dollar_paren(i, subs)
         value.append(s[i:end + 1])
         text.append(s[i:end + 1])
         return end + 1
@@ -245,7 +285,7 @@ class _Lexer:
             elif s.startswith("$(", i) or c == "`":
                 i = self._substitution(i, value, text, subs)
             elif s.startswith("${", i):
-                end = self._brace_end(i + 2)
+                end = self._brace(i, subs)
                 value.append(s[i:end + 1])
                 text.append(s[i:end + 1])
                 i = end + 1
@@ -281,6 +321,7 @@ class _Lexer:
     def run(self):
         s, n = self.s, self.n
         segments, pending = [], []
+        self.stream = []  # the segments and the operators between them, in source order: what `parse` reads
         cur = self._fresh()
         i = 0
         while i < n:
@@ -293,7 +334,7 @@ class _Lexer:
                 j = s.find("\n", i)
                 i = n if j < 0 else j
             elif c == "\n":
-                self._close(segments, cur, "\n")
+                self._close(segments, cur, "\n", i)
                 cur = self._fresh()
                 i = self._heredoc_bodies(i + 1, pending)
             elif c in "<>" and not s.startswith("(", i + 1) or s.startswith("&>", i):
@@ -301,7 +342,7 @@ class _Lexer:
             else:
                 op = next((o for o in _OPERATORS if s.startswith(o, i)), None)
                 if op:
-                    self._close(segments, cur, op)
+                    self._close(segments, cur, op, i)
                     cur = self._fresh()
                     i += len(op)
                     continue
@@ -316,7 +357,7 @@ class _Lexer:
                 cur["words"].append(word)
                 self._span(cur, word.start, word.end)
                 i = end
-        self._close(segments, cur, "")
+        self._close(segments, cur, "", n)
         if pending:
             self._heredoc_bodies(n, pending)
         if self.here:
@@ -380,11 +421,13 @@ class _Lexer:
         cur["start"] = start if cur["start"] is None else cur["start"]
         cur["end"] = end
 
-    @staticmethod
-    def _close(segments, cur, op):
+    def _close(self, segments, cur, op, at):
         if cur["words"] or cur["redirects"]:
             segments.append(Segment(cur["words"], cur["redirects"], cur["heredocs"], cur["subs"],
                                     cur["start"], cur["end"], op))
+            self.stream.append(segments[-1])
+        if op:
+            self.stream.append(Op(op, at))
 
     def _redirect(self, i, start, cur, pending):
         s, n = self.s, self.n
@@ -429,15 +472,16 @@ class _Lexer:
         return i
 
     def _body_substitutions(self, i, end, subs):
-        """An unquoted heredoc body still expands `$(...)` and backticks: each runs, whoever reads the body."""
+        """Each `$(...)` and backtick body in `s[i:end]`, a span the shell expands as a whole (an unquoted heredoc body,
+        a `${...}` expansion): each runs, whoever reads the span."""
         s = self.s
         while i < end:
             if s[i] == "\\":
                 i += 2
             elif s.startswith("$(", i):
-                close = min(self._paren_end(i + 2), end)
-                subs.append(Substitution(s[i + 2:close], i + 2, close))
-                i = close + 1
+                i = self._dollar_paren(i, subs, end) + 1
+            elif s.startswith("${", i) and s[i + 2:i + 3] and s[i + 2] in _CURRENT_OPEN:
+                i = self._brace(i, subs, end) + 1
             elif s[i] == "`":
                 close = min(self._backtick_end(i + 1), end)
                 subs.append(Substitution(s[i + 1:close], i + 1, close))
@@ -453,19 +497,326 @@ def lex(command, kind=None):
     return _Lexer(str(command or ""), pwsh).run()
 
 
-def split_at(command, op):
-    """The source text of `command` cut only after each simple command ended by operator `op` (`"|"`, `"&&"`):
-    the pieces keep every other operator inside them. An operator in quotes or a substitution never cuts."""
-    command = str(command or "")
-    pieces, begin = [], None
-    for seg in lex(command):
-        begin = seg.start if begin is None else begin
-        if seg.op == op:
-            pieces.append(command[begin:seg.end])
-            begin = None
-    if begin is not None:
-        pieces.append(command[begin:])
-    return pieces
+# -- the command's structure -----------------------------------------------------------------------------------------
+# Each node names the shell construct it is; `parse` builds them from the lexer's stream, so a reader of a variable or
+# the shell's directory reads grouping, branching and looping from here, never from a segment's head word.
+CommandList = namedtuple("CommandList", "items")         # [(AndOr, terminator)]: `;`, newline, `&` (a background job)
+AndOr = namedtuple("AndOr", "first rest")                 # Pipeline, [("&&" | "||", Pipeline)]
+Pipeline = namedtuple("Pipeline", "commands negated")     # more than one command: each runs in a subshell
+Simple = namedtuple("Simple", "segment at")               # a simple command: its segment, its first word after reserved ones
+Group = namedtuple("Group", "kind body")                  # "subshell" `( )` or "brace" `{ }`
+If = namedtuple("If", "branches orelse")                  # [(condition, body)], else body or None
+Loop = namedtuple("Loop", "kind head body segments")      # while/until (head: condition), for/select (head: an `(( ))`
+                                                          # header or None); segments: every segment the loop spans
+Case = namedtuple("Case", "subject clauses")              # the `case WORD` segment; [(body, ";;" | ";&" | ";;&" | "")]
+Function = namedtuple("Function", "name body segments")  # runs only when called; `name` is the word it shadows
+Opaque = namedtuple("Opaque", "segments")                 # `(( ))`, `[[ ]]`, `NAME=(...)`: runs here, sets only names it names
+Parsed = namedtuple("Parsed", "segments tree")            # tree None: the command does not parse
+
+_CLOSERS = frozenset(("then", "elif", "else", "fi", "do", "done", "esac", "}"))
+_CASE_ENDS = frozenset((";;", ";&", ";;&"))
+_LIST_ENDS = _CASE_ENDS | {")"}
+
+
+class _Unparsed(Exception):
+    pass
+
+
+class _Parser:
+    """bash's grammar over the lexer's stream, at a cursor: stream item `i`, word `k` of a segment item. A reserved
+    word counts only unquoted and in command position, so `echo }` closes nothing."""
+
+    def __init__(self, stream):
+        self.stream, self.i, self.k = stream, 0, 0
+
+    def peek(self):
+        while self.i < len(self.stream):
+            item = self.stream[self.i]
+            if isinstance(item, Op) or self.k < len(item.words) or (self.k == 0 and not item.words):
+                return item
+            self.i, self.k = self.i + 1, 0
+        return None
+
+    def op(self):
+        item = self.peek()
+        return item.op if isinstance(item, Op) else None
+
+    def take_op(self, *want):
+        if self.op() not in want:
+            raise _Unparsed
+        self.i += 1
+        return self.stream[self.i - 1]
+
+    def word(self):
+        """The unquoted word at the cursor, or None."""
+        item = self.peek()
+        if isinstance(item, Segment) and self.k < len(item.words) and item.words[self.k].raw == item.words[self.k].value:
+            return item.words[self.k].value
+        return None
+
+    def take_word(self, want, last=False):
+        if self.word() != want:
+            raise _Unparsed
+        self.k += 1
+        if last and self.k < len(self.stream[self.i].words):
+            raise _Unparsed  # `fi x`, `done x`: bash reads no word after a closing one
+        return want
+
+    def newlines(self):
+        while self.op() == "\n":
+            self.i += 1
+
+    def span(self, begin):
+        return tuple(item for item in self.stream[begin:self.i + 1] if isinstance(item, Segment))
+
+    def compound_list(self):
+        items = []
+        self.newlines()
+        while True:
+            item = self.peek()
+            if item is None or (isinstance(item, Op) and item.op in _LIST_ENDS) or self.word() in _CLOSERS:
+                return CommandList(items)
+            node = self.and_or()
+            if self.op() not in (";", "\n", "&"):
+                items.append((node, ""))
+                return CommandList(items)
+            items.append((node, self.take_op(";", "\n", "&").op))
+            self.newlines()
+
+    def and_or(self):
+        first, rest = self.pipeline(), []
+        while self.op() in ("&&", "||"):
+            op = self.take_op("&&", "||").op
+            self.newlines()
+            rest.append((op, self.pipeline()))
+        return AndOr(first, rest)
+
+    def pipeline(self):
+        negated = False
+        while self.word() in ("!", "time"):
+            negated ^= self.word() == "!"
+            if self.word() == "time":
+                self.k += 1
+                if self.word() == "-p":
+                    self.k += 1
+            else:
+                self.k += 1
+        commands = [self.command()]
+        while self.op() in ("|", "|&"):
+            self.i += 1
+            self.newlines()
+            commands.append(self.command())
+        return Pipeline(commands, negated)
+
+    def command(self):
+        item, begin = self.peek(), self.i
+        if item is None:
+            raise _Unparsed
+        if isinstance(item, Op):
+            opened = self.take_op("(")
+            nxt = self.peek()
+            if isinstance(nxt, Op) and nxt.op == "(" and nxt.start == opened.start + 1:
+                return self._through_close(begin, 1)  # `((`: an arithmetic command
+            body = self.compound_list()
+            self.take_op(")")
+            return Group("subshell", body)
+        word = self.word()
+        if word == "{":
+            self.k += 1
+            body = self.compound_list()
+            self.take_word("}", last=True)
+            return Group("brace", body)
+        if word == "if":
+            return self._if()
+        if word in ("while", "until"):
+            self.k += 1
+            head = self.compound_list()
+            self.take_word("do")
+            body = self.compound_list()
+            self.take_word("done", last=True)
+            return Loop(word, head, body, self.span(begin))
+        if word in ("for", "select"):
+            return self._for(begin)
+        if word == "case":
+            return self._case(begin)
+        if word == "function":
+            self.k += 1
+            name = self.word()
+            if name is None:
+                raise _Unparsed
+            self.k += 1
+            if self.op() == "(":
+                self.take_op("(")
+                self.take_op(")")
+            return self._function_body(begin, name)
+        if word == "[[":
+            return self._condition(begin)
+        if word in _CLOSERS:
+            raise _Unparsed
+        at = self.k
+        self.i, self.k = self.i + 1, 0
+        nxt = self.peek()
+        if isinstance(nxt, Op) and nxt.op == "(":
+            words = item.words[at:]
+            if len(words) == 1 and self._followed_by(")"):
+                self.take_op("(")
+                self.take_op(")")
+                return self._function_body(begin, words[0].value)
+            if words and words[-1].raw.endswith("=") and nxt.start == words[-1].end:
+                self.i += 1
+                return self._through_close(begin, 1)  # `NAME=(...)`: an array assignment
+            raise _Unparsed
+        return Simple(item, at)
+
+    def _followed_by(self, op):
+        after = self.stream[self.i + 1] if self.i + 1 < len(self.stream) else None
+        return isinstance(after, Op) and after.op == op
+
+    def _through_close(self, begin, depth):
+        """Consume to the `)` that closes `depth` open parentheses; the span is one Opaque command."""
+        while depth:
+            item = self.peek()
+            if item is None:
+                raise _Unparsed
+            if isinstance(item, Op):
+                depth += (item.op == "(") - (item.op == ")")
+                self.i += 1
+            else:
+                self.i, self.k = self.i + 1, 0
+        return Opaque(tuple(x for x in self.stream[begin:self.i] if isinstance(x, Segment)))
+
+    def _condition(self, begin):
+        while True:
+            item = self.peek()
+            if item is None:
+                raise _Unparsed
+            if isinstance(item, Op):
+                self.i += 1
+                continue
+            closes = [j for j in range(self.k, len(item.words)) if item.words[j].raw == "]]"]
+            self.i, self.k = self.i + 1, 0
+            if closes:
+                if closes[0] + 1 < len(item.words):
+                    raise _Unparsed
+                return Opaque(tuple(x for x in self.stream[begin:self.i] if isinstance(x, Segment)))
+
+    def _if(self):
+        self.k += 1
+        branches, orelse = [], None
+        while True:
+            condition = self.compound_list()
+            self.take_word("then")
+            branches.append((condition, self.compound_list()))
+            if self.word() != "elif":
+                break
+            self.k += 1
+        if self.word() == "else":
+            self.k += 1
+            orelse = self.compound_list()
+        self.take_word("fi", last=True)
+        return If(branches, orelse)
+
+    def _for(self, begin):
+        self.k += 1
+        head = None
+        if self.op() == "(":
+            opened = self.take_op("(")
+            nxt = self.peek()
+            if not (isinstance(nxt, Op) and nxt.op == "(" and nxt.start == opened.start + 1):
+                raise _Unparsed
+            head = self._through_close(self.i - 1, 1)
+        else:
+            if self.word() is None:
+                raise _Unparsed
+            self.i, self.k = self.i + 1, 0  # the name, `in` and its words: the rest of this segment
+        if self.op() in (";", "\n"):
+            self.i += 1
+        self.newlines()
+        self.take_word("do")
+        body = self.compound_list()
+        self.take_word("done", last=True)
+        return Loop("for", head, body, self.span(begin))
+
+    def _case(self, begin):
+        subject = self.stream[begin] if isinstance(self.stream[begin], Segment) else None
+        self.k += 1
+        if self.peek() is None or isinstance(self.peek(), Op):
+            raise _Unparsed
+        self.k += 1
+        self.newlines()
+        self.take_word("in")
+        clauses = []
+        while True:
+            self.newlines()
+            if self.word() == "esac":
+                self.take_word("esac", last=True)
+                return Case(subject, clauses)
+            if self.op() == "(":
+                self.i += 1
+            while self.op() != ")":  # the patterns, `|` between them; a pattern's `)` closes no group
+                item = self.peek()
+                if item is None or (isinstance(item, Op) and item.op != "|"):
+                    raise _Unparsed
+                self.i, self.k = self.i + 1, 0
+            self.i += 1
+            body = self.compound_list()
+            if self.op() in _CASE_ENDS:
+                clauses.append((body, self.take_op(*_CASE_ENDS).op))
+                continue
+            clauses.append((body, ""))
+            self.newlines()
+            self.take_word("esac", last=True)
+            return Case(subject, clauses)
+
+    def _function_body(self, begin, name):
+        self.newlines()
+        body = self.command()
+        return Function(name, body, self.span(begin))
+
+
+def parse(command, kind=None):
+    """Parsed(segments, tree) of `command`: `lex`'s segments and the structure the shell gives them (the node types
+    above), or tree None when the command does not parse here, so its reader knows nothing it structures."""
+    pwsh = kind == "pwsh" or (kind is None and isinstance(command, PowerShellText))
+    lexer = _Lexer(str(command or ""), pwsh)
+    segments = lexer.run()
+    parser = _Parser(lexer.stream)
+    try:
+        tree = parser.compound_list()
+        if parser.peek() is not None:
+            raise _Unparsed
+    except (_Unparsed, RecursionError):
+        tree = None
+    return Parsed(segments, tree)
+
+
+# The children of each node type, in source order. A new node type is added here or every reader skips its commands.
+_CHILDREN = {
+    CommandList: lambda node: [item for item, _terminator in node.items],
+    AndOr: lambda node: [node.first] + [pipeline for _op, pipeline in node.rest],
+    Pipeline: lambda node: node.commands,
+    Group: lambda node: [node.body],
+    If: lambda node: [part for branch in node.branches for part in branch]
+                     + ([node.orelse] if node.orelse is not None else []),
+    Loop: lambda node: ([node.head] if node.head is not None else []) + [node.body],
+    Case: lambda node: [body for body, _terminator in node.clauses],
+    Function: lambda node: [node.body],
+    Simple: lambda node: [],
+    Opaque: lambda node: [],
+}
+NODES = tuple(_CHILDREN)  # every node type `parse` builds
+
+
+def nodes(node):
+    """Every node of the parsed `node`, itself first, in source order."""
+    yield node
+    for child in _CHILDREN.get(type(node), lambda _node: [])(node):
+        yield from nodes(child)
+
+
+def simples(node):
+    """Every `Simple` command of the parsed `node`, in source order."""
+    return (each for each in nodes(node) if isinstance(each, Simple))
 
 
 # -- bodies a segment runs ----------------------------------------------------------------------------------------
@@ -493,6 +844,12 @@ def bodies(segment):
                 out.append(("sh", rest[at + 1]))
         elif name == "eval" and rest:
             out.append(("sh", " ".join(rest)))
+        elif name == "trap" and rest:
+            action = rest[1:] if rest[0] == "--" else rest
+            # The action is shell code the shell runs at exit or on a signal; `-l`, `-p`, `-` and an empty action
+            # run nothing.
+            if len(action) > 1 and action[0] and action[0][:1] != "-":
+                out.append(("sh", action[0]))
         elif name == "watch":
             j = 0
             while j < len(rest) and rest[j].startswith("-"):

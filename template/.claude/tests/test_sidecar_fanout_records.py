@@ -223,12 +223,12 @@ case("wake_groups refuses a blank or non-string group",
 case("wake_groups puts every ungrouped job of a declared measurement in one group",
      lambda: sf.wake_groups([{"label": "a", "kind": "author"}, {"label": "b", "kind": "scout"}],
                             measurement="hold vs nocompact") == {"a": "measurement", "b": "measurement"})
-case("wake_groups groups ungrouped lens and reviewer jobs by kind, an author alone and the rest by call",
-     lambda: sf.wake_groups([{"label": "l1", "kind": "lens"}, {"label": "r1", "kind": "reviewer"},
-                             {"label": "s1", "kind": "scout"}, {"label": "w1", "kind": "author"}])
-     == {"l1": "lenses", "r1": "lenses", "s1": "call", "w1": "alone"})
+case("wake_groups groups an ungrouped reviewer by kind, an author alone and the rest by call",
+     lambda: sf.wake_groups([{"label": "r1", "kind": "reviewer"}, {"label": "s1", "kind": "scout"},
+                             {"label": "w1", "kind": "author"}])
+     == {"r1": "lenses", "s1": "call", "w1": "alone"})
 case("a job's own wakeWith name outranks the measurement and kind defaults",
-     lambda: sf.wake_groups([{"label": "a", "kind": "lens", "wakeWith": "solo"}, {"label": "b", "kind": "lens"}],
+     lambda: sf.wake_groups([{"label": "a", "kind": "reviewer", "wakeWith": "solo"}, {"label": "b", "kind": "reviewer"}],
                             measurement="m") == {"a": "solo", "b": "measurement"})
 case("jobs_measurement reads a jobs file's top-level measurement, and None for a bare list or a blank one",
      lambda: [sf.jobs_measurement(_write_spec(spec)) for spec in

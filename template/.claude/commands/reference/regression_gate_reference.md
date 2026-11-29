@@ -27,7 +27,7 @@ Read at `/regression_gate` §Invocation when a run needs one of the flags below,
 
 ## New test folder
 
-A new top-level `Tests/<X>/` folder is renamed under `Logic|Integration|Sanity`, or gated (a filter call in the script + a `suites.X` baseline entry + the guard's `GATED` list), or given an `EXCLUDED` entry with written rationale. Guard `1f` (`test_suite_gate_coverage_guard.py`) enforces this mechanically — an ungated suite is one the three filters never run.
+A new top-level `Tests/<X>/` folder is moved under a folder a gate filter selects, or gated (a filter call in the script + a `suites.X` baseline entry), or given an `adaptation.json` `ungated_test_dirs` entry with written rationale. The static guard `test_suite_gate_coverage_guard.py` (run by `scripts/StaticGuards.ps1`) enforces this mechanically — an ungated suite is one no filter the gate scripts issue selects.
 
 ## Status vocabulary
 

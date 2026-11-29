@@ -19,7 +19,7 @@ Case arms per guard, from `MERGE_PLANTED[<hook>] = {"head": {...}, "offend": {..
     C  the offending content differs from BOTH parents (a conflict resolved to it)      -> deny
     D  the same repo, closed by `git merge --continue`                                  -> deny
 `setup` (optional) plants fixtures the guard reads but does not judge, e.g. the gate filter file
-`test_suite_gate_coverage_guard.py` cross-checks its GATED list against.
+`test_suite_gate_coverage_guard.py` reads its gated prefixes from.
 
 Each guard also gets the must-allow cases of `_must_allow_cases.py` (a merge in a fresh worktree, a
 commit in a fresh clone lacking the gitignored inputs), built from the same spec.
@@ -43,7 +43,7 @@ HOOKS = os.path.join(_REPO, ".claude", "hooks")
 
 
 def _filter_file(*names):
-    """A `.claude/scripts/regression_gate.ps1` declaring the filters a GATED name must match."""
+    """A `.claude/scripts/regression_gate.ps1` declaring the filters the coverage guard reads as gated."""
     return "".join("-Filter \"FullyQualifiedName~Tests.%s\"\n" % n for n in names)
 
 

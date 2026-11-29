@@ -71,7 +71,7 @@ class DispatchFacts(LaunchFixture):
 
     def test_check_latest_shape_rating_and_note(self):
         data = self.work / '.claude'
-        data.mkdir()
+        data.mkdir(exist_ok=True)
         archived = {'shape': 'under', 'shape_model': 'fixture-model', 'shape_profile': 'survey',
                     'shape_rated_at': '2026-01-01T00:00:00Z', 'note': 'older archive'}
         (data / 'orchestration_metrics.jsonl.1').write_text(json.dumps(archived) + '\n', encoding='utf-8')

@@ -219,6 +219,9 @@ then = next((l for l in text.splitlines() if "--review-close" in l), "")
 case("the fan-out prints the exact close call, with the original jobs file and one --workflow-dir slot",
      lambda: "NATIVE 1 on %s: Workflow(" % SESSION in text and "sidecar_fanout.py" in then and "--workflow-dir" in then
      and os.path.basename(jobs) in then and "--review-close" in then and "--detach" not in then)
+case("the close call resolves from any cwd: the tool and the jobs file are absolute",
+     lambda: os.path.isabs(shlex.split(then[then.index("python3"):])[1])
+     and os.path.isabs(shlex.split(then[then.index("python3"):])[2]))
 case("the close call is a valid fan-out call",
      lambda: sf.build_parser().parse_args(shlex.split(then[then.index("python3"):])[2:]
                                           + ["--workflow-dir", "x"]).review_close)

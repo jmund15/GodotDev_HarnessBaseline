@@ -26,6 +26,7 @@ POST_READ = os.path.join(HOOKS, "post_read_dispatch.py")
 SKILL_MD = "C:/repo/.claude/skills/instruction_quality/SKILL.md"
 
 from _claude_scope import harness_tail, in_nested_checkout  # noqa: E402
+from harness_edit_skill_reminder import is_harness_file  # noqa: E402
 
 SID = "hesr0001"
 HARNESS = "C:/repo/.claude/skills/testing/SKILL.md"
@@ -321,6 +322,22 @@ def main():
     cases.append(("that checkout's own .claude/ tail is its harness surface too",
                   harness_tail("C:/repo/.claude/.cache/baseline-worktrees/x/.claude/rules/r.md") == "rules/r.md"))
 
+    # A `.claude` folder inside the outer root's scratch/ or logs/ (a test fixture's fake home) is a record, never doctrine.
+    cases.append(("a fake home's CLAUDE.md under scratch/ is a scratch record, not root doctrine",
+                  harness_tail("C:/repo/.claude/scratch/x/home/.claude/CLAUDE.md") == "scratch/x/home/.claude/CLAUDE.md"))
+    cases.append(("so is a nested .claude under logs/, in any spelling",
+                  harness_tail(r"C:\repo\.CLAUDE\Logs\x\.claude\rules\r.md") == "Logs/x/.claude/rules/r.md"))
+    cases.append(("a scratch fake home's CLAUDE.md is not gated doctrine",
+                  not is_harness_file("C:/repo/.claude/scratch/x/home/.claude/CLAUDE.md")))
+    cases.append(("a worktree's own scratch fake home is a record too",
+                  harness_tail(WT + "/.claude/scratch/x/home/.claude/CLAUDE.md") == "scratch/x/home/.claude/CLAUDE.md"))
+    cases.append(("a fixture tree under tests/ keeps its inner .claude tail",
+                  harness_tail("C:/repo/.claude/tests/fixtures/r1/tree/.claude/hooks/h.py") == "hooks/h.py"))
+    cases.append(("a nested .claude outside scratch/logs still takes the last segment",
+                  harness_tail("C:/repo/.claude/.cache/baseline-repo/.claude/CLAUDE.md") == "CLAUDE.md"))
+    cases.append(("root doctrine and a rules file stay gated",
+                  is_harness_file("C:/repo/.claude/CLAUDE.md") and is_harness_file("C:/repo/.claude/rules/x.md")))
+
     # A cache mirror under .claude/.cache/ is not guidance this session authors.
     got, _ = edit("C:/repo/.claude/.cache/baseline-repo/skills/x/SKILL.md", env, session="hesr0005")
     cases.append(("a .claude/.cache/ mirror file is not gated", got == ALLOW))
@@ -354,6 +371,32 @@ def main():
     cases.append(("build_reminder carries the commit's premises duty to the editor who commits next",
                   "`premises` block" in hook.build_reminder(HARNESS)
                   and "reference/evidence_contract.md" in hook.build_reminder(HARNESS)))
+
+    # A file in another checkout: every path the notice and deny name, and the body the deny embeds, come
+    # from that checkout, never the session project's copy.
+    other = tempfile.mkdtemp(prefix="hesrother_", dir=tmp)
+    iq = os.path.join(other, ".claude", "skills", "instruction_quality")
+    os.makedirs(os.path.join(iq, "reference"))
+    with open(os.path.join(iq, "SKILL.md"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("# Other checkout skill\n")
+    for name in ("principles.md", "skills_and_commands.md"):
+        with open(os.path.join(iq, "reference", name), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("OTHER-CHECKOUT %s\n" % name)
+    os.makedirs(os.path.join(other, ".claude", "commands"))
+    other_file = os.path.join(other, ".claude", "commands", "own.md")
+    with open(other_file, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("# Own\n")
+    other_ref = os.path.join(iq, "reference").replace("\\", "/")
+    notice = hook.advance_notice(other_file)
+    deny = hook.deny_text(other_file)
+    cases.append(("another checkout's edit names that checkout's reference files in the notice",
+                  other_ref + "/skills_and_commands.md" in notice
+                  and other_ref + "/principles.md" in notice))
+    cases.append(("another checkout's edit names and embeds that checkout's reference file in the deny",
+                  other_ref + "/skills_and_commands.md" in deny
+                  and "OTHER-CHECKOUT skills_and_commands.md" in deny))
+    cases.append(("another checkout's build_reminder names that checkout's reference files",
+                  other_ref + "/" in hook.build_reminder(other_file)))
     root = tempfile.mkdtemp(prefix="hesrowner_", dir=tmp)
     os.makedirs(os.path.join(root, "commands"))
     with open(os.path.join(root, "commands", "own.md"), "w", encoding="utf-8", newline="\n") as fh:
