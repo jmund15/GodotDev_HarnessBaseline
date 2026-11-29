@@ -467,6 +467,12 @@ def main():
                   {optional: "pure", agents: "godot"})
     check("a source the OPTIONAL_DATA table lists tolerates its named files absent", got == [], kinds(got))
 
+    restate_proof = ".claude/tests/test_restate_scan.py"
+    restate_fixture = ".claude/tests/fixtures/restate_scan/planted_probe.json"
+    got = planted({restate_proof: "LIVE = 'fixtures/restate_scan/planted_probe.json'\n"}, {restate_proof: "pure"},
+                  extra=(restate_fixture,))
+    check("a proof's optional fixture tree is not a shipped dependency", got == [], kinds(got))
+
     sync_tool = ".claude/tools/vault_sync.py"
     owner_map = ".claude/tools/vault_sync.project.json"
     owner_literal = 'CONFIG = ".claude/tools/vault_sync.project.json"\n'

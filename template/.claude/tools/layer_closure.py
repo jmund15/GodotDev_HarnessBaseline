@@ -95,6 +95,7 @@ OPTIONAL_DATA = {
     ".claude/tests/test_layer_closure.py": ("tests/fixtures/evidence/*",),
     ".claude/tests/test_verify_claims.py": ("tests/fixtures/evidence/p19*", "tests/fixtures/evidence/oracle_labels.json"),
     ".claude/tests/test_dispatch_table_verification.py": ("tests/fixtures/evidence*", "tests/fixtures/stop_audit/review_close_native*", "tests/fixtures/stop_audit/review_fold_native*"),
+    ".claude/tests/test_restate_scan.py": ("tests/fixtures/restate_scan*",),
     ".claude/tools/lens.py": ("commands/agents/*_agents.md",),
     ".claude/tools/lens_briefs.py": ("commands/checklists/*.md",),
     ".claude/tools/mechanism_census.py": ("tools/identity_digests.json", "tools/layer_entries.json"),
