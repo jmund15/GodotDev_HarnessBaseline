@@ -17,7 +17,7 @@ through its superprojects, nearest first (a submodule inside a linked worktree y
 repository-relative paths resolve against. `call_root(payload)` is the harness root a hook call runs in, the root
 its own files and commands resolve against. `repo_arg(argv)` pops a `--repo <path>` pair from an argv list and returns
 that checkout resolved, or None. `nearest_checkout(path)` is the checkout a path lies in, found without git.
-`harness_root(start)` is the harness root a run belongs to (below). CLI: `_checkout_root.py <dir>` prints
+`harness_root(start)` is the harness root a run belongs to and `declares_harness(dir)` the fact it decides on (below). CLI: `_checkout_root.py <dir>` prints
 `linked_main_root` in posix form.
 """
 import os
@@ -184,18 +184,36 @@ def nearest_checkout(path):
         here = parent
 
 
+def declares_harness(found):
+    """True when the `.claude/` below `found` belongs to a harness root, not to a stray tree. A relative `.claude/...`
+    write from a drifted cwd (a job run in `.claude/worktrees/` or `.claude/scratch/x`) leaves a `.claude/` holding only
+    records, which no root carries. A real root is a checkout root (holds `.git`) or the nested root a repo declares
+    by tracking a file under its `.claude/` (the baseline's `template/`). Outside any repository, or when git cannot
+    run, nothing can judge, so the `.claude/` stands. A directory named `.claude` is never a root."""
+    found = Path(found)
+    if found.name == ".claude":
+        return False
+    if (found / ".git").exists():
+        return True
+    try:
+        done = _git_run.run(["ls-files", "--", ".claude"], cwd=str(found), timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return done.returncode != 0 or bool(done.text.strip())
+
+
 def harness_root(start=None):
-    """The harness root a run belongs to: the nearest ancestor of `start` (default: the cwd) that holds `.claude/`,
-    which is the git toplevel in most projects and a directory below it in a nested one (the baseline's own
-    `template/`). The walk stops at the directory holding `.git`, so a `.claude/` above the repository (a user's
-    `~/.claude`) never answers for it; `start` itself when none is found. A shell's cwd drifts into subdirectories,
-    so a tool whose default root is the cwd calls this, never `Path.cwd()`."""
+    """The harness root a run belongs to: the nearest ancestor of `start` (default: the cwd) whose `.claude/` is one
+    (`declares_harness`), which is the git toplevel in most projects and a directory below it in a nested one (the
+    baseline's own `template/`). The walk stops at the directory holding `.git`, so a `.claude/` above the repository
+    (a user's `~/.claude`) never answers for it; `start` itself when none is found. A shell's cwd drifts into
+    subdirectories, so a tool whose default root is the cwd calls this, never `Path.cwd()`."""
     here = Path(start or os.getcwd()).resolve()
     home = Path.home().resolve()
     for found in (here, *here.parents):
         if found == home and found != here:
             break
-        if (found / ".claude").is_dir():
+        if (found / ".claude").is_dir() and declares_harness(found):
             return str(found)
         if (found / ".git").exists():
             break

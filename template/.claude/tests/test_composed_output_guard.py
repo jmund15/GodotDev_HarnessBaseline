@@ -176,6 +176,17 @@ with tempfile.TemporaryDirectory() as raw:
     os.makedirs(os.path.join(composing, ".claude", ".claude", "scratch"), exist_ok=True)
     check("a stray .claude/.claude/ does not stand in for the checkout",
           "block" in (guard.process(ed(os.path.join(composing, ".claude", "settings.json"), "a")) or {}))
+    # A relative `.claude/...` write from a drifted cwd (a job run in `.claude/worktrees/`) leaves a `.claude/`
+    # that holds only records: it is no checkout, so the walk goes on to the composer the checkout holds.
+    os.makedirs(os.path.join(composing, ".claude", "worktrees", ".claude", "scratch", "x"))
+    check("a stray .claude/scratch/x between a worktree path and its checkout does not stand in for it",
+          "block" in (guard.process(ed(os.path.join(composing, ".claude", "worktrees", "wt", ".claude", "settings.json"), "a")) or {}))
+    # The walk ends at the checkout's `.git`: a checkout with no composer is not judged by one above it.
+    inner = os.path.join(composing, "inner")
+    os.makedirs(os.path.join(inner, ".git"))
+    os.makedirs(os.path.join(inner, ".claude", "scratch", "x"))
+    check("a checkout with no composer passes though a directory above it holds one",
+          not guard.process(ed(os.path.join(inner, ".claude", "settings.json"), "a")))
 
 print("\n%d failure(s)" % len(FAILURES) if FAILURES else "\nall ok")
 for f in FAILURES:

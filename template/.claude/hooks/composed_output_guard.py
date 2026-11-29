@@ -95,19 +95,21 @@ def _in_user_claude(path):
 
 
 def _composes(path, tail):
-    """True when the checkout holding `path` (nearest ancestor with a `.claude/`, never a `.claude/` itself) has a
-    composer that lists `tail`."""
+    """True when the checkout holding `path` has a composer that lists `tail`. The checkout's composer is the nearest
+    ancestor's `.claude/tools/baseline_sync.py`, and the walk ends at the directory holding `.git`: a `.claude/`
+    without that file (a relative write from a drifted cwd leaves one holding only records) is passed over, never
+    taken as a checkout with no composer."""
     d = os.path.dirname(os.path.abspath(native_path(path)))
-    while os.path.basename(d) == ".claude" or not os.path.isdir(os.path.join(d, ".claude")):
+    while True:
+        try:
+            with open(os.path.join(d, ".claude", "tools", "baseline_sync.py"), encoding="utf-8", errors="replace") as fh:
+                return '".claude/%s"' % tail in fh.read()
+        except OSError:
+            pass
         up = os.path.dirname(d)
-        if up == d:
+        if up == d or os.path.exists(os.path.join(d, ".git")):
             return False
         d = up
-    try:
-        with open(os.path.join(d, ".claude", "tools", "baseline_sync.py"), encoding="utf-8", errors="replace") as fh:
-            return '".claude/%s"' % tail in fh.read()
-    except OSError:
-        return False
 
 
 def process(payload):

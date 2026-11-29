@@ -91,6 +91,37 @@ class BoundedRunTests(unittest.TestCase):
         self.assertEqual(0, result.returncode)
         self.assertEqual([], [name for name in spawned if "taskkill" in name], "a dead process has no tree to kill")
 
+    @unittest.skipUnless(os.name == "nt", "the pid wait is the Windows teardown")
+    def test_wait_gone_blocks_while_a_process_lives_and_returns_when_it_ends(self):
+        import subprocess
+        proc = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+        try:
+            self.assertEqual({proc.pid}, _bounded_run._wait_gone({proc.pid}, seconds=0.2), "it is alive until stdin closes")
+            proc.stdin.close()
+            self.assertEqual(set(), _bounded_run._wait_gone({proc.pid}))
+        finally:
+            _reap(proc.pid)
+            proc.wait()
+
+    @unittest.skipUnless(os.name == "nt", "the pid wait is the Windows teardown")
+    def test_ending_a_tree_waits_on_every_pid_it_started_including_a_grandchild(self):
+        import subprocess
+        from unittest import mock
+        proc = subprocess.Popen([sys.executable, "-c", HOLDER], stdout=subprocess.PIPE, text=True)
+        grandchild = int(proc.stdout.readline().split()[1])
+        waited = []
+        real = _bounded_run._wait_gone
+        tree = _bounded_run.ProcessTree(proc)
+        try:
+            with mock.patch.object(_bounded_run, "_wait_gone", lambda pids, *a: (waited.append(set(pids)), real(pids, *a))[1]):
+                tree.end()
+        finally:
+            _reap(grandchild)
+            proc.stdout.close()
+        self.assertEqual(1, len(waited))
+        self.assertLessEqual({proc.pid, grandchild}, waited[0], "a pid the end never waits on can still hold its cwd")
+        self.assertFalse(_alive(grandchild))
+
     def test_a_missing_program_raises(self):
         with self.assertRaises(OSError):
             _bounded_run.run_bounded([os.path.join("no", "such", "program")], timeout=5)

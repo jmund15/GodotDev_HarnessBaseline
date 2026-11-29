@@ -64,15 +64,17 @@ ledger_rows() { [ -f "$1" ] && wc -l < "$1" | tr -d ' ' || echo 0; }
 echo "provider usage limit — firing proof"
 
 # --- A: a rejected allowance without a reset timestamp stops the still-retrying child
+# A1 and B1 decide that the watcher ends a child that would run 300 s; the 150 s bound catches only a child left to
+# run out, never a slow machine (a loaded main check took 26 s against an earlier 25 s bound).
 retry_forever() {
   init_line S-A; work_line S-A
   printf '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}\n'
-  local i; for i in $(seq 1 60); do retry_line "$i" 429 S-A; sleep 0.5; done
+  local i; for i in $(seq 1 600); do retry_line "$i" 429 S-A; sleep 0.5; done
   printf '{"type":"result","session_id":"S-A","is_error":false,"result":"never stopped"}\n'
 }
 reset_run ul-a; rm -rf "$SIDECAR_EXHAUSTED_DIR"; SC_STALL_SEC=900
 t0=$(date +%s); sc_run_watched retry_forever "$P" 2>"$TMPD/a.err"; t1=$(date +%s)
-[ "$rc" = 10 ] && [ "${SC_USAGE_LIMITED:-0}" = 1 ] && [ $((t1 - t0)) -lt 25 ] \
+[ "$rc" = 10 ] && [ "${SC_USAGE_LIMITED:-0}" = 1 ] && [ $((t1 - t0)) -lt 150 ] \
   && ok "A1 a rejected allowance stops the child (rc=10 after $((t1 - t0))s)" \
   || bad "A1 a rejected allowance stops the child" "rc=$rc limited=${SC_USAGE_LIMITED:-unset} elapsed=$((t1 - t0))s"
 grep -q '"terminal_reason":"provider-usage-limit"' "$P" && ok "A2 the stream ends on a provider-usage-limit event" \
@@ -172,11 +174,11 @@ terminal_linger() {
   retry_line 1 429 S-B; retry_line 2 429 S-B
   printf '{"type":"assistant","session_id":"S-B","message":{"model":"<synthetic>","content":[{"type":"text","text":"%s"}]}}\n' "You've hit your weekly limit · resets 1pm"
   printf '{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","api_error_status":429,"session_id":"S-B","num_turns":5,"usage":{"input_tokens":7,"output_tokens":3},"result":"%s"}\n' "You've hit your weekly limit · resets 1pm"
-  sleep 60
+  sleep 300
 }
 reset_run ul-b; rm -rf "$SIDECAR_EXHAUSTED_DIR"
 t0=$(date +%s); sc_run_watched terminal_linger "$P" 2>/dev/null; t1=$(date +%s)
-[ "$rc" = 10 ] && [ $((t1 - t0)) -lt 25 ] && ok "B1 the terminal usage-limit result ends a lingering child (rc=10 after $((t1 - t0))s)" \
+[ "$rc" = 10 ] && [ $((t1 - t0)) -lt 150 ] && ok "B1 the terminal usage-limit result ends a lingering child (rc=10 after $((t1 - t0))s)" \
   || bad "B1 the terminal usage-limit result ends a lingering child" "rc=$rc elapsed=$((t1 - t0))s"
 _saved_limited="$SC_USAGE_LIMITED"
 SC_USAGE_LIMITED=0; sc_resume_loop resume_stub "$P" 2>/dev/null; SC_USAGE_LIMITED="$_saved_limited"

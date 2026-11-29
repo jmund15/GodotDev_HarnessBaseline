@@ -9,7 +9,10 @@ the command started ends with it (a Windows Job Object with kill-on-close; a POS
 
   run_bounded(cmd, timeout, cwd=None, env=None)
       -> SimpleNamespace(returncode, stdout, stderr); returncode None when the deadline passed.
-  ProcessTree(proc).end()   ends a Popen and every process it started.
+  ProcessTree(proc).end()   ends a Popen and every process it started, and returns only once each is gone: on
+                            Windows a terminated process still holds its cwd and handles until its teardown
+                            finishes, so a caller that removes the command's directory right after must wait for
+                            the pid to end, not for the kill call to return.
   detach_options(env=None)  Popen keywords for a worker that outlives the hook that starts it: its console shape
                             and its environment (`job_env(env)`, carrying the REAP_JOB_ID reap.py's `queued` reads).
 """
@@ -75,7 +78,9 @@ class ProcessTree:
                 k32.CloseHandle(wintypes.HANDLE(job))
 
     def end(self):
+        gone = {self.proc.pid}
         if os.name == "nt" and self.proc.poll() is None:
+            gone |= _descendants(self.proc.pid)
             # Before the job termination: a grandchild started through Git Bash escapes the job object.
             # An exited process has no tree for taskkill to walk, and the spawn costs 0.3 to 0.5 s per bounded run.
             try:
@@ -85,6 +90,7 @@ class ProcessTree:
                 pass
         if self.job:
             k32, job = self.job
+            gone |= _job_pids(k32, job)
             k32.TerminateJobObject(job, 1)
             k32.CloseHandle(job)
             self.job = None
@@ -99,6 +105,70 @@ class ProcessTree:
             self.proc.wait(timeout=CLEANUP_SECONDS)
         except subprocess.TimeoutExpired:
             pass
+        if os.name == "nt":
+            _wait_gone(gone)
+
+
+def _job_pids(k32, job):
+    """The pids the job holds now (up to 256)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class _PidList(ctypes.Structure):
+        _fields_ = [("assigned", wintypes.DWORD), ("listed", wintypes.DWORD), ("pids", ctypes.c_size_t * 256)]
+    box = _PidList()
+    if not k32.QueryInformationJobObject(job, 3, ctypes.byref(box), ctypes.sizeof(box), None) and not box.listed:
+        return set()
+    return set(box.pids[:box.listed])
+
+
+def _descendants(root_pid):
+    """Windows: the pids below `root_pid` in the process table now, whether or not they joined a job."""
+    import ctypes
+    from ctypes import wintypes
+
+    class _Entry(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD),
+                    ("heap", ctypes.c_size_t), ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
+                    ("parent", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD),
+                    ("exe", ctypes.c_wchar * 260)]
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    snap = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    children = {}
+    entry = _Entry()
+    entry.size = ctypes.sizeof(entry)
+    more = snap and k32.Process32FirstW(wintypes.HANDLE(snap), ctypes.byref(entry))
+    while more:
+        children.setdefault(entry.parent, []).append(entry.pid)
+        more = k32.Process32NextW(wintypes.HANDLE(snap), ctypes.byref(entry))
+    if snap:
+        k32.CloseHandle(wintypes.HANDLE(snap))
+    found, queue = set(), [root_pid]
+    while queue:
+        for pid in children.get(queue.pop(), []):
+            if pid not in found and pid != root_pid:
+                found.add(pid)
+                queue.append(pid)
+    return found
+
+
+def _wait_gone(pids, seconds=CLEANUP_SECONDS):
+    """Windows: block until every pid has ended (its process object signals) or `seconds` pass per pid.
+    Returns the pids still running."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    running = set()
+    for pid in pids:
+        handle = k32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE; absent pid: nothing to wait for
+        if not handle:
+            continue
+        if k32.WaitForSingleObject(wintypes.HANDLE(handle), int(seconds * 1000)) != 0:
+            running.add(pid)
+        k32.CloseHandle(wintypes.HANDLE(handle))
+    return running
 
 
 def _read(fh):

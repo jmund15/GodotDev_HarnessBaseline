@@ -615,15 +615,32 @@ def in_profile(entry: dict, layers: list[str], *, legacy_v1: bool = False) -> bo
     return legacy_v1 and layer not in FULL_LAYERS
 
 
+def _declares_harness(path: Path) -> bool:
+    """True when the `.claude/` below `path` belongs to a project root, not to a stray tree: a relative `.claude/...` write
+    from a drifted cwd leaves a `.claude/` holding only records. A root holds `.git`, or is a nested root its repo
+    declares by tracking a file under its `.claude/`; a directory named `.claude` is never one. Outside any
+    repository, or when git cannot run, nothing can judge, so the `.claude/` stands. `_checkout_root.declares_harness`
+    answers the same for hooks; this engine runs in a checkout that carries `tools/` without `hooks/`, so it keeps its own."""
+    if path.name == ".claude":
+        return False
+    if (path / ".git").exists():
+        return True
+    try:
+        probe = subprocess.run(["git", "ls-files", "--", ".claude"], cwd=path, capture_output=True, text=True)
+    except OSError:
+        return True
+    return probe.returncode != 0 or bool(probe.stdout.strip())
+
+
 def project_root() -> Path:
-    """The nearest directory holding `.claude/`, searched upward from cwd but never above the git
-    top level: an ancestor `.claude/` outside the repository (a home directory has one) is not
+    """The nearest directory whose `.claude/` is a project's (`_declares_harness`), searched upward from cwd but never
+    above the git top level: an ancestor `.claude/` outside the repository (a home directory has one) is not
     this project's."""
     start = Path.cwd().resolve()
     path = start
     top = _UNREAD
     while True:
-        if path.name != ".claude" and (path / ".claude").is_dir():
+        if (path / ".claude").is_dir() and _declares_harness(path):
             return path
         if top is _UNREAD:  # asked only when the walk must leave cwd: a root at cwd needs no bound
             probe = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=start,

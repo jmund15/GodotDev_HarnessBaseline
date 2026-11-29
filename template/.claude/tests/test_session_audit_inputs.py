@@ -531,6 +531,9 @@ class NestedRootTests(DoctrineFixture):
         nested = self.repo / "template"
         self.r.write("template/" + DOCTRINE, "A\n")
         sha = self._commit("nested doctrine")
+        # The fixture commits as objects and leaves the index empty; a checkout's index holds what HEAD does, and a nested
+        # root is the one whose `.claude/` the repo tracks (`_checkout_root.declares_harness`).
+        subprocess.run(["git", "-C", str(self.repo), "read-tree", "HEAD"], check=True, capture_output=True)
         (nested / DOCTRINE).write_bytes(b"A\nedited\n")
         roster = self.root / "roster.json"
         roster.write_text(json.dumps(ROSTER), encoding="utf-8")
