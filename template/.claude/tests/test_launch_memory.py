@@ -675,7 +675,8 @@ exit "$rc"
     else:
         bad("detached codex launch writes 12 to .exit", "launch rc=%r out=%r exit=%r err=%r"
             % (proc.returncode, proc.stdout[-200:], code, err_text[-400:]))
-    if ("WAIT memory headroom for mem-x:" in err_text and "wait bound" in err_text
+    # The first WAIT reading is not required: under load the sampler can take longer than the 2 s bound to start.
+    if ("REFUSED memory headroom for mem-x: wait bound" in err_text
             and "starting claude-code-proxy" not in err_text and not (tmp / "child.txt").exists()):
         ok("the detached wait reaches its bound without starting a child or proxy")
     else:

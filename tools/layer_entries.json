@@ -899,6 +899,7 @@
     ".claude/tests/test_model_registry_for_role.py": "pure",
     ".claude/tests/test_model_registry_ladder_slice.py": "pure",
     ".claude/tests/test_model_registry_launch_fields.py": "pure",
+    ".claude/tests/test_model_registry_local_tier.py": "pure",
     ".claude/tests/test_model_registry_plans.py": "pure",
     ".claude/tests/test_model_registry_rails.py": "pure",
     ".claude/tests/test_model_registry_requests.py": "pure",

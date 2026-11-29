@@ -6107,6 +6107,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_model_registry_local_tier.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_model_registry_plans.py",
       "layer": "pure",
       "sync": "auto"

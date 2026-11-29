@@ -303,7 +303,37 @@ def _read_registry(target):
     except (OSError, ValueError) as exc:
         raise RegistryError(f"registry unreadable at {target}: {exc}")
     _merge_overlay(data, target)
+    _gate_local_tier(data, target)
     return data
+
+
+_TIER_RANK = {"none": 0, "small": 1, "full": 2}
+
+
+def _gate_local_tier(data, target):
+    """Mark a transport unavailable on this machine when its `localTier` outranks the recorded `local_tier`.
+
+    The registry is shared by every workstation; a local transport runs only where the GPU holds its model.
+    An unknown tier (no profile) keeps the registry's status, since only a recorded fact narrows routing."""
+    transports = data.get("transports") if isinstance(data, dict) else None
+    if not isinstance(transports, dict):
+        return
+    gated = {name: cfg for name, cfg in transports.items() if isinstance(cfg, dict) and "localTier" in cfg}
+    if not gated:
+        return
+    for name, cfg in gated.items():
+        if cfg["localTier"] not in _TIER_RANK:
+            raise RegistryError(f"{target}: transport {name} localTier {cfg['localTier']!r} is not one of "
+                                f"{sorted(_TIER_RANK)}")
+    import workstation_profile
+    tier = workstation_profile.local_tier()
+    if tier is None:
+        return
+    for name, cfg in gated.items():
+        if _TIER_RANK[tier] < _TIER_RANK[cfg["localTier"]]:
+            cfg["status"] = {**(cfg.get("status") or {}), "state": "unavailable",
+                             "reason": f"this machine's local_tier is {tier}; transport {name} needs "
+                                       f"{cfg['localTier']} (/workstation_setup records the tier)"}
 
 
 def load(path=None, start=None):
