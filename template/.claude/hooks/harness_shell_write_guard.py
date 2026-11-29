@@ -9,13 +9,15 @@ names the Edit/Write route.
 
 Write forms matched (extracted by `_shell_writes`, which `sidecar_workdir_guard` shares), each on a path `harness_edit_skill_reminder.is_harness_file` governs:
 - shell: `>`/`>>` redirects, `tee`, `sed -i`/`perl -i`, `dd of=`, and `cp`/`mv`/`install` whose
-  destination is governed and whose source is not (a move or copy between governed files authors nothing);
+  destination is governed and whose source is not (a move or copy between governed files authors nothing). A redirected
+  `git show <rev>:<path>` is such a copy when `<path>` is governed; any other git output redirected into a governed file
+  is a write;
 - an interpreter's inline code (heredoc body, `-c`/`-e`/`-Command`): `open(<path>, 'w'|'a'|'x')`,
   `.write_text`/`.write_bytes` on a path literal or a name bound to one, `shutil` copy/move and
   `os.replace`/`os.rename` destinations, Node `writeFile*`, PowerShell `Set-Content`/`Add-Content`/
   `Out-File` and `[IO.File]::Write*`;
 - the PowerShell tool: the same cmdlets, `Copy-Item`/`Move-Item -Destination`, and redirects.
-Reads, mentions in quoted data, git operations and project tools that write their own state pass.
+Reads, mentions in quoted data, git operations with no redirect into a governed file and project tools that write their own state pass.
 Coverage limit: a path computed at run time (joined from parts, read from a file) is not decidable from the
 command text; the commit advisory in `git_guardrails.py` stays the backstop for it.
 
@@ -49,7 +51,7 @@ def written_harness_paths(command, tool, cwd=""):
     governed = set()
     for write in written_targets(command, tool, cwd):
         dest = _governed(write.path, write.base)
-        if not dest or write.verb == "git" or (write.source and _governed(write.source, write.base)):
+        if not dest or (write.source and _governed(write.source, write.base)):
             continue
         governed.add(dest)
     return sorted(governed)

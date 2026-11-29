@@ -25,7 +25,6 @@ const ROW = { add: [], remove: [], overrideMode: 'shape-default', enforcement: '
   mcpServers: ['semantic-search', 'ai-worker'], disclosure: 'full' }
 const P = {
   scout: { ...ROW, kind: 'scout', builtins: ['Read', 'Glob', 'Grep', 'Bash'], agentType: 'lane-survey', tier: 'fanout', guard: 'survey', disclosure: 'full' },
-  lens: { ...ROW, kind: 'lens', builtins: ['Read', 'Glob', 'Grep', 'Bash'], agentType: 'lane-survey', tier: 'fanout', guard: 'survey', disclosure: 'full' },
   reviewer: { ...ROW, kind: 'reviewer', builtins: ['Read', 'Glob', 'Grep', 'Bash'], agentType: 'lane-review', tier: 'executor', guard: 'review' },
   author: { ...ROW, kind: 'author', builtins: ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash'], agentType: 'lane-author', tier: 'executor', guard: 'author' },
   judge: { ...ROW, kind: 'judge', builtins: ['Read', 'Glob', 'Grep', 'Bash'], agentType: 'lane-review', tier: 'executor', guard: 'common' },

@@ -178,13 +178,13 @@ oc_credential() {
   esac
 }
 
+# The row's route, served id and endpoint come from the one registry read every launcher already makes
+# (`sc_load_facts`): resolving the row a second time here answered the same fact in four more processes.
 oc_select_row() {
-  local row meta
-  row="$(python3 "$SC_REGISTRY_CLI" resolve "$SC_MODEL")" || return 2
-  SC_TRANSPORT="$(printf '%s' "$row" | python3 -c 'import json,sys; print(json.load(sys.stdin)["transport"])')"
-  OC_UPSTREAM_MODEL="$(printf '%s' "$row" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("upstreamId") or d["id"])')"
-  meta="$(python3 "$SC_REGISTRY_CLI" transport-meta "$SC_TRANSPORT")" || return 2
-  ZEN_BASE_URL="$(printf '%s' "$meta" | python3 -c 'import json,sys; print(json.load(sys.stdin)["baseUrl"])')"
+  sc_load_facts || { printf '%s\n' "${SC_FACTS_ERROR:-model '$SC_MODEL' does not resolve in the registry}" >&2; return 2; }
+  SC_TRANSPORT="$SC_ROUTE"
+  OC_UPSTREAM_MODEL="$SC_UPSTREAM"
+  ZEN_BASE_URL="$SC_BASE_URL"
   [ "$SC_TRANSPORT" != "go" ] || [ "$SC_CREDENTIAL" != "public" ] || {
     echo "Go needs OPENCODE_API_KEY in $ENV_FILE" >&2; return 3;
   }

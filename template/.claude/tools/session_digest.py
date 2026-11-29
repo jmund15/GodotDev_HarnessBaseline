@@ -25,7 +25,7 @@ import sys as _cli_usage_sys
 from pathlib import Path as _cli_usage_path
 _cli_usage_sys.path.insert(0, str(_cli_usage_path(__file__).resolve().parent))
 from cli_usage import usage
-from model_registry import session_project_roots, session_transcript_hits
+from model_registry import projects_dir as _login_projects_dir, session_project_roots, session_transcript_hits
 import argparse
 import hashlib
 import json
@@ -94,10 +94,8 @@ def is_substantive_owner_prompt(message: dict) -> bool:
 
 def projects_dir(cwd: str) -> Path:
     """The transcript folder for `cwd` under the session's config dir (`CLAUDE_CONFIG_DIR`, a second
-    account's store; default `~/.claude`)."""
-    config = os.environ.get("CLAUDE_CONFIG_DIR")
-    root = Path(os.path.expanduser(config)) if config else Path.home() / ".claude"
-    return root / "projects" / re.sub(r"[^A-Za-z0-9]", "-", cwd)
+    account's store; default `~/.claude`), expanded as a model-registry login is (`%VAR%`, `~`, `/c/`)."""
+    return Path(_login_projects_dir(os.environ.get("CLAUDE_CONFIG_DIR"))) / re.sub(r"[^A-Za-z0-9]", "-", cwd)
 
 
 def project_dirs(cwd: str) -> list[Path]:

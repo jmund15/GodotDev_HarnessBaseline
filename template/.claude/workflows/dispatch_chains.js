@@ -334,7 +334,7 @@ const badJob = allJobs.filter(([, j]) => !j || !j.label || !j.promptPath || !kin
 if (chains.length === 0 || badChain.length > 0 || badJob.length > 0) {
   return {
     error: 'Every chain needs {name, jobs:[...]} and every job needs {label, promptPath, model, kind}; kind must be one of '
-      + '[scout|lens|reviewer|author|judge|gate], resolved by the guard into args.__toolProfiles. Each job needs ' + pinVocab
+      + '[scout|reviewer|author|judge|gate], resolved by the guard into args.__toolProfiles. Each job needs ' + pinVocab
       + '. Write each prompt to a file and pass its path — never inline large prompts into args.',
     badChains: badChain.map(c => (c && c.name) || '(unnamed)'),
     badJobs: badJob.map(([, j]) => (j && j.label) || '(unlabeled)'),
@@ -478,8 +478,13 @@ const SPILL_REL = (typeof A.spillDir === 'string' && A.spillDir.trim()) ? A.spil
 // ENGINE-BLOCK-BEGIN NORMAL_SPILL_DIR
 const NORMAL_SPILL_DIR = SPILL_REL ? SPILL_REL.replace(/\\/g, '/') : null
 // ENGINE-BLOCK-END NORMAL_SPILL_DIR
-if (NORMAL_SPILL_DIR && (/(^|\/)\.\.(\/|$)/.test(NORMAL_SPILL_DIR) || !/^\.claude\/scratch(?:\/|$)/.test(NORMAL_SPILL_DIR))) {
-  return { error: 'dispatch-chains: spillDir must be repository-relative and contained by .claude/scratch/ (for example .claude/scratch/<task>/spill). Received: ' + SPILL_REL }
+// An absolute spillDir is honored verbatim: a review prepared in a worktree is run by a session whose cwd is
+// another checkout, so a relative spillDir would land its files under the wrong root. Either form must stay
+// inside a `.claude/scratch/` and carry no `..` segment.
+const SPILL_ABS = /^([A-Za-z]:)?[\\/]/.test(NORMAL_SPILL_DIR || '')
+if (NORMAL_SPILL_DIR && (/(^|\/)\.\.(\/|$)/.test(NORMAL_SPILL_DIR)
+    || !(SPILL_ABS ? /\/\.claude\/scratch(?:\/|$)/.test(NORMAL_SPILL_DIR) : /^\.claude\/scratch(?:\/|$)/.test(NORMAL_SPILL_DIR)))) {
+  return { error: 'dispatch-chains: spillDir must be repository-relative or absolute and contained by .claude/scratch/ (for example .claude/scratch/<task>/spill). Received: ' + SPILL_REL }
 }
 // ENGINE-BLOCK-BEGIN DIGEST_WORDS
 const DIGEST_WORDS = Number.isFinite(A.spillDigestWords) ? A.spillDigestWords : 200
@@ -491,7 +496,9 @@ const canWrite = (j) => ['Edit', 'Write', 'NotebookEdit'].some(t => hasTool(j, t
 // ENGINE-BLOCK-BEGIN projectRootOf
 const projectRootOf = (a) => repoRootOf(a).replace(/\/\.claude\/worktrees\/[^/]+$/, '')
 // ENGINE-BLOCK-END projectRootOf
-const SPILL_DIR = SPILL_REL && projectRootOf(A) ? projectRootOf(A) + '/' + NORMAL_SPILL_DIR : SPILL_REL
+const SPILL_DIR = !SPILL_REL ? SPILL_REL
+  : SPILL_ABS ? SPILL_REL
+  : projectRootOf(A) ? projectRootOf(A) + '/' + NORMAL_SPILL_DIR : SPILL_REL
 const spills = (j) => !!SPILL_DIR && !j.schema && hasTool(j, 'Write')
 const spillPath = (label) => SPILL_DIR + '/' + String(label).replace(/[^A-Za-z0-9._-]/g, '_') + '.md'
 // A writing job names what it wrote beyond its spec, so review routes those units as design no

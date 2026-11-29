@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Proof for the launch-memory admission guard (tools/launch_memory.py + its two wiring seams).
 
+Case 0 plants /proc/meminfo text and calls the Linux reading in process, so it runs on any host OS;
+on a non-Windows host it is the whole proof, and the Windows-only admission seams below are skipped.
 Cases 1-5 drive the Python owner directly with an injected reader/sleep/log, so a low reading is
 planted rather than waited for (`wait`, the benchmark grid's form). Case 5b drives `check`, the
 sidecar form: one sample, exit 3 with a REFUSED line when either floor is short. Case 6 plants a low
@@ -27,9 +29,6 @@ import time
 from pathlib import Path
 
 import _platform_skip
-
-if sys.platform != "win32":
-    _platform_skip.skip_proof("launch-memory admission", "sampling reads Windows commit memory and its seams need Git Bash")
 
 HERE = Path(__file__).resolve().parent
 CLAUDE = HERE.parent
@@ -82,6 +81,81 @@ def drive(mod, readings, floors, label="cell"):
 
     mod.wait_for_headroom(read, sleeps.append, lines.append, floors, label)
     return state["n"], sleeps, lines
+
+
+# ---- 0. Linux reading: planted /proc/meminfo text, so the case runs on any host OS.
+# MemAvailable 8 GiB, SwapFree 2 GiB, CommitLimit 20 GiB, Committed_AS 3 GiB.
+LINUX_MEMINFO = ("MemTotal:       16777216 kB\n"
+                 "MemFree:         1048576 kB\n"
+                 "MemAvailable:    8388608 kB\n"
+                 "SwapTotal:       2097152 kB\n"
+                 "SwapFree:        2097152 kB\n"
+                 "CommitLimit:    20971520 kB\n"
+                 "Committed_AS:    3145728 kB\n")
+LINUX_CASES = 7
+
+
+def linux_reading(mod, text, mode):
+    """(commit, physical) or the exception the reader raised."""
+    try:
+        return mod.read_linux_snapshot(text, mode)
+    except Exception as exc:
+        return exc
+
+
+mod = load()
+if mod is None or not hasattr(mod, "read_linux_snapshot"):
+    for name in ("Linux physical reading is MemAvailable", "Linux commit floor is free RAM plus swap "
+                 "under heuristic overcommit", "Linux commit floor is CommitLimit minus Committed_AS "
+                 "under strict overcommit", "a commit over the strict limit reads as zero headroom",
+                 "a missing meminfo field raises", "an unparseable meminfo value raises",
+                 "an unknown overcommit mode raises"):
+        bad(name, "launch_memory.read_linux_snapshot is missing")
+else:
+    heuristic = linux_reading(mod, LINUX_MEMINFO, "0")
+    if heuristic == (10.0, 8.0):
+        ok("Linux physical reading is MemAvailable and commit is MemAvailable + SwapFree at mode 0")
+    else:
+        bad("Linux physical reading is MemAvailable", repr(heuristic))
+    if linux_reading(mod, LINUX_MEMINFO, "1") == (10.0, 8.0):
+        ok("always-overcommit (mode 1) reports the same free RAM plus swap as the commit reading")
+    else:
+        bad("mode 1 reading", repr(linux_reading(mod, LINUX_MEMINFO, "1")))
+    strict = linux_reading(mod, LINUX_MEMINFO, "2")
+    if strict == (17.0, 8.0):
+        ok("strict overcommit (mode 2) reports CommitLimit - Committed_AS as commit headroom")
+    else:
+        bad("mode 2 reading", repr(strict))
+    over = LINUX_MEMINFO.replace("Committed_AS:    3145728", "Committed_AS:   23068672")
+    if linux_reading(mod, over, "2") == (0.0, 8.0):
+        ok("a commit charge over the strict limit reads as zero headroom, never negative")
+    else:
+        bad("commit over the strict limit", repr(linux_reading(mod, over, "2")))
+    absent = "\n".join(line for line in LINUX_MEMINFO.splitlines() if not line.startswith("MemAvailable"))
+    result = linux_reading(mod, absent, "0")
+    if isinstance(result, RuntimeError) and "MemAvailable" in str(result):
+        ok("a meminfo with no MemAvailable raises, naming the missing field")
+    else:
+        bad("missing meminfo field", repr(result))
+    broken = LINUX_MEMINFO.replace("MemAvailable:    8388608", "MemAvailable:    plenty")
+    result = linux_reading(mod, broken, "0")
+    if isinstance(result, RuntimeError):
+        ok("an unparseable meminfo value raises instead of reading as headroom")
+    else:
+        bad("unparseable meminfo value", repr(result))
+    result = linux_reading(mod, LINUX_MEMINFO, "7")
+    if isinstance(result, RuntimeError):
+        ok("an unknown overcommit mode raises instead of picking a branch")
+    else:
+        bad("unknown overcommit mode", repr(result))
+
+    if sys.platform != "win32":
+        _platform_skip.skip("launch-memory Windows admission", "needs Win32 sampling and Git Bash")
+        if ran < LINUX_CASES:
+            bad("case coverage", "only %d Linux cases reached an assertion" % ran)
+        print("%d cases, %s" % (ran, "all passed" if not fail else "FAILURES above"))
+        print("PASS test_launch_memory" if not fail else "FAIL test_launch_memory")
+        sys.exit(fail)
 
 
 # ---- 1. sampled wait: repeated low readings, then a clear one

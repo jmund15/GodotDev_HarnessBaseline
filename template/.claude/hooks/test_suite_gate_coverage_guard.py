@@ -1,28 +1,29 @@
 #!/usr/bin/env python3
 """Guard that every runnable test suite is either gated or deliberately excluded.
 
-/regression_gate runs exactly three filters -- `FullyQualifiedName~Tests.{Logic,Integration,Sanity}`.
-A `[TestSuite]` living under any other top-level `Tests/<X>/` name compiles, passes review, and is
-never executed by any gate: green build, green gate, zero coverage. That shape already shipped 37
-never-run Encounter tests (archive/arch_rule_test_namespace_matches_gate_filter.md).
+/regression_gate runs only the `FullyQualifiedName~Tests.<X>` filters its scripts issue. A `[TestSuite]`
+under a top-level directory of the project's tests root (`adaptation.json` `tests_root`) whose namespace
+no filter selects compiles, passes review, and is never executed by any gate: green build, green gate,
+zero coverage.
 
-Two exclusions are deliberate -- Tests/Stress and Tests/ProcGenSim are measurement/simulation
-batteries, not correctness suites, and both blow past the runner's wall-clock cap by construction.
-Until now that exclusion existed only as prose, indistinguishable from an oversight. EXCLUDED below
-is the machine-readable version: a named directory plus the rationale that earned it the pass.
+A directory of measurement or simulation batteries (no per-commit correctness signal, minutes of wall
+time) is a deliberate exclusion. The project names each one with its rationale under `adaptation.json`
+`ungated_test_dirs` ({directory: rationale}), so the exclusion is data a reviewer reads, never an
+oversight; the shared guard carries none of its own, and a name with no written rationale is not one.
 
 Detection follows file-scoped and nested block namespaces and suite attributes on concrete
 classes/records, ignoring comments and string literals. Directory placement alone cannot prove
-coverage. GATED is cross-checked against executable PowerShell filter sources, not documentation.
+coverage. The gated prefixes are read from the executable PowerShell filter sources, never a copied list,
+so a filter the gate drops turns every suite under it ungated.
 
-Escape hatch: add the directory to EXCLUDED with a written rationale (that IS the sanctioned third
-remedy, not a bypass). Blanket-disable with HARNESS_ALLOW_UNGATED_TEST_DIR=1.
+Escape hatch: add the directory to `ungated_test_dirs` with a written rationale (that IS the sanctioned
+third remedy, not a bypass). Blanket-disable with HARNESS_ALLOW_UNGATED_TEST_DIR=1.
 
 Modes:
     test_suite_gate_coverage_guard.py           # scan the tree; exit 1 on any un-accounted suite dir
 
-Not registered in settings.json. Intended consumer is /regression_gate step 1f, alongside
-tool_cascade_audit.py and trail_mutation_seam_guard.py, which invoke the standalone mode.
+Not registered in settings.json. scripts/StaticGuards.ps1 runs the standalone mode before the
+regression gate's build and verify.ps1's suites.
 """
 import os
 import re
@@ -31,27 +32,23 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _checkout_root import repo_arg  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+import adaptation  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 
-TESTS_ROOT = REPO / "Tests"
 
-# Must equal the suite prefixes the gate actually filters on (verified by check_gated_drift).
-GATED = ("Logic", "Integration", "Sanity")
+def tests_root_rel():
+    """The project's tests root, relative to REPO (`adaptation.json` `tests_root`)."""
+    return adaptation.get(REPO / ".claude", "tests_root")
 
-# Directory -> why it is allowed to stay un-gated. An entry without a real rationale is a bug.
-EXCLUDED = {
-    "Stress": (
-        "Trail wall-clock stress battery: measurement scaffolding with zero timing assertions, "
-        "7,200 simulated frames and 20x 300s test timeouts -- it cannot fit run_test_suite.ps1's "
-        "480s cap, so gating it would report STATUS=HANG on healthy code. Run it manually, one "
-        "dimension class at a time, via -Filter \"FullyQualifiedName~Tests.Stress.<Class>\"."
-    ),
-    "ProcGenSim": (
-        "Bulk floor-simulation analytics driven by /procgen_sim: a scenario matrix over seed "
-        "ranges that emits a trend report, not a per-commit correctness signal."
-    ),
-}
+
+def excluded_dirs():
+    """Directory -> rationale for each `<tests root>/<X>/` the project leaves un-gated (`adaptation.json`
+    `ungated_test_dirs`); an entry whose rationale is not a non-empty string is not an exclusion."""
+    rows = adaptation.get(REPO / ".claude", "ungated_test_dirs") or {}
+    return {name: why for name, why in rows.items() if isinstance(why, str) and why.strip()}
+
 
 # The two files that define what the gate actually runs.
 FILTER_SOURCES = (
@@ -146,7 +143,7 @@ def covered_by_filters(qualified_name, filters):
             return True
     if 'Integration' not in filters:
         return False
-    directory = TESTS_ROOT / 'Integration'
+    directory = REPO / tests_root_rel() / 'Integration'
     if not directory.is_dir():
         return False
     # Match Get-IntegrationSegments: direct directories and the first class in
@@ -160,24 +157,18 @@ def covered_by_filters(qualified_name, filters):
 
 
 def find_violations(authored=None):
-    """Return [(kind, name, detail)] -- kind is 'ungated' (suite dir) or 'drift' (stale GATED).
-    `authored` is `_commit_scope.merge_authored`'s answer -- None to judge every suite file. The
-    'drift' arm compares the GATED constant against the gate's own filter text, names no suite
-    path, and stays unscoped: it is a repo-wide invariant, not this commit's content."""
+    """Return [(kind, name, detail)] -- kind is 'ungated' (a suite no gate filter selects) or 'uncovered'
+    (a suite file it could not read). `authored` is `_commit_scope.merge_authored`'s answer -- None to
+    judge every suite file."""
     findings = []
     filters = declared_filters()
-    for name in GATED:
-        if name not in filters:
-            findings.append((
-                "drift", name,
-                "GATED lists it but no `FullyQualifiedName~Tests.%s` filter exists in %s"
-                % (name, " or ".join(rel.as_posix() for rel in FILTER_SOURCES)),
-            ))
-    if not TESTS_ROOT.is_dir():
+    tests_root = REPO / tests_root_rel()
+    if not tests_root.is_dir():
         return findings
-    for directory in sorted(p for p in TESTS_ROOT.iterdir() if p.is_dir()):
+    excluded = excluded_dirs()
+    for directory in sorted(p for p in tests_root.iterdir() if p.is_dir()):
         name = directory.name
-        if name in EXCLUDED:
+        if name in excluded:
             continue
         files = []
         for path in sorted(directory.rglob("*.cs")):
@@ -201,17 +192,19 @@ def report(findings):
         f"[test-suite-gate-coverage-guard] {len(findings)} suite-coverage violation(s):",
         file=sys.stderr,
     )
+    root = tests_root_rel()
     for kind, name, detail in findings:
-        print(f"  {kind}  Tests/{name}  |  {detail}", file=sys.stderr)
+        print(f"  {kind}  {root}/{name}  |  {detail}", file=sys.stderr)
+    gated = ", ".join("Tests." + name for name in sorted(declared_filters())) or "none"
     print(
-        "\nA [TestSuite] under a top-level Tests/<X>/ that the gate does not filter on is compiled, "
-        "reviewed, and never run. Resolve each one of three ways: (1) move it under Tests/Logic, "
-        "Tests/Integration, or Tests/Sanity and rename its namespace to match; (2) gate it -- add "
-        "the filter call to /regression_gate step 3 AND a `suites.<X>` entry to "
-        "Tests/regression_baseline.json AND the name to this script's GATED; (3) if it is "
-        "measurement or simulation scaffolding rather than a correctness suite, add it to EXCLUDED "
-        "with a written rationale. A `drift` finding means GATED no longer matches the filters the "
-        "gate issues -- reconcile the two. Blanket-disable with HARNESS_ALLOW_UNGATED_TEST_DIR=1.",
+        f"\nA [TestSuite] under a top-level {root}/<X>/ whose namespace no gate filter selects is compiled, "
+        f"reviewed, and never run (the gate filters: {gated}). Resolve each one of three ways: (1) move it "
+        "under a gated directory and rename its namespace to match a filter; (2) gate it -- add the filter "
+        f"call to {' or '.join(rel.as_posix() for rel in FILTER_SOURCES)} AND a `suites.<X>` entry to "
+        "Tests/regression_baseline.json; (3) if "
+        "it is measurement or simulation scaffolding rather than a correctness suite, add it to "
+        "adaptation.json `ungated_test_dirs` with a written rationale. Blanket-disable with "
+        "HARNESS_ALLOW_UNGATED_TEST_DIR=1.",
         file=sys.stderr,
     )
 
@@ -222,7 +215,7 @@ def standalone():
         return 0
     findings = find_violations()
     if not findings:
-        excluded = ", ".join(sorted(EXCLUDED))
+        excluded = ", ".join(sorted(excluded_dirs())) or "none"
         print(
             "[test-suite-gate-coverage-guard] OK - every runnable [TestSuite] is under a gated "
             f"prefix; sanctioned exclusions: {excluded}."
@@ -233,11 +226,10 @@ def standalone():
 
 
 def main():
-    global REPO, TESTS_ROOT
+    global REPO
     repo = repo_arg(sys.argv)
     if repo:
         REPO = repo
-        TESTS_ROOT = REPO / "Tests"
     return standalone()
 
 

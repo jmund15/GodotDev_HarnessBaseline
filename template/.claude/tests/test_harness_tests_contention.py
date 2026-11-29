@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -52,41 +53,67 @@ class PlantedRoom:
 
 
 class Contention(unittest.TestCase):
-    def run_all(self, script, durations=None, quiet=True):
-        """`script` is {proof: [(outcome, machine share), ...]}, one entry per attempt. Returns the exit code,
-        each proof's attempts, the planted room and stdout."""
+    @contextlib.contextmanager
+    def _planted(self, script, durations=None, quiet=True, cases=None, inherited=False, env=None,
+                 after_first=None):
+        """`script` is {proof: [(outcome, machine share), ...]}, one entry per attempt. Yields the temp root, each
+        proof's attempts, the planted room and stdout. `cases` gives every selected proof a behavior-case binding.
+        The planted room is the one the runner's own context builds; `inherited` runs the runner on a loaned lane,
+        as every runner inside a proof runs. `env` joins the run's environment and `after_first` runs once the
+        first attempt has started."""
         room, calls = PlantedRoom(quiet), {}
-        real_context = runner._run_context
-
-        def context(*args, **kwargs):
-            ctx = real_context(*args, **kwargs)
-            ctx.room = room
-            return ctx
 
         def proof(path, _timeout=None, _root=None, **_):
             name = os.path.basename(path)
             calls[name] = calls.get(name, 0) + 1
             outcome, room.level = script[name][calls[name] - 1]
+            if after_first and sum(calls.values()) == 1:
+                after_first()
             return outcome
 
-        with tempfile.TemporaryDirectory(prefix="harness-contention-") as tmp:
+        def behavior(_root, paths=None, **_):
+            return {"proofs": [], "cases": {r: list(cases) for r in (paths or [])},
+                    "dependencies": {}, "unresolved": []}
+
+        with tempfile.TemporaryDirectory(prefix="harness-contention-") as tmp, \
+                contextlib.ExitStack() as harness:
             timing = Path(tmp) / "d.json"
             timing.write_text(json.dumps(durations or {}), encoding="utf-8")
-            with patch.object(runner, "EXCLUDED", {}), patch.object(runner, "HEAVY", {}), \
-                    patch.object(runner, "SERIAL", {}), \
-                    patch.object(runner, "STAMP_PATH", str(Path(tmp) / "stamp.json")), \
-                    patch.object(runner, "FLAKY_LOG", str(Path(tmp) / "flaky.jsonl")), \
-                    patch.object(runner, "DURATIONS_PATH", str(timing)), \
-                    patch.object(runner, "discover", return_value=sorted(script)), \
-                    patch.object(runner, "tree_entries", return_value={".claude/tools/subject.py": "v"}), \
-                    patch.object(runner, "_git", return_value="fixture-head"), \
-                    patch.object(runner, "run_proof", side_effect=proof), \
-                    patch.object(runner, "_run_context", side_effect=context), \
-                    patch.dict(os.environ, {"HARNESS_TEST_JOBS": "1", "HARNESS_SLOT_BUDGET": "",
-                                            "HARNESS_SLOT_DIR": str(Path(tmp) / "slots")}), \
-                    contextlib.redirect_stdout(io.StringIO()) as output:
-                code = runner.run_all(tmp)
+            harness.enter_context(patch.object(runner, "EXCLUDED", {}))
+            harness.enter_context(patch.object(runner, "HEAVY", {}))
+            harness.enter_context(patch.object(runner, "SERIAL", {}))
+            harness.enter_context(patch.object(runner, "STAMP_PATH", str(Path(tmp) / "stamp.json")))
+            harness.enter_context(patch.object(runner, "FLAKY_LOG", str(Path(tmp) / "flaky.jsonl")))
+            harness.enter_context(patch.object(runner, "DURATIONS_PATH", str(timing)))
+            harness.enter_context(patch.object(runner, "discover", return_value=sorted(script)))
+            harness.enter_context(patch.object(runner, "tree_entries", return_value={".claude/tools/subject.py": "v"}))
+            harness.enter_context(patch.object(runner, "_git", return_value="fixture-head"))
+            harness.enter_context(patch.object(runner, "run_proof", side_effect=proof))
+            harness.enter_context(patch.object(runner._slot_pool, "Room", return_value=room))
+            harness.enter_context(patch.dict(os.environ, {"HARNESS_TEST_JOBS": "1",
+                                                          "HARNESS_SLOT_BUDGET": "1" if inherited else "",
+                                                          "HARNESS_SLOT_DIR": str(Path(tmp) / "slots"),
+                                                          **(env or {})}))
+            if cases:
+                harness.enter_context(patch.object(runner, "_behavior_plan", side_effect=behavior))
+            output = harness.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            yield tmp, calls, room, output
+
+    def run_all(self, script, durations=None, quiet=True, env=None, after_first=None):
+        """The `--all` path: runs `run_all` over the planted proofs. Returns the exit code, each proof's attempts,
+        the planted room and stdout."""
+        with self._planted(script, durations, quiet, env=env, after_first=after_first) as (tmp, calls, room, output):
+            code = runner.run_all(tmp)
         return code, calls, room, output.getvalue()
+
+    def run_selected(self, script, durations=None, quiet=True, no_retry=(), cases=None, inherited=False):
+        """The close's `_run_selected` options directly: `no_retry` is its `--also` set and `cases` a behavior
+        binding. Returns each proof's final status, its attempts and the planted room."""
+        with self._planted(script, durations, quiet, cases, inherited) as (tmp, calls, room, _):
+            statuses = {}
+            runner._run_selected(sorted(script), False, statuses, options=runner.RunOptions(
+                cache=None, root=tmp, repo=tmp, no_retry=frozenset(no_retry)))
+        return statuses, calls, room
 
     def test_a_timeout_that_repeats_alone_on_a_saturated_machine_is_contended_not_fail(self):
         code, calls, room, out = self.run_all({"test_hang.py": [(TIMEOUT, CROWDED), (TIMEOUT, CROWDED)]})
@@ -96,6 +123,25 @@ class Contention(unittest.TestCase):
         self.assertNotIn("FAIL ", out)
         self.assertEqual(calls["test_hang.py"], 2)
         self.assertEqual(len(room.waits), 1, "the alone retry waits for room once, then runs whatever it finds")
+
+    def test_the_wait_for_room_ends_at_the_run_deadline(self):
+        _, _, room, out = self.run_all({"test_busy.py": [(ASSERT, CROWDED), (ASSERT, CROWDED)]},
+                                       env={"HARNESS_DEADLINE": str(time.time() + 60)})
+        self.assertEqual(len(room.waits), 1, out)
+        self.assertLessEqual(room.waits[0], 60, "the wait is cut to what the deadline leaves, not `_ROOM_WAIT_S`")
+
+    def test_a_deadline_that_passed_during_the_pool_leaves_no_wait_and_skips_the_retry(self):
+        def deadline_passes():
+            os.environ["HARNESS_DEADLINE"] = str(time.time() - 1)
+
+        code, calls, room, out = self.run_all({"test_hang.py": [(TIMEOUT, CROWDED), (TIMEOUT, CROWDED)]},
+                                              env={"HARNESS_DEADLINE": str(time.time() + 3600)},
+                                              after_first=deadline_passes)
+        self.assertEqual(room.waits, [], "no wait runs past the deadline")
+        self.assertEqual(calls["test_hang.py"], 1, "no retry starts past the deadline")
+        self.assertIn("SKIPPED", out)
+        self.assertNotIn("FAIL ", out)
+        self.assertEqual(code, 3, out)
 
     def test_the_same_timeout_with_room_is_fail(self):
         code, calls, room, out = self.run_all({"test_hang.py": [(TIMEOUT, ROOMY), (TIMEOUT, ROOMY)]})
@@ -145,6 +191,45 @@ class Contention(unittest.TestCase):
         self.assertRegex(out, r"CONTENDED [\d.]+s \S*test_b_load\.py")
         self.assertRegex(out, r"FAIL [\d.]+s \S*test_a_real\.py")
         self.assertRegex(out, r"FAIL [\d.]+s \S*test_c_unlucky\.py")
+
+
+    def test_an_also_proof_that_ran_crowded_gets_the_same_alone_retry(self):
+        statuses, calls, room = self.run_selected(
+            {"test_also.py": [(ASSERT, CROWDED), (ASSERT, CROWDED)]},
+            durations={"test_also.py": 2.0}, no_retry=["test_also.py"])
+        self.assertEqual(statuses["test_also.py"], "contended")
+        self.assertEqual(calls["test_also.py"], 2, "a close's --also proof is retried alone when crowded")
+        self.assertEqual(len(room.waits), 1, "the --also retry waits for room like any pool red")
+
+    def test_an_also_proof_with_room_is_not_retried(self):
+        statuses, calls, room = self.run_selected(
+            {"test_also.py": [(ASSERT, ROOMY)]}, durations={"test_also.py": 2.0}, no_retry=["test_also.py"])
+        self.assertEqual(statuses["test_also.py"], "fail")
+        self.assertEqual(calls["test_also.py"], 1, "--also keeps its run-once shape when the machine had room")
+        self.assertEqual(room.waits, [])
+
+    def test_a_behavior_case_proof_that_ran_crowded_gets_the_same_alone_retry(self):
+        statuses, calls, room = self.run_selected(
+            {"test_behavior.py": [(ASSERT, CROWDED), (ASSERT, CROWDED)]},
+            durations={"test_behavior.py": 2.0}, cases=["case-one"])
+        self.assertEqual(statuses["test_behavior.py"], "contended")
+        self.assertEqual(calls["test_behavior.py"], 2, "a behavior-case proof is retried alone when crowded")
+        self.assertEqual(len(room.waits), 1)
+
+    def test_a_runner_inside_a_proof_leaves_the_room_judgement_to_its_parent(self):
+        """A runner on a loaned lane (a proof driving the runner over its fixture) reads the battery's load, never its
+        own: a wait for room spends the parent proof's deadline, and `contended` would replace the fixture's verdict."""
+        statuses, calls, room = self.run_selected({"test_fixture.py": [(ASSERT, CROWDED), (ASSERT, CROWDED)]},
+                                                  durations={"test_fixture.py": 2.0}, inherited=True)
+        self.assertEqual(statuses["test_fixture.py"], "fail")
+        self.assertEqual(room.waits, [], "a nested runner waits for no room")
+
+    def test_a_behavior_case_proof_with_room_is_not_retried(self):
+        statuses, calls, room = self.run_selected(
+            {"test_behavior.py": [(ASSERT, ROOMY)]}, durations={"test_behavior.py": 2.0}, cases=["case-one"])
+        self.assertEqual(statuses["test_behavior.py"], "fail")
+        self.assertEqual(calls["test_behavior.py"], 1, "a behavior-case proof keeps its run-once shape with room")
+        self.assertEqual(room.waits, [])
 
 
 class RoomReading(unittest.TestCase):

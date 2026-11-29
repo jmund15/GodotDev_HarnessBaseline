@@ -19,6 +19,8 @@ written rule, removes real clutter, or cuts measurable navigation cost.
 
 ### stra-layout-hygiene — Tier 1: R1–R5 and R13
 
+tier: fanout
+
 ```text
 You are stra-layout-hygiene. Audit {{PROJECT_NAME}} for mechanical structure-rule violations.
 
@@ -81,6 +83,8 @@ Example:
 ```
 
 ### stra-reference-integrity — Tier 3: R11–R12 and references
+
+tier: fanout
 
 ```text
 You are stra-reference-integrity. Audit {{PROJECT_NAME}} for framework-boundary, registry, and

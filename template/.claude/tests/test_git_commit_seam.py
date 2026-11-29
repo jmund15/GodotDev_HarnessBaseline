@@ -12,6 +12,7 @@ import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks"))
 import _git_commit as gc  # noqa: E402
+import _shell_walk as sw  # noqa: E402
 
 
 def git(repo, *args):
@@ -52,11 +53,15 @@ def _run():
     cases.append(('case_heredoc_and_readonly_mentions_do_not_match',
                   [call.sub for call in found] == ['status']))
 
-    found = gc.git_invocations("cd child; bash -c 'cd inner; git -C leaf -C .. status'; git status", cwd)
+    # A `;`-joined cd moves the shell only into a directory that exists: a missing one fails and leaves it.
+    drift = tempfile.mkdtemp(prefix="gcseam_drift_")
+    _REPOS_TO_CLEAN.append(drift)
+    os.makedirs(os.path.join(drift, 'child', 'inner'))
+    found = gc.git_invocations("cd child; bash -c 'cd inner; git -C leaf -C .. status'; git status", drift)
     cases.append(('case_multiple_dash_C_and_cwd_drift',
-                  [os.path.normpath(call.cwd) for call in found] == [
-                      os.path.normpath(os.path.join(cwd, 'child', 'inner')),
-                      os.path.normpath(os.path.join(cwd, 'child'))]))
+                  [os.path.normpath(call.cwd or '') for call in found] == [
+                      os.path.normpath(os.path.join(drift, 'child', 'inner')),
+                      os.path.normpath(os.path.join(drift, 'child'))]))
 
     found = gc.commit_invocations("cat > m <<'EOF'\ngit commit -am x\nEOF\ngit status", cwd)
     cases.append(("a `git commit` inside a heredoc body is not an invocation", found == []))
@@ -75,6 +80,22 @@ def _run():
 
     found = gc.commit_invocations("HARNESS_ALLOW_X=1 git commit -m x", cwd)
     cases.append(("inline env prefix is captured", found and found[0].inline_env.get("HARNESS_ALLOW_X") == "1"))
+
+    # One program-position reader (`_head`): a `command`/`builtin` prefix runs its operand, so the git call is real.
+    found = gc.git_invocations("command git status", cwd)
+    cases.append(("a `command` prefix runs its operand: the git call is found",
+                  [call.sub for call in found] == ["status"]))
+    found = gc.git_invocations("builtin git status", cwd)
+    cases.append(("a `builtin` prefix runs its operand: the git call is found",
+                  [call.sub for call in found] == ["status"]))
+
+    # One reader for the shell code a command runs (`_shell_lex.bodies`): a trap's action, `watch` and a
+    # PowerShell command string are walked like `eval` and `bash -c`. Their cwd and environment cannot be proved.
+    for command in ("trap 'git commit -m x' EXIT", "trap -- 'git commit -am x' EXIT",
+                    "watch -n 5 git commit -m x", 'pwsh -Command "git commit -m x"'):
+        found = gc.commit_invocations(command, cwd)
+        cases.append(("a commit inside %r is found and opaque" % command.split()[0],
+                      len(found) == 1 and found[0].sub == "commit" and found[0].cwd is None))
 
     found = gc.commit_invocations("git merge feature && git cherry-pick abc123", cwd)
     cases.append(("merge and cherry-pick are commit-like", [f.sub for f in found] == ["merge", "cherry-pick"]))
@@ -97,6 +118,13 @@ def _run():
     found = gc.commit_invocations("git status & git commit -m x", cwd)
     cases.append(("a bare `&` still separates commands", found and found[0].rest == ["-m", "x"]))
 
+    found = gc.commit_invocations("if true; then git commit -m x; fi", cwd)
+    cases.append(("a git call on the same line as `then` is read", len(found) == 1 and found[0].rest == ["-m", "x"]))
+    found = gc.commit_invocations("for i in 1; do git commit -m x; done", cwd)
+    cases.append(("a git call on the same line as `do` is read", len(found) == 1 and found[0].rest == ["-m", "x"]))
+    found = gc.commit_invocations("{ git commit -m x; }", cwd)
+    cases.append(("a git call on the same line as `{` is read", len(found) == 1))
+
     found = gc.commit_invocations('git log --grep="git commit -am"', cwd)
     cases.append(("a quoted mention inside another git command is not a commit", found == []))
 
@@ -118,37 +146,41 @@ def _run():
                   "\\" not in [w for f in gc.commit_invocations("git commit -F m -- a \\\n  b", cwd) for w in f.rest]))
 
     import shlex
+    # A `;`-joined `cd child` moves the shell only where `child` exists.
+    launch_cwd = tempfile.mkdtemp(prefix="gcseam_launch_")
+    _REPOS_TO_CLEAN.append(launch_cwd)
+    os.makedirs(os.path.join(launch_cwd, 'child'))
     launchers = ("bash -c", "sh -c", "bash -lc", "bash -o pipefail -c", "eval")
     for launcher in launchers:
         body = 'cd child; export GIT_INDEX_FILE=alt.index; git -C deeper commit -m x'
-        found = gc.commit_invocations(launcher + ' ' + shlex.quote(body), cwd)
+        found = gc.commit_invocations(launcher + ' ' + shlex.quote(body), launch_cwd)
         cases.append((launcher + ' finds the commit and its body cwd/env',
-                      len(found) == 1 and found[0].cwd == gc.resolve_cd(gc.resolve_cd(cwd, 'child'), 'deeper')
+                      len(found) == 1 and found[0].cwd == sw.resolve_cd(sw.resolve_cd(launch_cwd, 'child'), 'deeper')
                       and found[0].git_env == {'GIT_INDEX_FILE': 'alt.index'}))
         cases.append((launcher + ' read-only body commits nothing',
-                      gc.commit_invocations(launcher + ' ' + shlex.quote('git status --short'), cwd) == []))
-    found = gc.commit_invocations("export GIT_INDEX_FILE=outer; env -u GIT_INDEX_FILE -C child bash -c 'git commit -m x'", cwd)
+                      gc.commit_invocations(launcher + ' ' + shlex.quote('git status --short'), launch_cwd) == []))
+    found = gc.commit_invocations("export GIT_INDEX_FILE=outer; env -u GIT_INDEX_FILE -C child bash -c 'git commit -m x'", launch_cwd)
     cases.append(('env launcher cwd/unset selects the body context',
-                  len(found) == 1 and found[0].cwd == gc.resolve_cd(cwd, 'child')
+                  len(found) == 1 and found[0].cwd == sw.resolve_cd(launch_cwd, 'child')
                   and found[0].git_env == {'GIT_INDEX_FILE': None}))
-    found = gc.commit_invocations("IDX=outer; bash -c 'GIT_INDEX_FILE=$IDX git commit -m x'", cwd)
+    found = gc.commit_invocations("IDX=outer; bash -c 'GIT_INDEX_FILE=$IDX git commit -m x'", launch_cwd)
     cases.append(('a non-exported variable is not inherited by a shell',
                   len(found) == 1 and found[0].git_env == {'GIT_INDEX_FILE': '$IDX'}))
-    found = gc.commit_invocations("export GIT_INDEX_FILE=outer; bash -c 'git commit -m x'", cwd)
+    found = gc.commit_invocations("export GIT_INDEX_FILE=outer; bash -c 'git commit -m x'", launch_cwd)
     cases.append(('a shell body inherits exported git env',
                   len(found) == 1 and found[0].git_env == {'GIT_INDEX_FILE': 'outer'}))
-    found = gc.commit_invocations("GIT_INDEX_FILE=inner bash -c 'git commit -m x'; git commit -m y", cwd)
+    found = gc.commit_invocations("GIT_INDEX_FILE=inner bash -c 'git commit -m x'; git commit -m y", launch_cwd)
     cases.append(('a shell inline env does not leak back to its parent',
                   len(found) == 2 and found[0].git_env == {'GIT_INDEX_FILE': 'inner'} and found[1].git_env == {}))
-    found = gc.commit_invocations("bash -c 'cd child; export GIT_INDEX_FILE=inner'; git commit -m x", cwd)
+    found = gc.commit_invocations("bash -c 'cd child; export GIT_INDEX_FILE=inner'; git commit -m x", launch_cwd)
     cases.append(('a child shell cwd/export does not leak back',
-                  len(found) == 1 and found[0].cwd == cwd and found[0].git_env == {}))
-    found = gc.commit_invocations("eval 'cd child; export GIT_INDEX_FILE=inner'; git commit -m x", cwd)
+                  len(found) == 1 and found[0].cwd == launch_cwd and found[0].git_env == {}))
+    found = gc.commit_invocations("eval 'cd child; export GIT_INDEX_FILE=inner'; git commit -m x", launch_cwd)
     cases.append(('eval cwd/export changes persist in its parent',
-                  len(found) == 1 and found[0].cwd == gc.resolve_cd(cwd, 'child')
+                  len(found) == 1 and found[0].cwd == sw.resolve_cd(launch_cwd, 'child')
                   and found[0].git_env == {'GIT_INDEX_FILE': 'inner'}))
     cases.append(('bash -n body executes no commit',
-                  gc.commit_invocations("bash -nc 'git commit -m x'", cwd) == []))
+                  gc.commit_invocations("bash -nc 'git commit -m x'", launch_cwd) == []))
 
     fold_repo = make_repo()
     for launcher in launchers:
@@ -422,6 +454,28 @@ def _run():
                 gc.run_git(["tag", "-f", "memo-probe"], own)
                 gc.run_git(["tag", "-f", "memo-probe"], own)
         cases.append(("memoized: a command outside the read-only set always runs", spawns(writes) == 2))
+
+        fresh = getattr(gc, "fresh", None)
+        invalidate = getattr(gc, "invalidate", None)
+        if fresh is None or invalidate is None:
+            cases.append(("memoized: _git_commit offers fresh() and invalidate()", False))
+        else:
+            def invalidated():
+                with memoized():
+                    gc.run_git(["rev-parse", "HEAD"], own)
+                    gc.invalidate()
+                    gc.run_git(["rev-parse", "HEAD"], own)
+            cases.append(("memoized: invalidate() drops every answer the block held", spawns(invalidated) == 2))
+
+            def invalidated_nested():
+                with memoized():
+                    gc.run_git(["rev-parse", "HEAD"], own)
+                    with fresh():
+                        gc.run_git(["rev-parse", "HEAD"], own)
+                        gc.invalidate()
+                    gc.run_git(["rev-parse", "HEAD"], own)
+            cases.append(("memoized: invalidate() drops an outer block's answer from inside a fresh() block",
+                          spawns(invalidated_nested) == 3))
 
         def options_first():
             with memoized():

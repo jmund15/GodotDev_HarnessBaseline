@@ -12,11 +12,21 @@ import os
 import pytest
 
 from _hook_call import copy_repo
-from case import bash
+from case import bash, same_state
 from conftest import git, write
 
 CITE = "the owner's explicit go-ahead first"
 LOSS_CITE = "an unsaved edit would be lost"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _read_one_state():
+    """The module's fixtures are read-only (`fixtures`, `sq` and the seeds; a row that changes a repository copies it
+    first), so every row reads the same states: one floor read memo serves the module and a read an earlier row made
+    answers the next, where each row's own decision would spawn it again. The test helpers drop that memo on every
+    `git`/`write`/`copy_repo`, so a row that changes a repository never reads an answer from before its change."""
+    with same_state():
+        yield
 
 
 def _repo(factory, name):
@@ -460,7 +470,8 @@ def test_branch_delete_held_by_origin_head_only(sq_other, command):
 
 def test_branch_delete_holders(tmp_path, sq):
     """sec3: a ref outside the deleted set holding the tip admits the delete; the deny names every unmet
-    branch and the preserve step only where a preserve would help."""
+    branch and the preserve step only where a preserve would help. Each `git` call drops the module memo, so every
+    group below reads the state its own calls made."""
     held = tmp_path / "held"
     copy_repo(sq, held)
     got = bash("git branch -D uniq", held)

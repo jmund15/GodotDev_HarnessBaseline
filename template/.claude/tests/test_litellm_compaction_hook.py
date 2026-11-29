@@ -34,6 +34,19 @@ check(hook.compaction_overrides(QUOTED_EARLIER, "low", "2048"), None,
       "only the newest user turn decides, so an earlier compaction turn does not mark the next request")
 check(hook.compaction_overrides(COMPACT, "", ""), None, "no effort and no budget adds nothing")
 
+import json  # noqa: E402
+
+REAL = json.loads((pathlib.Path(__file__).resolve().parent / "fixtures" / "compaction_hook" / "real_turns.json")
+                  .read_text(encoding="utf-8"))
+REMINDER = {"type": "text", "text": "<system-reminder>\nResult of calling the Read tool:\n1\tline 0 of replay file 1"}
+check(hook.compaction_overrides({"messages": [{"role": "user", "content": "hi"}, {"role": "user", "content": [
+    {"type": "text", "text": REAL["compaction_instruction"]}]}]}, "low", ""),
+      {"chat_template_kwargs": {"reasoning_effort": "low"}, "reasoning_effort": "low"},
+      "the real compaction instruction is recognized")
+check(hook.compaction_overrides({"messages": [{"role": "user", "content": [
+    REMINDER, {"type": "text", "text": REAL["post_compaction_summary"]}]}]}, "low", ""), None,
+      "the first turn after a compaction, whose summary quotes the instruction, keeps the dispatch effort")
+
 import asyncio  # noqa: E402
 import copy  # noqa: E402
 import os  # noqa: E402

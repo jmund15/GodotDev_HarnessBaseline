@@ -1217,6 +1217,108 @@ function Set-RuntimeSlotRunner {
     } catch { }
 }
 
+# ------------------------------------------------------------------ lock families and their holders
+# The locks a suite child queues behind, in the order run_test_suite.ps1 takes them, each with its one reader. A
+# wrapper's `STATUS=LOCK_TIMEOUT ... lock=<family>` operand is one of these keys, so the verdict that reports a
+# starved child names the same family the child waited on. A new lock family is one row here; no probe tells the
+# families apart.
+$script:LockFamilies = [ordered]@{
+    'checkout'      = { param($Repo, $RecordDir, $LaneDir) if ($Repo) { @(Get-CheckoutLockHolders -Repo $Repo -RecordDir $RecordDir) } else { @() } }
+    'machine-slots' = { param($Repo, $RecordDir, $LaneDir) @(Get-MachineLaneHolders -Dir $LaneDir) }
+    'runtime-slots' = { param($Repo, $RecordDir, $LaneDir) @(Get-RuntimeSlotHolders -RecordDir $RecordDir) }
+}
+# A proof plants its own lane pool here; production passes none and the tool resolves its own pool.
+$script:MachineSlotDir = $null
+
+# The machine-lane holders, read by the tool that owns the pool and the note format (tools/machine_slots.py
+# `lane_holders`: its `slot_dir` — an ambient override, then this user's pool — and `_holder_of`). A probe that cannot
+# start the tool names no holder, so the BUSY verdict still prints instead of throwing.
+function Get-MachineLaneHolders {
+    param([string] $Dir = '')
+    Set-StrictMode -Version Latest
+    $tool = Join-Path $PSScriptRoot '../tools/machine_slots.py'
+    $py = Get-Command python3 -ErrorAction SilentlyContinue
+    if (-not $py -or -not (Test-Path -LiteralPath $tool)) { return @() }
+    $argv = @($tool, 'holders', '--json')
+    $pool = if ($Dir) { $Dir } else { $script:MachineSlotDir }
+    if ($pool) { $argv += @('--folder', $pool) }
+    try {
+        $raw = & $py.Source @argv 2>$null
+        if ($LASTEXITCODE -ne 0) { return @() }
+        $rows = @(($raw | Out-String) | ConvertFrom-Json -ErrorAction Stop)
+    } catch { return @() }
+    $out = [System.Collections.Generic.List[object]]::new()
+    foreach ($r in $rows) {
+        if ($null -eq $r -or $r -is [string] -or $null -eq $r.PSObject.Properties['pid']) { continue }
+        $since = $null
+        try { $since = [datetime]::Parse([string] $r.since, [cultureinfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind) } catch { }
+        $out.Add([pscustomobject]@{
+            Kind = 'lane'; Pid = [int] $r.pid; Session = '-'; Since = $since; HeldSec = [int] $r.heldSeconds; Source = 'lane'; Family = 'machine-slots'
+            Label = [string] $r.command
+            Checkout = [string] $r.checkout
+        })
+    }
+    $out.ToArray()
+}
+
+# The runtime slots' live holders: an unreleased record whose recorded pid is alive and carries its start stamp.
+function Get-RuntimeSlotHolders {
+    param([string] $RecordDir = '')
+    Set-StrictMode -Version Latest
+    $dir = Get-RuntimeSlotRecordDir -RecordDir $RecordDir
+    $out = [System.Collections.Generic.List[object]]::new()
+    foreach ($n in 0..($script:RuntimeSlotMax - 1)) {
+        $rec = Read-SlotRecord -RecordDir $dir -Name "slot-$n"
+        if ($null -eq $rec -or $rec -is [string]) { continue }
+        if ($rec.PSObject.Properties['releasedAt'] -and $rec.releasedAt) { continue }
+        if (-not (Test-SlotProcessLive $rec.holderPid $rec.procStart)) { continue }
+        $hp = [int] $rec.holderPid
+        if ($hp -eq $PID) { continue }
+        $held = 0
+        try { $held = [int][math]::Max(0, ((Get-Date).ToUniversalTime() - ([datetime] $rec.acquiredAt).ToUniversalTime()).TotalSeconds) } catch { }
+        $out.Add([pscustomobject]@{ Kind = 'slot'; Pid = $hp; Session = '-'; Since = $rec.acquiredAt; HeldSec = $held
+                                    Label = [string] $rec.label; Source = 'slot'; Family = 'runtime-slots'; Checkout = [string] $rec.checkout })
+    }
+    $out.ToArray()
+}
+
+# The checkout lock's holder record. The gate's own wait enriches this row with the activity registry's kind and
+# session (`Get-CheckoutHolders`); the record alone names the holder.
+function Get-CheckoutLockHolders {
+    param([Parameter(Mandatory)] [string] $Repo, [string] $RecordDir = '')
+    Set-StrictMode -Version Latest
+    $rec = Get-CheckoutHolder -Repo $Repo -RecordDir $RecordDir
+    if (-not $rec) { return @() }
+    $hp = [int] $rec.holderPid
+    $held = 0
+    try { $held = [int][math]::Max(0, ((Get-Date).ToUniversalTime() - ([datetime] $rec.acquiredAt).ToUniversalTime()).TotalSeconds) } catch { }
+    @([pscustomobject]@{ Kind = 'run'; Pid = $hp; Session = [string] $rec.sessionId; Since = $rec.acquiredAt; HeldSec = $held
+                         Label = [string] $rec.label; Source = 'lock'; Family = 'checkout'; Checkout = [string] $rec.checkout })
+}
+
+# Every live holder of the named lock families, one row per process, this process excluded. -Families empty reads
+# every family, which is what an older wrapper's operand-less LOCK_TIMEOUT leaves to the probe.
+function Get-LockHolders {
+    param([string] $Repo = '', [string[]] $Families = @(), [string] $RecordDir = '', [string] $LaneDir = '')
+    Set-StrictMode -Version Latest
+    $want = if ($Families.Count -gt 0) { @($Families) } else { @($script:LockFamilies.Keys) }
+    $seen = @{}
+    $out = [System.Collections.Generic.List[object]]::new()
+    foreach ($fam in $want) {
+        $reader = $script:LockFamilies[$fam]
+        if (-not $reader) { continue }
+        foreach ($h in @(& $reader $Repo $RecordDir $LaneDir)) {
+            # This process excluded, every family: a gate holds its own checkout record while it runs, and a BUSY
+            # verdict that named the gate would tell the operator to wait for the gate to end.
+            if ([int] $h.Pid -eq $PID) { continue }
+            if ($seen.ContainsKey([int] $h.Pid)) { continue }
+            $seen[[int] $h.Pid] = $true
+            $out.Add($h)
+        }
+    }
+    $out.ToArray()
+}
+
 # ------------------------------------------------------------------ probes (hold nothing)
 function Test-RuntimeSlotAvailable {
     param([string] $Repo, [int] $SlotCount = 0, [string[]] $SlotNames = @(), [string] $OverridePath = '')

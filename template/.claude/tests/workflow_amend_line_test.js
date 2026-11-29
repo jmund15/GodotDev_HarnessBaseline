@@ -33,7 +33,7 @@ async function run(engine, args) {
   return { result, prompts }
 }
 
-const jobs = [{ label: 'w', promptPath: 'w.md', kind: 'author' }, { label: 'r', promptPath: 'r.md', kind: 'lens' }]
+const jobs = [{ label: 'w', promptPath: 'w.md', kind: 'author' }, { label: 'r', promptPath: 'r.md', kind: 'scout' }]
   .map(j => ({ ...j, model: 'm-small', effort: 'low' }))
 
 ;(async () => {

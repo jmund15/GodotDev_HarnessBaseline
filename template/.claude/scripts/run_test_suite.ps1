@@ -83,7 +83,11 @@ param(
     # The mode the caller decided (the pool forwards its planner's choice). Unset, the mode is derived from -Filter.
     [ValidateSet('headless', 'windowed')] [string] $RunMode,
     # dotnet test's console verbosity. normal prints a line per test, so a hang names its last test in the batch log.
-    [ValidateSet('quiet', 'minimal', 'normal', 'detailed', 'diagnostic')] [string] $Verbosity = 'quiet'
+    [ValidateSet('quiet', 'minimal', 'normal', 'detailed', 'diagnostic')] [string] $Verbosity = 'quiet',
+    # The lock wait this run spends before LOCK_TIMEOUT; 0 keeps Get-SuiteRunBounds' formula for the longest holder this
+    # run could queue behind. The gate's held children pass its short window: the gate re-derives a starved unit from
+    # prior greens, so a wait past a few minutes buys a starved wave nothing one retry does not.
+    [ValidateRange(0, [int64]::MaxValue)] [int64] $LockWaitMs = 0
 )
 
 . (Join-Path $PSScriptRoot 'WideRunGuard.ps1')
@@ -573,7 +577,7 @@ if ($ReapReport) {
 
 # Acquired BEFORE Clear-TestRunners, so a waiting run never tree-kills a peer's in-flight Godot.
 # An abandoned lock (holder died) is an acquisition; the slot handoff reaps its orphaned tree.
-$bounds = Get-SuiteRunBounds -TimeoutMs $TimeoutMs   # GodotProcess.ps1: shared with the run pool's backstop
+$bounds = Get-SuiteRunBounds -TimeoutMs $TimeoutMs -LockWaitMs $LockWaitMs   # GodotProcess.ps1: shared with the run pool's backstop
 $lockWaitMs = $bounds.LockWaitMs
 $slots = Get-RuntimeSlotCount -Repo $repo -Ceiling $SlotCount
 $lease = $null

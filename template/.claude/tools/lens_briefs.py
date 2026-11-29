@@ -26,8 +26,8 @@ the seat fit, the `kfm` snapshot, the fold snapshot, the briefs and `<run dir>/j
 seat by the ladder's selection line, native on the session's plan through a Workflow call it prints, a sidecar
 elsewhere, then `--review-close` consolidates every seat. A sidecar-routed panel (every review mode, and `explore`) is
 launched by `prepare` itself through `launch_fanout`, the fan-out's own preflight refusing with nothing started;
-`--no-launch` stops after the prep and prints the call as `next:`. The `native` target and `delegate` mode launch
-nothing here. `"target": "native"` is the explicit `review_fanout.js`
+`--no-launch` stops after the prep and prints the call as `next:`. The `native` target launches nothing here.
+`"target": "native"` is the explicit `review_fanout.js`
 engine path: it writes `<run dir>/args.json`, the engine args `Workflow({scriptPath, args: {argsFile}})` expands, and
 every seat pays the session's plan. A registry-less seat (`brief`) is pinned to a registry row like the others, and its
 `tools` (a signed delta such as `+mcp:godot`) rides in the job. Mode `explore` has no Workflow engine: it writes
@@ -38,11 +38,12 @@ the lenses of every transport. Spec keys: `mode` (`explore`, `session-audit`,
 (`{key, mandates?, tier?, effort?, pin?, mustRead?, brief?}`) or `roster` or `lenses`, `pins`,
 `efforts`, `tiers`, `fold`, `subjectFiles`, `seatFiles`, `subjectPlans`, `context`, `task` (default: the session's
 active task record as each seat's acceptance test; `false` opts out),
-`sessionAudit`, `ledger`, `spillDir`, `transcriptDir`, `checker`, `target`, `subs`, `round`, `root`,
+`sessionAudit`, `ledger`, `spillDir`, `transcriptDir`, `checker`, `target`, `subs`, `root`,
 `engine`, `prNum`, `branch`, `session`, `commands`.
 `mode: "delegate"` is the ad-hoc dispatch shape (`commands/delegate.md`): `jobs` in the fan-out's own fields, each
 with its `brief` file and an optional `worktree`; it writes `<run dir>/jobs.json`, makes the worktrees, runs the
-size preflight and prints the launch and return calls (`tools/delegate_prepare.py` owns the spec).
+size preflight, launches the fan-out over that file and prints each job's return call (`--no-launch`: the call as
+`next:`; `tools/delegate_prepare.py` owns the spec).
 A seat with no lens-registry key (the five `/pr_ready` lenses) carries its brief text or file path as
 `brief`. It prints each seat's reading and fit, every dropped mandate with its `coveredBy`, every tier
 the envelope pins and any tier lacking a delivered `for-role` receipt, and the exact next call; it
@@ -163,7 +164,7 @@ import task_record  # noqa: E402  (the session's task record: the acceptance tes
 import review_result  # noqa: E402  (the Read window a must-read brief states)
 import review_snapshot  # noqa: E402  (the one address for reviewed bytes)
 import tool_profiles  # noqa: E402  (the review kind's built-ins)
-from _checkout_root import harness_root  # noqa: E402
+from _checkout_root import harness_root, main_homes  # noqa: E402
 from _git_run import run as _run_git  # noqa: E402
 
 TIERS = list(model_registry.TIER_ORDER) + sorted(model_registry._TIER_ALIASES)
@@ -193,7 +194,7 @@ FLAG_PLACEHOLDERS = {"PR_NUM": "--pr-num", "BRANCH": "--branch"}
 # the native route never pays for the fan-out's process machinery.
 REVIEW_KIND = "reviewer"
 # An explore lens is a survey, not a review: its kind, and no schema — its claims object rides its final message.
-EXPLORE_KIND = "lens"
+EXPLORE_KIND = "scout"
 
 
 @functools.lru_cache(maxsize=None)
@@ -505,13 +506,16 @@ def must_read_list(spec: str, what: str) -> list[str]:
 
 
 def line_count(entry: str) -> int:
-    """The lines the Read tool numbers in a listed file, a final unterminated one included; 0 when the
-    path does not exist, which its seat reports as a `missing` gap."""
+    """The Read-numbered line of a listed file's last line with content; 0 when the path does not exist, which its
+    seat reports as a `missing` gap. Trailing lines holding only whitespace and closing brackets carry nothing to
+    review, so a seat whose last read stops short of them has read the file."""
     path = repo_path(entry)
     if not path.is_file():
         return 0
-    data = path.read_bytes()
-    return data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+    lines = path.read_bytes().split(b"\n")
+    while lines and not lines[-1].strip(b" \t\r])},;"):
+        lines.pop()
+    return len(lines)
 
 
 def must_read_entries(paths: list[str]) -> list[dict]:
@@ -657,9 +661,11 @@ def must_read_section(entries: list[dict]) -> str:
             + "".join(f"- {entry['path']} ({entry['lines']} lines)\n" for entry in entries))
 
 
-def seat_reading(*, key: str, token: str, body: str, context_path: str, entries: list[dict], data: dict) -> dict:
-    """The `dispatch_size` reading of one seat: its brief, its context and every must-read file."""
-    job = {"prompt": body, "model": token, "mustRead": entries}
+def seat_reading(*, key: str, token: str, body: str, context_path: str, entries: list[dict], data: dict,
+                 kind: str = REVIEW_KIND, sidecar: bool = True) -> dict:
+    """The `dispatch_size` reading of one seat: its brief, its context and every must-read file, including `kind`'s
+    harness load on the sidecar or native route."""
+    job = {"prompt": body, "model": token, "mustRead": entries, "kind": kind, "sidecar": sidecar}
     return dispatch_size.dispatch_size({"jobs": [job], "contextPath": str(Path(context_path).resolve())},
                                        REPO, data)["perJob"][0]
 
@@ -668,23 +674,27 @@ def seat_size_line(key: str, seat: dict, brief_bytes: int) -> str:
     """The seat's required reading, printed before any brief is written so a split is planned from sizes."""
     if seat.get("fitError"):
         return f"seat reading: {key}: not sized: {seat['fitError']}"
-    percent = round(100 * seat["residentTokens"] / seat["usable"]) if seat.get("usable") else 0
-    return (f"seat reading: {key}: {seat['residentTokens']} tokens, {percent}% of {seat.get('usable') or 0} usable; "
+    load = seat.get("load") or 0
+    percent = round(100 * (seat["residentTokens"] + load) / seat["usable"]) if seat.get("usable") else 0
+    load_note = f" (plus {load} harness load)" if load else ""
+    return (f"seat reading: {key}: {seat['residentTokens']} tokens{load_note}, {percent}% of {seat.get('usable') or 0} usable; "
             f"brief {brief_bytes:,}B, must-read {seat['bytes'] - brief_bytes:,}B")
 
 
 def seat_overage(*, key: str, token: str, body: str, context_path: str, entries: list[dict],
-                 data: dict, reading: dict | None = None) -> str | None:
+                 data: dict, reading: dict | None = None, kind: str = REVIEW_KIND,
+                 sidecar: bool = True) -> str | None:
     """None when the seat's brief, context and must-read files fit its pin's compaction point, else the refusal
     line naming the overage. `dispatch_size` owns the reading and the fit; a file the body only names is not counted. A must-read path that does not
     exist adds nothing: its seat reports it `missing`. `reading` is a `seat_reading` already computed."""
     seat = reading or seat_reading(key=key, token=token, body=body, context_path=context_path,
-                                   entries=entries, data=data)
+                                   entries=entries, data=data, kind=kind, sidecar=sidecar)
     if seat["fitError"]:
         return f"{key}: {token} {seat['fitError']}"
     if not seat["residentOver"]:
         return None
-    return (f"{key}: {seat['residentTokens']} tokens of brief, context and must-read files on {token} exceed its usable "
+    load_note = f" plus {seat['load']} harness load" if seat.get("load") else ""
+    return (f"{key}: {seat['residentTokens']} tokens of brief, context and must-read files{load_note} on {token} exceed its usable "
             f"window of {seat['usable']} tokens; over by {seat['residentOver']}")
 
 
@@ -807,10 +817,25 @@ PREP_ENGINES = {"session-audit": ".claude/workflows/review_fanout.js",
 PREP_STAGES = {"session-audit": "candidate", "plan-check": "plan-check", "pr-review": "pr-review",
                "design-redteam": "design", "pr-ready": "pr-ready"}
 # The one kind each mode's jobs run as (guards/tool_profiles.json `kinds`; reference/sidecar_dispatch.md
-# §Job kind owns the choice). Explore lenses survey with the registry's doctrine, so they run as `lens`;
+# §Job kind owns the choice). Explore lenses survey and write nothing, so they run as `scout`;
 # every other mode's seats return a verdict on a plan or diff, so they run as `reviewer`.
 MODE_KIND = {mode: "reviewer" for mode in PREP_MODES}
 MODE_KIND["explore"] = EXPLORE_KIND
+
+
+def _session_root() -> Path:
+    """The session's project: the directory the dispatch doctrine gate judges a launch against
+    (`CLAUDE_PROJECT_DIR`, else the harness root), so a launch prepared outside it still runs there."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
+    from _checkout_root import harness_root
+    return Path(os.environ.get("CLAUDE_PROJECT_DIR") or harness_root()).resolve()
+
+
+def _abs(root: Path, path) -> str:
+    """`path`, relative to `root` when it is not absolute, as an absolute POSIX path: a printed call carries no
+    working-directory shadow, so it runs from the session's project and not only from the spec's checkout."""
+    path = Path(path)
+    return (path if path.is_absolute() else Path(root) / path).resolve().as_posix()
 
 
 def _rel(path: Path, root: Path) -> str:
@@ -946,7 +971,9 @@ def _later_round_reads(root: Path, seat: dict, paths: list[str], made: dict,
         rel = _rel(Path(path) if Path(path).is_absolute() else root / path, root)
         blobs = earlier.get(rel, set())
         changed = states.get(rel) == {"ChangedSince"}
-        built = made.get(rel) if changed and len(blobs) == 1 and made[rel]["base"] in blobs else None
+        built = made.get(rel) if changed and len(blobs) == 1 else None
+        if built is not None and built["base"] not in blobs:
+            built = None
         citers_of = _citer_paths(root, rel) if built else None
         if built is None or citers_of is None:
             reads.append(path)
@@ -973,38 +1000,45 @@ _SIDECAR_LEDGER_FLAGS = (("stage", "--ledger-stage"), ("subject", "--ledger-subj
 
 
 def _sidecar_call(root: Path, out: Path, prefix: str, fold: dict | None, ledger: dict) -> list[str]:
-    """The sidecar review launch carrying the same fold and ledger the native args hold."""
-    call = ["python3", ".claude/tools/sidecar_fanout.py", _rel(out / f"jobs_{prefix}.json", root),
-            "--review", "--out-dir", _rel(out, root), "--detach"]
+    """The sidecar review launch carrying the same fold and ledger the native args hold. Every path is absolute:
+    the call runs from the session's project (`_session_root`), not only from the spec's checkout."""
+    tool = Path(__file__).resolve().with_name("sidecar_fanout.py").as_posix()
+    call = ["python3", tool, _abs(root, out / f"jobs_{prefix}.json"),
+            "--review", "--out-dir", _abs(root, out), "--detach"]
     if fold:
         call += ["--fold-alias", str(fold["model"]), "--fold-effort", str(fold["effort"])]
         for subject in fold.get("subjects") or []:
-            call += ["--fold-subject", f"{subject['root']}::{subject['snapshot']}::{','.join(subject['files'])}"]
+            subject_root = _abs(root, subject["root"])
+            files = ",".join(_abs(subject_root, path) for path in subject.get("files") or [])
+            call += ["--fold-subject", f"{subject_root}::{_abs(root, subject['snapshot'])}::{files}"]
     for key, flag in _SIDECAR_LEDGER_FLAGS:
         if ledger.get(key):
-            call += [flag, str(ledger[key])]
+            value = _abs(root, ledger[key]) if key in ("roster", "scopeJson") else str(ledger[key])
+            call += [flag, value]
     if ledger.get("noNewDecision"):
         call.append("--no-new-decision")
     return call
 
 
-def launch_fanout(call: list[str], root: Path) -> int:
+def launch_fanout(call: list[str], cwd: Path) -> int:
     """The one place `prepare` starts a panel: the fan-out call it composed, run in the foreground as its own process
-    (it detaches the seats itself and prints any NATIVE Workflow call). Its exit code is the launch's; a refusal
-    prints before any seat starts."""
+    in `cwd` (it detaches the seats itself and prints any NATIVE Workflow call). Its exit code is the launch's; a
+    refusal prints before any seat starts."""
     return subprocess.run([sys.executable, str(Path(__file__).with_name("sidecar_fanout.py")), *call[2:]],
-                          cwd=str(root)).returncode
+                          cwd=str(cwd)).returncode
 
 
-def _hand_off(call: list[str], root: Path, hold: bool) -> None:
-    """Launch `call`, or with `--no-launch` print it as the `next:` call. Every unmet launch precondition is the
-    fan-out's own refusal (`sidecar_fanout.py` preflight), so a refused call ends this one with its exit code."""
+def _hand_off(call: list[str], hold: bool) -> None:
+    """Launch `call` in the session's project, or with `--no-launch` print it as the `next:` call. Every unmet launch
+    precondition is the fan-out's own refusal (`sidecar_fanout.py` preflight), so a refused call ends this one with
+    its exit code. The doctrine gate reads the launch's working directory, so the call runs where the session loaded
+    its doctrine, never in a checkout whose files it reads."""
     text = " ".join(shlex.quote(part) for part in call)
     if hold:
         print("next: " + text)
         return
     print("launch: " + text, flush=True)
-    code = launch_fanout(call, root)
+    code = launch_fanout(call, _session_root())
     if code:
         sys.exit(code)
 
@@ -1109,17 +1143,6 @@ def _context_text(spec: dict, additions: list[str]) -> str:
     elif isinstance(questions, list):
         lines += ["## Questions"] + [f"- {q}" for q in questions]
     return "\n".join(lines + additions) + "\n"
-
-
-def _later_round_diff(spec: dict, root: Path) -> str:
-    """The change diff between the reviewed copy and the current plan, written for the seat as evidence."""
-    import subprocess
-    shown = spec.get("round") or {}
-    reviewed, current = shown.get("reviewed"), shown.get("current")
-    if not reviewed or not current:
-        return ""
-    run = _run_git(["diff", "--no-index", "--", str(reviewed), str(current)], cwd=str(root))
-    return "## Change since the reviewed copy\n\n```diff\n" + run.stdout.decode("utf-8", errors="replace") + "\n```"
 
 
 def _seat_effort(seat: dict, key: str, alias, kind: str, efforts: dict, measured: bool):
@@ -1315,7 +1338,7 @@ def _receipt_line(spec: dict, pinned: list[str]) -> str:
     """Every tier the envelope pins, and each tier lacking a delivered `for-role` receipt (`model_ladder_gate` owns the credit)."""
     import model_ladder_gate
     session = spec.get("session") or os.environ.get("CLAUDE_CODE_SESSION_ID")
-    credit = model_ladder_gate.ladder_credit(session, root=REPO) if session else None
+    credit = model_ladder_gate.ladder_credit(session, root=_session_root()) if session else None
     missing = [tier for tier in pinned if not (credit and credit.covers(tier))]
     line = "tiers pinned: " + (", ".join(pinned) if pinned else "none")
     if missing:
@@ -1332,8 +1355,12 @@ def _target(spec: dict) -> str:
 
 
 def _refuse_retired_keys(spec: dict) -> None:
-    """Refuse a spec that names the retired `agentType`: the job's `kind` alone sets the agent type, so a
-    spec carrying one is told the replacement instead of having it silently dropped."""
+    """Refuse a spec naming a retired key, with its replacement, instead of silently dropping it: `agentType`
+    (the job's `kind` sets the agent type) and `round` (a later round's change diff is the ledger's `delta.json`)."""
+    if "round" in spec:
+        sys.exit("prepare: the spec names `round`; a later round's change diff is the ledger's `<run dir>/delta.json`, "
+                 "which the seats the ledger keeps read. Drop `round`.")
+
     def named(where: str, obj: dict) -> None:
         if "agentType" in obj:
             sys.exit(f"prepare: {where} names `agentType`; the agent type follows the job's `kind` "
@@ -1356,9 +1383,8 @@ def _refuse_bad_spec(spec: dict, root: Path) -> None:
         sys.exit("prepare: the fold needs `subjectFiles` (or `fold.subjects`)")
     plan = (spec.get("sessionAudit") or {}).get("plan")
     if plan:
-        import session_audit_inputs
-        main = session_audit_inputs.linked_main_root(str(root))
-        if not any((home / plan).is_file() for home in [root] + ([Path(main)] if main else [])):
+        homes = [Path(home) for home in main_homes(str(root), review_snapshot.layout)]
+        if not any((home / plan).is_file() for home in homes):
             sys.exit(f"prepare: sessionAudit.plan {plan} is no file under {root}; omit the key for no plan")
 
 
@@ -1372,7 +1398,7 @@ def prepare_command(argv: list[str]) -> None:
     `prefix`, `topic`, `questions`, `seats`/`roster`/`lenses`, `pins`,
     `efforts`, `tiers`, `fold`, `subjectFiles`, `seatFiles`, `subjectPlans`, `context`, `task` (default: the session's
     active task record as each seat's acceptance test; `false` opts out),
-    `sessionAudit`, `ledger`, `spillDir`, `transcriptDir`, `checker`, `target`, `subs`, `round`, `root`,
+    `sessionAudit`, `ledger`, `spillDir`, `transcriptDir`, `checker`, `target`, `subs`, `root`,
     `prNum`, `branch`, `session`, `commands`."""
     import argparse
     import os
@@ -1390,7 +1416,7 @@ def prepare_command(argv: list[str]) -> None:
     if isinstance(spec, dict) and spec.get("mode") == "delegate":
         import delegate_prepare
         root = Path(spec.get("root") or os.environ.get("CLAUDE_PROJECT_DIR") or harness_root())
-        sys.exit(delegate_prepare.run(spec, a.out, root))
+        sys.exit(delegate_prepare.run(spec, a.out, root, _hand_off, a.no_launch))
     if not isinstance(spec, dict) or spec.get("mode") not in PREP_MODES:
         sys.exit(f"prepare: spec mode must be one of {', '.join(PREP_MODES)}, or delegate")
     if spec["mode"] not in PREP_ENGINES and spec["mode"] != "explore" and not spec.get("engine"):
@@ -1462,9 +1488,6 @@ def prepare_command(argv: list[str]) -> None:
         (out / "delta.json").write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8", newline="\n")
 
     additions = []
-    diff = _later_round_diff(spec, root)
-    if diff:
-        additions.append(diff)
     for command in spec.get("commands") or []:
         import subprocess
         run = subprocess.run(command["argv"], cwd=str(root), capture_output=True, text=True)
@@ -1497,10 +1520,12 @@ def prepare_command(argv: list[str]) -> None:
         print(_receipt_line(spec, _fanout_tiers(written)))
         if spec.get("engine") or spec.get("checker"):
             print("note: explore runs through the fan-out and explore_result.py; the spec's `engine` and `checker` are unused")
-        shown = _rel(jobs_file, root)
-        _hand_off(["python3", ".claude/tools/sidecar_fanout.py", shown, "--detach"], root, a.no_launch)
-        print(f"then: python3 .claude/tools/explore_result.py {shlex.quote(shown)} (add --workflow-dir <transcriptDir> "
-              "for each NATIVE Workflow call the fan-out printed)")
+        shown = _abs(root, jobs_file)
+        _hand_off(["python3", Path(__file__).resolve().with_name("sidecar_fanout.py").as_posix(), shown, "--detach"],
+                  a.no_launch)
+        print(f"then: python3 {Path(__file__).resolve().with_name('explore_result.py').as_posix()} "
+              f"{shlex.quote(shown)} (add --workflow-dir <transcriptDir> for each NATIVE Workflow call the fan-out "
+              "printed)")
         return
 
     fold = None
@@ -1558,7 +1583,7 @@ def prepare_command(argv: list[str]) -> None:
     print(_receipt_line(spec, pinned))
     engine = spec.get("engine") or PREP_ENGINES.get(spec["mode"])
     if _target(spec) == "sidecar":
-        _hand_off(_sidecar_call(root, out, prefix, args.get("fold"), args.get("ledger") or {}), root, a.no_launch)
+        _hand_off(_sidecar_call(root, out, prefix, args.get("fold"), args.get("ledger") or {}), a.no_launch)
         if a.no_launch:
             print("then: the fan-out places each seat by the ladder; it prints a NATIVE Workflow call for the seats it "
                   "keeps on this session's plan (issue it) and the exact `--review-close` call that consolidates "
@@ -1838,10 +1863,12 @@ def build_briefs(a: BriefParams) -> list[dict]:
             path = out / f"{a.prefix}_{k}.md"
             briefs.append((path, body))
             reading = seat_reading(key=k, token=model_overrides.get(k) or a.model, body=body,
-                                   context_path=a.context_path, entries=must, data=data)
+                                   context_path=a.context_path, entries=must, data=data,
+                                   kind=a.kind, sidecar=False)
             readings.append((k, reading, len(body.encode("utf-8"))))
             over.append(seat_overage(key=k, token=model_overrides.get(k) or a.model, body=body,
-                                     context_path=a.context_path, entries=must, data=data, reading=reading))
+                                     context_path=a.context_path, entries=must, data=data, reading=reading,
+                                     kind=a.kind, sidecar=False))
             jobs.append({
                 "label": f"{a.prefix}-{k}",
                 "seat": k,
@@ -1882,11 +1909,12 @@ def build_briefs(a: BriefParams) -> list[dict]:
                 parts.append(preloaded)
         body = "\n".join(parts)
         # Every brief is written only after the whole panel passes.
+        seat_kind = EXPLORE_KIND if a.target == "explore" else REVIEW_KIND
         reading = seat_reading(key=k, token=token, body=body, context_path=a.context_path, entries=must,
-                               data=data)
+                               data=data, kind=seat_kind, sidecar=True)
         readings.append((k, reading, len(body.encode("utf-8"))))
         over.append(seat_overage(key=k, token=token, body=body, context_path=a.context_path, entries=must,
-                                 data=data, reading=reading))
+                                 data=data, reading=reading, kind=seat_kind, sidecar=True))
         if a.target == "explore":
             jobs.append({
                 "label": f"{a.prefix}-{k}",

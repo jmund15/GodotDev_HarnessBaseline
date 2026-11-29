@@ -37,12 +37,12 @@ const claims = [
 ]
 const text = '```claims\n' + claims.map(c => JSON.stringify(c)).join('\n') + '\n```'
 const base = {
-  jobs: [{ label: 'tracer', promptPath: 'brief.md', model: 'test-producer', effort: 'low', kind: 'lens', railTier: 'none' }],
+  jobs: [{ label: 'tracer', promptPath: 'brief.md', model: 'test-producer', effort: 'low', kind: 'scout', railTier: 'none' }],
   __transport: { name: 'test', ids: ['test-producer', 'test-verifier'], efforts: ['none', 'low', 'high'] },
   checker: { model: 'test-verifier', effort: 'low' },
   __returns: { tracer: 'claims' },
   __toolProfiles: { verify: { agentType: 'lane-verify', tier: 'fanout' },
-    tracer: { kind: 'lens', builtins: ['Read', 'Glob', 'Grep'], mcpServers: [], add: [], remove: [], agentType: 'lane-survey', tier: 'fanout', guard: 'survey' } },
+    tracer: { kind: 'scout', builtins: ['Read', 'Glob', 'Grep'], mcpServers: [], add: [], remove: [], agentType: 'lane-survey', tier: 'fanout', guard: 'survey' } },
 }
 const reportPaths = new Set()
 async function check(failure, declared = true) {
@@ -331,7 +331,7 @@ async function pickSpec() {
       ['dispatch', extra => ({ jobs: [{ label: 'j', promptPath: 'brief.md', effort: 'low', kind: 'reviewer' }], ...extra }), /every job/],
       ['review_fanout', extra => ({ agents: [{ key: 'k', promptPath: 'brief.md', effort: 'low', kind: 'reviewer', mustRead: [{ path: 'source.txt', lines: 1 }] }], ...extra }), /every job/],
       ['explore_fanout', extra => ({ lenses: [{ key: 'k', promptPath: 'brief.md', kind: 'reviewer' }], ...extra }), /every job/],
-      ['idea_fanout', extra => ({ generators: [{ key: 'one', instr: 'x', effort: 'low' }, { key: 'two', instr: 'y', model: 'test-producer', effort: 'low' }], contextPrefix: 'ctx', kind: 'lens', __kindProfile: { kind: 'lens', agentType: 'lane-survey', builtins: ['Read', 'Glob', 'Grep'], mcpServers: [] }, ...extra }), /every job/],
+      ['idea_fanout', extra => ({ generators: [{ key: 'one', instr: 'x', effort: 'low' }, { key: 'two', instr: 'y', model: 'test-producer', effort: 'low' }], contextPrefix: 'ctx', kind: 'scout', __kindProfile: { kind: 'scout', agentType: 'lane-survey', builtins: ['Read', 'Glob', 'Grep'], mcpServers: [] }, ...extra }), /every job/],
     ].filter(([name]) => fs.existsSync(path.join(root, '.claude/workflows/' + name + '.js')))) {
       const args = build({ __transport: base.__transport, checker: base.checker })
       const started = []

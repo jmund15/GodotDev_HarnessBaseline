@@ -28,9 +28,18 @@ def check(label, ok, detail=""):
 
 
 def run(ts, times, reused=(), misses=None, head="h"):
+    """A close row: `misses` names a proof's whole-run parts, or a scope-keyed mapping of the parts each scope of
+    it moved for (the runner records a miss per scope, under the cache's own row name)."""
     misses = misses or {}
-    proofs = [{"proof": name, "status": "pass", "run_s": float(s), "reused": False,
-               **({"miss": misses[name]} if name in misses else {})} for name, s in times.items()]
+
+    def miss(name):
+        parts = misses.get(name)
+        if not parts:
+            return {}
+        return {"miss": {name + "::shard=whole/1": parts} if isinstance(parts, list) else parts}
+
+    proofs = [{"proof": name, "status": "pass", "run_s": float(s), "reused": False, **miss(name)}
+              for name, s in times.items()]
     proofs += [{"proof": name, "status": "pass", "run_s": 0.0, "reused": True} for name in reused]
     return {"ts": ts, "mode": "close", "head": head * 40, "proofs": proofs,
             "selected": len(proofs), "reused": len(reused)}
@@ -135,6 +144,19 @@ check("a rerun with no recorded pass is 'no pass'", causes.get("no pass") == (1,
 line = gate_growth.reuse_line(row)
 check("the reuse line leads with the reused count and the largest cause",
       line.startswith("harness_tests: close reuse: 1 of 5 reused; reran for no pass 1 (40s)"), line)
+
+# A miss is recorded per run scope (`harness_tests._scope_name`), so a sharded proof's report names each shard's.
+both = run(8, {"a.py": 10}, misses={"a.py": {"a.py::shard=0/2": ["runner"], "a.py::shard=1/2": ["runner"]}})
+causes = {cause: (n, s) for cause, n, s in gate_growth.reuse_lost(both)}
+check("a proof's scopes that moved for the same part count it once under that part",
+      causes.get("runner") == (1, 10.0), causes)
+split = run(9, {"a.py": 10}, misses={"a.py": {"a.py::shard=0/2": ["static"], "a.py::shard=1/2": ["runner"]}})
+check("a proof whose scopes moved for different parts is 'several'",
+      [cause for cause, _, _ in gate_growth.reuse_lost(split)] == ["several"], gate_growth.reuse_lost(split))
+legacy = run(10, {"a.py": 10})
+legacy["proofs"][0]["miss"] = ["runner"]
+check("a row recorded before a miss carried its scope still reads",
+      [cause for cause, _, _ in gate_growth.reuse_lost(legacy)] == ["runner"], gate_growth.reuse_lost(legacy))
 
 # Inputs by file: a close row's `inputs` ({file: [rerun seconds, reran proofs, readers]}) names the files behind its
 # reruns. The reuse line prints the leading ones; an input that leads two closes running is an open entry.

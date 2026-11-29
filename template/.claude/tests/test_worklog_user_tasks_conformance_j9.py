@@ -53,7 +53,7 @@ class Contracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); tests = root/'Tests/Logic'; tests.mkdir(parents=True)
             suite = tests/'Wrong.cs'
-            with patch.object(coverage, 'REPO', root), patch.object(coverage, 'TESTS_ROOT', root/'Tests'), patch.object(coverage, 'declared_filters', return_value=set(coverage.GATED)):
+            with patch.object(coverage, 'REPO', root), patch.object(coverage, 'declared_filters', return_value={'Logic', 'Integration', 'Sanity'}):
                 suite.write_text('namespace Tests.Uncovered; [GdUnit4.TestSuiteAttribute()] public class Wrong {}')
                 self.assertTrue(coverage.find_violations())
                 suite.write_text('namespace Tests.Integration.Unlisted; [TestSuite] public class Wrong {}')

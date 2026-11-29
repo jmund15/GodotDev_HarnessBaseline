@@ -1,41 +1,9 @@
 {
-  "source": "stream-json system/init events from live sidecar_fanout -P runs, trimmed to type, subtype and tools; deepseek, opencode and codex scout rows recaptured 2026-11-25 with the git server; other scout/lens/reviewer rows captured 2026-11-05 (claude_code_version 2.1.317)",
+  "source": "stream-json system/init events from live sidecar_fanout -P runs, trimmed to type, subtype and tools; deepseek, opencode and codex scout rows recaptured 2026-11-25 with the git server; other scout/reviewer rows captured 2026-11-05 (claude_code_version 2.1.317)",
   "runs": [
     {
       "launcher": "anthropic_secondary_sidecar.sh",
       "kind": "scout",
-      "type": "system",
-      "subtype": "init",
-      "tools": [
-        "Glob",
-        "Grep",
-        "Read",
-        "mcp__ai-worker__check_local_queue",
-        "mcp__ai-worker__extract_session_chat",
-        "mcp__ai-worker__get_stats",
-        "mcp__ai-worker__list_models",
-        "mcp__ai-worker__read_files",
-        "mcp__ai-worker__read_web",
-        "mcp__ai-worker__write_doc",
-        "mcp__git__git_blame",
-        "mcp__git__git_branch",
-        "mcp__git__git_diff",
-        "mcp__git__git_for_each_ref",
-        "mcp__git__git_grep",
-        "mcp__git__git_log",
-        "mcp__git__git_ls_files",
-        "mcp__git__git_merge_base",
-        "mcp__git__git_rev_list",
-        "mcp__git__git_rev_parse",
-        "mcp__git__git_show",
-        "mcp__git__git_status",
-        "mcp__plugin_semantic-search_semantic-search__search"
-      ],
-      "stale": "every public kind holds Bash (2026-11-25); the anthropic-secondary plan was out of quota at recapture, so this row predates the grant"
-    },
-    {
-      "launcher": "anthropic_secondary_sidecar.sh",
-      "kind": "lens",
       "type": "system",
       "subtype": "init",
       "tools": [

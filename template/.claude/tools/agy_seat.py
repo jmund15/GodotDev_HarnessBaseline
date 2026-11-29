@@ -2,13 +2,13 @@
 """Every Antigravity-CLI-specific decision of the `antigravity` sidecar seat, so the launcher stays on the
 shared seams and each decision is tested in process.
 
-    agy_seat.py granted --resolved <csv> [--disallowed <csv>]   the kind's built-ins the seat serves, less -x
-    agy_seat.py servers --profile <tool profile JSON>           the read-only servers the kind's profile lists
-    agy_seat.py settings --builtins <csv> [--servers <csv>]     the run's --settings JSON
-    agy_seat.py allowed --builtins <csv> [--servers <csv>]      agy tool names the granted built-ins map to
-    agy_seat.py run --stream <file> [--servers <csv>] -- <agy argv>...   spawn agy, tee its stream, live-stop
-    agy_seat.py parse --stream <file> --model <id> --rc <n> --allowed <csv> --root <dir>
-                      [--add-dir <dir>]... [--schema <file>]    the result envelope, as one JSON line
+    agy_seat.py plan [--resolved <csv>] [--disallowed <csv>] [--profile <JSON>]
+                                                                every agy fact one launch reads, as a fact block
+    agy_seat.py run --stream <file> --result-grace <sec> [--servers <csv>] -- <agy argv>...
+                                                                spawn agy, tee its stream, live-stop
+    agy_seat.py parse --stream <file> --model <id> --rc <n> --root <dir> [--resolved <csv>]
+                      [--disallowed <csv>] [--servers <csv>] [--add-dir <dir>]... [--schema <file>]
+                                                                the result envelope, as one JSON line
 
 agy's `--settings` deny rules reach only its file, command, URL and MCP tools (the GOVERNED families);
 a browser, schedule, message or subagent tool runs whatever they say. `run` therefore stops the CLI
@@ -18,9 +18,11 @@ spawns the installed binary unchanged and reads only its stdout; nothing here to
 import argparse
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "lib"))
@@ -59,6 +61,12 @@ FAMILIES = {
 FAMILY_RULES = ("read_file(*)", "write_file(*)", "command(*)", "read_url(*)")
 ALWAYS_DENY = ("execute_url(*)",)
 STOPPED_RC = 86
+# agy wrote its terminal error step and then stayed alive past the launcher's result grace; `run` ended
+# its tree. The launcher reports this as its own child-failure code 1, like any other non-0/1 child status.
+ERRORED_RC = 87
+# How long agy's stdout may stay open after agy itself exits. A process agy started inherits the pipe, so
+# agy's exit alone does not close it and an EOF-only read would wait for that descendant's whole run.
+PIPE_DRAIN_SEC = 2.0
 
 
 def _builtins(csv):
@@ -115,9 +123,66 @@ def allowed(builtins, servers=READ_ONLY_SERVERS):
     return names
 
 
-def _step(event):
+def seat_profile(profile):
+    """The kind's profile with agy's drops recorded: a kind's own MCP registrations never reach agy, so the
+    record names what was dropped (`toolProfile.seatDropped`) and the profile itself lists no server."""
+    out = dict(profile)
+    out["seatDropped"] = {"mcpServers": out.get("mcpServers") or [], "tools": []}
+    out["mcpServers"] = []
+    out["mcpRegistrations"] = {}
+    return out
+
+
+def plan(bin_path, resolved=None, disallowed="", profile=None):
+    """Every agy fact one launch reads, as a `NAME=value` block a launcher sources: the binary, the servers
+    the kind may call, the run's settings and the record's tool profile. `--check` parses no kind, so it
+    passes neither and reads the binary alone. The allowed tool names are not a fact: `parse` computes
+    them from the same `resolved` list, so one map answers both the run's live stop and its audit."""
+    servers = granted_servers((profile or {}).get("mcpServers") or [])
+    facts = {"SC_BIN": bin_path}
+    if resolved is not None:
+        facts["AG_SETTINGS_JSON"] = json.dumps(
+            settings(granted(_builtins(resolved), _builtins(disallowed)), servers))
+    if profile is not None:
+        facts["AG_SERVERS"] = ",".join(servers)
+        facts["SC_TOOL_PROFILE"] = json.dumps(seat_profile(profile))
+    return facts
+
+
+def _step_update(event):
     step = event.get("step_update") if isinstance(event, dict) else None
-    return step if isinstance(step, dict) and step.get("step_type") == "tool" else None
+    return step if isinstance(step, dict) else None
+
+
+def _step(event):
+    step = _step_update(event)
+    return step if step and step.get("step_type") == "tool" else None
+
+
+def _is_error_step(step):
+    """agy's own report that the agent ended without an answer. Captured runs (2026-11-28) write it after
+    the last work step; the result row follows only when the CLI reaches its own exit, and a CLI that
+    stays silent after it never emits the EOF a reader waits for."""
+    return isinstance(step, dict) and step.get("step_type") == "error_message" and step.get("state") == "DONE"
+
+
+def terminal_error(line):
+    """`_is_error_step` for one raw stream line, as `run` reads lines while they arrive."""
+    try:
+        return _is_error_step(_step_update(json.loads(line)))
+    except ValueError:
+        return False
+
+
+def mcp_call(tool, servers=READ_ONLY_SERVERS):
+    """(`call_mcp_tool`, server) for a tool agy names `mcp_<server>_<tool>`, else (tool, None). The server is read
+    against the named servers, longest first, since a server name can hold `_` or `-`; an unknown server keeps the
+    whole name, which is no governed tool, so it stops."""
+    if isinstance(tool, str) and tool.startswith("mcp_"):
+        for server in sorted(set(servers) | set(READ_ONLY_SERVERS), key=len, reverse=True):
+            if tool.startswith("mcp_%s_" % server):
+                return "call_mcp_tool", server
+    return tool, None
 
 
 def ungoverned_start(line, servers=READ_ONLY_SERVERS):
@@ -131,11 +196,11 @@ def ungoverned_start(line, servers=READ_ONLY_SERVERS):
         return None
     if not step or step.get("state") != "ACTIVE":
         return None
-    name = step.get("tool_name")
+    name, named_server = mcp_call(step.get("tool_name"), servers)
     if name not in GOVERNED:
         return name or "?"
     if name in MCP:
-        server = ((step.get("tool_info") or {}).get("parameters") or {}).get("ServerName")
+        server = named_server or ((step.get("tool_info") or {}).get("parameters") or {}).get("ServerName")
         if server is None and name == "list_resources":
             return None
         if server not in servers:
@@ -161,23 +226,73 @@ def _stamped(raw):
     return (json.dumps(row) + "\n").encode("utf-8")
 
 
-def run(stream_path, argv, stdin=None, servers=READ_ONLY_SERVERS):
+def run(stream_path, argv, stdin=None, servers=READ_ONLY_SERVERS, result_grace=None):
     """Spawn `argv` (the agy binary and its flags), pass stdin through, write each stdout line to
-    `stream_path`, and stop the process tree at the first ungoverned tool start. Returns (rc, stopped tool).
-    agy's rows carry no time, so each JSON row is written with a `timestamp` for the watcher's progress reading."""
+    `stream_path`, and end the run at the first of: an ungoverned tool start (returns its name), agy's
+    terminal error step followed by `result_grace` seconds without a line (ERRORED_RC), or agy's own
+    exit. Returns (rc, stopped tool).
+
+    The read runs in a thread so the loop can end on the process's exit and on the terminal error step,
+    not only on EOF: a process agy started inherits its stdout, so agy's own exit does not close the
+    pipe, and a CLI that writes its error step and then goes quiet writes no EOF at all. Reading on the
+    pipe alone waited 88 minutes on the captured 2026-11-28 run and wrote no record.
+    `result_grace` is the launcher's shared result grace (sidecar_common.sh SC_RESULT_GRACE_SEC): the
+    time agy's own result row still has to land after the error step. None leaves the error step to
+    agy's own exit. agy's rows carry no time, so each JSON row is written with a `timestamp` for the
+    watcher's progress reading."""
     proc = subprocess.Popen(argv, stdin=stdin, stdout=subprocess.PIPE)
     stopped = None
+    errored = False
+    rows = queue.Queue()
+
+    def pump():
+        try:
+            for raw in proc.stdout:
+                rows.put(raw)
+        finally:
+            rows.put(None)
+
+    threading.Thread(target=pump, daemon=True).start()
+    error_until = None   # set by the terminal error step; agy's own result row still gets this long to land
+    drain_until = None   # set at agy's exit: a process it started may hold the pipe open
     with open(stream_path, "wb") as out:
-        for raw in proc.stdout:
+        while True:
+            try:
+                raw = rows.get(timeout=0.25)
+            except queue.Empty:
+                now = time.monotonic()
+                if error_until is not None and now >= error_until:
+                    errored = True
+                    _kill_tree(proc)
+                    break
+                if drain_until is None and proc.poll() is not None:
+                    drain_until = now + PIPE_DRAIN_SEC
+                if drain_until is not None and now >= drain_until:
+                    break
+                continue
+            if raw is None:
+                break
             out.write(_stamped(raw))
             out.flush()
-            stopped = ungoverned_start(raw.decode("utf-8", "replace"), servers)
+            line = raw.decode("utf-8", "replace")
+            stopped = ungoverned_start(line, servers)
             if stopped:
                 _kill_tree(proc)
                 break
-    proc.stdout.close()
-    rc = proc.wait()
-    return (STOPPED_RC if stopped else rc), stopped
+            if result_grace is not None:
+                # The bound is SILENCE after the error step, not the step alone: a line that follows
+                # proves agy is still reporting, and its result row must get to land.
+                if error_until is not None or terminal_error(line):
+                    error_until = time.monotonic() + float(result_grace)
+    try:
+        rc = proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        rc = ERRORED_RC
+    if stopped:
+        return STOPPED_RC, stopped
+    if errored:
+        return ERRORED_RC, None
+    return rc, None
 
 
 def _norm(path):
@@ -235,7 +350,9 @@ def parse(text, model, rc, allowed_names, roots, schema=None):
     events = _events(text)
     init = next((e.get("init") for e in events if e.get("event") == "init"), None) or {}
     conversation = next((e.get("conversation_id") for e in events if e.get("event") == "init"), None)
-    result = next((e.get("result") for e in reversed(events) if e.get("event") == "result"), None) or {}
+    result_event = next((e.get("result") for e in reversed(events) if e.get("event") == "result"), None)
+    result = result_event or {}
+    errored = any(_is_error_step(_step_update(e)) for e in events)
     steps = {}
     for event in events:
         step = _step(event)
@@ -244,7 +361,7 @@ def parse(text, model, rc, allowed_names, roots, schema=None):
     granted = set(allowed_names)
     outside = []
     for step in steps.values():
-        tool = step.get("tool_name")
+        tool = mcp_call(step.get("tool_name"))[0]
         state = step.get("state")
         if tool not in GOVERNED:
             outside.append({"tool": tool, "state": state, "why": "ungoverned tool"})
@@ -279,58 +396,64 @@ def parse(text, model, rc, allowed_names, roots, schema=None):
         error = str(result.get("error") or "").strip()
         # The provider's own words are the only evidence of why the run ended; a bare "no answer"
         # drops the reason and any reset time it named.
-        answer = (f"agy error (status {status}, exit {rc}): {error}" if error
-                  else f"agy returned no answer (status {status}, exit {rc})")
-    return {"type": "result", "subtype": "error" if failed else "success", "is_error": failed,
-            "result": answer, "structured_output": structured, "modelUsage": model_usage,
-            "outsideProfile": outside, "agyStatus": status}
+        if error:
+            answer = f"agy error (status {status}, exit {rc}): {error}"
+        elif errored:
+            answer = "agy wrote its terminal error step and produced no result; the launcher ended the run."
+        else:
+            answer = f"agy returned no answer (status {status}, exit {rc})"
+    envelope = {"type": "result", "subtype": "error" if failed else "success", "is_error": failed,
+                "result": answer, "structured_output": structured, "modelUsage": model_usage,
+                "outsideProfile": outside, "agyStatus": status}
+    # The record's stopReason reads this first: a run agy ended with no result names the end the stream
+    # carries instead of reading like a generic "no answer".
+    if errored and not result_event:
+        envelope["stop_reason"] = "terminal-error-step"
+    return envelope
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="agy_seat.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    g = sub.add_parser("granted")
-    g.add_argument("--resolved", default="")
-    g.add_argument("--disallowed", default="")
-    sv = sub.add_parser("servers")
-    sv.add_argument("--profile", required=True)
-    s = sub.add_parser("settings")
-    s.add_argument("--builtins", default="")
-    s.add_argument("--servers", default=",".join(READ_ONLY_SERVERS))
-    a = sub.add_parser("allowed")
-    a.add_argument("--builtins", default="")
-    a.add_argument("--servers", default=",".join(READ_ONLY_SERVERS))
+    pl = sub.add_parser("plan")
+    pl.add_argument("--resolved")
+    pl.add_argument("--disallowed", default="")
+    pl.add_argument("--profile")
     r = sub.add_parser("run")
     r.add_argument("--stream", required=True)
+    # Required: the launcher always passes the shared SC_RESULT_GRACE_SEC, and a launch that forgot it
+    # would wait out agy's silence the way the 2026-11-28 run did.
+    r.add_argument("--result-grace", type=float, required=True)
     r.add_argument("--servers", default=",".join(READ_ONLY_SERVERS))
     r.add_argument("agy", nargs=argparse.REMAINDER)
     p = sub.add_parser("parse")
     p.add_argument("--stream", required=True)
     p.add_argument("--model", required=True)
     p.add_argument("--rc", type=int, required=True)
-    p.add_argument("--allowed", default="")
+    p.add_argument("--resolved", default=None)
+    p.add_argument("--disallowed", default="")
+    p.add_argument("--servers", default=",".join(READ_ONLY_SERVERS))
     p.add_argument("--root", required=True)
     p.add_argument("--add-dir", action="append", default=[])
     p.add_argument("--schema")
-    sub.add_parser("bin")
     args = ap.parse_args(argv)
-    if args.cmd == "bin":
-        print(agy_bin())
-    elif args.cmd == "granted":
-        print(",".join(granted(_builtins(args.resolved), _builtins(args.disallowed))))
-    elif args.cmd == "servers":
-        print(",".join(granted_servers(json.loads(args.profile).get("mcpServers") or [])))
-    elif args.cmd == "settings":
-        print(json.dumps(settings(_builtins(args.builtins), _builtins(args.servers))))
-    elif args.cmd == "allowed":
-        print(",".join(allowed(_builtins(args.builtins), _builtins(args.servers))))
+    if args.cmd == "plan":
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from model_registry import print_launch_facts  # one writer for the block a launcher sources
+        profile = json.loads(args.profile) if args.profile else None
+        print_launch_facts(plan(agy_bin(), resolved=args.resolved,
+                                disallowed=args.disallowed, profile=profile))
     elif args.cmd == "run":
         cmd = args.agy[1:] if args.agy[:1] == ["--"] else args.agy
         if not cmd:
             ap.error("run needs the agy argv after --")
-        rc, stopped = run(args.stream, cmd, servers=_builtins(args.servers))
+        rc, stopped = run(args.stream, cmd, servers=_builtins(args.servers),
+                          result_grace=args.result_grace)
         if stopped:
             print(f"[sidecar] agy started `{stopped}`, a tool no settings rule reaches; stopped the run.",
+                  file=sys.stderr)
+        elif rc == ERRORED_RC:
+            print("[sidecar] agy wrote its terminal error step and then stayed silent; ended the run.",
                   file=sys.stderr)
         return rc
     else:
@@ -340,7 +463,9 @@ def main(argv=None):
         if args.schema:
             with open(args.schema, encoding="utf-8") as fh:
                 schema = json.load(fh)
-        envelope = parse(text, args.model, args.rc, _builtins(args.allowed), [args.root] + args.add_dir, schema)
+        granted_names = allowed(granted(_builtins(args.resolved), _builtins(args.disallowed)),
+                                _builtins(args.servers))
+        envelope = parse(text, args.model, args.rc, granted_names, [args.root] + args.add_dir, schema)
         sys.stdout.buffer.write((json.dumps(envelope, ensure_ascii=False) + "\n").encode("utf-8"))
     return 0
 

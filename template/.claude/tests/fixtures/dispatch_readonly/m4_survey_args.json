@@ -12,7 +12,7 @@
     "effort": "high",
     "transport": "anthropic",
     "currency": "plan-quota",
-    "kind": "lens"
+    "kind": "scout"
    }
   ],
   "checker": {
@@ -60,7 +60,7 @@
      "semantic-search": "plugin:semantic-search:semantic-search",
      "ai-worker": "ai-worker"
     },
-    "kind": "lens",
+    "kind": "scout",
     "disclosure": "pointer",
     "guard": "survey",
     "agentType": "lane-survey",
@@ -91,7 +91,7 @@
    ]
   },
   "__kindRows": {
-   "lens": {
+   "scout": {
     "builtins": [
      "Read",
      "Glob",
@@ -110,7 +110,7 @@
      "semantic-search": "plugin:semantic-search:semantic-search",
      "ai-worker": "ai-worker"
     },
-    "kind": "lens",
+    "kind": "scout",
     "disclosure": "pointer",
     "guard": "survey",
     "agentType": "lane-survey",

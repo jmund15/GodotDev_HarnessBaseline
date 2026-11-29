@@ -9,12 +9,12 @@ const run = load(path.join(root, '.claude/workflows/dispatch.js'))
 
 const text = '```claims\n' + JSON.stringify({ id: 'F1', confidence: 'verified', evidence: [] }) + '\n```'
 const base = {
-  jobs: [{ label: 'tracer', promptPath: 'brief.md', model: 'test-producer', effort: 'low', kind: 'lens', railTier: 'none' }],
+  jobs: [{ label: 'tracer', promptPath: 'brief.md', model: 'test-producer', effort: 'low', kind: 'scout', railTier: 'none' }],
   __transport: { name: 'test', ids: ['test-producer', 'test-verifier'], efforts: ['none', 'low', 'high'] },
   checker: { model: 'test-verifier', effort: 'low' },
   __returns: { tracer: 'claims' },
   __toolProfiles: { verify: { agentType: 'lane-verify', tier: 'fanout' },
-    tracer: { kind: 'lens', builtins: ['Read', 'Glob', 'Grep'], mcpServers: [], add: [], remove: [], agentType: 'lane-survey', tier: 'fanout', guard: 'survey' } },
+    tracer: { kind: 'scout', builtins: ['Read', 'Glob', 'Grep'], mcpServers: [], add: [], remove: [], agentType: 'lane-survey', tier: 'fanout', guard: 'survey' } },
 }
 
 async function verifierLabel(spillDir) {

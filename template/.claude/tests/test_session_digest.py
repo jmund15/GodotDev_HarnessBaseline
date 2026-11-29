@@ -226,6 +226,14 @@ def main():
             fails.append("unknown evidence id should fail loudly")
         except ValueError:
             pass
+        # Parallel tool calls answer on one transcript line, so their friction rows share an id.
+        same_line = dict(digest, friction=friction + [dict(friction[3], error="second call")])
+        try:
+            rows = [s["row"] for s in sd.select_evidence(same_line, ["F1003"])]
+            if rows != [friction[3], same_line["friction"][-1]]:
+                fails.append("a shared friction id did not select every row on its line")
+        except ValueError as exc:
+            fails.append(f"a shared friction id failed selection: {exc}")
         rendered = sd.render(digest, Path("session.jsonl"), "done", sd.SESSION, tools=False)
         if len(rendered.encode("utf-8")) > sd.HANDOFF_MAX_BYTES:
             fails.append(f"current-session handoff exceeded byte cap: {len(rendered.encode('utf-8'))}")
@@ -260,6 +268,13 @@ def main():
         os.environ.pop("CLAUDE_CONFIG_DIR", None)
         if sd.projects_dir("C:\\repo") != Path.home() / ".claude" / "projects" / "C--repo":
             fails.append("default config dir is not ~/.claude")
+    # VD14: the login expands as the model registry expands it, `%VAR%` included (plan S12; round 2 F5).
+    with patch.dict(os.environ, {"J1D_LOGIN": os.path.join("X:", os.sep, "expanded"),
+                                 "CLAUDE_CONFIG_DIR": "%J1D_LOGIN%" + os.sep + "cfg"}):
+        got = sd.projects_dir("C:\\repo")
+        want = Path(os.path.join("X:", os.sep, "expanded"), "cfg", "projects", "C--repo")
+        if got != want:
+            fails.append(f"a percent-variable login is not expanded as the registry expands it: {got}")
 
     # --session resolves in another account's store when this login holds no match: a session run on
     # the second account is still digestible from the first.
@@ -298,7 +313,7 @@ def main():
 
     for f in fails:
         print("FAIL", f)
-    print("test_session_digest: %d checks, %d fail" % (38, len(fails)))
+    print("test_session_digest: %d checks, %d fail" % (39, len(fails)))
     return 1 if fails else 0
 
 

@@ -621,6 +621,20 @@ class HarnessLoadTests(Plant):
         per = dispatch_size.dispatch_size([job], root=self.root)["perJob"][0]
         self.assertEqual((per["over"], per["ceilingOver"]), (0, True))
 
+    def test_an_inline_seat_reading_uses_its_explicit_sidecar_flag_for_harness_load(self):
+        import model_registry
+        data = model_registry.load()
+        alias = next(row["alias"] for row in data["models"]
+                     if row.get("transport") == "anthropic" and row.get("alias")
+                     and model_registry.model_available(row["id"], data))
+        self.rows("anthropic", "reviewer", [31000] * 6)
+        self.rows("codex", "reviewer", [19000] * 6)
+        sidecar = dispatch_size.dispatch_size(
+            [{"prompt": "x", "model": alias, "kind": "reviewer", "sidecar": True}], data=data)["perJob"][0]
+        native = dispatch_size.dispatch_size(
+            [{"prompt": "x", "model": alias, "kind": "reviewer", "sidecar": False}], data=data)["perJob"][0]
+        self.assertEqual((sidecar["load"], native["load"]), (31000, 19000))
+
 
 class CompactionPointTests(Plant):
     """A job's fit counts the files its brief names, against the input point it compacts at, for its own flags."""
@@ -960,10 +974,10 @@ class PreflightTests(Plant):
 
     def test_a_job_the_fan_out_refuses_by_kind_is_named_in_its_own_text(self):
         brief = self.text("brief.md", "Write the report to `reports/out.md`.\n")
-        job = {"label": "codify-derive", "promptFile": brief, "kind": "lens", "model": "opus",
+        job = {"label": "codify-derive", "promptFile": brief, "kind": "scout", "model": "opus",
                "effort": "high", "tier": "executor", "tools": "+Write"}
         lines = self.lines([job])
-        self.assertTrue(any("job codify-derive: Write on kind 'lens': a job that writes is an author: "
+        self.assertTrue(any("job codify-derive: Write on kind 'scout': a job that writes is an author: "
                             "use kind author" in line for line in lines), lines)
 
     def test_a_job_field_the_fan_out_refuses_is_unmet_never_clean(self):
@@ -1188,7 +1202,7 @@ class PreflightTests(Plant):
         self.assertFalse(any(line.startswith("preflight: clean") for line in lines), lines)
 
     def test_a_resident_seat_past_its_point_is_refused_even_carrying_window_full(self):
-        job, _point = self.over_window_job("lens")
+        job, _point = self.over_window_job("reviewer")
         job["window"] = "full"
         self.assertEqual(len(dispatch_size.over_window_lines(dispatch_size.dispatch_size([job], self.root))), 1)
 

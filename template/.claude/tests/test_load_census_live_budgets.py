@@ -8,6 +8,7 @@ repository tree, and separately proves the check actually binds by
 monkeypatching one live-measured cap below its live value through the
 module's own `BUDGETS` dict (never by editing load_census.py)."""
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -34,19 +35,24 @@ _SHARED = {}
 
 
 def budgets_cli():
-    """One `--budgets` run, shared by every case that reads its output: each run profiles every budget hook."""
+    """One `--budgets --json` run, shared by every case: it profiles every budget hook once, and its own report is
+    what each in-process check reads, so no case builds or profiles a second census."""
     if "cli" not in _SHARED:
         _SHARED["cli"] = subprocess.run(
-            [sys.executable, str(MODULE_PATH), "--budgets"],
+            [sys.executable, str(MODULE_PATH), "--budgets", "--json", str(HOME / "report.json")],
             capture_output=True, text=True, timeout=120, env=HOME_ENV)
     return _SHARED["cli"]
 
 
-def hooked_report():
-    """One in-process report with the budget hooks measured, shared by the cases that read it."""
+def cli_report():
+    """A fresh copy of the report the shared `--budgets` run wrote, so a case may change it."""
+    result = budgets_cli()
     if "report" not in _SHARED:
-        _SHARED["report"] = lc.build_report(ROOT, profile_hooks_flag=False, need_budget_hooks=True, home=HOME)
-    return _SHARED["report"]
+        try:
+            _SHARED["report"] = (HOME / "report.json").read_text(encoding="utf-8")
+        except OSError as exc:
+            raise AssertionError("--budgets --json wrote no report: %s; output: %s" % (exc, result.stdout + result.stderr))
+    return json.loads(_SHARED["report"])
 
 
 class LiveBudgetsPassTests(unittest.TestCase):
@@ -61,13 +67,13 @@ class LiveBudgetsPassTests(unittest.TestCase):
         self.assertIn("all budgets within cap.", result.stdout)
 
     def test_live_report_has_no_source_errors_or_exceeded_cap(self):
-        fails = lc.check_budgets(hooked_report())
+        fails = lc.check_budgets(cli_report())
         self.assertEqual(fails, [], fails)
 
 
 class LiveTripwireTests(unittest.TestCase):
     def test_every_over_baseline_budget_prints_one_tripwire_line(self):
-        rows = lc.over_baseline(hooked_report())
+        rows = lc.over_baseline(cli_report())
         result = budgets_cli()
         lines = [l for l in result.stdout.splitlines() if l.lstrip().startswith("tripwire ")]
         self.assertEqual(len(lines), len(rows), (lines, rows))
@@ -78,7 +84,7 @@ class PlantedLowCapFailsTests(unittest.TestCase):
         """A cap set below the live `cs_rule_bundle_bytes` value must fail --
         injected through the report's merged `budgets` (the tool's own interface: base `BUDGETS` plus
         each `tools/load_census.*.json` profile), never by editing load_census.py."""
-        report = lc.build_report(ROOT, profile_hooks_flag=False, need_budget_hooks=False)
+        report = cli_report()
         if "cs_bundle_bytes" not in report["rules"]:
             self.skipTest("this checkout adopts no godot layer, so it carries no C# rule bundle "
                           "(cs_bundle_bytes) and no cs_rule_bundle_bytes cap; the case's subject is absent")

@@ -190,7 +190,7 @@ _FLOOR_MEMBERS = {
     'editor_live_build_guard': (lambda command, _cwd: 'dotnet' in command or '-ignoreeditor' in command.lower(),
                                 'build into a checkout'),
     # Paid spend: the dispatch-doctrine and pin checks stand in front of every sidecar launch.
-    'sidecar_dispatch_context': (lambda command, _cwd: bool(sidecar_argv.launcher_invocations(command)),
+    'sidecar_dispatch_context': (lambda command, cwd: bool(sidecar_argv.launcher_invocations(command, cwd)),
                                  'sidecar launch'),
 }
 _IMPORT_ERRORS = {}
@@ -389,7 +389,7 @@ def _dispatch(raw_payload, hooks, ends):
         payload['tool_input'] = updated
         raw_payload = json.dumps(payload)
         extra['updatedInput'] = updated
-        contexts.extend(routing_context)
+    contexts.extend(routing_context)  # a route's line states whose code the call runs even when no rewrite was needed
     for module, argv_tail in hooks:
         before = _spent_mark()
         with (_git_run.deadline(max(0.0, ends - time.monotonic())) if _bounded(module)

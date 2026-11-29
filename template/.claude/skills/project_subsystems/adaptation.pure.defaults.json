@@ -14,6 +14,9 @@
     ],
     "rows_dir": ".claude/instruction_rows"
   },
+  "proof_serial": {
+    "test_opencode_run_sidecar_timing.py": "asserts --check finishes within the 45 s hook deadline, which fails when another proof shares the machine"
+  },
   "gate_cadence": {
     "slice": ["for `.claude/**` units: the edited unit's proof file, run directly"],
     "merge": [],
@@ -44,10 +47,7 @@
     "test_scratch_prune.py": 600,
     "test_harness_tests_pass_cache.py": 960,
     "test_CommentOnlyGate.py": 960,
-    "test_baseline_sync_part3.py": 780,
     "test_semantic_search_idle_proxy.mjs": 720,
-    "test_baseline_publish_part2.py": 660,
-    "test_baseline_sync_part2.py": 660,
     "test_script_proofs.py": 600,
     "test_lens_briefs_prepare.py": 600,
     "test_anthropic_console_credentials.sh": 540,
@@ -68,5 +68,16 @@
     "test_sidecar_usage_limit.sh": 300,
     "test_vault_sync_sync.py": 300,
     "test_session_digest_workflow_results.py": 300
+  },
+  "proof_shards": {
+    "test_baseline_publish.py": 2,
+    "test_baseline_sync.py": 3,
+    "test_dispatch_table.py": 3,
+    "test_land_run.py": 3,
+    "test_post_check.py": 4,
+    "test_pre_bash_dispatch.py": 4,
+    "test_review_ledger.py": 3,
+    "test_sidecar_common_registration.py": 2,
+    "test_sidecar_dispatch_context.py": 4
   }
 }

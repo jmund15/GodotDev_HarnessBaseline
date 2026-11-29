@@ -864,8 +864,11 @@ def _handoff_jobs_file(payload):
     spill = _args(payload.get("tool_input") or {}).get("spillDir")
     if not isinstance(spill, str) or not spill.strip():
         return None
-    root = os.environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__))))
+    import _checkout_root
+    found = _checkout_root.call_root(payload)
+    root = str(found) if found is not None else (
+        os.environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))))
     path = os.path.join(spill, "native.jobs.json")
     return path if os.path.isfile(os.path.join(root, path)) else None
 

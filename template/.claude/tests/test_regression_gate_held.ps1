@@ -72,7 +72,7 @@ if ($unknownCases.Count -gt 0) {
 if (-not $Case -and $Shards -gt 1) {
     # Cases share nothing (each shard builds its own fixture root and mutex scope), so shards run side by side.
     # Seconds a case takes alone (rounded, measured one shard at a time); the rest weigh 1. Deals the heavy cases out first.
-    $cost = @{ G11 = 18; G31 = 18; G30 = 17; G21 = 17; G1 = 16; G8 = 15; G7 = 13; G20 = 13; G27 = 12; G2 = 12; G10 = 10; G4 = 10; G6 = 9; G5 = 9; G26 = 9; G25 = 7; G18 = 7; G29 = 6; U8 = 6; G3 = 6; G17 = 5; G23 = 4; U5 = 3; U2 = 2 }
+    $cost = @{ G11 = 18; G31 = 18; G30 = 17; G21 = 17; G1 = 16; G8 = 15; G7 = 13; G20 = 13; G27 = 12; G2 = 12; G10 = 10; G4 = 10; G6 = 9; G5 = 9; G26 = 9; G25 = 7; G18 = 7; U8 = 6; G3 = 6; G17 = 5; G23 = 4; U5 = 3; U2 = 2 }
     $ids = $selected
     $load = @(0) * $Shards
     $lists = @(for ($k = 0; $k -lt $Shards; $k++) { , [System.Collections.Generic.List[string]]::new() })
@@ -306,6 +306,48 @@ try {
         try { Enter-GateHeld -Checkout 'C:\held-fixture\repo' -Site twin } catch { $msg = $_.Exception.Message }
         Assert-True 'U13 entering while a checkout lease is held throws' ($msg -match 'Enter-GateHeld\(twin\) entered holding a lock') "msg=$msg"
         $script:HeldLease = $null
+    }
+
+    # U17: a checkout can be free while every machine lane is taken. That lane wait is the gate's wait too, so a
+    # gate that waited on one never reports waited=0s (gate run 45777949862 printed waited=0s after a 10-minute wait).
+    Invoke-Case 'U17' {
+        $fn = ''
+        try { $fn = Get-FunctionText $gatePath @('Enter-GateHeld') } catch { }
+        Assert-True 'U17 the gate defines Enter-GateHeld' ([bool]$fn)
+        if (-not $fn) { return }
+        $script:U17Emit = [System.Collections.Generic.List[string]]::new()
+        $script:U17Takes = [System.Collections.Generic.Queue[object]]::new()
+        function Get-CheckoutHolders { param($Checkout, [switch] $LateOnly) @() }
+        function Enter-HeldCheckout {
+            param($Repo, $Label, $TimeoutMs)
+            $t = $script:U17Takes.Dequeue()
+            # Make the stubbed wait cost the wall time it reports, so the acquired line's integer seconds move.
+            if ([int]$t.WaitMs -ge 1000) { Start-Sleep -Milliseconds 1100 }
+            $t
+        }
+        function Exit-HeldCheckout { param($Lease) }
+        function Emit { param($Line) $script:U17Emit.Add([string]$Line) }
+        function Add-Detail { }
+        function Complete-Busy { param($Site, $Holders, $Next, $WaitedSec) }
+        function Update-ActivityRecord { param($Label) }
+        function Format-HolderLine { param($H) '' }
+        function Get-BusyNext { param($H) '' }
+        $WaitSec = 60; $runId = 'u15'; $script:WaitTickSec = 60
+        . ([scriptblock]::Create($fn))
+        # One take blocks on a fully taken machine lane; the next holds a lane after a wait of its own.
+        $script:U17Takes.Enqueue([pscustomobject]@{ Acquired = $false; Blocker = 'machine-slots'; WaitMs = 1100; Abandoned = $false; Reaped = @(); Row = $null })
+        $script:U17Takes.Enqueue([pscustomobject]@{ Acquired = $true; Blocker = $null; WaitMs = 900; Abandoned = $false; Reaped = @(); Row = [pscustomobject]@{ wait = @{ lane = 0.9 } } })
+        $script:Waited = $false; $script:HeldLease = $null; $script:ActivityKind = 'waiter'
+        [void](Enter-GateHeld -Checkout 'C:\held-fixture\repo' -Site entry)
+        $acq = @($script:U17Emit | Where-Object { $_ -match '^WAIT site=entry acquired=1' })
+        Assert-True 'U17 a lane-blocked take counts as a wait: Waited is set and the acquired line measures it from the wait start' (
+            $script:Waited -and $acq.Count -eq 1 -and $acq[0] -match 'waited=([1-9]\d*)s') ($script:U17Emit -join ' | ')
+        # A quiet checkout waited for nothing: the take's own broker start is not a wait.
+        $script:U17Emit.Clear(); $script:HeldLease = $null; $script:Waited = $false
+        $script:U17Takes.Enqueue([pscustomobject]@{ Acquired = $true; Blocker = $null; WaitMs = 200; Abandoned = $false; Reaped = @(); Row = [pscustomobject]@{ wait = @{ lane = 0.2 } } })
+        [void](Enter-GateHeld -Checkout 'C:\held-fixture\repo' -Site entry)
+        Assert-True 'U17 a quiet checkout reports waited=0s and does not set Waited' (
+            -not $script:Waited -and @($script:U17Emit | Where-Object { $_ -match 'waited=([1-9]\d*)s' }).Count -eq 0) ($script:U17Emit -join ' | ')
     }
 
     # U14: a verdict reaches the ledger before the lock is released, so a waiter that acquires next finds the producer's record.
@@ -767,14 +809,20 @@ diff --git a/Tests/Logic/Cases.cs b/Tests/Logic/Cases.cs
     # at once, naming the live runtime-slot holder and the -RetryOnly step. The slot record is read from a planted dir.
     Invoke-Case 'D6' {
         $fn = ''
-        try { $fn = Get-FunctionText $gatePath @('Test-SuiteTiers', 'Complete-LockedGate', 'Complete-Busy', 'Get-SlotHolders', 'Get-SlotNext', 'Format-HolderLine', 'Format-HolderSince') } catch { }
+        try { $fn = Get-FunctionText $gatePath @('Test-SuiteTiers', 'Complete-LockedGate', 'Complete-Busy', 'Get-SlotHolders', 'Get-LockedChildren', 'Get-LockedFamilies', 'Get-SlotNext', 'Format-HolderLine', 'Format-HolderSince') } catch { }
         Assert-True 'D6 the gate defines the locked-suite verdict path' ([bool]$fn)
         if (-not $fn) { return }
         $slotDir = Join-Path $work 'slots-d6'
-        New-Item -ItemType Directory -Force -Path $slotDir | Out-Null
+        $laneDir = Join-Path $work 'lanes-d6'
+        $repo = Join-Native $fixtureRoot, 'repo-d6'
+        New-Item -ItemType Directory -Force -Path $slotDir, $laneDir | Out-Null
         $savedSlots = $script:RuntimeSlotRecordRoot
+        # The machine-lane pool is the host's; plant an empty one so only this case's facts are read.
+        $savedLanes = $script:MachineSlotDir
+        $script:MachineSlotDir = $laneDir
         $script:Emitted = [System.Collections.Generic.List[string]]::new()
         $script:GateVerdict = $null; $script:GateCode = $null
+        $script:LockedChildren = [System.Collections.Generic.List[object]]::new()
         function Emit { param([string] $Text) $script:Emitted.Add($Text) }
         function Add-Detail { param([string] $Text) }
         function Complete-Gate { param([string] $Verdict, [int] $Code) $script:GateVerdict = $Verdict; $script:GateCode = $Code }
@@ -801,7 +849,157 @@ diff --git a/Tests/Logic/Cases.cs b/Tests/Logic/Cases.cs
             Assert-True 'D6 the BUSY line names the -RetryOnly step' ($busy.Count -eq 1 -and $busy[0] -match 'next="re-invoke with -RetryOnly') ($busy -join ' | ')
         } finally {
             $script:RuntimeSlotRecordRoot = $savedSlots
+            $script:MachineSlotDir = $savedLanes
             if (-not $peer.HasExited) { $peer.Kill($true) }
+        }
+    }
+
+    # D8: the BUSY probe reads every lock family a child queues behind, and the verdict carries the family the wrapper
+    # named: a live machine-lane note is a holder (kind=lane), a stale one is not, a named family probes only itself,
+    # the checkout holder record is read, and a LOCKED child's `lock=` operand reaches both a LOCKED line and the BUSY
+    # line. The families are the wrapper's own `lock=` words (run_test_suite.ps1 STATUS=LOCK_TIMEOUT). The lane holder
+    # is planted through the real tool, so its note is the one machine_slots.py writes; killing it leaves that note.
+    Invoke-Case 'D8' {
+        $fn = ''
+        try { $fn = Get-FunctionText $gatePath @('Test-SuiteTiers', 'Complete-LockedGate', 'Complete-Busy', 'Get-SlotHolders', 'Get-LockedChildren', 'Get-LockedFamilies', 'Complete-EntryBusy', 'Get-SlotNext', 'Get-BusyNext', 'Format-HolderLine', 'Format-HolderSince') } catch { }
+        Assert-True 'D8 the gate defines the lock-family probe and the verdict path' ([bool]$fn)
+        if (-not $fn) { return }
+        $repo = Join-Native $fixtureRoot, 'repo-d8'
+        $laneDir = Join-Path $work 'lanes-d8'
+        $slotDir = Join-Path $work 'slots-d8'
+        New-Item -ItemType Directory -Force -Path $laneDir, $slotDir | Out-Null
+        $savedLanes = $script:MachineSlotDir
+        $savedSlots = $script:RuntimeSlotRecordRoot
+        $py = Get-Command python3 -ErrorAction SilentlyContinue
+        $slotsTool = Join-Native @((Split-Path $scriptsDir -Parent), 'tools', 'machine_slots.py')
+        Assert-True 'D8 setup: python3 runs the lane tool that owns the pool and the note' ([bool]$py -and (Test-Path -LiteralPath $slotsTool))
+        if (-not $py -or -not (Test-Path -LiteralPath $slotsTool)) { return }
+        $script:Emitted = [System.Collections.Generic.List[string]]::new()
+        $script:GateVerdict = $null; $script:GateCode = $null
+        $script:LockedChildren = [System.Collections.Generic.List[object]]::new()
+        function Emit { param([string] $Text) $script:Emitted.Add($Text) }
+        function Add-Detail { param([string] $Text) }
+        function Complete-Gate { param([string] $Verdict, [int] $Code) $script:GateVerdict = $Verdict; $script:GateCode = $Code }
+        $WaitSec = 0
+        $script:TwinSyncReason = ''
+        . ([scriptblock]::Create($fn))
+        $peer = Start-Owned 'Start-Sleep -Seconds 120' 'd8-checkout-holder'
+        $holder = Start-Owned ("`$env:HARNESS_SLOT_BUDGET=`$null; `$env:HARNESS_SLOT_DIR='$laneDir'; " +
+            "& '$($py.Source)' '$slotsTool' run -- '$($py.Source)' -c 'import time; time.sleep(30)'") 'd8-lane-holder'
+        try {
+            $script:MachineSlotDir = $laneDir
+            $script:RuntimeSlotRecordRoot = $slotDir
+            $deadline = (Get-Date).AddSeconds(60)
+            while ((Get-Date) -lt $deadline -and @(Get-MachineLaneHolders -Dir $laneDir).Count -eq 0 -and -not $holder.HasExited) { Start-Sleep -Milliseconds 100 }
+            $laneRows = @(Get-SlotHolders -Checkout $repo -Families 'machine-slots')
+            $notePid = if ($laneRows.Count -eq 1) { [int] $laneRows[0].Pid } else { 0 }
+            Assert-True 'D8 a live machine-lane note is a holder, named lane, with the tool it runs as its label' (
+                $laneRows.Count -eq 1 -and $laneRows[0].Kind -eq 'lane' -and $notePid -gt 0 -and
+                ([string]$laneRows[0].Label) -like '*machine_slots.py*' -and (Get-Process -Id $notePid -ErrorAction SilentlyContinue)) ($laneRows | ConvertTo-Json -Compress)
+            $slotRows = @(Get-SlotHolders -Checkout $repo -Families 'runtime-slots')
+            Assert-True 'D8 a named family probes only itself' (@($slotRows | Where-Object { $_.Kind -eq 'lane' }).Count -eq 0) ($slotRows | ConvertTo-Json -Compress)
+            $holderName = Get-CheckoutHolderName -Repo $repo
+            [ordered]@{ holderPid = $peer.Id; procStart = (Get-ProofStamp $peer.Id); checkout = $repo; label = 'peer-gate'
+                        runtime = $true; sessionId = 'sess-d8'; acquiredAt = (Get-Date).ToUniversalTime().ToString('o') } |
+                ConvertTo-Json | Set-Content -LiteralPath (Join-Path $slotDir "$holderName.json") -Encoding utf8
+            $chk = @(Get-SlotHolders -Checkout $repo -Families 'checkout')
+            Assert-True 'D8 the checkout family names the live holder record' ($chk.Count -eq 1 -and [int]$chk[0].Pid -eq $peer.Id -and [string]$chk[0].Label -eq 'peer-gate') ($chk | ConvertTo-Json -Compress)
+            $all = @(Get-SlotHolders -Checkout $repo)
+            $allPids = @($all | ForEach-Object { [int]$_.Pid } | Sort-Object -Unique)
+            $laneCount = @($all | Where-Object { $_.Kind -eq 'lane' }).Count
+            $runCount = @($all | Where-Object { $_.Kind -eq 'run' }).Count
+            Assert-True 'D8 with no family named the probe reads every family, each pid once' ($allPids.Count -eq $all.Count -and $laneCount -eq 1 -and $runCount -eq 1) ($all | ConvertTo-Json -Compress)
+            # The ordering arm (each known family in roster order, then each unknown one in encounter order) reads the
+            # roster `$script:LockFamilies` RuntimeSlots.ps1 owns and this proof dot-sourced. A known family named
+            # after an unknown one proves the arm ran.
+            $fam = @(Get-LockedFamilies -Results @([pscustomobject]@{ label = 'a'; status = 'LOCKED'; lock = 'zeta' },
+                                                    [pscustomobject]@{ label = 'b'; status = 'LOCKED'; lock = 'machine-slots' },
+                                                    [pscustomobject]@{ label = 'c'; status = 'LOCKED'; lock = 'alpha' },
+                                                    [pscustomobject]@{ label = 'd'; status = 'GREEN'; lock = '' }))
+            Assert-True 'D8 the locked families are the ones a LOCKED child named, once each, a known family in roster order' (
+                ($fam -join ',') -eq 'machine-slots,zeta,alpha') ($fam -join ',')
+            # A starved Integration batch reaches the verdict: one LOCKED line, then BUSY naming the family and the lane.
+            $script:LockedChildren.Add([pscustomobject]@{ label = 'Integration_B4'; status = 'LOCKED'; lock = 'machine-slots'; elapsedSec = 3001.0; lockWaitMs = 2999000 })
+            $script:IncompleteStatuses = @('NO_OUTPUT', 'NO_TRX', 'BAD_TRX', 'HELD_REFUSED', 'EDITOR_OPEN', 'SKIP_RECOMPILE_IGNORED')
+            $suiteResults = [ordered]@{ Integration = @{ r = [ordered]@{ label = 'Integration'; passed = -1; failed = -1; status = 'LOCKED'; silentSkip = $false; exit = 5; elapsed = 1.0; raw = ''; outPath = '' }
+                                                       t = @{ tier = 'LOCKED'; note = '' } } }
+            Complete-LockedGate
+            $busy = @($script:Emitted | Where-Object { $_ -match '^BUSY ' })
+            Assert-True 'D8 the locked suite ends BUSY naming the family and the lane holder' ($script:GateVerdict -eq 'BUSY' -and $script:GateCode -eq 7 -and
+                $busy.Count -eq 1 -and $busy[0] -match ("^BUSY site=locked lock=machine-slots holder=lane pid={0} " -f $notePid)) ($busy -join ' | ')
+            $lockedLines = @($script:Emitted | Where-Object { $_ -match '^LOCKED ' })
+            Assert-True 'D8 each starved child gets one LOCKED line naming its family and lock wait' ($lockedLines.Count -eq 1 -and
+                $lockedLines[0] -match 'label=Integration_B4 lock=machine-slots .*wait=2999s') ($lockedLines -join ' | ')
+            # The entry wait (F7): its verdict comes from the lane stage's own blocker. A wait the lane stage blocked
+            # names the lanes with lock=machine-slots; a wait it did not block on names no unrelated live lane, even
+            # though one is held here and the checkout probe is empty. The empty checkout answer is this case's input;
+            # the real Get-CheckoutHolders is what every Part G gate runs.
+            function Get-CheckoutHolders { param([string] $Checkout, [switch] $LateOnly, [hashtable] $Map) @() }
+            $own = @([pscustomobject]@{ Kind = 'run'; Pid = $peer.Id; Session = '-'; Since = $null; HeldSec = 0; Label = 'peer-gate'; Source = 'lock' })
+            $script:Emitted.Clear()
+            Complete-EntryBusy -Site 'entry' -Checkout $repo -Holders $own -WaitedSec 4
+            $kept = @($script:Emitted | Where-Object { $_ -match '^BUSY site=entry ' })
+            Assert-True 'D8 an entry wait that already named a checkout holder keeps it, with no lock operand' (
+                $kept.Count -eq 1 -and $kept[0] -match ("^BUSY site=entry holder=run pid={0} " -f $peer.Id) -and $kept[0] -notmatch ' lock=') ($kept -join ' | ')
+            $script:Emitted.Clear()
+            Complete-EntryBusy -Site 'entry' -Checkout $repo -Holders @() -WaitedSec 4 -LaneWaited $true
+            $entry = @($script:Emitted | Where-Object { $_ -match '^BUSY site=entry ' })
+            Assert-True 'D8 an entry wait the lane stage blocked names the machine lanes and lock=machine-slots' (
+                $entry.Count -eq 1 -and $entry[0].StartsWith("BUSY site=entry lock=machine-slots holder=lane pid=$notePid ")) ($entry -join ' | ')
+            $script:Emitted.Clear()
+            Complete-EntryBusy -Site 'entry' -Checkout $repo -Holders @() -WaitedSec 4 -LaneWaited $false
+            $none = @($script:Emitted | Where-Object { $_ -match '^BUSY site=entry ' })
+            Assert-True 'D8 an entry wait the lane stage did not block on names no unrelated lane holder' (
+                $none.Count -eq 1 -and $none[0] -match '^BUSY site=entry holder=none ' -and $none[0] -notmatch ' lock=') ($none -join ' | ')
+            # The note the real tool wrote stays on the slot when its holder is killed; a dead note names no holder.
+            $notePath = @(Get-ChildItem -LiteralPath $laneDir -Filter 'slot-*.lock' -File)[0].FullName
+            Stop-Process -Id $notePid -Force -ErrorAction SilentlyContinue
+            $deadline = (Get-Date).AddSeconds(30)
+            while ((Get-Date) -lt $deadline -and @(Get-MachineLaneHolders -Dir $laneDir).Count -gt 0) { Start-Sleep -Milliseconds 100 }
+            Assert-True 'D8 a lane note whose pid is gone names no holder, and the probe reclaims it' (
+                @(Get-MachineLaneHolders -Dir $laneDir).Count -eq 0 -and -not (Test-Path -LiteralPath $notePath)) ((Get-MachineLaneHolders -Dir $laneDir) | ConvertTo-Json -Compress)
+        } finally {
+            $script:MachineSlotDir = $savedLanes
+            $script:RuntimeSlotRecordRoot = $savedSlots
+            if (-not $peer.HasExited) { $peer.Kill($true) }
+            if (-not $holder.HasExited) { $holder.Kill($true) }
+        }
+    }
+
+    # D9: the production lane reader (F1/F4): with no planted `$script:MachineSlotDir` and no ambient pool override,
+    # the reader resolves the user's own pool through tools/machine_slots.py and names its live holder, and no path
+    # throws (the old PowerShell copy assigned the read-only $HOME, which every production call hit).
+    Invoke-Case 'D9' {
+        $poolHome = Join-Path $work 'd9-home'
+        $pool = Join-Path $poolHome '.claude/.harness_slots'
+        New-Item -ItemType Directory -Force -Path $pool | Out-Null
+        $savedLanes = $script:MachineSlotDir
+        $savedEnv = @{}
+        foreach ($n in 'HARNESS_SLOT_DIR', 'HARNESS_MACHINE_ROOT', 'USERPROFILE', 'HOME') { $savedEnv[$n] = [Environment]::GetEnvironmentVariable($n) }
+        $py = Get-Command python3 -ErrorAction SilentlyContinue
+        $slotsTool = Join-Native @((Split-Path $scriptsDir -Parent), 'tools', 'machine_slots.py')
+        Assert-True 'D9 setup: python3 runs the lane tool that owns the pool and the note' ([bool]$py -and (Test-Path -LiteralPath $slotsTool))
+        if (-not $py -or -not (Test-Path -LiteralPath $slotsTool)) { return }
+        $holder = $null
+        try {
+            $script:MachineSlotDir = $null
+            foreach ($n in 'HARNESS_SLOT_DIR', 'HARNESS_MACHINE_ROOT') { [Environment]::SetEnvironmentVariable($n, $null) }
+            [Environment]::SetEnvironmentVariable('USERPROFILE', $poolHome)
+            [Environment]::SetEnvironmentVariable('HOME', $poolHome)
+            $empty = @(Get-MachineLaneHolders)
+            Assert-True 'D9 the production reader resolves the user pool and names no holder in an empty one' ($empty.Count -eq 0) ($empty | ConvertTo-Json -Compress)
+            $holder = Start-Owned ("`$env:HARNESS_SLOT_BUDGET=`$null; `$env:HARNESS_SLOT_DIR='$pool'; " +
+                "& '$($py.Source)' '$slotsTool' run -- '$($py.Source)' -c 'import time; time.sleep(30)'") 'd9-lane-holder'
+            $deadline = (Get-Date).AddSeconds(60)
+            while ((Get-Date) -lt $deadline -and @(Get-MachineLaneHolders).Count -eq 0 -and -not $holder.HasExited) { Start-Sleep -Milliseconds 100 }
+            $rows = @(Get-MachineLaneHolders)
+            Assert-True 'D9 the production reader names the live holder of the user pool it resolved itself' (
+                $rows.Count -eq 1 -and $rows[0].Kind -eq 'lane' -and $rows[0].Family -eq 'machine-slots' -and
+                ([string]$rows[0].Label) -like '*machine_slots.py*') ($rows | ConvertTo-Json -Compress)
+        } finally {
+            $script:MachineSlotDir = $savedLanes
+            foreach ($n in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($n, $savedEnv[$n]) }
+            if ($holder -and -not $holder.HasExited) { $holder.Kill($true) }
         }
     }
 
@@ -897,6 +1095,21 @@ diff --git a/Tests/Logic/Cases.cs b/Tests/Logic/Cases.cs
     foreach ($name in Get-FixtureScriptClosure -Root $scriptsDir) {
         Copy-Item -LiteralPath (Join-Path $scriptsDir $name) -Destination (Join-Path $fxScripts $name) -Force
     }
+    # The gate derives its execution identity over its whole code inventory (TreeDigest.ps1 Get-GateIdentity), and an
+    # unknown identity refuses reuse. The fixture plants every file that inventory names — the set comes from its one
+    # owner, hooks/_gate_code.py, never a list retyped here — so its gates carry a real identity; a file the fixture
+    # stubs later holds the same stub for both gates, which is the code they both run.
+    . (Join-Path $scriptsDir 'TreeDigest.ps1')
+    $srcClaude = (Resolve-Path (Split-Path $scriptsDir -Parent)).Path
+    foreach ($rel in @(Get-GateCodeSet -Root $srcClaude -Repo (Split-Path $srcClaude -Parent))) {
+        $to = Join-Path (Join-Path $fxRepo '.claude') ($rel -replace '/', '\')
+        if (Test-Path -LiteralPath $to) { continue }
+        $from = Join-Path (Split-Path $scriptsDir -Parent) ($rel -replace '/', '\')
+        if (Test-Path -LiteralPath $from) {
+            New-Item -ItemType Directory -Force -Path (Split-Path $to -Parent) | Out-Null
+            Copy-Item -LiteralPath $from -Destination $to
+        }
+    }
     $fxTools = Join-Path $fxRepo '.claude\tools'
     New-Item -ItemType Directory -Force -Path $fxTools | Out-Null
     Copy-Item -LiteralPath (Join-Path (Split-Path $scriptsDir -Parent) 'tools\cli_usage.py') -Destination $fxTools
@@ -977,7 +1190,7 @@ function Get-ProcSnapshot {
     $stubWrapper = @'
 [CmdletBinding()]
 param([string] $Repo, [string] $Filter, [string] $Label, [int] $TimeoutMs = 480000, [string] $ResultsRoot = '', [switch] $IgnoreEditor,
-      [switch] $HeldCheckout, [switch] $RecompilePass, [string] $Verbosity = 'quiet', [string] $RunMode = '')
+      [switch] $HeldCheckout, [switch] $RecompilePass, [string] $Verbosity = 'quiet', [string] $RunMode = '', [int] $LockWaitMs = 0)
 $ErrorActionPreference = 'Stop'
 $repo = (Get-Item $PSScriptRoot).Parent.Parent.FullName
 $fix = Split-Path $repo -Parent
@@ -993,7 +1206,7 @@ $n = if ($n) { [int]$n } else { 10 }
 $callDir = Join-Path $fix 'stub_calls'
 New-Item -ItemType Directory -Force -Path $callDir | Out-Null
 [ordered]@{ label = $Label; filter = $Filter; held = [bool]$HeldCheckout; recompilePass = [bool]$RecompilePass; resultsRoot = $ResultsRoot
-            ignoreEditor = [bool]$IgnoreEditor; ownerRootPid = [string]$env:HARNESS_OWNER_ROOT_PID; denials = @($denials)
+            lockWaitMs = $LockWaitMs; ignoreEditor = [bool]$IgnoreEditor; ownerRootPid = [string]$env:HARNESS_OWNER_ROOT_PID; denials = @($denials)
             built = [bool]($rec -and $rec -isnot [string] -and $rec.built); recompiled = [bool]($rec -and $rec -isnot [string] -and $rec.recompiled)
             pid = $PID; at = (Get-Date).ToUniversalTime().ToString('o'); mode = $mode } |
     ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $callDir "$Label-$PID.json")
@@ -1145,16 +1358,21 @@ exit 0
 
     function Get-Detail { param($R) if ($R.Text -match '(?m)^DETAIL=(.+)$') { [string](Get-Content -LiteralPath $Matches[1].Trim() -Raw -ErrorAction SilentlyContinue) } else { '' } }
 
-    # A fixture lock taker: a child that dot-sources the patched RuntimeSlots.ps1 and tries the checkout lock.
+    # A fixture lock taker: the patched RuntimeSlots.ps1 in a fresh runspace of this process. The lock is a named mutex
+    # the gate process holds, so the take decides as another process's would; take and release share one Invoke's thread.
     function Test-FixtureLock {
         param([ValidateSet('ordinary', 'held')] [string] $Kind, [int] $TimeoutMs = 1500)
-        $o = Join-Path $fix "lock-$Kind-$([guid]::NewGuid().ToString('N').Substring(0, 6)).json"
         $call = if ($Kind -eq 'held') { "Enter-HeldCheckout -Repo '$fxRepo' -TimeoutMs $TimeoutMs" } else { "Enter-RunLocks -Repo '$fxRepo' -Label probe -TimeoutMs $TimeoutMs" }
-        $cmd = "`$env:TEMP='$fxTemp'; . '$fxSlots'; `$l = $call; [ordered]@{ acquired = [bool]`$l.Acquired; blocker = [string]`$l.Blocker; abandoned = [bool]`$l.Abandoned } | ConvertTo-Json -Compress | Set-Content -LiteralPath '$o'; " +
+        $cmd = ". '$fxSlots'; `$l = $call; [pscustomobject]@{ acquired = [bool]`$l.Acquired; blocker = [string]`$l.Blocker; abandoned = [bool]`$l.Abandoned }; " +
                $(if ($Kind -eq 'held') { "if (`$l.Acquired) { Exit-HeldCheckout -Lease `$l }" } else { 'Exit-RunLocks -Lease $l' })
-        $p = Start-Owned $cmd "lock-$Kind"
-        [void]$p.WaitForExit(30000)
-        if (Test-Path -LiteralPath $o) { Get-Content -LiteralPath $o -Raw | ConvertFrom-Json } else { $null }
+        $temp = $env:TEMP; $tmp = $env:TMP
+        $ps = [powershell]::Create()
+        try {
+            $env:TEMP = $fxTemp; $env:TMP = $fxTemp
+            $out = @($ps.AddScript($cmd).Invoke())
+            if ($out.Count -ne 1) { throw "fixture lock probe ($Kind): $(@($ps.Streams.Error) -join ' | ')" }
+            $out[0]
+        } finally { $ps.Dispose(); $env:TEMP = $temp; $env:TMP = $tmp }
     }
 
     $ckRecord = { Get-ChildItem -LiteralPath $fxRec -Filter 'checkout-*.json' -ErrorAction SilentlyContinue }
@@ -1321,21 +1539,22 @@ exit 0
     }
 
     # G7 (R1): a refused held child and an ignored recompile opt-out end the gate INCOMPLETE, naming the status and the
-    # child's wrapper.out; neither is queued.
+    # child's wrapper.out; neither is queued. One Integration batch carries the opt-out: the decision reads no batch count.
     Invoke-Case 'G7' {
-        Reset-Fixture -Plan @{ Logic = 'refuse'; Integration_B3 = 'ignored' }
+        Reset-Fixture -Coalesced -Plan @{ Logic = 'refuse'; Integration_B1 = 'ignored' }
         $r = Wait-Gate (Start-FixtureGate)
         $d = Get-Detail $r
         Assert-True 'G7 the gate ends INCOMPLETE (exit 6)' ($r.Exit -eq 6 -and $r.Text -match '(?m)^VERDICT=INCOMPLETE') "exit=$($r.Exit)`n$($r.Text)"
         Assert-True 'G7 the detail names HELD_REFUSED with the Logic wrapper.out' ($d -match 'HELD_REFUSED' -and $d -match [regex]::Escape('\Logic\wrapper.out')) $d
-        Assert-True 'G7 the detail names SKIP_RECOMPILE_IGNORED with its wrapper.out' ($d -match 'SKIP_RECOMPILE_IGNORED' -and $d -match [regex]::Escape('\Integration_B3\wrapper.out')) $d
+        Assert-True 'G7 the detail names SKIP_RECOMPILE_IGNORED with its wrapper.out' ($d -match 'SKIP_RECOMPILE_IGNORED' -and $d -match [regex]::Escape('\Integration_B1\wrapper.out')) $d
         Assert-True 'G7 a harness fault is never BUSY' ($r.Text -notmatch '(?m)^VERDICT=BUSY')
     }
 
     # G8: a -Detach gate's children record the launcher's owner root. The launcher exits within about a second, so the
-    # detached child's own walk reaches no session; it must keep the live pair the launcher passed.
+    # detached child's own walk reaches no session; it must keep the live pair the launcher passed. One Integration batch
+    # stands for every pool child.
     Invoke-Case 'G8' {
-        Reset-Fixture
+        Reset-Fixture -Coalesced -Plan @{ Integration_B1 = 'green:30' }
         $root = Get-OwnerRoot
         $planted = $null
         if (-not $root) {
@@ -1360,15 +1579,18 @@ exit 0
         }
         Assert-True 'G8 the detached gate passes' ($text -match '(?m)^VERDICT=PASS') $text
         $calls = Get-StubCalls
-        Assert-True 'G8 every child of the detached gate receives the launcher''s owner root' ($calls.Count -ge 5 -and @($calls | Where-Object { [string]$_.ownerRootPid -ne [string]$root.RootPid }).Count -eq 0) "want=$($root.RootPid) got=$(($calls | ForEach-Object ownerRootPid) -join ',')"
+        Assert-True 'G8 every child of the detached gate receives the launcher''s owner root' ($calls.Count -ge 3 -and @($calls | Where-Object { [string]$_.ownerRootPid -ne [string]$root.RootPid }).Count -eq 0) "want=$($root.RootPid) got=$(($calls | ForEach-Object ownerRootPid) -join ',')"
         if ($dp) { [void]$dp.WaitForExit(30000) }
     }
 
     # G10: a -StaticOnly gate takes the checkout lease around its build, so no ad-hoc run rebuilds under a held pool's
-    # children, and holds it through its build, DOCS and the comment-only route check.
+    # children, and holds it through its build, DOCS and the comment-only route check. Its console is locked, which is
+    # advisory: the gate emits SESSION=LOCKED, names the one windowed unit exposed to the lock slowdown, and still builds.
+    # (G1 proves suites run, and no SESSION line, when unlocked.)
     Invoke-Case 'G10' {
         Reset-Fixture -HoldBuild
-        $g = Start-FixtureGate -StaticOnly
+        $env:HARNESS_SESSION_LOCKED = '1'
+        try { $g = Start-FixtureGate -StaticOnly } finally { $env:HARNESS_SESSION_LOCKED = '0' }
         $deadline = (Get-Date).AddSeconds(90)
         while ((Get-Date) -lt $deadline -and -not (Test-Path (Join-Path $fix 'build_started')) -and -not $g.Proc.HasExited) { Start-Sleep -Milliseconds 200 }
         Assert-True 'G10 setup: the static-only gate reached its build' (Test-Path (Join-Path $fix 'build_started')) (Get-Content $g.Out -Raw -ErrorAction SilentlyContinue)
@@ -1385,6 +1607,8 @@ exit 0
         $r = Wait-Gate $g
         Assert-True 'G10 the static-only gate passes with no suite child' ($r.Exit -eq 0 -and $r.Text -match '(?m)^VERDICT=STATIC_PASS' -and @(Get-StubCalls).Count -eq 0) "exit=$($r.Exit)`n$($r.Text)`n$($r.Err)"
         Assert-True 'G10 the lease is stamped built before the docs check' ($r.Text -match '(?s)BUILD=OK.*HELD stamp=built.*DOCS=OK') $r.Text
+        Assert-True 'G10 a locked console emits SESSION=LOCKED and does not block the gate' ($r.Text -match '(?m)^SESSION=LOCKED') $r.Text
+        Assert-True 'G10 the detail names the Render unit as the only one exposed to the lock' ((Get-Detail $r) -match 'only the windowed Render unit') (Get-Detail $r)
         Assert-True 'G10 release removes the checkout record' (@(& $ckRecord).Count -eq 0)
         $after = Test-FixtureLock -Kind ordinary
         Assert-True 'G10 release frees the checkout lock' ($after -and $after.acquired -and -not $after.abandoned) ($after | ConvertTo-Json -Compress)
@@ -1492,9 +1716,9 @@ exit 0
     }
 
     # G21: a waiter adopts the verdict of the run it waited on (REUSE re-checked after the wait): the fold's value, with no
-    # second run.
+    # second run. One Integration batch: the decision counts runs, not batches.
     Invoke-Case 'G21' {
-        Reset-Fixture -HoldBuild
+        Reset-Fixture -HoldBuild -Coalesced -Plan @{ Integration_B1 = 'green:30' }
         $a = Start-FixtureGate -Reuse
         $deadline = (Get-Date).AddSeconds(90)
         while ((Get-Date) -lt $deadline -and -not (Test-Path (Join-Path $fix 'build_started')) -and -not $a.Proc.HasExited) { Start-Sleep -Milliseconds 200 }
@@ -1508,7 +1732,7 @@ exit 0
         Assert-True 'G21 the second gate named the first as the holder while it waited' ($btext -match "(?m)^WAIT site=entry .*holder=gate pid=$($ra.GatePid) ") $btext
         Assert-True 'G21 after the wait the second gate adopts the first one''s verdict' (
             $rb.Text -match "(?s)WAIT site=entry acquired=1.*REUSE from=\d{8}-\d{6}-$($ra.GatePid) .*VERDICT=PASS" -and $rb.Exit -eq 0) "exit=$($rb.Exit)`n$($rb.Text)`n$($rb.Err)"
-        Assert-True 'G21 only one run of the suites happened' (((@($calls | ForEach-Object label) | Sort-Object) -join ',') -eq 'Integration_B1,Integration_B2,Integration_B3,Logic,Sanity') (($calls | ForEach-Object label) -join ',')
+        Assert-True 'G21 only one run of the suites happened' (((@($calls | ForEach-Object label) | Sort-Object) -join ',') -eq 'Integration_B1,Logic,Sanity') (($calls | ForEach-Object label) -join ',')
     }
 
     # G23: -WaitSec 0 probes once. A busy checkout ends BUSY at once and the site still prints its line.
@@ -1547,7 +1771,9 @@ exit 0
         Reset-Fixture
         $rs = Join-Path $fxRepo '.runsettings'
         $keep = [System.IO.File]::ReadAllText($rs)
-        foreach ($name in @('session_context_loader.py', 'session_context_loader_godot.py', '_optional_hooks.py', '_bounded_run.py', '_claude_scope.py', '_checkout_root.py', '_git_run.py', '_hook_parts.py', '_hook_state.py', '_msys.py', '_owner_text.py', '_prompt_provenance.py', '_win_path.py', 'amend_delivery.py')) { Copy-Item -LiteralPath (Join-Path (Split-Path $scriptsDir) "hooks\$name") -Destination (Join-Path $fxHooks $name) -Force }
+        # Every `_*.py` helper rides along, so a new import in the loader needs no list edit; the stub guards stay.
+        foreach ($name in @('session_context_loader.py', 'session_context_loader_godot.py', 'amend_delivery.py')) { Copy-Item -LiteralPath (Join-Path (Split-Path $scriptsDir) "hooks\$name") -Destination (Join-Path $fxHooks $name) -Force }
+        Get-ChildItem -LiteralPath (Join-Path (Split-Path $scriptsDir) 'hooks') -Filter '_*.py' -File | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $fxHooks $_.Name) -Force }
         # The loader imports adaptation at module level; the fixture tools dir must carry it.
         Copy-Item -LiteralPath (Join-Path (Split-Path $scriptsDir) 'tools\adaptation.py') -Destination $fxTools -Force
         [System.IO.File]::WriteAllText((Join-Path $fxRepo '.runsettings.template'), "<RunSettings><RunConfiguration><EnvironmentVariables><GODOT_BIN>{{GODOT_BIN}}</GODOT_BIN></EnvironmentVariables></RunConfiguration></RunSettings>")
@@ -1572,17 +1798,6 @@ exit 0
             [System.IO.File]::WriteAllText($rs, $keep)
             Remove-Item -LiteralPath (Join-Path $fxRepo '.runsettings.template') -Force -ErrorAction SilentlyContinue
         }
-    }
-
-    # G29: a locked console is advisory. The gate emits SESSION=LOCKED, names the one windowed unit exposed to the lock
-    # slowdown, and still builds. (The lock state emits and adds detail only; G1 proves suites run when unlocked.)
-    Invoke-Case 'G29' {
-        Reset-Fixture
-        $env:HARNESS_SESSION_LOCKED = '1'
-        try { $r = Wait-Gate (Start-FixtureGate -StaticOnly) } finally { $env:HARNESS_SESSION_LOCKED = '0' }
-        Assert-True 'G29 a locked console emits SESSION=LOCKED and does not block the gate' ($r.Exit -eq 0 -and $r.Text -match '(?m)^SESSION=LOCKED' -and $r.Text -match '(?m)^VERDICT=STATIC_PASS') "exit=$($r.Exit)`n$($r.Text)"
-        Assert-True 'G29 the build still runs' ($r.Text -match 'BUILD=OK')
-        Assert-True 'G29 the detail names the Render unit as the only one exposed' ((Get-Detail $r) -match 'only the windowed Render unit') (Get-Detail $r)
     }
 
     # G30: renderer-tagged classes leave every headless unit's filter and run as one windowed Render unit. A planted
@@ -1615,20 +1830,25 @@ exit 0
     }
 
     # G31: Logic runs as partitions in the pool. A unit that ran no tests retries every Logic unit once and the retry can
-    # pass. (The partition filters are D1's rows; the silent and short-sum tiers are D2's.)
+    # pass. The one Integration batch is starved, so this same gate run also proves the 300 s lock window on every held
+    # child and the starved child's BUSY verdict (was G32: its facts ride this launch, no case starts a second gate).
+    # (The partition filters are D1's rows; the silent and short-sum tiers are D2's.)
     Invoke-Case 'G31' {
         $made = foreach ($n in 'AI', 'Combat') { $d = Join-Path $fxRepo "Tests\Logic\$n"; New-Item -ItemType Directory -Force -Path $d | Out-Null; $d }
         $gdm = Join-Path $fxScripts 'gate_domain_map.json'
         try {
             [System.IO.File]::WriteAllText($gdm, '{ "schema_version": 1, "domains": {}, "logic_groups": [["AI"], ["Combat"]] }')
-            Reset-Fixture -Coalesced -Plan @{ Logic_1 = 'green:4'; Logic_2 = 'zero'; Logic_rest = 'green:2'; Integration_B1 = 'green:30'
+            Reset-Fixture -Coalesced -Plan @{ Logic_1 = 'green:4'; Logic_2 = 'zero'; Logic_rest = 'green:2'; Integration_B1 = 'locked'
                                              Logic_1_retry = 'green:4'; Logic_2_retry = 'green:4'; Logic_rest_retry = 'green:2' }
             $r = Wait-Gate (Start-FixtureGate)
             $calls = Get-StubCalls
             Assert-True 'G31 the Logic units are one per kept group plus the complement, and the gate sums them' ((@($calls | Where-Object { $_.label -like 'Logic*' -and $_.label -notlike '*_retry' } | ForEach-Object label | Sort-Object) -join ',') -eq 'Logic_1,Logic_2,Logic_rest' -and
                 $r.Text -match '(?m)^LOGIC units=3 ') "exit=$($r.Exit)`n$($r.Text)"
             Assert-True 'G31 a unit that ran no tests retries every Logic unit once, and the retry can pass' ((@($calls | Where-Object { $_.label -like 'Logic*_retry' } | ForEach-Object label | Sort-Object) -join ',') -eq 'Logic_1_retry,Logic_2_retry,Logic_rest_retry' -and
-                $r.Exit -eq 0 -and $r.Text -match '(?m)^SUITE Logic rerun=1 reason=INVALID' -and $r.Text -match '(?m)^SUITE Logic passed=10 ') "exit=$($r.Exit)`n$($r.Text)"
+                $r.Text -match '(?m)^SUITE Logic rerun=1 reason=INVALID' -and $r.Text -match '(?m)^SUITE Logic passed=10 ') "exit=$($r.Exit)`n$($r.Text)"
+            Assert-True 'G31 every held child was handed the gate''s 300 s lock window' ($calls.Count -gt 0 -and @($calls | Where-Object { [int]$_.lockWaitMs -ne 300000 }).Count -eq 0) (($calls | ForEach-Object { "$($_.label)=$($_.lockWaitMs)" }) -join ' ')
+            Assert-True 'G31 the starved child ends the gate BUSY, named by its family and its LOCKED line' (
+                $r.Exit -eq 7 -and $r.Text -match '(?m)^LOCKED label=Integration_B1 lock=runtime-slots ' -and $r.Text -match '(?m)^BUSY site=locked lock=runtime-slots ') "exit=$($r.Exit)`n$($r.Text)"
         } finally {
             Remove-Item -LiteralPath $gdm -Force -ErrorAction SilentlyContinue
             foreach ($d in $made) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }

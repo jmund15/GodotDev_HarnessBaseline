@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Re-runnable S4 proof for hooks/baseline_classification_guard.py -- every case runs through
-the REAL `pre_bash_dispatch.py` subprocess channel (not a direct call into the guard), so the
-proof also covers the guard's registration and its import-failure stub.
+the REAL `pre_bash_dispatch.py` decision path, called in process (`_hook_call.call`), not a
+direct call into the guard; case 7 runs the dispatcher as a child to cover its import-failure
+stub. So the proof also covers the guard's registration.
 
 Channel contract: a deny is `hookSpecificOutput.permissionDecision == "deny"` on stdout
 (exit 0) OR a bare stderr message with exit 2 -- both are the harness's own established deny

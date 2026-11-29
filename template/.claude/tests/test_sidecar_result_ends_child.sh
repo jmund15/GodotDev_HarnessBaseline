@@ -25,35 +25,72 @@ fail=0
 d="$(mktemp -d)"
 say() { echo "$*"; }
 
+# A lingering stub waits for the case's release file, which ONLY bounded_run writes, and only after the run
+# returned (or the case was read as held). It therefore cannot exit by itself while the run is watched, so a
+# run that returns at all has proven the launcher ended the child at the grace -- that condition, never the
+# seconds a loaded machine spent, is what cases 1 and 2 decide. 1800 s only keeps a killed proof from
+# leaving the stub behind; it is never a pass condition.
+wait_release() {
+  local i=0
+  while [ ! -e "${CASE_RELEASE:?}" ] && [ "$i" -lt 1800 ]; do sleep 1; i=$((i+1)); done
+}
 # A result, then the wait claude -p does while a background task runs, then the re-wake that task causes.
 lingering_ok() {
   printf '%s' "$BASHPID" > "$d/stub.pid"
   printf '{"type":"system","subtype":"init","session_id":"s1"}\n{"type":"assistant","n":1}\n'
   printf '{"type":"result","subtype":"success","is_error":false,"result":"first","session_id":"s1"}\n'
-  sleep 40
+  wait_release
   printf '{"type":"system","subtype":"init","session_id":"s1"}\n{"type":"assistant","n":2}\n'
   printf '{"type":"result","subtype":"success","is_error":false,"result":"rewake","session_id":"s1"}\n'
 }
 lingering_err() {
   printf '{"type":"assistant","n":1}\n'
   printf '{"type":"result","subtype":"success","is_error":true,"result":"Credit balance is too low","session_id":"s1"}\n'
-  sleep 40
+  wait_release
   printf '{"type":"result","subtype":"success","is_error":true,"result":"rewake","session_id":"s1"}\n'
 }
 prompt_exit() { printf '{"type":"assistant","n":1}\n{"type":"result","is_error":false,"result":"done3"}\n'; return 0; }
 late_result() { printf '{"type":"system","subtype":"init"}\n'; sleep 5; printf '{"type":"assistant","n":1}\n{"type":"result","is_error":false,"result":"late"}\n'; }
 short_linger() { printf '{"type":"assistant","n":1}\n{"type":"result","is_error":false,"result":"first5"}\n'; sleep 5; printf '{"type":"result","is_error":false,"result":"rewake5"}\n'; }
 
-# run_case <name> <fn> <grace> -> $d/<name>.{rc,out,err,secs}
+# Seconds a case may run before the proof reads it as HELD. This bounds only a launcher that never ends its
+# lingering child: wait_release then never returns (see above), so the case cannot finish on its own. The
+# lingering cases measure 5-8 s here, and the worst loaded main check recorded before this fix read 34 s for
+# one (main-check row, 2026-11-28; the old `secs < 20` turned that pace into a failure) -- ~5x margin, and
+# no pass condition.
+SC_CASE_HANG_SEC=180
+
+# bounded_run <name> <body-fn> [args] -> $d/<name>.{done,held,secs} and whatever the body wrote
+bounded_run() {
+  local name="$1" fn="$2" start deadline rp
+  shift 2
+  rm -f "$d/$name.done" "$d/$name.held" "$d/$name.release"
+  start=$SECONDS; deadline=$((start + SC_CASE_HANG_SEC))
+  ( export CASE_RELEASE="$d/$name.release"; "$fn" "$@"; printf done > "$d/$name.done" ) &
+  rp=$!
+  while [ ! -e "$d/$name.done" ] && [ "$SECONDS" -lt "$deadline" ]; do sleep 0.2; done
+  if [ ! -e "$d/$name.done" ]; then
+    printf 'held %ss, no end' "$(( SECONDS - start ))" > "$d/$name.held"
+    : > "$d/$name.release"          # let the stub write its re-wake, so the held body can still be reaped
+    deadline=$((SECONDS + 60))
+    while [ ! -e "$d/$name.done" ] && [ "$SECONDS" -lt "$deadline" ]; do sleep 0.2; done
+  fi
+  [ -e "$d/$name.done" ] || kill "$rp" 2>/dev/null
+  wait "$rp" 2>/dev/null
+  : > "$d/$name.release"            # no stub is ever left waiting, whatever the case's verdict
+  echo $(( SECONDS - start )) > "$d/$name.secs"
+}
+
+case_body() { # <name> <fn> <grace>
+  SC_RECORD="$d/$1.record.json" SC_STALL_SEC=0 SC_WATCH_POLL_SEC=1 SC_RESULT_GRACE_SEC="$3" OUTPUT="" rc=""
+  sc_run_watched "$2" "$d/$1.stream" 2> "$d/$1.err"
+  printf '%s' "$rc" > "$d/$1.rc"; printf '%s' "$OUTPUT" > "$d/$1.out"
+}
+
+# run_case <name> <fn> <grace> -> $d/<name>.{rc,out,err,secs,held}
 run_case() {
-  local name="$1" fn="$2" grace="$3" start
-  : > "$d/$name.stream"; start=$(date +%s)
-  (
-    SC_RECORD="$d/$name.record.json" SC_STALL_SEC=0 SC_WATCH_POLL_SEC=1 SC_RESULT_GRACE_SEC="$grace" OUTPUT="" rc=""
-    sc_run_watched "$fn" "$d/$name.stream" 2> "$d/$name.err"
-    printf '%s' "$rc" > "$d/$name.rc"; printf '%s' "$OUTPUT" > "$d/$name.out"
-  )
-  echo $(( $(date +%s) - start )) > "$d/$name.secs"
+  : > "$d/$1.stream"
+  bounded_run "$1" case_body "$1" "$2" "$3"
 }
 field() { cat "$d/$1.$2" 2>/dev/null; }
 
@@ -61,21 +98,24 @@ field() { cat "$d/$1.$2" 2>/dev/null; }
 run_case c1 lingering_ok 2
 stub="$(cat "$d/stub.pid" 2>/dev/null)"
 alive=no; [ -n "$stub" ] && kill -0 "$stub" 2>/dev/null && alive=yes
-if [ "$(field c1 rc)" = 0 ] && [ "$(field c1 secs)" -lt 20 ] && grep -q '"first"' "$d/c1.out" \
+held1="$(cat "$d/c1.held" 2>/dev/null)"
+if [ -z "$held1" ] && [ "$(field c1 rc)" = 0 ] && grep -q '"first"' "$d/c1.out" \
    && ! grep -q rewake "$d/c1.out" && [ "$alive" = no ] && grep -q 'terminal result' "$d/c1.err"; then
   say "OK   a child alive past its success result is ended after the grace: rc=0, first result kept, stub gone ($(field c1 secs)s)"
 else
-  say "FAIL lingering success: rc=$(field c1 rc) secs=$(field c1 secs) stub_alive=$alive out=$(tail -c 160 "$d/c1.out" 2>/dev/null) err=$(cat "$d/c1.err" 2>/dev/null)"
+  say "FAIL lingering success: held=${held1:-no} rc=$(field c1 rc) secs=$(field c1 secs) stub_alive=$alive out=$(tail -c 160 "$d/c1.out" 2>/dev/null) err=$(cat "$d/c1.err" 2>/dev/null)"
   fail=1
 fi
 [ "$alive" = yes ] && kill "$stub" 2>/dev/null
 
 # --- case 2
 run_case c2 lingering_err 2
-if [ "$(field c2 rc)" = 1 ] && [ "$(field c2 secs)" -lt 20 ] && ! grep -q rewake "$d/c2.out"; then
-  say "OK   an error result lingering past the grace ends with rc=1"
+held2="$(cat "$d/c2.held" 2>/dev/null)"
+if [ -z "$held2" ] && [ "$(field c2 rc)" = 1 ] && grep -q 'Credit balance is too low' "$d/c2.out" \
+   && ! grep -q rewake "$d/c2.out" && grep -q 'terminal result' "$d/c2.err"; then
+  say "OK   an error result lingering past the grace ends with rc=1, the error result kept"
 else
-  say "FAIL lingering error: rc=$(field c2 rc) secs=$(field c2 secs) out=$(tail -c 160 "$d/c2.out" 2>/dev/null)"; fail=1
+  say "FAIL lingering error: held=${held2:-no} rc=$(field c2 rc) secs=$(field c2 secs) out=$(tail -c 160 "$d/c2.out" 2>/dev/null) err=$(cat "$d/c2.err" 2>/dev/null)"; fail=1
 fi
 
 # --- case 3
@@ -130,17 +170,21 @@ got="$(settle "$d/r7" 1 text)"
 [ "$got" = "|text|" ] && say "OK   -R with -o text is left for its refusal" \
   || { say "FAIL -R -o text: '$got'"; fail=1; }
 
+json_body() { # <caller-json>
+  SC_RECORD="$d/j.record.json" SC_STALL_SEC=0 SC_WATCH_POLL_SEC=1 SC_RESULT_GRACE_SEC=2 OUTPUT="" rc="" \
+  SC_CALLER_JSON="$1" SC_COMPACT_RESUMES=0
+  sc_run_watched lingering_ok "$d/j.stream" 2> "$d/j.err"
+  sc_resume_loop lingering_ok "$d/j.stream" 2>> "$d/j.err"
+  printf '%s\n' "$OUTPUT" > "$d/j.out"
+}
 json_run() { # <caller-json> -> converted OUTPUT on stdout
   : > "$d/j.stream"
-  ( SC_RECORD="$d/j.record.json" SC_STALL_SEC=0 SC_WATCH_POLL_SEC=1 SC_RESULT_GRACE_SEC=2 OUTPUT="" rc="" \
-      SC_CALLER_JSON="$1" SC_COMPACT_RESUMES=0
-    sc_run_watched lingering_ok "$d/j.stream" 2> "$d/j.err"
-    sc_resume_loop lingering_ok "$d/j.stream" 2>> "$d/j.err"
-    printf '%s\n' "$OUTPUT" )
+  bounded_run j json_body "$1"
+  cat "$d/j.out" 2>/dev/null
 }
 out7="$(json_run 1)"
 kind7="$(printf '%s' "$out7" | python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); print(d.get("type"), d.get("result"))' 2>&1)"
-if [ "$kind7" = "result first" ] && ! grep -q rewake <<< "$out7" && grep -q 'terminal result' "$d/j.err"; then
+if [ ! -e "$d/j.held" ] && [ "$kind7" = "result first" ] && ! grep -q rewake <<< "$out7" && grep -q 'terminal result' "$d/j.err"; then
   say "OK   a json-contract run ends at the grace and prints one result object, not stream rows"
 else
   say "FAIL json contract: parsed='$kind7' out=$(printf '%s' "$out7" | tail -c 200) err=$(cat "$d/j.err" 2>/dev/null)"; fail=1
@@ -190,6 +234,24 @@ if [ "$order" = "10 11 12 " ]; then
   say "OK   the POSIX tree kill ends each parent before its children"
 else
   say "FAIL POSIX tree kill order: got '$order', want '10 11 12 '"; fail=1
+fi
+
+# 10. A seat that exits by itself, with no grace kill, still has its tag swept once the launcher exits: a tool's pool
+#     worker or loop whose parent died would otherwise run on for hours. Planted: the launcher's python3 call to
+#     reap.py is recorded instead of run (what end-seat stops is test_reap.py's), so the case asserts the call itself.
+clean_exit() { printf '{"type":"assistant","n":1}\n{"type":"result","is_error":false,"result":"done10"}\n'; return 0; }
+(
+  python3() { case "${1:-}" in */tools/reap.py) printf '%s\n' "$*" >> "$d/reap.calls" ;; *) command python3 "$@" ;; esac; }
+  SC_RECORD="$d/c10.record.json" SC_STALL_SEC=0 SC_WATCH_POLL_SEC=1 SC_RESULT_GRACE_SEC=0 OUTPUT="" rc=""
+  sc_run_watched clean_exit "$d/c10.stream" 2> "$d/c10.err"
+  printf '%s' "$rc" > "$d/c10.rc"; printf '%s' "$SC_LAUNCH_ID" > "$d/c10.launch"
+)
+launch10="$(cat "$d/c10.launch" 2>/dev/null)"
+if [ "$(field c10 rc)" = 0 ] && [ -n "$launch10" ] && grep -q "end-seat $launch10\$" "$d/reap.calls" 2>/dev/null \
+    && [ "$(grep -c end-seat "$d/reap.calls")" = 1 ]; then
+  say "OK   a clean seat exit runs end-seat for its launch once, at launcher exit"
+else
+  say "FAIL clean-exit sweep: rc=$(field c10 rc) launch=$launch10 calls=$(cat "$d/reap.calls" 2>/dev/null) err=$(cat "$d/c10.err" 2>/dev/null)"; fail=1
 fi
 
 rm -rf "$d"

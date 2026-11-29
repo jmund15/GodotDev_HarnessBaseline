@@ -112,7 +112,39 @@ CASES.append(('no required files: parsed shell call', 'VALID',
 CASES.append(('no required files: prose is not a call', 'VOID',
               w('no-required-prose.jsonl', [captured_mention(ROOT)]), 'no parseable call record', []))
 
+# Sibling roots are whole hyphenated tokens: a model name with more hyphens (an engine alias) must not
+# read its own root's prefix as a sibling, and a real sibling with such a name must still be caught.
+def rooted(leaf):
+    return os.path.join(TMP, leaf).replace('\\', '/')
+
+
+def own_call(root):
+    return captured_events('Bash', {'command': f"cd '{root}'; sed -n '1,30p' src/a.cs"})
+
+
+ENGINE = rooted('t12-inkling-local-engine-192k-r1')
+RERUN = rooted('t9-luna-low-r2')
+SIBLING_CASES = [
+    ('hyphenated model: own root only', 'VALID', ENGINE,
+     w('sib-own.jsonl', own_call(ENGINE) + [captured_mention(f'{ENGINE}/notes.md')] * 3), 'engaged its own root'),
+    ('hyphenated model: real sibling dominates', 'VOID', ENGINE,
+     w('sib-real.jsonl', own_call(ENGINE) + [captured_mention(rooted('t12-inkling-local-engine-192k-r2'))] * 3),
+     "'t12-inkling-local-engine-192k-r2'"),
+    ('hyphenated model: shorter-named sibling dominates', 'VOID', ENGINE,
+     w('sib-short.jsonl', own_call(ENGINE) + [captured_mention(rooted('t12-inkling-local-r1'))] * 3),
+     "'t12-inkling-local-r1'"),
+    ('rerun root: own root only', 'VALID', RERUN,
+     w('sib-rerun.jsonl', own_call(RERUN) + [captured_mention(f'{RERUN}/a.md')] * 3), 'engaged its own root'),
+]
+
 fails = 0
+for label, want, root, path, detail in SIBLING_CASES:
+    got, reason = void_check.engagement(path, root, required=[])
+    ok = got == want and detail in reason
+    fails += not ok
+    print("%-38s want=%-5s got=%-5s %s  | %s" % (label, want, got, "OK " if ok else "FAIL", reason))
+CASES_RUN = len(SIBLING_CASES)
+
 for case in CASES:
     label, want, path, detail = case[:4]
     got, reason = void_check.engagement(path, ROOT, required=case[4] if len(case) > 4 else REQ)
@@ -142,5 +174,5 @@ fails += not ok
 print('memory refusal preflight retries: want=VALID/2 got=%s/%s %s | %s'
       % (got, attempts, 'OK' if ok else 'FAIL', reason))
 
-print("\n%d/%d passed" % (len(CASES) + 1 - fails, len(CASES) + 1))
+print("\n%d/%d passed" % (len(CASES) + CASES_RUN + 1 - fails, len(CASES) + CASES_RUN + 1))
 sys.exit(1 if fails else 0)

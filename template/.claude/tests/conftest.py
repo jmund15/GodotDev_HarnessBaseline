@@ -13,7 +13,11 @@ hybrid `test_*.py`, a pytest file with a script body, each `.js`, `.mjs`, `.sh` 
 that runs the file the way `harness_tests.py` does
 (`_proof_runner.attempt.run_proof`: its interpreter, isolated environment, temp root and timeout), so one
 `pytest -n auto` run covers the battery. A pytest file collected in process gets the same environment and the same
-cap per case (`_proof_environment`). adaptation.json's `proof_timeouts` caps a proof's seconds (default 120);
+deadline per case (`_proof_environment`). A proof's deadline is the runner's own (`_deadline.timeout_for`), and
+the run's live pace stretches it while the proof runs (`_deadline.LivePace`). A run with no recorded passes and
+no passing peers keeps the flat bound.
+A proof whose file has a `proof_shards` row collects as one `proof` item per shard (`proof[2/3]`), each a child told
+its `HARNESS_PROOF_SHARD` and `HARNESS_PROOF_SHARDS`, so xdist spreads a slow proof's cases over the workers.
 `proof_excluded` and `proof_heavy` skip with their reason unless `--harness-all` (the runner's `--all`);
 `proof_quarantine` (file name: its cause) runs a seen-flaky proof as `xfail(strict=False)`, so it still runs and reports
 and its failure is no red; a
@@ -28,12 +32,14 @@ A `test_*.py` (or `*_test.py`) that pytest collects and that holds no test fails
 pytest otherwise passes it silently, so a proof would read green without running.
 """
 import faulthandler
+import hashlib
 import os
 import re
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -55,8 +61,6 @@ if os.name == "nt":
 HERE = Path(__file__).resolve().parent
 CLAUDE = HERE.parent
 _THIS = sys.modules[__name__]
-DEFAULT_TIMEOUT_S = 120
-_FAILURE_LINE = re.compile(r"^\s*(FAIL|not ok)\b|^\w*(Error|Exception)\b:")
 
 
 def _runner_modules():
@@ -66,14 +70,15 @@ def _runner_modules():
     saved = list(sys.path)
     sys.path[:0] = [str(CLAUDE / "scripts"), str(CLAUDE / "tools"), str(CLAUDE / "hooks")]
     try:
-        from _proof_runner import attempt, catalog
+        from _proof_runner import attempt, catalog, deadline, evidence, excerpt
         import adaptation
     finally:
         sys.path[:] = saved
-    return attempt, catalog, adaptation
+    return attempt, catalog, deadline, evidence, excerpt, adaptation
 
 
-_attempt, _catalog, _adaptation = _runner_modules()
+_attempt, _catalog, _deadline, _evidence, _excerpt, _adaptation = _runner_modules()
+DEFAULT_TIMEOUT_S = _deadline.DEFAULT_TIMEOUT
 # Fixture repos are copied while their template's git may still be writing: `git commit` detaches `maintenance run --auto`
 # (an `objects/maintenance.lock`, then packs), and a `copytree` racing it raises `shutil.Error`. No test wants background
 # git work, so every git a test spawns (also the floor's own, and `git init` templates) starts with it off. The entries
@@ -82,6 +87,11 @@ _attempt.add_git_config(os.environ, [("gc.auto", "0"), ("maintenance.auto", "fal
 _POLICY = _catalog.Policy.read_worktree(str(CLAUDE))
 _TIMEOUTS = _adaptation.get(str(CLAUDE), "proof_timeouts")
 _QUARANTINE = _adaptation.get(str(CLAUDE), "proof_quarantine")
+# The recorded passes every deadline is read from: the same shared file a local run writes, and empty in a
+# checkout with no recorded run, where every proof keeps the default bound.
+_KNOWN = _deadline.read_known(str(CLAUDE))
+# The run's pace: this worker's own passes until `pytest_configure` names the file the workers share.
+_PACE = _deadline.LivePace(None)
 
 
 def _here(path):
@@ -105,41 +115,88 @@ def _bridged(path, config):
 
 
 def _timeout(path):
-    for name in (path.name, os.path.basename(_catalog.part_main(str(path)) or "")):
-        seconds = _TIMEOUTS.get(name)
-        if isinstance(seconds, int) and not isinstance(seconds, bool) and seconds > 0:
-            return seconds
-    return DEFAULT_TIMEOUT_S
+    """A proof's base deadline: the runner's own decision (`_deadline.timeout_for`), so a proof whose honest run
+    is close to the flat bound is not timed out on a quiet machine, let alone a loaded one."""
+    return _deadline.timeout_for(str(path), _TIMEOUTS, _KNOWN)
 
 
-def _excerpt(detail, tail=60):
-    lines = (detail or "").splitlines()
-    marked = [line for line in lines[:-tail] if _FAILURE_LINE.search(line)][:20]
-    return "\n".join(marked + (["..."] if marked else []) + lines[-tail:])
+# The temp folder the run started in, before any case points TMP at its own root: a worker and its controller share it.
+_RUN_TEMP = tempfile.gettempdir()
 
 
-def _hang(item, seconds):
-    """The watchdog of a case that outran its cap. A hung test has no one to end it, so this names the case on the real
-    stderr with every thread's stack and ends the process: under `-p no:xdist` the run, under xdist one worker, which the
-    controller reports as crashed while running the case."""
+def _hang_path(uid, nodeid):
+    """Where an xdist worker leaves a hung case's report for its controller. The name carries the pace files' prefix,
+    so `_deadline.sweep_paces` removes one a controller never read."""
+    digest = hashlib.sha1(nodeid.encode("utf-8")).hexdigest()[:16]
+    return os.path.join(_RUN_TEMP, "%s%s_hang_%s.txt" % (_deadline.PACE_PREFIX, uid, digest))
+
+
+def _hang(item, seconds, factor):
+    """The watchdog of a case that outran its deadline. A hung test has no one to end it, so this names the case on the
+    real stderr with what it printed so far and every thread's stack and ends the process: under `-p no:xdist` the
+    run, under xdist one worker, which the controller reports as crashed while running the case. A worker's stderr
+    never reaches its controller, so a worker also leaves the report in `_hang_path`, which the controller adds to the
+    crash report (`pytest_handlecrashitem`)."""
     try:
         capture = item.config.pluginmanager.getplugin("capturemanager")
+        printed = ""
         if capture:
             capture.suspend_global_capture()
-        sys.__stderr__.write("\nHANG: %s ran longer than %gs (its file's proof_timeouts cap, else %gs); ending the process\n"
-                             % (item.nodeid, seconds, DEFAULT_TIMEOUT_S))
+            out, err = capture.read_global_capture()
+            printed = (out or "") + (err or "")
+        text = ("\nHANG: %s ran past %gs (its bound %gs, x%.1f at the run's pace); ending the process\n"
+                % (item.nodeid, seconds * factor, seconds, factor))
+        if printed:
+            text += "HANG output so far:\n%s\n" % printed.rstrip("\n")
+        sys.__stderr__.write(text)
         sys.__stderr__.flush()
         faulthandler.dump_traceback(file=sys.__stderr__, all_threads=True)
+        uid = getattr(item.config, "workerinput", {}).get("testrunuid")
+        if uid:
+            with open(_hang_path(uid, item.nodeid), "w", encoding="utf-8") as fh:
+                fh.write(text)
+                fh.flush()
+                faulthandler.dump_traceback(file=fh, all_threads=True)
     finally:
         os._exit(1)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_handlecrashitem(crashitem, report, sched):
+    """xdist's report of a worker that died running `crashitem`: the hang report its watchdog left, when there is one."""
+    uid = getattr(getattr(report, "node", None), "workerinput", {}).get("testrunuid")
+    if not uid:
+        return
+    path = _hang_path(uid, crashitem)
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        os.remove(path)
+    except OSError:
+        return
+    report.longrepr = "%s\n%s" % (report.longrepr, text.strip("\n"))
+
+
+def _watch(item, seconds, done):
+    """Ends the process when `item` runs past `seconds` stretched by the run's pace, read again every
+    `STRETCH_RECHECK_S` while the case runs: load every case on the machine shares never ends one, and a case
+    slower than its peers still ends. A case that ends first is left alone."""
+    began = time.monotonic()
+    while True:
+        factor = _PACE.factor()
+        left = began + seconds * factor - time.monotonic()
+        if left <= 0:
+            _hang(item, seconds, factor)
+        if done.wait(min(left, _attempt._STRETCH_RECHECK_S)):
+            return
 
 
 @pytest.fixture(autouse=True)
 def _proof_environment(request):
     """A pytest file ran under `run_proof`: a clean runner's environment, a temp root and home of its own, and its file's
-    `proof_timeouts` cap. Collected in process it gets the same for each case: the environment `proof_env` builds is
-    applied around the case and the caller's put back, and a watchdog ends a hang at the cap. Inside a proof the runner
-    already did both, so nothing is applied twice."""
+    deadline. Collected in process it gets the same for each case: the environment `proof_env` builds is applied
+    around the case and the caller's put back, and a watchdog ends a hang past the deadline, stretched by the run's
+    pace. Inside a proof the runner already did both, so nothing is applied twice."""
     if os.environ.get("HARNESS_PROOF_TIMEOUT_S"):
         yield
         return
@@ -163,13 +220,14 @@ def _proof_environment(request):
         else:
             env.pop(name, None)
     become(env)
-    watchdog = threading.Timer(timeout, _hang, (request.node, timeout))
-    watchdog.daemon = True
+    done = threading.Event()
+    watchdog = threading.Thread(target=_watch, args=(request.node, timeout, done), daemon=True)
     watchdog.start()
     try:
         yield
     finally:
-        watchdog.cancel()
+        done.set()
+        watchdog.join(1.0)
         become(caller)
         _attempt._remove_temp_root(temp_root)
 
@@ -184,15 +242,78 @@ class ProofFailed(Exception):
     pass
 
 
+_REUSE = {"cache": None, "built": False}
+
+
+def _pass_cache():
+    """The main-check profile's pass cache, built once per worker (D2): None unless this run is the main check
+    (`HARNESS_MAIN_CHECK` carries the landed tip) and the run may reuse (`HARNESS_NO_PASS_CACHE` is unset)."""
+    if not _REUSE["built"]:
+        _REUSE["built"] = True
+        tip = os.environ.get("HARNESS_MAIN_CHECK")
+        if tip and not os.environ.get("HARNESS_NO_PASS_CACHE"):
+            saved = list(sys.path)
+            sys.path[:0] = [str(CLAUDE / "scripts")]
+            try:
+                import harness_tests
+                _REUSE["cache"] = harness_tests._PassCache(str(CLAUDE.parent), profile=True, tip=tip, lane=True)
+            except (ImportError, RuntimeError, OSError):
+                _REUSE["cache"] = None
+            finally:
+                sys.path[:] = saved
+    return _REUSE["cache"]
+
+
+def _reusable(path):
+    """Whether the main check may reuse this proof at all (D1): `evidence.eligible` owns the rule and its reasons."""
+    return _evidence.eligible(str(path), _POLICY.serial, _QUARANTINE)
+
+
+def _run_case(path, shard=None, shards=1):
+    """One bridged proof (or one of its shards): the run's pace stretches its deadline while it runs, and a pass
+    feeds its own ratio back for the proofs that start next. A failure feeds nothing, since a slow failure is no
+    load a peer answers for. In the main check the proof goes through the pass cache: a would-hit pass reuses the
+    row it stands on, and about one in five runs anyway (`evidence.attempt`). Returns `(result, row, verified)`."""
+    cache = _pass_cache() if _reusable(path) else None
+
+    def launch(recheck, sink):
+        return _attempt.run_proof(str(path), timeout=_timeout(path), root=str(CLAUDE.parent), pytest_lane=True,
+                                  stretch=_PACE.factor, shard=shard, shards=shards, typed=True, reads_sink=sink)
+
+    outcome = _evidence.attempt(cache, str(path), launch, verify=cache is not None,
+                                tip=cache.tip if cache else None,
+                                run_id=os.environ.get("HARNESS_MAIN_CHECK_RUN"),
+                                shard=shard, shards=shards)
+    if outcome.result.status == "pass":
+        _PACE.observe(outcome.result.run_s, _deadline.recorded_time(str(path), _KNOWN))
+    return outcome.result, outcome.row, outcome.verified, outcome.unobserved, outcome.evict_failed
+
+
 class ProofItem(pytest.Item):
+    def __init__(self, *, shard=None, shards=1, **kwargs):
+        super().__init__(**kwargs)
+        self.shard, self.shards = shard, shards
+
     def runtest(self):
-        status, _seconds, detail = _attempt.run_proof(str(self.path), timeout=_timeout(self.path),
-                                                      root=str(CLAUDE.parent), pytest_lane=True)
-        if status == "platform-skip":
-            found = re.search(r"^(?:# )?PLATFORM-SKIP-PROOF (.*)$", detail, re.M)
+        result, row, verified, unobserved, evict_failed = _run_case(self.path, self.shard, self.shards)
+        if row is not None:
+            # D8: a reuse names the tip and run its byte-identical pass stands on, in the junit the close reads.
+            self.user_properties.append(("reused", "%s:%s" % (row.get("tip") or "-", row.get("run") or "-")))
+        elif verified and result.status in ("pass", "fail"):
+            # Only a run that reached a verdict is a verify result: a skip or a cannot-run proves nothing.
+            self.user_properties.append(("reuse_verify", "pass" if result.status == "pass" else "red"))
+        if unobserved:
+            # A profile run that recorded no pass names why, so the close's `0 reused` never reads as normal.
+            self.user_properties.append(("unobserved", unobserved))
+        if evict_failed:
+            # A sampled red whose row could not be deleted names why, so a stranded pass never reads as normal.
+            self.user_properties.append(("reuse_evict", evict_failed))
+        if result.status == "platform-skip":
+            found = re.search(r"^(?:# )?PLATFORM-SKIP-PROOF (.*)$", result.detail, re.M)
             pytest.skip(found.group(1) if found else "platform skip")
-        if status != "pass":
-            raise ProofFailed(f"{self.path.name}: {status}\n{_excerpt(detail)}")
+        if result.status != "pass":
+            excerpt = "\n".join(_excerpt.excerpt(result.detail, 60, lead=1 if result.timeout else 0))
+            raise ProofFailed(f"{self.path.name}: {result.status}\n{excerpt}")
 
     def repr_failure(self, excinfo):
         if isinstance(excinfo.value, ProofFailed):
@@ -207,7 +328,10 @@ class ProofItem(pytest.Item):
 
 class ProofFile(pytest.File):
     def collect(self):
-        yield ProofItem.from_parent(self, name="proof")
+        for index, count in _attempt.shard_plan(self.path, root=str(CLAUDE.parent)):
+            yield ProofItem.from_parent(
+                self, name="proof" if count == 1 else "proof[%d/%d]" % (index + 1, count),
+                shard=index, shards=count)
 
 
 def pytest_addoption(parser):
@@ -235,6 +359,15 @@ def _shared(config):
 
 
 def pytest_configure(config):
+    global _PACE
+    # xdist sets the run's uid in every worker's environment, so the workers of one run share one pace file and two
+    # runs on the machine never mix. Only a worker's uid is its own run's: a run with no workers inherits a parent
+    # run's uid, so it keeps its pace in memory, and so does a proof's own nested pytest (`HARNESS_PROOF_TIMEOUT_S`).
+    nested = os.environ.get("HARNESS_PROOF_TIMEOUT_S")
+    worker = hasattr(config, "workerinput") and not nested
+    _PACE = _deadline.LivePace(_deadline.pace_path(os.environ.get("PYTEST_XDIST_TESTRUNUID") if worker else None))
+    if not nested and not hasattr(config, "workerinput"):
+        _deadline.sweep_paces()  # once per run, from the controller: each run leaves one pace file behind
     if config.getoption("harness_serial") and config.getoption("numprocesses", default=0):
         raise pytest.UsageError("--harness-serial requires -p no:xdist (or -n 0)")
     # `run_proof` gives a proof two case jobs (HARNESS_CASE_JOBS). Under `-n` each worker already holds a CPU, so those

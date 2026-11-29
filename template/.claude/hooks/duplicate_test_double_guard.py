@@ -38,8 +38,8 @@ Modes:
     duplicate_test_double_guard.py --write-baseline # regenerate the grandfather baseline (run after
                                                     # consolidating a family, to lock the gain in)
 
-Not registered in settings.json. Intended consumer is /regression_gate step 1g, alongside
-trail_mutation_seam_guard.py and test_suite_gate_coverage_guard.py, which invoke the standalone mode.
+Not registered in settings.json. scripts/StaticGuards.ps1 runs the standalone mode before the
+regression gate's build and verify.ps1's suites.
 """
 import json
 import os

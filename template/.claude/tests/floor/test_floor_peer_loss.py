@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from case import bash
+from case import bash, same_state
 from conftest import seed_repo
 
 NEEDLE = "would revert a peer's commit"
@@ -185,11 +185,12 @@ def test_pathspec_commits_publish_the_worktree(tmp_path):
     spec = tmp_path / "paths.txt"
     spec.write_text("f.txt\n", encoding="utf-8", newline="\n")
     spec = str(spec).replace("\\", "/")
-    assert bash("git commit -F msg -- f.txt", repo).kind == "allow"
-    assert bash("git commit -F msg --pathspec-from-file=%s" % spec, repo).kind == "allow"
-    assert bash("git commit -F msg --pathspec-from-file %s" % spec, repo).kind == "allow"
-    got = bash("git commit -F msg", repo)
-    assert got.denied and NEEDLE in got.reason
+    with same_state():
+        assert bash("git commit -F msg -- f.txt", repo).kind == "allow"
+        assert bash("git commit -F msg --pathspec-from-file=%s" % spec, repo).kind == "allow"
+        assert bash("git commit -F msg --pathspec-from-file %s" % spec, repo).kind == "allow"
+        got = bash("git commit -F msg", repo)
+        assert got.denied and NEEDLE in got.reason
 
 
 # --- test_peer_loss.py (the game project) ------------------------------------------------------------------------

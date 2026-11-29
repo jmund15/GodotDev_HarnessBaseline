@@ -202,15 +202,19 @@ def retarget(log_dir):
 
 
 def _run_shadowed():
-    """Run the sitecustomize this one shadows, the next on `sys.path`, so a proof's own still loads."""
+    """Run the sitecustomize this one shadows, the next on `sys.path`, so a proof's own still loads. It sees the
+    interpreter's own `sys.argv`, as the site module gives it: `runpy` would swap `sys.argv[0]` for the shadow's
+    path, and a shadow that reads the command line would then see the wrong one."""
     here, past = os.path.normcase(_HERE), False
     for entry in sys.path:
         folder = os.path.normcase(os.path.abspath(entry or "."))
         if not past:
             past = folder == here
         elif os.path.isfile(os.path.join(folder, "sitecustomize.py")):
-            import runpy
-            runpy.run_path(os.path.join(folder, "sitecustomize.py"), run_name="sitecustomize")
+            path = os.path.join(folder, "sitecustomize.py")
+            with open(path, encoding="utf-8") as shadow:
+                code = compile(shadow.read(), path, "exec")
+            exec(code, {"__name__": "sitecustomize", "__file__": path})  # noqa: S102 - the site module's own import
             return
 
 

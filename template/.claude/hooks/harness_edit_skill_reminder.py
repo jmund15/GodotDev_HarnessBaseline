@@ -113,16 +113,40 @@ REFERENCE_FILES = (
     ("claims_and_wording.md", "§17-§18",
      "it changes `.claude/reference/` prose, asserts a fact about a tool, file or schema, or introduces a new term"),
 )
-READ_CLASS_FILES = (
-    f"Read in full each `{REFERENCE_DIR}/` file your edit's content matches: "
-    + "; ".join(f"`{name}` ({sections}) when {when}" for name, sections, when in REFERENCE_FILES)
-)
+PRINCIPLES_REL = "skills/instruction_quality/reference/principles.md"
 
 
-PRINCIPLES = (
-    "Before changing agent-facing text, read `skills/instruction_quality/reference/principles.md` "
-    "(H1–H15, the layer table) and the project's harness goal file when it has one."
-)
+def _foreign_root(file_path: str):
+    """The checkout whose `.claude/` governs `file_path`, when it is not the session project (else None)."""
+    root = governing_root(file_path)
+    project = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    if root is None or os.path.normcase(os.path.realpath(root)) == os.path.normcase(os.path.realpath(project)):
+        return None
+    return root
+
+
+def _checkout_path(file_path: str, rel: str) -> str:
+    """`rel` (below `.claude/`) in the checkout whose copy governs `file_path`: the bare relative form when
+    that checkout is the session project or none is known, else that checkout's absolute path, so a notice
+    names the copy the edit will meet."""
+    root = _foreign_root(file_path)
+    if root is None:
+        return rel
+    return os.path.join(root, ".claude", *rel.split("/")).replace("\\", "/")
+
+
+def read_class_files(file_path: str) -> str:
+    """The instruction to read each `reference/` file the edit's class matches, named in the edited file's
+    checkout."""
+    ref_dir = _checkout_path(file_path, REFERENCE_DIR)
+    return (f"Read in full each `{ref_dir}/` file your edit's content matches: "
+            + "; ".join(f"`{name}` ({sections}) when {when}" for name, sections, when in REFERENCE_FILES))
+
+
+def principles_line(file_path: str) -> str:
+    """The standing instruction to read `principles.md`, named in the edited file's checkout."""
+    return (f"Before changing agent-facing text, read `{_checkout_path(file_path, PRINCIPLES_REL)}` "
+            "(H1–H15, the layer table) and the project's harness goal file when it has one.")
 
 
 def reference_for(file_path: str) -> str | None:
@@ -141,10 +165,12 @@ def reference_for(file_path: str) -> str | None:
     return None
 
 
-def reference_text(name: str) -> str:
-    """A reference file's full text, or "" when it cannot be read: the deny then still names its path."""
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "skills", "instruction_quality",
-                        "reference", name)
+def reference_text(name: str, file_path: str = "") -> str:
+    """A reference file's full text from the checkout that governs `file_path` (this hook's own checkout when
+    the file has none), or "" when it cannot be read: the deny then still names its path."""
+    root = governing_root(file_path) if file_path else None
+    base = root or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+    path = os.path.join(base, ".claude", "skills", "instruction_quality", "reference", name)
     try:
         with open(path, encoding="utf-8") as fh:
             return fh.read().strip()
@@ -170,9 +196,8 @@ def governing_root(file_path: str) -> str | None:
 def load_step(file_path: str) -> str:
     """The load that credits an edit of `file_path`. A Skill call delivers the session project's copy, so a file
     in another checkout names the Read of that checkout's copy instead."""
-    root = governing_root(file_path)
-    project = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
-    if root is None or os.path.normcase(os.path.realpath(root)) == os.path.normcase(os.path.realpath(project)):
+    root = _foreign_root(file_path)
+    if root is None:
         return ("invoke Skill(skill=\"instruction_quality\"), or with no Skill tool Read "
                 "`.claude/skills/instruction_quality/SKILL.md` whole (no offset or limit)")
     skill = os.path.join(root, ".claude", "skills", "instruction_quality", "SKILL.md").replace("\\", "/")
@@ -184,10 +209,11 @@ def advance_notice(file_path: str) -> str:
     agent loads both before its first edit instead of meeting them in a deny."""
     name = harness_tail(file_path) or file_path
     target = reference_for(file_path)
-    files = (f"`{REFERENCE_DIR}/{target}`" if target
-             else f"`{REFERENCE_DIR}/` ({', '.join(f for f, _, _ in REFERENCE_FILES)})")
+    ref_dir = _checkout_path(file_path, REFERENCE_DIR)
+    files = (f"`{ref_dir}/{target}`" if target
+             else f"`{ref_dir}/` ({', '.join(f for f, _, _ in REFERENCE_FILES)})")
     return (f"Harness file `.claude/{name}`: the harness denies any edit of it until `instruction_quality` is "
-            f"loaded: {load_step(file_path)}; read {files}. {PRINCIPLES}")
+            f"loaded: {load_step(file_path)}; read {files}. {principles_line(file_path)}")
 
 
 def deny_text(file_path: str) -> str:
@@ -195,27 +221,30 @@ def deny_text(file_path: str) -> str:
     class names all four instead. The requirement and the next step are the same for both."""
     name = harness_tail(file_path) or file_path
     target = reference_for(file_path)
+    ref_dir = _checkout_path(file_path, REFERENCE_DIR)
     head = (f"Harness edit to `.claude/{name}` DENIED: `instruction_quality` is not in context: "
             f"{load_step(file_path)}")
     if not target:
-        return (f"{head}, then {READ_CLASS_FILES}, then check this edit against the sections you read "
-                f"and re-issue it with any change they call for. {PRINCIPLES}")
+        return (f"{head}, then {read_class_files(file_path)}, then check this edit against the sections you "
+                f"read and re-issue it with any change they call for. {principles_line(file_path)}")
     sections = next(s for f, s, _ in REFERENCE_FILES if f == target)
-    body = reference_text(target)
-    cited = f"`{REFERENCE_DIR}/{target}` ({sections})" + (", included in full below" if body else "")
+    body = reference_text(target, file_path)
+    cited = f"`{ref_dir}/{target}` ({sections})" + (", included in full below" if body else "")
     deny = (f"{head}, then read {cited}, then check this edit against the sections you read and re-issue it "
-            f"with any change they call for. {PRINCIPLES}")
-    return deny + (f"\n\n--- {REFERENCE_DIR}/{target} ---\n{body}" if body else "")
+            f"with any change they call for. {principles_line(file_path)}")
+    return deny + (f"\n\n--- {ref_dir}/{target} ---\n{body}" if body else "")
 
 
 def build_reminder(file_path: str) -> str:
     name = harness_tail(file_path) or file_path
+    contract = _checkout_path(file_path, "reference/evidence_contract.md")
     return (
         f"Harness edit `.claude/{name}`: apply `instruction_quality`. Most-missed gates: "
         "§3 SSOT (link, don't restate), §4 verify every cited path resolves, "
         "§6 cut non-decision rationale, §7 skill triggers, §13-16 for hooks."
-        + f" {READ_CLASS_FILES}: they hold sections 7-18. {PRINCIPLES} Whoever commits this edit writes the "
-        "`premises` block its cause, count or ruling needs into the message (`reference/evidence_contract.md`)."
+        + f" {read_class_files(file_path)}: they hold sections 7-18. {principles_line(file_path)} Whoever "
+        f"commits this edit writes the `premises` block its cause, count or ruling needs into the message "
+        f"(`{contract}`)."
     )
 
 
@@ -276,8 +305,11 @@ def process(input_data):
         note = _note_once(session_id, note_key)
         return {"context": note} if note else None
 
+    import _checkout_root
+    found = _checkout_root.call_root(input_data)
+    root = governing_root(file_path) or (str(found) if found is not None else None)
     if not skill_in_context(session_id, "instruction_quality", input_data.get("agent_id"),
-                            transcript_path=input_data.get("transcript_path"), root=governing_root(file_path)):
+                            transcript_path=input_data.get("transcript_path"), root=root):
         return {"deny": deny_text(file_path)}
     general = build_reminder(file_path) if fire_once_since_compaction(session_id, STATE_KEY) else ""
     note = _note_once(session_id, note_key, HOOK_TEXT_CAP - len(general) - 1)

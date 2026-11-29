@@ -92,6 +92,24 @@ def main():
         rc, err = run_standalone({'tool_name': TOOL, 'tool_input': {'searchDir': path}, 'cwd': ROOT})
         cases.append(('external root remains denied: ' + path, rc == 2 and bool(err)))
 
+    # A session started in one checkout and run from another (a worktree): a relative searchDir is the
+    # call's own path, so the rewrite names the call's checkout, never the one CLAUDE_PROJECT_DIR names.
+    with tempfile.TemporaryDirectory() as td:
+        p, b = os.path.join(td, 'P'), os.path.join(td, 'B')
+        for root in (p, b):
+            os.makedirs(os.path.join(root, '.claude'))
+        saved = os.environ.get('CLAUDE_PROJECT_DIR')
+        os.environ['CLAUDE_PROJECT_DIR'] = p
+        try:
+            result = guard.process({'tool_name': TOOL, 'tool_input': {'searchDir': 'sub'}, 'cwd': b})
+        finally:
+            if saved is None:
+                os.environ.pop('CLAUDE_PROJECT_DIR', None)
+            else:
+                os.environ['CLAUDE_PROJECT_DIR'] = saved
+        cases.append(("a relative searchDir resolves in the call's checkout, not the session's",
+                      os.path.normcase(rewrite_of(result).get('searchDir', '')) == os.path.normcase(b)))
+
     # The roots come from the project's own adaptation data: a planted project proves the guard carries none.
     with tempfile.TemporaryDirectory() as td:
         claude = os.path.join(td, '.claude')

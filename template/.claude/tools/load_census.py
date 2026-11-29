@@ -225,8 +225,8 @@ ISOLATED_SHARED_STATE_HOOKS: set[str] = set()
 # running on the machine at profile time; it is not a stable, budgetable
 # quantity.
 LIVE_MACHINE_HOOKS = {
-    "shell_census.py": "reads a live Win32_Process CIM snapshot of this machine's "
-                        "processes; not reproducible from a synthetic payload",
+    "shell_census.py": "reads this machine's live process table (reap.process_table); "
+                        "not reproducible from a synthetic payload",
 }
 
 # hook name -> reason it cannot be isolated. Empty in production: every known
@@ -1126,7 +1126,7 @@ def profile_session_start_hooks(root: Path, settings: dict) -> tuple[list[dict],
     input becomes one named source error beside every other case's rows, never a traceback out of build_report."""
     rows, skipped, source_errors = [], [], []
     skips = _session_start_skips(root)
-    iso_base = Path(tempfile.mkdtemp(prefix="load_census_sessionstart_"))
+    iso_bases, jobs = [], []
     try:
         for group in settings.get("hooks", {}).get("SessionStart", []):
             matcher = group.get("matcher", "*")
@@ -1149,16 +1149,32 @@ def profile_session_start_hooks(root: Path, settings: dict) -> tuple[list[dict],
                         source_errors.append(
                             f"session_start case input invalid: {name}: {type(exc).__name__}: {exc}")
                         continue
+                    # One base per registration, so its cases never share an iso dir with another registration's
+                    # (the hook prints its project path, so the iso path's length is part of the measured bytes).
+                    iso_base = Path(tempfile.mkdtemp(prefix="load_census_sessionstart_"))
+                    iso_bases.append(iso_base)
                     for i, (label, overrides, body) in enumerate(cases):
-                        iso = iso_base / ("%s-%d" % (name, i))
-                        run = _run_hook_once(entry["script"], body, _session_start_env(overrides, iso),
-                                             cwd=str(iso / "project"), timeout=entry["timeout"], args=args)
-                        rows.append({"hook": name, "args": " ".join(args), "case": label,
-                                     "source": body.get("source"),
-                                     "status": run["status"], "stdout_bytes": run["stdout_bytes"]})
+                        jobs.append((entry, name, args, label, overrides, body, iso_base / ("%s-%d" % (name, i))))
+
+        def spawn(job):
+            entry, _, args, _, overrides, body, iso = job
+            return _run_hook_once(entry["script"], body, _session_start_env(overrides, iso),
+                                  cwd=str(iso / "project"), timeout=entry["timeout"], args=args)
+
+        # Every case owns its iso dir and reads nothing another writes, so the spawns are independent; the width is
+        # the machine's own (`machine_slots.parallel_budget`), and `map` keeps the rows in case order.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from concurrent.futures import ThreadPoolExecutor
+        from machine_slots import parallel_budget
+        with parallel_budget(len(jobs)) as width, ThreadPoolExecutor(max_workers=max(1, width)) as pool:
+            runs = list(pool.map(spawn, jobs))
+        for (_, name, args, label, _, body, _), run in zip(jobs, runs):
+            rows.append({"hook": name, "args": " ".join(args), "case": label, "source": body.get("source"),
+                         "status": run["status"], "stdout_bytes": run["stdout_bytes"]})
         return rows, skipped, source_errors
     finally:
-        shutil.rmtree(iso_base, ignore_errors=True)
+        for iso_base in iso_bases:
+            shutil.rmtree(iso_base, ignore_errors=True)
 
 
 def session_start_injection(rows: list[dict], standing_bytes: int = 0) -> dict:

@@ -27,7 +27,9 @@ import posixpath
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import adaptation  # noqa: E402
+import _checkout_root  # noqa: E402
 
 TOOL_NAME = "mcp__plugin_semantic-search_semantic-search__search"
 OWNER = ".claude/reference/semantic_search.md"
@@ -39,7 +41,11 @@ DESIGN_ROOTS = tuple(
 
 
 def _project_root(payload) -> str:
-    return os.environ.get("CLAUDE_PROJECT_DIR") or str(payload.get("cwd") or ".")
+    """The checkout the call runs in (`_checkout_root.call_root`), so a relative `searchDir` resolves where
+    the tool will resolve it; the environment's checkout only when the payload carries no usable cwd."""
+    found = _checkout_root.call_root(payload)
+    return str(found) if found is not None else (
+        os.environ.get("CLAUDE_PROJECT_DIR") or str(payload.get("cwd") or "."))
 
 
 def _resolve(raw: str, root: str) -> str:

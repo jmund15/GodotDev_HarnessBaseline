@@ -42,11 +42,13 @@ import lens_briefs  # noqa: E402  (the live pin and effort vocabulary, so a rost
 # The launcher seam, stubbed: `lens_briefs.launch_fanout` is the one place `prepare` starts the fan-out, so every
 # in-process case records the call it would have run and starts nothing; `launch_refused` runs the real one.
 LAUNCHED = []
+LAUNCH_CWD = []
 REAL_LAUNCH = getattr(lens_briefs, "launch_fanout", None)
 
 
 def _stub_launch(call, root):
     LAUNCHED.append(list(call))
+    LAUNCH_CWD.append(Path(root))
     return 0
 
 
@@ -69,7 +71,7 @@ NEEDS = {"mode_explore": "explore", "mode_plan_check": "plan_check", "mode_pr_re
          "mode_design_redteam": "redteam", "mode_pr_ready": "review", "mode_session_audit": "session_audit",
          "over_window_refusal": "redteam", "sidecar_target": "redteam", "stale_kfm_snapshot": "plan_check",
          "task_text_not_backticked": "explore", "task_default_checks": "explore",
-         "plan_check_default_carry": "plan_check", "later_round_diff": "explore",
+         "plan_check_default_carry": "plan_check",
          "mixed_roster_code_seat_keeps_its_files": "session_audit",
          "session_audit_code_seat_reads_the_frozen_diff": "session_audit",
          "session_audit_code_seat_reads_no_citers": "session_audit"}
@@ -317,9 +319,9 @@ def mode_explore():
           good and not (f.out / "args.json").exists(), sorted(x.name for x in f.out.glob("*")))
     check("explore: the jobs file is the fan-out's object form with a shared context and a spill dir",
           isinstance(jobs, list) and jobs and document.get("contextPath") and document.get("spillDir"), document)
-    check("explore: each lens is a lens-kind job listing its rows, with no plan, agentType or schemaFile",
+    check("explore: each lens is a scout job listing its rows, with no plan, agentType or schemaFile",
           isinstance(jobs, list) and all(
-              j.get("kind") == "lens" and j.get("rows") == {PANEL: EFFORT} and "agentType" not in j
+              j.get("kind") == "scout" and j.get("rows") == {PANEL: EFFORT} and "agentType" not in j
               and not {"alias", "model", "effort", "plan", "schemaFile"} & set(j)
               and Path(j["promptFile"]).is_file() for j in jobs), jobs)
 
@@ -346,7 +348,7 @@ def mode_explore():
         refused = ""
     except sidecar_fanout.JobError as exc:
         placed, kinds, refused = [], [], str(exc)
-    check("explore: the fan-out accepts the jobs file and keeps the lens kind", kinds == ["lens"] and not refused,
+    check("explore: the fan-out accepts the jobs file and keeps the scout kind", kinds == ["scout"] and not refused,
           refused or kinds)
     import shlex
     line = next((l[len("next: "):] for l in proc.stdout.splitlines() if l.startswith("next: python3")), "")
@@ -356,9 +358,10 @@ def mode_explore():
         parsed = None
     check("explore: the printed next call is the fan-out, detached, over the jobs file",
           parsed is not None and parsed.detach and Path(parsed.jobs).name == "jobs_p.json" and not parsed.review, line)
+    finish = [l[len("then: python3 "):].split() for l in proc.stdout.splitlines() if l.startswith("then: python3 ")]
     check("explore: the printed finish call names explore_result.py over the same jobs file",
-          any(l.startswith("then: python3 .claude/tools/explore_result.py") and "jobs_p.json" in l
-              for l in proc.stdout.splitlines()), proc.stdout[-500:])
+          any(Path(parts[0]).is_absolute() and Path(parts[0]).name == "explore_result.py" and "jobs_p.json" in parts[1]
+              for parts in finish if len(parts) > 1), proc.stdout[-500:])
     check("explore: no Workflow call is printed", "Workflow(" not in proc.stdout, proc.stdout[-300:])
     rowed = Fixture()
     proc = rowed.prepare(mode="explore", seats=[{"key": "exp-integration-surface", "rows": {PANEL: EFFORT, ARCH: EFFORT_HI}}],
@@ -658,6 +661,10 @@ def refusals_state_their_shape():
     check("a spec refusal ends with an accepts: line and an example: line",
           bad_mode.returncode != 0 and "\naccepts: " in bad_mode.stderr and "\nexample: " in bad_mode.stderr,
           bad_mode.stderr[-600:])
+    retired = f.prepare(mode="explore", round={"reviewed": "a.md", "current": "b.md"})
+    check("a spec naming the retired `round` key is refused, naming `delta.json` as the replacement",
+          retired.returncode != 0 and "`round`" in retired.stderr and "delta.json" in retired.stderr,
+          retired.stderr[-600:])
     missing = f.root / "absent_context.md"
     if "plan_check" not in SHIPPED:
         print("skip a context refusal case: the plan_check registry is not installed")
@@ -832,21 +839,6 @@ def plan_check_default_carry():
     check("plan-check with no task key: every seat brief carries the session's acceptance test",
           proc.returncode == 0 and len(seats) >= len(plan_check_roster()),
           (proc.stderr[-400:], len(seats)))
-
-
-def later_round_diff():
-    f = Fixture()
-    reviewed = f.write("docs/reviewed_plan.md", "# Plan\n\nold line\n")
-    context = f.write("ctx/round_context.md", "# Context\n")
-    proc = f.prepare(mode="explore", lenses=["exp-integration-surface"],
-                     engine=str(f.root / "engine.js"),
-                     pins={"panel": PANEL}, efforts={"panel": EFFORT},
-                     context=str(context), round={"reviewed": str(reviewed), "current": str(f.plan)},
-                     checker={"model": PANEL, "effort": EFFORTS[0]})
-    text = context.read_text(encoding="utf-8")
-    check("a later-round spec writes the change diff into the seat's context",
-          proc.returncode == 0 and "Change since the reviewed copy" in text and "```diff" in text,
-          (proc.stderr[-300:], text[-400:]))
 
 
 def mixed_roster_code_seat_keeps_its_files():
@@ -1168,8 +1160,14 @@ def prepare_launches():
     check("launch: a prepare whose preconditions hold launches the fan-out once, as the --review run it printed",
           proc.returncode == 0 and len(LAUNCHED) == 1 and parsed is not None and parsed.review and parsed.detach
           and parsed.ledger_stage == "design" and bool(parsed.fold_subject), (LAUNCHED, proc.stdout[-300:], proc.stderr[-400:]))
+    def prints(line, name):
+        parts = line.split()
+        return len(parts) > 2 and parts[0] == "python3" and Path(parts[1]).is_absolute() \
+            and Path(parts[1]).name == name
+
     check("launch: the output names the launched call and asks the session to run no next call",
-          any(l.startswith("launch: python3 .claude/tools/sidecar_fanout.py") for l in proc.stdout.splitlines())
+          any(l.startswith("launch: ") and prints(l[len("launch: "):], "sidecar_fanout.py")
+              for l in proc.stdout.splitlines())
           and not any(l.startswith("next: python3") for l in proc.stdout.splitlines()), proc.stdout[-500:])
     command = "python3 .claude/tools/lens_briefs.py prepare --spec %s --out %s" % (shlex.quote(str(f.spec_path)), shlex.quote(str(f.out)))
     seen = [i for i in sidecar_argv.launcher_invocations(command) if i.kind == "fanout"]
@@ -1181,8 +1179,9 @@ def prepare_launches():
     del LAUNCHED[:]
     held = prepare_cli(f, "--no-launch")
     check("launch: --no-launch prints the next call and starts nothing",
-          held.returncode == 0 and any(l.startswith("next: python3 .claude/tools/sidecar_fanout.py")
-                                       for l in held.stdout.splitlines()), (held.stdout[-300:], held.stderr[-300:]))
+          held.returncode == 0 and any(l.startswith("next: ") and prints(l[len("next: "):], "sidecar_fanout.py")
+                                       for l in held.stdout.splitlines()),
+          (held.stdout[-300:], held.stderr[-300:]))
     check("launch: --no-launch is no launch to the hooks",
           not [i for i in sidecar_argv.launcher_invocations(command + " --no-launch") if i.kind == "fanout"])
 
@@ -1196,6 +1195,37 @@ def prepare_launches():
         if i.kind == "fanout"]
     check("launch: the native target is no fan-out launch to the hooks", not native, native)
     del LAUNCHED[:]
+
+
+def launch_runs_in_the_session_project():
+    """A prepare started outside the checkout its spec names still prepares a call for the session's project: it
+    judges the receipt and starts the fan-out in `CLAUDE_PROJECT_DIR`, and every path it prints is absolute, so the
+    printed call runs from the session's project. The doctrine gate reads the launch's working directory, so a call
+    run from the spec's checkout would be judged against a context the session never loaded."""
+    import shlex
+    f = Fixture()
+    elsewhere = Path(tempfile.mkdtemp(prefix="prep_elsewhere_")).resolve()  # another checkout's cwd, no .claude tree
+    f.spec(**prepare_fields(f))
+    del LAUNCHED[:], LAUNCH_CWD[:]
+    held = _hook_call.run_main(lens_briefs, ["prepare", "--spec", str(f.spec_path), "--out", str(f.out), "--no-launch"],
+                               env=f.env, cwd=elsewhere)
+    line = next((l[len("next: "):] for l in held.stdout.splitlines() if l.startswith("next: ") and "sidecar_fanout.py" in l), "")
+    parts = shlex.split(line) if line else []
+    jobs_arg = next((part for part in parts if part.endswith("jobs_p.json")), "")
+    out_arg = parts[parts.index("--out-dir") + 1] if "--out-dir" in parts else ""
+    check("launch: the printed next call names the fan-out and the run's jobs file by absolute path, so it runs from "
+          "the session's project",
+          held.returncode == 0 and len(parts) > 2 and Path(parts[1]).is_absolute() and Path(parts[1]).is_file()
+          and Path(jobs_arg).is_absolute() and Path(jobs_arg).parent == f.out.resolve()
+          and Path(out_arg).is_absolute() and Path(out_arg) == f.out.resolve(),
+          (line, held.stdout[-400:], held.stderr[-800:]))
+    del LAUNCHED[:], LAUNCH_CWD[:]
+    proc = _hook_call.run_main(lens_briefs, ["prepare", "--spec", str(f.spec_path), "--out", str(f.out)],
+                               env=f.env, cwd=elsewhere)
+    check("launch: the launcher is handed the session's project, not the checkout the prepare process runs in",
+          proc.returncode == 0 and LAUNCH_CWD == [f.root] and bool(LAUNCHED)
+          and Path(LAUNCHED[0][2]).is_absolute() and Path(LAUNCHED[0][2]).parent == f.out.resolve(),
+          (LAUNCH_CWD, LAUNCHED, proc.stdout[-300:], proc.stderr[-800:]))
 
 
 def launch_refused():
@@ -1222,12 +1252,13 @@ def main():
     for case in (mode_explore, explore_merged_seat, explore_manual_seat, mode_plan_check, owner_pick_survives_the_ledger_plan, mode_pr_review, mode_design_redteam, mode_pr_ready,
                  mode_session_audit, over_window_refusal, refusals_state_their_shape, sidecar_target, stale_kfm_snapshot,
                  task_text_not_backticked, task_default_checks, plan_check_default_carry,
-                 later_round_diff, base_sizes_past_a_command_line,
+                 base_sizes_past_a_command_line,
                  mixed_roster_code_seat_keeps_its_files,
                  session_audit_code_seat_reads_the_frozen_diff, session_audit_code_seat_reads_no_citers,
                  spec_refused_before_any_write,
                  doc_defined_none_placeholder, default_panels_run_through_the_fanout,
-                 printed_tiers_are_the_guards, record_contract, prepare_launches, launch_refused):
+                 printed_tiers_are_the_guards, record_contract, prepare_launches, launch_runs_in_the_session_project,
+                 launch_refused):
         if NEEDS.get(case.__name__, "") and NEEDS[case.__name__] not in SHIPPED:
             print("skip %s: the %s lens registry is not installed" % (case.__name__, NEEDS[case.__name__]))
             continue

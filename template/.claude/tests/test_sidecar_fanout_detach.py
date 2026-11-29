@@ -8,7 +8,8 @@ dir) -- never `.claude/scripts/lib/sidecar_common.sh` -- so this proof does not 
 E-A's concurrent edits to that shared lib, per this lane's brief. The fake mimics only the two
 shapes `run_jobs` must tell apart: `-X` present hands off in milliseconds and finishes the job in
 a disowned background subshell; `-X` absent runs the job in the foreground for its whole duration,
-which is exactly HEAD's behavior today (HEAD's `plan_job` never emits `-X` at all).
+which is exactly HEAD's behavior today (HEAD's `plan_job` never emits `-X` at all). A `-wait <file>`
+job writes its end only once the proof releases it, so the kill cases decide survival, never pace.
 
 Run: python3 .claude/tests/test_sidecar_fanout_detach.py
 """
@@ -54,12 +55,13 @@ with open(FAKE_LAUNCHER, "w", encoding="utf-8", newline="\n") as _fh:
     _fh.write(
         "#!/usr/bin/env bash\n"
         "set -u\n"
-        "record=\"\"; sleep_s=\"0\"; body=\"\"; rc=\"0\"; detach=0; crash=0\n"
+        "record=\"\"; sleep_s=\"0\"; body=\"\"; rc=\"0\"; detach=0; crash=0; waitf=\"\"\n"
         "while [ $# -gt 0 ]; do\n"
         "  case \"$1\" in\n"
         "    -X) detach=1; shift ;;\n"
         "    -R) record=\"$2\"; shift 2 ;;\n"
         "    -sleep) sleep_s=\"$2\"; shift 2 ;;\n"
+        "    -wait) waitf=\"$2\"; shift 2 ;;\n"
         "    -body) body=\"$2\"; shift 2 ;;\n"
         "    -rc) rc=\"$2\"; shift 2 ;;\n"
         "    -crash) crash=1; shift ;;\n"
@@ -69,6 +71,7 @@ with open(FAKE_LAUNCHER, "w", encoding="utf-8", newline="\n") as _fh:
         "pidf=\"${record}.pid\"\n"
         "outf=\"${record}.out\"\n"
         "exitf=\"${record}.exit\"\n"
+        "printf '%s %s\\n' \"$$\" \"$(cat /proc/$$/winpid 2>/dev/null)\" > \"${record}.launcher\"\n"
         "if [ \"$crash\" = 1 ]; then\n"
         "  ( sleep 0.05 ) </dev/null >/dev/null 2>&1 &\n"
         "  disown\n"
@@ -78,7 +81,11 @@ with open(FAKE_LAUNCHER, "w", encoding="utf-8", newline="\n") as _fh:
         "  exit 0\n"
         "fi\n"
         "run_job() {\n"
-        "  sleep \"$sleep_s\"\n"
+        "  if [ -n \"$waitf\" ]; then\n"
+        "    i=0; while [ ! -e \"$waitf\" ] && [ $i -lt 300 ]; do sleep 1; i=$((i+1)); done\n"
+        "  else\n"
+        "    sleep \"$sleep_s\"\n"
+        "  fi\n"
         "  cat \"$body\" > \"$outf\"\n"
         "  printf '%s' \"$rc\" > \"$exitf\"\n"
         "}\n"
@@ -113,6 +120,39 @@ def plan(label, extra_args=None, out_dir=TMP):
 
 def rval(argv, flag_name):
     return argv[argv.index(flag_name) + 1]
+
+
+# A time bound below only ever catches a hang: the proof waits on files and process state, and these
+# bounds decide just how long it waits for one to appear.
+def _pid_live(pid, winpid=None):
+    """Liveness of a pid this proof's own fixture wrote, independent of the module under test.
+
+    `winpid` (Windows) is checked through tasklist; a query the OS refuses reads as ALIVE, so an
+    unreadable process can only extend a wait to its bound (a red), never turn a live job into a dead one."""
+    if pid is None:
+        return False
+    if platform.system() == "Windows" and winpid:
+        try:
+            listing = subprocess.run(["tasklist", "/FI", "PID eq %d" % winpid, "/NH"],
+                                     capture_output=True, text=True, timeout=60).stdout
+        except (OSError, subprocess.SubprocessError):
+            return True
+        return str(winpid) in listing
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _wait_until(predicate, timeout):
+    """True once `predicate` holds, else its last reading after `timeout` seconds (only a hang bound)."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return predicate()
 
 
 CASES = []
@@ -258,13 +298,19 @@ case("--status lists a job with a stream but no attempt, without an exit code",
 
 # A live launcher whose stream ended on a result long ago: --status and the session watcher read it the same.
 _LINGER_DIR = tempfile.mkdtemp(prefix="sfanout_status_linger_")
+_LINGER_RELEASE = os.path.join(_LINGER_DIR, "live.release")
 _linger_rec = os.path.join(_LINGER_DIR, "linger.record.json")
 _linger_stream = os.path.join(_LINGER_DIR, "linger.stream")
 _live_pid = _live_winpid = os.getpid()
 if platform.system() == "Windows":  # a launcher's .pid holds an MSYS pid; watch_records reads its winpid
-    _live = subprocess.run([sf.sidecar_launch.git_bash(), "-c",
-                            "(sleep 30) </dev/null >/dev/null 2>&1 & disown; echo $! $(cat /proc/$!/winpid)"],
-                           capture_output=True, text=True, timeout=30).stdout.split()
+    # The launcher lives until THIS proof releases it, so a loaded battery cannot let it exit between its
+    # spawn and the --status read (a fixed `sleep 30` did, and the case went red with the code right).
+    # 900 s only keeps a killed proof from leaving it behind; the release is written after the reading.
+    _live = subprocess.run(
+        [sf.sidecar_launch.git_bash(), "-c",
+         "(i=0; while [ ! -e %s ] && [ $i -lt 900 ]; do sleep 1; i=$((i+1)); done) </dev/null >/dev/null 2>&1 & "
+         "disown; echo $! $(cat /proc/$!/winpid)" % sf._posix(_LINGER_RELEASE)],
+        capture_output=True, text=True, timeout=60).stdout.split()
     _live_pid, _live_winpid = int(_live[0]), int(_live[1])
 _stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 open(_linger_rec + ".pid", "w", encoding="utf-8").write(
@@ -276,7 +322,10 @@ _then = time.time()
 os.utime(_linger_rec + ".pid", (_then - 900, _then - 900))
 os.utime(_linger_stream, (_then - 600, _then - 600))
 _r_linger = subprocess.run([sys.executable, MOD, "--status", _LINGER_DIR],
-                           capture_output=True, text=True, timeout=30, encoding="utf-8")
+                           capture_output=True, text=True, timeout=120, encoding="utf-8")
+if platform.system() == "Windows":
+    open(_LINGER_RELEASE, "w", encoding="utf-8").write("go")  # the reading above is taken; end the launcher
+    _wait_until(lambda: not _pid_live(_live_pid, _live_winpid), 30)
 sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
 import watch_records
 case("--status reads a live launcher past its stream's result as lingering, as the session watcher does",
@@ -334,11 +383,13 @@ case('terminal exit 12 wins over a leftover memory marker',
 
 # ---- killing the fan-out's own python process leaves every child's exit file to appear -----------
 # The DRIVER runs `run_jobs` as its own OS process, so it -- and only it -- can be killed without
-# touching the test process itself. `time.sleep(0.5)` before the kill gives the fake launcher's own
-# bash.exe (the driver's DIRECT, live child) ample time to have already handed off and exited: by
-# then the only thing the driver still holds is a read-only poll loop, never a live child process.
-_KILL_MARGIN_SEC = 0.5
-_JOB_SLEEP_SEC = 1.5
+# touching the test process itself. Both arms plant the conditions instead of sleeping on them:
+# the fake launcher records its own pid, and its job runs only when the PROOF releases it, which it
+# does after the kill has landed. So "the job survived" is decided by whether a job that could not
+# have finished earlier writes its .exit, never by how fast the machine spawned or killed anything.
+# _KILL_HANG_SEC bounds only staging that never happens (a launcher that never starts, a kill that
+# never lands). The whole file runs in ~17 s here, kill staging included, so it never decides a green case.
+_KILL_HANG_SEC = 120
 
 
 def _spawn_driver(argv, label, out_path, out_dir):
@@ -380,20 +431,23 @@ def _posix_tree(pid):
     return tree
 
 
-def _wait_handoff(pid, record_path, timeout=15.0):
-    """Wait until the launcher wrote its job's pid and then exited (a `-X` launcher exits after spawning it).
+def _launcher_proc(record_path):
+    """(msys pid, winpid or None) the fake launcher wrote for ITSELF at start; None until it runs."""
+    try:
+        with open(str(record_path) + ".launcher", encoding="utf-8") as fh:
+            parts = fh.read().split()
+    except OSError:
+        return None
+    if not parts or not parts[0].isdigit():
+        return None
+    winpid = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+    return int(parts[0]), winpid
 
-    A `-X` launcher hands its job off and dies; only then is the job out of the driver's process tree.
-    Killing before that would stop the job by accident on a slow filesystem, proving nothing. On
-    Windows `taskkill /T` walks the tree at kill time, so no wait is needed."""
-    if platform.system() == "Windows":
-        return
-    deadline = time.time() + timeout
-    pidfile = record_path + ".pid"
-    while time.time() < deadline and not os.path.isfile(pidfile):
-        time.sleep(0.05)
-    while time.time() < deadline and len(_posix_tree(pid)) > 1:
-        time.sleep(0.05)
+
+def _launcher_live(record_path):
+    """True while the launcher recorded for this record still runs; False before it starts or once it ends."""
+    proc = _launcher_proc(record_path)
+    return bool(proc) and _pid_live(*proc)
 
 
 def _kill_tree(pid):
@@ -417,36 +471,57 @@ KILL_DIR = tempfile.mkdtemp(prefix="sfanout_kill_")
 KILL_BODY = os.path.join(TMP, "kill_body.txt")
 open(KILL_BODY, "w", encoding="utf-8").write("REAL DETACHED OUTPUT\n")
 
-_label_k, _argv_k, _out_k = plan("killjob", ["-body", sf._posix(KILL_BODY), "-rc", "9",
-                                             "-sleep", str(_JOB_SLEEP_SEC)], out_dir=KILL_DIR)
+
+def _reap_driver(driver):
+    """The driver's exit, or None when it outlives the hang bound. Only called after the release: the driver
+    waits for its job's end, so before that a live driver is the expected state, not a hang."""
+    try:
+        return driver.wait(timeout=_KILL_HANG_SEC)
+    except subprocess.TimeoutExpired:
+        driver.kill()
+        return None
+
+
+def _kill_plan(label, release):
+    return plan(label, ["-body", sf._posix(KILL_BODY), "-rc", "9", "-wait", sf._posix(release)],
+                out_dir=KILL_DIR)
+
+
+# ---- -X: the kill never reaches the job, which still writes its own end ---------------------------
+_RELEASE_K = os.path.join(KILL_DIR, "killjob.release")
+_label_k, _argv_k, _out_k = _kill_plan("killjob", _RELEASE_K)
 _record_k = rval(_argv_k, "-R")
 _driver_k = _spawn_driver(_argv_k, _label_k, _out_k, KILL_DIR)
-_wait_handoff(_driver_k.pid, _record_k)
-time.sleep(_KILL_MARGIN_SEC)
+# Kill only after the launcher handed its job off AND exited: before that the job is still inside the
+# driver's tree and the kill would stop it by accident, proving nothing.
+_handed_off = _wait_until(lambda: _launcher_proc(_record_k) is not None
+                          and not _launcher_live(_record_k), _KILL_HANG_SEC)
 _kill_tree(_driver_k.pid)
-_driver_k.wait(timeout=10)
-time.sleep(_JOB_SLEEP_SEC + 0.5)
+open(_RELEASE_K, "w", encoding="utf-8").write("go")  # only a job the kill missed writes .exit from here
+_reap_driver(_driver_k)
+_survived = _wait_until(lambda: os.path.isfile(_record_k + ".exit"), _KILL_HANG_SEC)
 
 case("killing the fan-out's own python process does not stop the -X'd child",
-     lambda: os.path.isfile(_record_k + ".exit")
+     lambda: _handed_off and _survived
              and open(_record_k + ".exit", encoding="utf-8").read().strip() == "9"
              and open(_record_k + ".out", encoding="utf-8").read() == "REAL DETACHED OUTPUT\n")
 
-# Contrast: WITHOUT -X (HEAD's own shape today), the identical kill DOES stop the job -- proving
-# the case above is -X doing the work, not a timing coincidence.
-_label_fg, _argv_fg_x, _out_fg = plan("killjob_fg", ["-body", sf._posix(KILL_BODY), "-rc", "9",
-                                                     "-sleep", str(_JOB_SLEEP_SEC)],
-                                      out_dir=KILL_DIR)
+# Contrast: WITHOUT -X (HEAD's own shape today), the identical kill DOES stop the job -- proving the
+# case above is -X doing the work, not a coincidence. The job is running (its launcher recorded its own
+# pid) before the kill, and the kill is proven to have landed (that pid reads dead) before the release.
+_RELEASE_FG = os.path.join(KILL_DIR, "killjob_fg.release")
+_label_fg, _argv_fg_x, _out_fg = _kill_plan("killjob_fg", _RELEASE_FG)
 _argv_fg = [a for a in _argv_fg_x if a != "-X"]
 _record_fg = rval(_argv_fg, "-R")
 _driver_fg = _spawn_driver(_argv_fg, _label_fg, _out_fg, KILL_DIR)
-time.sleep(_KILL_MARGIN_SEC)
+_started = _wait_until(lambda: _launcher_proc(_record_fg) is not None, _KILL_HANG_SEC)
 _kill_tree(_driver_fg.pid)
-_driver_fg.wait(timeout=10)
-time.sleep(_JOB_SLEEP_SEC + 0.5)
+_stopped = _started and _wait_until(lambda: not _launcher_live(_record_fg), _KILL_HANG_SEC)
+open(_RELEASE_FG, "w", encoding="utf-8").write("go")  # would finish the job in a moment, if it lived
+_reap_driver(_driver_fg)
 
 case("...and WITHOUT -X the same kill DOES stop the job (the mechanism, not a coincidence)",
-     lambda: not os.path.isfile(_record_fg + ".exit"))
+     lambda: _started and _stopped and not os.path.isfile(_record_fg + ".exit"))
 
 # ---- the foreground --detach call surfaces the dispatch-doctrine deny, never the detached child -----
 import contextlib

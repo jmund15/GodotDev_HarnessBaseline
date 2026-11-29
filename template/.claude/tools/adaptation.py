@@ -9,7 +9,8 @@ root, the Integration quarantine filter, memory domains, paired repos, the rule 
 scopes, structure exceptions, PR domains, content nouns, the work-triage tag registry
 (`sensitivity_tags`, read by `tools/triage.py`), the citation checker's code extensions and
 vocabulary words (`source_extensions`, `symbol_stopwords`, read by `tools/verify_doc_citations.py`), the rule-text scope and row-file location (`instruction_scope`, read by `tools/rule_units.py` and `tools/restate_scan.py`), the review mandate catalog and
-ledger path scope (`review_mandates`, `review_scope`, read by `tools/review_ledger.py` and `tools/escape_log.py`), the proof runner's excluded/timeout tables and the directories a project proof scans whole (`proof_corpus`, {proof: [dir, ...]}), the absolute document roots the project reads outside the repo (`doc_roots`, re-injected after compaction by `hooks/compact_directive_anchor.py`), the key prefix a registry's lens headings share (`lens_prefixes`, {registry: prefix}, read by `tools/lens.py`; a registry with no row keeps its literal prefix, and review's literal is empty, so it takes every heading), the doctrine files a project attaches to a lens beyond its header `preload:` lines (`lens_preloads`, {lens key: [path relative to `.claude/`]}, read by `tools/lens.py`). The baseline tracks only this file's default seed (manifest `sync: seed`);
+ledger path scope (`review_mandates`, `review_scope`, read by `tools/review_ledger.py` and `tools/escape_log.py`), the proof runner's excluded/timeout tables and shard counts (`proof_shards`, {proof: count}, read by the runner and
+the bridge) and the directories a project proof scans whole (`proof_corpus`, {proof: [dir, ...]}), the absolute document roots the project reads outside the repo (`doc_roots`, re-injected after compaction by `hooks/compact_directive_anchor.py`), the key prefix a registry's lens headings share (`lens_prefixes`, {registry: prefix}, read by `tools/lens.py`; a registry with no row keeps its literal prefix, and review's literal is empty, so it takes every heading), the doctrine files a project attaches to a lens beyond its header `preload:` lines (`lens_preloads`, {lens key: [path relative to `.claude/`]}, read by `tools/lens.py`). The baseline tracks only this file's default seed (manifest `sync: seed`);
 each consumer's copy is `local` and never published.
 
 Framework data the shipped tools need lives beside it in `adaptation.<layer>.defaults.json`
@@ -22,7 +23,9 @@ the last file that sets it. The godot defaults file holds `index_prebuild` (`lis
 commands `/reindex_search` Step 3 runs. Command line:
   - `python3 .claude/tools/adaptation.py get <key>` prints a list one item per line, a dict as one JSON
     line and a scalar as is; an unknown key exits 2. A dotted `<key>.<entry>` reads one entry of a dict key
-    (`pr_pipeline.gate`); an entry the dict lacks exits 2.
+    (`pr_pipeline.gate`); an entry the dict lacks exits 2. A candidate file that is unparseable, not a JSON
+    object, or wrong-typed for a key it carries makes `get` and `run` exit 1 after naming it on stderr: these
+    two verbs are a boundary read, where an unreadable answer must not read as the default.
   - `python3 .claude/tools/adaptation.py plugin <name>` prints `state:`, `root:` and `error:` lines for one
     plugin; exit 1 when it is unreadable.
   - `python3 .claude/tools/adaptation.py run <key>` runs each entry of a list key once from the repo
@@ -35,7 +38,8 @@ Two contracts share this loader:
     default, and a malformed file or a known key of the wrong type returns the default plus
     one stderr line naming the file (per-VALUE validation -- an individual list/dict entry
     that fails its own shape check -- is each consumer's own job, since the shape differs
-    per key);
+    per key). The `get` and `run` verbs refuse (exit 1) instead, because their readers sit on a boundary
+    where a defaulted answer is indistinguishable from a broken file;
   - `baseline_sync.py`'s `classify`, `compose` and `publish` enforce the harder contract
     directly (exit 1, naming the key) when the lock exists and the file or the `subsystems`
     YAML block is absent, unparseable, or a known key is wrong-typed; they do not call
@@ -57,6 +61,8 @@ default branch, with no proof run (empty: no runner), read by `/commit_push` ste
 `main_check` names the workflow that proves the default branch after each push (empty: the project has none).
 `land_watch` is the command `/commit_push` step 6 starts after a land push to wait on the land and report it
 (`<land branch>` and `<pushed sha>` filled in; empty: no watcher).
+`land_refresh` lists the tracked outputs a scope run refreshes (root-relative paths), which a project's lane land step
+commits in the lane before it rebases and does not count as uncommitted changes (empty: none).
 `regenerable_ignored` lists the project's ignored build outputs that a delete of an orphaned or retired worktree may
 discard: paths from the worktree root, `fnmatch` patterns, a listed directory covering everything under it; read by
 `hooks/_delete_rule.py` from the project root it judges for (empty: only the shared caches and the ignored
@@ -68,7 +74,14 @@ call as this session's creation of that worktree, read by `hooks/_own_worktree.p
 table fails `get gate_cadence` (exit 1).
 `areas` is the ordered list of `[area, path prefix]` rows the census reads for size by area (`tools/mechanism_census.py`): a file
 takes the row whose prefix is longest among those that start its path, and a file no row matches counts as unassigned (empty: every file is unassigned).
+`ungated_test_dirs` is {top-level `Tests/<X>/` directory: the rationale for leaving it out of the regression gate},
+read by `hooks/test_suite_gate_coverage_guard.py` (empty: every directory must be gated; an entry whose rationale is
+not a non-empty string is no exclusion).
 `drift_scan` is the config of `tools/drift_scan.py` ({sources, consumers, min_length, ignore}; empty: not configured).
+`seat_forbidden_trees` is the tree-name fragments a scoped free-CLI seat must not reach
+(`scripts/opencode_run_sidecar.sh` passes them to `tools/opencode_seat.py`; empty: no tree is denied),
+so a project names its vault, holdout and bench cell trees there and the shipped seat carries no
+project's names.
 
 `pr_pipeline` holds the project steps of the shared batch PR loop (`commands/pr_pipeline.md`): one list per hook point
 (`discover`, `sync`, `pre_review`, `gate`, `checklist`, `post_merge`), each entry a command line or a `/command` name; the
@@ -100,6 +113,7 @@ DEFAULTS: dict = {
     "teardown_helpers": [],
     "tests_root": "Tests",
     "test_quarantine_filter": "",
+    "ungated_test_dirs": {},
     "memory_domains": [],
     "paired_repos": [],
     "paired_repo_rules": {},
@@ -112,6 +126,7 @@ DEFAULTS: dict = {
     "proof_heavy": {},
     "proof_serial": {},
     "proof_timeouts": {},
+    "proof_shards": {},
     "proof_quarantine": {},
     "proof_corpus": {},
     "review_mandates": {},
@@ -130,10 +145,12 @@ DEFAULTS: dict = {
     "land_prefix": "",
     "main_check": "",
     "land_watch": "",
+    "land_refresh": [],
     "regenerable_ignored": [],
     "worktree_create_tools": [],
     "gate_cadence": {"slice": [], "merge": [], "close": [], "wide": []},
     "drift_scan": {},
+    "seat_forbidden_trees": [],
     "pr_pipeline": {"discover": [], "sync": [], "pre_review": [], "gate": [], "checklist": [], "post_merge": []},
     "rigor_defaults": {
         "harness": {"paths": [".claude/**"], "level": "normal"},
@@ -151,6 +168,7 @@ _TYPES: dict = {
     "teardown_helpers": list,
     "tests_root": str,
     "test_quarantine_filter": str,
+    "ungated_test_dirs": dict,
     "memory_domains": list,
     "paired_repos": list,
     "paired_repo_rules": dict,
@@ -163,6 +181,7 @@ _TYPES: dict = {
     "proof_heavy": dict,
     "proof_serial": dict,
     "proof_timeouts": dict,
+    "proof_shards": dict,
     "proof_quarantine": dict,
     "proof_corpus": dict,
     "review_mandates": dict,
@@ -181,10 +200,12 @@ _TYPES: dict = {
     "land_prefix": str,
     "main_check": str,
     "land_watch": str,
+    "land_refresh": list,
     "regenerable_ignored": list,
     "worktree_create_tools": list,
     "gate_cadence": dict,
     "drift_scan": dict,
+    "seat_forbidden_trees": list,
     "pr_pipeline": dict,
     "rigor_defaults": dict,
 }
@@ -196,6 +217,7 @@ def adaptation_path(claude_dir) -> Path:
 
 
 _CACHE: dict = {}
+_PROBLEMS: dict = {}
 
 LAYER_ORDER = ("pure", "coding", "godot")  # keep in step with baseline_compose.settings_overlay_files; generalize that walk when a third consumer appears
 
@@ -214,11 +236,12 @@ def _stat_key(path: Path):
         return (str(path), None, None)
 
 
-def load(claude_dir) -> dict:
+def load(claude_dir, problems=None) -> dict:
     """Every known key at its default, overridden by the layer defaults files and `adaptation.json`
     that are present and parseable, merged in read order (module docstring). An absent file
     contributes nothing, silently. An unparseable file, non-object root, or a known key of the wrong
-    type contributes nothing for the affected key(s) plus one stderr line each, naming the file.
+    type contributes nothing for the affected key(s) plus one stderr line each, naming the file; the
+    same lines go into `problems` when the caller passes a list, so a boundary read can refuse.
     Unknown keys are ignored; `retired_keys` names the retired ones.
 
     Cached per (path, mtime, size) of every candidate file so a process that reads several keys via
@@ -226,12 +249,14 @@ def load(claude_dir) -> dict:
     requested; a rewritten, added or removed file invalidates the cache and reloads."""
     files = adaptation_files(claude_dir)
     cache_key = tuple(_stat_key(path) for path in files)
-    if cache_key in _CACHE:
-        return dict(_CACHE[cache_key])
-
-    result = merge(_read_file(path) for path in files)
-    _CACHE[cache_key] = dict(result)
-    return result
+    if cache_key not in _CACHE:
+        found: list = []
+        result = merge(_read_file(path, found) for path in files)
+        _CACHE[cache_key] = dict(result)
+        _PROBLEMS[cache_key] = found
+    if problems is not None:
+        problems.extend(_PROBLEMS[cache_key])
+    return dict(_CACHE[cache_key])
 
 
 def merge(per_file) -> dict:
@@ -309,27 +334,35 @@ def _merge_value(earlier, later):
     return later
 
 
-def _read_file(path: Path) -> dict:
+def _read_file(path: Path, problems=None) -> dict:
     if not path.is_file():
         return {}
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
         text = None
-    return parse_values(path, text)
+    return parse_values(path, text, problems)
 
 
-def parse_values(label, text) -> dict:
+def _note(line, problems):
+    """Report one read problem on stderr and, when the caller collects them, into its list."""
+    print(line, file=sys.stderr)
+    if problems is not None:
+        problems.append(line)
+
+
+def parse_values(label, text, problems=None) -> dict:
     """The known keys of one adaptation file's `text` that have the right type; a wrong-typed key and an
-    unparseable or non-object file are reported on stderr by `label` (None `text`: the file could not be read)."""
+    unparseable or non-object file are reported on stderr by `label` (None `text`: the file could not be read),
+    and into `problems` when the caller passes a list."""
     try:
         raw = json.loads(text)
     except (TypeError, ValueError):
-        print(f"adaptation: {label} is unparseable -- using defaults", file=sys.stderr)
+        _note(f"adaptation: {label} is unparseable -- using defaults", problems)
         return {}
 
     if not isinstance(raw, dict):
-        print(f"adaptation: {label} is not a JSON object -- using defaults", file=sys.stderr)
+        _note(f"adaptation: {label} is not a JSON object -- using defaults", problems)
         return {}
 
     values: dict = {}
@@ -338,19 +371,19 @@ def parse_values(label, text) -> dict:
             continue
         value = raw[key]
         if isinstance(value, bool) or not isinstance(value, expected):
-            print(
+            _note(
                 f"adaptation: {label} key '{key}' is wrong-typed (want {expected.__name__}) "
                 "-- using default",
-                file=sys.stderr,
+                problems,
             )
             continue
         values[key] = value
     if "pr_pipeline" in values:
-        values["pr_pipeline"] = _pipeline_rows(label, values["pr_pipeline"])
+        values["pr_pipeline"] = _pipeline_rows(label, values["pr_pipeline"], problems)
     return values
 
 
-def _pipeline_rows(path: Path, table: dict) -> dict:
+def _pipeline_rows(path: Path, table: dict, problems=None) -> dict:
     """`table` keeping each hook point that holds a list of non-empty strings; every other point, an unknown one
     included, is dropped with one stderr line naming it."""
     kept = {}
@@ -362,7 +395,7 @@ def _pipeline_rows(path: Path, table: dict) -> dict:
         else:
             kept[point] = entries
             continue
-        print(f"adaptation: {path} key 'pr_pipeline.{point}' {problem} -- using default", file=sys.stderr)
+        _note(f"adaptation: {path} key 'pr_pipeline.{point}' {problem} -- using default", problems)
     return kept
 
 
@@ -378,11 +411,11 @@ def _resolve(value, path):
     return value
 
 
-def get(claude_dir, key):
+def get(claude_dir, key, problems=None):
     """One key, defaulted the same way `load()` defaults it. A dotted `<key>.<entry>` reads one entry of a dict
-    key; an entry the dict lacks reads as None."""
+    key; an entry the dict lacks reads as None. `problems` collects the read's reported problems (`load()`)."""
     top, *path = key.split(".")
-    value = _resolve(load(claude_dir).get(top, DEFAULTS.get(top)), path)
+    value = _resolve(load(claude_dir, problems).get(top, DEFAULTS.get(top)), path)
     return None if value is _MISSING else value
 
 
@@ -504,7 +537,9 @@ def plugin_entry(claude_dir, name: str):
 def main(argv=None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8", errors="replace")
+            # `newline="\n"`: a list prints one item per line for readers that split on `\n` and join with `|`
+            # (`scripts/opencode_run_sidecar.sh`), so the value must not pick up a platform CR.
+            stream.reconfigure(encoding="utf-8", errors="replace", newline="\n")
     args = list(sys.argv[1:] if argv is None else argv)
     if len(args) != 2 or args[0] not in ("get", "run", "plugin"):
         print("usage: adaptation.py get|run <key> | plugin <name>", file=sys.stderr)
@@ -519,11 +554,17 @@ def main(argv=None) -> int:
         if found.error:
             print("error: %s" % found.error)
         return 1 if found.state == "unreadable" else 0
+    problems: list = []
     top, *path = key.split(".")
-    value = _resolve(get(claude_dir, top), path) if top in DEFAULTS else _MISSING
+    value = _resolve(get(claude_dir, top, problems), path) if top in DEFAULTS else _MISSING
     if value is _MISSING:
         print(f"adaptation: unknown key '{key}'", file=sys.stderr)
         return 2
+    if problems:
+        # A boundary reader (`scripts/opencode_run_sidecar.sh`) must tell "unset" from "unreadable", and a
+        # defaulted answer cannot. The lines above name each file; this line names the refusal.
+        print(f"adaptation: {key} refused: a config file could not be read (see above)", file=sys.stderr)
+        return 1
     if verb == "get" and key == "gate_cadence":
         import gate_cadence
         errors = gate_cadence.errors(value)

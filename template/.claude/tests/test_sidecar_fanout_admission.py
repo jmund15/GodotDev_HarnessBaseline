@@ -60,7 +60,7 @@ def planted(table):
 
 
 def job(label='fix-r3', plan=None, alias=ALIAS):
-    out = {'label': label, 'alias': alias, 'promptFile': str(PROMPT), 'kind': 'lens', 'effort': 'medium'}
+    out = {'label': label, 'alias': alias, 'promptFile': str(PROMPT), 'kind': 'scout', 'effort': 'medium'}
     if plan:
         out['plan'] = plan
     return out

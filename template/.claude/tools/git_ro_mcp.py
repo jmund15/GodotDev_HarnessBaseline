@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only git for a dispatched child, spoken as MCP over stdio: twelve read-only subcommands.
 
-A read-only kind (scout, lens, reviewer, judge) has no shell, but a survey or a review routinely
+A read-only kind (scout, reviewer, judge) has no shell, but a survey or a review routinely
 needs `git log`. `+Bash` would hand it every command; this hands it one program, and the program
 cannot write: the subcommands are an allow-list, the arguments are deny-listed for every form that
 runs another program, writes a file or reconfigures git, and the child's `cwd` must resolve inside

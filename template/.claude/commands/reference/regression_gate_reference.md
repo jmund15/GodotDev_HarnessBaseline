@@ -19,7 +19,7 @@ Read at `/regression_gate` §Invocation when a run needs one of the flags below,
 | `-Detach` | Spawn the run as a detached process and exit ~1s with `DETACHED pid=`, `OUT=`, `ERR=`. Survives a kill of the launching shell; forwards every other flag. The child runs the whole wait. |
 | `-Watch -Out <path>` | Read-only: stream lines selected by the stage-prefix pattern in `Invoke-StageWatch` and matching-run finished-batch transitions without repeats. The batch state file's `runId` must match the OUT's `gate_run_<runId>.out`. Exit 0 on `VERDICT=`. With usable PID metadata, a dead process without a verdict emits `WATCH_DEAD` and exits 1: rerun the gate. Missing or unusable PID metadata gives no dead-process termination guarantee; inspect OUT, ERR and the PID sidecar before leaving a watch unattended. Takes no lock and runs no gate. `-Batches <path>` overrides the batch state file; `-WatchIntervalSec <n>` sets the poll interval. |
 | `-StaticOnly` | Preflight + guards + build + `DOCS`, ~20s; holds the checkout lease from entry through its verdict, so it waits behind a running gate; `VERDICT=STATIC_PASS` at exit 0. The right check for a pure-data commit skipping the `.cs` path. Does NOT satisfy the gate for `.cs`. A comment-only change still ends `PASS route=comment-only`, with or without this flag. |
-| `-RetryOnly` | Restore prior green Integration batches individually when the state digest matches and each batch's label and segment list match. Other batches run. Missing state, missing current digest or digest mismatch prints `RETRY_ONLY_IGNORED reason=<why>` and restores no greens. Composition mismatch leaves only the unmatched batches pending. The digest boundary is `change_control` §Gate cadence's. Logic and Sanity still run. |
+| `-RetryOnly` | Restore prior green Integration batches individually when the state's tree digest and gate execution identity both match and each batch's label and segment list match. Other batches run. Missing state, missing current digest, digest mismatch, an unknown identity on either side, or an identity mismatch prints `RETRY_ONLY_IGNORED reason=<why>` and restores no greens. Composition mismatch leaves only the unmatched batches pending. The digest boundary is `change_control` §Gate cadence's. Logic and Sanity still run. |
 
 ## Growth lines
 
@@ -27,7 +27,7 @@ Read at `/regression_gate` §Invocation when a run needs one of the flags below,
 
 ## New test folder
 
-A new top-level `Tests/<X>/` folder is renamed under `Logic|Integration|Sanity`, or gated (a filter call in the script + a `suites.X` baseline entry + the guard's `GATED` list), or given an `EXCLUDED` entry with written rationale. Guard `1f` (`test_suite_gate_coverage_guard.py`) enforces this mechanically — an ungated suite is one the three filters never run.
+A new top-level `Tests/<X>/` folder is moved under a folder a gate filter selects, or gated (a filter call in the script + a `suites.X` baseline entry), or given an `adaptation.json` `ungated_test_dirs` entry with written rationale. The static guard `test_suite_gate_coverage_guard.py` (run by `scripts/StaticGuards.ps1`) enforces this mechanically — an ungated suite is one no filter the gate scripts issue selects.
 
 ## Status vocabulary
 

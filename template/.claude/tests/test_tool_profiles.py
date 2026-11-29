@@ -183,6 +183,9 @@ check("an arm's delta can add a server",
 raises("unregistered server", "not registered",
        lambda: spec("scout", tools_csv="+mcp:nosuch"))
 raises("unknown kind", "unknown kind", lambda: tp.resolve("nosuch", candidates=CANDIDATES))
+raises("a retired kind names its replacement", "use 'scout'", lambda: tp.resolve("lens", candidates=CANDIDATES))
+raises("a retired kind names its replacement on the launcher path", "use 'scout'",
+       lambda: tp.resolve_kind("lens", route="fanout", candidates=CANDIDATES))
 raises("removing a server the shape lacks", "does not carry",
        lambda: spec("scout", tools_csv="-mcp:godot"))
 raises("removing a built-in the shape lacks", "does not carry",
@@ -540,10 +543,10 @@ raises("engine_job refuses an unknown kind", "unknown kind", lambda: tp.engine_j
 check("the bench-score driver takes the exec scorer's write delta", ["Read", "Glob", "Grep", "Edit", "Write", "Bash", "Workflow"],
       tp.resolve_kind("bench-score", add=["Edit", "Write", "Bash"], route="launcher", candidates=CANDIDATES)[0]["builtins"])
 try:
-    tp.resolve_kind("lens", add=["Write"], route="fanout", candidates=CANDIDATES)
-    check("+Write on a lens is refused, naming author", "refused", "accepted")
+    tp.resolve_kind("judge", add=["Write"], route="fanout", candidates=CANDIDATES)
+    check("+Write on a judge is refused, naming author", "refused", "accepted")
 except ValueError as exc:
-    check("+Write on a lens is refused, naming author", True, "use kind author" in str(exc))
+    check("+Write on a judge is refused, naming author", True, "use kind author" in str(exc))
 
 # A kind row's default `git` is repo-scoped: the repo's `.mcp.json` registers it, so a workdir outside
 # every repo (a benchmark arm root) resolves without it, and a subdirectory of the repo resolves with it.
@@ -594,12 +597,11 @@ _repo_scope_case()
 
 # ---- the kind table: one required `kind` per job sets tools, -D, guard and agent type ----------
 _TB = tp.load_table()
-_PUBLIC = ["scout", "lens", "reviewer", "author", "judge", "gate"]
+_PUBLIC = ["scout", "reviewer", "author", "judge", "gate"]
 check("PUBLIC_KINDS derive from the table's non-internal rows", _PUBLIC,
       sorted(tp.public_kinds(_TB), key=_PUBLIC.index))
 for _k, _b, _d, _a, _t in (
         ("scout", ["Read", "Glob", "Grep", "Bash"], "full", "lane-survey", "fanout"),
-        ("lens", ["Read", "Glob", "Grep", "Bash"], "full", "lane-survey", "fanout"),
         ("reviewer", ["Read", "Glob", "Grep", "Bash"], "full", "lane-review", "executor"),
         ("author", ["Read", "Glob", "Grep", "Edit", "Write", "Bash"], "full", "lane-author", "executor"),
         ("judge", ["Read", "Glob", "Grep", "Bash"], "full", "lane-review", "executor"),
@@ -607,16 +609,16 @@ for _k, _b, _d, _a, _t in (
     _p = tp.resolve_kind(_k, route="fanout", candidates=CANDIDATES)[0]
     check("resolve_kind %s: builtins, disclosure, agentType, tier" % _k, (_b, _d, _a, _t),
           (_p["builtins"], _p["disclosure"], _p["agentType"], _p["tier"]))
-raises("an unknown kind names the public kinds", "scout, lens, reviewer, author, judge, gate",
+raises("an unknown kind names the public kinds", "scout, reviewer, author, judge, gate",
        lambda: tp.resolve_kind("nonesuch", route="fanout", candidates=CANDIDATES))
 raises("an internal kind on the wrong route names its routes and the fix", "internal to",
        lambda: tp.resolve_kind("bench-score", route="fanout", candidates=CANDIDATES))
 raises("+Edit on a reviewer is refused, naming author", "use kind author",
        lambda: tp.resolve_kind("reviewer", add=["Edit"], route="fanout", candidates=CANDIDATES))
-raises("+Write on a lens is refused, naming author", "use kind author",
-       lambda: tp.resolve_kind("lens", add=["Write"], route="fanout", candidates=CANDIDATES))
-check("+Bash on a lens is accepted", ["Read", "Glob", "Grep", "Bash"],
-      tp.resolve_kind("lens", add=["Bash"], route="fanout", candidates=CANDIDATES)[0]["builtins"])
+raises("+Write on a judge is refused, naming author", "use kind author",
+       lambda: tp.resolve_kind("judge", add=["Write"], route="fanout", candidates=CANDIDATES))
+check("+Glob on a gate is accepted", ["Read", "Glob", "Grep", "Bash"],
+      tp.resolve_kind("gate", add=["Glob"], route="fanout", candidates=CANDIDATES)[0]["builtins"])
 check("kind_launcher_flags is gone: launchers take -G <kind>", False, hasattr(tp, "kind_launcher_flags"))
 check("kind_guard reads the kind row's guard name", "survey", tp.kind_guard("scout"))
 check("kind_guard of a reviewer is review", "review", tp.kind_guard("reviewer"))
@@ -656,9 +658,9 @@ def _rk(*argv):
     return rc, out.getvalue(), err.getvalue()
 
 
-_rc, _out, _err = _rk("--kind=lens")
+_rc, _out, _err = _rk("--kind=scout")
 _prof = json.loads(_out) if _rc == 0 else {}
-check("resolve-kind lens prints builtins, disclosure and guard", (0, ["Read", "Glob", "Grep", "Bash"], "full", "survey"),
+check("resolve-kind scout prints builtins, disclosure and guard", (0, ["Read", "Glob", "Grep", "Bash"], "full", "survey"),
       (_rc, _prof.get("builtins"), _prof.get("disclosure"), _prof.get("guard")))
 _rc, _out, _err = _rk("--kind=author", "--tools=-mcp:ai-worker")
 _prof = json.loads(_out) if _rc == 0 else {}
@@ -673,7 +675,7 @@ _rc, _out, _err = _rk("--kind=scout", "--tools=+Edit")
 check("resolve-kind refuses +Edit off an author via -t", True, _rc == 2 and "use kind author" in _err)
 _rc, _out, _err = _rk("--kind=survey")
 check("resolve-kind refuses a retired shape name, naming the public kinds", True,
-      _rc == 2 and "scout, lens, reviewer, author, judge" in _err)
+      _rc == 2 and "scout, reviewer, author, judge" in _err)
 _rc, _out, _err = _rk("--kind=verify")
 check("resolve-kind refuses an engine-only kind", True, _rc == 2 and "internal" in _err)
 _rc, _out, _err = _rk("--kind=scout", "--base-builtins=Read")
@@ -699,7 +701,7 @@ check("a delta a variants entry names runs as that entry", "lane-review-bash",
 raises("a delta with no covering agent file is refused", "no covering agent file",
        lambda: tp.native_agent_type({"kind": "reviewer", "agentType": "lane-review", "add": ["Write"], "remove": []}, _NT))
 raises("the same delta on another kind is refused", "no covering agent file",
-       lambda: tp.native_agent_type({"kind": "lens", "agentType": "lane-survey", "add": ["Bash"], "remove": []}, _NT))
+       lambda: tp.native_agent_type({"kind": "gate", "agentType": "lane-gate", "add": ["Glob"], "remove": []}, _NT))
 raises("a kind row with no agentType cannot run natively", "names no agentType",
        lambda: tp.native_agent_type({"kind": "judge", "add": [], "remove": []}, _NT))
 
@@ -734,7 +736,7 @@ check("the live table ships no variant: a kind's row carries its tools", [], TAB
 raises("a reviewer+Write delta is refused", "author", lambda: _native("reviewer", ["Write"]))
 check("a stale +Bash delta on a kind that holds Bash runs as the kind's own agent type", "lane-survey",
       _native("scout", ["Bash"]))
-for _kind, _agent in (("scout", "lane-survey"), ("lens", "lane-survey"), ("reviewer", "lane-review"),
+for _kind, _agent in (("scout", "lane-survey"), ("reviewer", "lane-review"),
                       ("author", "lane-author"), ("judge", "lane-review")):
     check("a planted native %s job resolves to %s" % (_kind, _agent), _agent, _native(_kind))
 _rendered = tp.render_agents(TABLE, CANDIDATES)
@@ -771,7 +773,7 @@ else:
 # A copy that lists the kinds by hand goes stale the day the table gains one, and the stale copy reads as
 # authoritative. Found by the table's own vocabulary, never by a fixed file list; the pattern is split so
 # this proof is not its own finding.
-_KIND_LIST = "scout" + "|lens|reviewer|author"
+_KIND_LIST = "scout" + "|reviewer|author"
 _COPY_RE = re.compile(r"[a-z][a-z-]*(?:\|[a-z][a-z-]*)+")
 # Plans, memory and parked `.patch` diffs are history and evidence, never a list a reader takes kinds from.
 _grep = subprocess.run(["git", "-C", ROOT, "grep", "-n", _KIND_LIST, "--", ".claude/", ":!*.patch",
@@ -789,7 +791,7 @@ for _hit in _grep.stdout.splitlines():
 check("every written-out kind list names exactly the table's public kinds", [], _stale)
 
 WRITE_DOC = "mcp__ai-worker__write_doc"
-for _kind in ("scout", "lens", "reviewer", "judge"):
+for _kind in ("scout", "reviewer", "judge"):
     check("%s withholds ai-worker write_doc" % _kind, [WRITE_DOC], tp.resolve_kind(_kind, route="fanout", walk_mcp=False)[0]["denyTools"])
 check("author keeps ai-worker write_doc", [], tp.resolve_kind("author", route="fanout", walk_mcp=False)[0]["denyTools"])
 check("a read-only kind's spec still names the ai-worker server", True,
@@ -880,6 +882,84 @@ _sect = _doc.split("## Job kind", 1)[1].split("\n## ", 1)[0]
 _doc_kinds = sorted(k for k in re.findall(r"^\| (\w[\w-]*) \|", _sect, re.M) if k != "kind")
 _table_kinds = sorted(k for k, row in tp.load_table()["kinds"].items() if not row.get("internal"))
 check("sidecar_dispatch.md §Job kind lists exactly the non-internal kinds of the table", _table_kinds, _doc_kinds)
+
+# ---- resolve-kind --field=packed: the launcher's rows, as sc_resolve_tools reads them ------------------
+# The exact call lib/sidecar_common.sh sc_resolve_tools makes, against a config whose semantic-search server is
+# reached through its plugin registration. test_sidecar_tool_profiles.sh proves the bash glue around it once per branch.
+_PK = tempfile.mkdtemp(prefix="tool_profiles_packed_")
+_PK_CFG, _PK_PLUG = os.path.join(_PK, "cfg"), os.path.join(_PK, "plug", "semantic-search")
+os.makedirs(os.path.join(_PK_CFG, "plugins"))
+os.makedirs(_PK_PLUG)
+with open(os.path.join(_PK_CFG, ".claude.json"), "w", encoding="utf-8", newline="\n") as _fh:
+    json.dump({"mcpServers": {"ai-worker": {"command": "aiw"}, "git": {"command": "gr"}, "godot": {"command": "g"}},
+               "projects": {}}, _fh)
+with open(os.path.join(_PK_PLUG, ".mcp.json"), "w", encoding="utf-8", newline="\n") as _fh:
+    json.dump({"mcpServers": {"semantic-search": {"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/s.js"]}}}, _fh)
+with open(os.path.join(_PK_CFG, "plugins", "installed_plugins.json"), "w", encoding="utf-8", newline="\n") as _fh:
+    json.dump({"version": 2, "plugins": {"semantic-search@dreb": [{"scope": "user", "installPath": _PK_PLUG}]}}, _fh)
+
+
+def _packed(kind, tools="", base=""):
+    """(rc, "<builtins>|<spec>|<kind> <overrideMode> <enforcement> <servers>", deny, stderr) for one launcher resolution."""
+    argv = ["resolve-kind", "--kind=" + kind, "--tier=", "--tools=" + tools, "--transport="]
+    argv += ["--base-builtins=" + base] if base else []
+    argv += ["--config-dir=" + _PK_CFG, "--workdir=" + _PK, "--field=packed"]
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            rc = tp.main(argv)
+        except SystemExit as exc:
+            rc = exc.code
+    if rc:
+        return rc, "", "", err.getvalue()
+    prof, builtins, spec, deny = out.getvalue().splitlines()[0].split("\x1f")[:4]
+    p = json.loads(prof)
+    return 0, "%s|%s|%s %s %s %s" % (builtins, spec, p["kind"], p["overrideMode"], p["enforcement"],
+                                     ",".join(p["mcpServers"])), deny, err.getvalue()
+
+
+_SSN = "plugin_semantic-search_semantic-search"
+_RB = "Read,Glob,Grep,Bash"
+_RS = "%s,mcp__%s,mcp__ai-worker,mcp__git" % (_RB, _SSN)
+for _k in ("scout", "reviewer", "judge"):
+    check("packed: %s resolves to the table's row and withholds write_doc" % _k,
+          (0, "%s|%s|%s shape-default strict semantic-search,ai-worker,git" % (_RB, _RS, _k), "mcp__ai-worker__write_doc"),
+          _packed(_k)[:3])
+check("packed: author resolves to the write set and keeps write_doc",
+      (0, "Read,Glob,Grep,Edit,Write,Bash|Read,Glob,Grep,Edit,Write,Bash,mcp__%s,mcp__ai-worker|author shape-default strict "
+          "semantic-search,ai-worker" % _SSN, ""), _packed("author")[:3])
+check("packed: gate resolves to its own row, no MCP", (0, "Read,Grep,Bash|Read,Grep,Bash|gate shape-default strict "),
+      _packed("gate")[:2])
+check("packed: arm takes its task row and one server",
+      (0, "Read,Glob,Grep,Edit,Write,Bash,TodoWrite|Read,Glob,Grep,Edit,Write,Bash,TodoWrite,mcp__%s|arm task-base strict "
+          "semantic-search" % _SSN),
+      _packed("arm", "Read,Glob,Grep,Edit,Write,Bash,TodoWrite,mcp__plugin:semantic-search:semantic-search__search")[:2])
+check("packed: a signed csv is a delta", (0, "%s|%s,mcp__godot|scout delta strict semantic-search,ai-worker,git,godot" % (_RB, _RS)),
+      _packed("scout", "+mcp:godot")[:2])
+check("packed: a removal drops exactly one server",
+      (0, "%s|%s,mcp__%s,mcp__git|scout delta strict semantic-search,git" % (_RB, _RB, _SSN)), _packed("scout", "-mcp:ai-worker")[:2])
+check("packed: an arm delta takes its task row from --base-builtins",
+      (0, "Read,Glob,Grep|Read,Glob,Grep,mcp__%s,mcp__ai-worker|arm delta strict semantic-search,ai-worker" % _SSN),
+      _packed("arm", "+mcp:ai-worker", "Read,Glob,Grep")[:2])
+check("packed: an arm with a base and no delta is the arm row",
+      (0, "Read,Glob,Grep|Read,Glob,Grep,mcp__%s|arm shape-default strict semantic-search" % _SSN),
+      _packed("arm", "", "Read,Glob,Grep")[:2])
+check("packed: bench-score resolves Workflow from its own row, no MCP",
+      (0, "Read,Glob,Grep,Workflow|Read,Glob,Grep,Workflow|bench-score shape-default strict "), _packed("bench-score")[:2])
+# Fail closed: each refusal exits 2 and names the input in the resolver text the launcher prints.
+_REFUSALS = [("judge", "+Workflow", "", "grant"), ("judge", "+Agent", "", "grant"), ("bench-score", "+Agent", "", "cannot grant"),
+             ("scout", "+mcp:nosuch", "", "registered"), ("scout", "-mcp:godot", "", "carry"),
+             ("scout", "-Read,-Glob,-Grep", "", "brief"), ("scout", "Read,+Bash", "", "signed"), ("scout", "+Edit", "", "author"),
+             ("survey", "", "", "scout, reviewer, author, judge"), ("any", "", "", "scout, reviewer, author, judge"),
+             ("review", "", "", "scout, reviewer, author, judge"), ("", "", "", "scout, reviewer, author, judge"),
+             ("scout", "", "Read", "task row of -G arm")]
+_REFUSALS += [(k, "Read,Glob,Grep", "", n) for k in ("scout", "reviewer", "author", "judge") for n in ("-G <kind>", "-mcp:ai-worker")]
+for _k, _t, _b, _needle in _REFUSALS:
+    _r = _packed(_k, _t, _b)
+    check("packed: refusing %s '%s'%s names '%s'" % (_k or "<no kind>", _t, " -B " + _b if _b else "", _needle), (2, True),
+          (_r[0], _needle in _r[3]))
+# A delta a kind already holds changes nothing (the launcher reads no brief, so only -G and -t reach the resolver).
+check("packed: a +Bash grant a reviewer already holds changes nothing", _RB, _packed("reviewer", "+Bash")[1].split("|")[0])
 
 if RAN < 201:
     print("FAIL expected >= 201 cases, ran %d" % RAN)

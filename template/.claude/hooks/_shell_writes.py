@@ -3,8 +3,8 @@
 
 `written_targets(command, tool, cwd)` returns `Write(path, source, base, verb)` rows. `path` is the operand as typed,
 `base` the directory the command runs in after any earlier `cd`, so the caller resolves `path` against `base` and applies
-its own predicate (a governed harness file, the main checkout). `source` is the copied file of a `cp`/`mv`/`install`;
-`verb` is the command word, so a caller can pass a form its policy allows (`git show ... > file`).
+its own predicate (a governed harness file, the main checkout). `source` is the copied file of a `cp`/`mv`/`install`,
+or the blob path of a redirected `git show <rev>:<path>` / `git cat-file -p <rev>:<path>`; `verb` is the command word.
 
 Forms read: `>`/`>>` redirects, `tee`, `sed -i`/`perl -i`, `dd of=`, `cp`/`mv`/`install` (destination, `-t`,
 `--target-directory`), an interpreter's inline code (heredoc body, `-c`/`-e`/`-Command`: `open(<path>, 'w')`,
@@ -25,7 +25,7 @@ from collections import namedtuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _shell_lex import executable_spans, lex  # noqa: E402
-from _git_commit import resolve_cd  # noqa: E402
+from _shell_walk import resolve_cd  # noqa: E402
 
 Write = namedtuple("Write", "path source base verb")
 
@@ -189,6 +189,23 @@ def _copy_writes(args, ops):
     return [(dest, s) for s in sources]
 
 
+def _git_blob_source(args):
+    """The path of the one committed blob a `git [-C dir] show|cat-file [-p] <rev>:<path>` prints, else None."""
+    words, i = [], 0
+    while i < len(args):
+        if args[i] in ("-C", "-c") and i + 1 < len(args):
+            i += 2
+            continue
+        words.append(args[i])
+        i += 1
+    if not words or words[0] not in ("show", "cat-file"):
+        return None
+    operands = [w for w in words[1:] if not w.startswith("-")]
+    if len(operands) != 1 or ":" not in operands[0]:
+        return None
+    return operands[0].split(":", 1)[1].removeprefix("./") or None
+
+
 def _segment_writes(verb, args, command):
     ops = [a for a in args if not a.startswith("-") or a == "-"]
     if verb == "tee":
@@ -241,6 +258,7 @@ def written_targets(command, tool="Bash", cwd=""):
     found = []
     for base, segment, words in segment_states(command, cwd):
         verb, args = _verb(words)
-        found += [Write(p, None, base, verb) for p in _redirect_targets(segment)]
+        blob = _git_blob_source(args) if verb == "git" else None
+        found += [Write(p, blob, base, verb) for p in _redirect_targets(segment)]
         found += [Write(p, source, base, verb) for p, source in _segment_writes(verb, args, command)]
     return found

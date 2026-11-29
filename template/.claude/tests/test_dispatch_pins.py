@@ -291,6 +291,35 @@ def test_jobs_file_refusals():
     assert pins().jobs_file_refusal({"args": {"jobs": [JOB]}}) is None
 
 
+def test_a_relative_jobs_file_and_script_read_resolve_in_the_calls_checkout():
+    """A session started in P and run from B: the call's relative `jobsFile` and `scriptPath` are B's, so the
+    jobs read and the script text are the ones the run in B will use."""
+    with tempfile.TemporaryDirectory() as tmp:
+        p, b = os.path.join(tmp, "P"), os.path.join(tmp, "B")
+        for root, label, body in ((p, "from-P", 'const label = "P";\n'), (b, "from-B", 'const label = "B";\n')):
+            for sub in ("scratch", "workflows"):
+                os.makedirs(os.path.join(root, ".claude", sub))
+            with open(os.path.join(root, ".claude", "scratch", "jobs.json"), "w", encoding="utf-8") as fh:
+                __import__("json").dump({"jobs": [{"label": label, "model": "h-arch"}]}, fh)
+            with open(os.path.join(root, ".claude", "workflows", "wf.js"), "w", encoding="utf-8") as fh:
+                fh.write(body)
+        payload = {"tool_name": "Workflow", "cwd": b,
+                   "tool_input": {"scriptPath": ".claude/workflows/wf.js",
+                                  "args": {"jobsFile": ".claude/scratch/jobs.json"}}}
+        saved = os.environ.get("CLAUDE_PROJECT_DIR")
+        os.environ["CLAUDE_PROJECT_DIR"] = p
+        try:
+            jobs = pins().dispatch_jobs(payload)
+            blobs, _incomplete = pins().script_blobs(payload)
+        finally:
+            if saved is None:
+                os.environ.pop("CLAUDE_PROJECT_DIR", None)
+            else:
+                os.environ["CLAUDE_PROJECT_DIR"] = saved
+        assert [job["label"] for job in jobs] == ["from-B"], jobs
+        assert blobs and 'const label = "B";' in blobs[0][1], blobs
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):

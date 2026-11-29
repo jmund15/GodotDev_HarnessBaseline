@@ -9,6 +9,8 @@ before any worktree exists. Every case runs the CLI against a real git repositor
 
     python3 .claude/tests/test_delegate_prepare.py
 """
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -22,6 +24,12 @@ TOOLS = Path(__file__).resolve().parents[1] / "tools"
 TOOL = TOOLS / "lens_briefs.py"
 sys.path.insert(0, str(TOOLS))
 import model_registry  # noqa: E402
+import lens_briefs  # noqa: E402
+import sidecar_fanout  # noqa: E402
+import task_record  # noqa: E402
+
+TASK_SID = "delegateprepare-proof"
+TASK_ID = "hsr"
 
 # A planted registry and ladder (copies of the live files, written under each case's temp root and named by
 # HARNESS_MODEL_REGISTRY), with one fixed alias and the rung the proof pins. No registry row carries an effort
@@ -56,14 +64,19 @@ class Delegate(unittest.TestCase):
         reference.mkdir(parents=True)
         (reference / LIVE_REGISTRY.name).write_bytes(LIVE_REGISTRY.read_bytes())
         (reference / LIVE_LADDER.name).write_bytes(LIVE_LADDER.read_bytes())
-        self.env_before = os.environ.get("HARNESS_MODEL_REGISTRY")
+        self.env_before = {key: os.environ.get(key) for key in
+                           ("HARNESS_MODEL_REGISTRY", "HARNESS_TASK_RECORD_DIR", "CLAUDE_CODE_SESSION_ID")}
         os.environ["HARNESS_MODEL_REGISTRY"] = str(reference / LIVE_REGISTRY.name)
+        os.environ["HARNESS_TASK_RECORD_DIR"] = str(self.tmp / "tasks")
+        os.environ["CLAUDE_CODE_SESSION_ID"] = TASK_SID
+        task_record.open_record(TASK_ID, TASK_SID, "delegate prepare proof")
 
     def tearDown(self):
-        if self.env_before is None:
-            os.environ.pop("HARNESS_MODEL_REGISTRY", None)
-        else:
-            os.environ["HARNESS_MODEL_REGISTRY"] = self.env_before
+        for key, value in self.env_before.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
         for line in git(self.root, "worktree", "list", "--porcelain", check=False).splitlines():
             if line.startswith("worktree ") and Path(line[9:]).resolve() != self.root.resolve():
                 git(self.root, "worktree", "remove", "--force", line[9:], check=False)
@@ -76,10 +89,12 @@ class Delegate(unittest.TestCase):
         return {k: v for k, v in job.items() if v is not None}
 
     def prepare(self, jobs, **spec):
+        # A spawned prepare must start nothing: the launch shape is proven in process, below.
         spec = dict({"mode": "delegate", "root": str(self.root), "jobs": jobs}, **spec)
         path = self.tmp / "spec.json"
         path.write_text(json.dumps(spec), encoding="utf-8")
-        done = subprocess.run([sys.executable, str(TOOL), "prepare", "--spec", str(path), "--out", str(self.out)],
+        done = subprocess.run([sys.executable, str(TOOL), "prepare", "--spec", str(path), "--out", str(self.out),
+                               "--no-launch"],
                               capture_output=True, text=True, encoding="utf-8", errors="replace")
         return done.returncode, done.stdout, done.stderr
 
@@ -124,7 +139,7 @@ class Delegate(unittest.TestCase):
         self.assertEqual(code, 0, err)
         written = self.jobs_file()
         self.assertEqual((written["spillDir"], written["contextPath"]), (str(self.tmp / "spill"), str(context)))
-        self.assertIn("python3 .claude/tools/sidecar_fanout.py", out)
+        self.assertIn("sidecar_fanout.py", out)
         self.assertIn("jobs.json", out)
         self.assertIn("--detach", out)
         self.assertIn("watch_records.py --session --wake --await-launch", out)
@@ -133,9 +148,78 @@ class Delegate(unittest.TestCase):
         self.assertIn("dispatch_result.py consume", out)
         self.assertIn("--label scout", out)
 
+    def test_a_spec_that_names_no_task_carries_the_sessions_active_record(self):
+        code, out, err = self.prepare([self.job()])
+        self.assertEqual(code, 0, err + out)
+        self.assertEqual(sidecar_fanout.jobs_task(str(self.out / "jobs.json")), TASK_ID)
+
+    def test_an_explicit_task_wins_over_the_sessions_default(self):
+        task_record.open_record("later", "other-session", "another session's record")
+        code, _, err = self.prepare([self.job()], session="other-session")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(sidecar_fanout.jobs_task(str(self.out / "jobs.json")), "later")
+        code, _, err = self.prepare([self.job(label="beta")], task=TASK_ID, session="other-session")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(sidecar_fanout.jobs_task(str(self.out / "jobs.json")), TASK_ID)
+
+    def test_a_false_task_carries_none(self):
+        code, _, err = self.prepare([self.job()], task=False)
+        self.assertEqual(code, 0, err)
+        self.assertIs(sidecar_fanout.jobs_task(str(self.out / "jobs.json")), False)
+
     def test_the_size_preflight_runs_on_the_file_it_wrote(self):
         _, out, _ = self.prepare([self.job()])
         self.assertIn("dispatch size:", out)
+
+    def _in_process(self, *flags):
+        """(stdout, launched calls) for one delegate prepare run through the real CLI entry, the launcher stubbed."""
+        those = []
+        original = lens_briefs.launch_fanout
+        lens_briefs.launch_fanout = lambda call, root: those.append(list(call)) or 0
+        spec = {"mode": "delegate", "root": str(self.root), "jobs": [self.job()]}
+        path = self.tmp / "spec.json"
+        path.write_text(json.dumps(spec), encoding="utf-8")
+        text = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(text):
+                with self.assertRaises(SystemExit) as done:
+                    lens_briefs.prepare_command(["--spec", str(path), "--out", str(self.out), *flags])
+        finally:
+            lens_briefs.launch_fanout = original
+        self.assertEqual(done.exception.code, 0)
+        return text.getvalue(), those
+
+    def test_one_call_launches_the_fan_out_over_the_jobs_file_it_wrote(self):
+        text, launched = self._in_process()
+        self.assertEqual(len(launched), 1, text)
+        call = launched[0]
+        self.assertIn("sidecar_fanout.py", call[1])
+        self.assertEqual(Path(call[2]), self.out / "jobs.json")
+        self.assertIn("--detach", call)
+        self.assertNotIn("--review", call)
+        self.assertIn("launch:", text)
+        self.assertNotIn("next:", text)
+        self.assertIn("dispatch_result.py take", text)
+
+    def test_a_run_dir_inside_the_spec_root_still_launches_with_absolute_paths(self):
+        """A delegate prepared in a checkout other than the session project runs from the session project, so the
+        call it hands over carries no working-directory shadow: the fan-out, the jobs file and the out dir are
+        named absolutely even when the run dir sits inside the spec's root."""
+        self.out = self.root / "run"
+        text, launched = self._in_process()
+        self.assertEqual(len(launched), 1, text)
+        [call] = launched
+        self.assertTrue(Path(call[1]).is_absolute(), call[1])
+        self.assertTrue(Path(call[2]).is_absolute(), call[2])
+        self.assertEqual(Path(call[2]), (self.out / "jobs.json").resolve())
+        out_dir = call[call.index("--out-dir") + 1]
+        self.assertTrue(Path(out_dir).is_absolute(), out_dir)
+
+    def test_no_launch_prints_the_next_call_and_starts_nothing(self):
+        text, launched = self._in_process("--no-launch")
+        self.assertEqual(launched, [], text)
+        self.assertIn("next:", text)
+        self.assertIn("sidecar_fanout.py", text)
 
     def test_a_bad_spec_refuses_before_any_worktree_exists(self):
         cases = {
@@ -154,6 +238,10 @@ class Delegate(unittest.TestCase):
                 self.assertTrue((err or out).strip(), name)
                 self.assertFalse((self.root / ".claude" / "worktrees" / "alpha").exists(), name + ": a worktree was made")
                 self.assertFalse((self.out / "jobs.json").exists(), name + ": a jobs file was written")
+        code, out, err = self.prepare([self.job()], task={"id": TASK_ID})
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("`task`", err)
+        self.assertFalse((self.root / ".claude" / "worktrees" / "alpha").exists())
 
     def test_a_worktree_name_already_taken_refuses_and_names_it(self):
         git(self.root, "branch", "scratch/alpha")

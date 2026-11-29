@@ -11,6 +11,7 @@ Run: python3 .claude/tests/test_sidecar_fanout_load.py
 import contextlib
 import io
 import json
+import shlex
 import sys
 import tempfile
 import unittest
@@ -33,11 +34,11 @@ DATA = {
         for name, script in LAUNCHERS.items()},
     'models': [{'transport': 'anthropic', 'id': 'host-exec-1', 'alias': 'h-exec', 'roles': ['executor']}],
 }
-JOB = {'label': 'j', 'alias': 'h-exec', 'promptFile': str(PROMPT), 'kind': 'lens'}
+JOB = {'label': 'j', 'alias': 'h-exec', 'promptFile': str(PROMPT), 'kind': 'scout'}
 PLANS = list(LAUNCHERS)
 
 
-SIG = ('host-exec-1', None, 'lens')     # what `job_signature(JOB, DATA)` gives
+SIG = ('host-exec-1', None, 'scout')     # what `job_signature(JOB, DATA)` gives
 
 
 def row(plan, room, headroom):
@@ -247,6 +248,17 @@ class Resume(unittest.TestCase):
             self.assertIn(needed, body)
         self.assertIn('partial output', (out / 'lim.attempt1.salvage.jsonl').read_text(encoding='utf-8'))
         self.assertIn('resume-jobs.json', text)
+
+    def test_the_printed_continue_and_resume_calls_resolve_from_any_cwd(self):
+        out = Path(tempfile.mkdtemp(prefix='rw_', dir=TMP))
+        _path, text = sf.resume_plan(self.jobs(), self.results(out), out, None)
+        calls = [line.split(': ', 1)[1].split('  (')[0] for line in text.splitlines()
+                 if line.strip().startswith(('continue fresh', 'resume the saved session'))]
+        self.assertEqual(len(calls), 2, text)
+        for call in calls:
+            argv = shlex.split(call)
+            self.assertEqual(argv[:2], ['python3', sf._posix(Path(sf.__file__).resolve())], call)
+            self.assertTrue(Path(argv[2]).is_absolute() and Path(argv[2]).is_file(), call)
 
     def test_the_saved_session_is_a_second_file_the_output_offers_beside_the_fresh_one(self):
         out = Path(tempfile.mkdtemp(prefix='rq_', dir=TMP))

@@ -225,6 +225,16 @@ class SnapshotSources(unittest.TestCase):
                          "a base that names no commit has no merge base")
         self.assertEqual(asked.count(("rev-list", "--merges")), 1)
 
+    def test_raw_hash_objects_stores_the_worktree_bytes_a_filter_would_rewrite(self):
+        """A fold replays the worktree bytes, so the id it records is the raw one, not the id a commit for the
+        same file would carry; `write` stores those bytes for the later reader."""
+        _write(self.root, ".gitattributes", "crlf.txt text eol=crlf\n")
+        (self.root / "crlf.txt").write_bytes(b"a\r\nb\r\n")
+        raw = rs.hash_objects(self.root, ["crlf.txt"], write=True, raw=True)["crlf.txt"]
+        clean = rs.hash_objects(self.root, ["crlf.txt"])["crlf.txt"]
+        self.assertNotEqual(raw, clean)
+        self.assertEqual(rs.cat_blob(self.root, raw), b"a\r\nb\r\n")
+
     def test_every_reader_of_the_main_checkout_shares_one_question_per_command(self):
         sys.path.insert(0, str(ROOT / ".claude/hooks"))
         import post_check
@@ -243,21 +253,19 @@ class SnapshotSources(unittest.TestCase):
             asked.extend(word for word in argv if word == "rev-parse")
             return real(argv, *args, **kwargs)
         task_record._store_root.cache_clear()
-        verify_claims._main_root.cache_clear()
         names = ("HARNESS_REVIEW_LEDGER", "HARNESS_TASK_RECORD_DIR")
         with patch.dict("os.environ", {}), patch.object(subprocess, "run", run):
             for name in names:
                 os.environ.pop(name, None)
             with rs.repo_facts():
                 answers = (review_ledger.ledger_path(lane_root), task_record.record_dir(str(lane_root)),
-                           post_check._common_dir(lane_root), verify_claims._main_root(str(lane_root)))
+                           post_check._common_dir(lane_root), verify_claims.main_copy(lane_root))
         self.assertEqual(asked, ["rev-parse"], asked)
         self.assertEqual(answers[0], main / "tpl" / ".claude" / "logs" / "review_ledger.jsonl")
-        self.assertEqual(Path(answers[1]), main / ".claude" / "logs" / "tasks")
+        self.assertEqual(Path(answers[1]), main / "tpl" / ".claude" / "logs" / "tasks")
         self.assertEqual(answers[2], (main / ".git").resolve())
-        self.assertEqual(answers[3], main)
+        self.assertEqual(answers[3], main / "tpl")
         task_record._store_root.cache_clear()
-        verify_claims._main_root.cache_clear()
 
     def test_a_command_reads_present_blobs_at_a_revision_without_a_listing_and_keeps_each_absence_distinct(self):
         _write(self.root, "sub/f.txt", "f\n")

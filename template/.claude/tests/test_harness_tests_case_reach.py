@@ -101,7 +101,8 @@ def main():
         shutil.rmtree(marks, ignore_errors=True)
         os.makedirs(marks)
         saved = dict(os.environ)
-        os.environ.update(CASE_MARKS=marks, HARNESS_SLOT_DIR=os.path.join(parent, "slots"))
+        # A loaned lane, as the runner gives every proof: the runner under test is nested, so it reads no machine load.
+        os.environ.update(CASE_MARKS=marks, HARNESS_SLOT_DIR=os.path.join(parent, "slots"), HARNESS_SLOT_BUDGET="1")
         statuses = {}
         try:
             with redirect_stdout(io.StringIO()):

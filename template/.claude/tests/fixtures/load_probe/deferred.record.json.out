@@ -1,0 +1,11 @@
+{"type": "system", "subtype": "hook_response", "hook_event": "SessionStart", "hook_name": "SessionStart:startup", "outcome": "success", "exit_code": 0, "stdout": ""}
+{"type": "system", "subtype": "hook_response", "hook_event": "SessionStart", "hook_name": "SessionStart:startup", "outcome": "success", "exit_code": 0, "stdout": ""}
+{"type": "system", "subtype": "hook_response", "hook_event": "SessionStart", "hook_name": "SessionStart:startup", "outcome": "success", "exit_code": 0, "stdout": ""}
+{"type": "system", "subtype": "hook_response", "hook_event": "SessionStart", "hook_name": "SessionStart:startup", "outcome": "success", "exit_code": 0, "stdout": "[session] You are a DELEGATE executing a"}
+{"type": "system", "subtype": "hook_response", "hook_event": "SessionStart", "hook_name": "SessionStart:startup", "outcome": "success", "exit_code": 0, "stdout": ""}
+{"type": "system", "subtype": "hook_response", "hook_event": "SessionStart", "hook_name": "SessionStart:startup", "outcome": "success", "exit_code": 0, "stdout": ""}
+{"type": "system", "subtype": "hook_response", "hook_event": "SessionStart", "hook_name": "SessionStart:startup", "outcome": "success", "exit_code": 0, "stdout": "- \"The logic is obvious, implement first"}
+{"type": "system", "subtype": "hook_response", "hook_event": "SessionStart", "hook_name": "SessionStart:startup", "outcome": "success", "exit_code": 0, "stdout": ""}
+{"type": "system", "subtype": "hook_response", "hook_event": "SessionStart", "hook_name": "SessionStart:startup", "outcome": "success", "exit_code": 0, "stdout": "<session-context>\n[locations] document r"}
+{"type": "system", "subtype": "init", "tools": ["Bash", "Edit", "Glob", "Grep", "Read", "ToolSearch", "Write", "mcp__ai-worker__check_local_queue", "mcp__ai-worker__extract_session_chat", "mcp__ai-worker__get_stats", "mcp__ai-worker__list_models", "mcp__ai-worker__read_files", "mcp__ai-worker__read_web", "mcp__ai-worker__write_doc", "mcp__plugin_semantic-search_semantic-search__search"], "mcp_servers": [{"name": "plugin:semantic-search:semantic-search", "status": "connected", "source": "dynamic"}, {"name": "ai-worker", "status": "connected", "source": "dynamic"}], "model": "claude-haiku-5-5", "apiKeySource": "none", "claude_code_version": "2.1.332"}
+{"type": "result", "subtype": "success", "is_error": false, "result": "DONE", "num_turns": 3}

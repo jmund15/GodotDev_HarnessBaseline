@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Launch admission on Windows memory headroom — one owner for the sidecar launchers
+"""Launch admission on memory headroom — one owner for the sidecar launchers
 (scripts/lib/sidecar_common.sh sc_check_launch_memory) and any caller that supervises its own hold.
 
 `check` samples once and refuses at once: a sidecar launch has no supervisor reading its `.err`, so
@@ -8,6 +8,9 @@ both floors clear, for a caller whose own supervisor reports the hold. Neither k
 process. An unreadable or malformed sample logs one WARNING and lets the launch proceed: refusing
 every launch on a sampling fault would be worse than the pressure it guards. A broken override is a
 configuration error, never a fake healthy sample.
+
+Samples GetPerformanceInfo on Windows and /proc/meminfo on Linux; `read_linux_snapshot` states how
+each Linux field answers the floor it serves.
 
     check --label <label> [--brief F --shape S]   exit 0 = proceed; 3 = refused (one REFUSED line); 2 = invalid configuration
     wait --label <label> [--brief F --shape S]    exit 0 = proceed; 2 = invalid configuration
@@ -56,7 +59,7 @@ _GIB = 1024 ** 3
 HEAVY = "heavy"
 LIGHT = "light"
 CLASS_FLOORS = {HEAVY: (12.0, 6.0), LIGHT: (6.5, 3.25)}
-LIGHT_SHAPES = frozenset({"author", "reviewer", "lens", "scout"})
+LIGHT_SHAPES = frozenset({"author", "reviewer", "scout"})
 SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
 HEAVY_OPERATION = re.compile(
     r"\bnpm\s+(?:run|test|ci|exec|install|i)\b|\bnpx\b|\bplaywright\b"
@@ -72,6 +75,12 @@ class Floors(NamedTuple):
     physical_gib: float
     poll_sec: float
     job_class: str = HEAVY
+
+
+MEMINFO = "/proc/meminfo"
+OVERCOMMIT = "/proc/sys/vm/overcommit_memory"
+_MIB = 1024 ** 2
+REQUIRED_MEMINFO = ("MemAvailable", "SwapFree", "CommitLimit", "Committed_AS")
 
 
 class _PERFORMANCE_INFORMATION(ctypes.Structure):
@@ -94,14 +103,12 @@ class _PERFORMANCE_INFORMATION(ctypes.Structure):
     ]
 
 
-def read_snapshot() -> "tuple[float, float]":
+def _windows_snapshot() -> "tuple[float, float]":
     """(available commit GiB, free physical GiB) from ONE GetPerformanceInfo sample.
 
     Raises RuntimeError when the runtime or the sample cannot be trusted, so the caller fails open
     with a WARNING instead of reading a misaligned struct as headroom.
     """
-    if sys.platform != "win32":
-        raise RuntimeError("memory sampling needs Windows (platform=%s)" % sys.platform)
     if ctypes.sizeof(ctypes.c_void_p) != 8:
         raise RuntimeError("not a 64-bit Python runtime; PERFORMANCE_INFORMATION would be misread")
     info = _PERFORMANCE_INFORMATION()
@@ -114,6 +121,79 @@ def read_snapshot() -> "tuple[float, float]":
     if commit_pages < 0:
         raise RuntimeError("GetPerformanceInfo reported commit over its limit")
     return commit_pages * page / _GIB, int(info.PhysicalAvailable) * page / _GIB
+
+
+def _meminfo_kib(text: str) -> "dict[str, int]":
+    """Parse /proc/meminfo into {field: KiB}. Raises RuntimeError on a field whose value is not a number,
+    so a broken sample never reads as headroom."""
+    values = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 2 or not parts[0].endswith(":"):
+            continue
+        try:
+            values[parts[0][:-1]] = int(parts[1])
+        except ValueError:
+            raise RuntimeError("/proc/meminfo %s is not a number: %r" % (parts[0][:-1], parts[1]))
+    return values
+
+
+def read_linux_snapshot(meminfo=None, overcommit=None) -> "tuple[float, float]":
+    """(available commit GiB, free physical GiB) from Linux's /proc/meminfo.
+
+    MemAvailable is the physical reading: the kernel's estimate of memory a new job can take
+    without swapping, the same question Windows' PhysicalAvailable answers (free memory plus
+    reclaimable cache). MemFree is not used: it omits reclaimable cache and would refuse launches
+    the kernel would admit.
+
+    The commit floor protects address space the system can still hand out and back. Linux enforces
+    that limit only under strict overcommit (vm.overcommit_memory=2), where it is CommitLimit minus
+    Committed_AS, the number Windows measures. The default heuristic (0) and always-overcommit (1)
+    modes never compare against CommitLimit, so reporting that difference there would refuse
+    launches the kernel allows; the resource that actually bounds the job is free and reclaimable
+    RAM plus free swap, which is what the heuristic measures a request against. Modes 0 and 1
+    therefore report MemAvailable + SwapFree.
+
+    `meminfo` and `overcommit` are the two file texts; None reads them live. A missing or
+    unparseable field, a negative value or an unknown overcommit mode raises RuntimeError rather
+    than defaulting to a value that reads as headroom.
+    """
+    if meminfo is None:
+        with open(MEMINFO, encoding="utf-8") as fh:
+            meminfo = fh.read()
+    if overcommit is None:
+        with open(OVERCOMMIT, encoding="utf-8") as fh:
+            overcommit = fh.read()
+    try:
+        mode = int(str(overcommit).strip())
+    except ValueError:
+        raise RuntimeError("overcommit_memory is not a number: %r" % (overcommit,))
+    if mode not in (0, 1, 2):
+        raise RuntimeError("overcommit_memory is %d, not one of 0, 1, 2" % mode)
+    values = _meminfo_kib(meminfo)
+    missing = [name for name in REQUIRED_MEMINFO if name not in values]
+    if missing:
+        raise RuntimeError("/proc/meminfo has no %s" % ", ".join(missing))
+    negative = [name for name in REQUIRED_MEMINFO if values[name] < 0]
+    if negative:
+        raise RuntimeError("/proc/meminfo reports a negative %s" % ", ".join(negative))
+    physical = values["MemAvailable"] / _MIB
+    if mode == 2:
+        commit = max(0, values["CommitLimit"] - values["Committed_AS"]) / _MIB
+    else:
+        commit = (values["MemAvailable"] + values["SwapFree"]) / _MIB
+    return commit, physical
+
+
+def read_snapshot() -> "tuple[float, float]":
+    """(available commit GiB, free physical GiB): GetPerformanceInfo on Windows, /proc/meminfo elsewhere.
+
+    Raises RuntimeError when the runtime or the sample cannot be trusted, so the caller fails open
+    with a WARNING instead of reading a broken sample as headroom.
+    """
+    if sys.platform == "win32":
+        return _windows_snapshot()
+    return read_linux_snapshot()
 
 
 def _float_env(name: str, default: float, *, strictly_positive: bool) -> float:
@@ -300,15 +380,15 @@ def _log(line: str) -> None:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(prog="launch_memory.py", description="launch admission on Windows memory headroom")
+    parser = argparse.ArgumentParser(prog="launch_memory.py", description="launch admission on memory headroom")
     sub = parser.add_subparsers(dest="command", required=True)
-    wait = sub.add_parser("wait", help="block until Windows memory headroom clears the floors")
+    wait = sub.add_parser("wait", help="block until memory headroom clears the floors")
     wait.add_argument("--label", default="sidecar", help="what is waiting, for the log lines")
     check = sub.add_parser("check", help="sample once; exit 3 with a REFUSED line when a floor is short")
     check.add_argument("--label", default="sidecar", help="what is launching, for the REFUSED line")
     for command in (wait, check):
         command.add_argument("--brief", default="", help="the job's brief file; its declared operations pick the floors")
-        command.add_argument("--shape", default="", help="the job's launcher kind (author, reviewer, lens, scout ...)")
+        command.add_argument("--shape", default="", help="the job's launcher kind (author, reviewer, scout ...)")
         command.add_argument("--builtins", default=None,
                              help="the job's resolved built-in tools, comma-separated; none of Bash/PowerShell = light")
     args = parser.parse_args(argv)

@@ -85,17 +85,19 @@ Use the shared finding schema from the Orchestrator Action Protocol (/.claude/co
 ### sa-architecture-sweep (Plan Conformance + Executor Design) — CONDITIONAL
 
 mandates: architecture-sweep
+tier: architect
 admission: conditional
 preload: skills/architecture_philosophy/SKILL.md
+preload: skills/architecture_philosophy/reference/deletion_test.md
 
-Spawned when `execution_depth.md` §Mandate admission's `sa-architecture-sweep` row admits it. Charter: judge plan conformance and executor design through the questions below.
+Charter: judge plan conformance and executor design through the questions below.
 
 ```
 You are sa-architecture-sweep, auditing this session's DESIGNS (not line-level code quality — the sibling agents own that).
 
 **RULES: Do NOT use TodoWrite. READ-ONLY. Return findings ONLY.**
 
-Read the preloaded `architecture_philosophy` SKILL.md first as the house standard. Skim /.claude/skills/project_subsystems/SKILL.md for the subsystem map. Then read every subject's implementation plus its NEIGHBORS: the seams it could have reused, and the covered designs listed below, which you judge only for their interaction with the subjects.
+Read the preloaded `architecture_philosophy` doctrine first as the house standard: SKILL.md plus each reference preloaded beside it. Skim /.claude/skills/project_subsystems/SKILL.md for the subsystem map. Then read every subject's implementation plus its NEIGHBORS: the seams it could have reused, and the covered designs listed below, which you judge only for their interaction with the subjects.
 
 ## Charter
 For each subject design (the orchestrator lists subjects and covered designs below), ask:
@@ -105,9 +107,10 @@ For each subject design (the orchestrator lists subjects and covered designs bel
 4. Is similar logic implemented in multiple places that should be extracted/deduped into one ideal source? (Include gaps: a sibling that SHOULD have the behavior but doesn't.)
 5. Does a new subclass rung vary an axis that belongs in a composed strategy or Resource slot (architecture_philosophy §Orthogonal axis)?
 6. Does each new exposed configuration field, scene node or authored-data field pass /.claude/rules/design_litmus.md: one home, one axis, a loud misconfiguration failure?
-7. When `{{SHORT_PLAN}}` below names a plan, does the landed file set, behaviour and test intent match that plan's Definition of Done and its pre-agreed seams, and does each seam serve its named consumers? Report a settled decision only when the landed result shows a defect, such as an unserved consumer. Report divergence from the approved plan and executor design the plan did not state, delegate `choices` included, as findings.
+7. Can an author configure it from the project's authoring surface without reading code?
+8. When `{{SHORT_PLAN}}` below names a plan, does the landed file set, behaviour and test intent match that plan's Definition of Done and its pre-agreed seams, and does each seam serve its named consumers? Report a settled decision only when the landed result shows a defect, such as an unserved consumer. Report divergence from the approved plan and executor design the plan did not state, delegate `choices` included, as findings.
 
-Limit questions 5–6 to post-plan additions only when a real plan-check result supplied in context covered those questions across the planned subject. Otherwise ask them of applicable surfaces across the whole changed subject, even when `{{SHORT_PLAN}}` names a plan.
+Limit questions 5–7 to post-plan additions only when a real plan-check result supplied in context covered those questions across the planned subject. Otherwise ask them of applicable surfaces across the whole changed subject, even when `{{SHORT_PLAN}}` names a plan.
 
 Verdict each design IDEAL / ACCEPTABLE (name the trade) / SUPERIOR ALTERNATIVE EXISTS (describe the migration: target seam, files, effort S/M/L, and NOW vs when-the-next-consumer-appears — YAGNI honestly: a stated future direction counts, an imagined one does not).
 
@@ -124,9 +127,10 @@ Findings per the Orchestrator Action Protocol (/.claude/commands/agents/orchestr
 ### sa-harness-quality (Instruction Quality) — CONDITIONAL
 
 mandates: harness-quality
+tier: fanout
 admission: conditional
 
-Spawned ONLY when `execution_depth.md` §Mandate admission admits it. Charter: hold every session-authored harness line to `instruction_quality` — the author already loaded that skill and defects still ship (verbosity, duplication, provenance residue), so this lens judges the DIFF, not the author's intent.
+Charter: hold every session-authored harness decision to `instruction_quality` §2, §3, §3b and §13–§16 and to the evidence its commit cites — the author already loaded that skill and defects still ship (a fix wider than its cause, a rule with a second home, a hook that disagrees with its docstring), so this lens judges the DIFF, not the author's intent. Spacing, clause form and provenance labels are not this lens's pass, and stale cites are judged only in the hot set.
 
 ```
 You are sa-harness-quality, auditing this session's HARNESS edits (`.claude/**`, `CLAUDE.md`, `MEMORY.md`) against /.claude/skills/instruction_quality/SKILL.md. Read that skill first, whole, then the reference files for the classes of the hunks (/.claude/skills/instruction_quality/reference/: `skills_and_commands.md` §7–§11, `orchestration.md` §12, `hooks.md` §13–§16, `claims_and_wording.md` §17–§18), whole.
@@ -134,14 +138,11 @@ You are sa-harness-quality, auditing this session's HARNESS edits (`.claude/**`,
 **RULES: Do NOT use TodoWrite. READ-ONLY. Return findings ONLY. Judge the supplied hunks and premises; read their cited evidence. Read every must-read entry whole. A subject judged from its diff keeps its frozen whole copy beside it (`subject-N.txt`, not must-read): open that, or any other file, only to test §2/§3 or a hunk's cited evidence.**
 
 ## Per hunk, in this order
-1. **§6 no-op test, sentence by sentence.** Delete the sentence: does any runtime decision change? No → FIX, quote the sentence, replacement is deletion.
-2. **§3 duplication.** Read the groups in the frozen `restate-groups.txt` (`restate_scan.py pairs --changed --strong` over the subject files, so each pair is one two or more channels agree on; `restateScanExit` nonzero means it did not scan, a gap to report). A group with a member in the hunk whose other member states the same decision is a second home → FIX: keep the home the loader reaches first, replace the other with a pointer. Before proposing the pointer, name the step that loads its target before the decision the copy serves; when none does, the copy stays: a delegate rail (`guards/*.md`, which cites its home) serves children that load no standing file, and a standing file's rule serves decisions made before any trigger. A hook that legislates (a rule with no documented home) → FIX: promote, cite.
-3. **§5 verdict vs evidence.** Dates, measurements, run counts, "measured/observed <date>", incident narrative inline → FIX: cut to the one clause that makes the rule non-obvious; evidence goes to `auto-memory/archive/` or Obsidian, cited by name; `instruction_quality` §6 states what a verdict may keep inline.
-4. **§6b clause structure.** Imperative past word 15, stacked parentheticals, two em dashes, a semicolon-tail classification → FIX with the flattened sentence.
-5. **§1 / §18 wording.** Project-generic sentence, coined term with a pretrained synonym, named no-op word, a NEVER with no positive target on the same or next line → FIX with the replacement.
-6. **§2 consistency.** The hunk contradicts a sibling statement in the same file → FIX keeping the line git history or the owning rule shows is current; ASK naming both lines only when they encode different owner intent.
-7. **§13–§16 hooks** (only for `hooks/*.py` hunks): docstring advertises a check the code does not run; a model-facing string on a dead channel; a new rule with no home; no proof the rule was observed firing → FIX, or PLAN when the repair spans more than one edit pair.
-8. **§3 judgment sort.** A hunk that adds or changes a rule, table, default, roster, cap or tool output: apply §3's facts-versus-judgment sort. A fixed mapping or computed answer standing in for a choice its litmus calls judgment, owner-requested ones included, → FIX with the facts-only form and the litmus the agent applies.
+1. **§3 duplication.** Read the groups in the frozen `restate-groups.txt` (`restate_scan.py pairs --changed --strong` over the subject files, so each pair is one two or more channels agree on; `restateScanExit` nonzero means it did not scan, a gap to report). A group with a member in the hunk whose other member states the same decision is a second home → FIX: keep the home the loader reaches first, replace the other with a pointer. Before proposing the pointer, name the step that loads its target before the decision the copy serves; when none does, the copy stays: a delegate rail (`guards/*.md`, which cites its home) serves children that load no standing file, and a standing file's rule serves decisions made before any trigger. A hook that legislates (a rule with no documented home) → FIX: promote, cite.
+2. **§2 consistency.** The hunk contradicts a sibling statement in the same file → FIX keeping the line git history or the owning rule shows is current; ASK naming both lines only when they encode different owner intent.
+3. **§13–§16 hooks** (only for `hooks/*.py` hunks): docstring advertises a check the code does not run; a model-facing string on a dead channel; a new rule with no home; no proof the rule was observed firing → FIX, or PLAN when the repair spans more than one edit pair.
+4. **§3 judgment sort.** A hunk that adds or changes a rule, table, default, roster, cap or tool output: apply §3's facts-versus-judgment sort. A fixed mapping or computed answer standing in for a choice its litmus calls judgment, owner-requested ones included, → FIX with the facts-only form and the litmus the agent applies.
+5. **§3b fit test.** A hunk that adds a rule, guard, stage or review pass to fix a failure: it names the class the failure belongs to, not the file, PR, commit, model, run, phrasing or session date it happened in (overfit-to-specific → FIX: write the class, move the detail to the evidence line); a never, only or always, or a closed list of cases, drawn from one incident bans space the incident never tested (→ FIX: the scope the source set, examples left open); a predicate keyed to one engine, command or file while its rule covers a class takes the same gates in every member (→ FIX: key it to data every member carries).
 
 ## Per commit and decision
 Read every doctrine commit's `premises` block and its cited evidence in {{DOCTRINE_COMMITS}}, including deletion-only commits and renames out of doctrine. Judge the supplied session's new `task_record.py` decisions and their evidence items by the same checks (`/.claude/reference/evidence_contract.md`). Report a rule finding when:
@@ -159,14 +160,14 @@ Findings per the Orchestrator Action Protocol (/.claude/commands/agents/orchestr
 ## Hot set (only when {{HOT_SET}} is filled)
 Judge every hot item (bullet, hook line, numbered step or bold-lead rule), not only hunks:
 1. `instruction_quality` §5 A2: name the pre-trigger decision the item changes. None → FIX: cut it or move it behind a pointer to its triggered owner.
-2. §3: a second home → FIX, under check 2's reach test above.
+2. §3: a second home → FIX, under check 1's reach test above.
 3. Staleness: a cited path, command, flag or symbol that no longer resolves, or a later rule that supersedes the item → FIX.
-4. An `oversized_body` row is a triggered body, not standing text: apply `instruction_quality` §5's split test (a typical invocation needs less than half → move detail layers to `reference/`, cited from the step that reads them) and §6's no-op test per unit. Report each move as a FIX that keeps the moved text verbatim; never propose deleting a load-bearing rule to reduce bytes.
+4. An `oversized_body` row is a triggered body, not standing text: apply `instruction_quality` §5's split test (a typical invocation needs less than half → move detail layers to `reference/`, cited from the step that reads them). Report each move as a FIX that keeps the moved text verbatim; never propose deleting a load-bearing rule to reduce bytes.
 Each addition since the baseline commit that passes all three gets one line: `kept: <file>:<line> — <the decision it changes>`.
 The owner's note, in `CLAUDE.core.md` and `CLAUDE.md`, is not an item (`instruction_quality` §5).
 
 {{HOT_SET}}   <!-- orchestrator: each over-baseline file whole, plus its hunks since that budget's baselineCommit -->
-{{HARNESS_HUNKS}}   <!-- orchestrator: the session's harness diff (committed + uncommitted), one block per file, headed by before/after byte counts; count units yourself -->
+{{HARNESS_HUNKS}}   <!-- orchestrator: one line per subject diff file (committed + uncommitted), with its before/after byte counts; count units yourself -->
 {{CONTEXT}}
 ```
 
@@ -213,9 +214,10 @@ Use the shared finding schema from the Orchestrator Action Protocol (/.claude/co
 ### sa-cross-unit (Cross-unit interaction) — CONDITIONAL
 
 mandates: cross-unit
+tier: architect
 admission: conditional
 
-Spawned only when `execution_depth.md` §Mandate admission admits it (`/session_end` Phase 1 runs it). Charter: judge how the session's separately reviewed units interact; never re-judge a unit's internals, which its own review covered.
+Charter: judge how the session's separately reviewed units interact; never re-judge a unit's internals, which its own review covered.
 
 ```
 You are sa-cross-unit, a light pass over everything this session landed, judging only how its units interact.

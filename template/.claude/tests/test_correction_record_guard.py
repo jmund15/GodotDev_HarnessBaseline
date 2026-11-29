@@ -37,13 +37,53 @@ def load(name, sid=SID, agent_id=""):
     _hook_state.mark_skill_in_context(sid, name, agent_id)
 
 
-def verdict(command, state, sid=SID, agent_id="", tool="Bash"):
+# The hook's own caller may be a delegate, and `in_delegate` reads these names: plant every one so a live session's
+# environment never stands in for the case's.
+DELEGATE_ENV = ("CLAUDE_CODE_SIDECAR", "CLAUDE_CODE_SIDECAR_PROMPT_FILE", "CLAUDE_CODE_ENTRYPOINT")
+
+
+def base_env():
+    return {k: v for k, v in os.environ.items() if k not in DELEGATE_ENV}
+
+
+def verdict(command, state, sid=SID, agent_id="", tool="Bash", transcript="", agent_transcript="", extra_env=None):
     payload = {"tool_name": tool, "session_id": sid, "tool_input": {"command": command}}
     if agent_id:
         payload["agent_id"] = agent_id
-    code, _out, err, output = _hook_call.call(HOOK, payload, env=dict(os.environ, HARNESS_HOOK_STATE_DIR=state))
+    if transcript:
+        payload["transcript_path"] = transcript
+    if agent_transcript:
+        payload["agent_transcript_path"] = agent_transcript
+    env = dict(base_env(), HARNESS_HOOK_STATE_DIR=state, **(extra_env or {}))
+    code, _out, err, output = _hook_call.call(HOOK, payload, env=env)
     assert code == 0, err  # a crash is never an allow
     return (output or {}).get("permissionDecision"), (output or {}).get("permissionDecisionReason", "")
+
+
+def write_transcript(path, *prompts):
+    """A job's transcript, cut from a captured one: each prompt is a user record in order, then an assistant turn.
+    A Workflow agent's records carry `agentId` and `isSidechain`; the dispatch is the first user record."""
+    rows = [{"parentUuid": None, "isSidechain": True, "promptId": "p%d" % i, "agentId": "sub1", "type": "user",
+             "message": {"role": "user", "content": prompt}, "userType": "external"}
+            for i, prompt in enumerate(prompts)]
+    rows.append({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}})
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("".join(json.dumps(r) + "\n" for r in rows))
+    return path
+
+
+def job_transcript(root, *prompts, name="job"):
+    return write_transcript(os.path.join(str(root), name + ".jsonl"), *prompts)
+
+
+def job_payload(tmp_path, brief):
+    """The kwargs a native subagent's hook call carries: the parent's transcript path and the job's own."""
+    return {"agent_id": "sub1", "transcript": job_transcript(tmp_path, "Parent session.", name="parent"),
+            "agent_transcript": job_transcript(tmp_path, brief)}
+
+
+BRIEF_PASS = "# Task\nRun a /codify pass over the doctrine and record its ledger row.\n"
+BRIEF_PLAIN = "# Task\nApply the edit, run its proofs and return the diff.\n"
 
 
 def test_a_hand_record_with_no_pass_loaded_is_denied_with_the_one_next_step(state):
@@ -162,3 +202,74 @@ def test_a_typed_orchestration_satisfies_the_dispatch_gate_check(state, monkeypa
 def test_a_prompt_that_only_mentions_a_command_marks_nothing(state, prompt):
     type_prompt(prompt, state)
     assert verdict(RECORD, state)[0] == "deny"
+
+
+# ---- a delegate's pass: its parent's dispatch is the pass, and a delegate holds no Skill tool ----------------------
+@pytest.mark.parametrize("pass_name", ["codify", "autolearn"])
+def test_a_delegates_dispatch_naming_the_pass_records_its_row(state, tmp_path, pass_name):
+    brief = "# Task\nRun a /%s pass over the doctrine and record its ledger row.\n" % pass_name
+    assert verdict(RECORD, state, **job_payload(tmp_path, brief))[0] is None
+
+
+def test_a_sidecar_child_reads_the_pass_from_its_own_transcript(state, tmp_path):
+    own = job_transcript(tmp_path, BRIEF_PASS)
+    assert verdict(RECORD, state, transcript=own, extra_env={"CLAUDE_CODE_SIDECAR": "1"})[0] is None
+
+
+def test_a_delegates_dispatch_naming_no_pass_is_denied_with_a_step_it_can_take(state, tmp_path):
+    decision, reason = verdict(RECORD, state, **job_payload(tmp_path, BRIEF_PLAIN))
+    assert decision == "deny"
+    assert 'Skill(skill="codify")' not in reason  # a delegate holds no Skill tool
+
+
+def test_the_dispatch_names_a_pass_only_for_a_delegate(state, tmp_path):
+    own = job_transcript(tmp_path, "please run /codify when you get a chance")
+    assert verdict(RECORD, state, transcript=own)[0] == "deny"
+
+
+def test_a_later_user_record_does_not_stand_in_for_the_dispatch(state, tmp_path):
+    transcripts = job_payload(tmp_path, BRIEF_PLAIN)
+    write_transcript(transcripts["agent_transcript"], BRIEF_PLAIN, "Your dispatcher says: /codify this one.")
+    assert verdict(RECORD, state, **transcripts)[0] == "deny"
+
+
+def test_a_relay_of_the_sessions_request_is_not_the_dispatch(state, tmp_path):
+    relay = "[Workflow harness — user request] The harness relays the user request that triggered this run:\n  /codify it"
+    transcripts = job_payload(tmp_path, BRIEF_PLAIN)
+    write_transcript(transcripts["agent_transcript"], relay, BRIEF_PLAIN)
+    assert verdict(RECORD, state, **transcripts)[0] == "deny"
+
+
+def test_a_brief_naming_the_command_file_alone_does_not_unlock_the_ledger(state, tmp_path):
+    brief = "# Task\nRead .claude/commands/codify.md and report its steps.\n"
+    assert verdict(RECORD, state, **job_payload(tmp_path, brief))[0] == "deny"
+
+
+def test_a_transcript_less_seat_reads_the_brief_its_launcher_exported(state, tmp_path):
+    brief = os.path.join(str(tmp_path), "brief.md")
+    with open(brief, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(BRIEF_PASS)
+    seat = {"CLAUDE_CODE_SIDECAR": "1", "CLAUDE_CODE_SIDECAR_PROMPT_FILE": brief}
+    assert verdict(RECORD, state, extra_env=seat)[0] is None
+    with open(brief, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(BRIEF_PLAIN)
+    assert verdict(RECORD, state, extra_env=seat)[0] == "deny"
+
+
+def test_a_load_in_the_calls_checkout_admits_the_record(state, tmp_path, monkeypatch):
+    """A session started in P and run from B: the pass's load carries B's `SKILL.md` digest (an exact Read in
+    that checkout), so a record call whose cwd is B is admitted; the env checkout's differing copy is not read."""
+    p, b = tmp_path / "P", tmp_path / "B"
+    for root, body in ((p, "P codify body\n"), (b, "B codify body\n")):
+        skill = root / ".claude" / "skills" / "codify" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text(body, encoding="utf-8")
+    import _compaction_record
+    monkeypatch.setenv("HARNESS_HOOK_STATE_DIR", state)
+    _hook_state.mark_skill_in_context(SID, "codify",
+                                      digest=_compaction_record.skill_file_digest("codify", str(b)))
+    payload = {"tool_name": "Bash", "session_id": SID, "cwd": str(b), "tool_input": {"command": RECORD}}
+    env = dict(os.environ, HARNESS_HOOK_STATE_DIR=state, CLAUDE_PROJECT_DIR=str(p))
+    code, _out, err, output = _hook_call.call(HOOK, payload, env=env)
+    assert code == 0, err
+    assert (output or {}).get("permissionDecision") is None, (output or {}).get("permissionDecisionReason")

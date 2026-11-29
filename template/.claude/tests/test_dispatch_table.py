@@ -3307,31 +3307,24 @@ def test_launched_sidecars_survives_complete_pruning_and_enforces_identity():
             os.environ["HARNESS_HOOK_STATE_DIR"] = old_dir
 
 
-PARTS = 3
-
-
-def main(part=1):
-    """Part `part` of PARTS: each case builds its own fixture, so the cases split round-robin over
-    processes that run beside each other. A missing part file fails the run, not silently drops cases."""
-    for other in range(2, PARTS + 1):
-        sibling = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                               "%s_part%d.py" % (os.path.splitext(os.path.basename(__file__))[0], other))
-        if not os.path.isfile(sibling):
-            print("FAIL missing part %d: %s" % (other, sibling))
-            return 1
-    fails = 0
+def main():
+    """Every case, or this shard's share when the pool selected one: each case builds its own fixture, so the
+    cases run beside each other in separate processes."""
     names = sorted(name for name, fn in globals().items() if name.startswith("test_") and callable(fn))
     if not names:
         print("FAIL no cases collected")
         return 1
-    for name in names[part - 1::PARTS]:
+    from _case_pool import select_cases
+    selected = select_cases(names)
+    fails = 0
+    for name in selected:
         try:
             globals()[name]()
             print("PASS", name)
         except Exception as exc:  # noqa: BLE001 - proof runner reports every case
             fails += 1
             print("FAIL", name, "-", str(exc)[:300])
-    print("part %d of %d: %d cases" % (part, PARTS, len(names[part - 1::PARTS])))
+    print("%d cases" % len(selected))
     return 1 if fails else 0
 
 

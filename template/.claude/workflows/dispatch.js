@@ -134,7 +134,7 @@ const EFF = (e) => e
 const VALID_MODELS = transport.ids
 // Undefined when the transport declares no effort vocabulary: effort is then not a required pin.
 const VALID_EFFORTS = transport.efforts
-// KIND PROFILES. Each job names a `kind` (scout|lens|reviewer|author|judge|gate); hooks/workflow_provider_guard.py
+// KIND PROFILES. Each job names a `kind` (scout|reviewer|author|judge|gate); hooks/workflow_provider_guard.py
 // resolves that row of guards/tool_profiles.json into args.__toolProfiles[label]: agentType, tier, guard,
 // built-ins. A Workflow script cannot read the table, and no tool set is inferred from a brief or a type name.
 // A native child INHERITS the session's MCP set, so the recorded entry says `effectiveMcp` from the agent file.
@@ -176,7 +176,7 @@ if (retired.length > 0) {
 const bad = jobs.filter(j => !j || !j.label || !j.promptPath || !kindOk(j))
 if (jobs.length === 0 || bad.length > 0) {
   return {
-    error: 'Every job needs {label, promptPath, model, effort, kind} with ' + pinVocab + ' and kind in [scout|lens|reviewer|author|judge|gate], resolved by the guard into args.__toolProfiles. State kind, never omit it: a job that writes is an author, and no tool set is inferred. Write each prompt to a scratchpad file and pass its path — never inline large prompts into args (gotcha_workflow_args_generation_fidelity).',
+    error: 'Every job needs {label, promptPath, model, effort, kind} with ' + pinVocab + ' and kind in [scout|reviewer|author|judge|gate], resolved by the guard into args.__toolProfiles. State kind, never omit it: a job that writes is an author, and no tool set is inferred. Write each prompt to a scratchpad file and pass its path — never inline large prompts into args (gotcha_workflow_args_generation_fidelity).',
     badJobs: bad.map(j => (j && j.label) || '(unlabeled)'),
   }
 }
@@ -327,8 +327,13 @@ const SPILL_REL = (typeof A.spillDir === 'string' && A.spillDir.trim()) ? A.spil
 // ENGINE-BLOCK-BEGIN NORMAL_SPILL_DIR
 const NORMAL_SPILL_DIR = SPILL_REL ? SPILL_REL.replace(/\\/g, '/') : null
 // ENGINE-BLOCK-END NORMAL_SPILL_DIR
-if (NORMAL_SPILL_DIR && (/(^|\/)\.\.(\/|$)/.test(NORMAL_SPILL_DIR) || !/^\.claude\/scratch(?:\/|$)/.test(NORMAL_SPILL_DIR))) {
-  return { error: 'dispatch: spillDir must be repository-relative and contained by .claude/scratch/ (for example .claude/scratch/<task>/spill). Received: ' + SPILL_REL }
+// An absolute spillDir is honored verbatim: a review prepared in a worktree is run by a session whose cwd is
+// another checkout, so a relative spillDir would land its files under the wrong root. Either form must stay
+// inside a `.claude/scratch/` and carry no `..` segment.
+const SPILL_ABS = /^([A-Za-z]:)?[\\/]/.test(NORMAL_SPILL_DIR || '')
+if (NORMAL_SPILL_DIR && (/(^|\/)\.\.(\/|$)/.test(NORMAL_SPILL_DIR)
+    || !(SPILL_ABS ? /\/\.claude\/scratch(?:\/|$)/.test(NORMAL_SPILL_DIR) : /^\.claude\/scratch(?:\/|$)/.test(NORMAL_SPILL_DIR)))) {
+  return { error: 'dispatch: spillDir must be repository-relative or absolute and contained by .claude/scratch/ (for example .claude/scratch/<task>/spill). Received: ' + SPILL_REL }
 }
 // ENGINE-BLOCK-BEGIN DIGEST_WORDS
 const DIGEST_WORDS = Number.isFinite(A.spillDigestWords) ? A.spillDigestWords : 200
@@ -338,7 +343,9 @@ const DIGEST_WORDS = Number.isFinite(A.spillDigestWords) ? A.spillDigestWords : 
 // ENGINE-BLOCK-BEGIN projectRootOf
 const projectRootOf = (a) => repoRootOf(a).replace(/\/\.claude\/worktrees\/[^/]+$/, '')
 // ENGINE-BLOCK-END projectRootOf
-const SPILL_DIR = SPILL_REL && projectRootOf(A) ? projectRootOf(A) + '/' + NORMAL_SPILL_DIR : SPILL_REL
+const SPILL_DIR = !SPILL_REL ? SPILL_REL
+  : SPILL_ABS ? SPILL_REL
+  : projectRootOf(A) ? projectRootOf(A) + '/' + NORMAL_SPILL_DIR : SPILL_REL
 const spillPath = (label) => SPILL_DIR + '/' + String(label).replace(/[^A-Za-z0-9._-]/g, '_') + '.md'
 
 // A kind without Edit/Write cannot create its spill file, so the spill contract would ask for a write it cannot

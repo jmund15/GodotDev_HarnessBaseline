@@ -24,7 +24,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _git_commit import resolve_cd
+from _shell_walk import resolve_cd
 from _shell_writes import deleted_targets, segment_states, written_targets
 from _win_path import drive_path
 

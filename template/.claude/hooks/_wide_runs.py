@@ -50,7 +50,7 @@ import adaptation  # noqa: E402
 import gate_cadence  # noqa: E402
 from sidecar_argv import executable_index, shell_segments_with_comments  # noqa: E402
 from _checkout_root import nearest_checkout  # noqa: E402
-from _git_commit import resolve_cd  # noqa: E402
+from _shell_walk import resolve_cd  # noqa: E402
 from _prompt_provenance import in_delegate  # noqa: E402
 
 CHDIRS = {"cd", "pushd", "set-location", "sl"}

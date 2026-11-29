@@ -87,6 +87,47 @@ def main():
     check("import timeout reads UNKNOWN and names the next step",
           out.startswith("UNKNOWN: import did not finish in %d s" % scg.STEP_TIMEOUT_S) and "background" in out, out)
 
+    # One import per checkout: a held lock makes a second session start report the running import, not start a
+    # second engine over the same `.import` files; an abandoned lock (its holder exited) blocks nothing.
+    def planted_import(import_root, record):
+        def fake_run(_argv, **_kwargs):
+            record.append(1)
+            dest = Path(import_root) / ".godot" / "imported"
+            dest.mkdir(parents=True, exist_ok=True)
+            (dest / "planted.ctex").write_text("x", encoding="utf-8")
+
+            class Done:
+                returncode = 0
+            return Done()
+        return fake_run
+
+    def import_env(import_root):
+        return (patch.object(scg, "get_godot_bin", lambda: "godot"),
+                patch.object(scg.subprocess, "run", planted_import(import_root, ran)),
+                patch("runpy.run_path", lambda *_a, **_k: {"isolation": lambda _r: {"USERDIR": "x"}}))
+
+    held_root = Path(tempfile.mkdtemp(prefix="scg_lockheld_"))
+    holder = scg._file_lock.acquire(str(scg._import_lock_path(held_root)), 0.2)
+    ran = []
+    godot, runner, userdata = import_env(held_root)
+    # The outcome is deterministic (the holder has the lock), so the case waits the short bounded time a
+    # held lock needs, not the 5 s a real import gets.
+    with godot, runner, userdata, patch.object(scg, "IMPORT_LOCK_WAIT_S", 0.2):
+        out = scg.setup_import_cache(held_root)
+    check("a held import lock reports the running import and starts no engine",
+          out.startswith("IN PROGRESS") and not ran, out)
+    scg._file_lock.release(holder)
+
+    crashed_root = Path(tempfile.mkdtemp(prefix="scg_lockcrashed_"))
+    scg._import_lock_path(crashed_root).parent.mkdir(parents=True, exist_ok=True)
+    scg._import_lock_path(crashed_root).write_text("stale", encoding="utf-8")
+    ran = []
+    godot, runner, userdata = import_env(crashed_root)
+    with godot, runner, userdata:
+        out = scg.setup_import_cache(crashed_root)
+    check("an abandoned import lock is reclaimed and the import runs", out.startswith("FIXED") and len(ran) == 1, out)
+    check("the import lock is free again after the run", not scg._import_lock_path(crashed_root).exists())
+
     # The hooks reach the loader's output through main(). Every expensive branch is planted.
     def must_not_run(*_args, **_kwargs):
         raise AssertionError("a Godot-only step ran in a non-Godot project")

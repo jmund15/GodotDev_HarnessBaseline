@@ -153,7 +153,7 @@ class FloorTests(unittest.TestCase):
                 'sys.path.insert(0, %r)\n'
                 'import provider_capacity\n'
                 'value = json.loads(os.environ["FLOOR_READING"])\n'
-                'print("\\x1f".join(str(item) for item in provider_capacity.capacity_fields(value)))\n'
+                'provider_capacity.model_registry.print_launch_facts(provider_capacity.capacity_fields(value))\n'
                 % str(ROOT / '.claude' / 'tools'), encoding='utf-8')
             script = ROOT / '.claude/scripts/lib/sidecar_common.sh'
             cmd = 'source "$FLOOR_LIB"; SC_ROOT="$FLOOR_ROOT"; SC_TRANSPORT=anthropic; SC_ALIAS=sonnet; SC_MODEL=test; SC_COST_MODEL=plan-quota; SC_CREDENTIAL=""; sc_gate_capacity'

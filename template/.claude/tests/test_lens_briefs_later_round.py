@@ -304,8 +304,26 @@ def mixed_seats_case():
     check("mixed seats: the never-covered mandate reads the whole plan", fresh == [SUBJECT], fresh)
 
 
+def two_bases_case():
+    """Seats whose mandates were covered at different blobs of one path build no shared diff, so each reads the
+    whole plan, and prepare runs to its end."""
+    f = Fixture()
+    f.record(MANDATE)
+    f.write(SUBJECT, PLAN_V2)
+    f.record(MANDATE_B)
+    f.write(SUBJECT, PLAN_V2.replace("Line 12 of the plan.\n", "Line 12 of the plan, edited too.\n"))
+    roster = [{"key": MANDATE, "effort": EFFORT}, {"key": MANDATE_B, "effort": EFFORT}]
+    proc = f.prepare(MANDATE, roster=roster)
+    check("two bases: prepare exits 0", proc.returncode == 0, detail(proc))
+    if proc.returncode != 0:
+        return
+    for mandate in (MANDATE, MANDATE_B):
+        reads = seat_reads(f, mandate) or []
+        check("two bases: seat %s reads the whole plan" % mandate, reads == [SUBJECT], reads)
+
+
 CASES = (later_round_case, first_round_case, uncovered_mandate_case, ignore_ledger_case, explicit_must_read_case,
-         one_diff_per_pair_case, mixed_seats_case)
+         one_diff_per_pair_case, mixed_seats_case, two_bases_case)
 
 
 def main():
