@@ -90,6 +90,8 @@ SETTINGS = "settings.json"
 PER_ACCOUNT_KEYS = ("autoMemoryDirectory", "mcpServers", "effortLevel")
 STATE = "sync_plan_config.state.json"
 REFRESH_SECONDS = 24 * 60 * 60
+# A built server.js answers EOF on stdin at once; a slower exit is a broken build.
+BUILD_CHECK_S = 3
 EXIT_PLUGINS = 3
 
 
@@ -231,10 +233,10 @@ def claude(login, *args):
 
 
 def check_build(login, install_dir):
-    """None when `node <dir>/bin/server.js` exits 0 with empty stderr within 3 s (stdin at EOF), else why not."""
-    proc = _run([_cli("node"), str(Path(install_dir) / "bin" / "server.js")], 3)
+    """None when `node <dir>/bin/server.js` exits 0 with empty stderr within BUILD_CHECK_S (stdin at EOF), else why not."""
+    proc = _run([_cli("node"), str(Path(install_dir) / "bin" / "server.js")], BUILD_CHECK_S)
     if proc is None:
-        return "node bin/server.js did not exit within 3 s"
+        return "node bin/server.js did not exit within %d s" % BUILD_CHECK_S
     if proc.returncode != 0 or (proc.stderr or "").strip():
         return "node bin/server.js: %s" % _tail(proc)
     return None

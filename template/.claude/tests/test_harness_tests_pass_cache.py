@@ -204,12 +204,17 @@ def run(repo, proofs, env=None, live=False):
     swapped = not live and harness_tests.run_proof is _REAL_RUN_PROOF
     if swapped:
         harness_tests.run_proof = _planted_run_proof
+    # The machine's own CPU is ambient: a planted red on a saturated machine earns the crowded alone retry, one run
+    # more than the case counts. An unreadable machine has room, so no case here waits on or retries for load.
+    real_room = harness_tests._slot_pool.Room
+    harness_tests._slot_pool.Room = lambda: real_room(read=lambda: None)
     statuses = {}
     try:
         with redirect_stdout(io.StringIO()):
             harness_tests._run_selected(proofs, False, statuses, None,
                                         harness_tests.RunOptions(harness_tests._pass_cache(repo, proofs)))
     finally:
+        harness_tests._slot_pool.Room = real_room
         if swapped:
             harness_tests.run_proof = _REAL_RUN_PROOF
         os.environ.clear()

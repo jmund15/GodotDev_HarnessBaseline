@@ -90,6 +90,8 @@ def run(registry, *argv, table=None, plugins=None, replace_wait=None):
     `replace_wait` shortens the seconds the script's replace waits out a denied rename (the shipped wait is 10 s per
     file), for a case whose replace stays denied."""
     module = load_script()
+    # The fake node is a script on PATH: its start under a loaded machine is ambient, not the build the bound judges.
+    module.BUILD_CHECK_S = 120
     if replace_wait is not None:
         shipped = module.replace_path
         module.replace_path = lambda source, target: shipped(source, target, replace_wait)
@@ -628,7 +630,7 @@ def scenario_key_plan_syncs_files_only(case):
         touched = {os.path.normcase(str(c.get("configDir"))) for c in calls(root)}
         case("the plugins stage acts on no key plan; the files stage still fills its configDir",
              code == 0 and os.path.normcase(str(console)) not in touched and (console / "ai_worker_model_guide.md").exists(),
-             repr((code, sorted(touched))))
+             repr((code, sorted(touched), out)))
 
 
 def scenario_refused_update_blocks_on_user(case):
