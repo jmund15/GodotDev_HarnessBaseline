@@ -3,6 +3,7 @@
 
   python3 .claude/tools/land_watch.py retry --run <run id> --attempt <n>
   python3 .claude/tools/land_watch.py watch --branch land/<name> --sha <commit> [--timeout-min 240]
+  python3 .claude/tools/land_watch.py main-check --sha <landed sha> [--timeout-min 110]
 
 `retry` runs from `.github/workflows/land-retry.yml` after every failed land run, so a lost job re-runs with no
 session awake. A job is lost when it ends with no step run (the runner could not start its worker, or dropped it)
@@ -13,6 +14,13 @@ Re-runs stop after MAX_ATTEMPTS, so a runner that keeps dropping jobs ends red i
 `watch` waits for the land run of one pushed commit and prints one terminal line: `LANDED <sha>` (the `landed=` sha when the runner rebased, else the pushed one),
 `RED <stage line>`, `CANCELLED run <id>` (cancelled on purpose, so never re-run), `LOST <run> after <n> attempts` or `UNREAD run <id>` (its log cannot be read or has no LAND_RESULT line: exit 2, never LANDED from the pushed sha); at `--timeout-min` it prints `TIMEOUT` and exits 2. When the branch has runs but none for `--sha`, it prints `NO RUN matches <sha> among <runs seen>` once and, if that holds for NO_MATCH_MIN minutes, prints it again and exits 2; a branch with no runs at all keeps waiting. It re-runs a lost job itself too, which covers a land-retry workflow that never
 started; a second re-run of a run already in progress is refused by GitHub and ignored here. After LANDED it moves the shared checkout onto the new `origin/<default>` when that loses nothing.
+
+`main-check` waits for the main check that covers a landed sha (`main_check.json` on the state branch: `checkedTo`
+contains the sha; only a finished run moves it, and a no-verdict run never does) and prints one terminal line:
+`MAIN CHECK green` when no open row names the sha's `Claude-Session` trailer (exit 0), `MAIN CHECK red` naming this
+session's open rows (exit 1), or `TIMEOUT` (exit 2). A run still live leaves the rows the last finished one wrote, so its
+own `run` fields are never read. Its default timeout sits under one background call's ceiling; a check that outlasts it is waited for by
+starting the stage again. GitHub reports a red main check as a successful run, so the state branch holds the verdict.
 """
 import argparse
 import json
@@ -267,6 +275,44 @@ def watch(branch, sha, timeout_min, no_match_min=NO_MATCH_MIN):
     return 2
 
 
+def main_check_verdict(sha, doc, contains, session):
+    """(line, exit code) once a finished main check covers `sha`, else None. `contains(sha, tip)` answers whether `tip`
+    holds `sha`; `session` is the landing session's Claude-Session value."""
+    checked = (doc or {}).get('checkedTo')
+    if not checked or not contains(sha, checked):
+        return None
+    mine = sorted({row['name'] for row in doc.get('rows', [])
+                   if row.get('clearedAt') is None and session and row.get('session') == session})
+    if not mine:
+        return 'MAIN CHECK green %s: no open row names this session' % checked[:12], 0
+    return ('MAIN CHECK red %s: %d proof(s) with open rows name this session: %s; list them: python3 .claude/scripts/main_check.py '
+            '--rows --session %s' % (checked[:12], len(mine), ', '.join(mine), session)), 1
+
+
+def main_check(sha, timeout_min):
+    scripts = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'scripts')
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import main_check as mc
+    repo = mc.repo_root(None)
+    session = mc.session_of(repo, sha)
+    contains = lambda a, b: mc.git_try(repo, 'merge-base', '--is-ancestor', a, b).returncode == 0
+    deadline = time.time() + timeout_min * 60
+    while time.time() < deadline:
+        try:
+            _, doc, _ = mc.load_state(repo, with_main=True)
+        except Exception as err:
+            print('UNREAD main-check state: %s; polling again' % err, flush=True)
+            doc = None
+        verdict = main_check_verdict(sha, doc, contains, session)
+        if verdict:
+            print(verdict[0])
+            return verdict[1]
+        time.sleep(60)
+    print('TIMEOUT no finished main check covers %s after %s min' % (sha, timeout_min))
+    return 2
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest='cmd', required=True)
@@ -277,10 +323,15 @@ def main(argv=None):
     w.add_argument('--branch', required=True)
     w.add_argument('--sha', required=True)
     w.add_argument('--timeout-min', type=int, default=240)
+    m = sub.add_parser('main-check')
+    m.add_argument('--sha', required=True)
+    m.add_argument('--timeout-min', type=int, default=110)
     a = p.parse_args(argv)
     if a.cmd == 'retry':
         retry(a.run, a.attempt)
         return 0
+    if a.cmd == 'main-check':
+        return main_check(a.sha, a.timeout_min)
     return watch(a.branch, a.sha, a.timeout_min)
 
 

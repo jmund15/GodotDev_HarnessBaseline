@@ -38,7 +38,7 @@ $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $scriptsDir = Join-Path $repoRoot '.claude\scripts'
 if (-not $ModulePath) { $ModulePath = Join-Path $scriptsDir 'RuntimeSlots.ps1' }
 $ModulePath = [System.IO.Path]::GetFullPath($ModulePath)
-$allCases = @(0..39 | ForEach-Object { "T$_" })
+$allCases = @(0..40 | ForEach-Object { "T$_" })
 $selected = if ($Case) { @($Case -split '[,\s]+' | Where-Object { $_ }) } else { $allCases }
 . (Join-Path $scriptsDir 'GodotProcess.ps1')
 $Pwsh = Get-PwshStart
@@ -77,6 +77,11 @@ if (-not $Case -and $Shards -gt 1) {
 
 $work = Join-Path ([System.IO.Path]::GetTempPath()) "slots-test-$PID-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+# Each holder takes a machine lane, and the proof plants every ambient input it reads: a private pool under its own
+# temp root, wide enough for the holders one case starts at once. The live pool is a peer's load, not a fixture; run
+# directly without this, holders queued behind peers and cases went red with "holder ... not ready".
+$env:HARNESS_SLOT_DIR = Join-Path $work 'slots'
+$env:HARNESS_MACHINE_SLOTS = '64'
 # Linux StartTime differs between two readers of one process, so every recorded identity goes through the product's stamp.
 function Get-ProofStamp { param([int] $ProcessId) (Get-ProcessStartStamp -ProcessId $ProcessId).ToString('o') }
 $ownerStart = Get-ProofStamp $PID
@@ -1580,6 +1585,21 @@ sys.stdin.read()
             $env:HARNESS_SLOT_BUDGET = $savedBudget
             $env:HARNESS_SLOT_SCRIPT = $savedScript
         }
+    }
+    # T40: every-family holder read excludes this process. The gate holds its own checkout record while it runs
+    # (holderPid = $PID), so a BUSY verdict that read every family named the gate as what starved its own run.
+    Invoke-Case 'T40' {
+        $n = New-Names
+        $repo = Get-CkRepo 'S'
+        $l = Enter-RunLocks -Repo $repo -Label 'self' -TimeoutMs $HangMs -CheckoutLockName ($n.ckPrefix + 'S') -RecordDir $n.rec
+        try {
+            $rec = Get-CheckoutHolder -Repo $repo -RecordDir $n.rec
+            Assert-True 'T40 setup: this process holds a live checkout record' (
+                $l.Acquired -and $rec -and [int] $rec.holderPid -eq $PID) "acquired=$($l.Acquired) rec=$($rec | ConvertTo-Json -Compress)"
+            $rows = @(Get-LockHolders -Repo $repo -RecordDir $n.rec)
+            Assert-True 'T40 the every-family holder read names no row for this process' (
+                @($rows | Where-Object { [int] $_.Pid -eq $PID }).Count -eq 0) (($rows | ConvertTo-Json -Compress) + " pid=$PID")
+        } finally { Exit-RunLocks -Lease $l }
     }
 } finally {
     Stop-All

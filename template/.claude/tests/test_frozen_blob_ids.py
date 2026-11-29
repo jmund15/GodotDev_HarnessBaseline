@@ -4,7 +4,12 @@
 ledger row, a fold snapshot) strands it the moment the file moves on: the object was never written and the disk
 no longer holds the bytes. Every unwritten hash-object call site therefore sits on COMPARE_ONLY with the reason it
 is only ever compared against a fresh hash; a new call site must either pass `-w` or join that list.
+
+What counts as a call site is what the code runs, never a word that reads like one: in Python a string constant
+that IS the command word (a docstring or a dict key never runs as one, and neither does a message that mentions
+it), and in a shell, PowerShell or JavaScript file a line outside that language's comments.
 """
+import ast
 import re
 import sys
 import tempfile
@@ -23,7 +28,7 @@ COMPARE_ONLY = {
     ".claude/tools/citers.py": 'git(repo, "hash-object", str(plan))',
     ".claude/tools/review_snapshot.py": '["hash-object", "--stdin-paths"]',
 }
-NOT_A_CALL = ("raise ", "# ", "#", "Unusable(", "OSError(", "`")
+WORD = "hash-object"
 
 
 def names_a_subcommand(text):
@@ -31,6 +36,47 @@ def names_a_subcommand(text):
     command word: a dispatch table lists the subcommand, it never invokes it."""
     return all(re.match(r"""["']?\s*:""", text[m.end():].lstrip())
                for m in re.finditer(r"hash-object", text))
+
+
+def command_word_lines(source):
+    """Line numbers (1-based) where Python code holds `hash-object` as a whole string constant — the command word
+    of a call or an argument list. A docstring or a dict key names it without running it, and a message that
+    mentions it carries the word inside a longer or formatted string."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return set()
+    prose = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) \
+                    and isinstance(first.value.value, str):
+                prose.update(range(first.lineno, first.end_lineno + 1))
+        if isinstance(node, ast.Dict):
+            prose.update(key.lineno for key in node.keys if isinstance(key, ast.Constant))
+    return {node.lineno for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and node.value == WORD} - prose
+
+
+def comment_lines(lines, suffix):
+    """1-based line numbers a source file's comments span, by its own language's syntax: `#` in a shell and a
+    PowerShell file, a `<# #>` block in PowerShell, `//` and `/* */` in JavaScript."""
+    pairs = {"#": None} if suffix == ".sh" else (("<#", "#>"), ("#", None)) if suffix == ".ps1" \
+        else (("//", None), ("/*", "*/"))
+    out, closing = set(), ""
+    for number, line in enumerate(lines, 1):
+        text = line.strip()
+        if closing:
+            out.add(number)
+            closing = "" if closing in text else closing
+            continue
+        for opener, closer in pairs:
+            if text.startswith(opener):
+                out.add(number)
+                closing = closer if closer and closer not in text[len(opener):] else ""
+                break
+    return out
 
 
 def unwritten_calls(root, scanned=SCANNED):
@@ -44,12 +90,17 @@ def unwritten_calls(root, scanned=SCANNED):
             if path.suffix not in (".py", ".ps1", ".sh", ".js", ".mjs") or not path.is_file():
                 continue
             key = path.relative_to(root).as_posix()
-            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-                text = line.strip()
-                if not CALL.search(text) or text.startswith(NOT_A_CALL) or "`git hash-object`" in text:
-                    continue
-                if names_a_subcommand(text):
-                    continue
+            source = path.read_text(encoding="utf-8", errors="replace")
+            if not CALL.search(source):
+                continue
+            lines = source.splitlines()
+            if path.suffix == ".py":
+                candidates = [(number, lines[number - 1].strip()) for number in sorted(command_word_lines(source))]
+            else:
+                prose = comment_lines(lines, path.suffix)
+                candidates = [(number, line.strip()) for number, line in enumerate(lines, 1)
+                              if number not in prose and CALL.search(line) and not names_a_subcommand(line.strip())]
+            for _number, text in candidates:
                 if re.search(r"""(?:^|[\s"'\[,])-w(?:$|[\s"',\]])""", text):
                     continue
                 if COMPARE_ONLY.get(key) and COMPARE_ONLY[key] in text:
@@ -74,6 +125,28 @@ class FrozenBlobIds(unittest.TestCase):
             tools.mkdir(parents=True)
             (tools / "recorder.py").write_text('blob = git(root, "hash-object", "--", path)\n', encoding="utf-8")
             (tools / "stored.py").write_text('blob = git(root, "hash-object", "-w", "--", path)\n', encoding="utf-8")
+            (tools / "described.py").write_text(
+                'def store(paths):\n    """Ids for `paths`, written in one `hash-object` call.\n'
+                '    Each id is one hash-object row."""\n    return git("hash-object", "-w", "--stdin-paths")\n',
+                encoding="utf-8")
+            found = unwritten_calls(td, [".claude/tools"])
+        self.assertEqual([p for p, _ in found], [".claude/tools/recorder.py"])
+
+    def test_prose_that_never_runs_is_no_call_site(self):
+        """A message string, a JavaScript `//` or `/* */` comment and a PowerShell `<# #>` block all name the verb
+        without running it; only the real recorder line is a site."""
+        with tempfile.TemporaryDirectory() as td:
+            tools = Path(td) / ".claude/tools"
+            tools.mkdir(parents=True)
+            (tools / "recorder.py").write_text('blob = git(root, "hash-object", "--", path)\n', encoding="utf-8")
+            (tools / "message.py").write_text(
+                'def store(paths):\n    errors.append("git hash-object failed for %s" % paths)\n'
+                '    raise ValueError(f"git hash-object failed: {paths}")\n', encoding="utf-8")
+            (tools / "notes.js").write_text(
+                "// ids come from `git hash-object --stdin-paths`\nconst found = 1;\n"
+                "/* a hash-object call without -w */\nconst other = 2;\n", encoding="utf-8")
+            (tools / "block.ps1").write_text(
+                "<#\ngit hash-object --stdin-paths\n#>\n$found = 1\n", encoding="utf-8")
             found = unwritten_calls(td, [".claude/tools"])
         self.assertEqual([p for p, _ in found], [".claude/tools/recorder.py"])
 

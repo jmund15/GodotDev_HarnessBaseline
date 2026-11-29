@@ -14,13 +14,18 @@ import budget_posture as budget
 import shell_census as shells
 import run_call_router as router
 import running_script_edit_guard as running
+from _checkout_root import main_checkout_root
 
 
 def test_main_background_run_has_no_started_line(tmp_path, monkeypatch):
     monkeypatch.setenv('HARNESS_HOOK_STATE_DIR', str(tmp_path))
     monkeypatch.setenv('CLAUDE_CODE_ENTRYPOINT', 'cli')
-    payload = {'tool_name': 'Bash', 'session_id': 'main',
-               'tool_input': {'command': 'pwsh -File .claude/scripts/regression_gate.ps1'}}
+    # main's own script, named absolutely: a run from a worktree is routed and carries its route line, which is
+    # not the started line this case is about. The name is the router's own entrypoint, and the path is assembled
+    # as the router assembles it, so this pure proof cites no gate layer's script.
+    gate_name = 'regression_gate'
+    gate = (Path(main_checkout_root(str(HOOKS.parents[1]))) / '.claude' / 'scripts' / (gate_name + '.ps1')).as_posix()
+    payload = {'tool_name': 'Bash', 'session_id': 'main', 'tool_input': {'command': 'pwsh -File ' + gate}}
     changed, notes = router.route(payload)
     assert changed['run_in_background'] is True and notes == []
 

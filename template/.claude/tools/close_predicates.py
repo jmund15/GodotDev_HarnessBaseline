@@ -103,6 +103,7 @@ class Ctx:
         self._transcript = transcript
         self._digest = None
         self._changed = None
+        self._own = None
         self.git_basis = {}
         self.commits = None
 
@@ -110,6 +111,18 @@ class Ctx:
         if self._transcript is None and self.session:
             self._transcript = _load_tool("session_end_check").transcript_for(self.session, str(self.repo))
         return self._transcript
+
+    def own_additions(self):
+        """How many open worklog items this session added (`worklog.session_additions`), or None when the
+        worklog cannot be read."""
+        if self._own is None and self.session:
+            try:
+                worklog = _load_tool("worklog")
+                text = worklog.read_text(str(worklog.vault_todo(self.repo) / worklog.WORKLOG_NAME))
+                self._own = len(worklog.session_additions(text, self.session))
+            except Exception:
+                return None
+        return self._own
 
     def sid8(self):
         transcript = self.transcript()
@@ -462,7 +475,8 @@ def predicate_reindex(ctx):
 
 
 def predicate_worklog_sweep(ctx):
-    """Gate each half independently: worklog paths touched, and assistant-recorded deferral signals.
+    """Gate each half independently: worklog paths touched, and assistant-recorded deferral signals; the
+    session's own open additions (`own_open`) also open the phase, whose close step re-runs the Do-now gate.
 
     Deferral wording is a candidate signal, not a disposition; the add-sweep judges it. Missing or
     malformed evidence leaves the affected half null, so that half runs rather than silently skipping.
@@ -512,9 +526,10 @@ def predicate_worklog_sweep(ctx):
     if (malformed or not records) and completion is not True:
         completion = None
     add = True if deferrals else (None if malformed or not records else False)
+    own = ctx.own_additions()
     basis.update(completion=completion, add=add, deferral_signals=deferrals,
-                 records=records, malformed=malformed)
-    value = True if completion or add else (None if completion is None or add is None else False)
+                 records=records, malformed=malformed, own_open=own)
+    value = True if completion or add or own else (None if completion is None or add is None else False)
     return value, basis
 
 

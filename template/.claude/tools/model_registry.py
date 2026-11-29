@@ -44,13 +44,14 @@ CLI:
     model_registry.py rail-tier <model>             print detailed|condensed|minimal; detailed when unknown
     model_registry.py price <id> <fresh> <cache_read> <output> [cache_write] [cache_write_1h]   (list price at the current window)
     model_registry.py price-window <model> [--fields]  billing window now (SC_PRICE_AT overrides), rates;
-                                                    --fields prints the gate's six fields unit-separated
+                                                    --fields prints the gate's six facts as shell assignments
     model_registry.py effort-values <model>         effort rungs the row may request; [] = undeclared
     model_registry.py launch-fields <model> [--plan P] [--effort E] [--long] [--client anthropic]
                                                     every fact ONE launcher's gates read, as shell assignments
     model_registry.py plan-for-launcher <path>      plan, configDir, default flag, credential source; exit 1 if none
     model_registry.py review-state <alias> <tier>   probation basis or none
-    model_registry.py ladder-slice <tier>...        RETIRED (exit 2): `for-role <tier>...` prints the same cut
+
+A retired command (see `_RETIRED`) exits 2 and names the command that replaced it.
 """
 
 import sys as _cli_usage_sys
@@ -237,7 +238,9 @@ def find_registry(start=None):
     """Explicit env override, else walk up from `start` (default: this file).
 
     Walking up rather than assuming a fixed depth lets a user-global consumer
-    (statusline.py) locate a per-project registry from the payload's cwd.
+    (statusline.py) locate a per-project registry from the payload's cwd. Only an absent path is
+    walked past: the nearest path that exists but is not a regular file raises, naming it, because
+    reading it as absent would load an ancestor's registry (and its seat logins) instead.
     """
     override = os.environ.get(ENV_OVERRIDE)
     if override:
@@ -249,6 +252,8 @@ def find_registry(start=None):
         candidate = parent / REGISTRY_RELPATH
         if candidate.is_file():
             return candidate
+        if candidate.exists():
+            raise RegistryError(f"registry path is not a regular file: {candidate}")
     # Fall back to this file's own repo location so an in-repo import always works.
     return Path(__file__).resolve().parents[1] / "reference" / "external_models.json"
 
@@ -260,15 +265,18 @@ _cache = {}
 
 def _merge_overlay(data, target):
     """Merge `<registry stem>.local.json` beside `target` into `data`: a project's account fields
-    (`credentialFile`, `credit`), keyed `{"transports": {<name>: {<field>: <value>}}}`. Absent is a
-    no-op; anything unreadable or naming a transport the registry lacks raises."""
+    (`credentialFile`, `credit`), keyed `{"transports": {<name>: {<field>: <value>}}}`. Only an absent
+    path is a no-op; a path that is not a regular file, anything unreadable, or a transport the
+    registry lacks raises, since the overlay may move a seat login (`configDir`)."""
     overlay_path = target.with_name(target.stem + ".local.json")
-    if not overlay_path.is_file():
+    if not overlay_path.exists():
         return
+    if not overlay_path.is_file():
+        raise RegistryError(f"overlay path is not a regular file: {overlay_path}")
     try:
         with open(overlay_path, encoding="utf-8") as fh:
             overlay = json.load(fh)
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         raise RegistryError(f"overlay unreadable at {overlay_path}: {exc}")
     if not isinstance(overlay, dict) or set(overlay) - {"transports"}:
         raise RegistryError(f"{overlay_path}: top level must be an object holding only 'transports'")
@@ -285,12 +293,14 @@ def _merge_overlay(data, target):
 
 
 def _read_registry(target):
-    if not target.is_file():
+    if not target.exists():
         raise RegistryError(f"registry not found: {target}")
+    if not target.is_file():
+        raise RegistryError(f"registry path is not a regular file: {target}")
     try:
         with open(target, encoding="utf-8") as fh:
             data = json.load(fh)
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         raise RegistryError(f"registry unreadable at {target}: {exc}")
     _merge_overlay(data, target)
     return data
@@ -1566,15 +1576,34 @@ def projects_dir(path):
     return os.path.join(expand_login_dir(path or DEFAULT_LOGIN_DIR), "projects")
 
 
+def _unique_logins(paths):
+    seen = set()
+    out = []
+    for path in paths:
+        key = login_dir(path)
+        if key not in seen:
+            seen.add(key)
+            out.append(expand_login_dir(path))
+    return out
+
+
+def core_logins():
+    return _unique_logins(filter(None, (DEFAULT_LOGIN_DIR, os.environ.get("CLAUDE_CONFIG_DIR"))))
+
+
 def login_dirs(data=None):
-    """Every login (config) directory, expanded, each once: the default `~/.claude`, each transport's
-    `configDir`, and `CLAUDE_CONFIG_DIR` when set. The registry declares each login a transport uses,
-    so a directory no transport names is not a login. Discovery parses the registry and local overlay
-    without validating model or payment-plan rules; aliases of one login are deduplicated here."""
-    data = data if data is not None else _read_registry(find_registry())
+    """Core logins plus declared seat logins, each once. A missing registry adds no seats.
+
+    Read just transport `configDir` values from the registry and its overlay; model and payment rules
+    are not needed to find session stores."""
+    candidates = core_logins()
+    if data is None:
+        target = find_registry()
+        if not target.exists():
+            return candidates
+        data = _read_registry(target)
     if not isinstance(data, dict) or not isinstance(data.get("transports"), dict):
         raise RegistryError("login discovery needs a registry 'transports' object")
-    candidates = [DEFAULT_LOGIN_DIR]
     for name, cfg in sorted(data["transports"].items()):
         if not isinstance(cfg, dict):
             raise RegistryError(f"login discovery: transport {name} must be an object")
@@ -1583,25 +1612,22 @@ def login_dirs(data=None):
             if not isinstance(config, str) or not config.strip():
                 raise RegistryError(f"login discovery: transport {name} configDir must be a non-empty string")
             candidates.append(config)
-    if os.environ.get("CLAUDE_CONFIG_DIR"):
-        candidates.append(os.environ["CLAUDE_CONFIG_DIR"])
-    out, seen = [], set()
-    for path in candidates:
-        if login_dir(path) not in seen:
-            seen.add(login_dir(path))
-            out.append(expand_login_dir(path))
-    return out
+    return _unique_logins(candidates)
 
 
-def session_project_roots():
+def session_project_roots(current=None):
     """Transcript roots in lookup order: current login first, then each declared login once.
 
     Yield the current root before loading the registry; an identity found there needs no other login.
     """
-    current = session_projects_dir()
+    current = session_projects_dir() if current is None else str(current)
     seen = {login_dir(os.path.dirname(current))}
     yield current
-    for login in login_dirs():
+    try:
+        logins = login_dirs()
+    except RegistryError:
+        logins = core_logins()
+    for login in logins:
         key = login_dir(login)
         if key not in seen:
             seen.add(key)
@@ -2093,7 +2119,6 @@ _FANOUT_TERMS = ("mechanical fan-out", "locate", "enumerate", "extract", "copyab
 _EFFORT_TERMS = {
     ("author", "tight"): ("tight-spec", "converged"),
     ("scout", "tight"): _FANOUT_TERMS,
-    ("lens", "tight"): _FANOUT_TERMS,
 }
 _READING_TERMS = {
     "checklist": ("checklist audit", "anchored", "rubric"),
@@ -3150,29 +3175,36 @@ def claimed_tiers(data=None):
     return [tier for tier in TIER_ORDER if tier in claimed]
 
 
-def _doctrine_in_context():
-    """True when this session's context window already holds the ladder doctrine: a `for-role` print the gate
-    credited, or a full Read of the ladder, judged against the ladder this run cuts from. Both clear on compaction,
-    so the next print carries it again. False with no session id or unreadable state, so an unknown context prints
-    the whole doctrine."""
-    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
+def _doctrine_in_context(ladder=None, session_id=None):
+    """True when `session_id`'s context window already holds the ladder doctrine: a `for-role` print the gate
+    credited, or a full Read of the ladder, judged against the ladder this run cuts from (`ladder`, default: this
+    module's checkout's), the same root the gate judges. `session_id` is the session whose context is asked
+    (default: this process's `CLAUDE_CODE_SESSION_ID`): the CLI runs in the session's own shell, while the gate
+    embeds a slice for the payload's session from a process whose environment can name another (a child, a
+    sidecar). Both clear on compaction, so the next print carries it again. False with no session id or unreadable
+    state, so an unknown context prints the whole doctrine."""
+    session_id = session_id or os.environ.get("CLAUDE_CODE_SESSION_ID")
     if not session_id:
         return False
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
         import model_ladder_gate
-        credit = model_ladder_gate.ladder_credit(session_id, root=ladder_path().parents[2])
+        root = Path(ladder).resolve().parents[2] if ladder else ladder_path().parents[2]
+        credit = model_ladder_gate.ladder_credit(session_id, root=root)
         return credit.status == model_ladder_gate.CURRENT
     except (ImportError, OSError, ValueError):
         return False
 
 
-def for_role_text(tiers, data=None, seat=None, pay=False):
+def for_role_text(tiers, data=None, seat=None, pay=False, path=None, session_id=None):
     """Exactly the stdout `for-role <tiers>` prints: the ladder cut to those tiers, then the plan-filtered tier
     table with its `route ...` header and `plan ...: left N%` room lines. The CLI and the dispatch deny share
-    this body, so a deny prints what a real run prints. Returns `(text, ladder_error)`: `ladder_error` names why
-    the ladder could not be cut, and the text is then the table alone, as the CLI prints that case. A refused
-    table request raises `RegistryError`, which the CLI prints on stderr before exiting 2."""
+    this body, so a deny prints what a real run prints. `path` is the ladder file cut (default: this module's
+    checkout's), so a caller judging another checkout's call prints that checkout's doctrine; `session_id` is the
+    session whose doctrine-in-context question is asked (default: this process's `CLAUDE_CODE_SESSION_ID`), so the
+    gate asks it of the payload's session. Returns `(text, ladder_error)`: `ladder_error` names why the ladder
+    could not be cut, and the text is then the table alone, as the CLI prints that case. A refused table request
+    raises `RegistryError`, which the CLI prints on stderr before exiting 2."""
     data = data if data is not None else load()
     tiers = list(dict.fromkeys(canonical_tier(t) for t in tiers))
     if not tiers:
@@ -3191,7 +3223,8 @@ def for_role_text(tiers, data=None, seat=None, pay=False):
     listed = {row.get("ladder") for group in got["groups"] for row in group["rows"]}
     table = provider_bands.render_tier_table(got) + "\n"
     try:
-        ladder = ladder_slice(tiers, data=data, doctrine=not _doctrine_in_context(),
+        ladder = ladder_slice(tiers, path=path, data=data,
+                              doctrine=not _doctrine_in_context(path, session_id),
                               only=None if got["plansLow"] or got.get("payOptions") else listed)
     except RegistryError as err:
         return table, str(err)
@@ -3289,15 +3322,32 @@ def _cmd_plan_for_launcher(argv):
     return 0
 
 
-def launch_facts(model, plan=None, effort=None, long_context=False, client=None):
+def _session_plan():
+    """The calling session's plan (`hooks/_session_transport.session_plan`), read in this process so a
+    launcher's band gate need not spawn a second interpreter for it. Empty when it cannot be read: the gate
+    then resolves the seat itself, as before."""
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks"))
+        import _session_transport
+        return _session_transport.session_plan() or ""
+    except Exception:
+        return ""
+
+
+def launch_facts(model, plan=None, effort=None, long_context=False, client=None, seat=None):
     """Every registry fact one launcher's gates read, from one process.
 
     Each answer keeps the shape its gate consumes. A question that can refuse on its own -- the effort
     vocabulary, the Anthropic client window -- reports its failure as a fact (`*_ERROR`) instead of
     failing this call, so the shell still refuses at that gate and in its order.
 
+    The row's route, the id its provider serves and that route's endpoint travel here too: a launcher that
+    resolved the row again to learn them made the registry answer the same fact twice.
+
     `client="anthropic"` adds the Claude client's window contract; its inputs are the SIDECAR_*
-    environment this process already carries. `long_context` is `-M`.
+    environment this process already carries. `long_context` is `-M`. `seat` is the calling session's plan
+    when the caller already read it (a launcher that changes `CLAUDE_CONFIG_DIR` for its child reads it
+    before the change); otherwise it is resolved here.
     """
     data = load()
     entry = resolve(model, data)
@@ -3308,11 +3358,13 @@ def launch_facts(model, plan=None, effort=None, long_context=False, client=None)
     transport = data["transports"][chosen]
     plan_state = (transport.get("status") or {}).get("state")
     usable = model_available(entry["id"], data) and plan_state != "unavailable"
-    reason = ("" if usable else (unavailable_reasons(data).get(entry["id"], "")
-                                 or (transport.get("status") or {}).get("reason", "")))
+    reason = ("" if usable else _one_line(unavailable_reasons(data).get(entry["id"], "")
+                                          or (transport.get("status") or {}).get("reason", "")))
     limits = entry.get("limits") or {}
+    route = transport_meta(entry["transport"], data) or {}
     facts = {
         "SC_MODEL": entry["id"],
+        "SC_SEAT_PLAN": seat if seat is not None else _session_plan(),
         "SC_ALIAS": entry["alias"],
         "SC_AUTH_TIER": entry["authTier"],
         "SC_MIN_BAND": gate.get("minBand", ""),  # a free route declares no floor
@@ -3320,6 +3372,9 @@ def launch_facts(model, plan=None, effort=None, long_context=False, client=None)
         "SC_FRESH_RATE": (entry.get("price") or {}).get("cacheMissPer1M", ""),
         "SC_TRANSPORT_STATE": "available" if usable else "unavailable",
         "SC_TRANSPORT_REASON": reason,
+        "SC_ROUTE": entry["transport"],
+        "SC_UPSTREAM": entry.get("upstreamId") or entry["id"],
+        "SC_BASE_URL": route.get("baseUrl") or "",
         "SC_COST_MODEL": transport["costModel"],
         "SC_API_MODE": entry.get("apiMode", ""),
         "SC_WINDOW_DEFAULT": effective_window(entry, False),
@@ -3332,24 +3387,19 @@ def launch_facts(model, plan=None, effort=None, long_context=False, client=None)
         try:
             values = effort_values(entry, data)
         except RegistryError as exc:
-            facts["SC_EFFORT_ERROR"] = str(exc)
+            facts["SC_EFFORT_ERROR"] = _one_line(exc)
         else:
             facts["SC_EFFORT_VALUES_JSON"] = json.dumps(values)
             facts["SC_EFFORT_LEGAL"] = "|".join(values)
-            facts["SC_EFFORT_AVOIDED"] = avoid_evidence(entry) if effort in avoided_rungs(entry) else ""
+            facts["SC_EFFORT_AVOIDED"] = (_one_line(avoid_evidence(entry))
+                                          if effort in avoided_rungs(entry) else "")
     if client == "anthropic":
-        cap = os.environ.get("SIDECAR_MAX_OUTPUT_TOKENS", "")
-        override = os.environ.get("SIDECAR_COMPACT_AT_TOKENS", "")
         facts.update(SC_AC_CLIENT_MODEL="", SC_AC_AUTO_COMPACT_WINDOW="", SC_AC_MAX_CONTEXT_TOKENS="",
                      SC_CONTEXT_TOKENS="", SC_CONTEXT_WINDOW_SOURCE="", SC_AC_ERROR="")
         try:
-            if override and not override.isdigit():
-                raise RegistryError("SIDECAR_COMPACT_AT_TOKENS must be a positive integer")
-            window = anthropic_window(entry, long_context,
-                                      int(cap) if cap.isdigit() and int(cap) > 0 else None,
-                                      int(override) if override else None)
+            window = anthropic_window_from_env(entry, long_context)
         except RegistryError as exc:
-            facts["SC_AC_ERROR"] = str(exc)
+            facts["SC_AC_ERROR"] = _one_line(exc)
         else:
             facts["SC_AC_CLIENT_MODEL"] = window["model"]
             facts["SC_AC_AUTO_COMPACT_WINDOW"] = window.get("autoCompactWindow") or ""
@@ -3359,27 +3409,43 @@ def launch_facts(model, plan=None, effort=None, long_context=False, client=None)
     return facts
 
 
+def _one_line(text):
+    """Display text as one line. A fact block is one `NAME=value` assignment per line, so the reason or
+    error text a launcher shows is flattened where it is produced; the transport then carries every value
+    exactly as given, because a machine value's own spaces are the fact."""
+    return " ".join(str("" if text is None else text).split())
+
+
 def print_launch_facts(facts):
-    """The facts as shell assignments (`NAME='value'`) a launcher sources."""
+    """The facts as shell assignments (`NAME='value'`) a launcher sources, one assignment per line so the
+    block reads as the one-line-per-fact protocol. Every launcher fact read prints through this, and the
+    block carries LF endings because a launcher sources it as a file: a CRLF would land in every value.
+
+    A value prints exactly, quotes and spaces included: rewriting it would hand the launcher a path or
+    id nobody named. Display text is normalised at its producer (`_one_line`), so a value that still
+    carries a newline is that producer's defect, and this writer refuses it rather than inventing bytes."""
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(newline="\n")
     for name, value in facts.items():
-        print("%s=%s" % (name, shlex.quote("" if value is None else str(value))))
+        text = "" if value is None else str(value)
+        if "\n" in text or "\r" in text:
+            raise RegistryError(f"launch fact {name} carries a newline; normalise display text at its producer")
+        print("%s=%s" % (name, shlex.quote(text)))
 
 
 def _cmd_launch_fields(argv):
     ap = ShapeParser(prog="model_registry.py launch-fields", add_help=False)
-    ap.accepts = "<model> [--plan <plan>] [--effort <rung>] [--long] [--client anthropic]"
+    ap.accepts = "<model> [--plan <plan>] [--effort <rung>] [--long] [--client anthropic] [--seat <plan>]"
     ap.example = "model_registry.py launch-fields sonnet --effort high --client anthropic"
     ap.add_argument("model")
     ap.add_argument("--plan")
     ap.add_argument("--effort")
     ap.add_argument("--long", action="store_true")
     ap.add_argument("--client", choices=("anthropic",))
+    ap.add_argument("--seat")
     args = ap.parse_args(argv)
-    # The launcher sources this block as a file: a CRLF would land in every value.
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(newline="\n")
     print_launch_facts(launch_facts(args.model, plan=args.plan, effort=args.effort,
-                                    long_context=args.long, client=args.client))
+                                    long_context=args.long, client=args.client, seat=args.seat))
     return 0
 
 
@@ -3578,20 +3644,26 @@ def anthropic_window(entry, use_max=False, max_output=None, compact_override=Non
             "contextWindowSource": "anthropic-auto-compact" if known else "unknown"}
 
 
-def _cmd_anthropic_window(argv):
-    flags = argv[1:]
-    if len(flags) >= 2 and flags[-2] == "--shape":  # accepted and ignored: no launcher passes it any more
-        flags = flags[:-2]
-    if not argv or flags not in ([], ["--max"]):
-        print("usage: model_registry.py anthropic-window <model> [--max] [--shape <shape>]", file=sys.stderr)
-        return 2
+def anthropic_window_from_env(entry, use_max=False):
+    """`anthropic_window` for `entry`, with the two launcher caps read from the environment. One parse for
+    `launch-fields` and the `anthropic-window` CLI, so the two report the same window: an output cap binds
+    only when it is a positive integer (`0` is unset), and a compact point that is not a positive integer
+    raises for the caller that owns the refusal."""
     cap = os.environ.get("SIDECAR_MAX_OUTPUT_TOKENS", "")
     override = os.environ.get("SIDECAR_COMPACT_AT_TOKENS", "")
-    if override and not override.isdigit():
+    if override and not (override.isdigit() and int(override) > 0):
         raise RegistryError("SIDECAR_COMPACT_AT_TOKENS must be a positive integer")
-    print(json.dumps(anthropic_window(resolve(argv[0]), flags == ["--max"],
-                                      int(cap) if cap.isdigit() else None,
-                                      int(override) if override else None)))
+    return anthropic_window(entry, use_max,
+                            int(cap) if cap.isdigit() and int(cap) > 0 else None,
+                            int(override) if override else None)
+
+
+def _cmd_anthropic_window(argv):
+    flags = argv[1:]
+    if not argv or flags not in ([], ["--max"]):
+        print("usage: model_registry.py anthropic-window <model> [--max]", file=sys.stderr)
+        return 2
+    print(json.dumps(anthropic_window_from_env(resolve(argv[0]), flags == ["--max"])))
     return 0
 
 
@@ -3700,8 +3772,8 @@ def _cmd_rail_tier(argv):
 def _cmd_price_window(argv):
     """The billing window a dispatch of <model> starts in now, and the rates it would pay.
 
-    `--fields` prints the gate's own six fields, unit-separated (window, multiplier, changesAt,
-    hhmm, policy, output rate), so the launcher reads its decision without a second interpreter.
+    `--fields` prints the gate's own six facts (window, multiplier, changes, hhmm, policy, out_rate) as the
+    shell assignments a launcher sources, so it reads its decision without a second interpreter.
     """
     fields = argv[1:] == ["--fields"]
     if len(argv) != 1 and not fields:
@@ -3716,8 +3788,8 @@ def _cmd_price_window(argv):
     policy = (entry.get("gate") or {}).get("peakPolicy", "allow")
     if fields:
         changes = win.get("changesAt") or ""
-        print("\x1f".join((win["window"], str(win["multiplier"]), changes, changes[11:16], policy,
-                           str(rates.get("outputPer1M", "")))))
+        print_launch_facts({"window": win["window"], "multiplier": win["multiplier"], "changes": changes,
+                            "hhmm": changes[11:16], "policy": policy, "out_rate": rates.get("outputPer1M", "")})
         return 0
     print(json.dumps(dict(win, model=entry["id"], peakPolicy=policy, rates=rates)))
     return 0
@@ -3793,17 +3865,22 @@ def _stage_ladder_receipt(text, tiers):
                                             ladder=_hook_state.ladder_text_digest(ladder_path()))
 
 
-def _cmd_ladder_slice(argv):
-    """Retired: `for-role <tier>...` prints the same doctrine above its table."""
-    print("model_registry.py ladder-slice is retired: run "
-          "`python3 .claude/tools/model_registry.py for-role <tier>...` (it prints the ladder cut to those tiers)",
-          file=sys.stderr)
-    return 2
+# Retired commands, each mapped to the command that does the same job. A caller that still names one
+# reads its replacement in the refusal, so a stale doc, memory file or other project's script migrates
+# itself. An unknown name is not retired and keeps the command list.
+_RETIRED = {
+    "ladder-slice": "python3 .claude/tools/model_registry.py for-role <tier>... (it prints the ladder cut to "
+                    "those tiers)",
+    "sidecar-fields": "python3 .claude/tools/model_registry.py launch-fields <model> [--plan <plan>]",
+    "transport-status": "python3 .claude/tools/model_registry.py available",
+    "band-satisfies": "python3 .claude/tools/provider_capacity.py host-band <plan> --min-band <band>",
+    "effort-avoid": "python3 .claude/tools/model_registry.py launch-fields <model> --effort <rung> "
+                    "(its SC_EFFORT_AVOIDED fact)",
+}
 
 
 _COMMANDS = {
     "--check": _cmd_check,
-    "ladder-slice": _cmd_ladder_slice,
     "price-window": _cmd_price_window,
     "effort-values": _cmd_effort_values,
     "context-window": _cmd_context_window,
@@ -3829,6 +3906,9 @@ def main(argv):
         return 0
     handler = _COMMANDS.get(argv[0])
     if handler is None:
+        if argv[0] in _RETIRED:
+            print(f"model_registry.py {argv[0]} is retired: run `{_RETIRED[argv[0]]}`", file=sys.stderr)
+            return 2
         print(f"unknown command {argv[0]!r}; try: {', '.join(_COMMANDS)}", file=sys.stderr)
         return 2
     return handler(argv[1:])

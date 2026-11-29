@@ -53,6 +53,7 @@ $script:ReusedFailedTests = @()
 $script:TwinSource = $null
 $script:CommentOnlyEvidence = $null
 $script:RunStartedUtc = (Get-Date -AsUTC -Format 'o')
+$script:GateIdentity = 'gate-fixture'
 $suiteResults = @{}
 $StaticOnly = $false
 $NoReuse = $false

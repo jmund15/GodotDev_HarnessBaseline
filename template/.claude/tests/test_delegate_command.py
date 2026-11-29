@@ -23,7 +23,7 @@ REQUIRED = {
     "proceed preflight": r"`PROCEED`:.*scope.*inputs.*pins.*currency",
     "hold preflight": r"`HOLD`:.*required.*missing",
     "abort preflight": r"`ABORT`:.*authorization.*forbids",
-    "route and job kind stay separate": r"route[\s\S]+single\|parallel\|chain\|review[\s\S]+kind[\s\S]+scout\|lens\|reviewer\|author\|judge",
+    "route and job kind stay separate": r"route[\s\S]+single\|parallel\|chain\|review[\s\S]+kind[\s\S]+scout\|reviewer\|author\|judge",
     "native hand-off": r"[Aa] job placed on the session's own plan runs as a native `Workflow` agent through `dispatch\.js`",
     "printed call is issued": r"issue the printed `Workflow` call",
     "sidecar-only fields keep a job a sidecar": r"`workdir` naming a checkout other than the repo root\) keeps? a job a sidecar",

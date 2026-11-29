@@ -295,6 +295,47 @@ def the_refusal_uses_the_seat_measure():
 case("the over-window refusal's overage is the review seat's own measure", the_refusal_uses_the_seat_measure)
 
 
+def the_refusal_and_seat_share_planted_harness_load():
+    """Planted ledger (independent of caller HOME): fan-out and review seat add the same harness load."""
+    import time
+    import lens_briefs
+    ledger = os.path.join(tempfile.mkdtemp(dir=TMP), "sidecar_ledger.jsonl")
+    tier = dispatch_size._kind_tier("reviewer") or "full"
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    with open(ledger, "w", encoding="utf-8", newline="\n") as fh:
+        for _ in range(dispatch_size.HARNESS_LOAD_MIN_ROWS):
+            fh.write(json.dumps({"transport": "anthropic", "turn1ContextTokens": 31000, "timestamp": stamp,
+                                 "disclosureTier": tier, "toolProfile": {"kind": "reviewer"}}) + "\n")
+    empty = os.path.join(TMP, "empty_context.md")
+    open(empty, "w", encoding="utf-8").close()
+    near = os.path.join(TMP, "near_brief.md")
+    with open(near, "w", encoding="utf-8") as fh:
+        fh.write("x" * int((WINDOW - 10000) * dispatch_size.CHARS_PER_TOKEN))
+    saved = os.environ.get("SIDECAR_LEDGER_PATH")
+    os.environ["SIDECAR_LEDGER_PATH"] = ledger
+    try:
+        seat_big = lens_briefs.seat_reading(key="k", token=OVER_ALIAS, body=open(BIG, encoding="utf-8").read(),
+                                            context_path=empty, entries=[], data=DATA)
+        _code, out_big, err_big, *_ = run([over_job()], "--dry-run")
+        over_near = lens_briefs.seat_overage(key="k", token=OVER_ALIAS, body=open(near, encoding="utf-8").read(),
+                                             context_path=empty, entries=[], data=DATA)
+        code_near, out_near, err_near, *_ = run([job("near-seat", OVER_ALIAS, kind="reviewer", promptFile=near)],
+                                                "--dry-run")
+    finally:
+        if saved is None:
+            os.environ.pop("SIDECAR_LEDGER_PATH", None)
+        else:
+            os.environ["SIDECAR_LEDGER_PATH"] = saved
+    return (seat_big["load"] == 31000
+            and seat_big["residentOver"] == 61000
+            and "over by 61000" in out_big + err_big
+            and over_near is not None and "over by 21000" in over_near
+            and code_near == 2 and "over by 21000" in out_near + err_near)
+
+
+case("fan-out and review seat add the same planted harness load", the_refusal_and_seat_share_planted_harness_load)
+
+
 def a_non_resident_kind_past_its_window_launches_with_its_overage_stated():
     code, out, err, *_ = run([over_job("big-scout", kind="scout")], "--dry-run")
     text = out + err
@@ -506,7 +547,7 @@ def carry_jobs(work):
 def carries_acceptance_first():
     def body(work):
         out_dir = os.path.join(work, "out")
-        jobs = sf.carry_acceptance(carry_jobs(work), None, out_dir)
+        jobs = sf.carry_acceptance(carry_jobs(work), "hsr", out_dir)
         acceptance = os.path.join(out_dir, "acceptance_hsr.md")
         return (os.path.isfile(acceptance) and "ships the carry" in open(acceptance, encoding="utf-8").read()
                 and jobs[0]["contextFiles"][0] == acceptance and jobs[0]["contextFiles"][1:] == ["ctx.md"])
@@ -515,7 +556,7 @@ def carries_acceptance_first():
 
 def skips_a_brief_that_holds_the_heading():
     def body(work):
-        jobs = sf.carry_acceptance(carry_jobs(work), None, os.path.join(work, "out"))
+        jobs = sf.carry_acceptance(carry_jobs(work), "hsr", os.path.join(work, "out"))
         return jobs[1]["contextFiles"] == ["ctx.md"]
     return with_planted_record(body)
 
@@ -539,7 +580,7 @@ def explicit_id_without_record_refuses():
     return with_planted_record(body)
 
 
-def jobs_file_task_key_has_three_states():
+def jobs_file_task_key_reads_as_id_or_no_carry():
     def body(work):
         def write(spec):
             path = os.path.join(work, "jobs-%d.json" % len(os.listdir(work)))
@@ -547,6 +588,7 @@ def jobs_file_task_key_has_three_states():
                 json.dump(spec, fh)
             return path
         bare = sf.jobs_task(write([{"label": "a"}]))
+        absent = sf.jobs_task(write({"jobs": [{"label": "a"}]}))
         named = sf.jobs_task(write({"jobs": [{"label": "a"}], "task": "hsr"}))
         optout = sf.jobs_task(write({"jobs": [{"label": "a"}], "task": False})) is False
         try:
@@ -554,7 +596,17 @@ def jobs_file_task_key_has_three_states():
             refused = False
         except sf.JobError:
             refused = True
-        return bare is None and named == "hsr" and optout and refused
+        return bare is False and absent is False and named == "hsr" and optout and refused
+    return with_planted_record(body)
+
+
+def no_task_key_carries_nothing():
+    """The session's active record belongs to the session, not to a jobs file that named no task (linux8 O7)."""
+    def body(work):
+        code, _out, err, *_rest = run([job("fit-only", FIT[0], promptFile=prompt_file(work, "fit.md", "x\n"))],
+                                      "--dry-run")
+        return (code == 0 and not os.path.exists(os.path.join(work, "out", "acceptance_hsr.md"))
+                and "acceptance carried" not in err)
     return with_planted_record(body)
 
 
@@ -570,7 +622,9 @@ case("a task record's acceptance test becomes each job's first context file", ca
 case("a job whose prompt already holds the acceptance heading gets no second copy", skips_a_brief_that_holds_the_heading)
 case("a jobs file with task false carries no acceptance test", opt_out_carries_nothing)
 case("a jobs file naming a task with no record refuses by name", explicit_id_without_record_refuses)
-case("the jobs file's task key reads as an id, absent (session default) or false", jobs_file_task_key_has_three_states)
+case("the jobs file's task key reads as an id or no carry, never the session's record",
+     jobs_file_task_key_reads_as_id_or_no_carry)
+case("a jobs file that names no task carries no acceptance test", no_task_key_carries_nothing)
 case("a launch names how many jobs carried the acceptance test", run_prints_the_carry_line)
 
 

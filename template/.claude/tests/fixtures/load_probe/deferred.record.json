@@ -1,0 +1,11 @@
+{
+  "label": "probe-a-ts-grant",
+  "exitCode": 0,
+  "turn1ContextTokens": 24442,
+  "briefChars": 453,
+  "appendChars": 856,
+  "hookChars": 13101,
+  "numTurns": 3,
+  "transport": "anthropic",
+  "requestedModel": "claude-haiku-5-5"
+}

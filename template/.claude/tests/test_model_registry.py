@@ -768,14 +768,11 @@ CASES = [
          and mr.compaction_point(row, {"transport": "anthropic", "longContext": False}) == (220333, "auto-compact"))(
          dict(_TIERED, id="claude-opus-test", transport="anthropic",
               longContextTier={"thresholdInputTokens": 200000, "multipliers": {"input": 2, "output": 2}})))),
-    ("anthropic-window --shape review is accepted and changes nothing",
-     lambda: _with_login(500000, lambda: _anthropic_window_cli(["synthetic", "--shape", "review"]))
-     == _with_login(500000, lambda: _anthropic_window_cli(["synthetic"]))
-     and _with_login(500000, lambda: _anthropic_window_cli(["synthetic", "--max", "--shape", "review"]))
-     == _with_login(500000, lambda: _anthropic_window_cli(["synthetic", "--max"]))),
+    ("anthropic-window rejects the retired --shape flag",
+     lambda: _anthropic_window_cli(["synthetic", "--shape", "review"]) == {"exit": 2}),
     ("SIDECAR_RESIDENT_SUBJECT=1 no longer changes the CLI answer",
-     lambda: _with_env({"SIDECAR_RESIDENT_SUBJECT": "1"}, lambda: _anthropic_window_cli(["synthetic", "--shape", "arm"]))
-     == _anthropic_window_cli(["synthetic", "--shape", "arm"])
+     lambda: _with_env({"SIDECAR_RESIDENT_SUBJECT": "1"}, lambda: _anthropic_window_cli(["synthetic"]))
+     == _anthropic_window_cli(["synthetic"])
      and _anthropic_window_cli(["synthetic"])["autoCompactWindow"] == 233000),
     ("anthropic_window takes no shape or resident parameter",
      lambda: not {"shape", "resident"} & set(mr.anthropic_window.__code__.co_varnames[:mr.anthropic_window.__code__.co_argcount])

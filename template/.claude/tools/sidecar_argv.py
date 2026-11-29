@@ -272,17 +272,18 @@ def literal_launcher_body(tokens, index):
     return None
 
 
-def launcher_invocations(command):
+def launcher_invocations(command, cwd=None):
     """[Invocation(kind, script, path, args)] for each executed segment that runs a launcher.
     kind is 'sidecar' or 'fanout', script the lowercase basename, path the invoked token as
     written, args the launcher's own arguments. Segments inside subshells, brace groups and
     if/while/until/for bodies count; reserved words, `NAME=value` and wrapper prefixes are stepped
     over; `$(...)`/backtick/`<(...)` bodies (each leaves a `${SUBST}` word in its place, so the surrounding argument keeps its slot), `eval` arguments and `bash -c` / `sh -c` strings (after any
-    `-o <option>`) are read as the commands they run. `bash -n` runs nothing."""
+    `-o <option>`) are read as the commands they run. `bash -n` runs nothing. `cwd` is the
+    directory the command runs in, for a `prepare` call's relative `--spec`/`--out`."""
     command, substituted = command_substitutions(strip_heredocs(command, quoted_only=True), '${SUBST}')
     calls = []
     for body in substituted:
-        calls.extend(launcher_invocations(body))
+        calls.extend(launcher_invocations(body, cwd))
     for raw_segment in shell_segments(command):
         segment = strip_redirections(raw_segment)
         index = 0
@@ -295,7 +296,7 @@ def launcher_invocations(command):
         executable = os.path.basename(segment[index].replace('\\', '/')).lower()
         body = literal_launcher_body(segment, index)
         if body is not None:
-            calls.extend(launcher_invocations(body.body))
+            calls.extend(launcher_invocations(body.body, cwd))
             continue
         script_index = index
         if _PYTHON.fullmatch(executable):
@@ -316,7 +317,7 @@ def launcher_invocations(command):
         if script == 'sidecar_fanout.py':
             calls.append(Invocation('fanout', script, path, segment[script_index + 1:]))
         elif script == 'lens_briefs.py' and segment[script_index + 1:script_index + 2] == ['prepare']:
-            launch = prepare_fanout_args(segment[script_index + 2:])
+            launch = prepare_fanout_args(segment[script_index + 2:], cwd)
             if launch:
                 fanout = os.path.join(os.path.dirname(path), 'sidecar_fanout.py')
                 calls.append(Invocation('fanout', 'sidecar_fanout.py', fanout, launch))
@@ -325,12 +326,13 @@ def launcher_invocations(command):
     return calls
 
 
-def prepare_fanout_args(args):
+def prepare_fanout_args(args, cwd=None):
     """The `sidecar_fanout.py` argv a `lens_briefs.py prepare <args>` call launches, or None when it launches nothing:
-    `--no-launch`, delegate mode, the native target, or a spec this reader cannot read. Its jobs file is the one
-    `prepare` writes (`<out>/jobs_<prefix>.json`), so every reader of a fan-out call reads the prepare call as the
-    launch it makes; the `--fold-*` and `--ledger-*` flags the spec adds are not here. Explore runs the fan-out
-    over the spill dir beside the jobs file; every other mode is a `--review` run over the out dir."""
+    `--no-launch`, the native target, or a spec this reader cannot read. Its jobs file is the one `prepare` writes
+    (`<out>/jobs_<prefix>.json`, or `<out>/jobs.json` for delegate mode), so every reader of a fan-out call reads
+    the prepare call as the launch it makes; the `--fold-*` and `--ledger-*` flags the spec adds are not here.
+    Explore and delegate runs launch no `--review` pass; every other mode is a `--review` run over the out dir.
+    A relative `--spec` or `--out` resolves against `cwd`, where the call runs."""
     spec_path = out = None
     index = 0
     while index < len(args):
@@ -348,23 +350,28 @@ def prepare_fanout_args(args):
         index += 1
     if not spec_path or not out:
         return None
+    if cwd:
+        join = lambda p: p if os.path.isabs(p) else os.path.join(cwd, p).replace('\\', '/')
+        spec_path, out = join(spec_path), join(out)
     try:
         with open(spec_path, encoding='utf-8') as fh:
             spec = json.load(fh)
     except (OSError, ValueError):
         return None
     mode = spec.get('mode') if isinstance(spec, dict) else None
-    if not mode or mode == 'delegate' or (mode != 'explore' and spec.get('target') == 'native'):
+    if not mode or (mode != 'explore' and spec.get('target') == 'native'):
         return None
+    if mode == 'delegate':
+        return ['%s/jobs.json' % out.rstrip('/\\'), '--detach']
     jobs = '%s/jobs_%s.json' % (out.rstrip('/\\'), spec.get('prefix') or mode)
     if mode == 'explore':
         return [jobs, '--detach']
     return [jobs, '--review', '--out-dir', out, '--detach']
 
 
-def launcher_calls(command):
+def launcher_calls(command, cwd=None):
     """(kind, script basename, args) per executed launcher call."""
-    return [(c.kind, c.script, c.args) for c in launcher_invocations(command)]
+    return [(c.kind, c.script, c.args) for c in launcher_invocations(command, cwd)]
 
 
 def sidecar_flag_pairs(args):

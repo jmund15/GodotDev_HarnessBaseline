@@ -33,6 +33,7 @@ import peer_message_guard  # noqa: E402
 
 SESSION = 'abcd1234-launch-session'
 LABEL = 'verify-civlsz'
+_REAL_LOGIN_DIRS = model_registry.login_dirs
 
 
 def git(root, *args):
@@ -282,6 +283,19 @@ class CrossLoginStores(Stores):
             self.assertEqual([Path(root) for root in model_registry.session_project_roots()],
                              [self.config / 'projects', self.other / 'projects'])
 
+    def test_absent_provider_registry_leaves_both_core_logins(self):
+        absent = self.config.parent / 'not-installed.json'
+        other_home = self.config.parent / 'home'
+        default_login = other_home / '.claude'
+        with (mock.patch.dict(os.environ, {'HOME': str(other_home), 'USERPROFILE': str(other_home),
+                                           model_registry.ENV_OVERRIDE: str(absent)}),
+              mock.patch.object(model_registry, 'login_dirs', _REAL_LOGIN_DIRS)):
+            expected = self.transcript(default_login / 'projects' / self.main_store.name)
+            self.assertEqual([Path(root) for root in model_registry.session_project_roots()],
+                             [self.config / 'projects', default_login / 'projects'])
+            self.assertEqual(reap.session_transcript(SESSION), expected)
+            self.assertEqual(peer_message_guard._logins(), [self.config, default_login])
+
     def test_explicit_transport_lookup_does_not_borrow_another_login(self):
         self.transcript(self.foreign_store)
         with mock.patch.object(model_registry, 'transport_projects_root', return_value=str(self.config / 'projects')):
@@ -487,6 +501,35 @@ class RegistryDiscovery(unittest.TestCase):
         self.registry.write_text('{', encoding='utf-8')
         with self.assertRaisesRegex(model_registry.RegistryError, 'unreadable'):
             model_registry.login_dirs()
+
+    def test_a_directory_at_the_registry_path_is_broken_never_absent(self):
+        self.registry.mkdir()  # V20: the overlay may move a seat login, so a broken registry is never read as absent
+        with self.assertRaises(model_registry.RegistryError) as raised:
+            model_registry.login_dirs()
+        self.assertIn(self.registry.name, str(raised.exception))
+
+    def test_a_directory_at_the_overlay_path_is_broken_never_absent(self):
+        self.registry.write_text(json.dumps(self.data), encoding='utf-8')
+        overlay = self.registry.with_name('external_models.local.json')
+        overlay.mkdir()  # VD13
+        with self.assertRaises(model_registry.RegistryError) as raised:
+            model_registry.login_dirs()
+        self.assertIn(overlay.name, str(raised.exception))
+
+    def test_discovery_names_a_broken_nearer_registry_instead_of_walking_past_it(self):
+        start = self.root / 'a' / 'b'
+        start.mkdir(parents=True)
+        ancestor = self.root / model_registry.REGISTRY_RELPATH
+        ancestor.parent.mkdir(parents=True)
+        ancestor.write_text(json.dumps(self.data), encoding='utf-8')
+        with mock.patch.dict(os.environ):
+            os.environ.pop(model_registry.ENV_OVERRIDE, None)
+            self.assertEqual(model_registry.find_registry(start), ancestor)  # control: an absent nearer path
+            nearer = start / model_registry.REGISTRY_RELPATH
+            nearer.mkdir(parents=True)  # VD20 (P20)
+            with self.assertRaises(model_registry.RegistryError) as raised:
+                model_registry.find_registry(start)
+        self.assertIn(str(Path('a') / 'b'), str(raised.exception))
 
 
 if __name__ == '__main__':

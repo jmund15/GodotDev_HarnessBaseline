@@ -202,6 +202,19 @@ def case_cleared_row_lists_files_and_names_no_cause():
     assert not any(k in cleared[0] for k in ("cause", "verdict")), "cause key: %s" % sorted(cleared[0])
 
 
+def case_doc_refs_count_files_under_a_line_number_git_config():
+    """`docRefs` counts the files naming a tool, never the hit lines: a user's `grep.lineNumber`/`grep.column`
+    config must not turn a hit into its own path, and the tool's own file is excluded either way."""
+    repo = _repo()
+    _commit(repo, {".claude/tools/probe_tool.py": "probe_tool.py\n",
+                   "CLAUDE.md": "run probe_tool.py to read a panel\n",
+                   ".claude/reference/guide.md": "- probe_tool.py prints the panel\n"}, "base")
+    _git(repo, "config", "grep.lineNumber", "true")
+    _git(repo, "config", "grep.column", "true")
+    rows = {row["name"]: row for row in _census_inproc(repo)["tools"]}
+    assert rows["probe_tool.py"]["docRefs"] == 2, rows["probe_tool.py"]
+
+
 def case_output_carries_no_verdict_column():
     repo = _repo()
     _commit(repo, {".claude/tests/test_a.py": "a1"}, "base")
@@ -233,6 +246,39 @@ def case_items_changed_since_a_ruling_are_listed_and_unchanged_are_not():
     changed = [row["item"] for row in census["changedSinceRuling"]]
     assert ".claude/hooks/h.py" in changed, "changed item missing: %s" % changed
     assert ".claude/hooks/k.py" not in changed, "unchanged item listed: %s" % changed
+
+
+def case_changed_since_ruling_reads_history_in_one_git_log_and_follows_renames():
+    # One `git log --follow` per ruled item timed out on the live census (30 s, one item), and one timeout ended the
+    # whole run; the commits since every ruling come from one log over the oldest ruling date, renames followed in it.
+    repo = _repo()
+    old = NOW - datetime.timedelta(days=10)
+    _git_fixture.history(repo, ({".claude/hooks/a.py": "same body\n" * 20, ".claude/hooks/q.py": "q1"}, "base", old),
+                         ({".claude/hooks/a.py": None, ".claude/hooks/b.py": "same body\n" * 20},
+                          "refactor(hooks): rename a to b"),
+                         ({".claude/hooks/b.py": "same body\n" * 20 + "fix\n"}, "fix(hooks): b after the ruling"))
+    day = (NOW - datetime.timedelta(days=2)).date().isoformat()
+    rulings = os.path.join(repo, "census_reviews.jsonl")
+    with open(rulings, "w", encoding="utf-8") as fh:
+        for item in (".claude/hooks/b.py", ".claude/hooks/q.py", ".claude/hooks/r.py"):
+            fh.write(json.dumps({"date": day, "item": item, "proposal": "keep", "status": "standing"}) + "\n")
+    mod = _module()
+    real, logs = mod.git, []
+
+    def counting(r, *args):
+        if args and args[0] == "log":
+            logs.append(args)
+        return real(r, *args)
+    mod.git = counting
+    try:
+        out = mod.changed_since_rulings(repo, types.SimpleNamespace(rulings=rulings), NOW, [], {}, {})
+    finally:
+        mod.git = real
+    assert len(logs) == 1, "git log calls: %d (%s)" % (len(logs), logs)
+    rows = {row["item"]: row for row in out}
+    assert set(rows) == {".claude/hooks/b.py"}, "changed: %s" % sorted(rows)
+    subjects = [c.split(" ", 1)[1] for c in rows[".claude/hooks/b.py"]["commits"]]
+    assert subjects == ["fix(hooks): b after the ruling", "refactor(hooks): rename a to b"], subjects
 
 
 def case_a_red_or_deny_after_the_ruling_lists_an_item_and_one_before_does_not():

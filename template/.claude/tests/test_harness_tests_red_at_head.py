@@ -160,6 +160,8 @@ VERDICTS = (
      ["FAIL: test_new (suite.Case)"] + OLD, OLD, False),
     ("(i) an output with no failure-marked line never excuses", ["8 cases"], ["8 cases"], False),
     ("(i) a timeout tail never excuses", ["TIMEOUT after 300s"], ["TIMEOUT after 300s"], False),
+    ("(i) a timeout never excuses, even when the output it carries holds the failure lines HEAD has",
+     ["TIMEOUT after 300s"] + OLD, ["TIMEOUT after 300s"] + OLD, False),
     ("(j) failure lines equal after durations, temp paths and hex ids are normalized excuse",
      ["FAIL: test_old (suite.Case) 3.40s", "ERROR: C:/Temp/harness_proof_ff99ee/x.py", "FAIL id 0xcafef00d run 9a1b2c3d"],
      ["FAIL: test_old (suite.Case) 1.20s", "ERROR: C:/Temp/harness_proof_ab12cd/x.py", "FAIL id 0xdeadbeef run 4ee3c043"], True),

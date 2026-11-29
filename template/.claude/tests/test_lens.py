@@ -103,6 +103,31 @@ def preload_checks():
                 lens.DOCTRINE_ROOT = saved[2]
 
 
+def root_preload_checks():
+    """A registry parsed from a named agents dir takes `lens_preloads` from that dir's own `.claude/` root."""
+    text = ("# Plan check agents\n\n## Agent Templates\n\n"
+            "### plc-alpha (alpha)\n\npreload: rules/a.md\n\n```\nalpha prompt\n```\n")
+    saved = lens.EXTRA_PRELOADS
+    lens.EXTRA_PRELOADS = {"plc-alpha": ["live/only.md"]}
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            claude = Path(tmp) / ".claude"
+            agents = claude / "commands" / "agents"
+            agents.mkdir(parents=True)
+            (agents / "plan_check_agents.md").write_text(text, encoding="utf-8")
+            alpha = next(l for l in lens.parse("plan_check", agents)[1] if l.key == "plc-alpha")
+            check("a root with no lens_preloads gives its lens only the declared preloads",
+                  alpha.preloads == ["rules/a.md"], alpha.preloads)
+            project = claude / "skills" / "project_subsystems" / "adaptation.json"
+            project.parent.mkdir(parents=True)
+            project.write_text('{"lens_preloads": {"plc-alpha": ["rules/b.md"]}}', encoding="utf-8")
+            alpha = next(l for l in lens.parse("plan_check", agents)[1] if l.key == "plc-alpha")
+            check("a root's own lens_preloads follow the declared preloads",
+                  alpha.preloads == ["rules/a.md", "rules/b.md"], alpha.preloads)
+    finally:
+        lens.EXTRA_PRELOADS = saved
+
+
 def mandate_checks():
     """A template's `mandates:` header line maps the lens to catalog keys; the live registries declare them."""
     text = (
@@ -377,6 +402,7 @@ def main():
     check("the preamble keeps the shared sections", "Batch Sizing Rules" in preamble, preamble[-80:])
     check("a lens keeps its own subsections", "Reset Ordering" in lenses[-1].body() if lenses else False)
     preload_checks()
+    root_preload_checks()
     mandate_checks()
     registry_checks()
     unshipped_registry_checks()

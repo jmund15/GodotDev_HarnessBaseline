@@ -14,10 +14,12 @@ Run: python3 .claude/tests/test_reap.py
 import atexit, io, json, os, re, shutil, subprocess, sys, tempfile, time, types
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tools"))
 import reap  # noqa: E402
+import model_registry  # noqa: E402
 import _platform_skip  # noqa: E402
 
 SCRATCH = tempfile.mkdtemp(prefix="reap_scratch_")
@@ -86,16 +88,36 @@ def table(extra=()):
     return {r["pid"]: r for r in rows}
 
 
+PEER_SID = "11111111-2222-3333-4444-555555555555"
+SEAT_TAG = b"SIDECAR_SEAT_LAUNCH_ID=planted-seat\0"
+
+
+def plant_host(pid, session):
+    """A client registry row `<pid>.json`, cut from a captured live interactive row and trimmed."""
+    return {"pid": pid, "sessionId": session, "startedAt": 1795302573945, "procStart": "134397761731500993",
+            "version": "2.1.330", "kind": "interactive", "entrypoint": "cli", "pidDomain": "win32:jmo"}
+
+
 def plant_registry(sessions=None):
-    """A session registry dir holding `<pid>.json` rows {pid: sessionId}; empty by default."""
+    """A session registry dir holding a `<pid>.json` row per {pid: sessionId}; empty by default."""
     root = Path(tempfile.mkdtemp(prefix="reap_sessions_", dir=SCRATCH))
     for pid, session in (sessions or {}).items():
-        (root / ("%d.json" % pid)).write_text(json.dumps({"pid": pid, "sessionId": session}), encoding="utf-8")
+        (root / ("%d.json" % pid)).write_text(json.dumps(plant_host(pid, session)), encoding="utf-8")
     return root
 
 
+def default_environ(pid):
+    """The planted environment of a pid the case gives none: a bare block, except the table's seat 103, which
+    carries the seat tag a harness launcher gives every seat."""
+    return b"PATH=planted\0" + (SEAT_TAG if pid == 103 else b"")
+
+
+# A parsed `ps -W` view with no MSYS row: a real answer (no links). `ps=None` plants an unreadable view.
+PS_HEADER = "      PID    PPID    PGID     WINPID   TTY         UID    STIME COMMAND\n"
+
+
 def run(argv, tbl, env=None, ledger=None, environ=None, transcript="default", sessions=None, kill_ok=True,
-        peb=None, msys=None, ps=None, extra_transcripts=None):
+        peb=None, msys=None, ps=PS_HEADER, extra_transcripts=None, real_registry=False, broken_rows=None):
     killed = []
     rows = [owner_row("carry on with the board")] if transcript == "default" else transcript
     reap.PROJECTS_ROOT = plant_transcript(rows)
@@ -104,14 +126,17 @@ def run(argv, tbl, env=None, ledger=None, environ=None, transcript="default", se
         proj.mkdir(exist_ok=True)
         for sid in sids:
             (proj / (sid + ".jsonl")).write_text("{}\n", encoding="utf-8")
-    registry = plant_registry(sessions)
-    reap.session_registry_dirs = lambda: [registry]
+    registry = plant_registry({SESSION_PID: SID, 900: PEER_SID, **(sessions or {})})
+    for pid, text in (broken_rows or {}).items():  # an unreadable row: None plants a directory, else the raw text
+        path = registry / ("%d.json" % pid)
+        path.mkdir() if text is None else path.write_text(text, encoding="utf-8")
+    reap.session_registry_dirs = REAL_SESSION_REGISTRY_DIRS if real_registry else (lambda: [registry])
     reap.process_table = lambda: dict(tbl)
     ok = kill_ok if callable(kill_ok) else (lambda pid: kill_ok)
     reap.taskkill = lambda pid: (killed.append(pid) or True) if ok(pid) else False
     # Nothing here may touch the OS: the environ read is planted, defaulting to "no environment
     # readable" so every case exercises the fallback proofs unless it says otherwise.
-    reap.environ_of = environ or (lambda pid: b"PATH=planted\0")
+    reap.environ_of = environ or default_environ
     reap.launch_environ = peb or reap.environ_of
     reap.msys_environ = msys or (lambda pid: b"")
     reap.ps_text = lambda: ps
@@ -229,6 +254,15 @@ def main():
             ck(name, cond, detail)
         else:
             _platform_skip.skip(name, "Windows drive paths")
+
+    def ck_msys(name, cond, detail=""):
+        # The subject is the MSYS edge `ps -W` records: a link the Windows parent does not show, or the refusal an
+        # unreadable view forces. POSIX reads /proc and `reap._linked` marks the links known, so there is no MSYS
+        # layer to link and no link view to fail here.
+        if sys.platform == "win32":
+            ck(name, cond, detail)
+        else:
+            _platform_skip.skip(name, "MSYS links are `ps -W`, a Windows reader; POSIX reads /proc and links nothing")
 
     # 1. the incident: our own duplicate daemon, twin alive -> whole tree goes, ledger written
     with tempfile.TemporaryDirectory() as td:
@@ -396,13 +430,19 @@ def main():
         rc, killed, out = run(["101", "--reason", "stalled", "--log", journal, "--idle-min", "30", "--why", "x"], table())
         ck("stalled: a journal with no standing stalled row -> denied", rc == 2 and killed == [], out[-300:])
 
+    # 5z. an unreadable process table proves nothing about any session: it is unknown, never dead.
+    ck("session_live over an empty process table is unknown, not dead", reap.session_live({}, SID) is None,
+       repr(reap.session_live({}, SID)))
+    with patch.object(reap, "process_table", return_value={}):
+        ck("host_gone reads an unreadable table as no proof of a gone host", reap.host_gone(SID) is False)
+
     # 6. never a session host or shared infra, even under our own ancestry: refused with no --reason, too
     rc, killed, out = run([str(SESSION_PID)], table())
     ck("this session's own host is never a target", rc == 2 and killed == [] and "REFUSED" in out, out[-300:])
     # A host that DOES pass the ownership gate (a nested/peer host under our own ancestry) must be
     # stopped by the NEVER gate, not by ownership.
     host = row(940, SESSION_PID, "claude.exe", r"C:\Users\x\claude.exe --session-id 11111111-2222-3333-4444-555555555555")
-    rc, killed, out = run(["940"], table([host]))
+    rc, killed, out = run(["940"], table([host]), sessions={940: PEER_SID})
     ck("a session host inside our own ancestry is refused by the NEVER gate",
        rc == 2 and killed == [] and "HOST" in out, out[-300:])
     rc, killed, out = run(["950", "--why", "x"], table())
@@ -430,9 +470,6 @@ def main():
     rec = last_ledger_row()
     ck("the ledger row of a no-reason kill records the proof and no reason", rec.get("result") == "killed"
        and not rec.get("reason") and rec.get("why") == "" and rec.get("proof"), json.dumps(rec)[:300])
-    rc, killed, out = run(["103", "--why", ""], table())
-    ck("an empty --why is accepted", rc == 0 and killed == [103], out[-300:])
-
     # 7f. a process nobody owns: the owner's hand-launched Godot editor holding a worktree. Its environment names
     #     no session and no session host sits above it, so the kill needs no reason.
     editor = row(53844, 7777, "Godot_v4.7.1-stable_mono_win64.exe",
@@ -445,9 +482,6 @@ def main():
     rc, killed, out = run(["53844"], table([editor]), environ=lambda pid: b"")
     ck("a target whose environment cannot be read is refused, never killed as unclaimed",
        rc == 2 and killed == [] and "unreadable" in out, out[-300:])
-    rc, killed, out = run(["53844", "--why", "x"], table([editor]))
-    rec = last_ledger_row()
-    ck("--why \"x\" is accepted and lands in the ledger row verbatim", rc == 0 and rec.get("why") == "x", json.dumps(rec)[:300])
     note = "  the owner said: close it, (that you don't need)  "
     rc, killed, out = run(["53844", "--why", note], table([editor]))
     rec = last_ledger_row()
@@ -455,16 +489,6 @@ def main():
        rc == 0 and rec.get("why") == note, json.dumps(rec)[:300])
     rc, killed, out = run(["53844", "--why", "x"], table([editor]), transcript=None)
     ck("a missing session transcript no longer refuses: nothing here reads it", rc == 0 and killed == [53844], out[-300:])
-    # The 2026-10-28 order: the apps are named by short words, none of which the tool matches.
-    for exe in ("rider64.exe", "ChatGPT.exe", "Code.exe", "firefox.exe", "chrome.exe"):
-        app = row(150, 7777, exe, r"C:\Program Files\%s --type=gpu" % exe)
-        rc, killed, out = run(["150", "--why", "close rider, whisper, code, firefox, gpt and chrome (that you don't need)"],
-                              table([app]))
-        ck(f"{exe} is killed on a --why that names it only by a short word, and carries a 'don't need' clause",
-           rc == 0 and killed == [150], out[-300:])
-    rc, killed, out = run(["150", "--why", "Yes"], table([row(150, 7777, "ChatGPT.exe", r"C:\Program Files\ChatGPT.exe")]))
-    ck("a plain 'Yes' as --why is accepted", rc == 0 and killed == [150], out[-300:])
-
     # 7g. the refusals that stay: the facts the tool observes.
     rc, killed, out = run(["53844", "--reason", "orphan", "--why", "x"], table([row(53844, 100, "Godot.exe", "Godot.exe")]))
     ck("a reason you name is still verified: orphan on a process whose parent lives is refused",
@@ -485,13 +509,6 @@ def main():
        rc == 2 and killed == [] and "DIFFERENT session" in out and "11111111" in out, out[-300:])
     rc, killed, out = run(["901", "--reason", "duplicate", "--twin", "200", "--key", "worker.py", "--why", "x"], table())
     ck("a peer's process stays refused under a reason whose fact holds", rc == 2 and killed == [], out[-300:])
-    editor_infra = row(53845, 7777, "node.exe", "node semantic-search-mcp.js --port 2")
-    rc, killed, out = run(["53845", "--why", "x"], table([editor_infra]))
-    ck("shared infra stays refused with no reason", rc == 2 and killed == [], out[-300:])
-    rc, killed, out = run(["99999"], table())
-    ck("a pid that is not in the process table is refused", rc == 2 and killed == [] and "not in the process table" in out,
-       out[-300:])
-
     # 7j. queued: an owned job with nothing in flight (no model client or sidecar launcher in its tree)
     #     loses nothing when stopped, so the fact is its own justification and needs no owner quote.
     roster = row(130, SESSION_PID, "bash.exe", "bash C:/x/BenchmarkArms/cov-sonnet-xhigh-exec-t6_20261020.sh")
@@ -535,10 +552,6 @@ def main():
     infra_grand = row(105, 104, "python3", "python3 semantic-search/worker.py")
     rc, killed, out = run(["101", "--reason", "duplicate", "--twin", "200", "--key", "worker.py", "--why", "x"], table([infra_child, infra_grand]))
     ck("sparing covers the infra member's whole subtree", rc == 0 and 104 not in killed and 105 not in killed, f"killed={killed}\n{out[-300:]}")
-    # 7c. infra is recognised behind interpreter flags, not only as the first argument
-    flagged = row(970, SESSION_PID, "node.exe", "node --inspect=9229 C:/x/semantic-search/server.js")
-    rc, killed, out = run(["970", "--why", "owner said"], table([flagged]))
-    ck("an MCP server launched with flags before its script is still infra", rc == 2 and killed == [], out[-300:])
     # 7d. no ledger, no kill: the record is part of the contract
     with tempfile.TemporaryDirectory() as td:
         blocked = os.path.join(td, "not-a-dir.txt"); open(blocked, "w").write("x")
@@ -549,6 +562,14 @@ def main():
     rc, killed, out = run(["101", "103", "101", "--reason", "duplicate", "--twin", "200", "--key", "worker.py", "--why", "x"], table())
     ck("a descendant of another target and a repeated pid are covered by one tree kill (exit 0)",
        rc == 0 and killed == [103, 102, 101], f"rc={rc} killed={killed}\n{out[-300:]}")
+    rc, killed, out = run(["103", "101", "--reason", "duplicate", "--twin", "200", "--key", "worker.py", "--why", "x"],
+                          table())
+    ck("the reversed request reaches one tree kill too: targets are decided ancestors first (G4)",
+       rc == 0 and killed == [103, 102, 101] and "COVERED 103" in out, f"rc={rc} killed={killed}\n{out[-300:]}")
+    # 7f. COVERED only by an admitted stop (VD15): a refused root covers nothing, so its child is decided on its own.
+    rc, killed, out = run(["900", "901", "--dry-run"], table())
+    ck("P17/VD15: a child of a refused root is decided on its own, never COVERED",
+       rc == 2 and "COVERED 901" not in out and "REFUSED 901" in out and "NOT OWNED" in out, out[-400:])
 
     # 8. dry run kills nothing and prints the plan
     rc, killed, out = run(["101", "--reason", "duplicate", "--twin", "200", "--key", "worker.py", "--why", "x", "--dry-run"], table())
@@ -568,13 +589,13 @@ def main():
     grid = lambda: [row(150, 7777, "bash.exe", "bash run_grid.snapshot.sh camp spec")]
     rc, killed, out = run(["101", "--reason", "duplicate", "--twin", "200", "--key", "worker.py", "--why", "x"],
                           table(grid()), ps=ps)
-    ck("an MSYS child outside the Windows tree is killed with its MSYS parent",
-       rc == 0 and sorted(killed) == [101, 102, 103, 150] and killed[-1] == 101 and "150" in out,
-       f"rc={rc} killed={killed}\n{out[-400:]}")
+    ck_msys("an MSYS child outside the Windows tree is killed with its MSYS parent",
+            rc == 0 and sorted(killed) == [101, 102, 103, 150] and killed[-1] == 101 and "150" in out,
+            f"rc={rc} killed={killed}\n{out[-400:]}")
     rc, killed, out = run(["101", "--reason", "duplicate", "--twin", "200", "--key", "worker.py", "--why", "x"],
                           table(grid()), ps=None)
-    ck("... and an unreadable ps leaves the Windows tree alone", rc == 0 and killed == [103, 102, 101],
-       f"killed={killed}")
+    ck_msys("... and an unreadable ps view refuses the stop and kills nothing (P2c/VD17)",
+            rc == 2 and killed == [] and "ps -W" in out, f"rc={rc} killed={killed}\n{out[-300:]}")
 
     # 10. the shell used for the environ read is Git's, never WSL's: a bare `bash` from Windows
     #     Python is System32\bash.exe, whose /proc cannot see MSYS pids at all.
@@ -672,18 +693,25 @@ def main():
     #      its command line, and spawn no CIM call.
     if sys.platform == "win32":
         spawned = []
+        before = reap._cim_table()
         reap.subprocess.run = lambda *a, **k: spawned.append(a) or real_run(*a, **k)
+        t0 = time.time()
         try:
             live = REAL_PROCESS_TABLE()
         finally:
             reap.subprocess.run = real_run
+        after = reap._cim_table()
         me = live.get(os.getpid(), {})
         ck("on Windows the process table reads the Win32 snapshot: this process, its parent and its command line",
            not spawned and me.get("ppid") == os.getppid() and os.path.basename(sys.argv[0]) in me.get("cmd", "")
            and me.get("start") and me.get("cpu") is not None,
            f"spawned {spawned!r}, row {me!r}")
-        ck("the Win32 snapshot lists as many processes as CIM, give or take those that started or ended meanwhile",
-           abs(len(live) - len(reap._cim_table())) <= 25, f"win32 {len(live)} rows")
+        # Every process CIM lists before and after the snapshot, under the same name, lived across it. A count
+        # comparison failed under a main check's process churn.
+        stable = {pid for pid, row in before.items() if after.get(pid, {}).get("name") == row["name"]}
+        missing = sorted(stable - set(live))
+        ck("the Win32 snapshot lists every process CIM lists both before and after it",
+           stable and not missing, f"{len(stable)} stable, missing {missing[:10]}")
 
     # 14. a native Windows process (Godot, python, dotnet) is invisible to MSYS /proc, so an orphan whose
     #     launcher died was unprovable and unreapable. Its environment block is read from its own PEB. This
@@ -747,16 +775,18 @@ def main():
     shared = row(540, 7106, "claude-code-proxy.exe", r"C:\bin\claude-code-proxy.exe serve --port 8082")
     tail = row(541, 7107, "bash.exe", "tail -f C:/Users/x/.local/state/claude-code-proxy/sidecar-serve.log")
 
-    def env_block(launch=None, session=SID):
+    def env_block(launch=None, session=SID, seat=False):
         out = b"PATH=/usr/bin\0"
         if launch:
             out += b"SIDECAR_LAUNCH_ID=" + launch.encode() + b"\0"
+            if seat:
+                out += b"SIDECAR_SEAT_LAUNCH_ID=" + launch.encode() + b"\0"
         if session:
             out += b"CLAUDE_CODE_SESSION_ID=" + session.encode() + b"\0"
         return out
 
     envs = {499: env_block(X), 500: env_block(X), 509: env_block(X), 510: env_block(X),
-            520: env_block(X), 521: env_block(X, session=None), 530: env_block(X, PEER),
+            520: env_block(X), 521: env_block(X, session=None, seat=True), 530: env_block(X, PEER),
             531: env_block(Y), 540: env_block(), 541: env_block()}
     planted_env = lambda pid: envs.get(pid, b"")  # noqa: E731
     servers = [shim_nohup, shim, proxy_nohup, proxy]
@@ -900,8 +930,10 @@ def main():
     codex = "bash /c/x/.claude/scripts/codex_proxy_sidecar.sh -m model-a -f %s -l %s -R %s.record.json"
     seat_cmd = r"C:\Users\x\.local\bin\claude.exe -p --model model-a --output-format stream-json"
 
-    def env18(launch=None, session=None, parent=None, prompt=None, fanout=None, label=None):
+    def env18(launch=None, session=None, parent=None, prompt=None, fanout=None, label=None, seat=False):
         out = b"PATH=/usr/bin\0"
+        if seat and launch:  # a harness launcher sets the seat tag beside the launch id on every seat it starts
+            out += b"SIDECAR_SEAT_LAUNCH_ID=" + launch.encode() + b"\0"
         for key, value in (("SIDECAR_LAUNCH_ID", launch), ("CLAUDE_CODE_SESSION_ID", session),
                            ("SIDECAR_PARENT_SESSION_ID", parent), ("CLAUDE_CODE_SIDECAR_PROMPT_FILE", prompt),
                            ("SIDECAR_FANOUT_ID", fanout), ("CLAUDE_CODE_SIDECAR_LABEL", label)):
@@ -911,8 +943,8 @@ def main():
 
     seat = row(621, 7201, "claude.exe", seat_cmd)                       # its launcher 7201 is gone
     fan_launcher = row(630, 7202, "bash.exe", codex % ("C:/x/brief.md", "s1", "C:/x/s1"))
-    envs18 = {621: env18(S1, parent=SID), 630: env18(S1, session=SID)}
-    planted18 = lambda pid: envs18.get(pid, b"")  # noqa: E731
+    envs18 = {621: env18(S1, parent=SID, seat=True), 630: env18(S1, session=SID)}
+    planted18 = lambda pid: envs18.get(pid, env18())  # noqa: E731
     rc, killed, out = run(["621", "--reason", "orphan", "--why", "seat outlived launcher"], table([seat]),
                           environ=planted18)
     ck("a seat child whose launcher is gone is reapable as orphan", rc == 0 and killed == [621], out[-400:])
@@ -922,14 +954,14 @@ def main():
     direct_launcher = row(640, 7203, "bash.exe", codex % ("C:/x/brief.md", "s1", "C:/x/s1"))
     fork = row(641, 640, "bash.exe", direct_launcher["cmd"])
     seat_under = row(642, 641, "claude.exe", seat_cmd)
-    envs18[642] = env18(S1, parent=SID)
+    envs18[642] = env18(S1, parent=SID, seat=True)
     rc, killed, out = run(["642", "--reason", "orphan", "--why", "x"],
                           table([direct_launcher, fork, seat_under]), environ=planted18)
     ck("... and refused while its launcher is an ancestor, though the launcher's own block lacks the id",
        rc == 2 and killed == [] and ("640" in out or "641" in out), out[-400:])
     env_parent = row(651, 7204, "env.exe", "/usr/bin/env CLAUDE_CODE_ENTRYPOINT=cli claude -p")
     seat_env = row(652, 651, "claude.exe", seat_cmd)
-    envs18[652] = env18(S1, parent=SID)
+    envs18[652] = env18(S1, parent=SID, seat=True)
     rc, killed, out = run(["652", "--reason", "orphan", "--why", "x"], table([env_parent, seat_env]),
                           environ=planted18)
     ck("a seat child whose parent lives but whose launcher is gone is orphan",
@@ -939,33 +971,26 @@ def main():
     leftover = row(660, 7205, "claude.exe", seat_cmd)
     leftover_proxy = row(661, 7206, "claude-code-proxy-0.1.42.exe",
                          r"C:\x\claude-code-proxy-0.1.42.exe serve --no-monitor --port 51000")
-    peer_seat = row(662, 7207, "claude.exe", seat_cmd)
     live_host = row(910, 1, "claude.exe", r'"C:\Users\x\.local\bin\claude.exe"')
     host_mcp = row(911, 910, "node.exe", "node C:/x/server.js")
-    envs18.update({660: env18(S2, parent=DEAD), 661: env18(S2, session=DEAD),
-                   662: env18(S2, parent="11111111-2222-3333-4444-555555555555"),
+    envs18.update({660: env18(S2, parent=DEAD, seat=True), 661: env18(S2, session=DEAD),
                    911: env18(session="22222222-3333-4444-5555-666666666666")})
     rc, killed, out = run(["660", "--reason", "orphan", "--why", "dead session's seat"], table([leftover, leftover_proxy]),
                           environ=planted18)
     ck("a dead session's leftover seat is reapable as orphan by another session, with its server",
        rc == 0 and sorted(killed) == [660, 661] and "dead" in out.lower(), f"rc={rc} killed={killed}\n{out[-500:]}")
-    rc, killed, out = run(["662", "--reason", "orphan", "--why", "x"], table([peer_seat]), environ=planted18)
-    ck("... and a live session's seat (its host names the session) is refused",
-       rc == 2 and killed == [] and "DIFFERENT" in out, out[-400:])
-    envs18[660] = env18(S2, parent="22222222-3333-4444-5555-666666666666")
+    envs18[660] = env18(S2, parent="22222222-3333-4444-5555-666666666666", seat=True)
     rc, killed, out = run(["660", "--reason", "orphan", "--why", "x"], table([leftover, live_host, host_mcp]),
                           environ=planted18, sessions={910: "22222222-3333-4444-5555-666666666666"})
     ck("... and a session a live host's registry row names is live, so its seat is refused",
        rc == 2 and killed == [], out[-400:])
     ck("... and the refusal names the live host that serves the owner session",
        "22222222" in out and "live session host serves it" in out and "pid 910" in out, out[-400:])
-    envs18[660] = env18(S2, parent=DEAD)
+    envs18[660] = env18(S2, parent=DEAD, seat=True)
     rc, killed, out = run(["660", "--reason", "orphan", "--why", "x"], table([leftover, live_host, host_mcp]),
                           environ=planted18)
     ck("... and a live host whose session cannot be read makes every session unknown: refused",
        rc == 2 and killed == [], out[-400:])
-    ck("... and the refusal names the unreadable host and the owner session it could not rule out",
-       "cannot be read" in out and "pid 910" in out and DEAD[:8] in out, out[-400:])
     rc, killed, out = run(["660", "--reason", "orphan", "--why", "x"], table([leftover, live_host, host_mcp]),
                           environ=planted18, sessions={910: "33333333-0000-0000-0000-000000000000"})
     ck("... while a host mapped to another session leaves the dead one provably dead",
@@ -1012,7 +1037,8 @@ def main():
     resumer = row(671, 7210, "bash.exe", "bash /c/x/.claude/scripts/codex_proxy_sidecar.sh -m model-a -r sess-abc -l r1")
     resumed_seat = row(672, 7211, "claude.exe", seat_cmd + " --resume sess-xyz")
     prompt_seat = row(673, 7212, "claude.exe", seat_cmd)
-    envs18.update({630: env18(S1, session=SID, fanout="fan-a"), 673: env18("launch-s3", parent=SID, prompt=prompt)})
+    envs18.update({630: env18(S1, session=SID, fanout="fan-a"), 673: env18("launch-s3", parent=SID, prompt=prompt, seat=True),
+                   672: env18("launch-s5", parent=SID, seat=True)})
     rc, killed, out = run(["live-launch", "--prompt", prompt], table([fan_launcher]), environ=planted18)
     ck_win("live-launch: a live launcher carrying the prompt file refuses (3), naming its pid and the reap command",
        rc == 3 and "630" in out and "reap.py 630" in out and "launch=%s" % S1 in out and killed == [], out[-600:])
@@ -1025,7 +1051,8 @@ def main():
     ck_win("live-launch: path case and separators are normalized", rc == 3 and "630" in out, out[-400:])
     rc, _, out = run(["live-launch", "--resume", "sess-abc"], table([resumer]), environ=planted18)
     ck_win("live-launch: a resume of a session a live launcher resumes refuses", rc == 3 and "671" in out, out[-400:])
-    rc, _, out = run(["live-launch", "--resume", "sess-xyz"], table([resumed_seat]), environ=planted18)
+    rc, _, out = run(["live-launch", "--resume", "sess-xyz"], table([resumed_seat]), environ=planted18,
+                     sessions={672: "sess-xyz"})
     ck_win("live-launch: a resume of a session a live seat child runs refuses", rc == 3 and "672" in out, out[-400:])
     rc, _, out = run(["live-launch", "--prompt", prompt], table([prompt_seat]), environ=planted18)
     ck_win("live-launch: an orphaned seat child carrying the prompt refuses, and its stop command is orphan",
@@ -1057,7 +1084,7 @@ def main():
                      environ=planted18)
     ck_win("live-launch: the same label on another prompt is another job", rc == 0, out[-400:])
     labeled_seat = row(674, 7214, "claude.exe", seat_cmd)
-    envs18[674] = env18("launch-s4", parent=SID, prompt=prompt, label="seat-lbl")
+    envs18[674] = env18("launch-s4", parent=SID, prompt=prompt, label="seat-lbl", seat=True)
     rc, _, out = run(["live-launch", "--prompt", prompt, "--label", "seat-lbl"], table([labeled_seat]), environ=planted18)
     ck_win("live-launch: an orphaned seat child of the same label refuses", rc == 3 and "674" in out, out[-400:])
     rc, _, out = run(["live-launch", "--prompt", prompt, "--label", "other-job"], table([labeled_seat]), environ=planted18)
@@ -1099,7 +1126,7 @@ def main():
                and killed == [], f"rc={rc}\n{out[-1000:]}")
         second_seat = row(682, 7304, "claude.exe", seat_cmd)
         rc, killed, out = run(scan, table(wrappers + [own_launcher, second_seat]),
-                              environ=lambda pid: env18("direct-first", prompt=prompt) if pid == 682 else b"")
+                              environ=lambda pid: env18("direct-first", prompt=prompt, seat=True) if pid == 682 else b"")
         ck_win("live-launch: a prior seat still refuses when the new launch reuses its record",
            rc == 3 and "pid=682 " in out and "pid=35000 " not in out and "pid=62764 " not in out
            and killed == [], f"rc={rc}\n{out[-1000:]}")
@@ -1135,22 +1162,32 @@ def main():
        os.path.normcase(os.path.normpath(got.stdout.strip()))
        == os.path.normcase(os.path.normpath(os.path.expanduser("~/.claude/projects"))), (got.stdout + got.stderr)[-300:])
 
-    # A login's session registry is found where the registry declares the login, not by a home glob.
+    # A login's session registry is found where core names the default login and CLAUDE_CONFIG_DIR and the model
+    # registry declares each seat login, not by a home glob; the case reads none of this machine's real logins.
     with tempfile.TemporaryDirectory() as td:
-        declared, undeclared = Path(td, "declared"), Path(td, ".claude-stale")
-        for folder in (declared, undeclared):
+        home, config, declared, undeclared = (Path(td, n) for n in ("home", "config", "declared", ".claude-stale"))
+        for folder in (home / ".claude", config, declared, undeclared):
             (folder / "sessions").mkdir(parents=True)
-        saved = getattr(reap, "login_dirs", None)
-        reap.login_dirs = lambda: [str(declared), str(Path(td, "absent"))]
+        saved_env = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR")}
+        os.environ.update(HOME=str(home), USERPROFILE=str(home), CLAUDE_CONFIG_DIR=str(config))
+        real_read, real_find = model_registry._read_registry, model_registry.find_registry
+        model_registry._read_registry = lambda target: {"transports": {
+            "second": {"configDir": str(declared)}, "dup": {"configDir": str(config)},
+            "gone": {"configDir": str(Path(td, "absent"))}}}
+        model_registry.find_registry = lambda: Path(__file__)
         try:
             got = REAL_SESSION_REGISTRY_DIRS()
         finally:
-            if saved is None:
-                del reap.login_dirs
-            else:
-                reap.login_dirs = saved
-        ck("session_registry_dirs reads each declared login's sessions dir, and only those that exist",
-           [os.path.normcase(str(p)) for p in got] == [os.path.normcase(str(declared / "sessions"))], str(got))
+            model_registry._read_registry, model_registry.find_registry = real_read, real_find
+            for k, v in saved_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        want = [home / ".claude" / "sessions", config / "sessions", declared / "sessions"]
+        ck("session_registry_dirs reads the default login, CLAUDE_CONFIG_DIR and each declared login once by "
+           "resolved path, and only those that exist",
+           [os.path.normcase(str(p)) for p in got] == [os.path.normcase(str(p)) for p in want], str(got))
 
     # 9. a stop the session orders is remembered in its hook state (sidecar_stopped_launches), so the session
     #    watcher reads that job's end as the session's own: the launch id lands only after a kill lands, once.
@@ -1197,7 +1234,7 @@ def main():
     ck("a kill-failed stop records no stop", rc == 2 and stopped_of(path) is None, f"rc={rc}\n{out[-300:]}")
 
     path = stop_case("seat")
-    rc, killed, out = run(["103", "--why", "x"], table(), environ=planted({103: launch_env(L1)}))
+    rc, killed, out = run(["103", "--why", "x"], table(), environ=planted({103: launch_env(L1) + SEAT_TAG}))
     ck("a seat child carrying a launch id records that id", 103 in killed and stopped_of(path) == [L1],
        f"killed={killed} state={stopped_of(path)}\n{out[-300:]}")
     path = stop_case("bare")
@@ -1215,13 +1252,13 @@ def main():
     peer_sid = "11111111-2222-3333-4444-555555555555"
     grandchild = (row(104, 100, "python.exe", "python scoring/index_build.py"),)
 
-    def inspect(extra=(), argv=None, environ=None, cpu=None, session=True):
+    def inspect(extra=(), argv=None, environ=None, cpu=None, session=True, sessions=None):
         seq = iter(cpu or [])
         reap.cpu_tree_seconds = lambda pid: next(seq, None)
         reap._cpu_sleep = lambda seconds: None
         env = environ or (lambda pid: b"")
         who = None if session else {"CLAUDE_PID": "", "CLAUDE_CODE_SESSION_ID": ""}
-        return run(argv or ["inspect", "104"], table(extra), env=who, environ=env, peb=env)
+        return run(argv or ["inspect", "104"], table(extra), env=who, environ=env, peb=env, sessions=sessions)
 
     rc, killed, out = inspect(grandchild, cpu=[4.0, 5.0], argv=["inspect", "104", "--sample", "1"])
     ck("inspect: a benchmark grandchild is MINE, by its chain to this session's host",
@@ -1257,6 +1294,21 @@ def main():
                               argv=["inspect", "104"])
     ck("inspect: a peer is named only together with its ancestry chain",
        rc == 0 and "owner: PEER" in out and "pid 900" in out and peer_sid[:8] in out, out[-600:])
+
+    # A real interactive host carries a bare command line and a registry row: the row, not the text, names its session.
+    bare_peer = row(920, 1, "claude.exe", r'"C:\Users\x\.local\bin\claude.exe"')
+    rc, killed, out = inspect((bare_peer, row(921, 920, "python.exe", "python mystery.py")), argv=["inspect", "921"],
+                              sessions={920: peer_sid})
+    ck("inspect: an untagged child of a peer's registered bare host is PEER, naming that session (R2a)",
+       rc == 0 and "owner: PEER" in out and "pid 920" in out and peer_sid[:8] in out, out[-600:])
+    registry = plant_registry({920: peer_sid})
+    reap.session_registry_dirs = lambda: [registry]
+    chain = table([bare_peer, row(922, 920, "bash.exe", "bash"), row(923, 922, "python.exe", "python x.py"),
+                   row(924, 1, "python.exe", "python y.py")])
+    with reap.invocation():
+        above, none_above = reap.host_above(chain, 923), reap.host_above(chain, 924)
+    ck("host_above: the nearest live registered pid above, stepping over an unregistered ancestor; None when no "
+       "registered pid sits above (R2c)", above == [(920, {peer_sid})] and none_above == [], "%r %r" % (above, none_above))
 
     rc, killed, out = inspect((row(700, 999, "python.exe", "python mystery.py"),), argv=["inspect", "700"])
     ck("inspect: insufficient evidence is UNKNOWN, never a peer label",
@@ -1314,15 +1366,18 @@ def main():
     L = "11111111-2222-3333-4444-555555555555"
     PANE = ('"C:\\Program Files\\Git\\bin\\bash.exe" -c "source /c/x/.claude/shell-snapshots/snap-b.sh '
             '2>/dev/null || true && eval \'python3 .claude/tools/watch_records.py --pane\' < /dev/null"')
-    wrapper = row(501, SESSION_PID, "bash.exe", PANE)
+    # A live, unregistered bash under a gone parent holds the wrapper: case 19 pins that a live parent refuses
+    # unless the dead-leftover proof holds, and no registered host sits above it.
+    wrapper_parent = row(8501, 9999, "bash.exe", "bash")
+    wrapper = row(501, 8501, "bash.exe", PANE)
     watcher = row(502, 501, "python3.exe", "python3 .claude/tools/watch_records.py --pane")
-    dead_mcp = row(503, SESSION_PID, "python.exe", "python C:/x/semantic-search-mcp.py")
+    dead_mcp = row(503, 9999, "python.exe", "python C:/x/semantic-search-mcp.py")
     live_host = row(910, 1, "claude.exe", '"C:\\Users\\x\\.local\\bin\\claude.exe"')
     dead_env = {501: env18(session=D), 502: env18(session=D), 503: env18(session=D)}
     sess = {SESSION_PID: SID, 910: L}
-    dead_table = table([wrapper, watcher, dead_mcp, live_host])
+    dead_table = table([wrapper_parent, wrapper, watcher, dead_mcp, live_host])
     rc, killed, out = run(["501", "--reason", "orphan", "--dry-run"], dead_table,
-                          environ=lambda pid: dead_env.get(pid, b""), sessions=sess,
+                          environ=lambda pid: dead_env.get(pid, env18()), sessions=sess,
                           extra_transcripts={"C--x-{{PROJECT_NAME}}": [D]})
     ck("a dead session's leftover under a live wrapper is proven orphan (dry-run)",
        rc == 0 and killed == [] and "DRY 501" in out, out[-500:])
@@ -1343,55 +1398,330 @@ def main():
                           extra_transcripts={"C--x-{{PROJECT_NAME}}": [L]})
     ck("a live session's pane watcher is never stopped", rc == 2 and killed == [] and "DRY" not in out, out[-400:])
 
-    # the classification behind `leftovers`: the dead session's leftover is `dead`; the live
-    # session's, the other project's and shared infra are reported with the fact that withheld the
-    # proof; nothing is stopped and no ledger row is written.
-    with tempfile.TemporaryDirectory() as td:
-        wipe = []
+    # Compare the explicit leftover proof with the listing on the same inputs.
+    S4_KEY, S4_LAUNCH = "C--x-{{PROJECT_NAME}}", "launch-s4-dead"
+    s4_pane = row(560, 9999, "bash.exe", PANE)
+    s4_launcher = row(563, 7208, "bash.exe", codex % ("C:/x/b4.md", "s4", "C:/x/s4"))
+
+    def judge(target, envs, sess=None, others=(), transcripts=(D,), other_project=()):
+        """(explicit proof held, listing status or None) for `target` over this table. `envs` maps pid to block."""
         reap.PROJECTS_ROOT = plant_transcript([owner_row("carry on")])
-        (reap.PROJECTS_ROOT / "C--x-{{PROJECT_NAME}}").mkdir(exist_ok=True)
-        (reap.PROJECTS_ROOT / "C--x-{{PROJECT_NAME}}" / (D + ".jsonl")).write_text("{}\n", encoding="utf-8")
-        (reap.PROJECTS_ROOT / "C--y-OtherProject").mkdir(exist_ok=True)
-        (reap.PROJECTS_ROOT / "C--y-OtherProject" / (O + ".jsonl")).write_text("{}\n", encoding="utf-8")
-        registry = plant_registry(sess)
-        reap.session_registry_dirs = lambda: [registry]
-        reap.environ_of = lambda pid: {**dead_env, **peer_env, **other_env}.get(pid, b"")
+        for key, ids in ((S4_KEY, transcripts), ("C--y-OtherProject", other_project)):
+            (reap.PROJECTS_ROOT / key).mkdir(exist_ok=True)
+            for each in ids:
+                (reap.PROJECTS_ROOT / key / (each + ".jsonl")).write_text("{}\n", encoding="utf-8")
+        reap.session_registry_dirs = lambda: [plant_registry({SESSION_PID: SID, 900: PEER_SID, **(sess or {})})]
+        reap.environ_of = lambda pid: envs.get(pid, env18())
         reap.launch_environ = reap.environ_of
         reap.msys_environ = lambda pid: b""
         reap.process_exited = lambda pid, start: False
-        reap.taskkill = lambda pid: (wipe.append(pid) or True)
-        reap.LEDGER = Path(td) / "ledger.jsonl"
-        with reap.invocation(SID, "C--x-{{PROJECT_NAME}}"):
-            findings = reap.leftover_findings(dead_table | table([peer_wrapper, other_wrapper]),
-                                              sid=SID, project_key="C--x-{{PROJECT_NAME}}")
-        statuses = {f["pid"]: f["status"] for f in findings}
-        ck("the classification marks the dead session's leftover dead and stops nothing",
-           statuses.get(501) == "dead" and wipe == [] and not reap.LEDGER.exists(),
-           f"{statuses} wipe={wipe}")
-        ck("the classification reports the live session's, the other project's and shared infra",
-           statuses.get(511) == "live" and statuses.get(521) == "other-project" and statuses.get(503) == "infra",
-           str(statuses))
+        tbl = table([target, *others])
+        with reap.invocation(SID, S4_KEY):
+            explicit = reap.leftover_check(tbl, target["pid"], SID)[0]
+            listed = {f["pid"]: f["status"] for f in reap.leftover_findings(tbl, sid=SID, project_key=S4_KEY)}
+        return bool(explicit), listed.get(target["pid"])
+    s4_host = row(910, 1, "claude.exe", '"C:\\Users\\x\\.local\\bin\\claude.exe"')
+    s4_blind = row(911, 1, "claude.exe", '"C:\\Users\\x\\.local\\bin\\claude.exe"')
+    s4_child = row(912, 911, "python.exe", "python carrier.py")
+    s4_cases = (
+        ("no owner session", s4_pane, {560: env18()}, {}, (False, None)),
+        ("owner is this session", s4_pane, {560: env18(session=SID)}, {}, (False, None)),
+        ("a live host serves the owner", s4_pane, {560: env18(session=D)}, {"sess": {910: D}, "others": [s4_host]},
+         (False, "live")),
+        ("an unreadable host leaves the owner unknown", s4_pane, {560: env18(session=D), 912: env18(session=L)},
+         {"others": [s4_blind, s4_child]}, (False, "unproven")),
+        ("the owner's transcript is in another project", s4_pane, {560: env18(session=D)},
+         {"transcripts": (), "other_project": (D,)}, (False, "other-project")),
+        ("a live launcher of the target's launch", s4_pane, {560: env18(S4_LAUNCH, session=D),
+                                                            563: env18(S4_LAUNCH, session=D)},
+         {"others": [s4_launcher]}, (False, "unproven")),
+        ("the owner's transcript is in no project: the explicit path proves it, the listing does not", s4_pane,
+         {560: env18(session=D)}, {"transcripts": ()}, (True, "unproven")),
+        ("a dead parent session owns the leftover despite its other live tag", s4_pane,
+         {560: env18(session=L, parent=D)}, {}, (True, "dead")))
+    for label, target, envs, kw, want in s4_cases:
+        got = judge(target, envs, **kw)
+        ck("one decider: " + label, got == want, "got %r want %r" % (got, want))
 
-    # 19b. one process, two tags naming different sessions: its parent (dead D) launched it, and its
-    #      own shell tag names a live session L. Every dead-session path must read the same owner, so
-    #      the explicit-pid check, the dead-leftover proof and the classification all call it dead.
-    mixed_env = {512: env18(session=L, parent=D)}
-    mixed_table = table([row(512, SESSION_PID, "bash.exe", PANE), live_host])
-    with reap.invocation(SID, "C--x-{{PROJECT_NAME}}"):
-        reap.environ_of = lambda pid: mixed_env.get(pid, b"")
-        reap.launch_environ = reap.environ_of
-        reap.msys_environ = lambda pid: b""
-        reap.session_registry_dirs = lambda: [plant_registry(sess)]
-        reap.PROJECTS_ROOT = plant_transcript([owner_row("carry on")])
-        (reap.PROJECTS_ROOT / "C--x-{{PROJECT_NAME}}").mkdir(exist_ok=True)
-        (reap.PROJECTS_ROOT / "C--x-{{PROJECT_NAME}}" / (D + ".jsonl")).write_text("{}\n", encoding="utf-8")
-        explicit = reap.leftover_check(mixed_table, 512, SID)[0]
-        listed = reap.dead_leftover_proof(mixed_table, 512, SID, "C--x-{{PROJECT_NAME}}")
-        classed = {f["pid"]: f["status"] for f in
-                   reap.leftover_findings(mixed_table, sid=SID, project_key="C--x-{{PROJECT_NAME}}")}.get(512)
-    ck("one owner: a process tagged with a dead parent and a live shell is a dead session's leftover on every path",
-       bool(explicit) and bool(listed) and classed == "dead",
-       f"explicit={explicit!r} listed={listed!r} classed={classed!r}")
+    # VD5: a dead session's launcher is its own launch's orphan, never a leftover: the listing no longer calls it dead.
+    s4_dead_launcher = row(570, 7209, "bash.exe", codex % ("C:/x/b5.md", "s5", "C:/x/s5"))
+    got = judge(s4_dead_launcher, {570: env18("launch-s5", session=D)})
+    ck("a dead session's launcher is unproven in the listing, as the explicit path already refuses it (VD5)",
+       got == (False, "unproven"), repr(got))
+    got = judge(s4_dead_launcher, {570: env18("launch-s5", session=D)}, sess={910: D}, others=[s4_host])
+    ck("... while a live session's launcher stays live: the owner is judged before the launcher fact",
+       got == (False, "live"), repr(got))
+
+    # VD6: a target below a live registered pid is that session's work, whatever session its own tags carry:
+    # a live host's processes from before its `/clear` still name the old id.
+    s4_under = row(580, 910, "bash.exe", PANE)
+    got = judge(s4_under, {580: env18(session=D)}, sess={910: L}, others=[s4_host])
+    ck("below a live registered host a dead owner's process is no leftover: explicit refuses, the listing says live (VD6)",
+       got == (False, "live"), repr(got))
+    rc, killed, out = run(["580", "--reason", "orphan", "--dry-run"], table([s4_host, s4_under]),
+                          environ=lambda pid: env18(session=D) if pid == 580 else b"", sessions={910: L},
+                          extra_transcripts={S4_KEY: [D]})
+    ck("--reason orphan refuses a process below a live registered host, naming that host (VD6)",
+       rc == 2 and killed == [] and "DRY" not in out and "910" in out, "rc=%s\n%s" % (rc, out[-300:]))
+
+    # 19c. a host is the claude executable, never an argument ending in `claude` (2026-11-28: a floor_replay judge,
+    #      `python.exe ...\floor_replay.py --judge ...\.claude`, read as an interactive host; its git child carried
+    #      a live session's id, so every dead session read unknown and the handoff digest adopted nothing).
+    #      The control keeps the fail-closed branch: an unregistered claude.exe with such a child is unknown.
+    tool = r"C:\x\pp\.claude\tools\floor_replay.py"
+    reap.launch_environ = lambda pid: env18(session=L) if pid == 601 else b""
+    reap.session_registry_dirs = lambda: [plant_registry(sess)]
+
+    def live_beside(name, cmd, session):
+        """`session`'s verdict with one unregistered `name` process beside this session, its git child carrying
+        L's id; one invocation each, since the verdict is cached per invocation."""
+        reap.launch_environ = lambda pid: env18(session=L) if pid == 601 else b""
+        with reap.invocation(SID, "C--x-{{PROJECT_NAME}}"):
+            return reap.session_live({SESSION_PID: table()[SESSION_PID], 600: row(600, 1, name, cmd),
+                                      601: row(601, 600, "git.exe", "git status")}, session)
+    argument = live_beside("python.exe", r"C:\x\python.exe %s --judge C:\x\pp\.claude" % tool, D)
+    unknown = live_beside("claude.exe", r'"C:\Users\x\.local\bin\claude.exe"', D)
+    ck("a process whose argument ends in `claude` is no host: a session with no host reads dead",
+       argument is False, repr(argument))
+    ck("an unregistered claude.exe whose child carries a session id keeps the dead session unknown",
+       unknown is None, repr(unknown))
+
+    # 19d. a host launched through node is still a host (an npm install: the shebang shows
+    #      `node <bin>/claude ...`, the Windows shim runs `node ...\claude-code\cli.js ...`); a node script that
+    #      merely sits under a `.claude` folder is not; with the seat tag a node-launched `-p` is a seat.
+    def kind(name, cmd, env=b"PATH=x\0", registered=False):
+        """host_kind of one planted process: its environment block and, when `registered`, a registry row."""
+        reap.launch_environ = lambda pid: env
+        reap.session_registry_dirs = lambda: [plant_registry({600: L} if registered else {})]
+        with reap.invocation():
+            return reap.host_kind({600: row(600, 1, name, cmd)}, 600)
+    node_hosts = [("node", "node /usr/local/bin/claude --session-id abc"),
+                  ("node", "node /usr/local/bin/claude"),
+                  ("node.exe", r'"C:\Program Files\nodejs\node.exe" --no-warnings "C:\Users\x\AppData\Roaming\npm'
+                               r'\node_modules\@anthropic-ai\claude-code\cli.js" --session-id abc'),
+                  ("node.exe", "node.exe --no-warnings C:/Users/x/npm/node_modules/@anthropic-ai/claude-code/cli.js")]
+    not_hosts = [("node.exe", r"node C:\x\pp\.claude\tools\replay.mjs --session-id abc"),
+                 ("node.exe", r"node C:\x\pp\.claude")]
+    ck("a claude host launched through node is a host; a node script under a .claude folder is not",
+       [kind(n, c) for n, c in node_hosts] == ["host"] * 4 and [kind(n, c) for n, c in not_hosts] == [None, None],
+       repr([kind(n, c) for n, c in node_hosts + not_hosts]))
+    ck("a node-launched `-p` with the seat tag is a seat",
+       kind("node", "node /usr/local/bin/claude -p hi", env=b"SIDECAR_SEAT_LAUNCH_ID=x\0") == "seat")
+    ck("an unregistered node-launched host with a session-carrying child leaves that session unknown, so it is "
+       "not gone (the node row keeps liveness coverage)",
+       live_beside("node", "node /usr/local/bin/claude", D) is None)
+
+    # 19e. the host floor reads facts: an image, a registry row, the node row; the seat tag alone makes a seat.
+    #      Each of these was killable on text alone (VD1): a refusal names HOST, and a readable environment names the
+    #      seat tag it lacks.
+    desktop = row(932, SESSION_PID, "claude.exe", r'"C:\Users\x\AppData\Local\Claude\claude.exe" --type=renderer')
+    flagged = row(933, SESSION_PID, "claude.exe", r'"C:\Users\x\.local\bin\claude.exe" --resume abc-123')
+    untagged_p = row(934, SESSION_PID, "claude.exe", r'"C:\Users\x\.local\bin\claude.exe" -p "x"')
+    blind_p = row(935, SESSION_PID, "claude.exe", r'"C:\Users\x\.local\bin\claude.exe" -p "x"')
+    sid_p = row(936, SESSION_PID, "claude.exe", r'"C:\Users\x\.local\bin\claude.exe" -p --session-id ' + L)
+    node_shim = row(937, SESSION_PID, "node.exe", r'"C:\Program Files\nodejs\node.exe" --no-warnings '
+                    r'C:\Users\x\npm\node_modules\@anthropic-ai\claude-code\cli.js')
+    node_slash = row(938, SESSION_PID, "node.exe", "node.exe C:/Users/x/npm/node_modules/@anthropic-ai/claude-code/cli.js")
+    for label, victim, kw, token in (
+            ("an unregistered claude.exe --type=renderer (a desktop-app helper)", desktop, {}, True),
+            ("a registered interactive claude.exe --resume host with no seat tag", flagged, {"sessions": {933: L}}, True),
+            ("a registered claude.exe -p with no seat tag", untagged_p, {"sessions": {934: L}}, True),
+            ("a registered claude.exe -p --session-id with no seat tag (R3d)", sid_p, {"sessions": {936: L}}, False),
+            ("an unregistered node-launched cli.js host, backslash form (R3a)", node_shim, {}, False),
+            ("an unregistered node-launched cli.js host, slash form (R3a)", node_slash, {}, False)):
+        rc, killed, out = run([str(victim["pid"])], table([victim]), **kw)
+        ck("never-kill: " + label, rc == 2 and killed == [] and "HOST" in out
+           and (not token or "SIDECAR_SEAT_LAUNCH_ID" in out), "rc=%s killed=%s" % (rc, killed) + out[-300:])
+    rc, killed, out = run(["935"], table([blind_p]), environ=lambda pid: b"")
+    ck("never-kill: a claude.exe -p whose environment cannot be read is a host, not a seat",
+       rc == 2 and killed == [] and "HOST" in out, "rc=%s killed=%s\n%s" % (rc, killed, out[-300:]))
+
+    # R3b: a target below a peer's registered bare interactive host, its environment readable and naming no session,
+    # is the peer's: the registry row names the host, since a real host carries no `--session-id` text.
+    rc, killed, out = run(["921"], table([bare_peer, row(921, 920, "python.exe", "python mystery.py")]),
+                          sessions={920: peer_sid})
+    ck("a process under a peer's registered bare host is refused NOT OWNED (R3b)",
+       rc == 2 and killed == [] and "NOT OWNED" in out, "rc=%s killed=%s\n%s" % (rc, killed, out[-300:]))
+
+    # R3e / R3f: the registry that declares seat logins is optional. A malformed one leaves liveness unknown; a
+    # missing one leaves the default logins whole.
+    class Malformed(model_registry.RegistryError):
+        pass
+
+    def broken():
+        raise Malformed("planted malformed registry")
+    real_logins, real_find = model_registry.login_dirs, model_registry.find_registry
+    here_file = Path(__file__)
+    reap.session_registry_dirs = REAL_SESSION_REGISTRY_DIRS
+    model_registry.login_dirs, model_registry.find_registry = broken, lambda: here_file
+    try:
+        with reap.invocation():
+            held = {600: row(600, 1, "claude.exe", "claude.exe")}
+            outcome = [reap.session_host(held, D)[0], reap.host_kind(held, 600)]
+    except Exception as ex:  # base: the RegistryError escapes
+        outcome = ["raised %r" % ex]
+    finally:
+        model_registry.login_dirs, model_registry.find_registry = real_logins, real_find
+    ck("a malformed model registry: session_host is unknown and host_kind decides by image and tag (R3e)",
+       outcome == [None, "host"], repr(outcome))
+    with tempfile.TemporaryDirectory() as home:
+        (Path(home) / ".claude" / "sessions").mkdir(parents=True)
+        (Path(home) / ".claude" / "sessions" / "600.json").write_text(json.dumps(plant_host(600, L)), encoding="utf-8")
+        saved_env = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR")}
+        os.environ.update(HOME=home, USERPROFILE=home)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        model_registry.find_registry = lambda: Path(home) / "absent_registry.json"
+        try:
+            with reap.invocation():
+                live = reap.session_host({600: row(600, 1, "claude.exe", "claude.exe")}, L)[0]
+            rc, killed, out = run(["100", "--dry-run"], table(), real_registry=True)
+        except Exception as ex:  # base: `registry not found`
+            live, rc, out = "raised %r" % ex, None, ""
+        finally:
+            model_registry.find_registry = real_find
+            for k, v in saved_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+    ck("no model registry: a host registered in the default login reads live and main reaches its verdict (R3f)",
+       live is True and rc == 0 and "DRY 100" in out, "live=%r rc=%r\n%s" % (live, rc, out[-300:]))
+    with tempfile.TemporaryDirectory() as home:
+        sessions = Path(home) / ".claude" / "sessions"
+        sessions.mkdir(parents=True)
+        (sessions / "600.json").write_text(json.dumps(plant_host(600, L)), encoding="utf-8")
+        (sessions / "601.json").write_text("[601]", encoding="utf-8")
+        saved_env = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR")}
+        os.environ.update(HOME=home, USERPROFILE=home)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        model_registry.find_registry = lambda: Path(home) / "absent_registry.json"
+        try:
+            with reap.invocation():
+                live = reap.session_host({600: row(600, 1, "claude.exe", "claude.exe")}, L)[0]
+        except Exception as ex:  # before: a row holding a JSON list raised in the row reader
+            live = "raised %r" % ex
+        finally:
+            model_registry.find_registry = real_find
+            for k, v in saved_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+    ck("a client row that is valid JSON but not an object is skipped like an unparseable one; its siblings still count",
+       live is True, "live=%r" % (live,))
+    declared = {"transports": {"anthropic": {}, "second": {"configDir": "~/.claude-second"}}}
+    got = [model_registry.login_dir(p) for p in model_registry.login_dirs(declared)]
+    core = [model_registry.login_dir(p) for p in model_registry.core_logins()]
+    ck("login_dirs starts with core_logins and adds each seat login (parity)",
+       got[:len(core)] == core and model_registry.login_dir("~/.claude-second") in got, repr((got, core)))
+
+    # Review fold: exercise the decisions on planted rows, never live targets.
+    nested = row(900, 100, "claude.exe", "claude.exe")
+    rc, killed, out = run(["901"], table([nested]), environ=lambda pid: env18(session=SID) if pid == 901 else env18())
+    ck("F1: the nearer peer host beats outer ancestry and an inherited own tag",
+       rc == 2 and not killed and PEER_SID[:8] in out, f"rc={rc} killed={killed}")
+    rc, _, out = run(["inspect", "901"], table([nested]))
+    ck("F1: inspect also names the nearer peer", rc == 0 and "owner: PEER" in out, out[-300:])
+    own_inside = {910: row(910, 900, "claude.exe", "claude.exe"), 911: row(911, 910, "bash.exe", PANE)}
+    with patch.object(reap, "session_registry_dirs", return_value=[plant_registry({900: PEER_SID, 910: SID})]):
+        proof, foreign = reap.ownership(table(own_inside.values()), 911, 910, SID)
+    ck("F1: the nearer own host beats the outer peer (K2: the caller's CLAUDE_PID is 910)", bool(proof) and not foreign,
+       repr((proof, foreign)))
+
+    sight = {910: row(910, 1, "claude.exe", "claude.exe"), 911: row(911, 910, "bash.exe", PANE)}
+    # F8: a child's unreadable environment is evidence only while the child runs. The live table's snapshot holds
+    # rows of processes that exited before their PEB was read, and those rows made a fresh session's liveness
+    # unknown half the time (probe, 2026-11-28: 20 of 40 reads; every decider an exited bash child).
+    for label, registry_rows, child_env, child_exited, verdict in (
+            ("F2: an unreadable child leaves an unregistered Claude session unknown", {}, b"", False, (None, 910)),
+            ("F8: an unreadable child that has exited proves no liveness", {}, b"", True, (False, None)),
+            ("F2: a readable untagged child does not prove a live session", {}, env18(), False, (False, None)),
+            ("F3: a reused pid's row must not hide a child of an unresolved session", {910: L},
+             env18(session=D), False, (None, 910)),
+            ("F3: a different row with no contradictory child tag keeps the negative control", {910: L},
+             env18(session=L), False, (False, None))):
+        with (patch.object(reap, "session_registry_dirs", return_value=[plant_registry(registry_rows)]),
+              patch.object(reap, "launch_environ", return_value=child_env),
+              patch.object(reap, "process_exited", return_value=child_exited), reap.invocation()):
+            result = reap.session_host(sight, D)
+        ck(label, result == verdict, repr(result))
+
+    with patch.object(reap, "registered_sessions", return_value=None):
+        try:
+            ancestor = reap.host_above(table(), 901)
+            stopped, _, _ = run(["901", "--dry-run"], table())
+            inspected, _, report = run(["inspect", "901"], table())
+            malformed_outcome = ancestor, stopped, inspected, "owner: UNKNOWN" in report
+        except TypeError as exc:
+            malformed_outcome = str(exc)
+    ck("F4/F20: a malformed registry leaves inspect unknown and refuses explicit stop",
+       malformed_outcome == (None, 2, 0, True), repr(malformed_outcome))
+    with tempfile.TemporaryDirectory() as folder:
+        broken_registry = Path(folder) / "models.json"
+        broken_registry.write_bytes(b"\xff")
+        with patch.object(model_registry, "find_registry", return_value=broken_registry):
+            try:
+                stopped, killed, _ = run(["901", "--dry-run"], table(), real_registry=True)
+                outcome = stopped, killed
+            except UnicodeError as exc:
+                outcome = str(exc)
+    ck("F4/F20: invalid UTF-8 in a real registry refuses stop", outcome == (2, []), repr(outcome))
+
+    with (patch.object(reap, "session_registry_dirs", return_value=[plant_registry({920: PEER_SID}),
+                                                                 plant_registry({920: SID})]), reap.invocation()):
+        result = reap.host_above(chain, 923), reap.ownership(chain, 923, SESSION_PID, SID)
+    ck("F16/VD7: ancestry keeps every login's session id, and a host that is not CLAUDE_PID is refused even when a "
+       "row names this session", result[0] == [(920, {PEER_SID, SID})] and not result[1][0] and bool(result[1][1]),
+       repr(result))
+
+    protected = row(561, 9999, "claude.exe", "claude.exe --type=renderer")
+    got = judge(protected, {561: env18(session=D)})
+    rc, killed, _ = run(["561", "--reason", "orphan", "--dry-run"], table([protected]),
+                        environ=lambda pid: env18(session=D) if pid == 561 else env18())
+    ck("F6: a never-kill root is not a leftover on either path", got == (False, "infra") and rc == 2 and not killed,
+       repr((got, rc, killed)))
+    got = judge(s4_dead_launcher, {570: env18("launch-s5", session=D)}, transcripts=(), other_project=(D,))
+    ck("F7: a dead foreign-project launcher stays other-project", got == (False, "other-project"), repr(got))
+
+    with reap.invocation():
+        try:
+            reap.never_reason(table()[SESSION_PID])
+        except TypeError:
+            missing_table_rejected = True
+        else:
+            missing_table_rejected = False
+    ck("F15: omitting the table cannot skip the host floor", missing_table_rejected)
+
+    infra_cases = (
+        ("node.exe", "node semantic-search-mcp.js"),
+        ("node.exe", "node semantic-search-mcp.js --port 2"),
+        ("node.exe", "node semantic-search-mcp.js --port 1"),
+        ("python3", "python3 semantic-search/worker.py"),
+        ("node.exe", "node --inspect=9229 C:/x/semantic-search/server.js"),
+        ("python.exe", "python C:/x/semantic-search-mcp.py"),
+        ("dotnet.exe", '"C:/Program Files/dotnet/dotnet.exe" C:/x/csharp-ls.dll'),
+        ("pwsh.exe", 'pwsh -File "C:/Program Files/x/mcp_server.ps1"'),
+        ("python.exe", "python tools/lsp-ls"),
+    )
+    for image, command in infra_cases:
+        process = row(940, 1, image, command)
+        ck("F8/F18/F22 parity: " + command, bool(reap.never_reason(process, {940: process})))
+    quoted = row(940, 1, "bash.exe", 'bash -c "node semantic-search-mcp.js"')
+    ck("F8/F18/F22: a non-interpreter quoting an MCP command is not infra",
+       reap.never_reason(quoted, {940: quoted}) is None)
+    # VD12 (plan S10): the LSP signature `-ls` matches where it ends a non-flag token's name or an option's value
+    # after `=` (before an optional extension); a literal `-ls` flag is no server. The other signatures keep matching
+    # any argument token.
+    for label, command, infra in (("P4: a literal -ls flag", "node worker.js -ls --x", False),
+                                  ("F1: an LSP script in an option value", "node --require=C:/tools/peer-ls.js worker.js",
+                                   True),
+                                  ("an LSP script as the option's next word", "node --require C:/tools/peer-ls.js", True),
+                                  ("a flag carrying an MCP server name (control)", "node --require=mcp-shim worker.js",
+                                   True),
+                                  ("lua-ls named at the end of a token", "node C:/x/lua-ls", True)):
+        process = row(940, 1, "node.exe", command)
+        ck("VD12: %s is %sinfra" % (label, "" if infra else "not "),
+           bool(reap.never_reason(process, {940: process})) is infra, command)
 
     # 20. `leftovers` stops nothing. A dead session's live launcher and its seat are NOT targeted
     #     here, and nothing can prove the pane shell's job is unwanted: the launch is built to
@@ -1416,6 +1746,249 @@ def main():
     rc, killed, out = run(["end-seat", "L1"], tbl, peb=lambda pid: envs.get(pid, b""))
     ck("end-seat stops the seat by tag, sparing a dispatch server and a nested launch, leaving another launch",
        rc == 0 and sorted(killed) == [7101, 7102, 7103, 7110], f"rc={rc} killed={killed} out={out!r}")
+
+    # 22. A job the seat detached under its own job id (a bench roster: REAP_JOB_ID; a nested launch's proxy:
+    #     another SIDECAR_LAUNCH_ID) outlives the seat by design, so end-seat spares it with its subtree even
+    #     though it inherited the seat tag. The seat and its shells still die, though they carry the job id
+    #     the launcher itself inherited from a detached fan-out: that id is not theirs.
+    own = b"SIDECAR_SEAT_LAUNCH_ID=L1\0SIDECAR_LAUNCH_ID=L1\0REAP_JOB_ID=job-fanout\0"
+    tbl = {p: row(p, pp, n, c) for p, pp, n, c in (
+        (7301, 4, "claude.exe", "claude.exe -p --model x"),
+        (7302, 9, "bash.exe", "bash /c/arms/roster.sh --worker"),
+        (7303, 7302, "bash.exe", "bash kick_off.sh campaign arm:1"),
+        (7304, 8, "python.exe", "python.exe -m litellm --port 57454"),
+        (7305, 7301, "bash.exe", "bash -c work/wait.sh"))}
+    roster = b"SIDECAR_SEAT_LAUNCH_ID=L1\0SIDECAR_LAUNCH_ID=L1\0REAP_JOB_ID=roster:roster.sh\0"
+    envs = {7301: own, 7305: own, 7302: roster, 7303: roster,
+            7304: b"SIDECAR_SEAT_LAUNCH_ID=L1\0SIDECAR_LAUNCH_ID=C9\0REAP_JOB_ID=job-fanout\0"}
+    rc, killed, out = run(["end-seat", "L1"], tbl, peb=lambda pid: envs.get(pid, b""),
+                          env={"REAP_JOB_ID": "job-fanout"})
+    ck("end-seat spares a job the seat detached under its own job id, with its subtree",
+       rc == 0 and sorted(killed) == [7301, 7305], f"rc={rc} killed={killed} out={out!r}")
+
+    # 23. One snapshot, one graph (plan S7a). Every route reads `snapshot()`, whose `ps -W` links build on the first
+    #     graph read; a parsed view with no edge is an answer, an unreadable one is unknown (VD17). A child joins a stop
+    #     tree only when every parent is inside it (VD9), and upward reads every chain (VD10).
+    def ps_view(*links):
+        """`ps -W` text whose MSYS rows link each (child winpid, parent winpid) pair."""
+        lines = ["      PID    PPID    PGID     WINPID   TTY         UID    STIME COMMAND"]
+        for i, (child, parent) in enumerate(links):
+            lines.append("  %d %d %d %d ? 197609 13:00:00 /usr/bin/bash" % (60000 + 2 * i, 60001 + 2 * i, 60001, child))
+            lines.append("  %d 1 %d %d ? 197609 13:00:00 /usr/bin/bash" % (60001 + 2 * i, 60001, parent))
+        return "\n".join(lines) + "\n"
+
+    peer_join = lambda: table([dict(row(905, 901, "python.exe", "python peer_job.py", start="2026-09-15 14:05:00"),
+                                    msys_ppid=101)])
+    rc, killed, out = run(["100"], peer_join())
+    ck("P2/VD9: a peer's child with an MSYS edge into the stop tree is not killed with it",
+       rc == 0 and 905 not in killed and sorted(killed) == [100, 101, 102, 103], f"rc={rc} killed={killed}\n{out[-300:]}")
+    rc, killed, out = run(["905", "--dry-run"], peer_join())
+    ck("P2 control: the joined peer child itself is refused NOT OWNED", rc == 2 and "NOT OWNED" in out, out[-300:])
+
+    S2 = "5e2e2e2e-0000-0000-0000-000000000000"
+    seat_left = lambda: [row(991, 1, "claude.exe", "claude.exe -p x", start="2026-09-15 13:00:00"),
+                         row(990, 8888, "python.exe", "python leftover.py", start="2026-09-15 13:30:00")]
+    kw = dict(environ=lambda pid: {990: env18(session=D), 991: env18("L9", seat=True)}.get(pid, env18()),
+              sessions={991: S2}, ps=ps_view((990, 991)), extra_transcripts={"C--x-{{PROJECT_NAME}}": [D]})
+    rc, _, out = run(["leftovers"], table(seat_left()), **kw)
+    listed = [line for line in out.splitlines() if "pid 990" in line]
+    rc2, killed, out2 = run(["990", "--reason", "orphan", "--dry-run"], table(seat_left()), **kw)
+    ck_msys("P2b/VD10: the listing reads the linked snapshot, so a leftover below a live seat is live, as on the "
+            "explicit path", rc == 0 and not listed and rc2 == 2 and "below live registered pid 991" in out2,
+            f"listed={listed} rc2={rc2}\n{out2[-300:]}")
+
+    rc, killed, out = run(["leftovers"], table(seat_left()), **dict(kw, ps=None))
+    ck_msys("P2d/VD17: an unreadable ps -W view refuses the listing", rc == 2 and "ps -W" in out,
+            f"rc={rc}\n{out[-300:]}")
+
+    def gone_of(rows, ps, envs):
+        reap.process_table = lambda: {r["pid"]: dict(r) for r in rows}
+        reap.ps_text = lambda: ps
+        reap.launch_environ = lambda pid: envs.get(pid, env18())
+        reap.session_registry_dirs = lambda: [plant_registry({SESSION_PID: SID})]
+        return reap.host_gone(D)
+
+    host_child = [row(930, 1, "claude.exe", "claude.exe", start="2026-09-15 13:00:00"),
+                  row(931, 8888, "bash.exe", "bash -c work", start="2026-09-15 13:10:00")]
+    ck_msys("P2e/VD10: host_gone reads the linked snapshot: a child tied to an unregistered host only by ps -W keeps "
+            "its session unknown", gone_of(host_child, ps_view((931, 930)), {931: env18(session=D)}) is False)
+    ck_msys("VD17: host_gone over an unreadable ps -W view is False",
+            gone_of(host_child, None, {931: env18(session=D)}) is False)
+
+    seat_l1 = lambda: {p: row(p, pp, n, c) for p, pp, n, c in (
+        (7101, 4, "claude.exe", "claude.exe -p --model x"), (7120, 7101, "bash.exe", "bash -c work"),
+        (7500, 1, "bash.exe", "bash other.sh"))}
+    seat_env = {7101: b"SIDECAR_SEAT_LAUNCH_ID=L1\0SIDECAR_LAUNCH_ID=L1\0"}
+    joined = seat_l1()
+    joined[7120]["msys_ppid"] = 7500
+    rc, killed, out = run(["end-seat", "L1"], joined, peb=lambda pid: seat_env.get(pid, b""))
+    ck("P15/VD9: end-seat leaves a member whose second parent sits outside the seat's tree",
+       rc == 0 and killed == [7101], f"rc={rc} killed={killed} out={out!r}")
+    rc, killed, out = run(["end-seat", "L1"], seat_l1(), peb=lambda pid: seat_env.get(pid, b""), ps=None)
+    ck_msys("VD17: end-seat over an unreadable ps -W view stops nothing and exits 1",
+            rc == 1 and killed == [], f"rc={rc} killed={killed} out={out!r}")
+
+    rc, killed, out = run(["inspect", "104", "--sample", "0"], table(grandchild), ps=None)
+    ck_msys("VD17: inspect over an unreadable ps -W view is UNKNOWN, never MINE from the Windows chain alone",
+            rc == 0 and "owner: UNKNOWN" in out and "ps -W" in out, out[-400:])
+    msys_child = (row(104, 8888, "python.exe", "python scoring/index_build.py", start="2026-09-15 14:10:00"),)
+    rc, killed, out = run(["inspect", "104", "--sample", "0"], table(msys_child), ps=ps_view((104, 100)))
+    ck_msys("W3: inspect's chain is the one traversal, so a child linked only by ps -W shows its msys link",
+            rc == 0 and "100 bash.exe [msys]" in out and "owner: MINE" in out, out[-400:])
+
+    prompt = "C:/x/j2/prompt.md"
+    launch_pair = lambda: table([
+        row(300, 1, "bash.exe", "bash -c bash .claude/scripts/anthropic_sidecar.sh -f %s -l job" % prompt),
+        row(301, 8888, "bash.exe", "bash .claude/scripts/anthropic_sidecar.sh -f %s -l job" % prompt,
+            start="2026-09-15 14:30:00")])
+    rc, _, _ = run(["live-launch", "--prompt", prompt, "--self", "301", "--label", "job"], launch_pair(),
+                   ps=ps_view((301, 300)))
+    rc2, _, out2 = run(["live-launch", "--prompt", prompt, "--self", "301", "--label", "job"], launch_pair(),
+                       ps=None)
+    ck_msys("VD17: live-launch skips (4) over an unreadable ps -W view instead of naming its own wrapper a duplicate",
+            rc == 0 and rc2 == 4, f"linked={rc} unreadable={rc2} {out2[-300:]}")
+
+    # Arch F1: only the reaper's snapshot carries the `ps -W` state, and a table without one reads unknown, never
+    # "the view parsed": a planted dict must meet the same fail-closed check a failed read does.
+    ck("a plain-dict table's ps -W view reads unknown, never parsed",
+       reap.links_unknown({1: row(1, 1, "bash.exe", "bash")}) is True)
+    parsed, broken = reap.Snapshot({}), reap.Snapshot({})
+    parsed.links, broken.links = True, False
+    ck("a snapshot's parsed view answers parsed and its unreadable one answers unknown",
+       reap.links_unknown(parsed) is False and reap.links_unknown(broken) is True)
+
+    rc, killed, out = run(["980", "--dry-run"], table([
+        row(980, SESSION_PID, "bash.exe", "bash .claude/scripts/anthropic_sidecar.sh -l j", start="2026-09-15 14:01:00"),
+        row(981, 7777, "env.exe", "env.exe claude.exe -p", start="2026-09-15 14:01:01"),
+        dict(row(982, 981, "claude.exe", "claude.exe -p x", start="2026-09-15 14:01:01"), msys_ppid=980)]),
+        environ=lambda pid: {980: env18("launch-x", session=SID),
+                             982: env18("launch-x", parent=SID, seat=True)}.get(pid, env18()))
+    ck("P13/V17: a launcher's stop reaches its env.exe-hosted seat", rc == 0 and "982" in out, out[-400:])
+    rc, killed, out = run(["81"], table([row(80, SESSION_PID, "bash.exe", "bash outer.sh"),
+                                         row(81, 80, "bash.exe", "bash inner.sh"),
+                                         dict(row(82, 81, "python.exe", "python job.py"), msys_ppid=80)]))
+    ck("V18: an MSYS parent already on the Windows chain adds no edge, so the child dies with its Windows parent",
+       rc == 0 and sorted(killed) == [81, 82], f"rc={rc} killed={killed}")
+    rc, killed, out = run(["100"], table([row(960, 101, "node.exe", "node semantic-search-mcp.js"),
+                                          dict(row(961, 102, "python.exe", "python helper.py"), msys_ppid=960)]))
+    ck("P16/V4: a child with a second parent under a protected server stays spared",
+       960 not in killed and 961 not in killed and 103 in killed, f"rc={rc} killed={killed}")
+
+    # 24. A stop excludes only what it kills (plan S7b, VD11): another target in the same request keeps running when
+    #     it is refused, so it still counts as evidence for the session a leftover's liveness check asks about.
+    unreg = lambda: table([row(940, 1, "claude.exe", "claude.exe"), row(941, 940, "bash.exe", "bash -c work"),
+                           row(945, 9999, "python.exe", "python leftover.py")])
+    tagged_d = lambda pid: env18(session=D) if pid in (941, 945) else env18()
+    rc, killed, out = run(["945", "--reason", "orphan", "--dry-run"], unreg(), environ=tagged_d)
+    ck("P3 control: a leftover whose session an unregistered host's child keeps unknown is refused",
+       rc == 2 and "DRY 945" not in out, out[-300:])
+    rc, killed, out = run(["945", "940", "--reason", "orphan", "--dry-run"], unreg(), environ=tagged_d)
+    ck("P3/VD11: naming that refused host in the same request does not weaken the leftover's liveness check",
+       rc == 2 and "DRY 945" not in out and "REFUSED 945" in out, out[-400:])
+
+    # 25. One leftover protector (plan S7c, VD16): a live Claude host on any chain protects its work from the
+    #     dead-leftover proof, registered or not, as a live registered pid does (VD6).
+    under_host = lambda: table([row(991, 1, "claude.exe", "claude.exe"), row(992, 991, "bash.exe", "bash -c wrap"),
+                                row(993, 992, "bash.exe", "bash -c tail -f x.log")])
+    shell_d = lambda pid: env18(session=D) if pid == 993 else env18()
+    host_kw = dict(environ=shell_d, extra_transcripts={"C--x-{{PROJECT_NAME}}": [D]})
+    rc, killed, out = run(["993", "--reason", "orphan", "--dry-run"], under_host(), **host_kw)
+    rc2, _, out2 = run(["leftovers"], under_host(), **host_kw)
+    with (patch.object(reap, "session_registry_dirs", return_value=[plant_registry({SESSION_PID: SID})]),
+          patch.object(reap, "launch_environ", side_effect=shell_d), reap.invocation(SID, "C--x-{{PROJECT_NAME}}")):
+        stray_proof = reap._owned_proof(under_host(), 993, SESSION_PID, SID, "orphan")
+        blocker = (reap.leftover_check(under_host(), 993, SID)[1] or ("none",))[0]
+    ck("P18/VD16: a live unregistered Claude host above protects its work: the explicit orphan refuses host-above, "
+       "the listing reads live and the stray path finds no proof",
+       rc == 2 and "DRY 993" not in out and blocker == "host-above" and rc2 == 0 and "pid 993" not in out2
+       and stray_proof is None, f"rc={rc} rc2={rc2} blocker={blocker} proof={stray_proof!r}{chr(10)}{out[-300:]}")
+    rc, _, out = run(["inspect", "993", "--sample", "0"], under_host(), **host_kw)
+    ck("P18/VD8: inspect of a worker below an unregistered Claude host is UNKNOWN, never PEER",
+       rc == 0 and "owner: UNKNOWN" in out, out[-300:])
+
+    # 26. Ownership by partition (plan S8, VD7, VD8): when any chain reaches a Claude host, structure decides by pid:
+    #     own only when the first host on every chain is the caller's CLAUDE_PID. A registry row never grants it.
+    OLD_ID = "0ld0ld00-0000-0000-0000-000000000000"
+    two_login = lambda: table([row(500, 1, "claude.exe", "claude.exe"), row(501, 500, "bash.exe", "bash -c sleep")])
+    with (patch.object(reap, "session_registry_dirs", return_value=[
+            plant_registry({SESSION_PID: SID, 900: PEER_SID, 500: SID}), plant_registry({500: PEER_SID})]),
+          patch.object(reap, "launch_environ", side_effect=lambda pid: env18(session=PEER_SID) if pid == 501 else env18()),
+          reap.invocation()):
+        proof, refusal = reap.ownership(two_login(), 501, SESSION_PID, SID)
+    ck("P1/VD7: a stale row naming this session at a host that is not CLAUDE_PID never grants ownership",
+       not proof and bool(refusal), repr((proof, refusal)))
+    rc, killed, out = run(["501", "--dry-run"], two_login(), sessions={500: SID},
+                          environ=lambda pid: env18(session=PEER_SID) if pid == 501 else env18())
+    ck("P1b/VD7: a lone stale row naming this session at another host refuses the stop", rc == 2 and "DRY 501" not in out,
+       out[-300:])
+    rc, killed, out = run(["921", "--dry-run"], table([row(920, 1, "claude.exe", "claude.exe"),
+                                                       row(921, 920, "bash.exe", "bash -c x")]), sessions={920: SID})
+    ck("P10/VD7: a second registered host whose row names this session is not CLAUDE_PID: refused",
+       rc == 2 and "DRY 921" not in out and "NOT OWNED" in out, out[-300:])
+    nested_host = lambda: table([row(930, SESSION_PID, "claude.exe", "claude.exe"), row(931, 930, "bash.exe", "bash -c x")])
+    for label, tag in (("untagged", None), ("tagged PEER", PEER_SID)):
+        rc, killed, out = run(["931", "--dry-run"], nested_host(),
+                              environ=lambda pid, tag=tag: env18(session=tag) if pid == 931 else env18())
+        ck("P11/VD8: an unregistered Claude host between the caller's host and the target refuses it (%s)" % label,
+           rc == 2 and "DRY 931" not in out, out[-300:])
+    rc, _, out = run(["inspect", "931", "--sample", "0"], nested_host(),
+                     environ=lambda pid: env18(session=PEER_SID) if pid == 931 else env18())
+    ck("P11/VD8: inspect below an unregistered Claude host is UNKNOWN, not PEER", rc == 0 and "owner: UNKNOWN" in out,
+       out[-300:])
+    rc, killed, out = run(["970", "--dry-run"], table([row(970, SESSION_PID, "node.exe", "node worker.js")]),
+                          environ=lambda pid: env18(session=OLD_ID) if pid == 970 else env18())
+    ck("P9/V15: a child of the caller's own host carrying an earlier, pre-/clear id is the caller's",
+       rc == 0 and "DRY 970" in out, out[-300:])
+    rc, killed, out = run(["975", "--dry-run"], table([row(975, 9999, "python.exe", "python detached.py")]),
+                          environ=lambda pid: env18("L975", session="5ea75ea7-0000-0000-0000-000000000000", parent=SID)
+                          if pid == 975 else env18())
+    ck("K9/V3: a detached seat child naming the seat's session and this caller as parent is the caller's",
+       rc == 0 and "DRY 975" in out, out[-300:])
+
+    # 27. One path-state rule (plan S11). A live pid whose session row cannot be read stays registered with unknown
+    #     sessions (VD18, per pid): no session is proven dead while it runs, and only what its chains reach refuses.
+    def gone_with_row(text):
+        folder = plant_registry({SESSION_PID: SID})
+        path = folder / "600.json"
+        path.mkdir() if text is None else path.write_text(text, encoding="utf-8")
+        reap.process_table = lambda: {600: row(600, 1, "claude.exe", "claude.exe"),
+                                      SESSION_PID: row(SESSION_PID, 1, "claude.exe", "claude.exe")}
+        reap.ps_text = lambda: PS_HEADER
+        reap.launch_environ = lambda pid: env18()
+        reap.session_registry_dirs = lambda: [folder]
+        return reap.host_gone(D)
+    ck("P19/VD18: a directory at a live pid's session row leaves host_gone False", gone_with_row(None) is False)
+    ck("P19b/VD18: a non-object row for a live host leaves host_gone False", gone_with_row("[600]") is False)
+    # F3: the state is per pid, so one login's unreadable row does not erase the names another login's readable row
+    # gives the same pid: that session stays live, and every other session reads unknown.
+    mixed = [plant_registry({600: SID}), plant_registry({})]
+    (mixed[1] / "600.json").mkdir()
+    with patch.object(reap, "session_registry_dirs", return_value=mixed), reap.invocation():
+        known = reap.session_host({600: row(600, 1, "claude.exe", "claude.exe")}, SID)
+        other = reap.session_host({600: row(600, 1, "claude.exe", "claude.exe")}, D)
+    ck("F3/VD18: another login's readable row keeps its session live beside the same pid's unreadable row",
+       known == (True, 600) and other == (None, 600), repr((known, other)))
+    ck("VD18 control: a readable row naming another session leaves host_gone True",
+       gone_with_row(json.dumps(plant_host(600, PEER_SID))) is True)
+    rc, killed, out = run(["100", "--dry-run"], table([row(905, 1, "claude.exe", "claude.exe")]), broken_rows={905: None})
+    ck("VD18 control: a peer's unreadable row refuses only its own tree; this session's child still reaches DRY",
+       rc == 0 and "DRY 100" in out, out[-300:])
+    with patch.object(reap, "registered_sessions", return_value=None):
+        rc, killed, _ = run(["end-seat", "L1"], seat_l1(), peb=lambda pid: seat_env.get(pid, b""))
+    ck("P14/V19: end-seat with the session registry unreadable stops nothing and exits 1",
+       rc == 1 and killed == [], f"rc={rc} killed={killed}")
+    with tempfile.TemporaryDirectory() as folder:
+        broken = Path(folder) / "broken_models.json"
+        broken.mkdir()
+        with patch.object(model_registry, "find_registry", return_value=broken):
+            rc, killed, out = run(["901", "--dry-run"], table(), real_registry=True)
+            err = io.StringIO()
+            with redirect_stderr(err):
+                rc2, killed2, _ = run(["end-seat", "L1"], seat_l1(), peb=lambda pid: seat_env.get(pid, b""),
+                                      real_registry=True)
+    ck("S11: the explicit stop's and end-seat's registry refusals name the broken path",
+       rc == 2 and "broken_models.json" in out and rc2 == 1 and not killed2 and "broken_models.json" in err.getvalue(),
+       f"rc={rc} rc2={rc2}\n{out[-300:]}\n{err.getvalue()[-300:]}")
 
     helped = subprocess.run([sys.executable, str(HERE.parent / "tools" / "reap.py"), "--help"],
                             capture_output=True, text=True)

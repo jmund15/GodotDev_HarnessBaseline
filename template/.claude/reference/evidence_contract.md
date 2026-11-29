@@ -41,7 +41,7 @@ No commit-time check reads the block: `verify_claims.py` verifies it when a revi
 
 Record each load-bearing claim with `task_record.py add <task_id> decision <text> --evidence-item '<json>'`, repeating the flag for each item. A prose citation or a file hash does not check a premise. `add` accepts an entry without items, but `show` marks it `UNCHECKED` and `check` exits nonzero, with or without `--rerun`. A readout of `stored` means items are present, not that they were just verified.
 
-Read the decision to judge which premises need evidence and whether the items support them. Replace an active unsupported decision with an evidenced one using `add ... decision ... --supersedes <Dn>`. A sequencing choice with no factual premise needs no token evidence. Record the immediate next step with `task_record.py set <task_id> --next <text>` when no durable rationale needs to survive.
+Read the decision to judge which premises need evidence and whether the items support them. Replace an active unsupported decision with an evidenced one using `add ... decision ... --supersedes <Dn>`. A sequencing choice with no factual premise needs no token evidence and is not a decision: record it as the next step, `task_record.py set <task_id> --next <text>`, which `check` does not read and the next `set --next` replaces. A reason that must outlive that step is a premise: record it as a decision with the item that shows it.
 
 ## Forbidden shapes
 

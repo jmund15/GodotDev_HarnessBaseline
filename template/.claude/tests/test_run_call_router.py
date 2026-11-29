@@ -11,8 +11,12 @@ Two rewrites, both through `updatedInput`, never a permission decision:
    any run the caller backgrounded, runs in the background under the tool's ceiling. The orchestrator, a quick
    read-only flag and a mention pass untouched.
 
-Cases feed real PreToolUse payloads on stdin against a planted linked worktree (a `.git` file whose gitdir sits under
-this repo's `.git/worktrees/`) and assert on the emitted channel. An exit outside {0, 2} or a traceback is CRASH.
+Every repository this proof routes in is its own: the checkout's hooks and tools are copied under `TMP` and committed
+there once (`_router_proof.build_repo`), and the dispatch runs from that copy. Cases feed real PreToolUse payloads on
+stdin against a linked worktree planted in that repository (a `.git` file whose gitdir sits under its
+`.git/worktrees/`) and assert on the emitted channel. An exit outside {0, 2} or a traceback is CRASH. This proof
+installs no gate scripts: the cases that read a branch's gate code are the godot-layer
+`test_run_call_router_gate.py`.
 
     python3 .claude/tests/test_run_call_router.py
 """
@@ -25,42 +29,31 @@ import sys
 import tempfile
 import uuid
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _router_proof import build_repo, plant_agent_tool, plant_checkout  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
-DISPATCH = os.path.join(HERE, "..", "hooks", "pre_bash_dispatch.py")
 TMP = tempfile.mkdtemp(prefix="rcr_")
 atexit.register(shutil.rmtree, TMP, ignore_errors=True)
-MAIN = REPO.replace("\\", "/")
+# The checkout's code the router and the dispatch chain read. A pure profile ships no gate scripts, so the walk the
+# router does for a branch's gate code cannot answer and every worktree route keeps main's copy.
+HARNESS_FILES = (".claude/hooks", ".claude/tools")
+ROOT = build_repo(TMP, REPO, HARNESS_FILES)
+MAIN = ROOT.replace("\\", "/")
+DISPATCH = os.path.join(ROOT, ".claude", "hooks", "pre_bash_dispatch.py")
 GATE = "regression_gate"
 GATE_SCRIPT = GATE + ".ps1"
 NAMES = ("run_test_suite", "verify", GATE, "run_integration_batched")
 CLAMP_MS = 270000  # foreground_wait_guard.wait_clamp_ms() with no 1-hour cache: the proof plants no TTL
 EXIT = '\necho "EXIT $?"'
 
-
-def plant_checkout(name, gitdir):
-    root = os.path.join(TMP, name)
-    os.makedirs(os.path.join(root, ".claude", "scripts"), exist_ok=True)
-    with open(os.path.join(root, ".git"), "w", encoding="utf-8", newline="\n") as fh:
-        fh.write("gitdir: %s\n" % gitdir)
-    return root.replace("\\", "/")
+WT = plant_checkout(TMP, "wt-pr101", MAIN + "/.git/worktrees/wt-pr101")
+FOREIGN = plant_checkout(TMP, "foreign-wt", "C:/elsewhere/other/.git/worktrees/foreign-wt")
+SUBMODULE = plant_checkout(TMP, "submodule", MAIN + "/.git/modules/Jmodot")
 
 
-WT = plant_checkout("wt-pr101", MAIN + "/.git/worktrees/wt-pr101")
-FOREIGN = plant_checkout("foreign-wt", "C:/elsewhere/other/.git/worktrees/foreign-wt")
-SUBMODULE = plant_checkout("submodule", MAIN + "/.git/modules/Jmodot")
-PROJECTS = os.path.join(TMP, "projects")
-
-
-def plant_agent_tool(session, agent):
-    sub = os.path.join(PROJECTS, session, "subagents")
-    os.makedirs(sub, exist_ok=True)
-    with open(os.path.join(sub, "agent-%s.meta.json" % agent), "w", encoding="utf-8", newline="\n") as fh:
-        json.dump({"agentType": "general-purpose"}, fh)
-    return os.path.join(PROJECTS, session + ".jsonl")
-
-
-def call(command, tool="Bash", cwd=REPO, agent="", agent_type="workflow-subagent", entrypoint="cli",
+def call(command, tool="Bash", cwd=ROOT, agent="", agent_type="workflow-subagent", entrypoint="cli",
          background=None, transcript="", state=None, sidecar="", timeout=None):
     tool_input = {"command": command}
     if background is not None:
@@ -80,12 +73,12 @@ def call(command, tool="Bash", cwd=REPO, agent="", agent_type="workflow-subagent
     if sidecar:
         env["CLAUDE_CODE_SIDECAR"] = sidecar
     env.update(PYTHONIOENCODING="utf-8", HARNESS_HOOK_STATE_DIR=os.path.join(TMP, state or uuid.uuid4().hex),
-               CLAUDE_CODE_ENTRYPOINT=entrypoint, CLAUDE_PROJECT_DIR=REPO,
+               CLAUDE_CODE_ENTRYPOINT=entrypoint, CLAUDE_PROJECT_DIR=ROOT,
                HARNESS_LIVE_EDITOR_CHECKOUTS=os.path.join(TMP, "no-live-editor"))
     if GATE_SCRIPT in command:
         tool_input['command'] += ' # gate: final'
     r = subprocess.run([sys.executable, DISPATCH], input=json.dumps(payload), capture_output=True, text=True,
-                       encoding="utf-8", timeout=120, env=env, cwd=REPO)
+                       encoding="utf-8", timeout=120, env=env, cwd=ROOT)
     if r.returncode not in (0, 2) or "Traceback" in r.stderr:
         return {"crash": r.stderr[-400:]}
     try:
@@ -220,15 +213,15 @@ def main():
     check("a seat launcher's child (entrypoint cli, CLAUDE_CODE_SIDECAR set) is a delegate: its dotnet test waits at its clamp",
           not backgrounded(out) and timeout_of(out) == CLAMP_MS, out)
     out = call("dotnet build", agent="agent-tool", agent_type="general-purpose",
-               transcript=plant_agent_tool("rcr00001", "agent-tool"))
+               transcript=plant_agent_tool(TMP, "rcr00001", "agent-tool"))
     check("an Agent-tool subagent's dotnet build waits in the foreground at its clamp",
           not backgrounded(out) and timeout_of(out) == CLAMP_MS, out)
     out = call("dotnet build", agent="agent-tool", agent_type="general-purpose", background=True, state="agent-bg",
-               transcript=plant_agent_tool("rcr00001", "agent-tool"))
+               transcript=plant_agent_tool(TMP, "rcr00001", "agent-tool"))
     check("an Agent-tool subagent's backgrounded dotnet build stays in the background under the ceiling",
           backgrounded(out) and timeout_of(out) == 7200000, out)
     out = call("pwsh -NoProfile -File .claude/scripts/verify.ps1 -Scope AI", agent="agent-tool",
-               agent_type="general-purpose", transcript=plant_agent_tool("rcr00001", "agent-tool"))
+               agent_type="general-purpose", transcript=plant_agent_tool(TMP, "rcr00001", "agent-tool"))
     ctx = out.get("additionalContext") or ""
     check("an Agent-tool subagent's scope run starts in the background, told its exit wakes it",
           backgrounded(out) and "wakes you" in ctx and "run_wait.py" not in ctx, out)
@@ -311,11 +304,11 @@ def main():
         "           'cwd': %r, 'tool_input': {'command': 'git reset --hard'}}\n"
         "code, out, err = pre_bash_dispatch.dispatch(json.dumps(payload))\n"
         "print(json.dumps({'code': code, 'out': out, 'err': err}))\n"
-    ) % (os.path.normpath(os.path.join(HERE, "..", "hooks")), REPO)
+    ) % (os.path.dirname(DISPATCH), ROOT)
     env = dict(os.environ, PYTHONIOENCODING="utf-8", HARNESS_HOOK_STATE_DIR=os.path.join(TMP, uuid.uuid4().hex),
-               CLAUDE_PROJECT_DIR=REPO, HARNESS_LIVE_EDITOR_CHECKOUTS=os.path.join(TMP, "no-live-editor"))
+               CLAUDE_PROJECT_DIR=ROOT, HARNESS_LIVE_EDITOR_CHECKOUTS=os.path.join(TMP, "no-live-editor"))
     r = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, encoding="utf-8",
-                       timeout=120, env=env, cwd=REPO)
+                       timeout=120, env=env, cwd=ROOT)
     try:
         res = json.loads(r.stdout.strip().splitlines()[-1])
         denied = _denies(res, "git reset --hard")
@@ -339,16 +332,16 @@ def main():
                  "           'tool_input': {'command': 'git reset --hard'}}\n"
                  "code, out, err = pre_bash_dispatch.dispatch(json.dumps(payload))\n"
                  "print(json.dumps({'code': code, 'out': out, 'err': err}))\n"
-                 ) % (os.path.normpath(os.path.join(HERE, '..', 'hooks')), REPO)
+                 ) % (os.path.dirname(DISPATCH), ROOT)
         r = subprocess.run([sys.executable, '-c', probe], capture_output=True, text=True, encoding='utf-8',
-                           timeout=120, env=env, cwd=REPO)
+                           timeout=120, env=env, cwd=ROOT)
         try:
             res = json.loads(r.stdout.strip().splitlines()[-1])
             ok = r.returncode == 0 and _denies(res, 'git reset --hard')
         except (ValueError, IndexError, KeyError):
             res, ok = r.stderr[-400:], False
         check(label + ' leaves the guard chain deciding', ok, res)
-    router = os.path.join(HERE, '..', 'hooks', 'run_call_router.py')
+    router = os.path.join(os.path.dirname(DISPATCH), 'run_call_router.py')
     with open(router, encoding='utf-8') as source:
         text = source.read()
     check('the route-only router has no dead main or dynamic sys import',

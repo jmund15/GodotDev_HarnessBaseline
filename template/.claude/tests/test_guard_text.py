@@ -22,6 +22,7 @@ PLANTED = {
     "review.md": "# review\n\n## detailed\nREVIEW-DETAILED\n\n## condensed\nREVIEW-CONDENSED\n",
     "survey.md": "# survey\n\n## detailed\nSURVEY-DETAILED\n",
     "author.md": "# author\n\n## detailed\nAUTHOR-DETAILED\n",
+    "arm.md": "# arm\n\n## detailed\nARM-DETAILED\n\n## condensed\nARM-CONDENSED\n",
 }
 
 
@@ -107,10 +108,18 @@ def main():
         cases.append(("tier `none` delivers the empty string", rc == 0 and out == ""))
         rc, out, err = run(tool, "survey", "condensed")
         cases.append(("a missing section exits 2 and names it", rc == 2 and out == "" and "no '## condensed' section" in err))
+        # The opencode arm seat prints one guard's frame alone: the section body, no `common` chain, no header.
+        rc, out, _ = run(tool, "--section", "arm", "condensed")
+        cases.append(("--section prints that guard's tier body alone", rc == 0 and out == "ARM-CONDENSED"))
+        rc, out, err = run(tool, "--section", "arm", "detailed")
+        cases.append(("--section reads the tier it is given, not the rail's default",
+                      rc == 0 and out == "ARM-DETAILED"))
+        rc, out, err = run(tool, "--section", "arm")
+        cases.append(("--section without a tier exits 2", rc == 2 and out == "" and "--section" in err))
         rc, _, err = run(tool, "planner", "detailed")
         cases.append(("an unknown kind exits 2 with the legal set", rc == 2 and "scout" in err and "reviewer" in err
                       and "bench-score" in err))
-        for kind, guard in (("scout", "survey"), ("lens", "survey"), ("reviewer", "review"), ("judge", "common"),
+        for kind, guard in (("scout", "survey"), ("reviewer", "review"), ("judge", "common"),
                             ("author", "author")):
             rc, out, _ = run(tool, kind, "detailed")
             cases.append(("kind %s delivers the %s guard through the table" % (kind, guard),

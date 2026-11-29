@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Proof for the cross-provider capacity runner and normalized cache contract."""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -686,44 +688,73 @@ def main():
     band_fields = pc.host_band_fields
     amount_fields = pc.capacity_fields
     cases.append(("host band: the routing band and its pressure pass a Surplus floor",
-                  band_fields(quota("available", band="On pace"), "Surplus") == ["available", "On pace", 0.5, 0]))
+                  band_fields(quota("available", band="On pace"), "Surplus") ==
+                  {"status": "available", "band": "On pace", "pressure": 0.5, "satisfies": 0}))
     cases.append(("host band: the same reading is below a Hot floor",
-                  band_fields(quota("available", band="On pace"), "Hot") == ["available", "On pace", 0.5, 1]))
+                  band_fields(quota("available", band="On pace"), "Hot") ==
+                  {"status": "available", "band": "On pace", "pressure": 0.5, "satisfies": 1}))
     cases.append(("host band: a required name the roster lacks is invalid",
-                  band_fields(quota("available"), "Lukewarm") == ["available", "On pace", 0.5, 2]))
+                  band_fields(quota("available"), "Lukewarm") ==
+                  {"status": "available", "band": "On pace", "pressure": 0.5, "satisfies": 2}))
     cases.append(("host band: an empty floor is invalid",
-                  band_fields(quota("available"), "") == ["available", "On pace", 0.5, 2]))
+                  band_fields(quota("available"), "") ==
+                  {"status": "available", "band": "On pace", "pressure": 0.5, "satisfies": 2}))
     cases.append(("host band: a spent allowance reads Hot/spent",
-                  band_fields(quota("exhausted"), "Surplus") == ["exhausted", "Hot", "spent", 0]))
+                  band_fields(quota("exhausted"), "Surplus") ==
+                  {"status": "exhausted", "band": "Hot", "pressure": "spent", "satisfies": 0}))
     cases.append(("host band: a dispatch floor reads Hot/dispatch-floor",
-                  band_fields(quota("dispatch-floor"), "Surplus") == ["dispatch-floor", "Hot", "dispatch-floor", 0]))
+                  band_fields(quota("dispatch-floor"), "Surplus") ==
+                  {"status": "dispatch-floor", "band": "Hot", "pressure": "dispatch-floor", "satisfies": 0}))
     cases.append(("host band: an unreadable reading names no band and no comparison",
-                  band_fields(quota("rate-limited"), "Surplus") == ["rate-limited", "On pace", 0.5, ""]))
+                  band_fields(quota("rate-limited"), "Surplus") ==
+                  {"status": "rate-limited", "band": "On pace", "pressure": 0.5, "satisfies": ""}))
     routing = quota("available", band="On pace")
     routing["quota"].update(routingBand="Ahead", routingWindow="thirty_day")
     routing["quota"]["windows"].append({"name": "thirty_day", "pressure": 0.1})
+    routing_band = band_fields(routing, "Surplus")
     cases.append(("host band: the routing window's own pressure is the one read",
-                  band_fields(routing, "Surplus")[1:3] == ["Ahead", 0.1]))
+                  [routing_band["band"], routing_band["pressure"]] == ["Ahead", 0.1]))
     cases.append(("capacity fields: an available plan-quota window",
-                  amount_fields(quota("available")) == ["available", "On pace", "", "live", 0, ""]))
+                  amount_fields(quota("available")) ==
+                  {"status": "available", "band": "On pace", "amount": "", "source": "live", "unreadable": 0,
+                   "detail": ""}))
     cases.append(("capacity fields: an insufficient balance carries its amount",
-                  amount_fields(balance(0)) == ["insufficient", "", 0.0, "live", 0, ""]))
+                  amount_fields(balance(0)) ==
+                  {"status": "insufficient", "band": "", "amount": 0.0, "source": "live", "unreadable": 0,
+                   "detail": ""}))
     floor_reading = quota("dispatch-floor")
     floor_reading["quota"]["windows"][0]["dispatchFloorPercent"] = 20
-    floor_text = amount_fields(floor_reading)[5]
+    floor_fields = amount_fields(floor_reading)
     cases.append(("capacity fields: a dispatch floor carries the refusal evidence",
-                  amount_fields(floor_reading)[:5] == ["dispatch-floor", "On pace", "", "live", 0]
-                  and "dispatch floor" in floor_text))
+                  {k: floor_fields[k] for k in ("status", "band", "amount", "source", "unreadable")} ==
+                  {"status": "dispatch-floor", "band": "On pace", "amount": "", "source": "live", "unreadable": 0}
+                  and "dispatch floor" in floor_fields["detail"]))
     unreadable = quota("network-error")
     unreadable["error"] = {"kind": "network", "message": "the meter did not answer"}
     cases.append(("capacity fields: an unreadable meter carries its reason",
-                  amount_fields(unreadable) == ["network-error", "On pace", "", "live", 1, "the meter did not answer"]))
+                  amount_fields(unreadable) ==
+                  {"status": "network-error", "band": "On pace", "amount": "", "source": "live", "unreadable": 1,
+                   "detail": "the meter did not answer"}))
     try:
         amount_fields({})
         malformed = False
     except KeyError:
         malformed = True
     cases.append(("capacity fields: a reading with no status is malformed, never empty", malformed))
+
+    # A refused argument exits 2 and prints the shape it accepts and one call that works, like every
+    # measured tool.
+    for argv in (["host-band"], ["--bogus"]):
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                pc.main(argv)
+            refused = None
+        except SystemExit as stop:
+            refused = stop.code
+        cases.append(("a refused provider_capacity argument (%s) names its accepts and example"
+                      % " ".join(argv),
+                      refused == 2 and "accepts:" in err.getvalue() and "example:" in err.getvalue()))
 
     if saved_samples is None:
         os.environ.pop("HARNESS_USAGE_SAMPLES", None)

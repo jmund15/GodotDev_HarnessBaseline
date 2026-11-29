@@ -39,7 +39,7 @@ function Get-LastTestName {
 function Test-BatchNeedsDiagnosis {
     param(
         [pscustomobject] $Batch,        # .label .status .workWall .expectedSec
-        [int] $Counter,                 # consecutive_failures ledger (manifest v3)
+        [int] $Counter,                 # the batch's worst segment's consecutive_failures ledger (manifest v4)
         [double] $ReservationSec
     )
     switch ($Batch.status) {

@@ -12,9 +12,9 @@ a `model` key or `--model` flag, a launcher `-m`, or an alias·effort pair whose
 declares. Any other name counts wherever it appears.
 
 Only text the call adds is checked: a name fires when the new text carries it more often than the
-text it replaces (an Edit's old_string, a Write's current file). Paths matching an entry in
-hooks/model_name_exemptions.json pass; `.claude/tests/` gets an advisory instead of a deny. An
-unreadable registry fails open with an advisory; an absent one (no external seats) is silent.
+text it replaces (an Edit's old_string, a Write's current file). No path exempts a mechanism file;
+`.claude/tests/` gets an advisory instead of a deny. An unreadable registry fails open with an
+advisory; an absent one (no external seats) is silent.
 
 Contract: `process(payload)` returns {"deny": reason}, {"context": text} or None.
 """
@@ -28,8 +28,6 @@ sys.path.insert(0, HOOKS)
 from _claude_scope import harness_tail  # noqa: E402
 
 MARK = "[model-name-guard]"
-EXEMPTIONS_ENV = "HARNESS_MODEL_NAME_EXEMPTIONS"
-EXEMPTIONS_PATH = os.path.join(HOOKS, "model_name_exemptions.json")
 LAYER_DIRS = ("hooks/", "tools/", "scripts/", "workflows/", "skills/", "commands/", "rules/", "guards/",
               "agents/")
 ADVISORY_DIRS = ("tests/",)
@@ -113,35 +111,8 @@ def matcher(names, rungs):
     return count
 
 
-def _glob_regex(glob):
-    out, i = [], 0
-    while i < len(glob):
-        if glob.startswith("**/", i):
-            out.append(r"(?:.*/)?")
-            i += 3
-        elif glob.startswith("**", i):
-            out.append(r".*")
-            i += 2
-        elif glob[i] == "*":
-            out.append(r"[^/]*")
-            i += 1
-        elif glob[i] == "?":
-            out.append(r"[^/]")
-            i += 1
-        else:
-            out.append(re.escape(glob[i]))
-            i += 1
-    return re.compile("".join(out) + r"\Z", re.IGNORECASE)
-
-
-def exemptions():
-    """[(glob, justification)] from the exemption file; raises when it is unreadable."""
-    with open(os.environ.get(EXEMPTIONS_ENV) or EXEMPTIONS_PATH, encoding="utf-8") as fh:
-        return [(e["glob"], e["justification"]) for e in json.load(fh)["exemptions"]]
-
-
 def scope(path):
-    """`deny`, `advise`, `exempt` or None (outside the mechanism layer) for a file path."""
+    """`deny`, `advise` or None (outside the mechanism layer) for a file path."""
     norm = (path or "").replace("\\", "/")
     name = os.path.basename(norm)
     claude_md = name.startswith("CLAUDE") and name.endswith(".md")
@@ -151,11 +122,6 @@ def scope(path):
     in_layer = tail.startswith(LAYER_DIRS) or ("/" not in tail and claude_md)
     if not in_layer and not tail.startswith(ADVISORY_DIRS):
         return None
-    try:
-        if any(_glob_regex(g).match(tail) for g, _ in exemptions()):
-            return "exempt"
-    except (OSError, ValueError, KeyError, TypeError):
-        pass  # an unreadable exemption file exempts nothing
     return "deny" if in_layer else "advise"
 
 
@@ -182,7 +148,7 @@ def process(payload):
         return None
     path = (payload.get("tool_input") or {}).get("file_path") or ""
     posture = scope(path)
-    if posture in (None, "exempt"):
+    if posture is None:
         return None
     shown = ".claude/" + harness_tail(path) if harness_tail(path) is not None else path
     try:
@@ -204,9 +170,7 @@ def process(payload):
     return {"deny": "%s %s would add model name(s) %s. Rule (instruction_quality §12): mechanism-layer "
                     "files name roles, never models; model facts live in reference/external_models.json "
                     "and reference/model_ladder_evidence.md. Fix: name the tier and resolve it at run time "
-                    "with `python3 .claude/tools/model_registry.py for-role <tier>`, or, when this file must "
-                    "name what it measures, add its glob and justification to "
-                    ".claude/hooks/model_name_exemptions.json." % (MARK, shown, named)}
+                    "with `python3 .claude/tools/model_registry.py for-role <tier>`." % (MARK, shown, named)}
 
 
 if __name__ == "__main__":

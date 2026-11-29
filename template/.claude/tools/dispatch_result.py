@@ -958,10 +958,11 @@ def _spill_path(spill):
     if path.is_absolute() or path.exists():
         return path
     try:
-        from _checkout_root import linked_main_root
+        from _checkout_root import harness_root, linked_main_copy
+        import review_snapshot
     except ImportError:
         return path
-    main_root = linked_main_root(os.getcwd())
+    main_root = linked_main_copy(harness_root(), review_snapshot.layout)
     return Path(main_root) / path if main_root and (Path(main_root) / path).exists() else path
 
 

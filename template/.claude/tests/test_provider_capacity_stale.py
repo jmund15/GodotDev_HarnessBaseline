@@ -82,7 +82,7 @@ class StaleCapacity(unittest.TestCase):
         self.store(100)
         alias = next(m['alias'] for m in model_registry.available_models(self.data)
                      if m['transport'] == 'anthropic')
-        job = {'label': 'reset-plan', 'alias': alias, 'kind': 'lens', 'plan': self.plan,
+        job = {'label': 'reset-plan', 'alias': alias, 'kind': 'scout', 'plan': self.plan,
                'effort': 'medium'}
         with patch.object(pc, '_run_probe', return_value=self.value(55)) as live:
             refusal = fanout.admission_refusal([job], self.data, load={})
@@ -118,7 +118,7 @@ class StaleCapacity(unittest.TestCase):
         self.assertEqual((got.get('liveFailure') or {}).get('kind'), 'rate-limit')
         alias = next(m['alias'] for m in model_registry.available_models(self.data)
                      if m['transport'] == 'anthropic')
-        job = {'label': 'J1', 'alias': alias, 'kind': 'lens', 'plan': self.plan, 'effort': 'medium'}
+        job = {'label': 'J1', 'alias': alias, 'kind': 'scout', 'plan': self.plan, 'effort': 'medium'}
         read = lambda name, _data=None: got
         self.assertIsNone(fanout.admission_refusal([job], self.data, read=read, load={}))
         self.assertEqual(fanout.pick_plan('J1', 'anthropic', [self.plan], self.data, read=read,

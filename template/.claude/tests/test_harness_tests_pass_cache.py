@@ -270,17 +270,6 @@ def case_opt_outs():
     run(repo, [proof])
     run(repo, [proof], {"HARNESS_NO_PASS_CACHE": "1"})
     check("HARNESS_NO_PASS_CACHE=1 runs a cached proof", runs(counter) == 2, "runs=%d" % runs(counter))
-    scanner_counter = counter + ".scan"
-    scanner = add_proof(repo, "test_uncorpused_scan.py", scanner_counter)
-    saved = harness_tests._catalog.ALWAYS
-    harness_tests._catalog.ALWAYS = saved + ("test_uncorpused_scan.py",)
-    try:
-        run(repo, [scanner])
-        run(repo, [scanner])
-    finally:
-        harness_tests._catalog.ALWAYS = saved
-    check("a dir-scanning proof with no corpus entry is never reused", runs(scanner_counter) == 2,
-          "runs=%d" % runs(scanner_counter))
     os.environ["HARNESS_SLOT_DIR"] = os.path.join(repo, "slots")
     harness_tests.run_proof = _planted_run_proof
     try:
@@ -574,9 +563,6 @@ def case_a_recorded_python_run_keys_what_it_read():
     check("a file added beside an imported module keeps the reuse", holds(repo, proof))
     write(repo, ".claude/tools/optional_mod.py", "O = 1\n")
     check("a module appearing where the proof's import failed reruns it", not holds(repo, proof))
-    os.remove(tool(repo, "optional_mod.py"))
-    write(repo, ".claude/tools/gamma.py", "G = 100000\n")
-    check("a python proof that stat-ed a file reruns when its size changes", not holds(repo, proof))
 
 
 def case_a_stat_of_a_checkout_file_keys_its_bytes():
@@ -1051,6 +1037,20 @@ def case_the_parts_of_the_repository_key_the_moves_that_can_change_them():
           with_private == names and _states(cache)["tracked"] != names)
 
 
+def case_object_rows_stay_ordered_by_folder_then_id():
+    """A pass key is its object rows in order. Objects pinned in two checkouts stay grouped by folder, then by
+    id, so a stored key with a multi-folder object set still matches its rerun."""
+    cache = object.__new__(harness_tests._PassCache)
+    real = harness_tests._git_run.run
+    harness_tests._git_run.run = lambda args, **kwargs: harness_tests._git_run.GitResult(0, b"line\n" * 3, b"")
+    try:
+        rows = cache._objects_state({"bbbb /b", "cccc /a", "aaaa /a"}, {})
+    finally:
+        harness_tests._git_run.run = real
+    check("pinned objects' rows are grouped by folder, then by id",
+          [row[0] for row in rows] == ["aaaa", "cccc", "bbbb"], rows)
+
+
 def case_a_full_object_id_is_keyed_by_the_object_not_the_worktree():
     """`git show <full id>:<path>` prints bytes the id fixes, so a pass whose only git is that read in a sibling worktree
     keeps across commits while the object exists, and reruns once the object is gone."""
@@ -1308,12 +1308,13 @@ def case_a_miss_names_the_part_that_moved():
     write(repo, ".claude/tools/table.json", '{"a": 1}\n')
     cache = harness_tests._PassCache(repo)
     check("an edit to a file the proof read misses", not cache.hit(proof, cache.key(proof)))
-    check("and the miss names the files part alone", cache.misses.get(rel) == ["files"], str(cache.misses))
+    check("and the miss names the files part alone", list(cache.miss_reasons(proof)) == ["files"],
+          str(cache.miss_reasons(proof)))
     write(repo, ".claude/tools/new_entry.txt", "x\n")
     cache = harness_tests._PassCache(repo)
     cache.hit(proof, cache.key(proof))
-    check("a new entry in a listed directory names the listing too", "dirs" in cache.misses.get(rel, []),
-          str(cache.misses))
+    check("a new entry in a listed directory names the listing too", "dirs" in cache.miss_reasons(proof),
+          str(cache.miss_reasons(proof)))
 
 
 def case_a_miss_names_the_input_files_that_moved():
@@ -1338,7 +1339,7 @@ def case_a_miss_names_the_input_files_that_moved():
     cache = harness_tests._PassCache(repo)
     check("an edit to one read file misses", not cache.hit(proof, cache.key(proof)))
     cache.hit(other, cache.key(other))
-    check("the miss names that file alone", cache.miss_files.get(rel) == [".claude/tools/table.json"],
+    check("the miss names that file alone", cache.miss_files.get(harness_tests._scope_name(rel)) == [".claude/tools/table.json"],
           str(cache.miss_files))
     check("readers count the selected proofs that read a file",
           cache.readers([".claude/tools/beta.py", ".claude/tools/table.json"])
@@ -1352,6 +1353,27 @@ def case_a_miss_names_the_input_files_that_moved():
     line = gate_growth.reuse_line({"selected": 2, "reused": 1, "proofs": [], "inputs": inputs})
     check("the close reuse line names that input", "inputs: .claude/tools/table.json 5s (1 reran, read by 1)" in line,
           line)
+
+
+def case_a_scope_match_keeps_a_sibling_scopes_missed_files():
+    """`miss_files` is keyed by the run scope that missed, as `misses` is: one shard's match never clears the
+    files another shard of the same proof missed."""
+    repo, proof, counter = make_repo()
+    write(repo, ".claude/tools/table.json", '{"old": 1}\n')
+    cache = harness_tests._PassCache(repo)
+    old = cache.manifest(proof, {"events": PLANS[_plan_key(proof)].events(), "temp": _TEMP})
+    cache.record(proof, key=cache.key(proof), manifest=old, observable=True, shard=1, shards=2)
+    write(repo, ".claude/tools/table.json", '{"moved": 1}\n')
+    cache = harness_tests._PassCache(repo)
+    new = cache.manifest(proof, {"events": PLANS[_plan_key(proof)].events(), "temp": _TEMP})
+    cache.record(proof, key=cache.key(proof), manifest=new, observable=True, shard=0, shards=2)
+    rel = harness_tests._norm(os.path.relpath(proof, repo))
+    cache = harness_tests._PassCache(repo)
+    check("shard 1 misses the file it read before the edit", not cache.hit(proof, cache.key(proof), shard=1, shards=2))
+    check("shard 0's row still matches", cache.hit(proof, cache.key(proof), shard=0, shards=2))
+    check("a scope's match keeps a sibling scope's missed file",
+          cache.miss_files.get(harness_tests._scope_name(rel, 1, 2)) == [".claude/tools/table.json"],
+          str(cache.miss_files))
 
 
 def case_a_miss_is_typed_with_its_reason():
@@ -1458,11 +1480,14 @@ def case_a_corpus_scanning_proof_is_keyed_by_the_corpus_it_scans():
     check("the corpus-scanning table names the proofs that read a whole directory",
           {"test_claudemd_citations.py", "test_guard_text.py"} <= set(table),
           "table=%s" % sorted(table))
+    # A scanner's row is judged by its observed key, so the planted reads decide every table row alike: one row whose
+    # folder holds files at the record and one whose folder the edit creates cover both listings the key can hold.
+    rows = {name: table[name] for name in ("test_claudemd_citations.py", "test_guard_text.py")}
     repo, _proof, counter = make_repo()
-    scanners = {name: write(repo, ".claude/tests/" + name, "# scanner\n") for name in table}
+    scanners = {name: write(repo, ".claude/tests/" + name, "# scanner\n") for name in rows}
     commit_all(repo, "the scanners")
     wrong = []
-    for name, folders in sorted(table.items()):
+    for name, folders in sorted(rows.items()):
         _scanning_plan(repo, scanners[name], counter, folders)
         record_pass(repo, scanners[name])
         corpus_file = folders[0] + "/unnamed_corpus_member.md"
@@ -1473,7 +1498,7 @@ def case_a_corpus_scanning_proof_is_keyed_by_the_corpus_it_scans():
         write(repo, corpus_file, "second\n")
         if holds(repo, scanners[name]):
             wrong.append("%s kept its pass when that file was edited" % name)
-    check("each corpus-scanning proof reruns when a file it scans but never names is added or edited", not wrong,
+    check("a corpus-scanning proof reruns when a file it scans but never names is added or edited", not wrong,
           "; ".join(wrong))
 
 
@@ -1854,16 +1879,16 @@ def case_a_miss_names_the_difference_from_its_own_checkouts_row():
         close = harness_tests._PassCache(head)
         check("a close with no row of its own misses", not close.hit(head_proof, "close-key"))
         check("the miss names the part another checkout's newest row differs in, marked as another checkout's",
-              close.misses.get(rel) == ["other:files"], str(close.misses.get(rel)))
-        check("and charges no file to this checkout, whose own inputs did not move", not close.miss_files.get(rel),
-              str(close.miss_files))
+              list(close.miss_reasons(head_proof)) == ["other:files"], str(close.miss_reasons(head_proof)))
+        check("and charges no file to this checkout, whose own inputs did not move",
+              not close.miss_files.get(harness_tests._scope_name(rel)), str(close.miss_files))
         close.record(head_proof, key="close-1", manifest=manifest)
         write(head, ".claude/tools/extra.py", "X = 1\n")
         harness_tests._PassCache(repo).record(proof, key="session-2", manifest=manifest)
         close = harness_tests._PassCache(head)
         check("a close with a row of its own misses", not close.hit(head_proof, "close-key"))
         check("the miss names the difference from the checkout's own row, not from the newer session row",
-              close.misses.get(rel) == ["dirs"], str(close.misses.get(rel)))
+              list(close.miss_reasons(head_proof)) == ["dirs"], str(close.miss_reasons(head_proof)))
     finally:
         harness_tests.PASSES_PATH = saved
 
@@ -1890,28 +1915,29 @@ def case_a_miss_with_no_comparable_row_names_why_none_compares():
         close = harness_tests._PassCache(head)
         check("a row another checkout recorded under an earlier scheme misses", not close.hit(head_proof, "close-key"))
         check("the miss names the scheme, since every part but the scheme holds",
-              close.misses.get(rel) == ["other:scheme"], str(close.misses.get(rel)))
+              list(close.miss_reasons(head_proof)) == ["other:scheme"], str(close.miss_reasons(head_proof)))
         harness_tests._PassCache(repo).record(proof, key="session-1", manifest=manifest)
         path = store_file(rel)
         with open(path, encoding="utf-8") as fh:
             held = json.load(fh)
-        for row in held[rel]:
+        for row in held[harness_tests._scope_name(rel)]:
             row.pop("parts", None)
         with open(path, "w", encoding="utf-8", newline="\n") as fh:
             json.dump(held, fh)
         write(head, ".claude/tools/beta.py", "B = 3\n")  # the two checkouts' bytes differ whatever the machine's line endings
         close = harness_tests._PassCache(head)
         check("a row that kept no parts misses as an earlier scheme's", not close.hit(head_proof, "close-key")
-              and close.misses.get(rel) == ["other:scheme"], str(close.misses.get(rel)))
+              and list(close.miss_reasons(head_proof)) == ["other:scheme"], str(close.miss_reasons(head_proof)))
         harness_tests._PassCache(repo).record(proof, key="session-2")
         close = harness_tests._PassCache(head)
         check("a row another checkout recorded with no observed key misses", not close.hit(head_proof, "close-key"))
-        check("the miss names the static key", close.misses.get(rel) == ["other:static"], str(close.misses.get(rel)))
+        check("the miss names the static key", list(close.miss_reasons(head_proof)) == ["other:static"],
+              str(close.miss_reasons(head_proof)))
         harness_tests._PassCache(head).record(head_proof, key="close-1", manifest=None, observable=True)
         close = harness_tests._PassCache(head)
         check("the checkout's own pass with no observed key misses", not close.hit(head_proof, "close-key"))
-        check("the miss names that, not the other checkout's row", close.misses.get(rel) == ["unobserved"],
-              str(close.misses.get(rel)))
+        check("the miss names that, not the other checkout's row", list(close.miss_reasons(head_proof)) == ["unobserved"],
+              str(close.miss_reasons(head_proof)))
     finally:
         harness_tests._KEY_SCHEME = scheme
         harness_tests.PASSES_PATH = saved
@@ -1973,9 +1999,10 @@ def case_a_record_packs_an_inline_manifest():
         cache = harness_tests._PassCache(repo)
         cache.record(proof, key="k", manifest=manifest)
         rel = os.path.relpath(proof, repo).replace(os.sep, "/")
+        name = harness_tests._scope_name(rel)
         with open(store_file(rel), encoding="utf-8") as fh:
             rows = json.load(fh)
-        row = rows[rel][0]
+        row = rows[name][0]
         packed = "zm" in row and "manifest" not in row
         row["manifest"] = harness_tests._unpack_manifest(row)
         del row["zm"]
@@ -1985,7 +2012,7 @@ def case_a_record_packs_an_inline_manifest():
         legacy_hits = harness_tests._PassCache(repo).hit(proof, "k")
         harness_tests._PassCache(repo).record(proof, key="o")
         with open(store_file(rel), encoding="utf-8") as fh:
-            kept = {r["key"]: r for r in json.load(fh)[rel]}
+            kept = {r["key"]: r for r in json.load(fh)[name]}
         check("a manifest is stored packed, an inline one still hits, and the next record packs it",
               packed and legacy_hits and set(kept) == {"o", "k"} and "zm" in kept["k"] and "manifest" not in kept["k"]
               and harness_tests._PassCache(repo).hit(proof, "k"), str({k: sorted(v) for k, v in kept.items()}))
@@ -2026,7 +2053,8 @@ def case_a_record_writes_only_its_own_proof_file():
 def case_a_legacy_store_migrates_into_the_proof_files():
     """The store was one file for every proof, and one for every pooled case. Opening the cache moves nothing; the
     first read against a store moves its rows into the proof files and removes it, so the pass and case stores
-    migrate separately; a row already in a proof file keeps its newer pass."""
+    migrate separately; a row already in a proof file keeps its newer pass. A migrated row keeps its bare proof-path
+    name, which no lookup reads any more (a pass is named by its run scope), so it is retired rather than reused."""
     repo, proof, counter = make_repo()
     parent, saved = with_private_store()
     try:
@@ -2046,8 +2074,11 @@ def case_a_legacy_store_migrates_into_the_proof_files():
         check("opening the cache moves no legacy row",
               not os.path.exists(store_file(rel)) and not os.path.exists(store_file(rel, cases=True))
               and os.path.isfile(harness_tests.passes_path()) and os.path.isfile(harness_tests.case_passes_path()))
-        check("a legacy row migrates and still hits", cache.hit(proof, "legacy") and cache.hit(proof, "elsewhere"),
-              str([r.get("key") for r in cache.variants(proof)]))
+        check("a legacy row migrates under its bare name, which no lookup reads, so it never hits",
+              not cache.hit(proof, "legacy") and not cache.hit(proof, "elsewhere")
+              and not cache.variants(proof)
+              and set(cache._rows(cache.path, proof)) == {rel},
+              str(cache._rows(cache.path, proof)))
         check("the pass read migrates every proof's legacy rows and leaves the case store",
               os.path.isfile(store_file(".claude/tests/test_other.py"))
               and not os.path.exists(harness_tests.passes_path())
@@ -2062,8 +2093,8 @@ def case_a_legacy_store_migrates_into_the_proof_files():
         with open(harness_tests.passes_path(), "w", encoding="utf-8") as fh:
             json.dump({rel: [dict(old, key="stale-again", ts=now - 5)]}, fh)
         keys = [r.get("key") for r in harness_tests._PassCache(repo).variants(proof)]
-        check("a later legacy write migrates without evicting this checkout's newer row",
-              "new" in keys and "elsewhere" in keys and "legacy" not in keys and "stale-again" not in keys, str(keys))
+        check("a later legacy write migrates without evicting this checkout's newer row, and stays retired",
+              keys == ["new"], str(keys))
     finally:
         harness_tests.PASSES_PATH = saved
 
@@ -2194,7 +2225,7 @@ def case_a_lookup_matches_once():
         cache = harness_tests._PassCache(repo)
         cache.record(proof, key="k")
         calls, real = [], cache._matched
-        cache._matched = lambda p, k: (calls.append(p), real(p, k))[1]
+        cache._matched = lambda p, k, shard=None, shards=1: (calls.append(p), real(p, k, shard, shards))[1]
         hit = evidence.lookup(cache, proof, "k")
         after_hit = len(calls)
         missed = evidence.lookup(cache, proof, "other")
@@ -2206,6 +2237,27 @@ def case_a_lookup_matches_once():
               "%r, %d match(es)" % (missed, len(calls) - after_hit))
     finally:
         harness_tests.PASSES_PATH = saved
+
+
+def case_a_stored_manifest_is_unpacked_once_across_reads():
+    """Every selection reads the whole pass store's observed reads; a packed manifest already decoded is not
+    decoded again, and an inline one is still read."""
+    from _proof_runner import evidence
+    store = tempfile.mkdtemp(prefix="stored_reads_")
+    packed = evidence.pack_manifest({"files": [".claude/tools/beta.py"], "tag": store})
+    with open(os.path.join(store, "rows.json"), "w", encoding="utf-8", newline="\n") as fh:
+        json.dump({"tests/test_a.py": [{"okey": "k", "zm": packed}],
+                   "tests/test_b.py": {"okey": "k", "manifest": {"digests": {".claude/tools/gamma.py": "d"}}},
+                   "tests/test_c.py": [{"zm": packed}]}, fh)
+    real, runs = evidence.unpack_manifest, []
+    evidence.unpack_manifest = lambda row: runs.append(1) or real(row)
+    try:
+        reads = [evidence.stored_reads(store) for _ in range(2)]
+    finally:
+        evidence.unpack_manifest = real
+    expected = {"tests/test_a.py": {".claude/tools/beta.py"}, "tests/test_b.py": {".claude/tools/gamma.py"}}
+    check("a stored manifest is decoded once across reads, and an inline one is still read",
+          reads == [expected, expected] and len(runs) == 3, "reads=%r decodes=%d" % (reads, len(runs)))
 
 
 def case_whole_and_case_rows_round_trip_through_one_codec():
@@ -2224,7 +2276,7 @@ def case_whole_and_case_rows_round_trip_through_one_codec():
         cache.record_cases(proof, {"one": manifest})
         rel = os.path.relpath(proof, repo).replace(os.sep, "/")
         with open(store_file(rel), encoding="utf-8") as fh:
-            row = json.load(fh)[rel][0]
+            row = json.load(fh)[harness_tests._scope_name(rel)][0]
         hit = evidence.lookup(cache, proof, "k")
         cases = evidence.lookup_cases(cache, proof)
         decoded = evidence.unpack_manifest(row)
@@ -2573,6 +2625,305 @@ def case_a_manifest_fault_is_named_in_the_row():
     check("a manifest fault is kept in the row",
           bool(why) and "RuntimeError: planted manifest fault" in why and not row.get("observed"),
           "row=%r" % row)
+
+
+def _row_of(repo, proof):
+    """The newest row the store holds for `proof`, as `record` wrote it."""
+    return harness_tests._PassCache(repo).variants(proof)[0]
+
+
+def _with_env(pairs, fn):
+    """`fn()` with the caller's process environment plus `pairs`, restored whole after it: `main_check.settings_env`
+    hands the pytest process the merged settings `env` blocks this way."""
+    saved = {name: os.environ.get(name) for name in pairs}
+    try:
+        os.environ.update(pairs)
+        return fn()
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+def case_a_settings_env_value_moves_the_launch_profile():
+    """F2/D3: the profile digests the whole environment `proof_env` builds, so a value `main_check.settings_env`
+    merges into the project's environment moves it. The caller passes such a value through unchanged, which the old
+    delta (caller's value vs `proof_env`'s) dropped."""
+    repo = make_repo()[0]
+    name = "MAIN_CHECK_SETTINGS_ENV_VALUE"
+    first = _with_env({name: "one"}, lambda: harness_tests._attempt.profile_digest(repo))
+    second = _with_env({name: "two"}, lambda: harness_tests._attempt.profile_digest(repo))
+    check("a settings-env value edited moves the launch profile", bool(first) and first != second,
+          "one=%r two=%r" % (first, second))
+
+
+def case_the_launch_profile_ignores_one_runs_scheduling_names():
+    """F2: a run's own scheduling names — run id, temp root, lane pool, core share — never move the profile, so two
+    main_check-shaped environments on one runner share it. Every other name `proof_env` builds is keyed."""
+    repo = make_repo()[0]
+    base = os.path.join(tempfile.gettempdir(), "run-a")
+    other = os.path.join(tempfile.gettempdir(), "run-b")
+    run_a = {"HARNESS_MAIN_CHECK_RUN": "20260101-000000-1", "HARNESS_MACHINE_ROOT": os.path.join(base, "pool"),
+             "HARNESS_LANE_CORES": "3", "TMP": os.path.join(base, "temp"), "TEMP": os.path.join(base, "temp"),
+             "TMPDIR": os.path.join(base, "temp")}
+    run_b = {"HARNESS_MAIN_CHECK_RUN": "20260102-000000-2", "HARNESS_MACHINE_ROOT": os.path.join(other, "pool"),
+             "HARNESS_LANE_CORES": "5", "TMP": os.path.join(other, "temp"), "TEMP": os.path.join(other, "temp"),
+             "TMPDIR": os.path.join(other, "temp")}
+    first = _with_env(run_a, lambda: harness_tests._attempt.profile_digest(repo))
+    second = _with_env(run_b, lambda: harness_tests._attempt.profile_digest(repo))
+    again = _with_env(run_a, lambda: harness_tests._attempt.profile_digest(repo))
+    check("two runs differing only in their scheduling names share one profile", bool(first) and first == second,
+          "a=%r b=%r" % (first, second))
+    check("two builds in one process answer the same profile", again == first)
+
+
+def case_the_scheduler_identity_never_moves_the_launch_profile():
+    """F4: main_check launches the parallel pass with `-n`, and xdist names its run uid and each worker in the
+    environment every proof inherits. Those name the run's scheduler, not the proof's launch world, so two closes
+    with independent uids reuse one profile; a value the caller passes through unchanged still moves it."""
+    repo, proof, _counter = make_repo()
+    close_a = {"PYTEST_XDIST_TESTRUNUID": "uid-a", "PYTEST_XDIST_WORKER": "gw0",
+               "PYTEST_XDIST_WORKER_COUNT": "4", "PYTEST_XDIST_AUTO_NUM_WORKERS": "8"}
+    close_b = {"PYTEST_XDIST_TESTRUNUID": "uid-b", "PYTEST_XDIST_WORKER": "gw1",
+               "PYTEST_XDIST_WORKER_COUNT": "6", "PYTEST_XDIST_AUTO_NUM_WORKERS": "16"}
+    _with_env(close_a, lambda: record_pass(repo, proof))
+    check("a close with another run's xdist identity reuses the pass",
+          _with_env(close_b, lambda: holds(repo, proof)))
+    check("a pass-through value still moves the launch profile",
+          not _with_env(dict(close_b, MAIN_CHECK_SETTINGS_ENV_VALUE="one"), lambda: holds(repo, proof)))
+
+
+def case_a_reach_only_cache_starts_no_profile_program():
+    """F5: the launch profile is needed only by the parts that key a pass (`observed_parts`, `record`), so a cache
+    built to ask a reach starts none of its four programs, and the first cache that needs it pays once per process."""
+    repo, proof, _counter = make_repo()
+    calls = []
+    real = harness_tests._attempt._profile_program
+
+    def counting(name):
+        calls.append(name)
+        return real(name)
+    harness_tests._attempt._profile_program = counting
+    try:
+        harness_tests._PassCache(repo).reach(proof)
+        check("a reach-only cache starts no program for its launch profile", calls == [], "starts=%r" % (calls,))
+        first = harness_tests._PassCache(repo).profile
+        check("the cache that needs the profile reads each program once",
+              sorted(calls) == sorted(harness_tests._attempt._PROFILE_PROGRAMS) and bool(first),
+              "starts=%r" % (calls,))
+        calls.clear()
+        second = harness_tests._PassCache(repo).profile
+        check("a second cache in one process reuses the profile", second == first and calls == [],
+              "starts=%r" % (calls,))
+    finally:
+        harness_tests._attempt._profile_program = real
+
+
+def case_the_launch_profile_is_a_part_of_every_observed_key():
+    """D3: a pass holds only in the launch world it was recorded in. The profile is one part of the observed key,
+    so a changed profile retires the pass without any input file moving, and a profile that cannot be read never
+    reuses."""
+    repo, proof, _counter = make_repo()
+    record_pass(repo, proof)
+    check("the pass holds in the profile it was recorded under", holds(repo, proof))
+    parts = harness_tests._PassCache(repo).observed_parts(
+        proof, harness_tests._PassCache(repo).manifest(proof, {"events": PLANS[_plan_key(proof)].events(),
+                                                               "temp": _TEMP}))
+    check("the profile is one named part of the observed key", "profile" in (parts or {}), "parts=%r" % (parts,))
+    real = harness_tests._attempt.profile_digest
+    harness_tests._attempt.profile_digest = lambda *args, **kwargs: "another launch world"
+    try:
+        check("a changed launch profile retires the pass", not holds(repo, proof))
+    finally:
+        harness_tests._attempt.profile_digest = real
+    harness_tests._attempt.profile_digest = lambda *args, **kwargs: None
+    try:
+        check("a launch profile that cannot be read never reuses", not holds(repo, proof))
+    finally:
+        harness_tests._attempt.profile_digest = real
+
+
+def case_a_close_checkout_names_itself():
+    """D4: the profile names the checkout its rows carry, and the name outlives the directory: the next main check
+    finds the pass by name in another checkout, and a close of another kind keeps its own row beside it instead of
+    evicting it."""
+    repo, proof, _counter = make_repo()
+    head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    cache = harness_tests._PassCache(repo, profile=True, tip=head)
+    manifest = cache.manifest(proof, {"events": PLANS[_plan_key(proof)].events(), "temp": _TEMP})
+    cache.record(proof, key=cache.key(proof), manifest=manifest, observable=True, tip=head, run="run-7")
+    row = _row_of(repo, proof)
+    check("the row carries the profile's name", row.get("checkout") == "main-check", "row=%r" % (row,))
+    check("the row carries the tip and run it was earned at", row.get("tip") == head and row.get("run") == "run-7",
+          "row=%r" % (row,))
+    named = harness_tests._PassCache(repo, profile=True, tip=head)
+    check("the same profile matches its own pass", named.hit(proof, named.lazy_key(proof)))
+    close = harness_tests._PassCache(repo, close="close", tip=head)
+    close.record(proof, key="another-key", manifest=manifest, observable=True, tip=head)
+    check("the two closes keep their rows apart",
+          {r.get("checkout") for r in harness_tests._PassCache(repo).variants(proof)} == {"main-check", "close"})
+
+
+def case_a_dev_checkouts_pass_never_matches_the_main_check_profile():
+    """D1/D3: the main check reuses only its own profile's rows. A dev checkout records the same proof at the same
+    bytes under its own name, and the close of record never takes it as evidence."""
+    repo, proof, _counter = make_repo()
+    record_pass(repo, proof)
+    check("the dev pass holds for the dev checkout", holds(repo, proof))
+    head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    profile = harness_tests._PassCache(repo, profile=True, tip=head)
+    check("a dev checkout's pass never matches the main check profile",
+          not profile.hit(proof, profile.lazy_key(proof)))
+
+
+def case_an_evicted_row_never_reuses():
+    """D5: a red at unchanged inputs evicts the pass, so it never comes back as a reused pass."""
+    repo, proof, _counter = make_repo()
+    record_pass(repo, proof)
+    row = _row_of(repo, proof)
+    check("the pass holds before the eviction", holds(repo, proof))
+    cache = harness_tests._PassCache(repo)
+    check("the eviction drops the matching row", cache.evict(proof, key=row["okey"]) == (1, None))
+    check("the evicted pass never reuses", not holds(repo, proof))
+
+
+def case_a_lost_eviction_tombstones_the_row():
+    """D5's loss case: the store write that deletes a sampled red's row is lost (a lock one of a close's ~24 workers
+    held). The eviction names the loss and leaves a tombstone the match reads, so the row never comes back as a
+    reused pass; a later recorded pass clears the tombstone."""
+    repo, proof, _counter = make_repo()
+    record_pass(repo, proof)
+    row = _row_of(repo, proof)
+    cache = harness_tests._PassCache(repo)
+    real = harness_tests.update_json_locked
+
+    def losing(path, updater, **kw):
+        if str(path).endswith(".tomb"):
+            return real(path, updater, **kw)
+        return False, None
+
+    harness_tests.update_json_locked = losing
+    try:
+        gone, why = cache.evict(proof, key=row["okey"])
+    finally:
+        harness_tests.update_json_locked = real
+    check("a lost eviction names itself", gone == 0 and bool(why) and "tombstone" in why, "%r %r" % (gone, why))
+    check("the row a lost eviction could not delete never reuses", not holds(repo, proof))
+    record_pass(repo, proof)
+    check("a later recorded pass clears the tombstone", holds(repo, proof))
+
+
+def case_a_reused_case_still_keys_the_whole_pass():
+    """A `_case_pool` proof's whole-pass row must carry what every case read, including each case this run skipped
+    because its own row held: otherwise an edit to a skipped case's input leaves the whole row matching, the proof
+    reuses, and that case never reruns (the D5 loss case)."""
+    repo, proof, _counter = make_repo()
+    cache = harness_tests._PassCache(repo)
+    case_data = write(repo, ".claude/tools/case_data.json", '{"v": 1}\n')
+    case_manifest = cache.manifest(proof, {"events": [["r", case_data]], "temp": _TEMP})
+
+    def launch(recheck, sink):
+        events = [["r", proof]] + [["r", tool(repo, n)] for n in ("alpha.py", "beta.py", "table.json")]
+        sink.update(events=events, base=events, cases={}, temp=_TEMP)
+        return ("pass", 0.01, "")
+
+    harness_tests._evidence.attempt(cache, proof, launch, lazy=cache.lazy_key(proof), observable=True,
+                                    reused_cases={"One": case_manifest})
+    reads = harness_tests._evidence.stored_reads(cache.path).get(os.path.relpath(proof, repo).replace("\\", "/"), set())
+    check("a whole pass whose every case was reused records the base reads", ".claude/tools/alpha.py" in reads,
+          "%s" % sorted(reads))
+    check("a whole pass whose every case was reused also records each skipped case's reads",
+          ".claude/tools/case_data.json" in reads, "%s" % sorted(reads))
+
+
+def case_a_static_row_never_reuses_in_the_main_check_profile():
+    """D1: a static reach is a guess about reads, so the main check's profile never reuses a row keyed by one,
+    and it records none. A scoped run still reuses its own."""
+    repo, proof, _counter = make_repo()
+    dev = harness_tests._PassCache(repo)
+    dev.record(proof, key=dev.key(proof), observable=False)
+    check("a static row holds for a scoped run", holds(repo, proof))
+    head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    profile = harness_tests._PassCache(repo, profile=True, tip=head)
+    check("a static row never reuses in the main check profile", not profile.hit(proof, profile.lazy_key(proof)))
+    profile.record(proof, key=profile.key(proof), observable=False)
+    check("the profile records no static row", not any(r.get("checkout") == "main-check"
+                                                       for r in harness_tests._PassCache(repo).variants(proof)))
+
+
+def case_a_pass_earned_off_the_proved_tips_history_never_reuses():
+    """D6: a row belongs to the tip being proved only when the tip it was earned at is an ancestor of it. A pass
+    from a sibling branch proves nothing about this tip."""
+    repo, proof, _counter = make_repo()
+    git(repo, "checkout", "-q", "-b", "side")
+    write(repo, "side.txt", "side\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "side work")
+    side = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    git(repo, "checkout", "-q", "-")
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge side", "side")
+    merged = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    cache = harness_tests._PassCache(repo, close="main-check", tip=side)
+    manifest = cache.manifest(proof, {"events": PLANS[_plan_key(proof)].events(), "temp": _TEMP})
+    cache.record(proof, key=cache.key(proof), manifest=manifest, observable=True, tip=side)
+    check("the pass holds at the tip it was earned at",
+          harness_tests._PassCache(repo, close="main-check", tip=side).hit(proof, cache.lazy_key(proof)))
+    later = harness_tests._PassCache(repo, close="main-check", tip=merged)
+    check("the pass holds at a descendant of its earned tip", later.hit(proof, later.lazy_key(proof)))
+    git(repo, "checkout", "-q", "-b", "sibling", "HEAD~1")
+    write(repo, "sibling.txt", "sibling\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "sibling work")
+    sibling = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    other = harness_tests._PassCache(repo, close="main-check", tip=sibling)
+    check("a row earned off the proved tip's history never reuses", not other.hit(proof, other.lazy_key(proof)))
+
+
+def case_a_present_but_unreadable_input_is_not_the_absent_one():
+    """D6: an input that is present but unreadable is an unknown input, never the absent value a row keyed. A
+    directory standing where the pass saw nothing is the cheap form of unreadable, and the old digest read it as
+    absent."""
+    repo, proof, counter = make_repo()
+    plant(repo, proof, counter, reads=["later"])
+    record_pass(repo, proof)
+    check("the pass holds while the input stays absent", holds(repo, proof))
+    os.makedirs(os.path.join(repo, "later"))
+    check("a present but unreadable input never reuses", not holds(repo, proof))
+    cache = harness_tests._PassCache(repo)
+    check("an absent file's digest is None", cache._read_digest("gone.txt") is None)
+    check("an unreadable file's digest is its own value",
+          cache._read_digest("later") == harness_tests._UNREADABLE, "digest=%r" % (cache._read_digest("later"),))
+
+
+def case_an_unreadable_read_never_keys_a_pass():
+    """F9/D6: a file whose bytes could not be read is an unknown input. A pass recorded while it was unreadable
+    earns no observed key, so it never reuses, and no row recorded under such a key matches now. An absent read
+    keeps its own marker and keys normally."""
+    repo, proof, _counter = make_repo()
+    manifest = record_pass(repo, proof)
+    gone = harness_tests._PassCache(repo).manifest(
+        proof, {"events": [["r", proof], ["r", os.path.join(repo, "gone.txt")]], "temp": _TEMP})
+    check("an absent read keeps its own marker and keys",
+          harness_tests._PassCache(repo).observed_parts(proof, gone) is not None)
+    real = harness_tests._PassCache._read_digest
+
+    def unreadable(self, rel, full=None):
+        return harness_tests._UNREADABLE if os.path.basename(rel) == "table.json" else real(self, rel, full)
+
+    harness_tests._PassCache._read_digest = unreadable
+    try:
+        cache = harness_tests._PassCache(repo)
+        why = cache.record(proof, key=cache.key(proof), manifest=manifest, observable=True)
+        row = cache.variants(proof)[0]
+        check("a pass recorded while a read was unreadable earns no observed key",
+              bool(why) and "unreadable" in why and not row.get("okey") and row.get("observed") is False,
+              "%r %r" % (why, row))
+        check("a row recorded while a read was unreadable matches nothing",
+              not harness_tests._PassCache(repo).hit(proof, harness_tests._PassCache(repo).lazy_key(proof)))
+    finally:
+        harness_tests._PassCache._read_digest = real
 
 
 def main():

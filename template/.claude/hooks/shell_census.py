@@ -6,20 +6,24 @@ log. Measured 2026-09-08: three shells over an hour and one over two days, every
 owner. This hook finds every claude-spawned shell (`shell-snapshots` in its command line) or
 sidecar launcher older than AGE_MIN minutes.
 
-OWNERSHIP. Not every long-running shell belongs to this session — one machine commonly runs
+OWNERSHIP. Not every long-running shell belongs to this session: one machine commonly runs
 several Claude Code sessions at once, each spawning its own shells that match the same
 `shell-snapshots`/`_sidecar.sh` selection, and a wrong ownership label invites a wrong kill
-decision (`auto-memory/gotcha_concurrent_session_hazards.md`). Each selected root is classified by walking its CIM parent
-chain to the nearest `claude.exe`/`node.exe` ancestor and comparing that pid to this session's
-root: "own" when they match, "other" when both resolve and differ, "owner unknown" when either
-cannot be resolved (a missing table entry or the walk-limit). Unresolved ancestry never defaults
-to "own" or to "other" — see `session_root_pid`. Other sessions' shells, watchers and unknown-owner
-shells emit nothing: no action follows from an owner nobody can prove, and `reap.py` refuses it.
+decision (`auto-memory/gotcha_concurrent_session_hazards.md`). Each selected root is classified by
+every live registered pid on any chain above it (`reap.host_above`): "own" when every such pid's rows
+name only this session, "other" when one names only other sessions, else "owner unknown", which
+also covers no registered ancestor. The reaper's snapshot supplies the parent and child links,
+including an MSYS link when the Windows parent is gone; an unreadable `ps -W` view selects nothing.
+A process's name decides nothing.
+Other sessions' shells, watchers and unknown-owner shells emit nothing: no action follows from an
+owner nobody can prove, and `reap.py` refuses it.
 
 PROOF. For an unknown-owner row the hook reads the process's own environment (or a tagged
-ancestor's) for a session id and asks reap.py whether a live HOST serves it. A live host makes
-the row another session's shell (silent), this session's id makes it "own", and no live host
-makes it "dead": the row prints with its session id. A row with no readable tag stays unknown and
+ancestor's) for a session id and asks `reap.leftover_check`, the one decider the reaper and its
+`leftovers` listing use: this session's id makes it "own", a live host makes it another session's
+shell (silent), and a dead session's leftover the reaper would take makes it "dead": the row prints
+with its session id. A launcher, a row whose launch has a live launcher and a row below a live
+registered pid or Claude host stay silent. A row with no readable tag stays unknown and
 silent. The hook proves ownership only for the rows it examines; it never classifies the whole
 tagged population of the machine. It stops nothing: a
 detached launch, a benchmark or a long build outlives the session that started it and a later
@@ -40,25 +44,18 @@ session watcher, never a kill.
 Fail-open: any error exits 0 with no output. A failed ownership proof leaves the row
 unknown-owner; it never blocks a prompt.
 
-COST. The full read is one CIM query (~1.3 s on 930 processes), returning pid/ppid/name/start/CPU for
-every process (needed to walk ancestry and to report the cost that matters) and command line only for
-the process names the selection and the proof read. A prompt pays it only when `aged_candidates` (one
-Toolhelp snapshot plus GetProcessTimes, ~30 ms) shows a changed set of aged bash/python processes,
-the session's last full scan is RESCAN_SEC old, a compaction re-armed the delivery, or the cheap
-read is unavailable. Otherwise the prompt is silent without the query, which is what the last scan
-already settled. The result is cached machine-wide in .claude/.cache/shell-census.json
-for CACHE_SEC — the cache holds the raw process list, not the rendered text, because ownership (and
-therefore the render) is per session and a shared rendered cache would show one session another
-session's "own" label. Another hook process took a cached list, so this process's own pid is not in
-it: `resolve_own_root` stores the session root per session from a fresh snapshot and reuses it only
-while the cached table still lists that pid under a session-process name; otherwise the hook takes
-a fresh snapshot. Proving displayed rows adds a reap import plus one environment read and one
+COST. Every prompt reads `reap.snapshot` once (about 0.06 s on Windows: a Toolhelp snapshot plus
+each process's own times and command line) and derives `age` from each row's `start`; there is no
+cache, rescan state or second reader, because the CIM query that once justified them (1.3 s) is no
+longer this hook's read. The `ps -W` link read (about 0.23 s) runs only when a candidate exists,
+on the first graph read. Measured 2026-11-28, median of 3 in-process `census` calls on a busy machine
+(836 processes): about 0.40 s with candidates, 0.06 s with none. The `_hook_state` emission key
+still silences a repeated delivery. Proving displayed rows adds one environment read and one
 liveness answer per unknown row.
 """
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 
@@ -68,53 +65,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools"))
 from _hook_state import (  # noqa: E402
     fire_once_since_compaction,
     read_json_salvage,
-    replace_path,
     state_path,
     update_json_locked,
 )
+import reap  # noqa: E402
 
 AGE_MIN = 45
-CACHE_SEC = 120
-# A full scan is repeated this often although the aged set did not change, so a stream turning STALE
-# or a session's host dying (neither moves the aged set) reaches the model within the interval.
-RESCAN_SEC = 300
 STALE_STREAM_MIN = 10
-
-# The nearest ancestor name that means "this is a Claude Code session root". Mirrors
-# scripts/PeerActivity.ps1 Get-OwnerRoot's node|claude test — same identity question, same answer.
-SESSION_PROC_NAMES = ("node.exe", "node", "claude.exe", "claude")
-_WALK_LIMIT = 12
-_OWN_ROOT_KEY = "shell_census_own_root"
-
-_PS = (
-    "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
-    "$now=Get-Date; Get-CimInstance Win32_Process | ForEach-Object { "
-    "$isCand = $_.Name -match '^(bash|python)'; "
-    "$cmdName = $_.Name -match '^(bash|python|node|claude|cmd|dotnet|conhost|godot)'; "
-    "$age = if ($isCand) { [int]($now - $_.CreationDate).TotalMinutes } else { $null }; "
-    "$cmd = if ($cmdName) { $_.CommandLine } else { $null }; "
-    "$start = if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } else { $null }; "
-    "$cpu = if ($_.KernelModeTime -ne $null -and $_.UserModeTime -ne $null) { [long](($_.KernelModeTime + $_.UserModeTime) / 10000000) } else { $null }; "
-    "[pscustomobject]@{ pid=$_.ProcessId; ppid=$_.ParentProcessId; name=$_.Name; age=$age; cmd=$cmd; start=$start; cpu=$cpu } "
-    "} | ConvertTo-Json -Compress"
-)
-
-
-def list_processes():
-    """-> [{pid, ppid, name, age (min|None), cmd (str|None)}] via one CIM query; [] on failure.
-
-    age/cmd are populated only for bash/python-named processes (the candidate set); every other
-    process still carries pid/ppid/name so `session_root_pid` can walk through it."""
-    try:
-        out = subprocess.run(["powershell", "-NoProfile", "-Command", _PS], capture_output=True,
-                             encoding="utf-8", errors="replace", timeout=20).stdout.strip()
-        if not out:
-            return []
-        data = json.loads(out)
-        return data if isinstance(data, list) else [data]
-    except Exception:
-        return []
-
 
 def _tail(cmd, n=110):
     cmd = re.sub(r"\s+", " ", cmd or "")
@@ -127,44 +84,12 @@ def _tail(cmd, n=110):
     return cmd[-n:] if len(cmd) > n else cmd
 
 
-def build_table(procs):
-    """{pid: {"ppid": int|None, "name": str}} for every process in the snapshot — the superset
-    `session_root_pid` walks, independent of `select`'s shell-snapshot candidate filter."""
-    table = {}
-    for p in procs:
-        try:
-            pid = int(p.get("pid"))
-        except (TypeError, ValueError, AttributeError):
-            continue
-        table[pid] = {"ppid": p.get("ppid"), "name": p.get("name") or ""}
-    return table
-
-
-def _int(value):
+def _age_min(start, now):
+    """Minutes since a `reap.process_table` start string (`%Y-%m-%d %H:%M:%S`, local time), None when unreadable."""
     try:
-        return int(value)
-    except (TypeError, ValueError):
+        return int((now - time.mktime(time.strptime(start, "%Y-%m-%d %H:%M:%S"))) / 60)
+    except (TypeError, ValueError, OverflowError):
         return None
-
-
-def child_map(procs):
-    """{ppid: [child pid]} from the snapshot; a row whose pid or ppid does not parse is skipped."""
-    children = {}
-    for p in procs:
-        parent, pid = _int(p.get("ppid")), _int(p.get("pid"))
-        if parent is not None and pid is not None:
-            children.setdefault(parent, []).append(pid)
-    return children
-
-
-def subtree_pids(children, pid):
-    """`pid` and every process under it, from `child_map`'s ppid links."""
-    seen, stack = set(), [pid]
-    while stack:
-        cur = stack.pop()
-        seen.add(cur)
-        stack.extend(child for child in children.get(cur, []) if child not in seen)
-    return seen
 
 
 def watcher_pids(session_id):
@@ -186,102 +111,56 @@ def watcher_pids(session_id):
     return pids
 
 
-def session_root_pid(table, pid, limit=_WALK_LIMIT):
-    """Walk `table`'s ppid chain from `pid` to the nearest claude.exe/node.exe ancestor.
-
-    Returns that ancestor's pid, or None when the chain hits a missing table entry or an
-    unparseable ppid before reaching one — "cannot prove ownership", never guessed. Callers must
-    treat None as "owner unknown", not as a match against anything (including another None)."""
-    if pid is None:
-        return None
-    cur = pid
-    for _ in range(limit):
-        row = table.get(cur)
-        if not row:
-            return None
-        try:
-            ppid = int(row.get("ppid"))
-        except (TypeError, ValueError):
-            return None
-        if ppid <= 0 or ppid == cur:
-            return None
-        prow = table.get(ppid)
-        if not prow:
-            return None
-        if (prow.get("name") or "").lower() in SESSION_PROC_NAMES:
-            return ppid
-        cur = ppid
-    return None
+def stop_label(stops, session_id):
+    """The census owner from every registered stop above a shell (`reap.host_above`): "own" when every stop names
+    only this session, "other" when a stop names only other sessions, else "unknown". Advisory: the stop path
+    decides again by pid."""
+    if not stops or not session_id:
+        return "unknown"
+    if all(sessions == {session_id} for _, sessions in stops):
+        return "own"
+    # A stop whose row cannot be read names no session: only a stop naming another session is "other", so a blind
+    # stop leaves the owner unknown and `prove_rows` still asks the reaper's decider for the row's own proof.
+    return "other" if any(sessions and session_id not in sessions for _, sessions in stops) else "unknown"
 
 
-def resolve_own_root(session_id, procs, own_pid, fresh):
-    """This session's Claude Code root pid, or None when it cannot be proven.
-
-    A FRESH snapshot contains `own_pid`, so the walk resolves the root and stores it per session.
-    A CACHED snapshot was taken by another hook process and does not contain `own_pid`; the stored
-    root is reused only while that table still lists it under a session-process name, so a restarted
-    session never inherits a dead pid."""
-    table = build_table(procs)
-    path = state_path(session_id)
-    state = read_json_salvage(path)
-    if fresh:
-        root = session_root_pid(table, own_pid)
-        if root is not None and state.get(_OWN_ROOT_KEY) != root:
-            update_json_locked(path, lambda current: current.__setitem__(_OWN_ROOT_KEY, root))
-        return root
-    root = state.get(_OWN_ROOT_KEY)
-    row = table.get(root) if isinstance(root, int) and not isinstance(root, bool) else None
-    if not row or (row.get("name") or "").lower() not in SESSION_PROC_NAMES:
-        return None
-    return root
-
-
-def select(procs, own_pid=None, age_min=AGE_MIN, now=None, own_root=None, watcher_pids=()):
+def select(table, session_id=None, age_min=AGE_MIN, now=None, watcher_pids=()):
     """Long-running roots: claude-spawned shells and sidecar launchers older than age_min whose
     parent is not itself selected (a `bash -c` chain shows 2-3 pids for one shell), each labeled
-    with an "owner" of "own" / "other" / "unknown" relative to this session's Claude Code root:
-    `own_root` when the caller already resolved it, else the walk from `own_pid`.
+    with an "owner" of "own" / "other" / "unknown" by `stop_label` over every registered pid above
+    the root. An unreadable `ps -W` view selects nothing: a missing MSYS edge could change a label.
 
     `watcher_pids` are this session's live watcher processes. A root whose own process tree contains
     one is marked `watcher`: it is the wake route, not a shell to decide about or stop."""
-    table = build_table(procs)
-    if own_root is None and own_pid is not None:
-        own_root = session_root_pid(table, own_pid)
+    now = time.time() if now is None else now
     watchers = set(watcher_pids)
-
-    children = child_map(procs)
-    cand = {}
-    for p in procs:
-        cmd = p.get("cmd")
-        if cmd is None:
+    ages = {}
+    for pid, process in table.items():
+        cmd = process.get("cmd") or ""
+        if "shell-snapshots" not in cmd and "_sidecar.sh" not in cmd:
             continue
-        pid, age = _int(p.get("pid")), _int(p.get("age") or 0)
-        if pid is None or age is None or age < age_min:
-            continue
-        if "shell-snapshots" in cmd or "_sidecar.sh" in cmd:
-            cand[pid] = p
-    roots = [p for pid, p in cand.items() if (_int(p.get("ppid") or 0) or 0) not in cand]
+        age = _age_min(process.get("start"), now)
+        if age is not None and age >= age_min:
+            ages[pid] = age
+    if not ages or reap.links_unknown(table):
+        return []
+    roots = [pid for pid in ages if not any(parent in ages for parent in reap.parents(table, table[pid]))]
+    children = reap.children_of(table) if watchers else None
     rows = []
-    for p in sorted(roots, key=lambda x: -int(x.get("age") or 0)):
-        pid = int(p["pid"])
-        cmd = p.get("cmd") or ""
-        root_pid = session_root_pid(table, pid)
-        if root_pid is None or own_root is None:
-            owner = "unknown"
-        elif root_pid == own_root:
-            owner = "own"
-        else:
-            owner = "other"
-        row = {"pid": pid, "age": int(p.get("age") or 0), "tail": _tail(cmd), "stream": None,
-               "owner": owner, "watcher": bool(watchers & subtree_pids(children, pid)),
-               "cpu": p.get("cpu")}
+    for pid in sorted(roots, key=ages.__getitem__, reverse=True):
+        process = table[pid]
+        cmd = process["cmd"]
+        owner = stop_label(reap.host_above(table, pid), session_id)
+        watcher = pid in watchers or bool(watchers and watchers.intersection(reap.descendants(table, pid, children=children)))
+        row = {"pid": pid, "age": ages[pid], "tail": _tail(cmd), "stream": None,
+               "owner": owner, "watcher": watcher, "cpu": process.get("cpu")}
         m = re.search(r"-P\s+\"?([^\s\"]+\.jsonl)", cmd)
         if m:
             path = m.group(1)
             if path.startswith("/c/"):
                 path = "C:/" + path[3:]
             try:
-                idle = int(((now or time.time()) - os.path.getmtime(path)) / 60)
+                idle = int((now - os.path.getmtime(path)) / 60)
                 row["stream"] = idle
             except OSError:
                 row["stream"] = None
@@ -302,11 +181,13 @@ def _cpu_note(row):
     return ""
 
 
-def prove_rows(rows, procs, session_id):
+def prove_rows(rows, table, session_id):
     """Fill every displayed row whose ancestry cannot name an owner from its own environment tag,
-    asking reap.py whether a live host serves that session: "own" when the tag names this session,
-    "other" when a live host serves it, and "dead" (with the owner) when none does. A row with no
-    readable tag, or one whose host answer is unreadable, stays "unknown" and renders nothing.
+    asking `reap.leftover_check` (the one decider): "own" when the tag names this session, "other"
+    when a live host serves it or its session belongs to another project, and "dead" (with the owner)
+    when the reaper would take it as a dead session's leftover. A row with no readable tag, an
+    unreadable host answer, a launcher, a live launcher or a live registered pid or Claude host above
+    it stays "unknown" and renders nothing.
 
     Only the displayed rows are proved; the tagged population of the machine is never classified
     here, and nothing is stopped (`leftover_findings` is the on-demand listing)."""
@@ -314,33 +195,17 @@ def prove_rows(rows, procs, session_id):
     if not unknown:
         return
     try:
-        import reap
-        table = {}
-        for p in procs:
-            pid = _int(p.get("pid"))
-            if pid is not None:
-                table[pid] = {"pid": pid, "ppid": p.get("ppid"), "name": p.get("name") or "",
-                              "cmd": p.get("cmd"), "start": p.get("start")}
-        live = {}
-        with reap.invocation(session_id, reap.project_key_of_session(session_id)) as run:
+        with reap.invocation(session_id) as run:
+            if reap.registered_sessions(table) is None:
+                return
+            run["project_key"] = run.get("project_key") or reap.project_key_of_session(session_id)
             for r in unknown:
-                owner, _source = reap.owner_of(table, r["pid"], parent_first=True)
-                if not owner:
-                    continue
-                if owner == session_id:
-                    r["owner"] = "own"
-                    continue
-                if owner not in live:
-                    live[owner] = reap.session_live(table, owner)
-                if live[owner] is True:
-                    r["owner"] = "other"
-                elif live[owner] is False:
-                    mine, theirs = run.get("project_key"), reap.project_key_of_session(owner)
-                    if mine and theirs and not reap.same_project(theirs, mine):
-                        r["owner"] = "other"  # the reaper refuses another project's leftover
-                        continue
-                    r["owner"] = "dead"
-                    r["dead_session"] = owner[:8]
+                owner, _source = reap.owner_of(table, r["pid"])
+                proof, blocker = reap.leftover_check(table, r["pid"], session_id)
+                if proof:
+                    r["owner"], r["dead_session"] = "dead", owner[:8]
+                else:
+                    r["owner"] = reap.CENSUS_LABEL.get(blocker[0], "unknown")
     except Exception:
         pass  # fail-open: an unproved row stays unknown and silent
 
@@ -400,16 +265,15 @@ def should_emit(session_id, key, since_compaction=None):
     return emit if written else True
 
 
-def run(payload, procs, now=None, own_pid=None, own_root=None, watchers=None, since_compaction=None):
-    """Core logic, injectable for tests: no live CIM query, no stdin, no stop. Returns the text to
+def run(payload, table, now=None, watchers=None, since_compaction=None):
+    """Core logic, injectable for tests: no process read, no stdin, no stop. Returns the text to
     print, or "" when there is nothing to show or the dedupe key repeats."""
     session_id = (payload or {}).get("session_id") or "unknown"
-    if own_pid is None:
-        own_pid = os.getpid()
     if watchers is None:
         watchers = watcher_pids(session_id)
-    rows = select(procs, own_pid=own_pid, now=now, own_root=own_root, watcher_pids=watchers)
-    prove_rows(rows, procs, session_id)
+    with reap.invocation(session_id):
+        rows = select(table, session_id=session_id, now=now, watcher_pids=watchers)
+        prove_rows(rows, table, session_id)
     text = render(rows)
     if not text:
         return ""
@@ -418,105 +282,13 @@ def run(payload, procs, now=None, own_pid=None, own_root=None, watchers=None, si
     return text
 
 
-_FILETIME_EPOCH_SEC = 11644473600  # 1601-01-01 to 1970-01-01
-
-
-def aged_candidates(now, age_min=AGE_MIN):
-    """Sorted "pid:start" ids of bash/python-named processes older than `age_min`, read from one
-    Toolhelp snapshot and one GetProcessTimes per candidate (~30 ms on 930 processes, against
-    ~1.3 s for the CIM query). None where the read is unavailable: the caller then scans in full."""
-    if os.name != "nt":
-        return None
-    try:
-        import ctypes
-        from ctypes import wintypes
-        from activity_registry import proc_table_windows
-        table = proc_table_windows()
-        if not table:
-            return None
-        kernel32 = ctypes.windll.kernel32
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        times = (wintypes.FILETIME * 4)()
-        found = []
-        for pid, (_ppid, name) in table.items():
-            if not name.startswith(("bash", "python")):
-                continue
-            handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-            if not handle:
-                continue
-            try:
-                if not kernel32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
-                    continue
-            finally:
-                kernel32.CloseHandle(handle)
-            start = ((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime) / 1e7 - _FILETIME_EPOCH_SEC
-            if now - start >= age_min * 60:
-                found.append("%d:%d" % (pid, start))
-        return sorted(found)
-    except Exception:
-        return None
-
-
-def scan_current(session_id, cands, now):
-    """True when this session's last full scan saw exactly `cands` less than RESCAN_SEC ago."""
-    scan = read_json_salvage(state_path(session_id)).get("shell_census_scan")
-    return (isinstance(scan, dict) and scan.get("cands") == cands
-            and 0 <= now - float(scan.get("at") or 0) < RESCAN_SEC)
-
-
-def record_scan(session_id, cands, now):
-    update_json_locked(state_path(session_id),
-                       lambda state: state.__setitem__("shell_census_scan", {"cands": cands, "at": now}))
-
-
-def load_processes(session_id, now):
-    """(process list, this session's root pid) from the machine-wide cache while it is under
-    CACHE_SEC old, else from a fresh CIM query that refills the cache."""
-    root = os.environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    cache_dir = os.path.join(root, ".claude", ".cache")
-    os.makedirs(cache_dir, exist_ok=True)
-    cache = os.path.join(cache_dir, "shell-census.json")
-    procs = None
-    try:
-        with open(cache, encoding="utf-8") as fh:
-            c = json.load(fh)
-        if now - float(c.get("at", 0)) < CACHE_SEC:
-            procs = c.get("procs")
-    except Exception:
-        procs = None
-    own_root = None
-    if procs is not None:
-        own_root = resolve_own_root(session_id, procs, os.getpid(), fresh=False)
-        if own_root is None:
-            procs = None  # a cached list cannot prove this session's root; take a fresh one
-    if procs is None:
-        procs = list_processes()
-        try:
-            tmp = cache + ".%d.tmp" % os.getpid()
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump({"at": now, "procs": procs}, fh)
-            replace_path(tmp, cache)
-        except Exception:
-            pass
-        own_root = resolve_own_root(session_id, procs, os.getpid(), fresh=True)
-    return procs, own_root
-
-
 def census(payload, now=None):
-    """One prompt's census. The full process list is read only when the aged bash/python set
-    changed, the last full scan is RESCAN_SEC old, a compaction dropped the earlier delivery, or the
-    cheap read is unavailable; otherwise the answer is the silence the last scan already settled."""
+    """One prompt's census: `reap.snapshot` read once, every long shell classified and the delivery
+    deduplicated per session."""
     now = time.time() if now is None else now
     session_id = (payload or {}).get("session_id") or "unknown"
     since_compaction = fire_once_since_compaction(session_id, "shell_census")
-    cands = aged_candidates(now)
-    if cands is not None and not since_compaction and scan_current(session_id, cands, now):
-        return ""
-    procs, own_root = load_processes(session_id, now)
-    text = run(payload, procs, now=now, own_root=own_root, since_compaction=since_compaction)
-    if cands is not None and procs:
-        record_scan(session_id, cands, now)
-    return text
+    return run(payload, reap.snapshot(), now=now, since_compaction=since_compaction)
 
 
 def main():

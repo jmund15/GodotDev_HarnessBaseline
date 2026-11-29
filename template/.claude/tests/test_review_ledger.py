@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """`review_ledger.py` records who reviewed what, scopes PR reviews, and reports uncovered (file, mandate) pairs.
 
-    python3 .claude/tests/test_review_ledger.py
+    python3 .claude/tests/test_review_ledger.py        # part 1 of PARTS; test_review_ledger_part<N>.py run the rest
+
+The cases split round-robin into PARTS files so the main check runs them on separate workers: run one after another
+on one worker, its 327 in-process cases reached the 600 s bound.
 
 Every case builds a throwaway repo by writing git objects directly (a process spawn costs seconds on a
 loaded machine), a planted `.claude` directory (mandate catalog and rule files) and a planted ledger, then
@@ -1717,6 +1720,34 @@ class CoverageClauseTests(LedgerFixture):
         self.assertIsNone(cover.pair_state("cq.C", "src/a.cs", [seat], premise))
         self.assertTrue(cover._premise_covers(supp, "cq.C", "src/a.cs", premise))
         self.assertTrue(cover._premise_covers(qual, "cq.C", "src/a.cs", premise))
+
+    def _rename(self, old, new, text):
+        self.r.files.pop(old)
+        (self.repo / old).unlink()
+        self._write(new, text)
+
+    def test_clause9_a_replayed_rename_matches_its_audited_commit_whatever_the_rename_config(self):
+        text = "".join("%d\n" % n for n in range(1, 31))
+        self._write("src/a.cs", text)
+        self._commit("a")
+        self.branch()
+        self._rename("src/a.cs", "src/b.cs", text)
+        audited = self._commit("rename a to b")
+        self.checkout("main")
+        edited = text.replace("\n5\n", "\nfive\n")
+        self._write("src/a.cs", edited)
+        self._commit("peer edit")
+        self.branch("other")
+        self._rename("src/a.cs", "src/c.cs", edited)
+        elsewhere = self._commit("rename a to c")
+        self.checkout("main")
+        self._rename("src/a.cs", "src/b.cs", edited)
+        premise = self._commit("rename a to b, replayed")
+        with (self.repo / ".git" / "config").open("a", encoding="utf-8") as config:
+            config.write("[diff]\n\trenames = false\n")
+        cover = self.cover_for({"tier": "architect", "effort": "high", "load": 1})
+        self.assertEqual(cover._rebased_from(premise, [elsewhere, audited]), audited)
+        self.assertIsNone(cover._rebased_from(premise, [elsewhere]))
 
     def test_plan_names_each_kept_seats_uncovered_files_so_the_subject_outside_the_delta_is_presented(self):
         self._write("src/b.cs", "two\n")
@@ -4884,6 +4915,8 @@ class PlantedReadParityTests(LedgerFixture):
         (self.repo / "crlf.txt").write_bytes(b"one\r\ntwo\r\n")  # the real read applies the machine's clean filter
         self.assertEqual(snap_overrides["hash_objects"](self.repo, ["crlf.txt"], write=True),
                          snapshot.hash_objects(self.repo, ["crlf.txt"], write=True))
+        self.assertEqual(snap_overrides["hash_objects"](self.repo, ["crlf.txt"], write=True, raw=True),
+                         snapshot.hash_objects(self.repo, ["crlf.txt"], write=True, raw=True))
         planted_blob = overrides["rule_blob"](self.repo, "cq.D", self.claude, CATALOG)
         self.assertEqual(planted_blob, self.rule_blob("cq.D"))
         self.assertEqual(self.sh("cat-file", "-t", planted_blob), "blob")

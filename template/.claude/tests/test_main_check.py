@@ -15,7 +15,10 @@ Two kinds of case, split at the boundary each one decides on:
   run's chain from one range to the next. Two live cases need no repository and are plain TestCases: a real child
   ended at its cap (`RunLogged`) and a `gh` .cmd shim (`GhRead`).
 
-The repository and its remote (with a seeded state branch) are built once and copied per case.
+The repository and its remote (with a seeded state branch) are built once and copied per case. A case's git is the
+subject's own: the remote reads the case repository's objects, so a land is a ref write rather than a `git push`, and
+in a checkout with no `.gitmodules` the close's `git submodule update` (a shell script on Windows, seconds per call)
+answers in process; the submodule case runs it for real.
 
     python3 .claude/tests/test_main_check.py
 """
@@ -25,6 +28,7 @@ import io
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -36,7 +40,7 @@ from xml.etree import ElementTree
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from _harness_repo_case import RepoCase, ROOT  # noqa: E402
+from _harness_repo_case import RepoCase, ROOT, runner as harness_tests  # noqa: E402
 import _git_fixture  # noqa: E402
 from _hook_call import copy_repo  # noqa: E402
 from _inprocess_hook import run_hook  # noqa: E402
@@ -44,8 +48,12 @@ from _inprocess_hook import run_hook  # noqa: E402
 SCRIPT = ROOT / '.claude' / 'scripts' / 'main_check.py'
 sys.path.insert(0, str(SCRIPT.parent))
 import main_check  # noqa: E402
+from _git_run import GitResult  # noqa: E402
+from _proof_runner import attempt as proof_attempt, evidence  # noqa: E402
 
 REAL_RUN_LOGGED = main_check.run_logged
+REAL_PROCESS_TREE = main_check.ProcessTree
+REAL_REMOTE_GIT = main_check.remote_git
 FIXTURES = HERE / 'fixtures' / 'main_check'
 PLATFORM = 'windows' if os.name == 'nt' else 'linux' if sys.platform.startswith('linux') else 'macos'
 JOB_MINUTES = 777
@@ -120,6 +128,25 @@ def write_junit(record, path):
     ElementTree.ElementTree(root).write(path, encoding='utf-8')
 
 
+
+def write_marks(path, cases):
+    """A junit file from `cases`: (proof, properties, failure text) each. `conftest` writes the reuse facts as
+    properties, and `main_check.close_record` reads them back."""
+    suite = ElementTree.Element('testsuite', name='pytest')
+    root = ElementTree.Element('testsuites')
+    root.append(suite)
+    for name, marks, failure in cases:
+        case = ElementTree.SubElement(suite, 'testcase', classname='x', name='proof', file='.claude/tests/' + name)
+        if marks:
+            props = ElementTree.SubElement(case, 'properties')
+            for key, value in marks.items():
+                ElementTree.SubElement(props, 'property', name=key, value=value)
+        if failure:
+            ElementTree.SubElement(case, 'failure', message=failure)
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    ElementTree.ElementTree(root).write(path, encoding='utf-8')
+
+
 class MainCheckCase(RepoCase):
     """A live case: a repository, a bare `file://` remote with a seeded state branch, the stages' own git."""
     live = ()  # the children ('close': pytest, 'gate': the gate command) that run as real processes, not planted plans
@@ -132,13 +159,13 @@ class MainCheckCase(RepoCase):
         self.write('.claude/tests/test_main_check_planted.py', 'print("planted proof ran")\n')
         self.write('.gitignore', '.claude/scratch/\n/stamp.json\n/slots/\n/harness_*\n*.lock\n')
         self.commit('planted main check inputs')
-        self.base = self.git('rev-parse', 'HEAD')
+        self.base = self.head()
         # The remote and its state branch are built here once with the repository; each live case copies both.
         self.remote = self.repo.parent / 'origin.git'
         _git_fixture.init_repo(self.remote, bare=True)
         self.git('config', 'remote.origin.url', self.remote.as_uri())
-        MainCheckCase.push(self)  # the build is shared by the planted subclass, whose own `push` and `seed_state` plant nothing remote
-        MainCheckCase.seed_state(self, self.base)
+        self.git('push', '-q', 'origin', 'HEAD:refs/heads/main')
+        MainCheckCase.seed_state(self, self.base)  # shared by the planted subclass, whose own `seed_state` plants nothing remote
 
     def setUp(self):
         super().setUp()
@@ -146,9 +173,15 @@ class MainCheckCase(RepoCase):
         self.addCleanup(self.aux.cleanup)
         self.remote = Path(self.aux.name) / 'origin.git'
         copy_repo(type(self)._template()[0].parent / 'origin.git', self.remote)
-        self.git('config', 'remote.origin.url', self.remote.as_uri())
+        # The remote reads the case repository's objects, so a landed commit reaches it by a ref write (`push`).
+        (self.remote / 'objects' / 'info' / 'alternates').write_text(str(self.repo / '.git' / 'objects') + '\n',
+                                                                      encoding='utf-8', newline='\n')
+        config = self.repo / '.git' / 'config'
+        config.write_text(re.sub(r'(?m)^\turl = .*$', lambda _: '\turl = ' + self.remote.as_uri(),
+                                 config.read_text(encoding='utf-8')), encoding='utf-8', newline='\n')
         patch.dict(os.environ, SUB_ENV).start()
         patch.object(main_check, 'run_logged', self.run_child).start()
+        patch.object(main_check, 'remote_git', self.remote_git).start()
         self.gate_runs, self.caps = [], []
         self.tips = [self.base]
 
@@ -164,7 +197,7 @@ class MainCheckCase(RepoCase):
         self.declare_gate(**kwargs)
         self.commit_as('declare the gate')
         self.push()
-        self.seed_state(self.git('rev-parse', 'HEAD'))
+        self.seed_state(self.head())
 
     @contextlib.contextmanager
     def variant(self, label):
@@ -173,9 +206,32 @@ class MainCheckCase(RepoCase):
         except AssertionError as exc:
             raise AssertionError('[%s] %s' % (label, exc)) from None
 
+    def head(self):
+        return _git_fixture.branch_sha(self.repo)
+
+    def move_ref(self, git_dir, ref, sha):
+        """Point `ref` at `sha` by writing its loose file, as `update-ref` does in a files-backend repository."""
+        if (Path(git_dir) / 'reftable').exists():
+            subprocess.run(['git', '--git-dir', str(git_dir), 'update-ref', ref, sha], check=True, capture_output=True)
+            return
+        path = Path(git_dir, *ref.split('/'))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(sha + '\n', encoding='utf-8', newline='\n')
+
     def push(self):
-        self.git('push', '-q', 'origin', 'HEAD:refs/heads/main')
-        return self.git('rev-parse', 'HEAD')
+        """What `git push origin HEAD:refs/heads/main` leaves: the remote's `main` and the local `origin/main` at HEAD.
+        The remote already reads this repository's objects, so no pack moves."""
+        sha = self.head()
+        self.move_ref(self.remote, 'refs/heads/main', sha)
+        self.move_ref(self.repo / '.git', main_check.ORIGIN_MAIN, sha)
+        return sha
+
+    def remote_git(self, repo, *args, **kwargs):
+        """`main_check.remote_git`, except a submodule update in a checkout with no `.gitmodules`: there `git submodule`,
+        a shell script on Windows, costs seconds and has nothing to update. The submodule case runs it for real."""
+        if args[0] == 'submodule' and not (Path(repo) / '.gitmodules').exists():
+            return GitResult(0, b'', b'')
+        return REAL_REMOTE_GIT(repo, *args, **kwargs)
 
     def commit_as(self, message, session=None, **files):
         for rel, text in files.items():
@@ -183,11 +239,11 @@ class MainCheckCase(RepoCase):
         self.git('add', '--all')
         args = ['commit', '-q', '-m', message] + (['-m', 'Claude-Session: ' + session] if session else [])
         self.git(*args)
-        return self.git('rev-parse', 'HEAD')
+        return self.head()
 
     def land(self, message='landed', session=None, **files):
-        sha = self.commit_as(message, session, **files)
-        self.git('push', '-q', 'origin', 'HEAD:refs/heads/main')
+        self.commit_as(message, session, **files)
+        sha = self.push()
         self.tips.append(sha)
         return sha
 
@@ -261,11 +317,13 @@ class MainCheckCase(RepoCase):
         """The flags of each call the planted gate script got, as the stub's own calls file lists them."""
         return [','.join(run['flags']) for run in self.gate_runs if run['script'] == 'planted_gate']
 
-    def run_child(self, cmd, *, cwd, env, log_path, echo, cap_seconds):
+    def run_child(self, cmd, *, cwd, env, log_path, echo, cap_seconds, yielding=False):
         """`main_check.run_logged` for a stage's child: a planted plan answers unless the case names the child `live`."""
         kind = 'close' if echo is main_check.CLOSE_ECHO else 'gate'
-        self.caps.append((kind, cap_seconds))
+        self.caps.append((kind, cap_seconds, yielding))
         if kind in self.live:
+            # The live child runs at this process's priority: a below-normal one starves on a busy machine, and
+            # `RunLogged` proves what `yielding` sets.
             return REAL_RUN_LOGGED(cmd, cwd=cwd, env=env, log_path=log_path, echo=echo, cap_seconds=cap_seconds)
         scratch = Path(cwd) / '.claude' / 'scratch'
         if kind == 'close':
@@ -326,7 +384,7 @@ class MainCheckCase(RepoCase):
 
     def plant_start(self, run_id='r1', dispatched=False):
         """The `start` record the close stage leaves for a range from the state's `checkedTo` to HEAD."""
-        began, tip = time.time(), self.git('rev-parse', 'HEAD')
+        began, tip = time.time(), self.head()
         main_check.put_record(str(self.repo), run_id, 'start', {
             'tip': tip, 'rangeStart': self.remote_state()['checkedTo'], 'dispatched': dispatched, 'startedAt': began,
             'liveUntil': began + JOB_MINUTES * 60})
@@ -371,19 +429,14 @@ class StageCase(MainCheckCase):
         return self.state
 
     def push(self):
-        self.git('update-ref', main_check.ORIGIN_MAIN, self.git('rev-parse', 'HEAD'))
-        return self.git('rev-parse', 'HEAD')
-
-    def land(self, message='landed', session=None, **files):
-        sha = self.commit_as(message, session, **files)
-        self.push()
-        self.tips.append(sha)
+        sha = self.head()
+        self.move_ref(self.repo / '.git', main_check.ORIGIN_MAIN, sha)
         return sha
 
     def redeclare(self, **kwargs):
         self.declare_gate(**kwargs)
         self.commit_as('declare the gate')
-        self.seed_state(self.git('rev-parse', 'HEAD'))
+        self.seed_state(self.head())
 
     def publish_state(self, doc=None):
         """The local ref a clone holds after fetching the state branch, from the planted state (`--rows` and `--status`
@@ -582,7 +635,7 @@ class Verdict(StageCase):
     def test_a_malformed_declaration_is_no_verdict_not_a_silent_skip(self):
         self.write(ADAPTATION, json.dumps({'gate_cadence': {'main': {'command': 'run it'}}}))
         self.commit_as('malformed declaration')
-        start = self.git('rev-parse', 'HEAD')
+        start = self.head()
         self.seed_state(start)
         self.project_range()
         rc, out = self.run_planted('r1')
@@ -637,6 +690,26 @@ class Rows(StageCase):
                                           'red': [self.red('test_unit.py', 'AssertionError: a new break\n')]})
         lines = sorted(r['firstLine'] for r in self.open_rows() if r['name'] == 'test_unit.py')
         self.assertEqual(lines, ['AssertionError: a new break', 'TIMEOUT after 900s'], out)
+
+    def test_a_timeout_with_output_opens_no_second_row_beside_an_open_timeout_row(self):
+        self.land('first', **{'.claude__tests__test_unit.py': 'print("ok")\n'})
+        self.seed_state(self.base, rows=[self.row('test_unit.py', cause='timeout', first_line='TIMEOUT after 900s')])
+        rc, out = self.run_planted('r1', {'proofs': ['test_unit.py'], 'red': [
+            self.red('test_unit.py', 'TIMEOUT after 120s\nFAIL: planted partial output\n')]})
+        self.assertEqual([r['firstLine'] for r in self.open_rows() if r['name'] == 'test_unit.py'],
+                         ['TIMEOUT after 900s'], out)
+
+    def test_a_timeout_row_names_the_timeout_whatever_the_proof_printed_before_it_was_ended(self):
+        self.land('first', **{'.claude__tests__test_unit.py': 'print("ok")\n'})
+        rc, out = self.run_planted('r1', {'proofs': ['test_unit.py'], 'red': [
+            self.red('test_unit.py', 'TIMEOUT after 120s\nFAIL: planted partial output\n')]})
+        self.assertEqual([(r['cause'], r['firstLine']) for r in self.open_rows() if r['name'] == 'test_unit.py'],
+                         [('timeout', 'TIMEOUT after 120s')], out)
+        rc, out = self.run_planted('r2', {'proofs': ['test_unit.py'],
+                                          'red': [self.red('test_unit.py', 'FAIL: planted partial output\n')]})
+        self.assertEqual(sorted(((r['cause'], r['firstLine']) for r in self.open_rows() if r['name'] == 'test_unit.py'), key=str),
+                         [('timeout', 'TIMEOUT after 120s'), (None, 'FAIL: planted partial output')],
+                         'an assertion red is its own row, never absorbed by the timeout row: ' + out)
 
     def test_a_run_clears_only_its_own_platforms_rows(self):
         self.land('first', **{'.claude__tests__test_unit.py': 'print("ok")\n'})
@@ -733,7 +806,7 @@ class GateRuns(StageCase):
 
     def test_a_gate_the_cap_ends_is_recorded_once_and_is_no_verdict(self):
         # A child the cap ended answers no exit code, and nothing reruns it even though its exit would be a retry.
-        start = self.git('rev-parse', 'HEAD')
+        start = self.head()
         self.project_range()
         self.plan_gate({'stdout': '', 'exit': None}, self.gate_step('PASS'))
         self.plant_start('r1')
@@ -742,8 +815,9 @@ class GateRuns(StageCase):
         self.last_out = self.mc('gate', '--repo', str(self.repo), '--run-id', 'r1', '--cap-minutes', '10')[1]
         wall, kill = time.time() - began, 600 * main_check.KILL_SHARE
         self.assertEqual(len(self.gate_calls()), 1, self.last_out)
-        (_, cap), = self.caps
+        (_, cap, yielding), = self.caps
         self.assertTrue(kill - wall - 1 <= cap <= kill, 'the gate hands its child its share of --cap-minutes: %r' % cap)
+        self.assertFalse(yielding, 'the gate runs at the priority its caller has')
         self.assertTrue(self.record('r1', 'gate')['timedOut'], self.last_out)
         rc, out = self.stage('finalize', 'r1')
         self.assertEqual((self.state['checkedTo'], self.state['run']['outcome']), (start, 'no-verdict'), out)
@@ -780,15 +854,34 @@ class GateOwed(unittest.TestCase):
         self.assertEqual(main_check.gate_owed('no-repo-is-read', 'a', 'a', dispatched=True)[0], True)
 
 
+class GateEcho(unittest.TestCase):
+    """The gate lines the main check echoes into its job log: the counts and the lock facts a BUSY verdict rests on."""
+
+    def test_the_job_log_keeps_the_counts_and_every_lock_line_the_verdict_rests_on(self):
+        kept = ['TOTAL passed=12046 failed=0 baseline=12046 sentinel=1000 elapsed=282.4s lockwait=1.2s',
+                'LOCKWAIT_TOTAL_MS=1200',
+                'LOCKED label=Integration_B4 lock=machine-slots dur=3001s wait=2999s',
+                'BUSY site=locked lock=machine-slots holder=lane pid=41 waited=0s others=0 next="re-invoke with -RetryOnly"',
+                'BATCH 1/15 label=Integration_B1 status=GREEN passed=12 failed=0 elapsed=37.2s expected=24.7s']
+        for line in kept:
+            with self.subTest(line):
+                self.assertIsNotNone(main_check.GATE_ECHO.match(line))
+
+    def test_an_indented_or_unrelated_gate_line_stays_out_of_the_job_log(self):
+        for line in ('  TOTAL passed=1 failed=0', 'PLAN batches=15 units=75 target=60s', 'COMPLETENESS=FULL'):
+            with self.subTest(line):
+                self.assertIsNone(main_check.GATE_ECHO.match(line))
+
+
 class DiffReads(StageCase):
     """The git read under the gate-owed table: the names a range changes and the lines a `.gitattributes` edit changes,
     from a real diff."""
 
     def owed(self, dispatched=False, **files):
-        before = self.git('rev-parse', 'HEAD')
+        before = self.head()
         if files:
             self.commit_as('change', **files)
-        return main_check.gate_owed(str(self.repo), before, self.git('rev-parse', 'HEAD'), dispatched)[0]
+        return main_check.gate_owed(str(self.repo), before, self.head(), dispatched)[0]
 
     def test_a_real_range_owes_the_gate_by_its_changed_paths_and_attribute_lines(self):
         self.redeclare(outputs=['out/gate_report.json'])
@@ -1130,7 +1223,9 @@ class RunLogged(unittest.TestCase):
         child = [sys.executable, '-c', 'import time; print("FAILED planted::proof - fail", flush=True); '
                  'print("progress", flush=True); time.sleep(60)']
         shown = io.StringIO()
-        with tempfile.TemporaryDirectory(prefix='run_logged_') as tmp, contextlib.redirect_stdout(shown):
+        # The killed child's log can stay locked a moment after it ends on Windows; the folder's removal decides nothing.
+        with tempfile.TemporaryDirectory(prefix='run_logged_', ignore_cleanup_errors=True) as tmp, \
+                contextlib.redirect_stdout(shown):
             began = time.monotonic()
             code, out = REAL_RUN_LOGGED(child, cwd=tmp, env=dict(os.environ), log_path=os.path.join(tmp, 'log', 'x.log'),
                                         echo=main_check.CLOSE_ECHO, cap_seconds=3)
@@ -1139,6 +1234,28 @@ class RunLogged(unittest.TestCase):
         self.assertIn('FAILED planted::proof - fail', out)
         self.assertEqual(shown.getvalue().splitlines(), ['  FAILED planted::proof - fail'])
 
+    def test_a_yielding_run_starts_its_child_below_normal_priority(self):
+        # Read from this process as the child starts, so a child that gets no CPU on a busy machine still answers;
+        # the cap ends it. Windows hands the class on to every process that child starts.
+        seen = []
+
+        def tree(proc):
+            if os.name == 'nt':
+                import ctypes
+                k32 = ctypes.WinDLL('kernel32')
+                k32.GetPriorityClass.argtypes = [ctypes.c_void_p]
+                seen.append(k32.GetPriorityClass(int(proc._handle)))
+            else:
+                seen.append(os.getpriority(os.PRIO_PROCESS, proc.pid))
+            return REAL_PROCESS_TREE(proc)
+
+        child = [sys.executable, '-c', 'import time; time.sleep(60)']
+        with tempfile.TemporaryDirectory(prefix='run_logged_', ignore_cleanup_errors=True) as tmp, \
+                patch.object(main_check, 'ProcessTree', tree), contextlib.redirect_stdout(io.StringIO()):
+            REAL_RUN_LOGGED(child, cwd=tmp, env=dict(os.environ), log_path=os.path.join(tmp, 'x.log'),
+                            echo=main_check.CLOSE_ECHO, cap_seconds=1, yielding=True)
+        expected = 0x4000 if os.name == 'nt' else min(19, os.getpriority(os.PRIO_PROCESS, 0) + main_check.YIELD_NICE)
+        self.assertEqual(seen, [expected], 'BELOW_NORMAL_PRIORITY_CLASS is 0x4000')
 
 class CloseStage(MainCheckCase):
     """The close stage over a real remote: the state fetch, the checkout and the child it starts."""
@@ -1186,28 +1303,23 @@ class CloseStage(MainCheckCase):
         with patch.object(main_check, 'pytest_passes', passes):
             self.mc('close', '--repo', str(self.repo), '--run-id', 'r1', '--cap-minutes', '10', env=env)
         wall, deadline = time.time() - began, 600 * main_check.DEADLINE_SHARE
-        (_, cap), = self.caps
+        (_, cap, yielding), = self.caps
         self.assertTrue(deadline - wall - 1 <= cap <= deadline, 'the close hands its child the rest of its deadline: %r' % cap)
+        self.assertTrue(yielding, 'the close runs its pytest passes below normal priority')
         self.assertEqual(json.loads(seen.read_text()), {'MC_PROBE': 'project', 'MC_BOTH': 'project'})
         self.assertEqual(asked, [({'test_main_check_planted.py': 'alone', 'test_gone.py': 'a file no longer there'}, '5')])
 
     def test_the_submodule_moves_to_the_tips_gitlink_and_an_unreachable_pin_is_no_verdict(self):
         sub = Path(self.aux.name) / 'sub'
-        subprocess.run(['git', 'init', '-q', '-b', 'main', str(sub)], check=True)
-        gitc = lambda *a, cwd=sub: subprocess.run(['git', '-C', str(cwd), '-c', 'user.name=t', '-c', 'user.email=t@t', *a],
-                                                   capture_output=True, text=True, check=True).stdout.strip()
-        (sub / 'f.txt').write_text('1\n')
-        gitc('add', '-A')
-        gitc('commit', '-q', '-m', 's1')
-        s1 = gitc('rev-parse', 'HEAD')
-        self.git('submodule', 'add', '-q', sub.as_uri(), 'vendor/sub')
-        self.commit_as('add the submodule')
+        _git_fixture.init_repo(sub)
+        s1, s2 = _git_fixture.history(sub, ({'f.txt': '1\n'}, 's1'), ({'f.txt': '2\n'}, 's2'))
+        # The submodule as a clone at its first pin: `git submodule add`, a shell script on Windows, costs seconds more.
+        self.git('clone', '-q', '--no-checkout', sub.as_uri(), 'vendor/sub')
+        self.git('-C', 'vendor/sub', 'checkout', '-q', s1)
+        self.commit_as('add the submodule', **{
+            '.gitmodules': '[submodule "vendor/sub"]\n\tpath = vendor/sub\n\turl = %s\n' % sub.as_uri()})
         self.push()
-        self.seed_state(self.git('rev-parse', 'HEAD'))
-        (sub / 'f.txt').write_text('2\n')
-        gitc('commit', '-q', '-am', 's2')
-        s2 = gitc('rev-parse', 'HEAD')
-        self.git('-C', 'vendor/sub', 'fetch', '-q', 'origin')
+        self.seed_state(self.head())
         self.git('-C', 'vendor/sub', 'checkout', '-q', s2)
         self.land('move the pin')
         self.git('-C', 'vendor/sub', 'checkout', '-q', s1)
@@ -1341,6 +1453,380 @@ class CliGate(MainCheckCase):
         self.assertEqual([r['name'] for r in rows], [name], self.last_out)
         self.assertEqual(self.remote_state()['checkedTo'], culprit, self.last_out)
 
+
+
+class CloseReuse(StageCase):
+    """The main check's pass reuse over a planted checkout and store, in process (`main-check-reuse.md` D1-D8): a
+    hit is reported with the pass it stands on, and every reason a would-hit proof runs instead."""
+
+    def setUp(self):
+        super().setUp()
+        self.write('.claude/tests/test_reused.py', 'print("planted proof ran")\n')
+        self.commit('plant the reusable proof')
+        self.tip = self.head()
+        self.store = tempfile.TemporaryDirectory(prefix='main_check_store_')
+        self.addCleanup(self.store.cleanup)
+        patch.object(harness_tests, 'PASSES_PATH', os.path.join(self.store.name, 'proof_passes.json')).start()
+
+    def proof(self):
+        return str(self.repo / '.claude' / 'tests' / 'test_reused.py')
+
+    def profile(self, tip=None):
+        return harness_tests._PassCache(str(self.repo), profile=True, tip=tip or self.tip, lane=True)
+
+    def reset_store(self):
+        """Forget every recorded pass: a planted launch's fake manifest would otherwise be older evidence that still
+        matches once the planted row goes stale."""
+        shutil.rmtree(harness_tests.pass_store_dir(), ignore_errors=True)
+
+    def record(self, cache, reads=(), probes=(), lists=(), tip=None, run='run-1'):
+        """A pass of `proof` as the bridge records one: the proof's own read plus the named inputs."""
+        proof = self.proof()
+        events = [['r', proof]]
+        events += [['r', os.path.join(str(self.repo), rel)] for rel in reads]
+        events += [['p', os.path.join(str(self.repo), rel)] for rel in probes]
+        events += [['l', os.path.join(str(self.repo), rel)] for rel in lists]
+        manifest = cache.manifest(proof, {'events': events, 'temp': self.aux.name})
+        cache.record(proof, key=cache.key(proof), manifest=manifest, observable=True, tip=tip or cache.tip, run=run)
+        return manifest
+
+    def attempt(self, cache, status='pass', verify=False, **kw):
+        """`evidence.attempt` over a planted launch: (`outcome`, how many times the launch ran)."""
+        calls = []
+
+        def launch(recheck, sink):
+            calls.append(1)
+            if sink is not None:
+                events = [['r', self.proof()]]
+                sink.update(events=events, base=events, cases={}, temp=self.aux.name)
+            return proof_attempt.AttemptResult(status, 0.01, '' if status == 'pass' else 'FAIL: planted')
+
+        return evidence.attempt(cache, self.proof(), launch, verify=verify, tip=cache.tip, **kw), calls
+
+    def test_a_hit_is_reported_with_the_tip_and_run_it_stands_on(self):
+        cache = self.profile()
+        self.record(cache, run='run-7')
+        outcome, calls = self.attempt(cache)
+        self.assertEqual(calls, [], 'a reused pass does not run')
+        self.assertEqual(outcome.row.get('tip'), self.tip)
+        self.assertEqual(outcome.row.get('run'), 'run-7')
+        self.assertEqual(outcome.result.status, 'pass')
+        self.assertFalse(outcome.verified)
+
+    def test_a_changed_a_deleted_or_an_unreadable_input_runs(self):
+        data = self.repo / 'data.txt'
+        data.write_text('one\n')
+        self.commit('plant the input')
+        cache = self.profile()
+        for label, change in (('changed', lambda: data.write_text('two\n')),
+                              ('deleted', lambda: data.unlink()),
+                              ('unreadable', lambda: (data.unlink(), data.mkdir()))):
+            self.reset_store()
+            data.write_text('one\n')
+            self.record(cache, reads=['data.txt'])
+            change()
+            outcome, calls = self.attempt(cache)
+            self.assertTrue(calls, 'a %s input runs' % label)
+            self.assertIsNone(outcome.row, label)
+            if data.is_dir():
+                data.rmdir()
+
+    def test_a_probe_that_appears_and_a_listed_directory_that_gains_an_entry_run(self):
+        cache = self.profile()
+        self.record(cache, probes=['later.txt'])
+        (self.repo / 'later.txt').write_text('x\n')
+        outcome, calls = self.attempt(cache)
+        self.assertTrue(calls, 'a probe that appears runs')
+        (self.repo / 'later.txt').unlink()
+        watch = self.repo / 'watch'
+        watch.mkdir()
+        (watch / 'a.txt').write_text('a\n')
+        self.commit('plant the watched folder')
+        self.reset_store()
+        cache = self.profile()
+        self.record(cache, lists=['watch'])
+        (watch / 'b.txt').write_text('b\n')
+        outcome, calls = self.attempt(cache)
+        self.assertTrue(calls, 'a listed directory that gains an entry runs')
+
+    def test_a_launch_profile_change_runs(self):
+        self.record(self.profile())
+        with patch.object(harness_tests._attempt, 'profile_digest', return_value='another launch world'):
+            outcome, calls = self.attempt(self.profile())
+        self.assertTrue(calls, 'a changed launch profile runs')
+
+    def test_a_dev_checkouts_row_never_reuses_in_the_profile(self):
+        self.record(harness_tests._PassCache(str(self.repo), tip=self.tip))
+        outcome, calls = self.attempt(self.profile())
+        self.assertTrue(calls, "a dev checkout's pass is no evidence for the close of record")
+
+    def test_a_row_earned_off_the_proved_tips_history_runs(self):
+        self.git('checkout', '-q', '-b', 'side', self.base)
+        (self.repo / 'side.txt').write_text('side\n')
+        side = self.commit('side work')
+        self.git('checkout', '-q', '-')
+        (self.repo / 'side-input.txt').write_text('same\n')
+        self.record(self.profile(tip=side), reads=['side-input.txt'])
+        outcome, calls = self.attempt(self.profile(tip=side))
+        self.assertEqual(calls, [], 'it holds at the tip it was earned at')
+        outcome, calls = self.attempt(self.profile())
+        self.assertTrue(calls, 'a row earned on a tip this history lacks runs')
+
+    def test_the_always_runs_set_is_never_reused(self):
+        self.assertFalse(evidence.eligible('.claude/tests/test_x.sh'))
+        self.assertFalse(evidence.eligible('.claude/tests/test_x.ps1'))
+        self.assertFalse(evidence.eligible('.claude/tests/test_x.py', ('test_x.py',), {}), 'a serial proof measures the machine')
+        self.assertFalse(evidence.eligible('.claude/tests/test_x.py', (), {'test_x.py': 'races'}), 'a quarantined proof keeps observing')
+        self.assertTrue(evidence.eligible('.claude/tests/test_x.py', ('other.py',), {}))
+        native = self.repo / '.claude' / 'tests' / 'test_native.py'
+        native.write_text('def test_one():\n    pass\n')
+        self.assertTrue(proof_attempt.pytest_native(str(native)), 'a native file is collected in process, never as a ProofItem')
+        self.assertFalse(proof_attempt.pytest_native(self.proof()), 'a script proof is a bridged item')
+
+    def test_the_verify_sample_is_deterministic_and_reads_its_modulus(self):
+        tip = 'a' * 40
+        picks = [index for index in range(200) if evidence.sampled(tip, '/x/test_%d.py' % index)]
+        self.assertTrue(20 <= len(picks) <= 60, 'about one in five, got %d' % len(picks))
+        self.assertEqual(picks, [i for i in range(200) if evidence.sampled(tip, '/x/test_%d.py' % i)],
+                         'the same tip and proof ask the same question')
+        with patch.dict(os.environ, {'MAIN_CHECK_REUSE_VERIFY': '2'}):
+            self.assertTrue(70 <= sum(evidence.sampled(tip, '/x/test_%d.py' % i) for i in range(200)) <= 130)
+        with patch.dict(os.environ, {'MAIN_CHECK_REUSE_VERIFY': 'nonsense'}):
+            self.assertEqual(evidence.verify_every(), evidence.DEFAULT_VERIFY_EVERY, 'a typo never turns the sample off')
+
+    def test_a_profile_run_that_records_no_pass_names_why(self):
+        """A profile cache records no row whose reads it did not observe; a close reading only `0 reused` would take
+        that for a quiet run, so the reason travels with the attempt."""
+        cache = self.profile()
+        outcome = evidence.attempt(cache, self.proof(),
+                                   lambda recheck, sink: proof_attempt.AttemptResult('pass', 0.01, ''), tip=cache.tip)
+        self.assertIn('no read sink', outcome.unobserved or '',
+                      'a profile run with no observed reads says why it recorded no pass')
+        self.assertFalse(self.profile().hit(self.proof(), cache.lazy_key(self.proof())), 'nothing was recorded')
+
+    def test_a_lost_eviction_names_itself_and_the_row_never_reuses(self):
+        """D5's loss case: the sampled red's row could not be deleted because its store write lost the lock. The
+        close must name that, and the row must not come back as a reused pass — the tombstone stands in for the
+        delete, and a fresh recorded pass clears it."""
+        cache = self.profile()
+        self.record(cache)
+        real = harness_tests.update_json_locked
+
+        def losing(path, updater, **kw):
+            if str(path).endswith('.tomb'):
+                return real(path, updater, **kw)
+            return False, None
+
+        with patch.object(harness_tests, 'update_json_locked', losing), \
+                patch.dict(os.environ, {'MAIN_CHECK_REUSE_VERIFY': '1'}):
+            outcome, calls = self.attempt(cache, status='fail', verify=True)
+        self.assertTrue(calls, 'the sample runs a would-hit pass')
+        self.assertIn('tombstone', outcome.evict_failed or '', 'the attempt names the eviction it lost')
+        self.assertFalse(self.profile().hit(self.proof(), cache.lazy_key(self.proof())),
+                         'a red whose row could not be deleted never reuses')
+        self.record(self.profile())
+        self.assertTrue(self.profile().hit(self.proof(), cache.lazy_key(self.proof())),
+                        'a fresh recorded pass clears the tombstone')
+
+    def test_a_verified_red_evicts_its_row_and_a_verified_pass_keeps_it(self):
+        cache = self.profile()
+        self.record(cache)
+        with patch.dict(os.environ, {'MAIN_CHECK_REUSE_VERIFY': '1'}):
+            outcome, calls = self.attempt(cache, status='fail', verify=True)
+            self.assertTrue(calls, 'the sample runs a would-hit pass')
+            self.assertTrue(outcome.verified)
+            self.assertEqual(outcome.result.status, 'fail')
+            self.assertFalse(self.profile().hit(self.proof(), cache.lazy_key(self.proof())),
+                             'a sampled red evicts the pass it came from')
+            self.record(cache)
+            outcome, calls = self.attempt(cache, status='pass', verify=True)
+            self.assertTrue(calls)
+            self.assertTrue(outcome.verified)
+            self.assertTrue(self.profile().hit(self.proof(), cache.lazy_key(self.proof())),
+                            'a sampled pass keeps the row it refreshed')
+
+    def test_the_close_record_reports_reuse_and_a_verify_red_is_a_reuse_escape(self):
+        junit = Path(self.aux.name) / 'close_parallel.xml'
+        write_marks(junit, [
+            ('test_a.py', {'reused': 'abc1234:run-7'}, None),
+            ('test_b.py', {'reuse_verify': 'red'}, 'FAIL: planted'),
+            ('test_c.py', {'reuse_verify': 'pass'}, None),
+        ])
+        record = main_check.close_record([str(junit)], 'tip', 'base', {})
+        self.assertEqual(record['reused'], [{'proof': 'test_a.py', 'earnedAt': 'abc1234', 'run': 'run-7'}])
+        self.assertNotIn('test_a.py', record['proofs'], 'a reused proof did not run')
+        self.assertEqual(record['verified'], {'test_b.py': 'red', 'test_c.py': 'pass'})
+        self.assertEqual([row['cause'] for row in record['red']], ['reuse-escape'])
+        doc = main_check.close_doc(0, '', [str(junit)], 'tip', 'base', {}, 0, 1, 'the checkout is dirty')
+        self.assertEqual(doc['reuse'], {'hits': 1, 'verified': {'test_b.py': 'red', 'test_c.py': 'pass'},
+                                        'disabled': 'the checkout is dirty'})
+
+    def test_the_close_record_names_a_proof_that_recorded_no_pass_and_the_reuse_line_says_so(self):
+        junit = Path(self.aux.name) / 'close_unobserved.xml'
+        lost = 'its store write was lost; a tombstone keeps the row from reusing'
+        write_marks(junit, [('test_a.py', {'unobserved': 'no read sink'}, None),
+                            ('test_b.py', {'reuse_evict': lost}, None)])
+        record = main_check.close_record([str(junit)], 'tip', 'base', {})
+        self.assertEqual(record['unobserved'], {'test_a.py': 'no read sink'},
+                         'a profile run that recorded no pass keeps its reason')
+        self.assertEqual(record['un_evicted'], {'test_b.py': lost},
+                         'a sampled red whose row could not be deleted keeps its reason')
+        line = main_check.reuse_line({'hits': 0, 'verified': {}, 'disabled': None}, record, 0.0)
+        self.assertIn('1 unobserved', line, line)
+        self.assertIn('no read sink', line, line)
+        self.assertIn('1 not evicted', line, line)
+        self.assertIn('tombstone', line, line)
+
+
+class CheckoutReuse(MainCheckCase):
+    """The dirty-checkout decision over a real remote: the close turns reuse off, tells the bridge, and records why."""
+
+    def test_a_dirty_checkout_turns_reuse_off_and_the_record_says_why(self):
+        self.assertEqual(main_check.checkout_reuse(str(self.repo)), None, 'a clean checkout reuses')
+        (self.repo / 'README.md').write_text('changed\n')
+        self.assertIn('the checkout holds changes the tip does not', main_check.checkout_reuse(str(self.repo)))
+        (self.repo / 'README.md').write_text('seed\n')
+        seen = {}
+        real = self.run_child
+
+        def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds, yielding=False):
+            seen.update(env)
+            return real(cmd, cwd=cwd, env=env, log_path=log_path, echo=echo, cap_seconds=cap_seconds)
+        self.plan_close('green')
+        with patch.dict(os.environ):
+            os.environ.pop('HARNESS_NO_PASS_CACHE', None)
+            with patch.object(main_check, 'checkout_reuse', return_value='planted dirt'), \
+                    patch.object(main_check, 'run_logged', run_logged):
+                rc, out = self.stage('close', 'r1')
+        self.assertEqual(seen.get('HARNESS_NO_PASS_CACHE'), '1', 'the bridge is told not to reuse')
+        self.assertEqual(seen.get('HARNESS_MAIN_CHECK'), self.head(), 'the bridge is told the tip it proves')
+        self.assertIn('reuse disabled: planted dirt', out)
+        self.assertEqual(self.record('r1', 'close')['reuse']['disabled'], 'planted dirt')
+
+
+REUSE_PROOF = """import os
+from pathlib import Path
+here = Path(__file__).resolve().parent
+data = (here.parents[1] / "data.txt").read_text(encoding="utf-8")
+with open(os.environ["REUSE_COUNTER"], "a", encoding="utf-8") as fh:
+    fh.write(data.strip() + "\\n")
+"""
+
+# A sharded proof: each child writes the shard it ran and fails only the shard `SHARD_RED` names.
+SHARD_PROOF = """import os
+with open(os.environ["SHARD_COUNTER"], "a", encoding="utf-8") as fh:
+    fh.write(os.environ["HARNESS_PROOF_SHARD"] + "\\n")
+if os.environ.get("SHARD_RED") == os.environ["HARNESS_PROOF_SHARD"]:
+    raise SystemExit(1)
+"""
+
+
+def _build_reuse_checkout(folder):
+    """A checkout holding the real bridge (scripts, hooks, tools, this folder's conftest, adaptation.json) and one
+    bridged proof reading data.txt. Built once; each live case copies it."""
+    repo = folder / 'repo'
+    repo.mkdir(parents=True)
+    _git_fixture.init_repo(repo)
+    for sub in ('scripts', 'hooks', 'tools'):
+        shutil.copytree(ROOT / '.claude' / sub, repo / '.claude' / sub,
+                        ignore=shutil.ignore_patterns('__pycache__'))
+    (repo / '.claude' / 'tests').mkdir(parents=True)
+    shutil.copyfile(ROOT / '.claude' / 'tests' / 'conftest.py', repo / '.claude' / 'tests' / 'conftest.py')
+    (repo / '.claude' / 'skills' / 'project_subsystems').mkdir(parents=True)
+    adaptation = json.loads((ROOT / ADAPTATION).read_text(encoding='utf-8'))
+    adaptation.setdefault('proof_shards', {})['test_sharded.py'] = 2
+    (repo / ADAPTATION).write_text(json.dumps(adaptation, indent=2) + '\n', encoding='utf-8')
+    (repo / 'data.txt').write_text('one\n')
+    (repo / '.claude' / 'tests' / 'test_reused.py').write_text(REUSE_PROOF)
+    (repo / '.claude' / 'tests' / 'test_sharded.py').write_text(SHARD_PROOF)
+    _git_fixture.commit_all(repo, 'seed')
+
+
+class LiveReuse(unittest.TestCase):
+    """One live case: a real pytest pass over a planted checkout and store through the bridge, which hits its
+    recorded pass and misses it after a one-byte edit."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.template = _git_fixture.built('main_check.reuse_checkout', _build_reuse_checkout) / 'repo'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='main_check_reuse_')
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name) / 'repo'
+        copy_repo(self.template, self.repo)
+        self.counter = Path(self.tmp.name) / 'runs.txt'
+        self.tip = subprocess.run(['git', '-C', str(self.repo), 'rev-parse', 'HEAD'], capture_output=True,
+                                  text=True, check=True).stdout.strip()
+
+    def runs(self):
+        return len(self.counter.read_text(encoding='utf-8').splitlines()) if self.counter.exists() else 0
+
+    def shards_run(self):
+        """The shard indexes the sharded proof's children ran, in order; each child appends its own."""
+        counter = getattr(self, 'shard_counter', None)
+        return counter.read_text(encoding='utf-8').split() if counter and counter.exists() else []
+
+    def pytest_once(self, path='.claude/tests/test_reused.py', extra=None):
+        """One real pytest pass over `path` through the bridge: (returncode, [(case name, {property: value})])."""
+        junit = Path(self.tmp.name) / ('junit%d.xml' % len(list(Path(self.tmp.name).glob('junit*.xml'))))
+        env = {key: value for key, value in os.environ.items() if key not in (
+            'HARNESS_PROOF_TIMEOUT_S', 'HARNESS_CASES_REUSED', 'HARNESS_NO_PASS_CACHE', 'HARNESS_DEADLINE',
+            'PYTEST_CURRENT_TEST', 'HARNESS_MAIN_CHECK', 'HARNESS_MAIN_CHECK_RUN', 'MAIN_CHECK_REUSE_VERIFY')}
+        env.update({'HARNESS_MAIN_CHECK': self.tip, 'HARNESS_MAIN_CHECK_RUN': 'live', 'REUSE_COUNTER': str(self.counter),
+                    'SHARD_COUNTER': str(self.shard_counter),
+                    # The sample runs a would-hit proof on purpose (D7); its own cases above decide it, and this case
+                    # decides the hit, so the modulus is pinned above every 64-bit slot.
+                    'MAIN_CHECK_REUSE_VERIFY': str(2 ** 64),
+                    'HARNESS_TEST_STAMP': str(Path(self.tmp.name) / 'stamp.json'),
+                    'HARNESS_SLOT_DIR': str(Path(self.tmp.name) / 'slots'),
+                    'HARNESS_MACHINE_ROOT': str(Path(self.tmp.name) / 'slots'), 'HARNESS_SLOT_BUDGET': ''})
+        env.update(extra or {})
+        done = subprocess.run([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', '-p', 'no:xdist',
+                               '-o', 'junit_family=xunit1', '--junitxml=' + str(junit), path],
+                              cwd=str(self.repo), env=env, capture_output=True, text=True, timeout=600)
+        self.last = done.stdout + done.stderr
+        cases = []
+        if junit.exists():
+            for case in ElementTree.parse(junit).iter('testcase'):
+                cases.append((case.get('name'), {prop.get('name'): prop.get('value')
+                                                 for prop in case.iter('property')}))
+        return done.returncode, cases
+
+    def test_a_real_pass_is_reused_and_a_one_byte_edit_reruns_it(self):
+        self.shard_counter = Path(self.tmp.name) / 'shards.txt'
+        rc, first = self.pytest_once()
+        self.assertEqual(rc, 0, self.last)
+        self.assertNotIn('reused', first[0][1], 'the first close records a pass')
+        self.assertEqual(self.runs(), 1)
+        rc, second = self.pytest_once()
+        self.assertEqual(rc, 0, self.last)
+        self.assertEqual(second[0][1].get('reused'), self.tip + ':live',
+                         'the unchanged checkout reuses its own pass: ' + self.last)
+        self.assertEqual(self.runs(), 1, 'a reused proof does not run')
+        (self.repo / 'data.txt').write_text('two\n')
+        rc, third = self.pytest_once()
+        self.assertEqual(rc, 0, self.last)
+        self.assertNotIn('reused', third[0][1], 'a one-byte edit reruns the proof')
+        self.assertEqual(self.runs(), 2)
+
+    def test_a_green_shard_never_covers_a_red_sibling(self):
+        """F1: a pass is evidence for the shard that earned it, so a green sibling never stands in for a red one: the
+        red shard runs and the proof is red."""
+        self.shard_counter = Path(self.tmp.name) / 'shards.txt'
+        rc, _cases = self.pytest_once('.claude/tests/test_sharded.py', {'SHARD_RED': '1'})
+        self.assertNotEqual(rc, 0, 'a red shard is a red proof: ' + self.last)
+        self.assertEqual(self.shards_run(), ['0', '1'], 'both shards run: ' + self.last)
+
+    def test_sharded_proofs_keep_their_reuse_per_shard(self):
+        """F1's other arm: rows stay per shard, so the slow proof keeps its reuse one clean run per shard."""
+        self.shard_counter = Path(self.tmp.name) / 'shards.txt'
+        rc, _cases = self.pytest_once('.claude/tests/test_sharded.py')
+        self.assertEqual(rc, 0, self.last)
+        self.assertEqual(self.shards_run(), ['0', '1'], 'each shard ran once: ' + self.last)
+        rc, _cases = self.pytest_once('.claude/tests/test_sharded.py')
+        self.assertEqual(rc, 0, self.last)
+        self.assertEqual(self.shards_run(), ['0', '1'], 'a second clean run reuses every shard: ' + self.last)
 
 if __name__ == '__main__':
     from _case_pool import run_sharded

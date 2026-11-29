@@ -57,7 +57,7 @@ from pathlib import Path
 import _checkout_root
 import _git_commit
 import _git_run
-from _git_commit import resolve_cd
+from _shell_walk import resolve_cd
 
 _UNSAFE_PATH_CHARS = re.compile(r"[*?\[\]{}$~%]")
 ANY_SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
@@ -861,7 +861,9 @@ def _saved_copy_holds(target: Path, project_root: Path, deleting: Path | None = 
             if not _digest_files(tree / entry.rstrip("/"), target, wanted, inside if tree is target else ()):
                 return False
     if not wanted:
-        return not copy_is_worktree  # a clean checkout of another repository's worktree has no loss here
+        # no file loss: a non-worktree checkout's own .git holds its state; a linked worktree reaching here
+        # with copies is not saved by them
+        return not copy_is_worktree
     for copy in copies:
         name = copy.name.lower()
         if name.endswith(".bundle"):
@@ -899,9 +901,8 @@ def _unread(lost: list[str]) -> bool:
 def _submodule_files_saved(project_root: Path, target: Path, name: str, lost: list[str]) -> bool:
     """True when a tar under the project's `.claude/scratch` whose name carries the worktree's directory name holds
     every file `_unheld_files` reports for submodule `name`, with the same bytes, by paths from the submodule or from
-    the worktree. git cannot run in a submodule whose admin directory is gone, so no patch is verified there."""
-    if _unread(lost):
-        return False
+    the worktree. A loss `_unheld_files` could not read names no file, so `_digest_files` reports it unsaved.
+    git cannot run in a submodule whose admin directory is gone, so no patch is verified there."""
     sub = target / name
     wanted: dict[str, str] = {}
     if not all(_digest_files(sub / loss.split(" (")[0].rstrip("/"), sub, wanted) for loss in lost):
@@ -1103,7 +1104,8 @@ def _orphan_verdict(target: Path, root: Path, reasons: list[str]) -> bool | None
 
 
 # --- Linked worktrees ------------------------------------------------------------------------------------------------
-def _registered_unlocked(listing: str, target: Path, reasons: list[str]) -> bool:
+def _registered_unlocked(listing: str, target: Path, reasons: list[str]) -> list[str] | None:
+    """`target`'s porcelain row when it is a registered, unlocked worktree, else None with its reason."""
     for block in listing.strip().split("\n\n"):
         lines = block.splitlines()
         if not lines or not lines[0].startswith("worktree "):
@@ -1115,10 +1117,10 @@ def _registered_unlocked(listing: str, target: Path, reasons: list[str]) -> bool
         if _same_path(path, target):
             if any(line == "locked" or line.startswith("locked ") for line in lines):
                 reasons.append("worktree is locked")
-                return False
-            return True
+                return None
+            return lines
     reasons.append("worktree is not registered")
-    return False
+    return None
 
 
 def _open_prs(root: Path) -> list[tuple[int, str]] | None:
@@ -1137,10 +1139,12 @@ def _open_prs(root: Path) -> list[tuple[int, str]] | None:
         return None
 
 
-def _open_pr_reason(target: Path, root: Path) -> str | None:
-    """Why `target` holds an open PR's branch (its head, or `sync/pr<N>` of open PR N): a PR under test or review
-    needs its checkout until it closes or merges."""
-    branch = (_git(["symbolic-ref", "-q", "--short", "HEAD"], target) or "").strip()
+def _open_pr_reason(row: list[str], root: Path) -> str | None:
+    """Why the worktree whose porcelain `row` this is holds an open PR's branch (its head, or `sync/pr<N>` of open PR
+    N): a PR under test or review needs its checkout until it closes or merges. The branch is the row's full ref
+    minus `refs/heads/`: `symbolic-ref --short` prints `heads/<name>` when a tag shares the name."""
+    prefix = "branch refs/heads/"
+    branch = next((line[len(prefix):] for line in row if line.startswith(prefix)), "")
     if not branch:
         return None
     prs = _open_prs(root)
@@ -1238,9 +1242,10 @@ def _retired(token: str, cwd: str, project_root: str, reasons: list[str], own: b
     if listing is None:
         reasons.append("cannot read worktree registration")
         return False
-    if not _registered_unlocked(listing, target, reasons):
+    row = _registered_unlocked(listing, target, reasons)
+    if row is None:
         return False
-    pr_reason = _open_pr_reason(target, root)
+    pr_reason = _open_pr_reason(row, root)
     if pr_reason:
         reasons.append(pr_reason)
         return False

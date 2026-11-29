@@ -4,6 +4,8 @@ Usage:
   machine_slots.py run -- COMMAND ...   hold one lane while COMMAND runs
   machine_slots.py broker [--holder J]   print a JSON ready line, then hold until stdin closes;
                                         J (a holder note) names the work the broker holds for
+  machine_slots.py holders [--json] [--folder D]
+                                        print the live lane holders of pool D (default: `slot_dir`)
   machine_slots.py root                 print the common pool path
 
 Waiters take a ticket in queue/ and only the head live one claims lanes: the lowest ticket name,
@@ -460,21 +462,90 @@ def _holder_of(text):
             str(note.get('command') or ''), str(note.get('checkout') or ''))
 
 
-def _holders(folder, mine):
-    """`; held by pid N (k slots) <label> <command> in <checkout>, ...` over the slots another process holds, read
-    from their lock files."""
-    ours = {handle.path for handle in mine}
-    counts = {}
-    for entry in sorted(os.listdir(folder)):
+def _lane_note(path):
+    """`(note, mtime)` the slot lock at `path` says now, or None when it cannot be read."""
+    try:
+        with open(path, encoding='utf-8', errors='replace') as fh:
+            note = fh.read().strip()
+        return note, os.path.getmtime(path)
+    except OSError:
+        return None
+
+
+def _lane_rows(folder, exclude=()):
+    """`(path, note, mtime)` for every slot lock in `folder` not in `exclude`, read from its lock file."""
+    rows = []
+    try:
+        entries = sorted(os.listdir(folder))
+    except OSError:
+        return rows
+    for entry in entries:
+        if not entry.startswith('slot-'):
+            continue
         path = os.path.join(folder, entry)
-        if entry.startswith('slot-') and path not in ours:
-            try:
-                with open(path, encoding='utf-8', errors='replace') as fh:
-                    holder = _holder_of(fh.read().strip())
-            except OSError:
-                continue
-            if holder[0]:
-                counts[holder] = counts.get(holder, 0) + 1
+        if path in exclude:
+            continue
+        read = _lane_note(path)
+        if read is not None:
+            rows.append((path, read[0], read[1]))
+    return rows
+
+
+# How many times the holder reader may re-read a note it found changed under a busy probe before it omits the row.
+_NOTE_BIND_ATTEMPTS = 3
+
+
+def lane_holders(folder=None, exclude=()):
+    """The live lane holders of `folder` (default `slot_dir`), with the lock's age: every slot lock the protocol
+    says is held, named by its note (`_holder_note` / `_holder_of`). Liveness is the lock protocol's own answer — a
+    zero-timeout probe that comes back with the lock proves the slot has no live holder (a pid alone cannot tell a
+    crashed owner from one whose handle a parent still holds), so that probe's stale note is reclaimed and its
+    slot names nobody. A note and the busy probe are two observations of one lock file, and a holder can release
+    and the next acquire between them: the reported note is re-read after the probe and, when it changed, the
+    probe and read repeat, so a row names only the holder the probe saw busy. A row whose identity never settles
+    is omitted rather than attributed to the previous holder. `exclude` names slot paths this caller itself holds."""
+    folder = folder or slot_dir()
+    out = []
+    for path, note, mtime in _lane_rows(folder, set(exclude)):
+        probe = _file_lock.acquire(path, 0)
+        if probe is not None:
+            _file_lock.release(probe)
+            continue
+        settled = False
+        for _ in range(_NOTE_BIND_ATTEMPTS):
+            read = _lane_note(path)
+            if read is None:
+                break
+            if read[0] == note:
+                mtime = read[1]
+                settled = True
+                break
+            note, mtime = read
+            probe = _file_lock.acquire(path, 0)
+            if probe is not None:
+                _file_lock.release(probe)
+                break
+        if not settled:
+            continue
+        pid, label, command, checkout = _holder_of(note)
+        try:
+            pid = int(pid)
+        except ValueError:
+            continue
+        if pid <= 0:
+            continue
+        out.append({'pid': pid, 'label': label, 'command': command, 'checkout': checkout,
+                    'since': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(mtime)),
+                    'heldSeconds': int(max(0, time.time() - mtime))})
+    return out
+
+
+def _holders(folder, mine):
+    """`; held by pid N (k slots) <label> <command> in <checkout>, ...` over the slots another process holds."""
+    counts = {}
+    for row in lane_holders(folder, exclude=[handle.path for handle in mine]):
+        holder = (str(row['pid']), row['label'], row['command'], row['checkout'])
+        counts[holder] = counts.get(holder, 0) + 1
     return ''.join('; held by pid %s (%d)%s%s' % (
         pid, count, ' ' + ' '.join(part for part in (label, command) if part) if label or command else '',
         ' in ' + checkout if checkout else '')
@@ -624,10 +695,20 @@ def _broker_holder(given):
     return json.dumps(note)
 
 
+def _spawn(command, env=None):
+    """Run a command that resolved to a path: a spawn the OS refuses (a file it will not execute, say) is a
+    named failure with `run`'s exit 2, never a traceback out of `main`."""
+    try:
+        return subprocess.call(command, env=env)
+    except OSError as exc:
+        print('cannot run %s: %s' % (command[0], exc), file=sys.stderr, flush=True)
+        return 2
+
+
 def main():
     from cli_usage import usage
     parser = argparse.ArgumentParser(description=usage(__doc__), formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('mode', choices=('root', 'broker', 'run'))
+    parser.add_argument('mode', choices=('root', 'broker', 'run', 'holders'))
     parser.add_argument('--folder')
     parser.add_argument('--width', type=int)
     parser.add_argument('--count', type=int, default=1)
@@ -635,9 +716,19 @@ def main():
     parser.add_argument('--deadline', type=float)
     parser.add_argument('--notice', action='store_true')
     parser.add_argument('--holder', help='a holder note (JSON) naming the work a broker holds for')
+    parser.add_argument('--json', action='store_true', help='with holders: print a JSON array')
     args, command = parser.parse_known_args()
     if args.mode == 'root':
         print(json.dumps(slot_dir()), flush=True)
+        return 0
+    if args.mode == 'holders':
+        rows = lane_holders(args.folder)
+        if args.json:
+            print(json.dumps(rows), flush=True)
+        else:
+            for row in rows:
+                print('pid=%d held=%ds label=%s command=%s checkout=%s' % (
+                    row['pid'], row['heldSeconds'], row['label'], row['command'], row['checkout']), flush=True)
         return 0
     if command and command[0] == '--':
         command = command[1:]
@@ -649,7 +740,7 @@ def main():
             print(problem, file=sys.stderr, flush=True)
             return 2
     if args.mode == 'run' and _no_lane(command):
-        return subprocess.call(command)
+        return _spawn(command)
     held = None
     deadline = args.deadline
     bounded = None
@@ -673,7 +764,7 @@ def main():
         busy = busy_lanes(args.folder or slot_dir(), width, held) if held else None
         env = dict(os.environ, HARNESS_SLOT_BUDGET='1', HARNESS_MACHINE_ROOT=machine_root(),
                    HARNESS_LANE_CORES=str(lane_cores(lanes, width, busy)))
-        return subprocess.call(command, env=env)
+        return _spawn(command, env)
     except SlotStoreError as exc:
         print(json.dumps({'error': str(exc)}) if args.mode == 'broker' else str(exc), flush=True)
         return 2

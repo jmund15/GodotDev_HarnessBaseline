@@ -22,7 +22,7 @@ const check = (ok, label) => { console.log((ok ? 'ok   ' : 'FAIL ') + label); if
   const logs = []
   const agent = async (p, opts) => { if (opts.phase === 'Relevance') { prompt = p; schema = opts.schema }; return BLOCKED }
   const out = await engineRun.load(path.join(WF, 'worklog_relevance.js'))(engineRun.withHost(
-    { scope: 'fixture scope', kind: 'lens', model: 'fixture-model', effort: 'low', tier: 'fanout',
+    { scope: 'fixture scope', kind: 'scout', model: 'fixture-model', effort: 'low', tier: 'fanout',
       checker: { model: 'fixture-model', effort: 'low' } }), agent,
     thunks => Promise.all(thunks.map(fn => fn())), () => {}, message => logs.push(message))
   const enumOf = s => s.properties.checked.properties.stoppedAt.enum
@@ -49,7 +49,7 @@ const check = (ok, label) => { console.log((ok ? 'ok   ' : 'FAIL ') + label); if
       return replies[Math.min(calls.length, replies.length) - 1]
     }
     const out = await engine(engineRun.load)(engineRun.withHost(
-      { scope: 'fixture scope', kind: 'lens', model: 'fixture-model', effort: 'low', tier: 'fanout',
+      { scope: 'fixture scope', kind: 'scout', model: 'fixture-model', effort: 'low', tier: 'fanout',
         checker: { model: 'fixture-model', effort: 'low' } }), agent,
       thunks => Promise.all(thunks.map(fn => fn())), () => {}, () => {})
     return { out, calls }

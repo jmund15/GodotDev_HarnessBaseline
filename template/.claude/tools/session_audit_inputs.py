@@ -40,7 +40,7 @@ from pathlib import Path
 import review_ledger as ledger
 import review_snapshot
 import task_record
-from _checkout_root import harness_root, linked_main_root
+from _checkout_root import harness_root, main_homes
 from cli_usage import usage
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
@@ -330,7 +330,7 @@ def _freeze(*, root, out, roster, session_base, base_ref=None, files=(), widen=F
             raise ledger.ToolError(f"task {task} has no plan; pass --plan")
     plan_text = None
     if plan:
-        homes = [root] + [Path(main) for main in [linked_main_root(str(root))] if main]
+        homes = [Path(home) for home in main_homes(str(root), review_snapshot.layout)]
         source = Path(plan)
         if not source.is_absolute():
             source = next((home / source for home in homes if (home / source).is_file()), root / source)

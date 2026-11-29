@@ -2,7 +2,8 @@
 
 A pass is keyed on the world its proof ran in: the child launcher's implementation (`_proof_runner/attempt.py`),
 the local helper that launcher imports, the recorders it installs, the interpreter, the runner's launch-policy
-functions (`run_proof`, `_timeout_for`, `_retry_timeout`, `_launch_options`) and the declared proof policy
+functions (`run_proof`, `_timeout_for`, `_retry_timeout`, `_launch_options`), the deadline decision `_timeout_for`
+delegates to (`_proof_runner/deadline.py`'s `recorded_time` and `timeout_for`) and the declared proof policy
 (`_PROOF_TIMEOUTS`, `_TIMEOUT_SEC`, `_LOAD_FACTOR`). An edit to any of them reruns every recorded pass; an
 edit to scheduling, the close, the pass store or reporting keeps the pass. No checkout path or session id
 joins the key, so a pass recorded in one checkout holds in a compatible one. A key-version change costs one
@@ -30,10 +31,13 @@ FAILS = []
 TOTAL = 0
 RUNNER = os.path.join(_SCRIPTS_DIR, "harness_tests.py")
 ATTEMPT = os.path.join(_SCRIPTS_DIR, "_proof_runner", "attempt.py")
+DEADLINE = os.path.join(_SCRIPTS_DIR, "_proof_runner", "deadline.py")
 with open(RUNNER, encoding="utf-8") as _fh:
     SOURCE = _fh.read()
 with open(ATTEMPT, encoding="utf-8") as _fh:
     ATTEMPT_SOURCE = _fh.read()
+with open(DEADLINE, encoding="utf-8") as _fh:
+    DEADLINE_SOURCE = _fh.read()
 TMP = tempfile.mkdtemp(prefix="harnessrunnerkey_")
 
 
@@ -173,6 +177,14 @@ def case_an_edit_the_launch_world_depends_on_changes_the_key():
     for func in ("run_proof", "_timeout_for", "_retry_timeout", "_launch_options"):
         with patched(_RUNNER_SOURCE=write(insert_into(SOURCE, func, "_edited = 0"))):
             check("an edit to the launch policy's %s changes the key" % func, base is not None and fingerprint() != base)
+    # `_timeout_for` only delegates: the deadline decision itself is the module it delegates to.
+    for func in ("recorded_time", "timeout_for"):
+        with patched(_DEADLINE_SOURCE=write(insert_into(DEADLINE_SOURCE, func, "_edited = 0"))):
+            check("an edit to the deadline decision's %s changes the key" % func,
+                  base is not None and fingerprint() != base)
+    with patched(_DEADLINE_SOURCE=write(insert_into(DEADLINE_SOURCE, "LivePace", "_edited = 0"))):
+        check("an edit to the run's pace keeps the key (a scheduling decision)",
+              base is not None and fingerprint() == base)
     for name, value in (("_TIMEOUT_SEC", harness_tests._TIMEOUT_SEC + 1),
                         ("_LOAD_FACTOR", harness_tests._LOAD_FACTOR + 1)):
         with patched(**{name: value}):
@@ -190,7 +202,7 @@ def case_an_edit_elsewhere_keeps_the_pass():
     edits = {
         "the close (run_close)": insert_into(SOURCE, "run_close", "_edited = 0"),
         "the budget line (_budget_line)": insert_into(SOURCE, "_budget_line", "_edited = 0"),
-        "the report (_detail_excerpt)": insert_into(SOURCE, "_detail_excerpt", "_edited = 0"),
+        "the report (_last_line)": insert_into(SOURCE, "_last_line", "_edited = 0"),
         "the pass cache class (_PassCache)": insert_into(SOURCE, "_PassCache", "_edited = 0"),
         "slot admission (_launch)": insert_into(SOURCE, "_launch", "_edited = 0"),
         "the scheduling loop (_run_selected)": insert_into(SOURCE, "_run_selected", "_edited = 0"),
@@ -249,10 +261,11 @@ class run_fixture:
     def __init__(self, repo):
         self.repo = repo
         self.saved = {name: getattr(harness_tests, name) for name in
-                      ("EXCLUDED", "SERIAL", "STAMP_PATH", "PASSES_PATH", "_RUNNER_SOURCE")}
+                      ("EXCLUDED", "SERIAL", "STAMP_PATH", "PASSES_PATH", "RUNS_PATH", "_RUNNER_SOURCE")}
         harness_tests.EXCLUDED, harness_tests.SERIAL = {}, {}
         harness_tests.STAMP_PATH = os.path.join(os.path.dirname(repo), "stamp.json")
         harness_tests.PASSES_PATH = os.path.join(os.path.dirname(repo), "proof_passes.json")
+        harness_tests.RUNS_PATH = os.path.join(os.path.dirname(repo), "harness_runs.json")
 
     def __enter__(self):
         return self
@@ -261,14 +274,19 @@ class run_fixture:
         for name, value in self.saved.items():
             setattr(harness_tests, name, value)
 
-    def __call__(self, proofs, source=None):
+    def __call__(self, proofs, source=None, mode=None, row=None, seed=None):
+        """`mode` records the run into `row` as a close does; `seed` plants the misses a shard scope of the cache
+        holds (the bridge asks a shard per item, `_scope_name`)."""
         if source is not None:
             harness_tests._RUNNER_SOURCE = write(source, "runner_%d.py" % runs(os.path.join(
                 os.path.dirname(self.repo), "runs.txt")))
         statuses = {}
         cache = harness_tests._pass_cache(self.repo, proofs)
+        if seed:
+            cache.misses.update(seed)
         with redirect_stdout(io.StringIO()):
-            harness_tests._run_selected(proofs, False, statuses, None, harness_tests.RunOptions(cache))
+            harness_tests._run_selected(proofs, False, statuses, None,
+                                        harness_tests.RunOptions(cache, mode=mode, row=row))
         return statuses, cache
 
 
@@ -289,9 +307,43 @@ def case_a_recorded_pass_follows_the_launch_key():
                   first == 2 and runs(counter) == 2 and set(statuses.values()) == {"pass"},
                   "runs %d -> %d, %s" % (first, runs(counter), statuses))
             statuses, cache = run(proofs, insert_into(SOURCE, "run_proof", "_edited = 0"))
-            missed = cache.misses.get(".claude/tests/test_unit.py", [])
+            missed = cache.miss_reasons(proofs[0])
             check("a runner edit to the launch reruns both proofs, and the miss names the launch part",
                   runs(counter) == 4 and "runner" in missed, "runs %d, missed %s" % (runs(counter), missed))
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def case_the_close_row_names_the_miss_of_each_scope():
+    """The row a close records names why each scope it asked reran: a whole proof's one, and each shard's the
+    bridge asks. The record once looked a miss up under the bare proof path while rows are named by proof and
+    scope (`_scope_name`), so every rerun's reason dropped out of the close's report."""
+    tmp = tempfile.mkdtemp(prefix="harnessrunnerkeyscope_")
+    repo, counter, proofs = repo_with_proofs(tmp, ("test_unit.py",))
+    saved = dict(os.environ)
+    os.environ["HARNESS_SLOT_DIR"] = os.path.join(tmp, "slots")
+    os.environ.pop("HARNESS_NO_PASS_CACHE", None)
+    rel = ".claude/tests/test_unit.py"
+    try:
+        with run_fixture(repo) as run:
+            run(proofs)
+            row = {}
+            _, cache = run(proofs, insert_into(SOURCE, "run_proof", "_edited = 0"), mode="close", row=row)
+            named = next((p.get("miss") for p in row.get("proofs", []) if p.get("proof") == "test_unit.py"), None)
+            check("a close's row names the miss of the whole proof it reran",
+                  runs(counter) == 2 and named == {harness_tests._scope_name(rel): ("runner",)},
+                  "runs %d, row %s, cache %s" % (runs(counter), named, cache.misses))
+            shard = harness_tests._scope_name(rel, 0, 2)
+            row = {}
+            run(proofs, insert_into(SOURCE, "run_proof", "_edited = 1"), mode="close", row=row,
+                seed={shard: ["static"]})
+            named = next((p.get("miss") for p in row.get("proofs", []) if p.get("proof") == "test_unit.py"), None)
+            check("and each shard's, so a sharded proof's report still says why each shard reran",
+                  runs(counter) == 3
+                  and named == {harness_tests._scope_name(rel): ("runner",), shard: ("static",)},
+                  "runs %d, row %s" % (runs(counter), named))
     finally:
         os.environ.clear()
         os.environ.update(saved)
@@ -354,6 +406,7 @@ if __name__ == "__main__":
                  case_an_edit_the_launch_world_depends_on_changes_the_key,
                  case_an_edit_elsewhere_keeps_the_pass,
                  case_a_recorded_pass_follows_the_launch_key,
+                 case_the_close_row_names_the_miss_of_each_scope,
                  case_the_first_run_after_a_key_version_is_one_cold_miss,
                  case_a_missing_or_corrupt_row_is_a_miss):
         case()

@@ -153,7 +153,7 @@ from watch_records import (ENDED, _covered, _launcher_gone, _process_line_gone, 
                            inventory_written, ledger_path, read_journal, writer_launcher_running)
 from _dispatch_pins import (  # noqa: E402
     STRICT, agent_profile_request, dispatch_jobs, profile_line, profile_request, resolve_request,
-    script_blobs, script_jobs, writes, author_writes, _call_args)
+    script_blobs, script_jobs, writes, author_writes, _call_args, _project_dir)
 
 STATE_KEY = "dispatch_table_pending"
 LAUNCHED_KEY = "dispatch_table_launched"  # {session_id: {norm_record: {path, at}}}; survives complete() pruning for metrics
@@ -339,33 +339,97 @@ def _fold_subjects(specs, payload, repo_root=None):
                                    spec.get("newPaths") or []) for spec in specs]
 
 
-def _audit_snapshot_rows(rows, subjects, report_path):
-    """Replay a folded review's file evidence against the subjects' pre-fold bytes, as post_check read them."""
+_ABSENT = object()
+
+
+def _audit_artifacts(rows, report_path, replay):
+    """`rows` with each replayed evidence item's `artifact` set to a file holding the bytes the close checked, so
+    the checker reads them instead of the file on disk. `replay(row, index, item)` answers `(key, data)`: `data`
+    bytes, `_ABSENT` for a path the snapshot did not hold, or None when this item has no stored bytes. One file
+    per key, however many items cite it."""
     from pathlib import Path
     artifacts, copied = {}, []
     for row in rows:
-        evidence = []
-        for item in row.get("evidence") or []:
-            item = dict(item)
-            for index, subject in enumerate(subjects if isinstance(item.get("file"), str) else []):
-                hits = subject.exact_hits(item["file"])
-                if len(hits) != 1:
-                    continue
-                key = index, hits[0]
-                if key not in artifacts:
-                    target = Path(str(report_path) + ".snap") / str(len(artifacts))
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    data = subject.pre_bytes(hits[0])
-                    if data is None:
-                        target = target.with_suffix(".absent")
-                    else:
-                        target.write_bytes(data)
-                    artifacts[key] = str(target)
-                item["artifact"] = artifacts[key]
-                break
-            evidence.append(item)
-        copied.append(dict(row, evidence=evidence))
+        evidence = row.get("evidence")
+        if not isinstance(evidence, list):
+            copied.append(row)
+            continue
+        rebuilt = []
+        for index, item in enumerate(evidence):
+            found = replay(row, index, item) if isinstance(item, dict) else None
+            if found is None:
+                rebuilt.append(item)
+                continue
+            key, data = found
+            if key not in artifacts:
+                target = Path(str(report_path) + ".snap") / str(len(artifacts))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if data is _ABSENT:
+                    target = target.with_suffix(".absent")
+                else:
+                    target.write_bytes(data)
+                artifacts[key] = str(target)
+            rebuilt.append(dict(item, artifact=artifacts[key]))
+        copied.append(dict(row, evidence=rebuilt))
     return copied
+
+
+def _audit_snapshot_rows(rows, subjects, report_path):
+    """Replay a folded review's file evidence against the subjects' pre-fold bytes, as post_check read them."""
+
+    def replay(_row, _index, item):
+        for index, subject in enumerate(subjects if isinstance(item.get("file"), str) else []):
+            hits = subject.exact_hits(item["file"])
+            if len(hits) == 1:
+                data = subject.pre_bytes(hits[0])
+                return (index, hits[0]), (_ABSENT if data is None else data)
+        return None
+
+    return _audit_artifacts(rows, report_path, replay)
+
+
+def _row_key(row):
+    """The key a close's report carries this row under: its source key where it has one (a sidecar's report is
+    keyed by `sourceKey`), else the id `_audit_rows` gave it."""
+    return row.get("sourceKey") or row.get("id")
+
+
+def _audit_blob_rows(rows, report, report_path):
+    """Replay file evidence against the blobs the close's check stored for it, so a fold or hand edit after the
+    close does not read as a changed source. An item is matched to the close's checked item by row key and
+    evidence position; a blob the store lacks leaves that item on the path, as before."""
+    verdicts = (report or {}).get("verdicts") or {}
+    wanted, paths = {}, {}
+    for row in rows:
+        entry = verdicts.get(_row_key(row))
+        evidence, checked = row.get("evidence"), (entry or {}).get("items")
+        if not isinstance(evidence, list) or not isinstance(checked, list) or len(checked) != len(evidence):
+            continue
+        for index, item in enumerate(checked):
+            if isinstance(item, dict) and isinstance(item.get("path"), str) and item.get("blobHash"):
+                wanted[(_row_key(row), index)] = item["blobHash"]
+                paths[item["blobHash"]] = item["path"]
+    if not wanted:
+        return rows
+    import _checkout_root
+    import session_audit_inputs
+    by_repo = {}
+    for sha, path in paths.items():
+        repo = _checkout_root.nearest_checkout(path)
+        if repo:
+            by_repo.setdefault(repo, []).append(sha)
+    bodies = {}
+    for repo, shas in by_repo.items():
+        found = session_audit_inputs.cat_file(repo, sorted(set(shas)), content=True)
+        for sha, entry in zip(sorted(set(shas)), found):
+            if entry is not None and entry[2] is not None:
+                bodies[sha] = entry[2]
+
+    def replay(row, index, _item):
+        sha = wanted.get((_row_key(row), index))
+        return (sha, bodies[sha]) if sha in bodies else None
+
+    return _audit_artifacts(rows, report_path, replay)
 
 
 def _sidecar_fold_specs(verification, payload):
@@ -537,6 +601,14 @@ def _audit_source(entry, session, payload):
             original = _audit_snapshot_rows(original, _fold_subjects(specs, payload, fold_root), report_path)
         except (OSError, ValueError, KeyError, TypeError, IndexError, fold_check.Unusable) as exc:
             errors.append("fold snapshot audit unavailable: %s" % exc)
+    elif isinstance(verification, dict) and verification.get("report"):
+        # Any close whose check stored the blobs it read names its report here, a sidecar's close as much as a
+        # run's; replaying them keeps a later hand edit from reading as a changed source. An older close stored
+        # none, and its items stay on the path.
+        try:
+            original = _audit_blob_rows(original, _in_run_report(verification, payload), report_path)
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+            errors.append("close blob replay unavailable: %s" % exc)
     return original, applied, verification, report_path, errors
 
 
@@ -1123,7 +1195,7 @@ def _admit_sidecars(payload, jobs=None, now=None):
                               "call": call}}
                 for j in deferred]
     for entry in entries:
-        entry["writes"] = writes("Bash", payload.get("tool_input") or {})
+        entry["writes"] = writes("Bash", payload.get("tool_input") or {}, _project_dir(payload))
         if issued is not None:
             entry["issued_at"] = issued
     output = str(resp.get("stdout") or "")
@@ -1400,7 +1472,7 @@ def launch(payload):
                      plan=_job_plan(owner.get(id(j)) or {"jobs": [j]}, payload.get("session_id"), entries))
                 for j in jobs]
     for entry in entries:
-        entry["writes"] = writes(tool, payload.get("tool_input") or {})
+        entry["writes"] = writes(tool, payload.get("tool_input") or {}, _project_dir(payload))
     handoff_only = bool(entries) and all(e["kind"] == "handoff" for e in entries)
     shown = [_table(title, rows) if rows else
              "▶ %s — the script computes its pins; each agent's row prints when it starts" % title]
@@ -1779,12 +1851,10 @@ def owner_of(entry, session_id):
 
 
 def _host_gone(session_id):
-    """True only when `reap.session_live` proves no live host serves the session, the test the shell census
-    prints as `session <sid8> has no live host`. A host it cannot read, or a failed lookup, is no proof."""
+    """`reap.host_gone`: True only when a readable process table proves no live host serves the session."""
     try:
         import reap
-        with reap.invocation():
-            return reap.session_live(reap.process_table(), session_id) is False
+        return reap.host_gone(session_id)
     except Exception:
         return False
 

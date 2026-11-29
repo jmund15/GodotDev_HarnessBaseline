@@ -266,9 +266,9 @@ def _validated(rows, path):
 # ---- git, snapshots and subjects -----------------------------------------------------------------
 
 
-def _git(root, *args):
+def _git(root, *args, data=b""):
     try:
-        return _run_git(list(args), cwd=str(root), input=b"")
+        return _run_git(list(args), cwd=str(root), input=data)
     except OSError as exc:
         raise Unusable(f"git unavailable: {exc}") from None
 
@@ -276,6 +276,24 @@ def _git(root, *args):
 def _git_text(root, *args):
     done = _git(root, *args)
     return done.stdout.decode("utf-8", errors="replace").strip() if done.returncode == 0 else None
+
+
+def _blob_ids(store, base, rels, in_git):
+    """{rel: blob id} for each existing `rels`, written in one call. A batch that fails is retried one file at a
+    time, so the refusal names the path it belongs to."""
+    absolute = [(base / rel).as_posix() for rel in rels]
+    try:
+        found = review_snapshot.hash_objects(store, absolute, write=True, raw=True)
+        return {rel: found[path] for rel, path in zip(rels, absolute)}
+    except OSError:
+        pass
+    out = {}
+    for rel in rels:
+        one = _git(store, "hash-object", "--no-filters", "-w", "--", rel if in_git else str(base / rel))
+        if one.returncode != 0:
+            raise Unusable(f"git hash-object failed for {rel}: {one.stderr.decode(errors='replace').strip()}")
+        out[rel] = one.stdout.decode().strip()
+    return out
 
 
 def snapshot_blobs(root, files, new_paths=(), objects=REPO):
@@ -287,16 +305,15 @@ def snapshot_blobs(root, files, new_paths=(), objects=REPO):
     base = _abs(root)
     in_git = (base / ".git").exists() or _git_text(base, "rev-parse", "--git-dir") is not None
     store = base if in_git else _abs(objects)
-    entries = {}
+    entries, present = {}, []
     for item in files:
         rel = rel_path(item, base)
         if (base / rel).is_file():
-            done = _git(store, "hash-object", "--no-filters", "-w", "--", rel if in_git else str(base / rel))
-            if done.returncode != 0:
-                raise Unusable(f"git hash-object failed for {rel}: {done.stderr.decode(errors='replace').strip()}")
-            entries[rel] = done.stdout.decode().strip()
+            present.append(rel)
         else:
             entries[rel] = None
+    if present:
+        entries.update(_blob_ids(store, base, present, in_git))
     manifest = {"kind": "blobs", "root": str(root),
                 "head": _git_text(base, "rev-parse", "--verify", "--quiet", "HEAD") if in_git else None,
                 "files": entries}

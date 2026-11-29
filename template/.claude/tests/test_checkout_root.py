@@ -51,6 +51,18 @@ class CheckoutRootTests(unittest.TestCase):
         self.assertEqual(_checkout_root.linked_main_root(self.plain), "")
         self.assertEqual(Path(_checkout_root.linked_main_root(self.linked)), self.main)
 
+    def test_linked_main_copy_keeps_the_roots_depth(self):
+        """A lane's `tpl/` reads the main checkout's `tpl/`, never its toplevel."""
+        import _checkout_root
+        lane_nested = self.linked / "tpl"
+        lane_nested.mkdir()
+        (self.main / "tpl").mkdir(exist_ok=True)
+        self.assertEqual(Path(_checkout_root.linked_main_copy(str(lane_nested))), self.main / "tpl")
+        self.assertEqual(_checkout_root.linked_main_copy(str(self.main / "tpl")), "")
+        self.assertEqual(_checkout_root.main_homes(str(lane_nested)),
+                         [str(lane_nested), str(self.main / "tpl")])
+        self.assertEqual(_checkout_root.main_homes(str(self.main)), [str(self.main)])
+
     def test_git_dirs_tells_main_linked_and_non_repo_apart(self):
         import _checkout_root
         git_dir, common = _checkout_root.git_dirs(self.main)

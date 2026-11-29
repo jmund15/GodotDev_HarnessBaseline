@@ -5,7 +5,9 @@ A unit is a sentence or table row of rule text (`units`, read by `tools/restate_
 normalised text. The behavior-claim ledger classifies each unit of in-scope text in
 `<rows_dir>/behaviors.jsonl` and binds a behavior claim to its implementation and to a named proof case.
 The scope (`paths` globs, `behavior_paths` overriding them, and the row directory) comes from the
-`instruction_scope` key of the project adaptation file, read through `tools/adaptation.py`.
+`instruction_scope` key of the project adaptation file, read through `tools/adaptation.py`. `behavior_paths: []`
+declares that the project has not adopted the ledger: every report is `not-adopted`, with no unit, claim or proof,
+and `add` refuses. A ledger adopted with no rows yet reports every unit as unclassified debt instead.
 
   rule_units.py [--repo DIR] check [--base REV | --rev REV] [--staged] [--paths PATH...] [--json] [--proof-results FILE]
   rule_units.py [--repo DIR] list  PATH... [--json]
@@ -19,7 +21,7 @@ check and stub report changed units against --base (HEAD by default); --rev read
 revision with its parent as the default base. Unchanged units on an edited line are omitted.
 Explicit `list` and the runner's `behavior_report` retain whole-file coverage.
 
-Exit 0 pass, 1 a failure, 2 no `instruction_scope` (reported as uncovered, never as zero).
+Exit 0 pass or not adopted, 1 a failure, 2 no `instruction_scope` (reported as uncovered, never as zero).
 """
 from __future__ import annotations
 
@@ -382,6 +384,8 @@ def _behavior_scope(repo, staged=False, rows_dir=None):
     raw = raw.get("instruction_scope")
     paths = raw.get("behavior_paths", raw.get("paths")) if isinstance(raw, dict) else None
     directory = rows_dir or (raw.get("rows_dir") if isinstance(raw, dict) else None)
+    if paths == [] and "behavior_paths" in raw:
+        return Scope([], directory if _relative(directory) else None, [])
     why = []
     if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p for p in paths):
         why.append("instruction_scope.behavior_paths (or paths) is missing or invalid")
@@ -390,6 +394,11 @@ def _behavior_scope(repo, staged=False, rows_dir=None):
         why.append("instruction_scope.rows_dir is missing or not repo-relative")
         directory = None
     return Scope(paths, directory, why)
+
+
+def _adopted(scope):
+    """False when `behavior_paths: []` declared the ledger not adopted; a valid adopted scope has paths."""
+    return bool(scope.paths) or bool(scope.invalid)
 
 
 def validate_behavior_row(row, existing_keys=(), existing_ids=()):
@@ -640,7 +649,7 @@ def behavior_proofs(repo, paths=None, *, staged=False, base="HEAD"):
     """
     repo = Path(repo).resolve()
     scope = _behavior_scope(repo, staged)
-    if scope.invalid:
+    if scope.invalid or not _adopted(scope):
         return {"proofs": [], "cases": {}, "dependencies": {},
                 "unresolved": [{"reason": why} for why in scope.invalid]}
     rows, errors = _behavior_rows(repo, scope, staged)
@@ -717,6 +726,8 @@ def behavior_report(repo, paths=None, base=None, staged=False, proof_results=Non
         report["uncovered"] = [{"reason": why, "status": "uncovered"} for why in scope.invalid]
         report["scope"]["errors"] = scope.invalid
         return _finish_behavior_report(report)
+    if not _adopted(scope):
+        return dict(_finish_behavior_report(report), status="not-adopted")
     rows, errors = _behavior_rows(repo, scope, source)
     report["uncovered"] += [dict(e, status=e.get("status", "fail")) for e in errors]
     try:
@@ -914,6 +925,9 @@ def cmd_behavior(args):
         report = behavior_report(repo, proof_results=[], rows_dir=args.rows_dir)
         print(json.dumps(report) if getattr(args, "json", False) else "; ".join(scope.invalid))
         return 2
+    if not _adopted(scope) and args.cmd == "add":
+        print("rule_units: nothing added: the behavior ledger is not adopted (instruction_scope.behavior_paths is [])")
+        return 2
     staged = getattr(args, "staged", False)
     rows, errors = _behavior_rows(repo, scope, staged)
     if args.cmd == "add":
@@ -965,8 +979,8 @@ def cmd_behavior(args):
         for row in report["claims"] + report["uncovered"]:
             print("%s %s: %s" % (row.get("claimId", row.get("path", "scope")), row["status"],
                                     row.get("reason", "; ".join(row.get("reasons", [])))))
-        print("rule_units behavior: " + json.dumps(report["counts"]))
-    return 0 if args.cmd == "list" else 1 if report["status"] != "pass" else 0
+        print("rule_units behavior: %s %s" % (report["status"], json.dumps(report["counts"])))
+    return 0 if args.cmd == "list" else 1 if report["status"] not in ("pass", "not-adopted") else 0
 
 
 # ---- scope setup shared with tools/restate_scan.py ------------------------------------------------

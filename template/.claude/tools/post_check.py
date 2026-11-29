@@ -552,6 +552,7 @@ def review(args, *, independent=None):
     else:
         checker_rows = [dict(id=row['id'], evidence=verify_claims.items_of(row, root=args.root or REPO)) for row in src.rows]
         checked = verify_claims.check_claims(checker_rows, root=args.root or REPO)
+    verify_claims.store_blobs(checked)
     independent = {key: value['verdict'] for key, value in checked['verdicts'].items()}
     subjects = [job["subject"] for job in src.jobs]
     subjects += [fold_check.subject_from_manifest(m) for m in getattr(args, "reviewed_snapshot", None) or []]
@@ -856,6 +857,7 @@ def claims_report(args):
     import verify_claims
     rows, errors, session_id = claims_rows(args)
     report = verify_claims.check_claims(rows, root=args.root or REPO, session_id=session_id)
+    verify_claims.store_blobs(report)
     report['errors'].extend(errors)
     if report['errors']:
         report['status'] = 'fail'

@@ -2,7 +2,7 @@
 # antigravity_sidecar.sh — the Antigravity CLI seat (transport antigravity).
 #
 # Google's official Antigravity CLI (`agy`), run unchanged and headless on the owner's Google AI Pro login,
-# serves one job of kind scout, lens, reviewer, author, judge, gate or arm. The launcher never reads, copies or
+# serves one job of kind scout, reviewer, author, judge, gate or arm. The launcher never reads, copies or
 # forwards anything under ~/.gemini and calls no Google endpoint itself: agy holds its own login.
 # Every agy-specific decision lives in tools/agy_seat.py: the run's --settings (the kind's built-in
 # families allowed, the rest denied, no access outside the workspace), the live stop (the run ends at the
@@ -67,35 +67,19 @@ ag_validate_flags() {
   [ "$takes_value" -eq 0 ] || ag_preparse_refusal 'missing flag value'
 }
 
-# The installed binary's path has one home, tools/agy_seat.py `bin`.
+# The installed binary's path has one home, `tools/agy_seat.py plan`, which every --check and every launch
+# reads with the rest of the seat's facts. This resolves that one answer for this shell.
 ag_bin() {
-  local bin
-  bin="$(python3 "$AG_SEAT" bin)" || return 1
-  command -v cygpath >/dev/null 2>&1 && bin="$(cygpath -u "$bin")"
-  [ -f "$bin" ] || return 1
-  printf '%s' "$bin"
-}
-
-ag_upstream() {
-  python3 - "$SC_MODEL" "$SC_ROOT/tools" <<'PY'
-import sys
-sys.path.insert(0, sys.argv[2])
-import model_registry
-row = model_registry.resolve(sys.argv[1])
-if not row['transport'].startswith('antigravity'):
-    raise SystemExit(f"{sys.argv[1]} is on transport {row['transport']}, not an antigravity bucket")
-print(row.get('upstreamId') or row['id'])
-PY
+  command -v cygpath >/dev/null 2>&1 && SC_BIN="$(cygpath -u "$SC_BIN")"
+  [ -f "$SC_BIN" ]
 }
 
 # Each Pro-plan quota bucket is its own transport on this launcher (registry transport antigravity's
 # _capacityComment), so the row names the paying bucket: the capacity gate, markers, ledger and record key on it.
+# The route and the served id ride the launch's one registry-facts read; this only refuses another route.
 ag_set_transport() {
-  local transport
-  transport="$(python3 "$SC_REGISTRY_CLI" resolve "$SC_MODEL" | python3 -c 'import json, sys; print(json.load(sys.stdin)["transport"])')" ||
-    sc_die 2 "[sidecar] cannot resolve the transport of $SC_MODEL"
-  case "$transport" in antigravity|antigravity-*) SC_TRANSPORT="$transport" ;;
-    *) sc_die 2 "[sidecar] $SC_MODEL is on transport $transport, not an antigravity bucket" ;; esac
+  case "$SC_ROUTE" in antigravity|antigravity-*) SC_TRANSPORT="$SC_ROUTE" ;;
+    *) sc_die 2 "[sidecar] $SC_MODEL is on transport ${SC_ROUTE:-unknown}, not an antigravity bucket" ;; esac
 }
 
 # `agy models` proves the login and the row's id with no model request. The verdict keys on the exit code
@@ -112,23 +96,19 @@ ag_models_gate() {
   return 1
 }
 
-ag_record_seat_drops() {
-  SC_TOOL_PROFILE="$(printf '%s' "$SC_TOOL_PROFILE" | python3 -c 'import json, sys
-p = json.load(sys.stdin)
-p["seatDropped"] = {"mcpServers": p["mcpServers"], "tools": []}
-p["mcpServers"] = []
-p["mcpRegistrations"] = {}
-print(json.dumps(p, indent=2))')" || sc_die 2 "[sidecar] could not record the seat's tool drops"
-}
-
 if [ "${1:-}" = '--check' ]; then
   ag_validate_flags '-m' '-A -U -W' "${@:2}"
   sc_check_model_override "$@"
   sc_resolve_model
   ag_set_transport
   sc_gate_availability
-  SC_BIN="$(ag_bin)" || { echo 'UNAVAILABLE (agy CLI missing)'; exit 4; }
-  SC_UPSTREAM="$(ag_upstream)" || exit 2
+  # The fact read and the binary test are different causes: a broken seat-fact read used to report
+  # "CLI missing", sending the operator after a binary that was installed.
+  if ! sc_source_facts --require SC_BIN python3 "$AG_SEAT" plan; then
+    ag_facts_reason="${SC_FACTS_ERROR:-no answer}"; ag_facts_reason="${ag_facts_reason%%$'\n'*}"
+    echo "UNAVAILABLE (agy seat facts unreadable: $ag_facts_reason)"; exit 4
+  fi
+  ag_bin || { echo 'UNAVAILABLE (agy CLI missing)'; exit 4; }
   ag_models_gate || { echo "UNAVAILABLE ($AG_UNAVAILABLE)"; exit 3; }
   sc_gate_band
   sc_gate_capacity
@@ -145,33 +125,37 @@ shift "$SC_SHIFT"
 sc_read_prompt "$@"
 sc_validate_enums
 
-case "${SC_SHAPE:-}" in scout|lens|reviewer|author|judge|gate) ;; arm) ;; *) sc_die 2 "-G ${SC_SHAPE:-(missing)} refused: the antigravity seat serves scout, lens, reviewer, author, judge, gate and arm only" ;; esac
+# `lens` passes this fast check so `sc_resolve_tools` refuses it with its replacement
+# (tools/tool_profiles.py RETIRED_KINDS), the one home for the map.
+case "${SC_SHAPE:-}" in scout|lens|reviewer|author|judge|gate) ;; arm) ;; *) sc_die 2 "-G ${SC_SHAPE:-(missing)} refused: the antigravity seat serves scout, reviewer, author, judge, gate and arm only" ;; esac
 [ "$SC_SHAPE" != reviewer ] || [ -n "$SC_SCHEMA_FILE" ] || sc_die 2 '-G reviewer requires -S <schema>'
 [ -d "$SC_WORKDIR" ] || sc_die 2 "-d directory missing: $SC_WORKDIR"
 [ -z "$SC_SCHEMA_FILE" ] || [ -f "$SC_SCHEMA_FILE" ] || sc_die 2 "-S schema missing: $SC_SCHEMA_FILE"
 [ -z "$SC_SCHEMA_FILE" ] || python3 "$SC_ROOT/scripts/lib/json_schema_lite.py" "$(sc_to_native "$SC_SCHEMA_FILE")" || exit 2
 sc_resolve_tools
-AG_BUILTINS="$(python3 "$AG_SEAT" granted --resolved "${SC_RESOLVED_BUILTINS:-}" --disallowed "${SC_DISALLOWED:-}")" ||
-  sc_die 2 "[sidecar] could not map the kind's built-ins"
-AG_SERVERS="$(python3 "$AG_SEAT" servers --profile "$SC_TOOL_PROFILE")" || sc_die 2 "[sidecar] could not read the kind's MCP servers"
-ag_record_seat_drops
+# One call answers the seat's facts for this launch: the binary, the servers the kind may call, the run's
+# settings and the record's tool profile. Five processes answered these before (bin, granted, servers,
+# settings, seat drops), and three more re-read the row for the route and the served id.
+sc_source_facts --require SC_BIN --require AG_SETTINGS_JSON --require AG_SERVERS --require SC_TOOL_PROFILE \
+  python3 "$AG_SEAT" plan --profile "$SC_TOOL_PROFILE" --resolved "${SC_RESOLVED_BUILTINS:-}" \
+  --disallowed "${SC_DISALLOWED:-}" ||
+  sc_die 2 "[sidecar] could not read the antigravity seat's launch facts: ${SC_FACTS_ERROR:-no answer}"
 sc_resolve_model
 ag_set_transport
 sc_gate_availability
-SC_BIN="$(ag_bin)" || sc_die 4 'agy CLI missing'
+ag_bin || sc_die 4 'agy CLI missing'
 sc_gate_band
 sc_gate_capacity
 sc_gate_price_window
 sc_admit_launch
 sc_validate_effort
-SC_UPSTREAM="$(ag_upstream)" || exit 2
 ag_models_gate || sc_die 3 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): $AG_UNAVAILABLE"
 
 SC_PROMPT_TMP="$(mktemp)"
 AG_SETTINGS="$(mktemp)"
 AG_RAW="$(mktemp)"
 sc_on_exit 'rm -f "$SC_PROMPT_TMP" "$AG_SETTINGS" "$AG_RAW" 2>/dev/null || :'
-python3 "$AG_SEAT" settings --builtins "$AG_BUILTINS" --servers "$AG_SERVERS" > "$AG_SETTINGS" || sc_die 2 "[sidecar] could not write the run's settings"
+printf '%s\n' "$AG_SETTINGS_JSON" > "$AG_SETTINGS" || sc_die 2 "[sidecar] could not write the run's settings"
 # A checkout of this project gets its `.agents/` workspace: the CLAUDE layers as rules, skills, the PreToolUse guards
 # through hooks/agy_hook_bridge.py and the read-only MCP servers. Any other root (a bench cell) gets nothing.
 AG_WORKSPACE="$(python3 "$SC_ROOT/tools/agy_workspace.py" write --root "$(sc_to_native "$SC_WORKDIR")")" ||
@@ -188,7 +172,14 @@ sc_build_disclosure
   printf '\n'
   case "$AG_WORKSPACE" in
     wrote*) ;;  # agy loads the CLAUDE layers itself, as always-on rules
-    *) if [ "$SC_DISCLOSURE" = full ]; then cat "$SC_ROOT/CLAUDE.md" "$SC_ROOT/CLAUDE.core.md"; printf '\n'; fi ;;
+    *)
+      if [ "$SC_DISCLOSURE" = full ]; then
+        sc_claude_chain
+        for sc_chain_file in ${SC_CLAUDE_CHAIN[@]+"${SC_CLAUDE_CHAIN[@]}"}; do
+          cat "$sc_chain_file"
+          printf '\n'
+        done
+      fi ;;
   esac
   [ -z "$SC_SCHEMA_FILE" ] || printf 'Return ONLY one JSON object that matches the schema given to the CLI: no markdown fence, no prose.\n\n'
   printf '%s\n' "$SC_PROMPT"
@@ -208,10 +199,11 @@ brief_abs=""
 SC_RUN_STARTED=1
 ( cd "$SC_WORKDIR" && export CLAUDE_CODE_SIDECAR="$SC_TRANSPORT" CLAUDE_CODE_SIDECAR_KIND="$SC_SHAPE" \
     ${brief_abs:+CLAUDE_CODE_SIDECAR_PROMPT_FILE="$brief_abs"} &&
-  exec python3 "$(sc_to_native "$AG_SEAT")" run --stream "$(sc_to_native "$AG_STREAM")" --servers "$AG_SERVERS" -- "$(sc_to_native "$SC_BIN")" "${AG_ARGS[@]}" < "$SC_PROMPT_TMP" )
+  exec python3 "$(sc_to_native "$AG_SEAT")" run --stream "$(sc_to_native "$AG_STREAM")" --result-grace "$SC_RESULT_GRACE_SEC" --servers "$AG_SERVERS" -- "$(sc_to_native "$SC_BIN")" "${AG_ARGS[@]}" < "$SC_PROMPT_TMP" )
 rc=$?
 OUTPUT="$(python3 "$AG_SEAT" parse --stream "$(sc_to_native "$AG_STREAM")" --model "$SC_UPSTREAM" --rc "$rc" \
-  --allowed "$(python3 "$AG_SEAT" allowed --builtins "$AG_BUILTINS" --servers "$AG_SERVERS")" --root "$(sc_to_native "$SC_WORKDIR")" "${AG_DIRS[@]}" \
+  --resolved "${SC_RESOLVED_BUILTINS:-}" --disallowed "${SC_DISALLOWED:-}" --servers "$AG_SERVERS" \
+  --root "$(sc_to_native "$SC_WORKDIR")" "${AG_DIRS[@]}" \
   ${SC_SCHEMA_FILE:+--schema "$(sc_to_native "$SC_SCHEMA_FILE")"})"
 [ -n "$OUTPUT" ] || OUTPUT='{"type":"result","result":"agy produced no parseable result","structured_output":null,"is_error":true}'
 # Fold the agy stream into the shared usage-limit path every Claude-transport launcher uses: a refusal

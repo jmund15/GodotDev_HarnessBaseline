@@ -1,14 +1,17 @@
 <#
 .SYNOPSIS
-  The content digest that names the tree a verdict was produced on (Get-TreeDigest), and the comparison that decides
-  whether two digests name the same tree (Test-DigestMatch). Dot-sourced by regression_gate.ps1, run_integration_batched.ps1,
-  TwinCheckout.ps1 and tools/boot_artifact.py.
+  The content digest that names the tree a verdict was produced on (Get-TreeDigest), the execution identity of the
+  gate code that produced it (Get-GateIdentity), and the comparison that decides whether two digests name the same
+  tree (Test-DigestMatch). Dot-sourced by regression_gate.ps1, run_integration_batched.ps1 and TwinCheckout.ps1.
 
 .THE SOUNDNESS RULE
-  A verdict transfers to another run only when their digests are equal. The digest is content-exact over every
-  non-excluded path of the HEAD tree, with working-file overrides for changed paths, and carries no HEAD sha, so equal
-  digests mean byte-identical build inputs however they were committed. A git failure yields an empty digest, which never
-  matches. Unequal digests do not transfer: a PASS on tree A backs nothing on tree B.
+  A verdict transfers to another run only when their digests are equal AND their gate execution identities are equal.
+  The tree digest is content-exact over every non-excluded path of the HEAD tree, with working-file overrides for
+  changed paths, and carries no HEAD sha, so equal digests mean byte-identical build inputs however they were
+  committed. It excludes .claude/ by design (harness code is not a build input), so it cannot speak for the gate's own
+  behavior: the gate identity covers that, and an unknown identity on either side never matches. A git failure yields
+  an empty digest, which never matches. Unequal digests or identities do not transfer: a PASS on tree A by gate A
+  backs nothing on tree B or by gate B.
 #>
 
 Set-StrictMode -Version Latest
@@ -19,6 +22,72 @@ function Test-DigestMatch {
     param([string] $A, [string] $B)
     if (-not $A -or -not $B) { return $false }
     $A -eq $B
+}
+
+# ---------------------------------------------------------------- gate execution identity
+# The code a gate run executes, as distinct from the tree digest below: that digest excludes all of .claude/ by
+# design, so two runs over byte-identical game data can still execute different gate code, and a verdict or a
+# retry-state transfer must not cross that boundary. The identity is a SHA-1 over `<relative path>|<SHA-256 of the
+# file's bytes>` lines in ordinal order, read from the EXECUTING harness root (the `.claude` directory whose scripts
+# this process loaded), so the same code in two checkouts hashes equal however their checkout paths differ.
+# The set is not kept here: `hooks/_gate_code.py` is its one owner, deriving it from the gate's own load graph — the
+# routed entrypoints, every file their dot-source and launch lines name, the guards StaticGuards.ps1 runs from its
+# table, the target repo's `gate_guards` guards, and the owner itself — and `run_call_router.py` reads that same set
+# to decide whether a worktree's gate call runs its own copy. A missing or unreadable file, and an owner set that
+# cannot be read, make the whole identity unknown (''), and an unknown identity never matches.
+
+# The gate's code set as `.claude`-relative paths, through the owner's CLI, or $null when it cannot be read.
+function Get-GateCodeSet {
+    param(
+        [Parameter(Mandatory)] [string] $Root,   # the executing `.claude` directory
+        [string] $Repo = ''                       # the repo whose `gate_guards` table names project guards
+    )
+    $cli = Join-Path $Root 'hooks/_gate_code.py'
+    if (-not (Test-Path -LiteralPath $cli)) { return $null }
+    $pyExe = @('python3', 'python', 'py') | ForEach-Object {
+        Get-Command $_ -CommandType Application -ErrorAction SilentlyContinue } | Select-Object -First 1
+    if (-not $pyExe) { return $null }
+    $argv = @($cli, '--root', (Split-Path $Root -Parent))
+    if ($Repo) { $argv += @('--project-root', $Repo) }
+    try { $lines = @(& $pyExe.Source @argv 2>$null) } catch { return $null }
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $set = @($lines | ForEach-Object {
+        $rel = ([string] $_).Trim()
+        if ($rel.StartsWith('.claude/')) { $rel.Substring(8) } else { $rel }
+    } | Where-Object { $_ })
+    if ($set.Count -eq 0) { return $null }
+    $set
+}
+
+function Get-GateIdentity {
+    param(
+        [Parameter(Mandatory)] [string] $Root,   # the executing `.claude` directory
+        [string] $Repo = '',                      # the target repo whose `gate_guards` names project guards
+        [string[]] $Files = @()                   # an explicit set; the proof plants its own, production omits it
+    )
+    $set = if (@($Files).Count -gt 0) { @($Files) } else { @(Get-GateCodeSet -Root $Root -Repo $Repo) }
+    if (@($set).Count -eq 0) { return '' }
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        foreach ($rel in @($set | Sort-Object -Unique)) {
+            $full = Join-Path $Root ($rel -replace '/', [System.IO.Path]::DirectorySeparatorChar)
+            $bytes = $null
+            try {
+                if (-not [System.IO.File]::Exists($full)) { return '' }
+                $bytes = [System.IO.File]::ReadAllBytes($full)
+            } catch { return '' }
+            $fileSha = (($sha.ComputeHash($bytes)) | ForEach-Object { $_.ToString('x2') }) -join ''
+            $lines.Add("$rel|$fileSha")
+        }
+    } finally { $sha.Dispose() }
+    if ($lines.Count -eq 0) { return '' }
+    $entries = [string[]]@($lines)
+    [Array]::Sort($entries, [System.StringComparer]::Ordinal)
+    $outer = [System.Security.Cryptography.SHA1]::Create()
+    try { $digest = $outer.ComputeHash([System.Text.Encoding]::UTF8.GetBytes(($entries -join "`n"))) }
+    finally { $outer.Dispose() }
+    (($digest | ForEach-Object { $_.ToString('x2') }) -join '')
 }
 
 # ---------------------------------------------------------------- tree digest

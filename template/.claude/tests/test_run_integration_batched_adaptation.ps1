@@ -142,8 +142,13 @@ $cases += @{ label = 'retry-only: Restore-PriorGreens is extractable from Integr
 $cases += @{ label = 'retry-only: the runner derives its digest through TreeDigest.ps1 Get-TreeDigest (no -TreeDigest parameter) and Save-BatchState records it'
              ok = ($src -match 'Get-TreeDigest -Repo \$repo' -and $src -notmatch '\[string\] \$TreeDigest' -and
                    $src -match [regex]::Escape('Restore-PriorGreens -Plan $plan -StatePath $statePath -TreeDigest $runDigest') -and $ibSrc -match '(?m)^\s+treeDigest\s+= \$TreeDigest') }
+$cases += @{ label = 'retry-only: the runner derives the gate execution identity and passes it to the restore and the state write'
+             ok = ($src -match 'Get-GateIdentity' -and
+                   $src -match [regex]::Escape('Restore-PriorGreens -Plan $plan -StatePath $statePath -TreeDigest $runDigest -GateIdentity $runIdentity') -and
+                   $src -match [regex]::Escape('Save-BatchState -StatePath $statePath -Plan $plan -TargetBatchSec $TargetBatchSec -TreeDigest $runDigest -GateIdentity $runIdentity') -and
+                   $ibSrc -match '(?m)^\s+gateIdentity\s+= \$GateIdentity') }
 function Invoke-Restore {
-    param([string] $StateJson, [string] $Digest)
+    param([string] $StateJson, [string] $Digest, [string] $Identity = 'g1')
     $tag = [System.Guid]::NewGuid().ToString('N').Substring(0, 8)
     $wrapper = Join-Path ([System.IO.Path]::GetTempPath()) "ribr_$tag.ps1"
     $state = Join-Path ([System.IO.Path]::GetTempPath()) "ribr_$tag.json"
@@ -152,21 +157,28 @@ function Invoke-Restore {
 Set-StrictMode -Version Latest
 $($restoreMatch.Value)
 `$plan = @([pscustomobject]@{ label = 'B1'; segs = @('A'); status = 'PENDING'; passed = 0 }, [pscustomobject]@{ label = 'B2'; segs = @('C'); status = 'PENDING'; passed = 0 })
-Restore-PriorGreens -Plan `$plan -StatePath '$state' -TreeDigest '$Digest'
+Restore-PriorGreens -Plan `$plan -StatePath '$state' -TreeDigest '$Digest' -GateIdentity '$Identity'
 Write-Output ('STATUS=' + (`$plan.status -join ','))
 "@
     try { return Get-IsolatedText $wrapper }
     finally { Remove-Item -Force $wrapper, $state -ErrorAction SilentlyContinue }
 }
 if ($restoreMatch.Success) {
-    $greens = '{"treeDigest":"d1","batches":[{"label":"B1","segs":["A"],"status":"GREEN","passed":5},{"label":"B2","segs":["C"],"status":"RED","passed":0}]}'
+    $greens = '{"treeDigest":"d1","gateIdentity":"g1","batches":[{"label":"B1","segs":["A"],"status":"GREEN","passed":5},{"label":"B2","segs":["C"],"status":"RED","passed":0}]}'
     $old    = '{"batches":[{"label":"B1","segs":["A"],"status":"GREEN","passed":5}]}'
+    $noId   = '{"treeDigest":"d1","batches":[{"label":"B1","segs":["A"],"status":"GREEN","passed":5}]}'
     $r = Invoke-Restore -StateJson $greens -Digest 'd1'
-    $cases += @{ label = 'retry-only: an equal digest keeps the prior green'; ok = ($r -match 'STATUS=GREEN,PENDING' -and $r -notmatch 'RETRY_ONLY_IGNORED') }
+    $cases += @{ label = 'retry-only: an equal digest and gate identity keep the prior green'; ok = ($r -match 'STATUS=GREEN,PENDING' -and $r -notmatch 'RETRY_ONLY_IGNORED') }
     $r = Invoke-Restore -StateJson $greens -Digest 'd2'
     $cases += @{ label = 'retry-only: a different digest keeps none'; ok = ($r -match 'RETRY_ONLY_IGNORED reason=digest-mismatch' -and $r -match 'STATUS=PENDING,PENDING') }
     $r = Invoke-Restore -StateJson $greens -Digest ''
     $cases += @{ label = 'retry-only: an empty digest keeps none'; ok = ($r -match 'RETRY_ONLY_IGNORED reason=no-digest' -and $r -match 'STATUS=PENDING,PENDING') }
+    $r = Invoke-Restore -StateJson $greens -Digest 'd1' -Identity 'g2'
+    $cases += @{ label = 'retry-only: the same game tree priced by different gate code keeps none'; ok = ($r -match 'RETRY_ONLY_IGNORED reason=gate-identity-mismatch' -and $r -match 'STATUS=PENDING,PENDING') }
+    $r = Invoke-Restore -StateJson $noId -Digest 'd1'
+    $cases += @{ label = 'retry-only: a state file with no gate identity keeps none'; ok = ($r -match 'RETRY_ONLY_IGNORED reason=no-gate-identity' -and $r -match 'STATUS=PENDING,PENDING') }
+    $r = Invoke-Restore -StateJson $greens -Digest 'd1' -Identity ''
+    $cases += @{ label = 'retry-only: a run with an unknown gate identity keeps none'; ok = ($r -match 'RETRY_ONLY_IGNORED reason=no-gate-identity' -and $r -match 'STATUS=PENDING,PENDING') }
     $r = Invoke-Restore -StateJson $old -Digest 'd1'
     $cases += @{ label = 'retry-only: an old state file without treeDigest keeps none and does not throw under StrictMode'; ok = ($r -match 'RETRY_ONLY_IGNORED reason=digest-mismatch' -and $r -match 'STATUS=PENDING,PENDING') }
     $r = Invoke-Restore -StateJson '' -Digest 'd1'
@@ -332,12 +344,12 @@ Write-Output ('UNITS=' + ((`$units | ForEach-Object { `$_.label + ':' + `$_.expe
     # The hang cap and the reservation read one basis: a batch whose recorded wall outgrew its unit sum keeps a cap above that wall.
     $out = Invoke-IbChild -Body @"
 `$plan = @('$planJson' | ConvertFrom-Json)
-`$units = @(Get-IntegrationUnits -Plan `$plan -CostCeilingMs 2000000 -BatchWall @{ Integration_B2 = 245.3 })
+`$units = @(Get-IntegrationUnits -Plan `$plan -CostCeilingMs 2000000 -BatchWall @{ B = 245.3 })
 `$plan[1].status = 'HANG'
-`$retry = @(Select-RetryUnits -Plan `$plan -CostCeilingMs 2000000 -BatchWall @{ Integration_B2 = 245.3 })
+`$retry = @(Select-RetryUnits -Plan `$plan -CostCeilingMs 2000000 -BatchWall @{ B = 245.3 })
 Write-Output ('CAPS=' + ((@(`$units) + @(`$retry) | ForEach-Object { `$_.label + ':' + `$_.timeoutMs }) -join ','))
 "@
-    $cases += @{ label = "A6 units: the cap follows the larger of the unit sum and the recorded batch wall, as the reservation does ($out)"
+    $cases += @{ label = "A6 units: the cap follows the larger of the unit sum and the wall recorded for the batch's segments ($out)"
                  ok = ($out -match 'CAPS=Integration_B2:795900,Integration_B3:150000,Integration_B2_retry:795900$') }
 
     # The ceiling bounds a wedge's cost but never sits under twice a unit's measured time: a 216 s unit under a 300 s ceiling gets 432 s.
@@ -392,7 +404,7 @@ Write-Output ('RETRYU=' + ((@(Select-RetryUnits -Plan `$hung -CostCeilingMs 3000
         Set-Content -Path $trxA -Encoding utf8 -Value '<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult testName="{{PROJECT_NAME}}.Tests.Integration.B.T1" duration="00:00:02.0000000" outcome="Passed" /></Results></TestRun>'
         Set-Content -Path $trxC -Encoding utf8 -Value '<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult testName="{{PROJECT_NAME}}.Tests.Integration.C.T1" duration="00:00:03.0000000" outcome="Passed" /></Results></TestRun>'
         $manifest = Join-Path $tmpState 'durations.json'
-        Set-Content -Path $manifest -Encoding utf8 -Value '{"schema_version":3,"units":{"A":{"seconds":50,"tests":4}},"batch_wall":{"Integration_B2":{"wall":40,"consecutive_failures":1}}}'
+        Set-Content -Path $manifest -Encoding utf8 -Value '{"schema_version":3,"units":{"A":{"seconds":50,"tests":4}},"batch_wall":{"B":{"wall":40,"consecutive_failures":1}}}'
         $state = Join-Path $tmpState 'state.json'
         $prelude = @'
 $script:Writes = @{}
@@ -415,21 +427,22 @@ function Set-Content {
 Update-IntegrationPlan -Plan `$plan -Results `$results
 Save-BatchState -StatePath '$state' -Plan `$plan -TargetBatchSec 60 -TreeDigest 'd1'
 `$m = Read-BatchManifest -Path '$manifest'
+Write-Output ('PRE=' + `$m.counters.B)
 `$counters = Get-UpdatedCounters -Plan `$plan -Counters `$m.counters
 `$fresh = Get-FreshDurations -Plan `$plan
 Save-BatchManifest -Path '$manifest' -Plan `$plan -Counters `$counters -Fresh `$fresh -AllSegments @('A', 'B', 'C')
 Write-Output ('ROWS=' + ((`$plan | ForEach-Object { `$_.label + ':' + `$_.status + ':' + `$_.passed + ':' + `$_.workWall }) -join ','))
 Write-Output ('STATEW=' + `$script:Writes['$state'] + ' MANW=' + `$script:Writes['$manifest'])
 `$mj = Get-Content -Raw '$manifest' | ConvertFrom-Json
-Write-Output ('MAN=' + `$mj.units.B.seconds + ':' + `$mj.units.C.seconds + ':' + `$mj.batch_wall.Integration_B2.consecutive_failures + ':' + `$mj.batch_wall.Integration_B3.wall)
+Write-Output ('MAN=' + `$mj.units.B.seconds + ':' + `$mj.units.C.seconds + ':' + `$mj.failure_counters.B + ':' + `$mj.batch_wall.C.wall)
 "@
     } finally { Remove-Item -Recurse -Force $tmpState -ErrorAction SilentlyContinue }
     $cases += @{ label = "A6 single writer: out-of-order results update each plan row by label ($($out -split "`n" | Select-String 'ROWS='))"
                  ok = ($out -match 'ROWS=Integration_B1:GREEN:4:0,Integration_B2:GREEN:7:20,Integration_B3:GREEN:9:12') }
-    $cases += @{ label = "A6 single writer: one state write and one manifest write ($($out -split "`n" | Select-String 'STATEW='))"
+    $cases += @{ label = "A6 single writer: one state write and one manifest write, the wall keyed by the batch's segments ($($out -split "`n" | Select-String 'STATEW=')) "
                  ok = ($out -match 'STATEW=1 MANW=1') }
-    $cases += @{ label = "A6 single writer: the one manifest write carries fresh durations, reset counters and work walls ($($out -split "`n" | Select-String 'MAN='))"
-                 ok = ($out -match 'MAN=2:3:0:12') }
+    $cases += @{ label = "A6 single writer: the one manifest write carries fresh durations, reset counters and work walls ($($out -split "`n" | Select-String 'PRE=|MAN='))"
+                 ok = ($out -match 'PRE=1') -and ($out -match 'MAN=2:3:0:12') }
     # A green run whose durations cannot be measured says why instead of keeping the old ones in silence.
     $keptDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ribkept_" + [System.Guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Force -Path $keptDir | Out-Null
@@ -437,13 +450,13 @@ Write-Output ('MAN=' + `$mj.units.B.seconds + ':' + `$mj.units.C.seconds + ':' +
         $keptMan = Join-Path $keptDir 'durations.json'
         Set-Content -Path $keptMan -Encoding utf8 -Value '{"schema_version":3,"units":{"A":{"seconds":5,"tests":1}},"batch_wall":{}}'
         $out = Invoke-IbChild -Body @"
-`$plan = @([pscustomobject]@{ label = 'Integration_B1'; status = 'GREEN'; ran = `$true; trx = '$keptDir\absent.trx'; workWall = 3 })
+`$plan = @([pscustomobject]@{ label = 'Integration_B1'; segs = @('A'); status = 'GREEN'; ran = `$true; trx = '$keptDir\absent.trx'; workWall = 3 })
 `$fresh = Get-FreshDurations -Plan `$plan
 Write-Output ('KEPT=' + (Save-BatchManifest -Path '$keptMan' -Plan `$plan -Counters @{} -Fresh `$fresh -AllSegments @('A')))
 "@
     } finally { Remove-Item -Recurse -Force $keptDir -ErrorAction SilentlyContinue }
-    $cases += @{ label = "A6 manifest: a green run whose TRX is missing names it in a MANIFEST_KEPT line ($out)"
-                 ok = ($out -match 'KEPT=MANIFEST_KEPT reason=Integration_B1:trx-missing') }
+    $cases += @{ label = "A6 manifest: a green run whose TRX is missing still records its wall and names the missing TRX ($out)"
+                 ok = ($out -match 'KEPT=MANIFEST_UPDATED measured=0 total=1 walls=1 partial=Integration_B1:trx-missing') }
     # A manifest with no batch_wall key still returns the MANIFEST_KEPT reason.
     $noWallDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ribnowall_" + [System.Guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Force -Path $noWallDir | Out-Null
@@ -451,13 +464,13 @@ Write-Output ('KEPT=' + (Save-BatchManifest -Path '$keptMan' -Plan `$plan -Count
         $noWallMan = Join-Path $noWallDir 'durations.json'
         Set-Content -Path $noWallMan -Encoding utf8 -Value '{"schema_version":3,"units":{"A":{"seconds":5,"tests":1}}}'
         $out = Invoke-IbChild -Body @"
-`$plan = @([pscustomobject]@{ label = 'Integration_B1'; status = 'GREEN'; ran = `$true; trx = '$noWallDir\absent.trx'; workWall = 3 })
+`$plan = @([pscustomobject]@{ label = 'Integration_B1'; segs = @('A'); status = 'GREEN'; ran = `$true; trx = '$noWallDir\absent.trx'; workWall = 3 })
 `$fresh = Get-FreshDurations -Plan `$plan
 Write-Output ('KEPT=' + (Save-BatchManifest -Path '$noWallMan' -Plan `$plan -Counters @{} -Fresh `$fresh -AllSegments @('A')))
 "@
     } finally { Remove-Item -Recurse -Force $noWallDir -ErrorAction SilentlyContinue }
-    $cases += @{ label = "A6 manifest: a manifest without batch_wall still returns its MANIFEST_KEPT line ($out)"
-                 ok = ($out -match 'KEPT=MANIFEST_KEPT reason=Integration_B1:trx-missing') }
+    $cases += @{ label = "A6 manifest: a manifest without batch_wall still records the green batch's wall ($out)"
+                 ok = ($out -match 'KEPT=MANIFEST_UPDATED measured=0 total=1 walls=1 partial=Integration_B1:trx-missing') }
     # A red run still measures the batches that went GREEN, and a red batch's work wall is not recorded.
     $redDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ribred_" + [System.Guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Force -Path $redDir | Out-Null
@@ -468,16 +481,16 @@ Write-Output ('KEPT=' + (Save-BatchManifest -Path '$noWallMan' -Plan `$plan -Cou
         Set-Content -Path $redMan -Encoding utf8 -Value '{"schema_version":3,"units":{"A":{"seconds":5,"tests":1}},"batch_wall":{}}'
         $out = Invoke-IbChild -Body @"
 `$plan = @(
-    [pscustomobject]@{ label = 'Integration_B1'; status = 'GREEN'; ran = `$true; trx = '$redTrx'; workWall = 6 },
-    [pscustomobject]@{ label = 'Integration_B2'; status = 'RED'; ran = `$true; trx = '$redDir\absent.trx'; workWall = 90 })
+    [pscustomobject]@{ label = 'Integration_B1'; segs = @('A'); status = 'GREEN'; ran = `$true; trx = '$redTrx'; workWall = 6 },
+    [pscustomobject]@{ label = 'Integration_B2'; segs = @('B'); status = 'RED'; ran = `$true; trx = '$redDir\absent.trx'; workWall = 90 })
 `$fresh = Get-FreshDurations -Plan `$plan
 Write-Output ('REDRUN=' + (Save-BatchManifest -Path '$redMan' -Plan `$plan -Counters @{} -Fresh `$fresh -AllSegments @('A', 'B')))
 `$mj = Get-Content -Raw '$redMan' | ConvertFrom-Json
 Write-Output ('REDMAN=' + `$mj.units.B.seconds + ':' + `$mj.units.A.seconds + ':' + (`$mj.batch_wall.PSObject.Properties.Name -join ','))
 "@
     } finally { Remove-Item -Recurse -Force $redDir -ErrorAction SilentlyContinue }
-    $cases += @{ label = "A7 red run: the GREEN batch's units are measured into the manifest ($out)"
-                 ok = ($out -match '(?m)^REDMAN=4:5:Integration_B1$') }
+    $cases += @{ label = "A7 red run: the GREEN batch's units are measured and its wall recorded, the red batch's wall is not ($out)"
+                 ok = ($out -match '(?m)^REDMAN=4:5:A$') }
     $cases += @{ label = "A7 red run: the manifest update line names the measured units ($out)"
                  ok = ($out -match 'REDRUN=MANIFEST_UPDATED measured=1 ') }
     $gateSrc = Get-Content (Join-Path $here '..\scripts\regression_gate.ps1') -Raw
@@ -590,9 +603,18 @@ $sb = Join-Path ([System.IO.Path]::GetTempPath()) ("ribsb_" + [System.Guid]::New
 try {
     $sbScripts = Join-Path $sb 'repo\.claude\scripts'
     New-Item -ItemType Directory -Force -Path $sbScripts | Out-Null
-    foreach ($n in 'run_integration_batched.ps1', 'IntegrationBatches.ps1', 'RunPool.ps1', 'RuntimeSlots.ps1', 'GodotProcess.ps1', 'TwinCheckout.ps1', 'CSharpSource.ps1', 'batch_diagnosis.ps1', 'TreeDigest.ps1') {
-        $from = Join-Path $here "..\scripts\$n"
-        if (Test-Path $from) { Copy-Item -LiteralPath $from -Destination $sbScripts }
+    # The batcher derives its gate execution identity from the harness root, so the sandbox plants the code the
+    # harness root names (TreeDigest.ps1's one inventory, never retyped): a run whose identity is unknown refuses its
+    # own -RetryOnly, and a real checkout always holds this code. The stub below then replaces run_test_suite.ps1.
+    . (Join-Path $here '..\scripts\TreeDigest.ps1')
+    $srcClaude = (Resolve-Path (Join-Path $here '..')).Path
+    foreach ($rel in @(Get-GateCodeSet -Root $srcClaude -Repo (Split-Path $srcClaude -Parent))) {
+        $from = Join-Path $here ('..\' + ($rel -replace '/', '\'))
+        $to = Join-Path (Join-Path $sb 'repo\.claude') ($rel -replace '/', '\')
+        if (Test-Path -LiteralPath $from) {
+            New-Item -ItemType Directory -Force -Path (Split-Path $to -Parent) | Out-Null
+            Copy-Item -LiteralPath $from -Destination $to
+        }
     }
     foreach ($seg in 'Alpha', 'Beta', 'Gamma', 'Delta') { New-Item -ItemType Directory -Force -Path (Join-Path $sb "repo\Tests\Integration\$seg") | Out-Null }
     # Target 60 s: Alpha 50 -> B1, Beta 40 -> B2, Gamma 30 -> B3, Delta 20 joins B2 (60). Plan order B1, B2, B3 is not

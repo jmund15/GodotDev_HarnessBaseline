@@ -244,7 +244,7 @@ def a_recorded_winpid_answers_liveness_without_spawning_a_shell():
 def one_spare_plan_read_serves_every_job_of_a_shape():
     seen = []
     checks = sf._dispatch_checks_module()
-    jobs = [{"label": l, "alias": "haiku", "kind": "lens", "promptFile": "p.md"} for l in ("a", "b", "c")]
+    jobs = [{"label": l, "alias": "haiku", "kind": "scout", "promptFile": "p.md"} for l in ("a", "b", "c")]
     with mock.patch.object(checks, "spare_plan_fact", side_effect=lambda *a, **k: seen.append(a[:2]) or "fact"):
         lines = sf.spare_facts(jobs, sf.model_registry.load())
     return len(lines) == 3 and len(seen) == 1 and all("fact" in line for line in lines)

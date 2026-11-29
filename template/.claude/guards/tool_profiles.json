@@ -27,18 +27,6 @@
       "internal": false,
       "routes": ["launcher", "fanout", "engine", "agent"]
     },
-    "lens": {
-      "builtins": ["Read", "Glob", "Grep", "Bash"],
-      "mcpServers": ["semantic-search", "ai-worker", "git"],
-      "mcpTools": {"ai-worker": ["check_local_queue", "read_files", "read_web"]},
-      "denyTools": ["mcp__ai-worker__write_doc"],
-      "disclosure": "full",
-      "guard": "survey",
-      "agentType": "lane-survey",
-      "tier": "fanout",
-      "internal": false,
-      "routes": ["launcher", "fanout", "engine", "agent"]
-    },
     "reviewer": {
       "builtins": ["Read", "Glob", "Grep", "Bash"],
       "mcpServers": ["semantic-search", "ai-worker", "git"],

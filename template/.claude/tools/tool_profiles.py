@@ -101,6 +101,16 @@ TRANSPORT_MCP_MODES = ("defer", "allowlist")
 DEFER_TOOL = "ToolSearch"
 KIND_DISCLOSURES = ("bare", "pointer", "full")
 CACHE_TTLS = ("5m", "1h")  # a sidecar child's prompt-cache lifetime (`CLAUDE_CODE_PROMPT_CACHE_TTL`); a row's `cacheTtl` default is 5m
+# A kind whose row was deleted, mapped to the kind that replaced it. Its readers print the replacement
+# instead of the unknown-kind list (`rules/harness_tooling.md` §Deleting a flag).
+RETIRED_KINDS = {"lens": "scout"}
+
+
+def kind_refusal(kind, unknown):
+    """The error for a kind the table does not carry: a retired kind names its replacement, else `unknown`."""
+    if kind in RETIRED_KINDS:
+        return ValueError("kind %r is retired: use %r" % (kind, RETIRED_KINDS[kind]))
+    return ValueError(unknown)
 
 
 def _validate_kinds(kinds):
@@ -497,7 +507,7 @@ def resolve(kind, tools_csv="", add=(), remove=(), base_builtins=None,
     table = table or load_table()
     kinds = table["kinds"]
     if kind not in kinds:
-        raise ValueError("unknown kind %r (legal: %s)" % (kind, ", ".join(sorted(kinds))))
+        raise kind_refusal(kind, "unknown kind %r (legal: %s)" % (kind, ", ".join(sorted(kinds))))
     return _resolve_row(kind, kinds[kind], tools_csv, add, remove, base_builtins, candidates, table,
                         registered, walk_mcp, tier)
 
@@ -683,7 +693,7 @@ def resolve_kind(kind, add=(), remove=(), *, route, table=None, base_builtins=No
     kinds = table.get("kinds") or {}
     public = public_kinds(table)
     if kind not in kinds:
-        raise ValueError("unknown kind %r: a job names one of: %s" % (kind, ", ".join(public)))
+        raise kind_refusal(kind, "unknown kind %r: a job names one of: %s" % (kind, ", ".join(public)))
     row = kinds[kind]
     if route not in row["routes"]:
         raise ValueError("kind %r is internal to %s; a %s job names one of: %s"
@@ -749,7 +759,8 @@ def engine_job(kind, table=None):
     table = table or load_table()
     row = (table.get("kinds") or {}).get(kind)
     if row is None:
-        raise ValueError("unknown kind %r: a job names one of: %s" % (kind, ", ".join(public_kinds(table))))
+        raise kind_refusal(kind, "unknown kind %r: a job names one of: %s"
+                           % (kind, ", ".join(public_kinds(table))))
     if "engine" not in row["routes"]:
         raise ValueError("kind %r does not list the engine route: its job stays a sidecar" % kind)
     return {"kind": kind}

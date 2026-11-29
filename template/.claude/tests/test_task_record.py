@@ -162,10 +162,74 @@ def test_optional_kind_cli(tmp_path, monkeypatch):
     r = cli(*args, "--kind", "decision", "--reason", "new rule", cwd=tmp_path, env=env)
     assert r.returncode == 0, r.stderr
     tr = load()
-    assert any("kind mechanical -> decision" in d["text"] for d in tr.load("kind")["decisions"])
+    assert [(h["field"], h["before"], h["after"]) for h in tr.load("kind")["triage"]["history"]] == [
+        ("kind", "mechanical", "decision")]
     assert "kind=decision" in tr.render_block("kind")
     r = cli(*tuple("standing" if a == "local" else a for a in args), cwd=tmp_path, env=env)
     assert r.returncode != 0 and "invalid choice" in r.stderr
+
+
+def test_migrate_retriage_moves_legacy_rows_to_history(tmp_path, monkeypatch):
+    """A record written before triage.history held re-triages as decisions. Rows cut from the live store
+    (review-cadence D1, x4-self-review D4, navtools-1029 D17, trimmed)."""
+    records = tmp_path / "records"
+    monkeypatch.setenv("HARNESS_TASK_RECORD_DIR", str(records))
+    records.mkdir()
+    legacy = {
+        "task_id": "legacy", "session_id": "other-session", "updated": "2026-10-01T05:16:34.040926Z",
+        "triage": {"fields": {"reach": "shared", "size": "milestones", "kind": "decision"}, "paths": ["a.md"],
+                   "outward": [], "derived": {"reach": "local", "oracle": [], "matches": []},
+                   "at": "2026-10-01T03:05:10.365635Z"},
+        "decisions": [
+            {"id": "D1", "evidence": [], "at": "2026-09-30T19:23:57.712905Z",
+             "text": "re-triage: size one-context -> milestones; S12 now carries the routing-by-size change"},
+            {"id": "D2", "text": "a premise", "evidence": [], "at": "2026-09-30T20:00:00.000000Z",
+             "evidence_items": [{"file": "a.md", "quote": "x"}], "evidence_root": str(tmp_path)},
+            {"id": "D3", "evidence": [], "at": "2026-09-30T21:00:00.000000Z",
+             "text": "re-triage: kind None -> decision; plan drafted and verified: 12 files retired"},
+            {"id": "D4", "text": "re-triage: kind decision -> None; the owner approved the plan.", "evidence": [],
+             "at": "2026-09-30T22:00:00.000000Z", "evidence_items": [{"owner": "Approve", "task": "legacy"}],
+             "evidence_root": str(tmp_path)},
+            {"id": "D5", "evidence": [], "at": "2026-09-30T23:00:00.000000Z",
+             "text": "re-triage: scope widened to the vault; no field changed"},
+        ],
+    }
+    path = records / "legacy.json"
+    path.write_text(json.dumps(legacy), encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "migrating-session")
+    tr = load()
+    before = path.read_bytes()
+    dry = tr.migrate_retriage("legacy")
+    assert dry["moved"] == ["D1", "D3", "D4"], dry
+    assert path.read_bytes() == before, "a dry run writes nothing"
+    assert not (records / "legacy.archive.jsonl").exists()
+
+    assert tr.migrate_retriage("legacy", apply=True)["moved"] == ["D1", "D3", "D4"]
+    rec = tr.load("legacy")
+    assert [d["id"] for d in rec["decisions"]] == ["D2", "D5"], "a premise and a non-format row stay decisions"
+    assert [(h["field"], h["before"], h["after"], h["reason"], h["at"]) for h in rec["triage"]["history"]] == [
+        ("size", "one-context", "milestones", "S12 now carries the routing-by-size change",
+         "2026-09-30T19:23:57.712905Z"),
+        ("kind", None, "decision", "plan drafted and verified: 12 files retired", "2026-09-30T21:00:00.000000Z"),
+        ("kind", "decision", None, "the owner approved the plan.", "2026-09-30T22:00:00.000000Z")]
+    assert rec["session_id"] == "other-session" and rec["updated"] == legacy["updated"], \
+        "store maintenance neither rebinds nor re-stamps another session's record"
+    archived = tr.archived_rows("legacy")
+    assert [(r["id"], r.get("movedTo")) for r in archived] == [(i, "triage.history") for i in ("D1", "D3", "D4")]
+    assert archived[2]["evidence_items"] == legacy["decisions"][3]["evidence_items"], "the archive keeps the items"
+    assert tr.add_item("legacy", "decision", "next")["id"] == "D6", "a moved id stays taken"
+    assert tr.migrate_retriage("legacy", apply=True)["moved"] == [], "a second run moves nothing"
+
+    bare = {"task_id": "bare", "decisions": [dict(legacy["decisions"][0])]}
+    (records / "bare.json").write_text(json.dumps(bare), encoding="utf-8")
+    got = tr.migrate_retriage("bare", apply=True)
+    assert got["moved"] == [] and got["no_triage"] == ["D1"], got
+    assert tr.load("bare")["decisions"] == bare["decisions"]
+
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(tmp_path))
+    r = cli("migrate-retriage", cwd=tmp_path, env=env)
+    assert r.returncode == 0, r.stderr
+    assert "bare" in r.stdout and "dry run" in r.stdout
 
 
 def _size_bound_record(tmp_path, monkeypatch, task_id):
@@ -280,15 +344,42 @@ def rebind_checks():
                     os.environ[key] = value
 
 
+def test_nested_root_worktree_reads_the_main_nested_store(fixture, fake):
+    """A harness root below the git toplevel (a nested `template/`) keeps that segment in the main checkout's
+    store: a linked worktree reads there, not at the toplevel's own `.claude/logs/tasks`."""
+    from pathlib import Path
+    fake.delenv("HARNESS_TASK_RECORD_DIR", raising=False)
+    tr = load()
+    repo = Path(fixture) / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60)
+        if done.returncode:
+            raise AssertionError(done.stderr)
+
+    git("init", "-q")
+    git("config", "user.name", "proof")
+    git("config", "user.email", "proof@example.test")
+    (repo / "nested" / ".claude").mkdir(parents=True)
+    (repo / "nested" / ".claude" / "probe.txt").write_text("probe\n", encoding="utf-8")
+    git("add", "nested/.claude/probe.txt")
+    git("commit", "-qm", "base")
+    worktree = Path(fixture) / "wt"
+    git("worktree", "add", "-q", "--detach", str(worktree))
+    assert Path(tr.record_dir(str(worktree / "nested"))) == repo / "nested" / ".claude" / "logs" / "tasks"
+
+
 def main():
     import io
     from contextlib import redirect_stdout
     from pathlib import Path
     from types import SimpleNamespace
     from unittest.mock import patch
-    for case in (test_optional_kind_cli, test_rigor_cli, test_mode_cli, test_condition_command_args,
+    for case in (test_optional_kind_cli, test_migrate_retriage_moves_legacy_rows_to_history, test_rigor_cli, test_mode_cli, test_condition_command_args,
                  test_condition_quote_restores_git_bash_path_rewrite,
-                 test_condition_command_args_refuses_non_owner):
+                 test_condition_command_args_refuses_non_owner,
+                 test_nested_root_worktree_reads_the_main_nested_store):
         with tempfile.TemporaryDirectory() as fixture, patch.dict(os.environ):
             try:
                 case(Path(fixture), SimpleNamespace(
@@ -670,9 +761,13 @@ def main():
           r.returncode != 0 and stored("size") == "one-context",
           (r.returncode, r.stderr))
     r = triage_cli("tri-1", "sess-one-aaaa", size="milestones", extra=("--reason", "the diff grew"))
-    texts = [d.get("text", "") for d in tr.load("tri-1").get("decisions", [])]
-    check("a re-triage logs a decision naming the field, old, new and reason",
-          r.returncode == 0 and "re-triage: size one-context -> milestones; the diff grew" in texts, (r.stderr, texts))
+    hist = ((tr.load("tri-1") or {}).get("triage") or {}).get("history") or []
+    check("a re-triage records the field, old, new and reason in the triage history",
+          r.returncode == 0 and [(h.get("field"), h.get("before"), h.get("after"), h.get("reason")) for h in hist]
+          == [("size", "one-context", "milestones", "the diff grew")], (r.stderr, hist))
+    rows = tr.check_record("tri-1")
+    check("a re-triage writes no decision, so check leaves every row fresh",
+          not tr.load("tri-1").get("decisions") and all(r["status"] == "fresh" for r in rows), rows)
     check("the re-triage stored the new field", stored("size") == "milestones")
     check("triage_for_session returns the fields of the session's record",
           (for_session("sess-one-aaaa") or {}).get("reach") == "shared",
@@ -697,7 +792,8 @@ def main():
     r = triage_cli("tri-empty", "empty-oracle", reach="local", oracle="gate", paths=("notes.txt",),
                    extra=("--reason", "add gate"))
     check("re-triage names the empty oracle as none",
-          r.returncode == 0 and any("oracle none -> gate" in d["text"] for d in tr.load("tri-empty")["decisions"]), r.stderr)
+          r.returncode == 0 and any(h["field"] == "oracle" and h["before"] == "none" and h["after"] == "gate"
+                                    for h in tr.load("tri-empty")["triage"]["history"]), r.stderr)
 
     tr.open_record("tri-retired", session_id="sess-four-dddd", title="Retired size")
     r = triage_cli("tri-retired", "sess-four-dddd", size="multi-part")

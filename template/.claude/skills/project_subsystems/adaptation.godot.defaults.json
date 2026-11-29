@@ -6,5 +6,8 @@
     "plc-architecture-quality": [
       "rules/scene_authoring.md"
     ]
+  },
+  "proof_shards": {
+    "test_harness_tests_runner.py": 5
   }
 }

@@ -18,9 +18,8 @@ State is redirected with HARNESS_HOOK_STATE_DIR — this never touches ~/.claude
 SIDECAR_DISPATCH_HOOK overrides the hook path under test (used to capture a RED record against
 the pre-change hook; unset, it targets the live `hooks/sidecar_dispatch_context.py`).
 
-Every case runs in exactly one of the four part files, which run beside each other: this file, then
-`test_sidecar_dispatch_context_part2.py` through `_part4.py`. Each part runs its `main()` case groups
-and its share of the pytest cases.
+Every case runs exactly once: the proof's `proof_shards` row (4) spreads its `main()` case groups and
+its pytest cases over the pool's shards, and a direct run with no shard selected runs them all.
 
     python3 .claude/tests/test_sidecar_dispatch_context.py
 """
@@ -325,7 +324,7 @@ def currency_cases(tmp, ok, env):
     cases.append(("a kind judge job on a fanout-only row is DENIED: the kind row's tier binds, not its legacy shape",
                   denied.get("permissionDecision") == "deny"
                   and "wide3" in denied.get("permissionDecisionReason", "")))
-    advised = fanout([{"label": "scan", "alias": go_exec, "promptFile": prompt, "kind": "lens"}],
+    advised = fanout([{"label": "scan", "alias": go_exec, "promptFile": prompt, "kind": "scout"}],
                      "sdcfan03")
     cases.append(("a fitting Go fan-out job is admitted with no currency advisory and no size line",
                   advised.get("permissionDecision") != "deny" and late_advice(advised) == []))
@@ -340,16 +339,16 @@ def currency_cases(tmp, ok, env):
                                  "kind": "reviewer"}], "contextPath": prompt}, "sdcfan05")
     cases.append(("a wrapper-object fan-out in dispatch.js names gets the old-name tier deny",
                   new_deny.get("permissionDecision") == "deny" and verdict(new_deny) == verdict(old_deny)))
-    old_adv = fanout([{"label": "scan", "alias": go_exec, "promptFile": prompt, "kind": "lens"}],
+    old_adv = fanout([{"label": "scan", "alias": go_exec, "promptFile": prompt, "kind": "scout"}],
                      "sdcfan06")
-    new_adv = fanout([{"label": "scan", "model": go_exec, "promptPath": prompt, "kind": "lens"}],
+    new_adv = fanout([{"label": "scan", "model": go_exec, "promptPath": prompt, "kind": "scout"}],
                      "sdcfan07")
     wrap_adv = fanout({"jobs": [{"label": "scan", "model": go_exec, "promptPath": prompt,
-                                 "kind": "lens"}]}, "sdcfan08")
+                                 "kind": "scout"}]}, "sdcfan08")
     cases.append(("a new-name list and a wrapper object get the old-name verdict",
                   verdict(new_adv) == verdict(old_adv) == verdict(wrap_adv)))
     same_pair = fanout([{"label": "scan", "alias": go_exec, "model": go_exec, "promptPath": prompt,
-                         "kind": "lens"}], "sdcfan09")
+                         "kind": "scout"}], "sdcfan09")
     cases.append(("an agreeing mixed pair is read as the old-name job",
                   verdict(same_pair) == verdict(old_adv)))
     clash = fanout([{"label": "wide", "alias": go_exec, "model": go_fan_only, "promptFile": prompt,
@@ -382,7 +381,7 @@ def plan_cases(tmp):
         fh.write("survey\n")
     jobs_path = os.path.join(scratch, "plan_jobs.json")
     with open(jobs_path, "w", encoding="utf-8") as fh:
-        json.dump([{"label": "paid-b", "alias": host_exec, "promptFile": prompt, "kind": "lens",
+        json.dump([{"label": "paid-b", "alias": host_exec, "promptFile": prompt, "kind": "scout",
                     "plan": "anthropic-secondary"}], fh)
     env = {k: v for k, v in os.environ.items()
            if k not in ("CLAUDE_CODE_TRANSPORT", "CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL")}
@@ -427,7 +426,7 @@ def plan_cases(tmp):
             unset = sidecar.launch_jobs(None, sidecar.fanout_launch(
                 "python3 .claude/tools/sidecar_fanout.py $UNSET_DIR/%s" % name), root)
             cases.append(("an unassigned variable stays as written and reads no jobs", unset == []))
-            job = {"label": "paid-b", "alias": host_exec, "promptFile": prompt, "kind": "lens",
+            job = {"label": "paid-b", "alias": host_exec, "promptFile": prompt, "kind": "scout",
                    "workdir": ".", "transport": "anthropic", "plan": "anthropic-secondary"}
             with patch.object(sidecar, "_regular_project_file", lambda *_a: True):
                 cases.append(("a fan-out job with `plan` stays auto-approvable",
@@ -442,9 +441,9 @@ def plan_cases(tmp):
                 other = next(m["alias"] for m in model_registry.available_models(forced)
                              if m["transport"] == "anthropic" and m["alias"] != host_exec)
                 rows_job = {"label": "rows-a", "rows": {host_exec: "medium", other: "low"}, "promptFile": prompt,
-                            "kind": "lens", "wakeWith": "grp"}
+                            "kind": "scout", "wakeWith": "grp"}
                 alias_job = {"label": "rows-a", "alias": host_exec, "effort": "medium", "promptFile": prompt,
-                             "kind": "lens", "wakeWith": "grp"}
+                             "kind": "scout", "wakeWith": "grp"}
 
                 plain = {k: v for k, v in rows_job.items() if k not in ("wakeWith",)}
 
@@ -635,6 +634,74 @@ def test_a_launching_prepare_call_meets_the_fanout_doctrine_gate(tmp_path, monke
     denied = reason(prepare, "prep0002")
     assert denied and "DOCTRINE-UNMET" in denied, denied
     assert reason(prepare + " --no-launch", "prep0003") is None
+
+
+def _doctrine_planted(monkeypatch, tmp_path):
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+    monkeypatch.setenv("HARNESS_HOOK_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(sidecar, "run_preflight", lambda *args: ("skipped", None))
+    monkeypatch.setattr(sidecar.model_ladder_gate, "doctrine_check",
+                        lambda payload, tiers=None, embed_slice=False: ("DOCTRINE-UNMET", None), raising=False)
+
+
+def test_a_prepare_run_after_a_cd_resolves_its_spec_from_that_directory(tmp_path, monkeypatch):
+    """A `cd` before the launch moves where a relative `--spec` and `--out` resolve, and the check reads the jobs
+    file of that directory: read from the call's own cwd instead, the spec is missing and the launch passes
+    unchecked."""
+    _doctrine_planted(monkeypatch, tmp_path)
+    seat = tmp_path / "seat"
+    (seat / "out").mkdir(parents=True)
+    (seat / "spec.json").write_text('{"mode": "plan-check", "prefix": "pc"}', encoding="utf-8")
+    (seat / "out" / "jobs_pc.json").write_text('{"jobs": []}', encoding="utf-8")
+    command = "cd %s && python3 .claude/tools/lens_briefs.py prepare --spec spec.json --out out" % seat.as_posix()
+    denied = _deny_reason({"tool_name": "Bash", "session_id": "prepcd001", "cwd": str(tmp_path),
+                           "tool_input": {"command": command}})
+    assert denied and "DOCTRINE-UNMET" in denied, denied
+
+
+def test_a_call_that_launches_nothing_loads_no_launcher_parser(tmp_path, monkeypatch):
+    """Every Bash call runs this hook, so a command naming no launch must not import the launcher parser that
+    resolves a `cd` before a launch (`orchestration_metrics`, about 85 ms): only a launch needs it."""
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+    monkeypatch.setenv("HARNESS_HOOK_STATE_DIR", str(tmp_path / "state"))
+    popped = sys.modules.pop("orchestration_metrics", None)
+    attempted = []
+
+    class Finder:
+        def find_spec(self, name, path=None, target=None):
+            if name == "orchestration_metrics":
+                attempted.append(name)
+            return None
+
+    finder = Finder()
+    sys.meta_path.insert(0, finder)
+    try:
+        assert _deny_reason({"tool_name": "Bash", "session_id": "noimport1", "cwd": str(tmp_path),
+                             "tool_input": {"command": "echo hi"}}) is None
+    finally:
+        sys.meta_path.remove(finder)
+        if popped is not None:
+            sys.modules.setdefault("orchestration_metrics", popped)
+    assert attempted == []
+
+
+def test_a_launch_whose_directory_cannot_be_resolved_is_denied(tmp_path, monkeypatch):
+    """A launcher parser that cannot load must not read as `nothing to check`: with no cwd, a relative `--spec`
+    misses its jobs and the launch goes ungated. The launch is denied, naming the module to repair."""
+    _doctrine_planted(monkeypatch, tmp_path)
+    (tmp_path / "spec.json").write_text('{"mode": "plan-check", "prefix": "pc"}', encoding="utf-8")
+    kept = sys.modules.get("orchestration_metrics", "absent")
+    sys.modules["orchestration_metrics"] = None
+    try:
+        reason = _deny_reason({
+            "tool_name": "Bash", "session_id": "broken01", "cwd": str(tmp_path),
+            "tool_input": {"command": "python3 .claude/tools/lens_briefs.py prepare --spec spec.json --out out"}})
+    finally:
+        if kept == "absent":
+            sys.modules.pop("orchestration_metrics", None)
+        else:
+            sys.modules["orchestration_metrics"] = kept
+    assert reason and "orchestration_metrics" in reason, reason
 
 
 def test_a_fanout_drivers_child_launch_skips_the_doctrine_only_for_a_recorded_admission(tmp_path, monkeypatch, capsys):
@@ -986,7 +1053,7 @@ def test_refold_call_receipts_cover_authors_but_no_seat(checked_fanout, capsys):
 def test_fold_requires_executor_doctrine_even_with_only_survey_seats(checked_fanout):
     check, _compact, _launch, path, _out = checked_fanout
     jobs = json.loads(path.read_text())
-    jobs[0]["kind"] = "lens"
+    jobs[0]["kind"] = "scout"
     path.write_text(json.dumps(jobs), encoding="utf-8")
     arm_slice(dict(os.environ), "fold0001", ["fanout"])
     assert "for-role executor" in check(loaded=False)
@@ -1234,7 +1301,7 @@ def group_approval(fx):
                   approved.get("permissionDecision") == "allow"
                   and "canonical sidecar launch" in approved.get("permissionDecisionReason", "")))
     # A kind that writes nothing is allowed whatever else it holds (each holds Bash); `author` and `gate` are not.
-    for index, (kind, allowed) in enumerate((("scout", True), ("lens", True), ("reviewer", True), ("judge", True),
+    for index, (kind, allowed) in enumerate((("scout", True), ("reviewer", True), ("judge", True),
                                              ("gate", False), ("author", False))):
         decision = run("bash .claude/scripts/ok_sidecar.sh -m fake -G %s" % kind, env,
                        session="sdc0108%d" % index).get("permissionDecision")
@@ -1278,20 +1345,22 @@ def group_worktree_budget(fx):
     outside, outside_marker = fx["outside"], fx["outside_marker"]
     approved_launch = fx["approved_launch"]
     cases = []
-    # A session working inside a worktree: the gate accepts only the primary checkout's ladder
-    # (CLAUDE_PROJECT_DIR), so the denial must name that file absolutely.
+    # A session working inside a worktree: the gate judges the checkout the call runs in, so the
+    # denial must name that checkout's ladder absolutely, never the one the session started in.
     worktree = os.path.join(project, ".claude", "worktrees", "wt1")
     os.makedirs(os.path.join(worktree, ".claude", "reference"), exist_ok=True)
     primary_ladder = os.path.realpath(
         os.path.join(project, ".claude", "reference", "model_ladder_evidence.md"))
     worktree_ladder = os.path.realpath(
         os.path.join(worktree, ".claude", "reference", "model_ladder_evidence.md"))
+    with open(worktree_ladder, "w", encoding="utf-8") as fh:
+        fh.write("# Model Ladder\nworktree copy\n")
     wt_denial = run(launch, env, session="sdc00952", ladder=False, cwd=worktree)
     wt_reason = wt_denial.get("permissionDecisionReason", "")
-    cases.append(("a worktree-cwd sidecar ladder deny names the primary checkout's ladder absolutely",
-                  wt_denial.get("permissionDecision") == "deny" and primary_ladder in wt_reason))
-    cases.append(("a worktree-cwd sidecar ladder deny never names the worktree's stale copy",
-                  worktree_ladder not in wt_reason))
+    cases.append(("a worktree-cwd sidecar ladder deny names that checkout's ladder absolutely",
+                  wt_denial.get("permissionDecision") == "deny" and worktree_ladder in wt_reason))
+    cases.append(("a worktree-cwd sidecar ladder deny never names the checkout the session started in",
+                  primary_ladder not in wt_reason))
     first = run(launch, env, session="sdc00951")
     second = run(launch, env, session="sdc00951", ladder=False)
     cases.append(("one ladder Read authorizes later sidecar dispatches without a re-read",
@@ -1390,7 +1459,7 @@ def _build_fanout_fixture(fx):
         fh.write("review\n")
     jobs = os.path.join(scratch, "jobs.json")
     base_job = {"label": "audit", "alias": "muse", "promptFile": prompt,
-                "kind": "lens", "workdir": ".", "transport": "opencode"}
+                "kind": "scout", "workdir": ".", "transport": "opencode"}
 
     def write_jobs(**changes):
         job = dict(base_job)
@@ -1450,7 +1519,7 @@ def group_fanout_approval(fx):
             json.dump(spec, fh)
 
     new_job = {"label": "audit", "model": "muse", "promptPath": prompt,
-               "kind": "lens", "workdir": ".", "transport": "opencode"}
+               "kind": "scout", "workdir": ".", "transport": "opencode"}
     write_raw([new_job])
     new_list = run(fanout_cmd, fanout_env, session="sdcnew01")
     cases.append(("a fan-out file in dispatch.js field names is approved as the old-name file is",
@@ -1503,7 +1572,7 @@ def group_fanout_approval(fx):
         return brief
 
     wide_job_brief = plant_wide(fanout_root, "wide-brief.md")
-    write_jobs(promptFile=wide_job_brief, kind="lens")
+    write_jobs(promptFile=wide_job_brief, kind="scout")
     wide_fanout = run(fanout_cmd, fanout_env, session="sdcwide1")
     reason = wide_fanout.get("permissionDecisionReason", "")
     cases.append(("S3: a fan-out job whose task block orders a wide run is denied at launch",
@@ -1950,53 +2019,19 @@ def group_reports(fx):
     return cases
 
 
-PARTS = 4
-# Every pytest case, listed so the harness runner does not also hand this file to pytest: it collects a
-# top-level `test_` function whose name the file carries only once. Each part runs its share via pytest_share.
-PYTEST_CASES = (
-    test_preflight_runs_once_bounded_and_no_check_reads_capacity,
-    test_first_launch_injects_no_recipe_card_or_pointer,
-    test_a_doctrine_fault_is_the_only_context_an_admitted_launch_carries,
-    test_a_fanout_whose_jobs_file_the_call_writes_defers_the_doctrine_to_its_launchers,
-    test_a_fanout_drivers_child_launch_skips_the_doctrine_only_for_a_recorded_admission,
-    test_the_launcher_checks_the_doctrine_for_a_launch_no_hook_checked,
-    test_the_launcher_keeps_a_pause_refusals_exit_code,
-    test_checked_fanout_survives_compaction,
-    test_unplanned_fanout_child_still_checks_current_doctrine,
-    test_explicit_seat_plan_binds_the_inherited_fold_plan,
-    test_direct_launch_receipt_remains_one_use,
-    test_fanout_receipts_resolve_paths_at_the_calls_cwd,
-    test_unloaded_fanout_call_is_denied,
-    test_other_fanout_routes_use_the_same_hook_receipts,
-    test_memory_retry_and_plan_fallback_consume_new_attempts,
-    test_each_fanout_call_writes_its_own_launch_intent,
-    test_large_fanout_keeps_the_first_queued_childs_receipt,
-    test_a_receipt_from_another_hook_version_never_crashes_a_launch,
-    test_refold_call_receipts_cover_authors_but_no_seat,
-    test_fold_requires_executor_doctrine_even_with_only_survey_seats,
-    test_fanout_attempt_receipt_cannot_be_consumed_twice,
-    test_fold_pin_is_tier_checked_at_hook_time,
-)
-GROUPS = (
-    (group_launch_helpers, group_preflight, group_doctrine),
-    (group_approval,),
-    (group_fanout_approval, group_ladder_gate, group_advisory_context, group_worktree_budget),
-    (group_background, group_context, group_reports, group_real_channel),
-)
+# The decision groups, in one order the shard rule deals across the shards; each group rebuilds on one fixture.
+GROUPS = (group_launch_helpers, group_preflight, group_doctrine,
+          group_approval,
+          group_fanout_approval, group_ladder_gate, group_advisory_context, group_worktree_budget,
+          group_background, group_context, group_reports, group_real_channel)
 
 
-def parts_present():
-    """Every part file exists: a deleted one would silently drop its cases."""
-    for n in range(2, PARTS + 1):
-        part = os.path.join(HERE, "test_sidecar_dispatch_context_part%d.py" % n)
-        assert os.path.isfile(part), "missing part file " + os.path.basename(part)
-
-
-def main(part=1):
-    """Part `part` of `PARTS`: its case groups, each rebuilt on the shared fixture and run here."""
+def main():
+    """This shard's case groups, each rebuilt on the shared fixture and run here."""
+    from _case_pool import select_cases
     fx = fixture()
     cases = []
-    for group in GROUPS[part - 1]:
+    for group in select_cases(GROUPS):
         cases.extend(group(fx))
     failures = [label for label, ok_ in cases if not ok_]
     for label, ok_ in cases:
@@ -2005,14 +2040,13 @@ def main(part=1):
     return 1 if failures else 0
 
 
-def pytest_share(part):
-    """This proof's `part`-th share of its pytest cases, each still run by pytest in its own process."""
+def pytest_share():
+    """This shard's share of the pytest cases, each still run by pytest in its own process."""
     from _case_pool import run_sharded
-    return run_sharded(os.path.abspath(__file__), part, PARTS, jobs=1)
+    return run_sharded(os.path.abspath(__file__))
 
 
 if __name__ == "__main__":
-    parts_present()
-    rc = main(1)
-    rc = pytest_share(0) or rc
+    rc = main()
+    rc = pytest_share() or rc
     sys.exit(rc)

@@ -216,6 +216,75 @@ def find_items(lines):
     return items
 
 
+FS_DOMAIN = re.compile(r"^> ### (.+?)\s*$")
+
+
+def find_future_items(lines):
+    """Each FSLINE in `## Future Scope` as an Item with tier `Future Scope`; `heading` is its `> ### Domain` line."""
+    items, in_fs, domain, heading = [], False, None, None
+    for i, raw in enumerate(lines):
+        line = bare(raw)
+        if line.startswith("## "):
+            in_fs, domain, heading = line.strip() == "## Future Scope", None, None
+            continue
+        if not in_fs:
+            continue
+        m = FS_DOMAIN.match(line)
+        if m:
+            domain, heading = m.group(1), i
+            continue
+        m = FS_ITEM.match(line)
+        if m:
+            items.append(Item(i, heading, m.group(3), m.group(1), m.group(2), "Future Scope", domain))
+    return items
+
+
+def complete_future(args, item, ref, paths, text, lines):
+    """Close one FSLINE: drop it (and its domain heading when emptied), lower the callout count, archive
+    the XLINE. Future Scope has no mirror line, so the mirror is left alone."""
+    worklog_path, archive_path, _mirror_path, history_path = paths
+    day = args.date or date.today().isoformat()
+    xline = XLINE.format(cls=item.cls, scope=item.scope, title=item.title,
+                         date=day, ref=", " + ref if ref else "")
+    archive_text = read_text(archive_path) if Path(archive_path).exists() else None
+    new_archive, section = archive_plan(archive_text, item.domain or "Future Scope", xline, eol_of(text))
+    if args.dry_run:
+        print("remove line %d: %s" % (item.index + 1, bare(lines[item.index])))
+        print("archive: %s gains %s" % (section, xline))
+        return "completed", item.title
+    try:
+        write_atomic(archive_path, new_archive)
+    except OSError as exc:
+        print("archive write failed, Worklog.md left alone: %s" % exc, file=sys.stderr)
+        return "error", item.title
+    del lines[item.index]
+    if item.heading is not None:
+        j = item.heading + 1
+        while j < len(lines) and bare(lines[j]).strip() in ("", ">"):
+            j += 1
+        if j >= len(lines) or not FS_ITEM.match(bare(lines[j])):
+            stop = item.heading + 1
+            while stop < len(lines) and bare(lines[stop]).strip() == ">":
+                stop += 1
+            del lines[item.heading:stop]
+            if item.heading > 0 and bare(lines[item.heading - 1]).strip() == ">" and (
+                    item.heading >= len(lines) or not bare(lines[item.heading]).startswith(">")):
+                del lines[item.heading - 1]
+    count = sum(1 for it in find_future_items(lines))
+    for i, raw in enumerate(lines):
+        m = FS_COUNT.match(bare(raw))
+        if m:
+            lines[i] = FS_COUNT.sub(r"\g<1>%d %s\g<2>" % (count, "item" if count == 1 else "items"), bare(raw))
+            break
+    bump(lines, LAST_UPDATED, "last_updated: " + date.today().isoformat())
+    write_atomic(worklog_path, "\n".join(lines))
+    if Path(history_path).exists():
+        new_history = history_append(read_text(history_path), item.title, day)
+        if new_history is not None:
+            write_atomic(history_path, new_history)
+    return "completed", item.title
+
+
 def unparsed_items(lines):
     """(1-based line, first 80 characters) of each line in the board no item owns: a top-level `- [ ]`
     line in Active or Ledger that ITEM refuses, a top-level `> - ` line in Future Scope that FS_ITEM
@@ -488,10 +557,9 @@ def runtime_session():
 
 def session_additions(text, sid):
     """(title, Context) of each open item `sid` added, in document order: a BLOCK whose Session or Source
-    is `sid`, and an FSLINE tagged `· session sid`."""
+    is `sid`, and an FSLINE tagged `· session sid`. A read-only reader: an unreadable item line is named by
+    the close report (`session_end_check.worklog_session_lines`), not printed here."""
     lines = [bare(raw) for raw in text.splitlines()]
-    for number, unread in unparsed_items(lines):
-        print("worklog.py warning: unparsed item line %d: %s" % (number, unread), file=sys.stderr)
     found = []
     for item in find_items(lines):
         fields = {}
@@ -772,6 +840,10 @@ def add_one(f, paths, distinct, dry_run):
         print("mirror write failed, Worklog.md holds the item: %s" % exc, file=sys.stderr)
         return "error"
     print("added: %s" % f["title"])
+    sid = runtime_session()
+    if sid:
+        print("this session's open worklog additions: %d (each defers only for a reason worklog_reference "
+              "§Do-now gate names)" % len(session_additions(plan["text"], sid)))
     return "added"
 
 
@@ -790,6 +862,10 @@ def complete_one(args, query, ref, paths):
     text = read_text(worklog_path)
     lines = text.split("\n")
     item, candidates = pick(find_items(lines), query)
+    if item is None and not candidates:
+        future, candidates = pick(find_future_items(lines), query)
+        if future is not None:
+            return complete_future(args, future, ref, paths, text, lines)
     if item is None:
         if candidates:
             for c in candidates:

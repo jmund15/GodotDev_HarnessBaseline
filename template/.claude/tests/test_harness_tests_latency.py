@@ -327,7 +327,7 @@ class CorpusBinding(Planted):
         self.assertNotIn("test_corpus.py", names[".claude/tools/elsewhere.py"])
 
 
-    def test_every_corpus_row_names_a_real_proof_and_folders_that_exist(self):
+    def test_every_corpus_row_names_a_real_proof_and_paths_that_exist(self):
         """A CORPUS row is data a typo silently voids: its proof never selects, and nothing says so. A layer
         profile ships only its layers' proofs, so a row whose proof this tree lacks is checked by name against the
         base's manifest where the tree carries one (the template), and its folders only where the proof ships."""
@@ -342,8 +342,14 @@ class CorpusBinding(Planted):
             if shipped is not None:
                 self.assertIn(".claude/tests/" + name, shipped, name)
             if here:
-                for folder in folders:
-                    self.assertTrue(os.path.isdir(os.path.join(os.path.dirname(claude), folder)), (name, folder))
+                repo = os.path.dirname(claude)
+                for entry in folders:
+                    folder = runner._catalog.corpus_folder(entry)
+                    self.assertTrue(os.path.isdir(os.path.join(repo, folder)) or os.path.isfile(os.path.join(repo, folder)),
+                                    (name, entry))
+                    if folder != entry.rstrip("/"):
+                        names = ["%s/%s" % (folder, n) for n in os.listdir(os.path.join(repo, folder))]
+                        self.assertTrue(any(runner._catalog.in_corpus(n, (entry,)) for n in names), (name, entry))
 
 
 class FlakyLog(Planted):

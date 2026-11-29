@@ -161,6 +161,36 @@ def main():
     check("the parent thread's first governed Read still fires after the subagent's",
           len(notes) == 1, repr(notes))
 
+    # 2b. A relative harness Read in another checkout: the load held is that checkout's copy, so the
+    # first-Read notice stays silent instead of judging the checkout the session started in.
+    pair = os.path.join(tmp, "pair")
+    p_root, b_root = os.path.join(pair, "P"), os.path.join(pair, "B")
+    for root, body in ((p_root, "P instruction body\n"), (b_root, "B instruction body\n")):
+        skill = os.path.join(root, ".claude", "skills", "instruction_quality", "SKILL.md")
+        os.makedirs(os.path.dirname(skill), exist_ok=True)
+        with open(skill, "w", encoding="utf-8") as fh:
+            fh.write(body)
+    rule = os.path.join(b_root, ".claude", "rules", "x.md")
+    os.makedirs(os.path.dirname(rule), exist_ok=True)
+    with open(rule, "w", encoding="utf-8") as fh:
+        fh.write("A rule.\n")
+    import _compaction_record
+    import _hook_state
+    os.environ["HARNESS_HOOK_STATE_DIR"] = state_dir
+    try:
+        _hook_state.mark_skill_in_context(
+            "prd0015", "instruction_quality",
+            digest=_compaction_record.skill_file_digest("instruction_quality", b_root))
+    finally:
+        os.environ.pop("HARNESS_HOOK_STATE_DIR", None)
+    pair_env = dict(env, CLAUDE_PROJECT_DIR=p_root)
+    r = subprocess.run([sys.executable, DISPATCH], input=json.dumps({
+        "tool_name": "Read", "session_id": "prd0015", "cwd": b_root,
+        "tool_input": {"file_path": ".claude/rules/x.md"}, "tool_response": {"content": "A rule."}}),
+        capture_output=True, text=True, timeout=90, env=pair_env, cwd=b_root, encoding="utf-8")
+    check("a relative harness Read in the call's checkout meets that checkout's held skill (no notice)",
+          r.returncode == 0 and "Harness file" not in (r.stdout or ""), r.stdout[:300] + r.stderr[:200])
+
     # 3. Malformed payload: the dispatcher fails open.
     r = run("{not json", env)
     check("malformed payload exits 0 with an empty or valid hook payload",

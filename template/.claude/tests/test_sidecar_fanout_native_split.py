@@ -132,10 +132,19 @@ case("the native job carries the engine's fields and no injected key",
      and os.path.isabs(args["jobs"][0]["promptPath"])
      and not any(k.startswith("__") or k in ("currency", "currencyReason", "checker", "plan", "alias")
                  for k in args["jobs"][0]) and not any(k.startswith("__") for k in args))
-case("spillDir is the out dir, repo-relative under .claude/scratch",
-     lambda: args["spillDir"].startswith(".claude/scratch/") and ".." not in args["spillDir"].split("/"))
+case("spillDir is the out dir, absolute under .claude/scratch so another checkout's cwd cannot move it",
+     lambda: os.path.isabs(args["spillDir"]) and "/.claude/scratch/" in args["spillDir"].replace(os.sep, "/")
+     and ".." not in args["spillDir"].replace(os.sep, "/").split("/"))
+def printed_call(output):
+    """The Workflow call the fan-out printed, as the session reads it."""
+    return json.loads(output.split("Workflow(", 1)[1].rsplit(")", 1)[0])
+
+
 case("the one printed call names the plan, the count and the args file",
      lambda: "NATIVE 1 on %s: Workflow(" % SESSION in text and "native.args.json" in text and "jobsFile" in text)
+case("the printed call resolves from any cwd: both paths are absolute and exist",
+     lambda: os.path.isabs(printed_call(text)["scriptPath"]) and os.path.isfile(printed_call(text)["scriptPath"])
+     and os.path.isabs(printed_call(text)["args"]["jobsFile"]) and os.path.isfile(printed_call(text)["args"]["jobsFile"]))
 case("native.jobs.json holds the same job in fan-out names with the session plan excluded",
      lambda: read(out, "native.jobs.json")["jobs"][0]["excludePlans"] == [SESSION]
      and read(out, "native.jobs.json")["jobs"][0]["alias"] == "haiku")

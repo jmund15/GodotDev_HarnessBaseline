@@ -201,6 +201,7 @@ def rigor(task_id: str | None = None, root: Path | None = None, session_id: str 
         return level
     paths = ((record.get("triage") or {}).get("paths")
              or (record.get("scope") or {}).get("files") or [])
+    defaults = adaptation.get(root / ".claude", "rigor_defaults")
     if not paths:
         output = _git_commit.run_git(["status", "--porcelain=v1", "-z", "--untracked-files=all"], str(root))
         if output is None:
@@ -213,7 +214,6 @@ def rigor(task_id: str | None = None, root: Path | None = None, session_id: str 
             paths.append(row[3:])
             if "R" in row[:2] or "C" in row[:2]:
                 next(rows, None)
-    defaults = adaptation.get(root / ".claude", "rigor_defaults")
     levels = []
     for path in paths:
         matches = []

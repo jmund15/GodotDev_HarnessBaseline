@@ -30,7 +30,8 @@ def main(tmp):
     silence_budget_cases(tmp, batch)
     plan_cases(tmp, batch)
     trx_cases(tmp, batch)
-    silence_budget_cases(tmp, batch)
+    measured_wall_cases(tmp, batch)
+    wall_model_cases(tmp, batch)
     batch.run(tmp, TOOL)
 
 
@@ -189,6 +190,34 @@ def trx_cases(tmp, batch):
             f"$m = Read-BatchManifest -Path '{man}'; \"units=$(($m.seconds.Keys) -join ',') wall=$($m.batchWall['Render'])\"")
     batch.add(body, lambda rc, out, err: check("the manifest keeps the Render unit though it is not a Tests/Integration segment",
                                                out.strip() == "units=Render wall=6", f"rc={rc} {out!r} {err!r}"))
+    # Cut from `Integration_B3.trx` of gate run 20261128-123759-46792, trimmed to the two rows that decide the shape
+    # and scrubbed of the run's user, host and project terms: the case path stays (the gate's regex reads the
+    # segment from it), and the class name and scene argument are generic fixture data the parser ignores.
+    # vstest leaves `duration` off a row it timed nothing for, and the gate parses a TRX under Set-StrictMode,
+    # where a missing attribute dereference throws instead of reading $null.
+    missing = os.path.join(tmp, "missing-duration.trx")
+    with open(missing, "w", encoding="utf-8", newline="\n") as f:
+        f.write('<?xml version="1.0" encoding="utf-8"?>\n'
+                '<TestRun name="test 2026-11-28 12:41:55" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">\n'
+                '  <Times creation="2026-11-28T12:41:55.0937133-06:00" start="2026-11-28T12:41:37.3716648-06:00" finish="2026-11-28T12:42:35.2406642-06:00" />\n'
+                '  <Results>\n'
+                '    <UnitTestResult testName="{{PROJECT_NAME}}.Tests.Integration.Visual.FixtureTests.A:3'
+                ' (&quot;res://Fixtures/first,tscn&quot;)"'
+                ' computerName="test" duration="00:00:00.0110000" startTime="2026-11-28T12:42:31.4996815-06:00"'
+                ' endTime="2026-11-28T12:42:31.4997762-06:00" outcome="Passed" />\n'
+                '    <UnitTestResult testName="{{PROJECT_NAME}}.Tests.Integration.Visual.FixtureTests.B:5'
+                ' (&quot;res://Fixtures/second,tscn&quot;)"'
+                ' computerName="test" startTime="2026-11-28T12:42:03.8640850-06:00" endTime="2026-11-28T12:42:03.8641959-06:00"'
+                ' outcome="Passed" />\n'
+                '  </Results>\n'
+                '</TestRun>\n')
+    body = (f"$plan = @([pscustomobject]@{{ label = 'Integration_B1'; segs = @('Visual'); status = 'GREEN'; ran = $true; trx = '{missing}' }})\n"
+            "Set-StrictMode -Version Latest\n"
+            "$f = Get-FreshDurations -Plan $plan\n"
+            "\"keys=$(($f.durations.Keys | Sort-Object) -join ',') tests=$($f.durations['Visual'].tests) sec=$($f.durations['Visual'].seconds) complete=$($f.complete)\"")
+    batch.add(body, lambda rc, out, err: check(
+        "a TRX row with no duration parses under the gate's StrictMode, as the engine writes it",
+        out.strip() == "keys=Visual tests=2 sec=0.011 complete=True", f"rc={rc} {out!r} {err!r}"))
 
 
 BURST = """namespace Sample.Game.Tests.Stress.Trail;
@@ -243,6 +272,188 @@ def silence_budget_cases(tmp, batch):
     budget("a mixed selection takes the longest budget among the selected methods only", f"({ns}BurstTests.Quick|{ns}UntimedTests)", "2000")
     budget("a filter outside the readable grammar owes no budget: the stall bound stays at its base", "TestCategory=Stress", "0")
     budget("a filter selecting no timed class owes no budget", "FullyQualifiedName~Tests.Nothing.Here.", "0")
+
+
+def measured_wall_cases(tmp, batch):
+    """The manifest's measured walls: what one unparseable TRX costs the run, and that a batch's wall follows the
+    segments it measured rather than the transient B-number that packed them."""
+    units = os.path.join(tmp, "walls.json")
+    with open(units, "w", encoding="utf-8", newline="\n") as f:
+        f.write(jsondump({"schema_version": 3,
+                          "units": {"A": {"seconds": 10.0, "tests": 20}, "B": {"seconds": 10.0, "tests": 20}},
+                          "batch_wall": {"A+B": {"wall": 40.0, "consecutive_failures": 0}}}))
+    body = (f"$man = Read-BatchManifest -Path '{units}'\n"
+            "$plan = @(New-IntegrationPlan -Segments @('A','B') -Manifest $man -TargetBatchSec 30 -MaxBatchTests 380)\n"
+            "\"batches=$($plan.Count) plan=$(($plan | ForEach-Object { ($_.segs -join '+') }) -join ';') exp=$(($plan | ForEach-Object expectedSec) -join ',')\"")
+    batch.add(body, lambda rc, out, _: check(
+        "a batch whose measured wall is twice its test time re-packs to the target wall",
+        rc == 0 and out.strip().startswith("batches=2 "), f"rc={rc} {out!r}"))
+    body2 = ("$m = [pscustomobject]@{ batchWall = @{}; counters = @{} }\n"
+             "$m.batchWall['A+B'] = 40.0\n"
+             "\"same=$((Get-BatchReservationMs -Key (Get-BatchKey -Segs @('B','A')) -ExpectedSec 20 -BatchWall $m.batchWall)) \" +\n"
+             "\"other=$((Get-BatchReservationMs -Key (Get-BatchKey -Segs @('A')) -ExpectedSec 20 -BatchWall $m.batchWall)) \" +\n"
+             "\"unkeyed=$((Get-BatchReservationMs -Key (Get-BatchKey -Segs @()) -ExpectedSec 20 -BatchWall $m.batchWall))\"")
+    batch.add(body2, lambda rc, out, _: check(
+        "a wall is the reservation of the segments it measured and of no other set",
+        out.strip() == "same=40000 other=20000 unkeyed=20000", f"rc={rc} {out!r}"))
+
+    man = os.path.join(tmp, "fresh.json")
+    with open(man, "w", encoding="utf-8", newline="\n") as f:
+        f.write(jsondump({"schema_version": 3, "units": {},
+                          "batch_wall": {"Integration_B7": {"wall": 99.0, "consecutive_failures": 0}}}))
+    good = os.path.join(tmp, "good.trx")
+    with open(good, "w", encoding="utf-8", newline="\n") as f:
+        f.write('<?xml version="1.0" encoding="UTF-8"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>'
+                '<UnitTestResult testName="{{PROJECT_NAME}}.Tests.Integration.A.One" duration="00:00:04"/></Results></TestRun>')
+    bad = os.path.join(tmp, "bad.trx")
+    with open(bad, "w", encoding="utf-8", newline="\n") as f:
+        f.write("<TestRun><Results><UnitTest")
+    by_trx = os.path.join(tmp, "by-trx.json")
+    with open(by_trx, "w", encoding="utf-8", newline="\n") as f:
+        f.write(jsondump({"A": good, "B": bad}))
+    body3 = (f"$p = Get-Content -LiteralPath '{by_trx}' -Raw | ConvertFrom-Json\n"
+             f"$plan = @([pscustomobject]@{{ label = 'Integration_B1'; segs = @('A'); filter = 'f'; status = 'GREEN'; ran = $true; workWall = 12.0; trx = $p.A }},\n"
+             f"            [pscustomobject]@{{ label = 'Integration_B2'; segs = @('B'); filter = 'f'; status = 'GREEN'; ran = $true; workWall = 7.0; trx = $p.B }})\n"
+             "$f = Get-FreshDurations -Plan $plan\n"
+             f"$line = Save-BatchManifest -Path '{man}' -Plan $plan -Counters @{{}} -Fresh $f -AllSegments @('A','B')\n"
+             "\"line=$line\"\n"
+             f"$w = Get-Content -LiteralPath '{man}' -Raw | ConvertFrom-Json\n"
+             "\"units=$(($w.units.PSObject.Properties | ForEach-Object Name | Sort-Object) -join ',') walls=$(($w.batch_wall.PSObject.Properties | ForEach-Object Name | Sort-Object) -join ',') wallA=$($w.batch_wall.A.wall) wallB=$($w.batch_wall.B.wall)\"")
+
+    def partial(rc, out, err):
+        check("one unparseable green TRX keeps the other batches' units and every green batch's wall, and a wall filed under a retired batch number is dropped",
+              "line=MANIFEST_UPDATED" in out and "units=A " in out and "walls=A,B" in out and "wallA=12" in out and "wallB=7" in out,
+              f"rc={rc} {out!r} {err!r}")
+        check("the unparsed batch is named in the partial list", "partial=Integration_B2:trx-unparsed" in out, f"{out!r}")
+    batch.add(body3, partial)
+
+
+def wall_model_cases(tmp, batch):
+    """The wall model: a batch's wall is one boot plus its segments' test seconds, so boot is charged once per batch,
+    a tiny batch cannot inflate its segments, a repack keeps each unrun segment's newest wall, and a segment's HANG
+    count follows the segment across repacks."""
+    units = {"S": {"seconds": 0.24, "tests": 1}, "T": {"seconds": 20.0, "tests": 40}}
+    boot = os.path.join(tmp, "boot.json")
+    with open(boot, "w", encoding="utf-8", newline="\n") as f:
+        f.write(jsondump({"schema_version": 4, "units": units,
+                          "batch_wall": {"S": {"wall": 16.3, "testSec": 0.24, "mode": "headless", "at": "2026-01-01T00:00:00Z"}},
+                          "failure_counters": {}}))
+    body = (f"$man = Read-BatchManifest -Path '{boot}'\n"
+            "$plan = @(New-IntegrationPlan -Segments @('S','T') -Manifest $man -TargetBatchSec 25 -MaxBatchTests 380)\n"
+            "\"batches=$($plan.Count) seq=$(($plan | ForEach-Object { ($_.segs -join '+') }) -join ';')\"")
+    batch.add(body, lambda rc, out, err: check(
+        "a batch pays its measured boot once, so a tiny covered segment is not packed beside a 20 s one under a 25 s wall",
+        out.strip() == "batches=2 seq=T;S", f"rc={rc} {out!r} {err!r}"))
+
+    tiny = {f"S{i}": {"seconds": 0.24, "tests": 1} for i in range(5)}
+    tinyKey = "+".join(sorted(tiny))
+    small = os.path.join(tmp, "small.json")
+    with open(small, "w", encoding="utf-8", newline="\n") as f:
+        f.write(jsondump({"schema_version": 4, "units": tiny,
+                          "batch_wall": {tinyKey: {"wall": 17.3, "testSec": 1.2, "mode": "headless", "at": "2026-01-01T00:00:00Z"},
+                                         "Render": {"wall": 49.7, "testSec": 39.9, "mode": "windowed", "at": "2026-01-01T00:00:00Z"}},
+                          "failure_counters": {}}))
+    body = (f"$man = Read-BatchManifest -Path '{small}'\n"
+            "$model = Get-BatchWallModel -Manifest $man\n"
+            "\"factor=$($model.factor['S0']) boot=$([math]::Round($model.boot['headless'], 1)) windowed=$([math]::Round($model.boot['windowed'], 1))\"")
+    batch.add(body, lambda rc, out, err: check(
+        "a tiny batch's boot is not spread onto its segments: the boot is fitted and the segments keep the test-time model",
+        out.strip() == "factor=1 boot=16.1 windowed=9.8", f"rc={rc} {out!r} {err!r}"))
+
+    repack = os.path.join(tmp, "repack.json")
+    with open(repack, "w", encoding="utf-8", newline="\n") as f:
+        f.write(jsondump({"schema_version": 4, "units": units,
+                          "batch_wall": {"A+B": {"wall": 30.0, "testSec": 20.0, "mode": "headless", "at": "2026-01-01T00:00:00Z"},
+                                         "B+C": {"wall": 40.0, "testSec": 20.0, "mode": "headless", "at": "2026-01-02T00:00:00Z"}},
+                          "failure_counters": {}}))
+    body = (f"$plan = @([pscustomobject]@{{ label = 'Integration_B1'; segs = @('A'); filter = 'f'; status = 'GREEN'; ran = $true; workWall = 12.0; expectedSec = 10.0 }})\n"
+            f"[void](Save-BatchManifest -Path '{repack}' -Plan $plan -Counters @{{}} -AllSegments @('A','B','C'))\n"
+            f"$w = Read-BatchManifest -Path '{repack}'\n"
+            "\"walls=$(($w.batchWall.Keys | Sort-Object) -join ',') wallA=$($w.batchWall['A'])\"")
+    batch.add(body, lambda rc, out, err: check(
+        "a repack keeps this run's membership and each unrun segment's newest wall, and drops the superseded one",
+        out.strip() == "walls=A,B+C wallA=12", f"rc={rc} {out!r} {err!r}"))
+
+    legacy = os.path.join(tmp, "legacy-wall.json")
+    with open(legacy, "w", encoding="utf-8", newline="\n") as f:
+        f.write(jsondump({"schema_version": 3, "units": units,
+                          "batch_wall": {"Integration_B7": {"wall": 99.0, "consecutive_failures": 0}}}))
+    body = (f"$man = Read-BatchManifest -Path '{legacy}'\n"
+            "$model = Get-BatchWallModel -Manifest $man\n"
+            "\"boot=$($model.boot['headless']) factors=$($model.factor.Count)\"")
+    batch.add(body, lambda rc, out, err: check(
+        "a wall filed under a retired batch number names no unit, so it fits no boot and no factor",
+        out.strip() == "boot=0 factors=0", f"rc={rc} {out!r} {err!r}"))
+
+    counters = os.path.join(tmp, "counters.json")
+    with open(counters, "w", encoding="utf-8", newline="\n") as f:
+        f.write(jsondump({"schema_version": 4, "units": units, "batch_wall": {}, "failure_counters": {"A": 2, "B": 2}}))
+    body = (f"$man = Read-BatchManifest -Path '{counters}'\n"
+            "$plan = @([pscustomobject]@{ label = 'Integration_B1'; segs = @('A','C'); status = 'HANG'; passed = -1; failed = -1 })\n"
+            "$c = Get-UpdatedCounters -Plan $plan -Counters $man.counters\n"
+            "\"A=$($c['A']) B=$($c['B']) C=$($c['C'])\"")
+    batch.add(body, lambda rc, out, err: check(
+        "a repack that moves a segment keeps its HANG count, and an unrun segment keeps its own",
+        out.strip() == "A=3 B=2 C=1", f"rc={rc} {out!r} {err!r}"))
+
+    # F8: only a completed verdict (GREEN or RED) clears a hang count. LOCKED and an incomplete result carry no
+    # evidence, so their segments keep the count: hang, lock, hang reaches two, not one.
+    seq = os.path.join(tmp, "counter-seq.json")
+    with open(seq, "w", encoding="utf-8", newline="\n") as f:
+        f.write(jsondump({"schema_version": 4, "units": units, "batch_wall": {}, "failure_counters": {}}))
+    body = (f"$man = Read-BatchManifest -Path '{seq}'\n"
+            "$c = $man.counters\n"
+            "foreach ($st in @('HANG', 'LOCKED', 'HANG')) {\n"
+            "  $c = Get-UpdatedCounters -Plan @([pscustomobject]@{ label = 'Integration_B1'; segs = @('A'); status = $st }) -Counters $c\n"
+            "}\n"
+            "\"after-hang-lock-hang=$($c['A'])\"\n"
+            "foreach ($st in @('NO_TRX', 'SILENT_SKIP')) {\n"
+            "  $c = Get-UpdatedCounters -Plan @([pscustomobject]@{ label = 'Integration_B1'; segs = @('A'); status = $st }) -Counters $c\n"
+            "}\n"
+            "\"after-no-trx-silent=$($c['A'])\"\n"
+            "foreach ($st in @('GREEN', 'RED')) {\n"
+            "  $c = Get-UpdatedCounters -Plan @([pscustomobject]@{ label = 'Integration_B1'; segs = @('A'); status = $st }) -Counters $c\n"
+            "  \"after-$st=$($c['A'])\"\n"
+            "}")
+    batch.add(body, lambda rc, out, err: check(
+        "a completed verdict resets the hang count, HANG and SILENT_SKIP increment it, and LOCKED or an incomplete result leaves it unchanged",
+        out.strip().splitlines() == ["after-hang-lock-hang=2", "after-no-trx-silent=3", "after-GREEN=0", "after-RED=0"],
+        f"rc={rc} {out!r} {err!r}"))
+
+    # F7/F13/F20: the factor comes from the NEWEST wall that held the segment. A repack leaves A in the older
+    # A+B wall and the newer A-only wall; an ascending walk keeps the older one and prices A from the stale batch.
+    newest = os.path.join(tmp, "newest.json")
+    with open(newest, "w", encoding="utf-8", newline="\n") as f:
+        f.write(jsondump({"schema_version": 4, "units": {"A": {"seconds": 10.0, "tests": 10}, "B": {"seconds": 10.0, "tests": 10}},
+                          "batch_wall": {"A+B": {"wall": 30.0, "testSec": 20.0, "mode": "headless", "at": "2026-01-01T00:00:00Z"},
+                                         "A": {"wall": 15.0, "testSec": 10.0, "mode": "headless", "at": "2026-01-02T00:00:00Z"}},
+                          "failure_counters": {}}))
+    body = (f"$man = Read-BatchManifest -Path '{newest}'\n"
+            "$model = Get-BatchWallModel -Manifest $man\n"
+            "\"A=$([math]::Round($model.factor['A'], 3)) B=$([math]::Round($model.factor['B'], 3))\"")
+    batch.add(body, lambda rc, out, err: check(
+        "a segment takes the newest wall that held it, while a segment only the older batch held keeps that wall",
+        out.strip() == "A=1 B=1.125", f"rc={rc} {out!r} {err!r}"))
+
+    # F7/F20: a converted schema-3 row carries no `at`, so it can never outrank a measured row for a shared segment.
+    legacy_first = os.path.join(tmp, "legacy-first.json")
+    with open(legacy_first, "w", encoding="utf-8", newline="\n") as f:
+        f.write(jsondump({"schema_version": 4,
+                          "units": {"A": {"seconds": 5.0, "tests": 5}, "B": {"seconds": 5.0, "tests": 5}, "C": {"seconds": 5.0, "tests": 5}},
+                          "batch_wall": {"A+B": {"wall": 50.0, "testSec": 10.0, "mode": "headless", "at": ""},
+                                         "A+C": {"wall": 20.0, "testSec": 10.0, "mode": "headless", "at": "2026-01-02T00:00:00Z"}},
+                          "failure_counters": {}}))
+    body = (f"$man = Read-BatchManifest -Path '{legacy_first}'\n"
+            "$model = Get-BatchWallModel -Manifest $man\n"
+            "\"A=$([math]::Round($model.factor['A'], 3)) B=$([math]::Round($model.factor['B'], 3)) C=$([math]::Round($model.factor['C'], 3))\"")
+    batch.add(body, lambda rc, out, err: check(
+        "a converted row with an empty stamp never outranks a measured wall for a segment both held",
+        out.strip() == "A=1 B=2.5 C=1", f"rc={rc} {out!r} {err!r}"))
+
+
+def jsondump(value):
+    import json
+    return json.dumps(value)
 
 
 if __name__ == "__main__":

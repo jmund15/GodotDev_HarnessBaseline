@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Proof that dispatch.js keeps a read-only promise by the job's kind, never by prompt text or by a brief's wording.
 // The base args are the m4 survey dispatch (captured from the run record, trimmed to job m4-FA) as the provider
-// hook rewrites it now: the job names `kind: lens`, and the hook resolves that row into args.__toolProfiles.
+// hook rewrites it now: the job names `kind: scout`, and the hook resolves that row into args.__toolProfiles.
 // Run: node .claude/tests/dispatch_readonly_test.js
 const fs = require('fs')
 const path = require('path')
@@ -14,7 +14,7 @@ const clone = (v) => JSON.parse(JSON.stringify(v))
 // The fixture's rows predate the table that gives every public kind but `gate` Bash: a read-only kind holds it now.
 const argsFor = (edit) => {
   const a = clone(FIXTURE)
-  for (const row of [a.__toolProfiles['m4-FA'], a.__kindRows.lens, a.__kindRows.reviewer]) row.builtins = [...row.builtins, 'Bash']
+  for (const row of [a.__toolProfiles['m4-FA'], a.__kindRows.scout, a.__kindRows.reviewer]) row.builtins = [...row.builtins, 'Bash']
   edit(a)
   return a
 }
@@ -47,15 +47,15 @@ async function run(args, agentImpl) {
   const j = (r) => JSON.stringify(r.result).slice(0, 300)
 
   let r = await run(argsFor(() => {}))
-  check('m4 replay: a lens job runs as lane-survey, the type its kind row sets',
+  check('m4 replay: a scout job runs as lane-survey, the type its kind row sets',
     r.calls.length === 1 && r.calls[0].opts.agentType === 'lane-survey', j(r))
-  check('m4 replay: a lens holds a shell and no write tool, so its prompt tells it not to write through the shell',
+  check('m4 replay: a scout holds a shell and no write tool, so its prompt tells it not to write through the shell',
     r.calls[0].prompt.includes(READONLY))
   r = await run(argsFor(withoutBash))
-  check('a lens whose profile holds no shell (a -Bash delta) has no write path, so its prompt carries no read-only line',
+  check('a scout whose profile holds no shell (a -Bash delta) has no write path, so its prompt carries no read-only line',
     r.calls.length === 1 && !r.calls[0].prompt.includes(READONLY), j(r))
-  check('m4 replay: the recorded profile is agent-type, kind lens',
-    r.logs.some(l => /^TOOL-PROFILES /.test(l) && /"enforcement":"agent-type"/.test(l) && /"kind":"lens"/.test(l)), r.logs.join(' | ').slice(0, 300))
+  check('m4 replay: the recorded profile is agent-type, kind scout',
+    r.logs.some(l => /^TOOL-PROFILES /.test(l) && /"enforcement":"agent-type"/.test(l) && /"kind":"scout"/.test(l)), r.logs.join(' | ').slice(0, 300))
 
   r = await run(argsFor(a => { delete a.jobs[0].kind }))
   check('a kindless job is refused before any agent starts',

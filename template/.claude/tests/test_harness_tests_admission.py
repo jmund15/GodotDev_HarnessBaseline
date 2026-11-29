@@ -182,7 +182,7 @@ class Admission(unittest.TestCase):
 
 
     def _attempt_ctx(self, **kwargs):
-        return runner._run_context(root=self.root, pace=runner._attempt.LivePace(), **kwargs)
+        return runner._run_context(root=self.root, pace=runner._proof_deadline.LivePace(), **kwargs)
 
     def test_a_serial_proof_inside_an_inherited_lane_never_claims_exclusivity(self):
         os.environ["HARNESS_SLOT_BUDGET"] = "1"

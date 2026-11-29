@@ -61,9 +61,12 @@ $script:Stages = [System.Collections.Generic.List[object]]::new()
 $script:OpenStage = $null
 $detailPath = Join-Path $repo 'detail.md'
 $logDir = $repo
+# The gate execution identity this run's code hashes to. The proof plants it; a record naming another one is another
+# gate's verdict and never this run's.
+$script:GateIdentity = 'gate-a'
 function Write-Rec([hashtable] $r) {
     New-Item -ItemType Directory -Force -Path $ledgerDir | Out-Null
-    $rec = [ordered]@{ mode = 'full'; treeDigest = (Get-TreeDigest -Repo $repo).digest; finishedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); exitCode = 0; sessionId = 's'; baselineAction = 'none'; detail = 'd' }
+    $rec = [ordered]@{ mode = 'full'; treeDigest = (Get-TreeDigest -Repo $repo).digest; gateIdentity = $script:GateIdentity; finishedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); exitCode = 0; sessionId = 's'; baselineAction = 'none'; detail = 'd' }
     foreach ($k in $r.Keys) { $rec[$k] = $r[$k] }
     Set-Content -LiteralPath (Join-Path $ledgerDir ($rec['id'] + '.result.json')) -Value ($rec | ConvertTo-Json -Depth 5) -Encoding utf8
 }
@@ -191,6 +194,20 @@ def main_cases(tmp, submit):
          extra="; importStamp = ('0' * 40)")
     case(False, "PASS", True, "G9 a record with the current importStamp is reused")
 
+    # F2: the gate execution identity travels with the verdict. Byte-identical game data (one tree digest) priced by
+    # different gate code is two different gates, in either direction; an unknown identity on either side never
+    # matches, so a record an older gate wrote cannot be served.
+    case(False, "PASS", True, "F2 a record from the same gate code is reused (positive control)")
+    case(False, "PASS", False, "F2 a gate-b record is not reused by a gate-a run (branch-to-main direction)",
+         extra=STAMP_NOW + "; gateIdentity = 'gate-b'")
+    case(False, "PASS", False, "F2 a gate-a record is not reused by a gate-b run (main-to-branch direction)",
+         pre="$script:GateIdentity = 'gate-b'",
+         records=["Write-Rec @{ id = 'p1'; status = 'PASS'" + STAMP_NOW + "; gateIdentity = 'gate-a' }"])
+    case(False, "PASS", False, "F2 a record with no gate identity is not reused",
+         records=["Write-Rec @{ id = 'p1'; status = 'PASS'" + STAMP_NOW + "; gateIdentity = $null }"])
+    case(False, "PASS", False, "F2 a run with an unknown gate identity reuses nothing",
+         pre="$script:GateIdentity = ''")
+
     # G9: the stamp itself.
     def stamp_alone():
         rc, out, _ = run_case(tmp, 90, False, "", [], "Write-Output \"STAMP=$(Get-ImportStamp -Repo $repo)\"")
@@ -216,6 +233,22 @@ def main_cases(tmp, submit):
         check("G9 record: Complete-Gate writes importStamp equal to the stamp at write time",
               rc == 0 and expect and got == expect, f"rc={rc} expect={expect!r} got={got!r} out={out!r}")
     futures.append(submit(record_carries_stamp))
+
+    # F2: the verdict record carries the identity of the gate code that wrote it.
+    def record_carries_identity():
+        tail = ("Write-Output \"EXPECT=$script:GateIdentity\"\n"
+                "$script:RunTree = Get-TreeDigest -Repo $repo\nComplete-Gate 'PASS' 0")
+        rc, out, repo = run_case(tmp, 93, False, "", [], tail)
+        expect = next((ln.split("=", 1)[1].strip() for ln in out.splitlines() if ln.startswith("EXPECT=")), None)
+        got = None
+        record = os.path.join(repo, ".claude", "scratch", "gate_ledger", "run_current.result.json")
+        if os.path.exists(record):
+            import json
+            with open(record, encoding="utf-8") as f:
+                got = json.load(f).get("gateIdentity")
+        check("F2 record: Complete-Gate writes the run's gate identity",
+              rc == 0 and expect and got == expect, f"rc={rc} expect={expect!r} got={got!r} out={out!r}")
+    futures.append(submit(record_carries_identity))
     return futures
 
 

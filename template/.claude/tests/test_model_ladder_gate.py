@@ -44,6 +44,12 @@ def _capacity_cache(tmp):
     return write_capacity_cache(Path(tmp) / "capacity.json", model_registry.load())
 
 
+def _slice_tiers(hook_state, session_id):
+    """The tiers every recorded ladder load in this context credits, whatever text it was cut from."""
+    loads = hook_state.ladder_loads(hook_state.read_json_salvage(hook_state.state_path(session_id)))
+    return sorted({t for entry in loads.values() for t in entry["tiers"]})
+
+
 def _bash_credit_cases(cases, gate, hook_state, project):
     """A staged `for-role` receipt credits only the stdout that reaches context. Each payload's `tool_response`
     takes its keys from the captured real shape in FIXTURE and the run's own stdout; the non-zero-exit case adds
@@ -98,26 +104,26 @@ def _bash_credit_cases(cases, gate, hook_state, project):
         cases.append(("a bare for-role run prints its table", rc == 0 and bool(full.strip())))
         delivered = gate.mark_loaded(bash("bashcredit1", stdout=full.replace("\n", "\r\n")))
         cases.append(("a delivered for-role stdout (CRLF, as the client returns it) credits the staged tiers",
-                      delivered is True and hook_state.ladder_slice_tiers("bashcredit1") == ["executor", "fanout"]))
+                      delivered is True and _slice_tiers(hook_state,"bashcredit1") == ["executor", "fanout"]))
         earlier = run_role("bashkey1", ["for-role", "executor", "--from", "anthropic"])[1]
         run_role("bashkey1", ["for-role", "fanout", "--from", "anthropic"])
         delivered_earlier = gate.mark_loaded(bash("bashkey1", stdout=earlier.replace("\n", "\r\n")))
         cases.append(("a later for-role run does not replace an earlier run's receipt: the earlier run's delivered "
                       "stdout still credits its own tiers",
-                      delivered_earlier is True and hook_state.ladder_slice_tiers("bashkey1") == ["executor"]))
+                      delivered_earlier is True and _slice_tiers(hook_state,"bashkey1") == ["executor"]))
         captured = (fixture.get("for_role") or {}).get("toolUseResult", {}).get("stdout") or ""
         rc, full = run_role("bashtrim1", ["for-role", "executor", "fanout", "--from", "anthropic"])
         cases.append(("the client trims the trailing newline off a Bash stdout (the captured result ends without one), "
                       "and a bare for-role run so delivered still credits its tiers",
                       rc == 0 and full.endswith("\n") and bool(captured) and not captured.endswith("\n")
                       and gate.mark_loaded(bash("bashtrim1", stdout=full.rstrip("\n"))) is True
-                      and hook_state.ladder_slice_tiers("bashtrim1") == ["executor", "fanout"]))
+                      and _slice_tiers(hook_state,"bashtrim1") == ["executor", "fanout"]))
 
         rc, full = run_role("bashhead1", ["for-role", "executor", "--from", "anthropic"])
         head = "".join(full.splitlines(True)[:5])
         piped = gate.mark_loaded(bash("bashhead1", command=BARE + " | head -5", stdout=head))
         cases.append(("a for-role run piped through head credits nothing and records why",
-                      rc == 0 and not piped and hook_state.ladder_slice_tiers("bashhead1") == []
+                      rc == 0 and not piped and _slice_tiers(hook_state,"bashhead1") == []
                       and bool(failure("bashhead1"))))
 
         rc, full = run_role("bashand1", ["for-role", "executor", "fanout", "--from", "anthropic"])
@@ -127,7 +133,7 @@ def _bash_credit_cases(cases, gate, hook_state, project):
         cases.append(("a for-role run joined by && between two other commands credits its tiers: its stdout "
                       "appears whole inside the delivered output",
                       rc == 0 and credited is True
-                      and hook_state.ladder_slice_tiers("bashand1") == ["executor", "fanout"]))
+                      and _slice_tiers(hook_state,"bashand1") == ["executor", "fanout"]))
 
         rc, full = run_role("bashhead20", ["for-role", "executor", "--from", "anthropic"])
         head20 = "a line before the table\n" + "".join(full.splitlines(True)[:20])
@@ -136,7 +142,7 @@ def _bash_credit_cases(cases, gate, hook_state, project):
                       rc == 0 and len(full.splitlines()) > 20
                       and not gate.mark_loaded(bash("bashhead20", command="echo before && " + BARE + " | head -20",
                                                     stdout=head20))
-                      and hook_state.ladder_slice_tiers("bashhead20") == []
+                      and _slice_tiers(hook_state,"bashhead20") == []
                       and bool(failure("bashhead20"))))
 
         stage("bashtail1", full)
@@ -216,7 +222,7 @@ def _bash_credit_cases(cases, gate, hook_state, project):
                               text=True, encoding="utf-8", timeout=60)
         cases.append(("the registered --bash-credit entry credits a delivered run on stdin",
                       proc.returncode == 0 and not proc.stdout.strip()
-                      and hook_state.ladder_slice_tiers(cli_sid) == ["executor"]))
+                      and _slice_tiers(hook_state,cli_sid) == ["executor"]))
     finally:
         if saved_cache is None:
             os.environ.pop("PROVIDER_CAPACITY_CACHE", None)
@@ -243,7 +249,8 @@ def main():
     project = Path(tempfile.mkdtemp(prefix="ladder_gate_project_"))
     ladder = project / ".claude" / "reference" / "model_ladder_evidence.md"
     ladder.parent.mkdir(parents=True)
-    ladder.write_text("# Model Ladder\n", encoding="utf-8")
+    ladder.write_text((HERE.parent / "reference" / "model_ladder_evidence.md").read_text(encoding="utf-8"),
+                      encoding="utf-8")
     old = dict(os.environ)
     os.environ["HARNESS_HOOK_STATE_DIR"] = state
     os.environ["CLAUDE_PROJECT_DIR"] = str(project)
@@ -293,19 +300,32 @@ def main():
         wt_payload = {"tool_name": "Read", "session_id": wt_sid, "cwd": str(worktree),
                       "tool_input": {"file_path": ".claude/reference/model_ladder_evidence.md"}}
         named = getattr(gate, "expected_path", lambda _p: "")(wt_payload)
-        cases.append(("expected_path names the primary ladder absolutely from a worktree cwd",
+        cases.append(("expected_path names the call's checkout's ladder absolutely from a worktree cwd",
                       os.path.isabs(named) and os.path.normcase(named)
-                      == os.path.normcase(os.path.realpath(ladder))))
+                      == os.path.normcase(os.path.realpath(wt_ladder))))
         abs_sid = "ladderab"
         abs_payload = dict(wt_payload, session_id=abs_sid, tool_input={"file_path": named or "x"})
-        cases.append(("a Read of the path the denial names arms the gate",
-                      gate.mark_loaded(abs_payload) and gate.ladder_credit(abs_sid).full))
+        cases.append(("a Read of the path the denial names arms the gate for that checkout",
+                      gate.mark_loaded(abs_payload) and gate.ladder_credit(abs_sid, root=worktree).full))
         stale_payload = dict(wt_payload, session_id="ladderst", tool_input={"file_path": str(wt_ladder)})
         cases.append(("a Read of another checkout's differing copy credits that copy and not the project's ladder",
                       gate.mark_loaded(stale_payload) and gate.ladder_credit("ladderst", root=worktree).full
                       and gate.ladder_credit("ladderst", root=project).status == gate.STALE))
 
         _bash_credit_cases(cases, gate, hook_state, project)
+
+        # The file's two worktree-cwd pytest cases run here too: its battery entry hand-runs `main()`, and a
+        # case `main()` names is not repeated by the runner's node-id list.
+        for case in (test_a_call_in_another_checkout_is_judged_by_that_checkouts_ladder,
+                     test_the_deny_names_and_embeds_the_ladder_of_the_calls_checkout):
+            monkey = pytest.MonkeyPatch()
+            try:
+                case(Path(tempfile.mkdtemp(prefix="ladder_callroot_")), monkey)
+                cases.append((case.__name__, True))
+            except AssertionError as exc:
+                cases.append(("%s: %s" % (case.__name__, str(exc)[:200]), False))
+            finally:
+                monkey.undo()
 
         path = Path(hook_state.state_path(sid))
         path.write_text("{not-json", encoding="utf-8")
@@ -466,13 +486,16 @@ def _tools_registry():
 def test_the_deny_names_the_missing_tier_and_embeds_every_claimed_tier(tmp_path, monkeypatch):
     gate, hooks_state, payload = _sliced_session(tmp_path, monkeypatch, 'embed001', ['fanout'])
     registry = _planted_capacity(tmp_path, monkeypatch)
-    claimed = registry.claimed_tiers()
-    text, ladder_error = registry.for_role_text(claimed)
+    data = registry.load(start=str(tmp_path))
+    claimed = registry.claimed_tiers(data)
+    # The deny cuts the ladder from the call's checkout (`cwd`, the planted tmp_path), so the expected text does too.
+    text, ladder_error = registry.for_role_text(claimed, data=data, path=str(tmp_path / gate.RELATIVE_PATH),
+                                                session_id='embed001')
     reason, fault = gate.doctrine_check(payload, tiers=lambda: ['fanout', 'executor'], embed_slice=True)
     assert fault is None and ladder_error is None and reason.endswith(text), reason[-300:]
     assert gate.SLICE_BELOW_STEP.format(which="executor") in reason, reason
     assert gate.SLICE_STEP.format(which="executor", tiers="executor") not in reason, reason
-    assert hooks_state.ladder_slice_tiers('embed001') == sorted(claimed)
+    assert _slice_tiers(hooks_state,'embed001') == sorted(claimed)
 
 
 def test_an_unidentified_plan_still_embeds_the_ladder_and_names_no_room(tmp_path, monkeypatch):
@@ -483,7 +506,7 @@ def test_an_unidentified_plan_still_embeds_the_ladder_and_names_no_room(tmp_path
     reason, _ = gate.doctrine_check(payload, tiers=lambda: ['executor'], embed_slice=True)
     ladder = registry.ladder_slice(registry.claimed_tiers())
     assert '## Role definitions' in ladder and reason.endswith(ladder), reason[-300:]
-    assert hooks_state.ladder_slice_tiers('embed007') == sorted(registry.claimed_tiers())
+    assert _slice_tiers(hooks_state,'embed007') == sorted(registry.claimed_tiers())
 
 
 def test_the_call_passes_once_the_deny_embedded_its_slice(tmp_path, monkeypatch):
@@ -501,28 +524,28 @@ def test_a_slice_failure_names_the_command_and_records_nothing(tmp_path, monkeyp
     monkeypatch.setattr(registry, 'ladder_slice', broken)
     reason, _ = gate.doctrine_check(payload, tiers=lambda: ['executor'])
     assert '%s executor' % SLICE_CMD in reason, reason
-    assert hooks_state.ladder_slice_tiers('embed003') == []
+    assert _slice_tiers(hooks_state,'embed003') == []
     assert gate.doctrine_check(payload, tiers=lambda: ['executor'])[0] is not None
 
 
 def test_a_caller_whose_deny_cannot_reach_the_session_gets_the_command_and_no_record(tmp_path, monkeypatch):
     gate, hooks_state, payload = _sliced_session(tmp_path, monkeypatch, 'embed004', [])
     reason, _ = gate.doctrine_check(payload, tiers=lambda: ['executor'], embed_slice=False)
-    assert '%s executor' % SLICE_CMD in reason and hooks_state.ladder_slice_tiers('embed004') == []
+    assert '%s executor' % SLICE_CMD in reason and _slice_tiers(hooks_state,'embed004') == []
 
 
 def test_unknown_tiers_and_the_skill_step_embed_nothing(tmp_path, monkeypatch):
     gate, hooks_state, payload = _sliced_session(tmp_path, monkeypatch, 'embed005', [], skill=False)
     reason, _ = gate.doctrine_check(payload)
     assert 'Skill(skill="orchestration")' in reason and 'model_ladder_evidence.md' in reason
-    assert '## Role definitions' not in reason and hooks_state.ladder_slice_tiers('embed005') == []
+    assert '## Role definitions' not in reason and _slice_tiers(hooks_state,'embed005') == []
 
 
 def test_the_default_records_no_slice_so_an_undelivered_deny_cannot_pass_the_next_call(tmp_path, monkeypatch):
     gate, hooks_state, payload = _sliced_session(tmp_path, monkeypatch, 'embed006', [])
     reason, _ = gate.doctrine_check(payload, tiers=lambda: ['executor'])
     assert '%s executor' % SLICE_CMD in reason, reason
-    assert hooks_state.ladder_slice_tiers('embed006') == []
+    assert _slice_tiers(hooks_state,'embed006') == []
     assert gate.doctrine_check(payload, tiers=lambda: ['executor'])[0] is not None
 
 
@@ -548,7 +571,7 @@ def test_the_deny_embeds_for_role_text_with_plan_room_and_credits_every_claimed_
     assert fault is None and 'Skill(skill="orchestration")' in reason, reason
     assert '## Role definitions' in reason and 'route ' in reason, reason
     assert 'plan ' in reason and 'left ' in reason, reason
-    assert hooks_state.ladder_slice_tiers('embed101') == sorted(claimed), claimed
+    assert _slice_tiers(hooks_state,'embed101') == sorted(claimed), claimed
 
 
 def test_the_deny_credits_every_claimed_tier_so_a_second_tier_passes(tmp_path, monkeypatch):
@@ -730,6 +753,19 @@ def test_a_ladder_credit_read_with_a_root_checks_that_root_not_the_cwd(tmp_path,
     assert gate.ladder_credit(sid, root=tmp_path).covers('architect')
 
 
+def test_a_ladder_credit_is_none_when_the_root_holds_no_ladder(tmp_path, monkeypatch):
+    """A root with no ladder file cannot tell a load stale: the load's text was not left behind, it is absent, so
+    the credit reads NONE (no load for that checkout) rather than STALE (the file changed)."""
+    _project_with(tmp_path, monkeypatch, '# orchestration\n', '# ladder\nrows\n')
+    gate, hooks_state = load('model_ladder_gate'), load('_hook_state')
+    sid = 'credit03'
+    assert hooks_state.mark_ladder_slice(sid, ['architect'], digest=gate.ladder_digest({'cwd': str(tmp_path)}))
+    elsewhere = tmp_path / 'no-ladder'
+    elsewhere.mkdir()
+    assert gate.ladder_credit(sid, root=elsewhere).status == gate.NONE
+    assert gate.ladder_credit(sid, root=tmp_path).status == gate.CURRENT
+
+
 def test_a_slice_of_the_new_ladder_credits_only_its_own_tiers(tmp_path, monkeypatch):
     _, ladder = _project_with(tmp_path, monkeypatch, '# orchestration\n', '# ladder\nold rows\n')
     gate, hooks_state = load('model_ladder_gate'), load('_hook_state')
@@ -764,6 +800,47 @@ def _full_read(sid, path, lines=2):
             'tool_response': {'file': {'startLine': 1, 'numLines': lines, 'totalLines': lines}}}
 
 
+def _two_checkouts_with_ladders(tmp_path, monkeypatch):
+    """(gate, hook_state, (P, B)): P the checkout `CLAUDE_PROJECT_DIR` names, B the checkout the call runs in,
+    each holding the real ladder with its own marker inside the section a deny prints, so which checkout's text
+    reached the context is observable."""
+    monkeypatch.setenv('HARNESS_HOOK_STATE_DIR', str(tmp_path / 'state'))
+    monkeypatch.delenv('CLAUDE_CODE_SIDECAR', raising=False)
+    real = (HERE.parent / 'reference' / 'model_ladder_evidence.md').read_text(encoding='utf-8')
+    roots = []
+    for name in ('P', 'B'):
+        root = tmp_path / name
+        _ladder_path(root).parent.mkdir(parents=True, exist_ok=True)
+        _ladder_path(root).write_text(
+            real.replace('## Role definitions', '## Role definitions\n\n%s-ONLY-ROW\n' % name, 1), encoding='utf-8')
+        _skill_path(root).parent.mkdir(parents=True, exist_ok=True)
+        _skill_path(root).write_text('# orchestration\n%s text\n' % name, encoding='utf-8')
+        roots.append(root)
+    monkeypatch.setenv('CLAUDE_PROJECT_DIR', str(roots[0]))
+    return load('model_ladder_gate'), load('_hook_state'), roots
+
+
+def test_a_call_in_another_checkout_is_judged_by_that_checkouts_ladder(tmp_path, monkeypatch):
+    gate, hooks_state, (p, b) = _two_checkouts_with_ladders(tmp_path, monkeypatch)
+    hooks_state.mark_skill_in_context('xroot001', 'orchestration')
+    assert hooks_state.mark_ladder_slice('xroot001', ['executor'],
+                                         digest=hooks_state.ladder_text_digest(_ladder_path(b)))
+    assert gate.doctrine_check({'session_id': 'xroot001', 'cwd': str(b)},
+                               tiers=lambda: ['executor']) == (None, None)
+
+
+def test_the_deny_names_and_embeds_the_ladder_of_the_calls_checkout(tmp_path, monkeypatch):
+    gate, hooks_state, (p, b) = _two_checkouts_with_ladders(tmp_path, monkeypatch)
+    _planted_capacity(tmp_path, monkeypatch)
+    payload = {'session_id': 'xroot002', 'cwd': str(b)}
+    named = gate.expected_path(payload)
+    assert os.path.normcase(named) == os.path.normcase(os.path.realpath(_ladder_path(b))), named
+    hooks_state.mark_skill_in_context('xroot002', 'orchestration')
+    reason, fault = gate.doctrine_check(payload, tiers=lambda: ['executor'], embed_slice=True)
+    assert fault is None and reason and 'B-ONLY-ROW' in reason and 'P-ONLY-ROW' not in reason, (reason or '')[-400:]
+    assert gate.doctrine_check(payload, tiers=lambda: ['executor']) == (None, None)
+
+
 def _skill_path(root):
     return root / '.claude' / 'skills' / 'orchestration' / 'SKILL.md'
 
@@ -786,6 +863,34 @@ def test_a_read_of_another_checkouts_ladder_credits_that_checkouts_text(tmp_path
     assert gate.mark_loaded(_full_read('xladd01', _ladder_path(b))) is True
     assert gate.ladder_credit('xladd01', root=b).full is True
     assert gate.ladder_credit('xladd01', root=p).status == gate.STALE
+
+
+def test_a_receipt_credits_only_the_ladder_it_was_cut_from(tmp_path, monkeypatch):
+    """A receipt staged before receipts named their ladder falls back to the hook root's text, the one record it
+    can have; one whose ladder is no digest at all credits nothing, since no local key can name the text it was
+    cut from and the no-digest key stands current under every checkout."""
+    monkeypatch.setenv('HARNESS_HOOK_STATE_DIR', str(tmp_path / 'state'))
+    monkeypatch.setenv('CLAUDE_PROJECT_DIR', str(tmp_path))
+    _plant_ladder(tmp_path)
+    gate, hooks_state = load('model_ladder_gate'), load('_hook_state')
+    legacy_text = '# for-role executor\n| executor | model | medium |\n'
+    corrupt_text = '# for-role fanout\n| fanout | model | medium |\n'
+    command = 'python3 .claude/tools/model_registry.py for-role executor'
+
+    def deliver(sid, text):
+        return gate.mark_loaded({'tool_name': 'Bash', 'session_id': sid, 'tool_input': {'command': command},
+                                 'tool_response': {'stdout': text, 'exitCode': 0}})
+
+    def keys(sid):
+        return list(hooks_state.ladder_loads(hooks_state.read_json_salvage(hooks_state.state_path(sid))))
+
+    assert hooks_state.stage_ladder_receipt('rlegacy1', hooks_state.stdout_sha256(legacy_text), ['executor'])
+    assert deliver('rlegacy1', legacy_text) is True
+    assert keys('rlegacy1') == [gate.ladder_digest({'cwd': str(tmp_path)})]
+    assert hooks_state.stage_ladder_receipt('rcorrup1', hooks_state.stdout_sha256(corrupt_text), ['executor'],
+                                            ladder=42)
+    assert deliver('rcorrup1', corrupt_text) is False
+    assert keys('rcorrup1') == []
 
 
 def test_loads_in_both_checkouts_leave_the_session_current_for_each(tmp_path, monkeypatch):
@@ -835,6 +940,67 @@ def test_a_single_slot_record_still_reads_beside_a_new_keyed_load(tmp_path, monk
         assert hooks_state.skill_in_context(sid, 'orchestration', root=str(root)) is True, root
 
 
+def test_a_deny_never_names_a_skill_route_the_launching_checkout_cannot_credit(tmp_path, monkeypatch):
+    """The launcher child has no CLAUDE_PROJECT_DIR, so its root is the checkout it launches in; a Skill call
+    delivers the session project's copy, so the deny must name only the Read that credits the launching checkout."""
+    p, b = _two_checkouts(tmp_path, monkeypatch)
+    gate, marker = load('model_ladder_gate'), load('skill_load_marker')
+    sid = 'xroute01'
+    marker.process({'tool_name': 'Skill', 'session_id': sid, 'tool_input': {'skill': 'orchestration'}})
+    monkeypatch.delenv('CLAUDE_PROJECT_DIR')
+    payload = {'session_id': sid, 'cwd': str(b)}
+    reason, _ = gate.doctrine_check(payload)
+    assert reason and 'Skill(skill="orchestration")' not in reason, reason
+    assert os.path.realpath(_skill_path(b)) in reason, reason
+    marker.process(_full_read(sid, _skill_path(b)))
+    reason, _ = gate.doctrine_check(payload)
+    assert reason and 'SKILL.md' not in reason and 'model_ladder_evidence.md' in reason, reason
+
+
+def test_a_skill_route_stays_named_when_the_client_delivers_this_checkouts_copy(tmp_path, monkeypatch):
+    """A single-checkout session is unchanged: the Skill call delivers the copy the check compares, so it stays
+    the first route, and a stale copy names both routes rather than ruling the Skill call out."""
+    p, b = _two_checkouts(tmp_path, monkeypatch)
+    gate, marker = load('model_ladder_gate'), load('skill_load_marker')
+    sid = 'xroute02'
+    marker.process({'tool_name': 'Skill', 'session_id': sid, 'tool_input': {'skill': 'orchestration'}})
+    assert gate.mark_loaded(_full_read(sid, _ladder_path(p))) is True
+    payload = {'session_id': sid, 'cwd': str(p)}
+    assert gate.doctrine_check(payload) == (None, None)
+    _skill_path(p).write_text('# orchestration\nnew %s text\n' % p.name, encoding='utf-8')
+    reason, _ = gate.doctrine_check(payload)
+    assert 'Skill(skill="orchestration")' in reason and os.path.realpath(_skill_path(p)) in reason, reason
+
+
+def test_a_first_cross_checkout_deny_names_only_the_read_that_credits_it(tmp_path, monkeypatch):
+    """F10: a launcher child has no CLAUDE_PROJECT_DIR and, on its first deny, no recorded Skill load, so where a
+    Skill call delivers from is unknown. A Skill call loads the session's copy, not the launching checkout's, so the
+    deny names the full Read of that checkout; the named Read then earns the credit."""
+    p, b = _two_checkouts(tmp_path, monkeypatch)
+    gate, marker = load('model_ladder_gate'), load('skill_load_marker')
+    monkeypatch.delenv('CLAUDE_PROJECT_DIR')
+    sid = 'xroute04'
+    payload = {'session_id': sid, 'cwd': str(b)}
+    reason, _ = gate.doctrine_check(payload)
+    assert reason and 'Skill(skill="orchestration")' not in reason, reason
+    assert os.path.realpath(_skill_path(b)) in reason, reason
+    marker.process(_full_read(sid, _skill_path(b)))
+    reason, _ = gate.doctrine_check(payload)
+    assert reason and 'SKILL.md' not in reason and 'model_ladder_evidence.md' in reason, reason
+
+
+def test_a_read_of_the_launching_checkouts_skill_credits_its_dispatch(tmp_path, monkeypatch):
+    """The step the brief's deny names: a full Read of the launching checkout's own SKILL.md, with no Skill call
+    at all, is the load that admits a dispatch launched from that checkout."""
+    p, b = _two_checkouts(tmp_path, monkeypatch)
+    gate, marker = load('model_ladder_gate'), load('skill_load_marker')
+    sid = 'xroute03'
+    marker.process(_full_read(sid, _skill_path(b)))
+    monkeypatch.delenv('CLAUDE_PROJECT_DIR')
+    reason, _ = gate.doctrine_check({'session_id': sid, 'cwd': str(b)})
+    assert reason and 'SKILL.md' not in reason, reason
+
+
 def test_a_deny_credits_the_ladder_it_embedded(tmp_path, monkeypatch):
     p, b = _two_checkouts(tmp_path, monkeypatch)
     registry = _planted_capacity(tmp_path, monkeypatch)
@@ -847,7 +1013,8 @@ def test_a_deny_credits_the_ladder_it_embedded(tmp_path, monkeypatch):
     monkeypatch.setenv('HARNESS_MODEL_REGISTRY', str(planted))
     gate, hooks_state = load('model_ladder_gate'), load('_hook_state')
     hooks_state.mark_skill_in_context('xembed01', 'orchestration')
-    reason, _ = gate.doctrine_check({'session_id': 'xembed01'}, tiers=lambda: ['executor'], embed_slice=True)
+    reason, _ = gate.doctrine_check({'session_id': 'xembed01', 'cwd': str(b)}, tiers=lambda: ['executor'],
+                                    embed_slice=True)
     assert reason and '## Role definitions' in reason, reason[-300:]
     assert gate.ladder_credit('xembed01', root=b).covers('executor') is True
     assert gate.ladder_credit('xembed01', root=p).status == gate.STALE

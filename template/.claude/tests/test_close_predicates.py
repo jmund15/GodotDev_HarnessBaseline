@@ -224,6 +224,21 @@ class PredicateTests(unittest.TestCase):
         self.assertIsNone(cp.evaluate(["worklog"], ctx)["worklog"]["value"])
         self.assertIsNone(run("worklog", self.repo)["value"])
 
+    def test_worklog_sweep_opens_on_the_sessions_own_open_additions(self):
+        # A session whose own worklog additions are still open opens the phase, so the close re-runs the
+        # Do-now gate over them; no deferral wording or worklog path need appear in its transcript.
+        path = transcript(self.repo, {"file_path": "Wizard/Wizard.cs"})
+        ctx = cp.Ctx(self.repo, SID, path)
+        ctx._changed = ([], None)
+        ctx._own = 3
+        row = cp.evaluate(["worklog"], ctx)["worklog"]
+        self.assertIs(row["value"], True)
+        self.assertEqual(row["basis"]["own_open"], 3)
+        ctx = cp.Ctx(self.repo, SID, path)
+        ctx._changed = ([], None)
+        ctx._own = 0
+        self.assertIs(cp.evaluate(["worklog"], ctx)["worklog"]["value"], False)
+
     def test_worklog_sweep_ignores_owner_quotes_and_sidechains(self):
         path = transcript(self.repo, {"file_path": "Wizard/Wizard.cs"})
         for rec in ({"type": "user", "message": {"content": "Please defer this."}},

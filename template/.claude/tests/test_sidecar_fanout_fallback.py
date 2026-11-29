@@ -29,7 +29,7 @@ DATA = {
     },
     'models': [{'transport': 'anthropic', 'id': 'host-exec-1', 'alias': 'h-exec', 'roles': ['executor']}],
 }
-JOB = {'label': 'fb', 'alias': 'h-exec', 'promptFile': str(PROMPT), 'kind': 'lens'}
+JOB = {'label': 'fb', 'alias': 'h-exec', 'promptFile': str(PROMPT), 'kind': 'scout'}
 
 
 def rooms(table):

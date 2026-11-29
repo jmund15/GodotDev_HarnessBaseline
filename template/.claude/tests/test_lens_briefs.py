@@ -125,6 +125,23 @@ def job_tier_checks():
           tiers.get("seat-b") == "fanout", repr(tiers))
 
 
+def line_count_checks():
+    """A must-read entry counts to the file's last line with content: a seat whose last read stops one line
+    short (an offset taken as lines to skip) has read nothing a trailing blank or closing-bracket line holds."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cases = (("a final newline", "a\nb\n", 2), ("an unterminated last line", "a\nb", 2),
+                 ("a trailing blank line", "a\nb\n\n", 2), ("a closing bracket alone", "[\n  1,\n]\n", 2),
+                 ("closing brackets and blanks", "{\n  \"a\": [1]\n  }\n}\n  \n", 2),
+                 ("a closing bracket on a content line counts", "a\nb]\n", 2),
+                 ("no content at all", "\n]\n", 0), ("an empty file", "", 0))
+        for name, text, want in cases:
+            path = root / "f.txt"
+            path.write_bytes(text.encode("utf-8"))
+            got = lens_briefs.line_count(str(path))
+            check(f"line_count: {name} counts {want}", got == want, f"got {got}")
+
+
 def packet_view_checks():
     """A frozen session-audit packet's per-mandate views are a seat's must-read list, each artifact once."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -550,6 +567,7 @@ def main():
           "no such lens: no-such-key" in outcome, outcome)
     companion_checks()
     job_tier_checks()
+    line_count_checks()
     packet_view_checks()
     packet_seat_checks()
     packet_placeholder_defaults()

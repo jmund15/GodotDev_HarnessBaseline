@@ -141,10 +141,15 @@ class MachineSlots(unittest.TestCase):
             broker.stderr.close()
 
     def test_a_lock_a_bare_pid_wrote_still_names_its_holder(self):
-        # A lock an older runner holds carries the pid alone; the notice still prints it.
+        # A lock an older runner HOLDS carries the pid alone; the notice still prints it. The holder must be live:
+        # a lock file no process holds is reclaimed by the probe, so naming its note would name a holder that is gone.
         os.makedirs(self.folder, exist_ok=True)
-        (Path(self.folder) / 'slot-1.lock').write_text('424242', encoding='ascii')
-        self.assertEqual(slots._holders(self.folder, []), '; held by pid 424242 (1)')
+        held = slots._file_lock.acquire(str(Path(self.folder) / 'slot-1.lock'), 0, '424242')
+        self.assertIsNotNone(held, 'the fixture holds the lock it writes')
+        try:
+            self.assertEqual(slots._holders(self.folder, []), '; held by pid 424242 (1)')
+        finally:
+            slots._file_lock.release(held)
 
     def _run_named(self, *argv):
         bin_dir = Path(self.tmp.name) / 'bin'
@@ -171,6 +176,19 @@ class MachineSlots(unittest.TestCase):
         out = self._run_named('no_such_tool_xyz')
         self.assertEqual(out.returncode, 2)
         self.assertIn('no_such_tool_xyz', out.stderr)
+        self.assertNotIn('Traceback', out.stderr)
+
+    def test_run_reports_a_command_the_os_refuses_to_spawn_and_exits_2(self):
+        # A path with a separator resolves without a PATH lookup, so a file the OS will not execute reaches the
+        # spawn: that OSError is a named failure with the run path's exit 2, never a traceback.
+        bad = Path(self.tmp.name) / 'not-a-program.txt'
+        bad.write_text('plain text', encoding='utf-8')
+        env = dict(os.environ, HARNESS_SLOT_DIR=self.folder, HARNESS_MACHINE_SLOTS='2')
+        env.pop('HARNESS_SLOT_BUDGET', None)
+        out = subprocess.run([sys.executable, str(TOOLS / 'machine_slots.py'), 'run', '--', str(bad)],
+                             capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+        self.assertIn('not-a-program.txt', out.stderr)
         self.assertNotIn('Traceback', out.stderr)
 
     def test_run_passes_a_proof_runner_through_without_a_lane(self):
@@ -842,6 +860,73 @@ class MachineSlots(unittest.TestCase):
         env = slots.proof_environment(dict(os.environ))
         done = subprocess.run([sys.executable, str(proof)], env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual((done.returncode, done.stdout), (0, 'worktree:worktree\n'), done.stderr)
+
+    def _lane_holder(self):
+        """A real lane holder in another process (`machine_slots.py run`), on the planted pool."""
+        proc = subprocess.Popen([sys.executable, str(TOOLS / 'machine_slots.py'), 'run', '--', sys.executable, '-c',
+                                 'import time; time.sleep(20)'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def stop():
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=60)
+        self.addCleanup(stop)
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            rows = slots.lane_holders()
+            if rows:
+                return proc, rows
+            if proc.poll() is not None:
+                self.fail('the planted lane holder exited with %r' % (proc.returncode,))
+            time.sleep(.05)
+        self.fail('the planted lane holder took no lane')
+
+    def test_lane_holders_names_a_live_holder_from_the_note_it_wrote(self):
+        proc, rows = self._lane_holder()
+        self.assertEqual([r['pid'] for r in rows], [proc.pid], 'the note names the holder process, and only it')
+        self.assertIn('machine_slots.py', rows[0]['command'])
+        self.assertTrue(rows[0]['checkout'], 'the note carries the checkout the holder runs in')
+        self.assertGreaterEqual(rows[0]['heldSeconds'], 0)
+        self.assertRegex(rows[0]['since'], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
+        self.assertNotIn(os.getpid(), [r['pid'] for r in rows], 'this process is never its own holder')
+
+    def test_a_handoff_between_the_note_snapshot_and_the_probe_never_names_the_old_holder(self):
+        """The note read and the busy probe are two observations of one lock file. A holder can release and the
+        next acquire between them; the row must bind to the holder the probe saw busy, or be omitted, never to the
+        previous holder's note."""
+        proc, _ = self._lane_holder()
+        path = str(next(Path(self.folder).glob('slot-*.lock')))
+        stale = json.dumps({'pid': 424242, 'label': 'gone', 'command': 'old holder', 'checkout': '/old'})
+        with patch.object(slots, '_lane_rows', return_value=[(path, stale, time.time() - 30)]):
+            named = slots.lane_holders()
+        self.assertNotIn(424242, [r['pid'] for r in named],
+                         'the note from before the handoff is attributed to the holder now busy')
+        self.assertEqual([r['pid'] for r in named], [proc.pid],
+                         'the row names the holder the busy probe observed')
+
+    def test_lane_holders_skips_a_note_whose_holder_died(self):
+        proc, _ = self._lane_holder()
+        notes = list(Path(self.folder).glob('slot-*.lock'))
+        self.assertTrue(notes, 'the holder left its note on the slot it took')
+        proc.kill()
+        proc.wait(timeout=60)
+        deadline = time.time() + 60
+        while time.time() < deadline and slots.lane_holders():
+            time.sleep(.05)
+        self.assertEqual(slots.lane_holders(), [], "a crashed holder's note names no holder")
+        self.assertFalse(notes[0].exists(), "the probe reclaims the crashed holder's note")
+
+    def test_the_cli_prints_holders_as_json_and_as_a_line(self):
+        proc, _ = self._lane_holder()
+        out = subprocess.run([sys.executable, str(TOOLS / 'machine_slots.py'), 'holders', '--json', '--folder', self.folder],
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rows = json.loads(out.stdout)
+        self.assertEqual([r['pid'] for r in rows], [proc.pid])
+        human = subprocess.run([sys.executable, str(TOOLS / 'machine_slots.py'), 'holders', '--folder', self.folder],
+                               capture_output=True, text=True, timeout=60)
+        self.assertEqual(human.returncode, 0, human.stderr)
+        self.assertIn('pid=%d ' % proc.pid, human.stdout)
 
     def _queued_script(self, command, env, expected='1\n'):
         held = slots.take(True)

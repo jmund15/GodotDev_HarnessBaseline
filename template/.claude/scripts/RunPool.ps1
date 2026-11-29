@@ -103,8 +103,10 @@ function Get-SuiteChildOutPath {
 function Get-SuiteChildArgv {
     param([Parameter(Mandatory)] $Unit, [Parameter(Mandatory)] [string] $ResultsRoot, [switch] $Held, [switch] $RecompilePass,
           [string] $Verbosity = 'quiet')
+    # The pool's -LockWaitMs is stamped onto the unit, so the child's window and the pool's backstop read one fact.
+    $lockWaitMs = [int64] $Unit['lockWaitMs']
     $childArgs = @('-Label', $Unit.label, '-Filter', $Unit.filter, '-TimeoutMs', [string] $Unit.timeoutMs, '-ResultsRoot', $ResultsRoot,
-              '-IgnoreEditor', '-Verbosity', $Verbosity, '-RunMode', $(if ($Unit.windowed) { 'windowed' } else { 'headless' })) + @(if ($Held) { '-HeldCheckout' }) + @(if ($RecompilePass) { '-RecompilePass' })
+              '-IgnoreEditor', '-Verbosity', $Verbosity, '-RunMode', $(if ($Unit.windowed) { 'windowed' } else { 'headless' })) + @(if ($lockWaitMs -gt 0) { @('-LockWaitMs', [string] $lockWaitMs) }) + @(if ($Held) { '-HeldCheckout' }) + @(if ($RecompilePass) { '-RecompilePass' })
     Get-RunnerArgv -Script $script:SuiteWrapperPath -Repo $script:PoolRepo -ScriptArgs $childArgs
 }
 
@@ -138,6 +140,9 @@ function ConvertFrom-WrapperOutput {
     foreach ($m in [regex]::Matches($text, '(?m)^TRX=(.+)$')) { $trx = $m.Groups[1].Value.Trim() }
     $lockWaitMs = 0
     foreach ($m in [regex]::Matches($text, '(?m)^LOCKWAIT_MS=(\d+)')) { $lockWaitMs += [int] $m.Groups[1].Value }
+    # The lock family the wrapper's LOCK_TIMEOUT line names: the one fact that says which layer a child starved behind.
+    $lock = ''
+    foreach ($m in [regex]::Matches($text, '(?m)^STATUS=LOCK_TIMEOUT\b.*?\block=(\S+)')) { $lock = $m.Groups[1].Value }
     $status =
         if ($BackstopKilled) { 'HANG' }
         elseif (-not $text.Trim()) { 'NO_OUTPUT' }
@@ -169,6 +174,7 @@ function ConvertFrom-WrapperOutput {
         failedMessages = @([regex]::Matches($text, '(?m)^FAILED_MSG=(.+)$') | ForEach-Object { $_.Groups[1].Value.Trim() })
         elapsedSec     = [math]::Round($ElapsedSec, 1)
         lockWaitMs     = $lockWaitMs
+        lock           = $lock
         outPath        = $OutPath
     }
 }
@@ -201,7 +207,10 @@ function Invoke-RunPool {
         [Parameter(Mandatory)] [string] $ResultsRoot,
         [Parameter(Mandatory)] [scriptblock] $Launch,
         [ValidateRange(1, [int]::MaxValue)] [int] $MaxParallel = 1,
-        [scriptblock] $OnPoll = $null
+        [scriptblock] $OnPoll = $null,
+        # The lock wait every child is handed, and the base of its backstop; 0 leaves each child the wrapper's own
+        # formula. The gate passes its window here rather than per unit, so one number governs the whole pool.
+        [ValidateRange(0, [int64]::MaxValue)] [int64] $LockWaitMs = 0
     )
     if (-not $PSBoundParameters.ContainsKey('MaxParallel')) { $MaxParallel = [math]::Max(1, (Get-RunPoolWidth).Count) }
     $tags = @{}
@@ -209,6 +218,10 @@ function Invoke-RunPool {
     $dirs = @{}
     foreach ($u in $Units) {
         if (-not $u.label -or $null -eq $u.timeoutMs) { throw 'Invoke-RunPool: every unit needs a label and a timeoutMs' }
+        if ($LockWaitMs -gt 0) {
+            if ($u -isnot [System.Collections.IDictionary]) { throw 'Invoke-RunPool: -LockWaitMs needs units as hashtables, so the child and the backstop read one window' }
+            $u['lockWaitMs'] = $LockWaitMs
+        }
         $t = Get-RunTag -Label $u.label
         if ($tags.ContainsKey($t)) { throw "Invoke-RunPool: units '$($tags[$t])' and '$($u.label)' derive the same run tag $t" }
         $tags[$t] = $u.label
@@ -235,7 +248,7 @@ function Invoke-RunPool {
                 $p = & $Launch $u
                 if ($p -isnot [System.Diagnostics.Process]) { throw "Invoke-RunPool: -Launch returned no process for '$($u.label)'" }
                 $running.Add([pscustomobject] @{ Unit = $u; Proc = $p; Sw = [System.Diagnostics.Stopwatch]::StartNew()
-                                                 BackstopMs = (Get-SuiteRunBounds -TimeoutMs $u.timeoutMs).LifetimeMs + $script:PoolBackstopTailMs })
+                                                 BackstopMs = (Get-SuiteRunBounds -TimeoutMs $u.timeoutMs -LockWaitMs $LockWaitMs).LifetimeMs + $script:PoolBackstopTailMs })
             }
             Start-Sleep -Milliseconds $script:PoolPollMs
             if ($OnPoll) { & $OnPoll }

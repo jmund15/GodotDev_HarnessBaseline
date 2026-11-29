@@ -48,7 +48,7 @@ def fold_prompt(task, records):
         fc.parse_subject_spec = lambda spec: subject
         fc.route = lambda rows, subjects: ({"F1": 0}, [], [])
         fc.independent_verdicts = lambda rows, subjects, out: (root / "verdicts.json", root / "verdicts.json")
-        sidecar_fanout.plan_job = lambda spec, data, out_dir, authorize, stage=None: {}
+        sidecar_fanout.plan_job = lambda spec, data, out_dir, authorize, stage=None, prefer=None: {}
         sidecar_fanout.add_concurrency_guard = lambda planned, jobs, max_parallel, out_dir: []
         sidecar_fanout.fold_probe = lambda args, seats=(), data=None: {}
         sidecar_fanout.print_plan = lambda planned, max_parallel: None

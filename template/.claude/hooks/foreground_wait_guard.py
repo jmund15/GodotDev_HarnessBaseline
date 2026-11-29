@@ -127,8 +127,10 @@ _LOOP_SLEEP = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
-# A heredoc body is stdin for the program before `<<`; only a shell runs it as code.
-_HEREDOC = re.compile(r"(?P<head>[^\n]*?)<<-?\s*(?P<q>['\"]?)(?P<tag>\w+)(?P=q)[^\n]*\n(?P<body>.*?)^[ \t]*(?P=tag)[ \t]*$",
+# A heredoc body is stdin for the program before `<<`; only a shell runs it as code. The head is anchored at a
+# line start: unanchored, the lazy `[^\n]*?` head is tried at every offset and rescans the rest of its line each
+# time, which is quadratic on a long line; anchored, each line start is tried once, so the scan is linear.
+_HEREDOC = re.compile(r"^(?P<head>[^\n]*?)<<-?\s*(?P<q>['\"]?)(?P<tag>\w+)(?P=q)[^\n]*\n(?P<body>.*?)^[ \t]*(?P=tag)[ \t]*$",
                       re.DOTALL | re.MULTILINE)
 _SHELL_WORDS = frozenset(("bash", "sh", "zsh", "dash", "pwsh", "powershell", "su", "flock", "script"))
 # A quoted `-c`/`-e`/`-p` program is code for the program before it; only a shell runs it as shell code.
@@ -296,7 +298,14 @@ def shell_code(command):
         if m.group("prog").replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe") in _SHELL_WORDS:
             return m.group(0)
         return m.group("head") + '""'
-    return _INLINE_PROGRAM.sub(blank_inline, _HEREDOC.sub(blank, str(command or "")))
+    text = str(command or "")
+    # `_HEREDOC` is linear at every command length (its head is anchored at a line start). `_INLINE_PROGRAM` runs
+    # only where an inline program can be: a quoted body and a `-c`/`-e`/`-p` word. Their absence leaves the text
+    # unchanged either way.
+    text = _HEREDOC.sub(blank, text)
+    if ('"' in text or "'" in text) and any(flag in text for flag in ("-c", "-e", "-p")):
+        text = _INLINE_PROGRAM.sub(blank_inline, text)
+    return text
 
 
 _QUOTED = re.compile(r"\"(?:\\.|[^\"\\])*\"|'[^']*'")
@@ -531,8 +540,7 @@ def _selected_proofs(parsed):
                for p in paths]
     if not touched:
         return []
-    catalog = _catalog()
-    return [os.path.basename(p) for p in catalog.Catalog.open(catalog.View.worktree(root)).select(touched).proofs]
+    return [os.path.basename(p) for p in _runner().select_for(root, touched)]
 
 
 def _catalog():

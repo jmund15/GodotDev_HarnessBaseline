@@ -27,6 +27,7 @@ import subprocess
 import time
 from pathlib import Path
 
+import _file_lock
 from _git_run import run as git_run
 
 
@@ -180,6 +181,8 @@ def godot_docs_cache_issue(root: Path) -> str | None:
 
 # Each of the import and build steps gets this long; the loader's hook registration allows 600 s in all.
 STEP_TIMEOUT_S = 120
+# A second session start waits this long for the first import, then reports it rather than start another engine.
+IMPORT_LOCK_WAIT_S = 5
 
 
 def _outran(step: str) -> str:
@@ -187,28 +190,52 @@ def _outran(step: str) -> str:
     return f"UNKNOWN: {step} did not finish in {STEP_TIMEOUT_S} s; run it in the background and read its result"
 
 
+def _imported_present(imported_dir: Path) -> bool:
+    return imported_dir.exists() and any(imported_dir.iterdir())
+
+
+def _import_lock_path(root: Path) -> Path:
+    """The lock one session start holds while it imports this checkout. It lives outside `.godot` so a resave can
+    never touch it, and its holder's open handle is the liveness proof, so a crashed import blocks no later start."""
+    return root / ".claude" / ".cache" / "import_cache.lock"
+
+
 def setup_import_cache(root: Path) -> str:
-    """Report cache presence; regenerate only when absent, without hiding failed imports."""
+    """Report cache presence; regenerate only when absent, without hiding failed imports. One import per
+    checkout: a lock (whose holder's open handle the OS closes on exit, so a crash leaves it free) makes a second
+    session start report the running import instead of starting a second engine over the same files."""
     imported_dir = root / ".godot" / "imported"
     try:
-        if imported_dir.exists() and any(imported_dir.iterdir()):
+        if _imported_present(imported_dir):
             return "PRESENT (not revalidated)"
         godot_bin = get_godot_bin()
         if not godot_bin:
             return "SKIPPED (godot binary not found)"
-        from runpy import run_path
-        resolve = run_path(str(Path(__file__).resolve().parents[1] / 'scripts/engine_userdata.py'))['isolation']
-        values = resolve(root)
-        result = subprocess.run(
-            [godot_bin, "--headless", "--path", str(root), "--import", "--quit"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=STEP_TIMEOUT_S, cwd=str(root),
-            env=dict(os.environ, **values), stdin=subprocess.DEVNULL
-        )
-        if result.returncode != 0:
-            return f"FAILED: import exit {result.returncode} (partial resources are not success; USERDIR={values['USERDIR']})"
-        if imported_dir.exists() and any(imported_dir.iterdir()):
-            return f"FIXED (regenerated; USERDIR={values['USERDIR']})"
-        return f"FAILED: import returned success but produced no imported resources (USERDIR={values['USERDIR']})"
+        lock = _file_lock.acquire(str(_import_lock_path(root)), IMPORT_LOCK_WAIT_S,
+                                  "session start %d importing" % os.getpid())
+        if lock is None:
+            # A held lock means another start is importing; a lock that could not be created at all falls back to
+            # today's unlocked import rather than never regenerating the cache.
+            if _import_lock_path(root).exists():
+                return "IN PROGRESS (another session start is importing this checkout)"
+        try:
+            if _imported_present(imported_dir):
+                return "PRESENT (imported by another session start)"
+            from runpy import run_path
+            resolve = run_path(str(Path(__file__).resolve().parents[1] / 'scripts/engine_userdata.py'))['isolation']
+            values = resolve(root)
+            result = subprocess.run(
+                [godot_bin, "--headless", "--path", str(root), "--import", "--quit"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=STEP_TIMEOUT_S,
+                cwd=str(root), env=dict(os.environ, **values), stdin=subprocess.DEVNULL
+            )
+            if result.returncode != 0:
+                return f"FAILED: import exit {result.returncode} (partial resources are not success; USERDIR={values['USERDIR']})"
+            if _imported_present(imported_dir):
+                return f"FIXED (regenerated; USERDIR={values['USERDIR']})"
+            return f"FAILED: import returned success but produced no imported resources (USERDIR={values['USERDIR']})"
+        finally:
+            _file_lock.release(lock)
     except subprocess.TimeoutExpired:
         return _outran("import")
     except Exception as error:

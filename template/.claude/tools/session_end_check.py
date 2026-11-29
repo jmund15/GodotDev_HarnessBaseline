@@ -559,13 +559,17 @@ def shared_artifact_lines(repo, changed, reason=None, runner=None):
 
 def worklog_session_lines(sid, repo):
     """The open worklog items `sid` added (`worklog.session_additions`): a count line, then one line per item
-    with its Context. A worklog that cannot be read reads unknown and names why."""
+    with its Context, after any item line the parse cannot read (`worklog.unparsed_items`). A worklog that
+    cannot be read reads unknown and names why."""
     try:
         text = worklog.read_text(str(worklog.vault_todo(repo) / worklog.WORKLOG_NAME))
     except (OSError, ValueError) as error:
         return ['worklog items this session added: unknown (%s)' % error]
+    unread = worklog.unparsed_items(text.split("\n"))
     items = worklog.session_additions(text, sid)
-    return ['worklog items this session added (open): %d' % len(items)] + \
+    return (['worklog item lines the parse cannot read: %d' % len(unread)]
+            + ['  - line %d: %s' % (number, line) for number, line in unread] if unread else []) + \
+        ['worklog items this session added (open): %d' % len(items)] + \
         ['  - %s — %s' % (title, context) for title, context in items]
 
 

@@ -1118,8 +1118,7 @@ class TwoPassPromptEmissionTests(unittest.TestCase):
     def test_isolated_shared_state_hooks_write_nothing_outside_temp_dirs(self):
         """Runs the REAL shell_census.py from this repo against the real settings.json, and proves the
         real shared paths it would otherwise touch are untouched: ~/.claude/.routing_state (the
-        _hook_state.py default HARNESS_HOOK_STATE_DIR) and this project's real `.claude/.cache`
-        (shell_census.py's cache file when CLAUDE_PROJECT_DIR is not overridden). The isolation set is
+        _hook_state.py default HARNESS_HOOK_STATE_DIR). The isolation set is
         seeded here: no hook this tree registers needs it (the dispatcher's chain is not shared-state),
         so the case plants the member and the set together."""
         # Targeted files, not whole-directory listings: this repo runs
@@ -1129,17 +1128,14 @@ class TwoPassPromptEmissionTests(unittest.TestCase):
         # diff is flaky under real concurrency. The exact file an unisolated
         # run WOULD produce is deterministic instead: `_hook_state.py`
         # derives `<session_id[:8]>.json` from `build_payloads`'s fixed
-        # synthetic session id ("census0001" -> "census00.json"), and
-        # `shell_census.py` always writes `.claude/.cache/shell-census.json`
-        # under CLAUDE_PROJECT_DIR. Neither must exist/change if isolation held.
+        # synthetic session id ("census0001" -> "census00.json"); it must not
+        # exist if isolation held.
         real_state_file = Path(os.path.expanduser("~/.claude/.routing_state")) / "census00.json"
-        real_cache_file = lc.DEFAULT_ROOT / ".cache" / "shell-census.json"
 
         def snapshot(f: Path):
             return f.stat().st_mtime if f.exists() else None
 
         before_state = snapshot(real_state_file)
-        before_cache = snapshot(real_cache_file)
 
         settings = _settings_probe.settings(lc.DEFAULT_ROOT)
         # The shared input registers the prompt dispatcher; this plant adds a direct registration of
@@ -1156,11 +1152,8 @@ class TwoPassPromptEmissionTests(unittest.TestCase):
             lc.ISOLATED_SHARED_STATE_HOOKS.update(saved)
 
         after_state = snapshot(real_state_file)
-        after_cache = snapshot(real_cache_file)
 
         self.assertIsNone(after_state, "isolation failed: real ~/.claude/.routing_state/census00.json was written")
-        self.assertEqual(before_cache, after_cache,
-                         "isolation failed: real .claude/.cache/shell-census.json changed")
 
         isolated_names = {r["hook"] for r in rows if r.get("isolated")}
         self.assertIn("shell_census.py", isolated_names)
