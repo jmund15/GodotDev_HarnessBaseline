@@ -19,6 +19,9 @@ RUN = ("$r = Invoke-StaticGuards -Repo $env:PROOF_TMP -Hooks (Join-Path $env:PRO
        "if ($r.Unavailable -or $r.Blocked.Count -gt 0) { exit 3 }")
 
 
+PASSING = "def main():\n    return 0\n"
+
+
 def main(tmp):
     batch = Cases()
     number = 0
@@ -58,6 +61,50 @@ def main(tmp):
         check("every guard receives the target as --repo", rc == 0 and out.count("=OK") == 6, f"rc={rc} {out!r}")
     case(lambda name: "(0 if __import__('sys').argv[1:3] == ['--repo', __import__('os').environ['PROOF_TMP']] else 4)", RUN, targeted)
 
+    def source_case(code_for, verify, body=RUN):
+        """A repo whose guards are whole modules (`code_for` returns each one's source, None leaves it out)."""
+        nonlocal number
+        number += 1
+        repo = os.path.join(tmp, f"repo{number}")
+        hooks = os.path.join(repo, "hooks")
+        os.makedirs(hooks)
+        for name in GUARDS:
+            code = code_for(name)
+            if code is not None:
+                with open(os.path.join(hooks, name), "w", encoding="utf-8", newline="\n") as f:
+                    f.write(code)
+        batch.add(body, verify, {"PROOF_TMP": repo, "PROOF_PY": sys.executable})
+
+    # The eight guards are independent processes reading one tree, so the set costs its slowest guard: two guards that
+    # each wait for the other's marker both finish only when they run at once.
+    def rendezvous(mine, theirs):
+        return ("import os, sys, time\n"
+                "def main():\n"
+                "    d = sys.argv[2]\n"
+                "    open(os.path.join(d, '%s'), 'w').close()\n"
+                "    end = time.time() + 6\n"
+                "    while time.time() < end:\n"
+                "        if os.path.exists(os.path.join(d, '%s')):\n"
+                "            return 0\n"
+                "        time.sleep(0.02)\n"
+                "    return 7\n" % (mine, theirs))
+    source_case(lambda name: rendezvous("a.done", "b.done") if name == "tres_nullstrip_guard.py"
+                else rendezvous("b.done", "a.done") if name == "tool_cascade_audit.py" else PASSING,
+                lambda rc, out, _: check("the guards run at once: two guards each waiting for the other's marker both pass",
+                                         rc == 0 and out.count("=OK") == 6, f"rc={rc} {out!r}"))
+
+    # A guard's own stdout and stderr still reach its detail line, one block per failed guard.
+    LOUD = ("def main():\n"
+            "    print('guard-stdout-line')\n"
+            "    print('REFCOUNT_GUARD_FINDING', file=__import__('sys').stderr)\n"
+            "    return 1\n")
+    details = ("$r = Invoke-StaticGuards -Repo $env:PROOF_TMP -Hooks (Join-Path $env:PROOF_TMP 'hooks') -Py $env:PROOF_PY; "
+               "($r.Details -join \"`n\"); if ($r.Blocked.Count -eq 0) { exit 3 }")
+    source_case(lambda name: LOUD if name == "refcounted_free_guard.py" else PASSING,
+                lambda rc, out, _: check("a failing guard's own stdout and stderr reach its detail, once",
+                                         rc == 0 and "## Guard refcount_free (exit 1)" in out and out.count("guard-stdout-line") == 1
+                                         and out.count("REFCOUNT_GUARD_FINDING") == 1, f"rc={rc} {out!r}"), details)
+
     # The gate's own domain map is the full gate's check: a scope run leaves it out, the full gate runs it.
     results = ("$r = Invoke-StaticGuards -Repo $env:PROOF_TMP -Hooks (Join-Path $env:PROOF_TMP 'hooks') "
                "-Py $env:PROOF_PY%s; \"results=$($r.Results -join ',')\"")
@@ -67,6 +114,18 @@ def main(tmp):
     case(lambda name: 0, results % "", scope_run, domain_map=True)
     case(lambda name: 0, results % " -FullGate", lambda rc, out, _: check("the full gate runs the domain map check", "domain_map=" in out, f"rc={rc} {out!r}"),
          domain_map=True)
+
+    # A checkout or hook folder with a space in its path: Start-Process joins its argument list with spaces and quotes
+    # nothing, so an unquoted path splits into extra argv entries and the runner's `script, target = sys.argv[1:]`
+    # fails every guard. This machine's user profile and a second checkout both hold such a path.
+    spaced_repo = os.path.join(tmp, "repo with space")
+    os.makedirs(os.path.join(spaced_repo, "hooks"))
+    for name in GUARDS:
+        with open(os.path.join(spaced_repo, "hooks", name), "w", encoding="utf-8", newline="\n") as f:
+            f.write(PASSING)
+    batch.add(RUN, lambda rc, out, _: check("a path with a space reaches every guard intact",
+                                            rc == 0 and out.count("=OK") == 6, f"rc={rc} {out!r}"),
+              {"PROOF_TMP": spaced_repo, "PROOF_PY": sys.executable})
     batch.run(tmp, TOOL)
 
 

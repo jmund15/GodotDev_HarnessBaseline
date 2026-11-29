@@ -32,7 +32,7 @@ def test_a_compaction_clears_every_skill_and_the_ladder_markers(hs):
     _armed(hs, "keep0001", "orchestration", "instruction_quality")
     assert hs.clear_compaction_keys("keep0001") is True
     state = hs.read_json_salvage(hs.state_path("keep0001"))
-    assert hs.ladder_loads(state) == {} and hs.ladder_slice_tiers("keep0001") == []
+    assert hs.ladder_loads(state) == {}
     assert not {hs.LADDER_READY_KEY, hs.LADDER_SLICE_KEY, hs.LADDER_DIGEST_KEY} & set(state)
     assert not hs.skill_in_context("keep0001", "orchestration")
     assert not hs.skill_in_context("keep0001", "instruction_quality")

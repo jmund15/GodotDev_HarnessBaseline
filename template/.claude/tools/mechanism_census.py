@@ -359,6 +359,22 @@ def tree_files(repo, ref):
     return git(repo, "ls-tree", "-r", "--name-only", ref, "--", ".claude").splitlines()
 
 
+def tool_references(repo, tool_files):
+    """{tool path: the tracked files naming its basename, outside `.claude/tests/` and itself}, from one
+    `git grep` over every name: a match is printed as `<path>:<name>`, so the name buckets the hit."""
+    args = ["grep", "-o", "-F", "--no-line-number", "--no-column"]
+    for path in tool_files:
+        args += ["-e", os.path.basename(path)]
+    args += ["--", ".claude", ".github", "CLAUDE.md"]
+    hits = collections.defaultdict(set)
+    for line in git(repo, *args).splitlines():
+        path, sep, name = line.rpartition(":")
+        if sep and path and not path.startswith(".claude/tests/"):
+            hits[name].add(path)
+    return {path: [x for x in sorted(hits.get(os.path.basename(path), ())) if x != path]
+            for path in tool_files}
+
+
 def list_items(files, prefix, pattern):
     return [f for f in files if f.startswith(prefix + "/") and pattern.search(f)]
 
@@ -704,11 +720,11 @@ def build(args):
                           "fixCommits": len(fx), "fixes": fx})
 
     tool_rows = []
+    tool_refs = tool_references(repo, tool_files)
     for path in tool_files:
         name = os.path.basename(path)
         stem = re.sub(r"\.\w+$", "", name)
-        refs = [x for x in git(repo, "grep", "-l", "-F", name, "--", ".claude", ".github", "CLAUDE.md").split()
-                if x != path and not x.startswith(".claude/tests/")]
+        refs = tool_refs[path]
         own_proofs = [p for p in proof_names if p.startswith("test_" + stem) or p.startswith(stem + "_test")]
         fx = fixes_for(path)
         tool_rows.append({"name": name, "path": path, "kind": "script" if "/scripts/" in path else "tool",
@@ -929,13 +945,47 @@ def load_rulings(path):
     return latest
 
 
+def commits_since(repo, rulings):
+    """item -> ["<hash> <subject>", ...] newest first: the commits since the item's ruling date that touched it or a
+    name it had before a rename. One `git log` over the oldest ruling date serves every item, because one
+    `log --follow` per item cost seconds each on this history and a single timeout ended the census."""
+    if not rulings:
+        return {}
+    text = git(repo, "log", "--since=%s" % min(rulings.values()), "-M", "--name-status",
+               "--format=%x1e%h %cs %s", "--", ".claude")
+    names = {item: {item} for item in rulings}
+    found = {item: [] for item in rulings}
+    for block in text.split("\x1e")[1:]:
+        lines = [line for line in block.splitlines() if line.strip()]
+        if not lines:
+            continue
+        sha, day, subject = (lines[0].split(" ", 2) + ["", ""])[:3]
+        touched = []
+        for line in lines[1:]:
+            parts = line.split("\t")
+            touched.append((parts[0][:1], parts[1:]))
+        for item, since in rulings.items():
+            if day < since[:10]:
+                continue
+            hit = False
+            for status, paths in touched:
+                if names[item] & set(paths):
+                    hit = True
+                    if status == "R" and len(paths) == 2 and paths[1] in names[item]:
+                        names[item].add(paths[0])
+            if hit:
+                found[item].append("%s %s" % (sha, subject))
+    return found
+
+
 def changed_since_rulings(repo, args, now, flaky_rows, deny_by_hook, events):
     out = []
-    for item, since in sorted(load_rulings(args.rulings or os.path.join(repo, ".claude",
-                                                                        "census_reviews.jsonl")).items()):
+    rulings = load_rulings(args.rulings or os.path.join(repo, ".claude", "census_reviews.jsonl"))
+    history = commits_since(repo, rulings)
+    for item, since in sorted(rulings.items()):
         when = _parse_ts(since) or now
         base = os.path.basename(item)
-        commits = git(repo, "log", "--follow", "--since=%s" % since, "--format=%h %s", "--", item).splitlines()
+        commits = history[item]
         reds = sum(1 for ts, _head, st, _mode in events.get(base, []) if st == "fail" and ts >= when.timestamp())
         flaky = sum(1 for row in flaky_rows
                     if row.get("proof") == base and float(row.get("ts") or 0) >= when.timestamp())

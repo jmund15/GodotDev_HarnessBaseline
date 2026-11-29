@@ -1001,6 +1001,97 @@ def test_text_edited_after_the_close_does_not_unverify_the_closes_claims():
     assert audit['counts']['UNVERIFIED'] == 0, audit['counts']
 
 
+def foldless_close_run(*, edited=True):
+    """A review close with no fold: its check verified one quote and stored the blob it read. The owner's hand edit
+    after the close leaves a file whose quote is gone, and the audit must still read the bytes the close checked."""
+    root = Path(tempfile.mkdtemp(prefix='close_foldless_'))
+    _git_fixture.init_repo(root)
+    rel = '.claude/area/probe.md'
+    target = root / rel
+    target.parent.mkdir(parents=True)
+    target.write_text('first line\n' + QUOTE + '\n', encoding='utf-8', newline='\n')
+    rows = [{'id': 'F1', 'evidence': [{'file': rel + ':2', 'quote': QUOTE}]}]
+    checked = verify_claims.check_claims(rows, root=str(root))
+    assert checked['counts']['VERIFIED'] == 1, checked
+    verify_claims.store_blobs(checked)
+    findings = root / 'findings.json'
+    findings.write_text(json.dumps({'findings': rows}), encoding='utf-8')
+    report = dict(checked, source=['--findings', str(findings)], mode='review')
+    claims = {'claims': [dict(rows[0], verdict='VERIFIED', confidence='verified')],
+              'verification': {'status': 'pass', 'counts': {'VERIFIED': 1, 'UNVERIFIED': 0, 'UNCHECKED': 0},
+                               'verdicts': {'F1': 'VERIFIED'}}}
+    e, run_dir = plant_review_run('review_fanout', 'wf_close-no-fold', args={'root': str(root)},
+                                  result=claims, report=report)
+    (run_dir / 'review_close.json').write_text(json.dumps(claims), encoding='utf-8')
+    if edited:
+        target.write_text('first line\nrewritten by hand\n', encoding='utf-8', newline='\n')
+    return e, run_dir, root
+
+
+def test_a_foldless_close_replays_the_blobs_it_stored():
+    e, run_dir, root = foldless_close_run()
+    e.run(stop_in(root), '--complete')
+    audit = json.loads((run_dir / 'verification_audit.json').read_text())
+    assert audit['verdicts']['F1']['verdict'] == 'VERIFIED', (audit['verdicts']['F1'], audit['errors'])
+    assert audit['counts']['UNVERIFIED'] == 0, (audit['counts'], audit['errors'])
+
+
+def sidecar_close_run(*, edited=True):
+    """A sidecar close whose check verified one quoted line and stored the blob it read, its report keyed by source
+    key as `sidecar_completion.publish` writes it. The owner's hand edit after the close leaves the quote gone, and
+    the audit must still read the bytes the close checked."""
+    root = Path(tempfile.mkdtemp(prefix='close_sidecar_'))
+    _git_fixture.init_repo(root)
+    rel = '.claude/area/probe.md'
+    target = root / rel
+    target.parent.mkdir(parents=True)
+    target.write_text('first line\n' + QUOTE + '\n', encoding='utf-8', newline='\n')
+    key = 'seat#0'
+    checked = verify_claims.check_claims(
+        [{'id': key, 'sourceKey': key, 'lens': 'seat', 'index': 0,
+          'evidence': [{'file': str(target) + ':2', 'quote': QUOTE}]}], root=str(root))
+    assert checked['counts']['VERIFIED'] == 1, checked
+    verify_claims.store_blobs(checked)
+    e = Env()
+    record = Path(e.root) / 'seat.record.json'
+    report = Path(str(record) + '.post_check.json')
+    report.write_text(json.dumps(checked), encoding='utf-8')
+    e.run(bash_payload(f'bash .claude/scripts/anthropic_sidecar.sh -l seat -R "{record}"'), '--launch')
+    record.write_text('{}')
+    Path(str(record) + '.exit').write_text('0')
+    row = dict(id=key, sourceKey=key, lens='seat', index=0, claim='the file holds the quote',
+               evidence=[{'file': str(target) + ':2', 'quote': QUOTE}], verdict='VERIFIED', confidence='verified')
+    Path(str(record) + '.claims.json').write_text(json.dumps({
+        'claims': [row],
+        'verification': {'status': 'pass', 'counts': checked['counts'], 'verdicts': {key: 'VERIFIED'},
+                         'report': str(report)}}), encoding='utf-8')
+    if edited:
+        target.write_text('first line\nrewritten by hand\n', encoding='utf-8', newline='\n')
+    return e
+
+
+def test_a_sidecar_close_replays_the_blobs_it_stored():
+    e = sidecar_close_run()
+    e.run(stop_payload(), '--complete')
+    audit = json.loads(Path(str(Path(e.root) / 'seat.record.json') + '.verification_audit.json').read_text())
+    assert audit['verdicts']['seat#0']['verdict'] == 'VERIFIED', (audit['verdicts'], audit['errors'])
+    assert audit['counts']['UNVERIFIED'] == 0, (audit['counts'], audit['errors'])
+
+
+def test_a_close_blob_the_store_lacks_falls_back_to_the_file():
+    """An older close, or one whose object store lost the blob, still audits the file on disk."""
+    e, run_dir, root = foldless_close_run()
+    report_path = Path(e.root) / 'in-run.json'
+    report = json.loads(report_path.read_text())
+    for entry in report['verdicts'].values():
+        for item in entry['items']:
+            item['blobHash'] = '0' * 40
+    report_path.write_text(json.dumps(report), encoding='utf-8')
+    e.run(stop_in(root), '--complete')
+    audit = json.loads((run_dir / 'verification_audit.json').read_text())
+    assert audit['counts']['UNVERIFIED'] == 1, audit['counts']
+
+
 def measure():
     samples = []
     for _ in range(12):

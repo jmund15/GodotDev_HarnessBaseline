@@ -31,7 +31,8 @@
   BATCH <n>/<N> label=... status=GREEN|HANG|RED|LOCKED|SILENT_SKIP|<incomplete> passed=P failed=F elapsed=Ss
                                (<incomplete>: NO_OUTPUT|NO_TRX|BAD_TRX|EDITOR_OPEN, RunPool.ps1; elapsed is the child's wall)
   RETRY <n>/<N> label=... prior=HANG|SILENT_SKIP|NO_TRX
-  RETRY_ONLY_IGNORED reason=no-state|no-digest|digest-mismatch  (-RetryOnly kept no prior green)
+  RETRY_ONLY_IGNORED reason=no-state|no-digest|digest-mismatch|no-gate-identity|gate-identity-mismatch
+                               (-RetryOnly kept no prior green)
   FAILED_TEST=<fqn>            (passed through from the wrapper on red batches)
   FAILED_MSG=<fqn> :: <first message line>  (passed through beside its FAILED_TEST=)
   TRX_DIR=<dir>                (this run's dir, TestResults/runs/<RunId>: one <label>/<label>.trx per batch)
@@ -56,12 +57,14 @@
 
 .MANIFEST
   Tests/integration_batch_durations.json maps unit segment -> measured test-duration
-  seconds (from TRX), plus batch_wall: label -> { wall, consecutive_failures } (schema v3;
-  v2 scalar entries load fine). wall is the measured end-to-end WORK wall per batch (wall
-  minus lock-wait — a contended measurement never inflates the reservation). The counter
-  increments on HANG/SILENT_SKIP, resets on GREEN, and persists on every exit
-  path — it is the diagnosis trigger's "continuously hanging" ledger. RED
-  (adjudicated) and LOCKED (machine contention) never count. Committed like
+  seconds (from TRX), plus batch_wall: label -> { wall, testSec, mode, at } and
+  failure_counters: segment -> count (schema v4; v3 and v2 entries load fine). wall is the
+  measured end-to-end WORK wall per batch (wall minus lock-wait — a contended measurement
+  never inflates the reservation), testSec is the plan's expected seconds for the batch and
+  mode is headless or windowed. A counter is per segment: it increments on HANG/SILENT_SKIP,
+  resets on a completed verdict (GREEN or RED), and persists on every exit path — it is the
+  diagnosis trigger's "continuously hanging" ledger, and a repack does not reset it. LOCKED
+  (machine contention) and an incomplete result carry no evidence, so they never count. Committed like
   regression_baseline.json; auto-rewritten by any run that measures a GREEN batch. Unknown units
   default to 3s. Bootstrap without running tests:
     pwsh -File run_integration_batched.ps1 -BootstrapFromTrx TestResults/test-result.trx
@@ -161,8 +164,15 @@ if ($DryRun) {
 
 # The gate's content digest (TreeDigest.ps1), dot-sourced in a child scope so its StrictMode stays there. -RetryOnly keeps
 # a prior green only when this equals the digest the state file was saved under; the gate saves under the same digest.
-$runDigest = & { . (Join-Path $PSScriptRoot 'TreeDigest.ps1'); (Get-TreeDigest -Repo $repo).digest }
-if ($RetryOnly) { Restore-PriorGreens -Plan $plan -StatePath $statePath -TreeDigest $runDigest }
+# The execution identity of this batcher's code is the gate identity (TreeDigest.ps1 Get-GateIdentity): a state file
+# written by other gate code is not this code's evidence, so -RetryOnly refuses it. Both runners use the same
+# function, so a gate's state file stays usable by this one and the reverse.
+$runTree = & { . (Join-Path $PSScriptRoot 'TreeDigest.ps1')
+               [pscustomobject]@{ digest = (Get-TreeDigest -Repo $repo).digest
+                                  identity = (Get-GateIdentity -Root (Split-Path $PSScriptRoot -Parent) -Repo $repo) } }
+$runDigest = $runTree.digest
+$runIdentity = $runTree.identity
+if ($RetryOnly) { Restore-PriorGreens -Plan $plan -StatePath $statePath -TreeDigest $runDigest -GateIdentity $runIdentity }
 
 # Per-batch logs are named by label, so a batch skipped this run leaves the PREVIOUS run's log in
 # place and a reader summing the log files attributes stale results to the current run. Clear the
@@ -217,7 +227,7 @@ foreach ($p in $plan) {
     $lockWaitAccumMs += $res[0].lockWaitMs
     Write-Output "BATCH $batchIdx/$($plan.Count) label=$($p.label) status=$($p.status) passed=$($p.passed) failed=$($p.failed) elapsed=$($p.elapsed)s expected=$($p.expectedSec)s"
     Write-PassThrough $res[0]
-    Save-BatchState -StatePath $statePath -Plan $plan -TargetBatchSec $TargetBatchSec -TreeDigest $runDigest
+    Save-BatchState -StatePath $statePath -Plan $plan -TargetBatchSec $TargetBatchSec -TreeDigest $runDigest -GateIdentity $runIdentity
 }
 
 # One retry pass for transient wedges and crashes (HANG / silent-skip / NO_TRX), each under its <label>_retry run dir. RED never retries.
@@ -232,7 +242,7 @@ foreach ($u in $retryUnits) {
     $lockWaitAccumMs += $res[0].lockWaitMs
     Write-Output "BATCH $retryIdx/$($retryUnits.Count) label=$($p.label) status=$($p.status) passed=$($p.passed) failed=$($p.failed)"
     Write-PassThrough $res[0]
-    Save-BatchState -StatePath $statePath -Plan $plan -TargetBatchSec $TargetBatchSec -TreeDigest $runDigest
+    Save-BatchState -StatePath $statePath -Plan $plan -TargetBatchSec $TargetBatchSec -TreeDigest $runDigest -GateIdentity $runIdentity
 }
 
 # ---------------------------------------------------------------- counters, diagnosis, verdict, manifest

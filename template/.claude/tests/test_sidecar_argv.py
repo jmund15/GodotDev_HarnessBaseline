@@ -353,9 +353,22 @@ def main():
     explore = prep({"mode": "explore", "prefix": "ex", "target": "native"})
     cases.append(("an explore prepare is the detached fan-out whatever its target says",
                   len(explore) == 1 and "--review" not in explore[0].args and "--detach" in explore[0].args))
-    cases.append(("--no-launch, the native target and delegate mode launch no fan-out",
-                  not prep({"mode": "plan-check"}, " --no-launch") and not prep({"mode": "plan-check", "target": "native"})
-                  and not prep({"mode": "delegate"})))
+    delegate = prep({"mode": "delegate"})
+    cases.append(("a delegate prepare launches the detached fan-out over the jobs.json it writes",
+                  len(delegate) == 1 and delegate[0].args[0] == prep_dir + "/out/jobs.json"
+                  and "--review" not in delegate[0].args and "--detach" in delegate[0].args))
+    cases.append(("--no-launch and the native target launch no fan-out",
+                  not prep({"mode": "plan-check"}, " --no-launch")
+                  and not prep({"mode": "plan-check", "target": "native"})))
+    after_cd = tempfile.mkdtemp().replace("\\", "/")
+    with open(after_cd + "/spec.json", "w", encoding="utf-8") as fh:
+        json.dump({"mode": "plan-check", "prefix": "pc"}, fh)
+    cd_cmd = ("cd %s && python3 .claude/tools/lens_briefs.py prepare --spec spec.json --out out"
+              % after_cd)
+    cd_calls = [c for c in sidecar_argv.launcher_invocations(cd_cmd, cwd=after_cd)
+                if c.kind == "fanout"]
+    cases.append(("a prepare after a cd reads its relative --spec and --out from the hook's cwd",
+                  len(cd_calls) == 1 and cd_calls[0].args[0] == after_cd + "/out/jobs_pc.json"))
     cases.append(("a prepare whose spec cannot be read is no recognised launch",
                   not [c for c in sidecar_argv.launcher_invocations(
                       "python3 .claude/tools/lens_briefs.py prepare --spec %s/absent.json --out %s/out" % (prep_dir, prep_dir))]))

@@ -29,6 +29,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _checkout_root  # noqa: E402
 import model_ladder_gate  # noqa: E402
 from _dispatch_pins import script_blobs  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
@@ -114,13 +115,22 @@ def brief_texts(payload: dict, notes=None) -> list:
     return texts
 
 
+def _call_root(payload):
+    """The checkout this call runs in: the harness root its `cwd` lies in, else `CLAUDE_PROJECT_DIR`, else None
+    (this checkout's). A session started in one checkout and run from another (a worktree) carries the first in
+    `CLAUDE_PROJECT_DIR`, so the commands it may run and the scripts it ships are the call's checkout's."""
+    found = _checkout_root.call_root(payload)
+    root = str(found) if found is not None else os.environ.get("CLAUDE_PROJECT_DIR")
+    return os.path.realpath(root) if root else None
+
+
 def nested_fanout_hit(payload: dict, notes=None):
     """The first nested fan-out instruction across the payload's briefs, or None.
 
-    Commands resolve against $CLAUDE_PROJECT_DIR's `.claude/commands`, else this checkout's
-    (tool_profiles._commands_dir), so a worktree session reads its own grants.
+    Commands resolve against the call checkout's `.claude/commands`, else this checkout's
+    (tool_profiles._commands_dir), so a call run from a worktree reads that worktree's grants.
     """
-    root = os.environ.get("CLAUDE_PROJECT_DIR") or None
+    root = _call_root(payload)
     for text in brief_texts(payload, notes):
         hit = tool_profiles.nested_fanout_hit(text, root)
         if hit:
@@ -141,11 +151,13 @@ OWN_EVIDENCE_REASON = (
 
 
 def own_evidence_hit(payload):
-    """The label of the first inline or uncommitted script whose schema types `evidence` itself, or None."""
+    """The label of the first inline or uncommitted script whose schema types `evidence` itself, or None. A
+    script is the call checkout's committed script when it sits under that checkout's `.claude/workflows` or
+    `.claude/scripts`, the tree the call and its scriptPath belong to."""
     path = str((payload.get("tool_input") or {}).get("scriptPath") or "")
     committed = None
     if path:
-        root = os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or REPO)
+        root = _call_root(payload) or os.path.realpath(REPO)
         full = os.path.realpath(path if os.path.isabs(path) else os.path.join(root, path))
         if full.startswith(tuple(os.path.join(root, ".claude", d) + os.sep for d in ("workflows", "scripts"))):
             committed = os.path.basename(path)

@@ -72,9 +72,9 @@ try {
         . (Join-Path $PSScriptRoot '..\scripts\StaticGuards.ps1')
         $run = Invoke-StaticGuards -Repo $root -Hooks $hooks -Py 'unused'
         Assert-True 'missing mandatory cascade stops as unavailable' ($run.Unavailable -and ($run.Results -contains 'nullstrip=UNAVAILABLE' -or $run.Results -contains 'tool_cascade=UNAVAILABLE') -and ($run.Details -join ' ') -match 'unavailable')
-        foreach ($f in @('tres_nullstrip_guard.py', 'tool_cascade_audit.py', 'tres_script_strip_guard.py', 'test_suite_gate_coverage_guard.py', 'duplicate_test_double_guard.py', 'refcounted_free_guard.py')) { Set-Content (Join-Path $hooks $f) 'fixture' }
-        function Invoke-GuardStub { $global:LASTEXITCODE=0; 'guard executed' }
-        $run = Invoke-StaticGuards -Repo $root -Hooks $hooks -Py 'Invoke-GuardStub'
+        # The guards run as parallel processes, so a present guard is a real module run by a real interpreter.
+        foreach ($f in @('tres_nullstrip_guard.py', 'tool_cascade_audit.py', 'tres_script_strip_guard.py', 'test_suite_gate_coverage_guard.py', 'duplicate_test_double_guard.py', 'refcounted_free_guard.py')) { Set-Content (Join-Path $hooks $f) "def main():`n    return 0`n" }
+        $run = Invoke-StaticGuards -Repo $root -Hooks $hooks -Py (Get-PythonCommand)
         Assert-True 'present successful mandatory guard remains OK' (-not $run.Unavailable -and $run.Blocked.Count -eq 0 -and $run.Results -contains 'tool_cascade=OK')
     }
     if ($Case -in @('advice', 'all')) {

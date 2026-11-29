@@ -41,9 +41,8 @@ Read:
 - `.claude/skills/project_subsystems/SKILL.md` and its full machine-readable registry.
 
 Validate the registry before dispatch:
-- each subsystem has `id`, `paths`, `organization`, `domain`, and `summary`;
+- each subsystem has `id`, `paths`, `organization`, and `summary`;
 - `organization` is `feature`, `layer`, `ui`, or `hybrid`;
-- `domain` is `logic`, `gameplay`, `data`, `meta`, or `framework`;
 - `conventions` supplies folder case, namespace root, framework paths, playtest paths, and reserved paths.
 
 The registry supplies both R12 ownership and the folder organization style. Do not build a second
@@ -58,7 +57,7 @@ Build a Class Symbol Manifest from anchored C# declarations. Map each class, rec
 its path and namespace. Exclude tests, generated output, third-party code, and registry framework
 roots. This lets the reference agent verify scene/resource script classes without LSP.
 
-`--quick=references` skips memory lookup and runs only the reference agent. Keep it under two minutes.
+`--quick=references` skips memory lookup and runs only the reference agent.
 
 ## 2. Dispatch
 
@@ -76,11 +75,8 @@ Write the CONTEXT block to `.claude/scratch/structure_audit_<sid8>_context.md` a
 `{{CONTEXT}}` with a line naming that file. It is each seat's must-read entry: pass it as the seat's
 `mustRead` (`agents/review_agents.md` *Seat coverage contract*).
 
-Resolve the `fanout` and `executor` roles through the current model registry. Pin model and effort on
-every job, with `mustRead: [<must-read entries>]`. Full mode uses:
-- `stra-layout-hygiene`: fanout role, low effort;
-- `stra-domain-coherence`: executor role, high effort;
-- `stra-reference-integrity`: executor role, high effort.
+Pin each job to its lens's `seat_tier` (`python3 .claude/tools/lens.py index structure_audit` lists
+them) and its effort through `orchestration` §5 *Effort*, with `mustRead: [<must-read entries>]`.
 
 Pass all jobs together to `.claude/workflows/review_fanout.js`. Quick mode passes only the reference
 job. Do not replace a denied fan-out with direct Agent calls. Verify that each requested job returned

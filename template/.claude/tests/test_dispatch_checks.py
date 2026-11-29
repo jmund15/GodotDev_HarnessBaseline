@@ -108,8 +108,9 @@ def main():
     case("hooks/_dispatch_checks.py exposes kind_tiers", callable(kind_tiers))
     ktiers = kind_tiers() if callable(kind_tiers) else {}
     case("kind_tiers reads each kind row's tier",
-         (ktiers.get("scout"), ktiers.get("lens"), ktiers.get("reviewer"), ktiers.get("author"),
-          ktiers.get("judge")) == ("fanout", "fanout", "executor", "executor", "executor"), repr(ktiers))
+         (ktiers.get("scout"), ktiers.get("reviewer"), ktiers.get("author"),
+          ktiers.get("judge")) == ("fanout", "executor", "executor", "executor"), repr(ktiers))
+    case("kind_tiers carries no row for the retired kind `lens`", "lens" not in ktiers, repr(ktiers))
     why = dc.tier_fit("g-fan", ktiers.get("judge"), "go", DATA)
     case("a kind judge job pinned to a fanout-only row is denied", isinstance(why, str) and "g-fan" in why, repr(why))
     case("a kind judge job pinned to an executor row passes", dc.tier_fit("g-exec", ktiers.get("judge"), "go", DATA) is None)

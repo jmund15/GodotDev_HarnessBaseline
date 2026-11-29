@@ -39,7 +39,7 @@ import _git_fixture
 import _own_worktree
 import test_floor_retire_verdict as planted
 from _hook_call import copy_repo
-from case import bash
+from case import bash, same_state
 from conftest import git, write
 
 PEER_SID = planted.PEER_SID
@@ -265,6 +265,17 @@ def test_a_sync_branch_of_an_open_pr_keeps_its_checkout(world, prs, want):
         world.wt("sync-pr7", branch="sync/pr7")
     with patch.object(rule, "_open_prs", lambda root: prs):
         assert world.retired(path)[0] is want
+
+
+def test_a_branch_a_tag_shares_its_name_with_still_keeps_its_checkout_for_its_open_pr(world):
+    path = world.wt("tagged-pr", branch="tagged/pr")
+    git(world.root, "tag", "tagged/pr")
+    try:
+        with patch.object(rule, "_open_prs", lambda root: [(9, "tagged/pr")]):
+            got, reasons = world.retired(path)
+    finally:
+        git(world.root, "tag", "-d", "tagged/pr")
+    assert not got and "open PR #9" in said(reasons)
 
 
 def test_the_verdict_cli_runs_from_its_command_line_and_exits_by_the_verdict(world):
@@ -622,7 +633,8 @@ def test_a_submodule_whose_admin_directory_is_gone_is_judged_by_the_main_checkou
     assert not got and any("n.txt" in r and "held_ag.Sub.tar" in r for r in reasons), reasons
     unique.unlink()
     write(path / "Sub", "x.local", "local evidence\n")
-    assert not stored.retired(path)[0] and stored.retired(path, own=True)[0]
+    with same_state():
+        assert not stored.retired(path)[0] and stored.retired(path, own=True)[0]
 
 
 # --- Orphans: nothing git holds is lost --------------------------------------------------------------------------------
@@ -646,11 +658,13 @@ def test_an_orphan_goes_only_when_every_file_is_a_blob_or_a_regenerable_entry(wo
         write(p, ".claude/scratch/%s/x.json" % PEER_SID, "{}\n")
         write(p, ".devdb/local/default/backend.sqlite3")
     dirty = world.orphan("o_dirty", edit=losses)
-    got, reasons = world.retired(dirty)
-    text = said(reasons)
-    assert not got and all(n in text for n in ("notes.md", "a.txt", "src/bin/tool.cs", "run.sh", "x.json", "backend.sqlite3"))
-    assert rule.ORPHAN_OWNERSHIP in reasons and text.count("x.json") == 1
-    assert not world.retired(dirty, own=True)[0]
+    with same_state():
+        got, reasons = world.retired(dirty)
+        text = said(reasons)
+        assert not got and all(n in text for n in ("notes.md", "a.txt", "src/bin/tool.cs", "run.sh", "x.json",
+                                                   "backend.sqlite3"))
+        assert rule.ORPHAN_OWNERSHIP in reasons and text.count("x.json") == 1
+        assert not world.retired(dirty, own=True)[0]
 
 
 def test_an_orphan_beside_the_project_is_this_repositorys_only_when_its_admin_directory_is(world, tmp_path, project_tree):
@@ -793,11 +807,12 @@ def test_a_submodule_path_holding_a_space_is_read_whole(tmp_path):
 def test_rm_of_a_worktree_through_the_floor(at):
     clean, dirty = at.wt("f_wt_clean"), at.wt("f_wt_dirty")
     write(dirty, "a.txt", "changed\n")
-    assert rm("rm -rf .claude/worktrees/f_wt_clean", at).kind == "allow"
-    assert rm("rm -rf .claude/worktrees/f_wt_dirty", at).denied
-    if os.name == "nt":
-        assert rm("rm -rf " + msys(clean), at).kind == "allow"
-        assert rm("rm -rf " + msys(dirty), at).denied
+    with same_state():
+        assert rm("rm -rf .claude/worktrees/f_wt_clean", at).kind == "allow"
+        assert rm("rm -rf .claude/worktrees/f_wt_dirty", at).denied
+        if os.name == "nt":
+            assert rm("rm -rf " + msys(clean), at).kind == "allow"
+            assert rm("rm -rf " + msys(dirty), at).denied
 
 
 def test_a_worktree_this_session_created_takes_its_ignored_files_and_stored_edits(at, tmp_path):
@@ -810,8 +825,9 @@ def test_a_worktree_this_session_created_takes_its_ignored_files_and_stored_edit
     write(path, "a.txt", "a saved edit\n")
     git(path, "hash-object", "-w", "a.txt")
     transcript = transcript_of(tmp_path, path, at.root)
-    assert rm("rm -rf .claude/worktrees/ch_made", at, None).denied
-    assert rm("rm -rf .claude/worktrees/ch_made", at, transcript).kind == "allow"
+    with same_state():
+        assert rm("rm -rf .claude/worktrees/ch_made", at, None).denied
+        assert rm("rm -rf .claude/worktrees/ch_made", at, transcript).kind == "allow"
     write(path, "a.txt", "an edit no blob holds\n")
     got = rm("rm -rf .claude/worktrees/ch_made", at, transcript)
     assert got.denied and "a.txt" in got.reason
@@ -823,30 +839,33 @@ def test_orphans_through_the_floor(at, tmp_path):
     sibling = tmp_path / "siblings"
     sibling.mkdir()
     at.orphan("f_s_new", where=sibling, edit=lambda p: write(p, "notes.md", "unsaved\n"))
-    assert rm("rm -rf .claude/worktrees/f_o_clean", at).kind == "allow"
-    assert rm("rm -rf .claude/worktrees/f_o_json", at).denied
-    got = rm("rm -rf " + (sibling / "f_s_new").as_posix(), at)
-    assert got.denied and "notes.md" in got.reason
+    with same_state():
+        assert rm("rm -rf .claude/worktrees/f_o_clean", at).kind == "allow"
+        assert rm("rm -rf .claude/worktrees/f_o_json", at).denied
+        got = rm("rm -rf " + (sibling / "f_s_new").as_posix(), at)
+        assert got.denied and "notes.md" in got.reason
     assert clean.is_dir()
 
 
 def test_scratch_clones_through_the_floor(at, clones):
     def rel(name):
         return os.path.relpath(clones[name], at.root).replace("\\", "/")
-    for command, want in (("rm -rf " + rel("clean"), "allow"), ("rm -rf " + rel("ahead"), "deny"),
-                          ("rm -rf " + os.path.relpath(clones["fix"], at.root).replace("\\", "/"), "deny")):
-        assert rm(command, at).kind == want, command
+    with same_state():
+        for command, want in (("rm -rf " + rel("clean"), "allow"), ("rm -rf " + rel("ahead"), "deny"),
+                              ("rm -rf " + os.path.relpath(clones["fix"], at.root).replace("\\", "/"), "deny")):
+            assert rm(command, at).kind == want, command
 
 
 def test_a_clone_inside_a_jobs_scratch_goes_through_the_floor_by_the_clone_rule(at, clones):
     ok, bad = at.wt("f_nested_ok"), at.wt("f_nested_bad")
     shutil.copytree(clones["clean"], ok / ".claude/scratch/pubcopy")
     shutil.copytree(clones["ahead"], bad / ".claude/scratch/pubcopy")
-    assert rm("rm -rf .claude/worktrees/f_nested_ok", at).kind == "allow"
-    got = rm("rm -rf .claude/worktrees/f_nested_bad", at)
-    assert got.denied and "holds a git repository that loses work" in got.reason
-    assert rm("rm -rf .claude/worktrees/f_nested_ok/.claude/scratch/pubcopy", at).kind == "allow"
-    assert rm("rm -rf .claude/worktrees/f_nested_bad/.claude/scratch/pubcopy", at).denied
+    with same_state():
+        assert rm("rm -rf .claude/worktrees/f_nested_ok", at).kind == "allow"
+        got = rm("rm -rf .claude/worktrees/f_nested_bad", at)
+        assert got.denied and "holds a git repository that loses work" in got.reason
+        assert rm("rm -rf .claude/worktrees/f_nested_ok/.claude/scratch/pubcopy", at).kind == "allow"
+        assert rm("rm -rf .claude/worktrees/f_nested_bad/.claude/scratch/pubcopy", at).denied
 
 
 # --- Ownership of a backgrounded add: the one read that is git's ---------------------------------------------------------

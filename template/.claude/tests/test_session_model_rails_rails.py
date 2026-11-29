@@ -164,7 +164,9 @@ def _registered_commands():
 def _run_args(args, kind, model=UNREGISTERED, planted=None, extra=None):
     """The hook's stdout, decoded as UTF-8, for one registered argument list under one sidecar kind."""
     env = dict(os.environ)
-    for name in ("CLAUDE_CODE_SIDECAR", "CLAUDE_CODE_SIDECAR_KIND", "ANTHROPIC_BASE_URL"):
+    # A top-level session is the subject here: `in_delegate` also reads the entrypoint, so a proof run under a
+    # `claude -p` child (sdk-cli) would silently test the delegate-shaped text instead.
+    for name in ("CLAUDE_CODE_SIDECAR", "CLAUDE_CODE_SIDECAR_KIND", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_ENTRYPOINT"):
         env.pop(name, None)
     env["CLAUDE_CODE_TRANSPORT"] = "anthropic"
     env["CLAUDE_PROJECT_DIR"] = REPO
@@ -489,13 +491,14 @@ CASES = [
      lambda: _with_entrypoint("sdk-cli", lambda: "no sweep has read" not in _sweep_text({"model": "claude-opus-5-5"}, swept=None))),
     ("with CLAUDE_CODE_SIDECAR set no sweep line prints",
      lambda: "no sweep has read" not in _sweep_text({"model": "claude-opus-5-5"}, swept=None, sidecar="1")),
-    ("codex with gpt-6.2-sol after compaction fits in two parts with no overflow and keeps the file's last line",
+    ("codex with gpt-6.2-sol after compaction fits its registered parts with no overflow, at a realistic-largest "
+     "live-state sweep line, and keeps the file's last line",
      lambda: (lambda joined, last_line: (
          "[rails overflow]" not in joined and bool(last_line) and last_line in joined
      ))(
          "".join(_run_args(
              args, None, model="gpt-6.2-sol",
-             planted={"CLAUDE_CODE_TRANSPORT": "codex"},
+             planted={"CLAUDE_CODE_TRANSPORT": "codex", "AUTOLEARN_OUTCOMES_FILE": _planted_ledger()},
              extra={"source": "compact", "session_id": "codex-compact-1"},
          ) for args in _registered_commands()),
          (open(os.path.join(REPO, ".claude", "CLAUDE.interactive.md"), encoding="utf-8").read().strip().splitlines()[-1]
@@ -543,6 +546,18 @@ def _sweep_text(payload, swept=None, ledger=True, sidecar=None):
             os.environ.pop("CLAUDE_CODE_SIDECAR", None)
         else:
             os.environ["CLAUDE_CODE_SIDECAR"] = prev_sidecar
+
+
+def _planted_ledger():
+    """A ledger path for a subprocess run: twelve recorded, unswept rows make the sweep line the longest it gets
+    (a two-digit count), and the proof's verdict stops depending on this machine's live ledger."""
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "autolearn_outcomes.jsonl")
+    with open(path, "w", encoding="utf-8") as fh:
+        for _ in range(12):
+            fh.write(json.dumps({"date": "2026-11-27", "session": "s", "target": "t", "signal": "g",
+                                 "recommended": "r", "outcome": "recorded", "reason": "x"}) + "\n")
+    return path
 
 
 def _compact_lines():

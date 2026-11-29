@@ -73,10 +73,6 @@ def main():
     cases.append(("a timestamp parses from an ISO string and from epoch seconds, else None",
                   reg.parse_ts("2026-11-25T10:00:00Z") == 1795600800.0 and reg.parse_ts(5) == 5.0
                   and reg.parse_ts("x") is None and reg.parse_ts(None) is None))
-    if os.name == "nt":
-        table = reg.proc_table_windows()
-        cases.append(("the Windows snapshot lists this process with its parent",
-                      os.getpid() in table and table[os.getpid()][0] == os.getppid()))
 
     r = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, %r); import activity_registry" % HOOKS],
                        capture_output=True, text=True, timeout=60)

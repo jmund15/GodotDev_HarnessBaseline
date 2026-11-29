@@ -156,6 +156,9 @@ class World:
         self.transcript = self.root / "projects" / f"{SID}.jsonl"
         self.project = self.root / "project"
         self.project.mkdir(parents=True)
+        # A call's checkout is the nearest ancestor holding `.claude/` (`_checkout_root.call_root`), so the temp project
+        # carries its own for the hooks to write there.
+        (self.project / ".claude").mkdir()
         (self.root / "gauge").mkdir()
         (self.root / "gauge" / f"cc-cachestat-{SID}.json").write_text(json.dumps(REAL_GAUGE), encoding="utf-8")
 

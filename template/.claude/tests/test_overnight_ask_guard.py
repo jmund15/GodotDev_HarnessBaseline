@@ -20,9 +20,9 @@ class OvernightTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
-    def call(self, *args, sid="one", payload=None):
+    def call(self, *args, sid="one", payload=None, env=None):
         env = {**os.environ, "CLAUDE_PROJECT_DIR": str(self.root),
-               "CLAUDE_CODE_SESSION_ID": sid, "CLAUDE_SESSION_ID": ""}
+               "CLAUDE_CODE_SESSION_ID": sid, "CLAUDE_SESSION_ID": "", **(env or {})}
         result = subprocess.run([sys.executable, str(HOOK), *args],
                                 input=json.dumps(payload or {}), text=True, capture_output=True,
                                 env=env, timeout=60)
@@ -276,7 +276,7 @@ class OvernightTests(unittest.TestCase):
         result = self.call("--validate-close", str(doc))
         self.assertEqual(0, result.returncode, result.stderr)
 
-    def test_an_ended_record_lapses_with_the_run_ttl_and_a_peers_is_never_read(self):
+    def test_an_ended_record_lapses_after_its_bound_and_a_peers_is_never_read(self):
         self.arm()
         doc = self.vault_doc(rows=[self.new_row(), self.EVIDENCE])
         self.prompt("/overnight off")
@@ -298,12 +298,15 @@ class OvernightTests(unittest.TestCase):
         self.assertNotEqual(0, self.call("--disarm").returncode)
         self.assertEqual("deny", self.decision())
 
-    def test_expired_owned_state_is_removed_but_peer_is_preserved(self):
+    def test_an_old_marker_stays_armed_until_the_owner_stops_it(self):
         self.arm()
         self.arm(sid="two")
         doc = json.loads(self.marker().read_text())
-        doc["armed_at"] = time.time() - 17 * 3600
+        doc["armed_at"] = time.time() - 72 * 3600
         self.marker().write_text(json.dumps(doc), encoding="utf-8")
+        self.assertEqual("deny", self.decision())
+        self.assertTrue(self.marker().exists())
+        self.prompt("/overnight off")
         self.assertEqual("allow", self.decision())
         self.assertFalse(self.marker().exists())
         self.assertTrue(self.marker("two").exists())
@@ -511,6 +514,18 @@ class OvernightTests(unittest.TestCase):
         spec.loader.exec_module(module)
         return module
 
+    def test_an_unreadable_process_table_keeps_the_marker_armed(self):
+        self.arm(sid="one")
+        guard = self.load_guard()
+        sys.path.insert(0, str(HOOK.parents[1] / "tools"))
+        import reap
+        real = reap.process_table
+        reap.process_table = lambda: {}
+        try:
+            self.assertEqual({"one"}, guard._armed_ids(self.root))
+        finally:
+            reap.process_table = real
+
     RESOLVED = "Resolved: 2026-10-01 — a — done"
 
     def test_an_open_q_row_needs_a_verified_evidence_item(self):
@@ -609,14 +624,25 @@ class OvernightTests(unittest.TestCase):
     SID_OPEN = "22222222-aaaa-bbbb-cccc-000000000002"
     SID_ARMED = "33333333-aaaa-bbbb-cccc-000000000003"
 
-    def archive(self, docs, armed_sid=None):
+    def archive(self, docs, armed_sid=None, live=True):
         folder = self.root / "Overnight"
         (folder / "archive").mkdir(parents=True, exist_ok=True)
         for name, body in docs.items():
             (folder / name).write_bytes(body.encode("utf-8"))
+        login = self.root / "login"
+        (login / "sessions").mkdir(parents=True, exist_ok=True)
         if armed_sid:
             self.arm(sid=armed_sid)
-        result = self.call("--archive-closed", str(folder))
+            if live:
+                # This test process is the planted host: reap reads a login's session registry for live pids.
+                (login / "sessions" / f"{os.getpid()}.json").write_text(
+                    json.dumps({"pid": os.getpid(), "sessionId": armed_sid}), encoding="utf-8")
+        env = {"CLAUDE_CONFIG_DIR": str(login)}
+        # The liveness check reads this machine's live hosts and their logins' session registries, which live under
+        # the caller's home; the runner names that home, and without it a live host reads as unknown.
+        if os.environ.get("HARNESS_CALLER_HOME"):
+            env.update(HOME=os.environ["HARNESS_CALLER_HOME"], USERPROFILE=os.environ["HARNESS_CALLER_HOME"])
+        result = self.call("--archive-closed", str(folder), env=env)
         self.assertEqual(0, result.returncode, result.stderr)
         top = sorted(p.name for p in folder.glob("*.md"))
         kept = sorted(p.name for p in (folder / "archive").glob("*.md"))
@@ -656,6 +682,14 @@ class OvernightTests(unittest.TestCase):
         self.assertEqual([packet], top)
         self.assertEqual([], archived)
         self.assertEqual("armed", out["kept"][0]["reason"])
+
+    def test_archive_closed_moves_the_docs_of_a_session_that_ended_without_the_owners_stop(self):
+        resolved = "## Decisions for you\n\n" + self.new_row() + "\nResolved: 2026-10-01 — a — done\n"
+        doc = f"2026-09-30-{self.SID_ARMED}.md"
+        out, top, archived = self.archive({doc: resolved}, armed_sid=self.SID_ARMED, live=False)
+        self.assertEqual([doc], archived)
+        self.assertEqual([], top)
+        self.assertTrue(self.marker(self.SID_ARMED).exists())
 
     def test_archive_closed_never_overwrites_an_archived_doc_of_the_same_name(self):
         folder = self.root / "Overnight"

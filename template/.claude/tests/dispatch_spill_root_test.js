@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Proof: dispatch.js and dispatch_chains.js accept a spillDir only when it is repository-relative
-// and inside .claude/scratch/ (the rule review_fanout.js and explore_fanout.js already enforce), and
-// dispatch.js's single-flight guard renders exactly the shared source .claude/guards/single_flight.json
-// that tools/sidecar_fanout.py writes as a `-C` file.
+// Proof: dispatch.js and dispatch_chains.js accept a spillDir only when it is inside .claude/scratch/,
+// repository-relative (rooted at the project) or absolute (honored verbatim: a review prepared in a worktree
+// runs from another checkout), and dispatch.js's single-flight guard renders exactly the shared source
+// .claude/guards/single_flight.json that tools/sidecar_fanout.py writes as a `-C` file.
 const fs = require('fs')
 const path = require('path')
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
@@ -23,7 +23,7 @@ const check = (label, ok, detail) => {
 const ROW = { add: [], remove: [], overrideMode: 'shape-default', enforcement: 'inherited', effectiveMcp: 'unknown/inherited',
   mcpServers: ['semantic-search', 'ai-worker'] }
 const KINDS = {
-  lens: { ...ROW, kind: 'lens', builtins: ['Read', 'Glob', 'Grep'], agentType: 'lane-survey', tier: 'fanout', guard: 'survey' },
+  scout: { ...ROW, kind: 'scout', builtins: ['Read', 'Glob', 'Grep'], agentType: 'lane-survey', tier: 'fanout', guard: 'survey' },
   reviewer: { ...ROW, kind: 'reviewer', builtins: ['Read', 'Glob', 'Grep'], agentType: 'lane-review', tier: 'executor', guard: 'review' },
   author: { ...ROW, kind: 'author', builtins: ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash'], agentType: 'lane-author', tier: 'executor', guard: 'author' },
 }
@@ -56,8 +56,8 @@ const argsFor = (script, spillDir, jobs) => script === 'dispatch.js'
 ;(async () => {
   for (const script of ['dispatch.js', 'dispatch_chains.js']) {
     const refused = [
-      ['absolute POSIX path', '/tmp/spill'],
-      ['absolute Windows path under scratch', 'C:/repo/.claude/scratch/spill'],
+      ['absolute POSIX path outside scratch', '/tmp/spill'],
+      ['absolute path outside scratch', 'C:/tmp/spill'],
       ['repo-relative path outside scratch', '.claude/plans/spill'],
       ['scratch prefix without a separator', '.claude/scratchpad'],
       ['.. escape from scratch', '.claude/scratch/../plans'],
@@ -73,6 +73,7 @@ const argsFor = (script, spillDir, jobs) => script === 'dispatch.js'
       ['scratch-relative forward slashes', '.claude/scratch/pr_pipeline/spill_pr1'],
       ['scratch-relative backslashes', '.claude\\scratch\\x'],
       ['scratch-relative trailing slash', '.claude/scratch/x/'],
+      ['absolute path under scratch', 'C:/repo/.claude/scratch/spill'],
     ]
     for (const [name, dir] of accepted) {
       const r = await run(script, argsFor(script, dir, [job('a')]))
@@ -95,7 +96,7 @@ const argsFor = (script, spillDir, jobs) => script === 'dispatch.js'
   // One shared source for the single-flight guard text.
   const src = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'guards', 'single_flight.json'), 'utf8'))
   const render = (writes) => [src.header, src.rule + (writes ? src.writer : src.readOnly) + src.stop].join('\n')
-  const two = await run('dispatch.js', { jobs: [job('author'), job('survey', 'lens')] })
+  const two = await run('dispatch.js', { jobs: [job('author'), job('survey', 'scout')] })
   check('dispatch.js two-job run renders the writer variant from the shared source',
     !two.result.crash && two.prompts[0] && two.prompts[0].includes('\n' + render(true) + '\n'), two.prompts[0])
   check('dispatch.js two-job run renders the read-only variant, which a shell-holding survey child reads, from the shared source',
@@ -112,17 +113,17 @@ const argsFor = (script, spillDir, jobs) => script === 'dispatch.js'
   // review can route them as design no reviewer saw; a job that cannot write is never asked.
   const asksChoices = (prompt) => /```choices/.test(prompt) && /"unit"/.test(prompt) && /"why"/.test(prompt)
   for (const script of ['dispatch.js', 'dispatch_chains.js']) {
-    const r = await run(script, argsFor(script, '.claude/scratch/spill', [job('writer'), job('reader', 'lens')]))
+    const r = await run(script, argsFor(script, '.claude/scratch/spill', [job('writer'), job('reader', 'scout')]))
     check(script + ' asks a writing job for its choices block', !r.result.crash && asksChoices(r.prompts[0] || ''), r.prompts[0])
     check(script + ' never asks a no-write agent for choices', !r.result.crash && r.prompts[1] && !asksChoices(r.prompts[1]), r.prompts[1])
   }
   // A job whose profile cannot write returns inline; the run names the tool that lands it at <spillDir>/<label>.md.
-  const exempt = await run('dispatch.js', argsFor('dispatch.js', '.claude/scratch/spill', [job('writer'), job('reader', 'lens')]))
+  const exempt = await run('dispatch.js', argsFor('dispatch.js', '.claude/scratch/spill', [job('writer'), job('reader', 'scout')]))
   check('dispatch.js hands a no-write job to dispatch_result.py',
     !exempt.result.crash && exempt.logs.some(line => line.includes('SPILL-EXEMPT') && line.includes('dispatch_result.py')), exempt.logs.join(' | '))
   // The result leads with that recovery route: a truncated result preview still shows it.
   for (const script of ['dispatch.js', 'dispatch_chains.js']) {
-    const r = await run(script, argsFor(script, '.claude/scratch/spill', [job('writer'), job('reader', 'lens')]))
+    const r = await run(script, argsFor(script, '.claude/scratch/spill', [job('writer'), job('reader', 'scout')]))
     const first = r.result && !r.result.crash ? Object.keys(r.result)[0] : ''
     check(script + ' result leads with the inline recovery route',
       first === 'inlineRecover' && String(r.result.inlineRecover).includes('dispatch_result.py')
@@ -150,6 +151,15 @@ const argsFor = (script, spillDir, jobs) => script === 'dispatch.js'
     check(script + ' runs a reviewer as lane-review and an author as lane-author',
       !ran.result.crash && ran.calls.length === 2 && ran.calls[0].agentType === 'lane-review' && ran.calls[1].agentType === 'lane-author',
       JSON.stringify(ran.calls))
+  }
+
+  // An absolute spillDir (a worktree-prepared review run from another checkout) is honored verbatim, whatever
+  // __repoRoot the session's cwd resolves to; the relative form keeps the project-root rule above.
+  for (const script of ['dispatch.js', 'dispatch_chains.js']) {
+    const abs = 'C:/proj/.claude/worktrees/wt-a/.claude/scratch/spill'
+    const r = await run(script, { ...argsFor(script, abs, [job('writer')]), __repoRoot: 'C:/proj' })
+    check(script + ' honors an absolute spillDir verbatim regardless of __repoRoot',
+      !r.result.crash && r.prompts[0] && r.prompts[0].includes(abs + '/writer.md'), r.prompts[0] || JSON.stringify(r.result))
   }
 
   // A job dispatched from a linked worktree reports under the project root, not the worktree.

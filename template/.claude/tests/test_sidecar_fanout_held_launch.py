@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Proof: three sidecar_fanout launch defects around a held wave, a long hold and a review fold.
+
+1. A held fan-out's pending launch is cancelled when the launch is stopped: a newer launch of the same jobs
+   file supersedes it, and an interrupted driver abandons a job it is still holding instead of firing it at the
+   reset. Observed 2026-11-27 (session 594dbbcf): a J5 driver held for a reset launched a sidecar hours after
+   the session had stopped waiting for it, and a native launch of the same brief then found the live seat.
+2. A hold for a plan reset over a plan that HOLDS the job now is a judgment about how soon the result is
+   needed; the tool starts now and reports the facts (hold length, the fit's pace, the other plan's room, the
+   machine's heavy lanes) instead of deciding a long wait alone. Observed: J5 was held ~9h against a go plan
+   at 97% left.
+3. A review fold places through the capacity check: its author job is not named onto a plan at its dispatch
+   floor, and it carries fallback plans so a capacity-refused launch is re-placed.
+
+Run: python3 .claude/tests/test_sidecar_fanout_held_launch.py
+"""
+import contextlib
+import io
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+import sidecar_fanout as sf
+
+TMP = Path(tempfile.mkdtemp(prefix='sf_held_'))
+PROMPT = TMP / 'brief.md'
+PROMPT.write_text('body\n', encoding='utf-8')
+DATA = {
+    'transports': {
+        'anthropic': {'costModel': 'plan-quota', 'launcher': '.claude/scripts/anthropic_sidecar.sh'},
+        'anthropic-secondary': {'costModel': 'plan-quota', 'planOf': 'anthropic',
+                                'launcher': '.claude/scripts/anthropic_secondary_sidecar.sh',
+                                'status': {'state': 'available'}},
+    },
+    'models': [{'transport': 'anthropic', 'id': 'host-exec-1', 'alias': 'h-exec', 'roles': ['executor']}],
+}
+NOW = time.time()
+FIT, FLOOR = 'anthropic', 'anthropic-secondary'
+
+
+def reading(plan, used, resets_in=3 * 3600, long_used=None, long_left=None, floor=None):
+    """A plan reading: a five_hour routing window `used`% spent resetting `resets_in` seconds on (`floor` sets
+    its dispatch floor), plus a seven_day window `long_used`% spent (`long_left` its share of the window still
+    ahead)."""
+    five = {'name': 'five_hour', 'usedPercent': used, 'resetsAt': NOW + resets_in,
+            'windowDurationMins': 300, 'pressure': 1.0, 'band': 'Hot'}
+    if floor is not None:
+        five['dispatchFloorPercent'] = floor
+    windows = [five]
+    if long_used is not None:
+        left = 6.0 / 7.0 if long_left is None else long_left
+        windows.append({'name': 'seven_day', 'usedPercent': long_used,
+                        'resetsAt': NOW + left * 7 * 86400, 'windowDurationMins': 10080,
+                        'pressure': 1.0, 'band': 'Hot'})
+    return {'schemaVersion': 1, 'transport': plan, 'costModel': 'plan-quota', 'sourceKind': 'live',
+            'observedAt': '2027-01-15T08:00:00Z', 'status': 'available',
+            'quota': {'windows': windows, 'routingWindow': 'five_hour', 'bindingWindow': 'five_hour',
+                      'routingBand': 'Hot', 'dispatchBand': 'Hot'}}
+
+
+def reader(readings):
+    def read(plan, _data=None):
+        value = readings.get(plan)
+        if isinstance(value, Exception):
+            raise value
+        return value
+    return read
+
+
+def job(**extra):
+    return dict({'label': 'j', 'alias': 'h-exec', 'effort': 'high', 'kind': 'scout',
+                 'promptFile': str(PROMPT)}, **extra)
+
+
+class LaunchCancelled(unittest.TestCase):
+    """A held wave's pending launch dies with the launch it belongs to."""
+
+    def setUp(self):
+        sf._LAUNCH.update(jobs=None, call=None, claimed_at=None)
+
+    def tearDown(self):
+        sf._LAUNCH.update(jobs=None, call=None, claimed_at=None)
+
+    def run_job(self, inject=None, argv_extra=('-X',)):
+        out = Path(tempfile.mkdtemp(prefix='held_', dir=TMP))
+        jobs = out / 'jobs.json'
+        jobs.write_text('{}', encoding='utf-8')
+        sf.write_launch_intent(out, 'toolu-old', 'sess', ['fb'], jobs)
+        time.sleep(0.02)  # a later intent must carry a later `at`
+        marker = out / 'launched'
+        argv = [sys.executable, 'launcher.sh', '-l', 'fb', '-R', str(out / 'fb.record.json'),
+                '-P', str(out / 'fb.stream'), *argv_extra]
+        seen = []
+
+        def call(a, **_kw):
+            seen.append(list(a))
+            marker.write_text('x', encoding='utf-8')
+            return 0
+
+        def supervised(label, child, env=None, argv=None):
+            if inject is not None:
+                inject(out, jobs)
+            return child()
+
+        def admitted(label, child, env=None, argv=None):  # run_jobs calls supervised_launch with keywords
+            return supervised(label, child, env, argv)
+
+        sf._LAUNCH.update(jobs=str(jobs), call=None, claimed_at=None)
+        with patch.object(sf.subprocess, 'call', side_effect=call), \
+                patch.object(sf, 'supervised_launch', admitted), \
+                patch.object(sf, '_wait_detached', return_value=(0, False)), \
+                patch.object(sf, 'freeze_fingerprint', return_value=None), \
+                contextlib.redirect_stderr(io.StringIO()):
+            result = sf.run_jobs([('fb', argv, str(out / 'fb.out.json'))], 1, out)
+        return result['fb'], marker.exists(), seen
+
+    def test_a_newer_launch_of_the_same_jobs_file_cancels_the_held_launch(self):
+        def newer(out, jobs):
+            sf.write_launch_intent(out, 'toolu-new', 'sess', ['fb'], jobs)
+        result, launched, seen = self.run_job(inject=newer)
+        self.assertFalse(launched, "a newer launch intent must cancel the held job's launch")
+        self.assertEqual(result.get('exit'), None)
+        self.assertIn('superseded', str(result.get('error') or ''))
+        self.assertIn('toolu-new', str(result.get('error') or ''))
+
+    def test_an_intent_for_another_jobs_file_or_label_cancels_nothing(self):
+        def other_jobs(out, jobs):
+            sf.write_launch_intent(out, 'toolu-new', 'sess', ['fb'], out / 'other-jobs.json')
+        result, launched, _seen = self.run_job(inject=other_jobs)
+        self.assertTrue(launched, "another jobs file's intent names no launch of this one")
+        self.assertEqual(result.get('exit'), 0)
+
+        def other_label(out, jobs):
+            sf.write_launch_intent(out, 'toolu-new', 'sess', ['other'], jobs)
+        _result, launched, _seen = self.run_job(inject=other_label)
+        self.assertTrue(launched, "an intent for a disjoint label cancels nothing")
+
+    def test_an_interrupted_driver_abandons_a_job_it_is_still_holding(self):
+        """A stop reaches the driver as an interrupt; the held worker must not wake at the reset and launch."""
+        out = Path(tempfile.mkdtemp(prefix='stop_', dir=TMP))
+        marker = out / 'launched'
+        argv = [sys.executable, 'launcher.sh', '-l', 'fb', '-R', str(out / 'fb.record.json'),
+                '-P', str(out / 'fb.stream'), '-X']
+
+        class Waiting:
+            """Holds the job until its reset, then launches it; a fixed driver stops before that verdict, and an
+            unfixed one fires (and then ends its worker) so the proof process always finishes."""
+            data = DATA
+            until = time.time() + 1.5
+            launched = False
+
+            def round(self):
+                pass
+
+            def decide(self, label):
+                if time.time() < self.until:
+                    return sf.Verdict('wait', until=self.until)
+                if not self.launched:
+                    self.launched = True
+                    return sf.LAUNCH
+                return sf.Verdict('stop', 'probe deadline reached')
+
+            def ended(self, label, result):
+                pass
+
+            def plan_of(self, label):
+                return FIT
+
+            def row_of(self, label):
+                return None
+
+        def call(_a, **_kw):
+            marker.write_text('x', encoding='utf-8')
+            return 0
+
+        real_join = threading.Thread.join
+        calls = {'n': 0}
+
+        def join(thread, timeout=None):
+            calls['n'] += 1
+            if calls['n'] == 1:
+                raise KeyboardInterrupt
+            return real_join(thread, timeout)
+
+        with patch.object(sf.subprocess, 'call', side_effect=call), \
+                patch.object(sf, 'supervised_launch', lambda l, child, e=None, a=None: child()), \
+                patch.object(sf, '_wait_detached', return_value=(0, False)), \
+                patch.object(sf, 'freeze_fingerprint', return_value=None), \
+                patch.object(threading.Thread, 'join', join), \
+                contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(KeyboardInterrupt):
+                sf.run_jobs([('fb', argv, str(out / 'fb.out.json'))], 1, out, waves=Waiting())
+            time.sleep(2.5)  # the unfixed worker would wake at its own reset and fire here
+        self.assertFalse(marker.exists(), "an interrupted driver must not fire its held launch")
+
+
+class HoldReported(unittest.TestCase):
+    """A hold over a fit is reported, not taken; a wait with no fit is still taken."""
+
+    LANES = 'the machine\'s heavy lanes: 4 of 4 free'
+
+    def facts(self):
+        """The shared-resource fact patched where the tool has one; on the unfixed tool the case still reaches
+        the decision it is about and fails there."""
+        return (patch.object(sf, 'shared_resource_fact', return_value=self.LANES)
+                if hasattr(sf, 'shared_resource_fact') else contextlib.nullcontext())
+
+    def pick(self, readings, plans=(FIT, FLOOR), rest=None, **kw):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            try:
+                got = sf.pick_plan('j', 'anthropic', list(plans), DATA, read=reader(readings),
+                                   load={}, job=job(), rest=rest, **kw)
+            except sf.JobError as exc:
+                got = 'REFUSED: ' + str(exc)
+        return got, err.getvalue()
+
+    def test_a_j5_shaped_hold_starts_on_the_fit_and_reports_the_facts(self):
+        # go: 97% left of its 30-day window, room 0.985 (spent faster than time); the floor plan reopens with
+        # long room 1.05. Holding hours to save 0.015 of a month is the judgment the tool must not take.
+        readings = {FIT: reading(FIT, 20, long_used=3, long_left=0.985),
+                    FLOOR: reading(FLOOR, 99, floor=98, long_used=10)}
+        with self.facts():
+            got, err = self.pick(readings)
+        self.assertEqual(got, FIT, err)
+        self.assertNotIn('waits for the reset', err)
+        self.assertIn('reopens', err)
+        self.assertIn('heavy lanes', err)
+
+    def test_a_wait_with_no_plan_holding_now_is_still_taken(self):
+        spent = {'schemaVersion': 1, 'transport': FIT, 'costModel': 'plan-quota', 'status': 'exhausted'}
+        readings = {FLOOR: reading(FLOOR, 99, floor=98, long_used=10), FIT: spent}
+        got, err = self.pick(readings)
+        self.assertEqual(got, FLOOR, err)
+        self.assertIn('reopens', err)
+
+    def test_waves_moves_a_held_job_to_the_plan_that_holds_it_now_and_says_so(self):
+        readings = {FIT: reading(FIT, 20, long_used=3, long_left=0.985),
+                    FLOOR: reading(FLOOR, 99, floor=98, long_used=10)}
+        said = []
+        slots = {'j0': sf.Slot(FLOOR, ('host-exec-1', 'high', 'scout'), (FIT, FLOOR))}
+        sf._LIVE.clear()
+        sf._LIVE['load'] = {}
+        with self.facts():
+            waves = sf.Waves(slots, DATA, reader(readings), say=said.append)
+            waves.pace()
+            verdict = waves.decide('j0')
+        self.assertEqual(verdict.kind, 'launch', said)
+        self.assertEqual(waves.plan_of('j0'), FIT)
+        self.assertTrue(any('heavy lanes' in line for line in said), said)
+
+    def test_the_shared_resource_fact_reads_the_machines_lane_pool(self):
+        slot_dir = tempfile.mkdtemp(prefix='slots_', dir=TMP)
+        with patch.dict(os.environ, {'HARNESS_SLOT_DIR': slot_dir, 'HARNESS_MACHINE_SLOTS': '4'}):
+            fact = sf.shared_resource_fact()
+        self.assertTrue(fact and '0 of 4' in fact and 'lanes' in fact, fact)
+
+
+class FoldPlaced(unittest.TestCase):
+    """The fold author is placed by capacity, never onto a floor plan, and carries a spare."""
+
+    def fold_args(self, **extra):
+        import types
+        args = types.SimpleNamespace(fold_alias='h-exec', fold_effort='high', fold_plan=None,
+                                     fold='.claude/commands/agents/review_fold.md')
+        for key, value in extra.items():
+            setattr(args, key, value)
+        return args
+
+    def test_a_fold_is_not_named_onto_the_plan_its_seats_paid(self):
+        spec = sf.fold_probe(self.fold_args(), [{'plan': FIT}, {'plan': FIT}], DATA)
+        self.assertNotIn('plan', spec, "the fold's payer is a preference the capacity check must place")
+        self.assertEqual(sf.fold_payer(self.fold_args(), [{'plan': FIT}, {'plan': FIT}], DATA), FIT)
+
+    def test_an_owner_named_fold_plan_stays_named(self):
+        spec = sf.fold_probe(self.fold_args(fold_plan=FLOOR), [{'plan': FIT}], DATA)
+        self.assertEqual(spec.get('plan'), FLOOR)
+
+    def test_a_preferred_plan_that_fits_is_picked_and_the_others_remain_spares(self):
+        readings = {FIT: reading(FIT, 20), FLOOR: reading(FLOOR, 40)}
+        rest = []
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            got = sf.pick_plan('fold', 'anthropic', [FIT, FLOOR], DATA, read=reader(readings),
+                               load={}, job=job(), rest=rest, prefer=FLOOR)
+        self.assertEqual(got, FLOOR, err.getvalue())
+        self.assertIn(FIT, rest, "a refused launch must have a spare to re-place to")
+
+    def test_a_fold_placed_on_its_payer_is_never_taken_at_the_payers_floor(self):
+        readings = {FIT: reading(FIT, 20), FLOOR: reading(FLOOR, 99, floor=98, long_used=10)}
+        got, err = HoldReported.pick(self, readings)
+        self.assertEqual(got, FIT, err)
+
+    def test_a_fold_with_no_fitting_plan_refuses_with_the_reset(self):
+        readings = {FLOOR: reading(FLOOR, 99, floor=98, long_used=10)}
+        got, _err = HoldReported.pick(self, readings, plans=(FLOOR,), wait=False)
+        self.assertTrue(got.startswith('REFUSED:'), got)
+        self.assertIn('reopens', got)
+
+    def test_the_fold_job_carries_its_other_fitting_plans_as_fallbacks(self):
+        readings = {FIT: reading(FIT, 20), FLOOR: reading(FLOOR, 40)}
+        sf.FALLBACKS.clear()
+        sf.PLACED.clear()
+        with patch.object(sf.provider_bands, 'read_capacity', reader(readings)):
+            sf.plan_job(dict(job(), label='review-fold-0', alias='h-exec'),
+                        DATA, TMP, False, prefer=FLOOR)
+        self.assertTrue(sf.FALLBACKS.get('review-fold-0'), "a capacity-refused fold launch needs a spare")
+
+
+if __name__ == '__main__':
+    unittest.main()

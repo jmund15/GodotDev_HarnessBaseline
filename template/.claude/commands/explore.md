@@ -52,7 +52,7 @@ One `prepare` call (a standalone `/explore`, and the lens-only fallback) writes 
 }
 ```
 
-A seat's `rows` lists every row that meets its bar, each with its effort (`orchestration` Pre-Dispatch Checklist); `pin` and `effort` name one row, and `pins.panel` with `efforts.panel` default both. A seat may add `kind` (default `lens`) and `tier`.
+A seat's `rows` lists every row that meets its bar, each with its effort (`orchestration` Pre-Dispatch Checklist); `pin` and `effort` name one row, and `pins.panel` with `efforts.panel` default both. A seat may add `kind` (default `scout`) and `tier`.
 
 ```bash
 python3 .claude/tools/lens_briefs.py prepare --spec <run dir>/spec.json --out <run dir>

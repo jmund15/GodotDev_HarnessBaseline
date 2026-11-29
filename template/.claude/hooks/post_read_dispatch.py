@@ -55,8 +55,11 @@ def harness_read_notice(input_data):
         return ""
     session_id = input_data.get("session_id") or ""
     agent_id = input_data.get("agent_id")
+    import _checkout_root
+    found = _checkout_root.call_root(input_data)
+    root = harness_edit_skill_reminder.governing_root(path) or (str(found) if found is not None else None)
     if skill_in_context(session_id, "instruction_quality", agent_id, transcript_path=input_data.get("transcript_path"),
-                        root=harness_edit_skill_reminder.governing_root(path)):
+                        root=root):
         return ""
     if not fire_once_since_compaction(session_id, "harness_read_notice" + _agent_suffix(agent_id)):
         return ""

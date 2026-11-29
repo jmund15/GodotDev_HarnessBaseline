@@ -36,7 +36,6 @@ the URL->artifact mapping when a claim cites a URL.
 Exit is 0 unless the input itself is unusable.
 """
 import argparse
-import functools
 import hashlib
 import html
 import json
@@ -215,15 +214,19 @@ class _Context:
         self.hashes = {}
 
     @property
-    def main_root(self):
-        return _main_root(str(self.root))
+    def main_checkout(self):
+        """The repository's toplevel, the base a lane's harness root sits below."""
+        return Path(_checkout_root.main_checkout_root(str(self.root), review_snapshot.layout)).resolve()
+
+    @property
+    def main_copy(self):
+        return main_copy(self.root)
 
 
-@functools.lru_cache(maxsize=None)
-def _main_root(root):
-    """The main checkout of `root`'s repository (`_checkout_root`'s one answer), for the process: a repository's first
-    worktree does not move, and `resolve_path` opens a context per cited path."""
-    return Path(_checkout_root.main_checkout_root(root, review_snapshot.layout)).resolve()
+def main_copy(root):
+    """The main checkout's copy of `root`, its depth kept (`<main>/template` for a lane of a nested root): where
+    gitignored evidence a lane does not hold is read. `root` when it is not in a linked worktree."""
+    return Path(_checkout_root.linked_main_copy(str(root), review_snapshot.layout) or str(root)).resolve()
 
 
 def _result(kind, verdict, reason, **extra):
@@ -265,19 +268,20 @@ def _resolve(ctx, value):
     if path.is_absolute():
         return path
     root = ctx.root.resolve()
-    main = ctx.main_root
-    if main is not None and root != main:
+    top = ctx.main_checkout
+    if root != top:
+        # A citation written from the toplevel names a lane's harness root's segment; the caller's own root is
+        # what every path below is read against.
         try:
-            prefix = root.relative_to(main)
-            path = path.relative_to(prefix)
+            path = path.relative_to(root.relative_to(top))
         except ValueError:
             pass
     candidate = root / path
-    if candidate.exists() or main is None or main == root:
+    if candidate.exists() or top == root:
         return candidate
     ignored = _path_git(root, "check-ignore", "-q", "--", str(path))
     if ignored is not None and ignored.returncode == 0:
-        return main / path
+        return ctx.main_copy / path
     return candidate
 
 
@@ -751,6 +755,28 @@ def check_claims(rows, *, root=REPO, session_id=None, manifest=None, command_tim
         counts[verdict] += 1
     status = "pass" if not counts[UNVERIFIED] and not counts[UNCHECKED] and not errors else "fail"
     return {"status": status, "counts": counts, "verdicts": verdicts, "errors": errors}
+
+
+def store_blobs(report):
+    """Write each checked file's blob into its own object store (`harness_tooling` §shared state: a content id a
+    later step resolves is stored when computed), so a Stop audit replays the bytes this check verified instead of
+    the file a hand edit or a fold left. One call per enclosing repository. A store that refuses is not the
+    check's verdict to fail: the audit then falls back to the path on disk, as it always did."""
+    groups = {}
+    for row in (report.get("verdicts") or {}).values():
+        for item in row.get("items") or []:
+            path = item.get("path") if isinstance(item, dict) else None
+            if isinstance(path, str) and item.get("blobHash"):
+                repo = _checkout_root.nearest_checkout(path)
+                if repo:
+                    groups.setdefault(repo, set()).add(path)
+    for repo, paths in groups.items():
+        try:
+            # `raw` keeps the id equal to the `blobHash` this report recorded over the worktree bytes.
+            review_snapshot.hash_objects(repo, [Path(path).as_posix() for path in sorted(paths)],
+                                         write=True, raw=True)
+        except (OSError, subprocess.SubprocessError):
+            continue
 
 
 # ---- legacy adapter ------------------------------------------------------------------------------------

@@ -122,7 +122,7 @@ out="$(env "${host_vars[@]}" -u OC_LITELLM_BIN HOME="$TMPD/home" USERPROFILE="$T
 
 # The shipped transport-local row (local_llama_sidecar.sh holds the server; a launch preflight checks this launcher):
 # Zen's catalog lists no local model, so --check skips the catalog and the live probe on the local server decides.
-local_row="$(python3 -c 'import json,sys; print(next(m["alias"] for m in json.load(open(sys.argv[1], encoding="utf-8"))["models"] if m.get("transport") == "local"))' "$R/reference/external_models.json")"
+local_row="$(python3 -c 'import json,sys; print(next(m["alias"] for m in json.load(open(sys.argv[1], encoding="utf-8"))["models"] if m.get("transport") == "local" and (m.get("status") or {}).get("state") == "available"))' "$R/reference/external_models.json")"
 rm -f "$TMPD/curl.calls"
 out="$(env "${host_vars[@]}" HOME="$TMPD/home" USERPROFILE="$TMPD/home" PATH="$CLEAN_PATH" \
     TEMP="$TMPD/tmp" TMPDIR="$TMPD/tmp" SIDECAR_EXHAUSTED_DIR="$TMPD/markers" SC_UPSTREAM_KEY=local \

@@ -31,7 +31,16 @@ jobs:
             if ($try -eq 3) { exit 1 }
             Start-Sleep -Seconds 5
           }
+          $gitDir = (git rev-parse --absolute-git-dir)
+          $commonDir = (git rev-parse --path-format=absolute --git-common-dir)
+          if ([IO.Path]::GetFullPath($gitDir) -ne [IO.Path]::GetFullPath($commonDir)) {
+            Get-ChildItem -LiteralPath $gitDir -Filter '*.lock' -File | ForEach-Object {
+              Remove-Item -LiteralPath $_.FullName -Force
+              Write-Host "removed stale lock $($_.FullName)"
+            }
+          }
           git checkout -q --force --detach origin/main
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Close
         timeout-minutes: 360
         run: python3 .claude/scripts/main_check.py close --run-id $env:RUN_KEY --cap-minutes 360 ${{ github.event_name == 'workflow_dispatch' && '--dispatched' || '' }}

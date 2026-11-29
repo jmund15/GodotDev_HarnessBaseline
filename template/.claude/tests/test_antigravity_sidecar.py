@@ -54,6 +54,9 @@ for line in pathlib.Path(os.environ["TEST_AGY_STREAM"]).read_text(encoding="utf-
         event["init"]["model"] = model
     print(json.dumps(event), flush=True)
 time.sleep(float(os.environ.get("TEST_AGY_LINGER", "0")))
+marker = os.environ.get("TEST_AGY_LINGERED")
+if marker:
+    pathlib.Path(marker).write_text("exited", encoding="utf-8")
 sys.exit(int(os.environ.get("TEST_AGY_EXIT", "0")))
 '''
 
@@ -80,16 +83,35 @@ class AntigravitySeat(unittest.TestCase):
         (self.home / ".gemini").mkdir(parents=True)
         self.sentinel = self.home / ".gemini" / "oauth_creds.json"
         self.sentinel.write_text('{"sentinel": true}', encoding="utf-8")
-        # Every Python the launcher starts records any open of a path under .gemini.
+        # Every Python the launcher starts records any open of a path under .gemini, and its own argv:
+        # the second log is how a case counts the launcher's starts.
         hook = self.work / "audit"
         hook.mkdir()
         self.opens = self.work / "gemini_opens.log"
+        self.pylog = self.work / "python_starts.jsonl"
         (hook / "sitecustomize.py").write_text(
-            "import sys\n"
+            "import atexit, json, os, sys\n"
+            "def _plant_plan_fault():\n"
+            "    if (os.environ.get('TEST_SEAT_PLAN_FAULT')\n"
+            "            and os.path.basename(sys.argv[0] or '').endswith('agy_seat.py')\n"
+            "            and sys.argv[1:2] == ['plan']):\n"
+            "        sys.stderr.write('planted seat-fact read failure\\n')\n"
+            "        sys.stderr.flush()\n"
+            "        raise SystemExit(1)\n"
+            "_plant_plan_fault()\n"
             "def _audit(event, args):\n"
             "    if event == 'open' and args and '.gemini' in str(args[0]):\n"
             "        open(%r, 'a').write(str(args[0]) + '\\n')\n"
-            "sys.addaudithook(_audit)\n" % str(self.opens), encoding="utf-8")
+            "sys.addaudithook(_audit)\n"
+            "def _record_start():\n"
+            "    log = os.environ.get('TEST_PYLOG')\n"
+            "    if log:\n"
+            "        try:\n"
+            "            with open(log, 'a', encoding='utf-8') as fh:\n"
+            "                fh.write(json.dumps([os.path.basename(sys.argv[0] or '')] + sys.argv[1:]) + '\\n')\n"
+            "        except OSError:\n"
+            "            pass\n"
+            "atexit.register(_record_start)\n" % str(self.opens), encoding="utf-8")
         catalog = json.loads((ROOT / ".claude/reference/external_models.json").read_text(encoding="utf-8"))
         catalog["transports"]["antigravity"] = {
             "imageRoute": {"state": "unverified"},
@@ -112,9 +134,12 @@ class AntigravitySeat(unittest.TestCase):
         self.cell.mkdir()
         self.brief = self.work / "brief.md"
         self.brief.write_text("Report the first line of .claude/CLAUDE.md.\n", encoding="utf-8")
+        recorder = ([os.environ["HARNESS_READ_RECORDER"]]
+                    if os.environ.get("HARNESS_READ_LOG") and os.environ.get("HARNESS_READ_RECORDER") else [])
         self.env = dict(os.environ, AGY_BIN=native(self.bin), HARNESS_MODEL_REGISTRY=str(registry), TEST_AGY_LOG=str(self.log),
                         TEST_AGY_STREAM=str(FIX / "base.jsonl"), HOME=str(self.home), USERPROFILE=str(self.home),
-                        PYTHONPATH=str(hook) + os.pathsep + os.environ.get("PYTHONPATH", ""),
+                        PYTHONPATH=os.pathsep.join(recorder + [str(hook), os.environ.get("PYTHONPATH", "")]),
+                        TEST_PYLOG=str(self.pylog),
                         SIDECAR_LEDGER_PATH=str(self.work / "ledger.jsonl"),
                         SIDECAR_EXHAUSTED_DIR=str(self.work / "exhausted"), PYTHONIOENCODING="utf-8",
                         LAUNCH_MIN_COMMIT_GIB="0", LAUNCH_MIN_PHYSICAL_GIB="0", HARNESS_SIDECAR_PREFLIGHT="0")
@@ -137,10 +162,62 @@ class AntigravitySeat(unittest.TestCase):
             return []
         return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines() if line.strip()]
 
+    def starts(self):
+        """Every Python process the launch started, as argv (the interpreter's own `-c`/`-` included)."""
+        if not self.pylog.exists():
+            return []
+        return [json.loads(line) for line in self.pylog.read_text(encoding="utf-8").splitlines() if line.strip()]
+
     def test_check_is_ok_when_agy_lists_the_row(self):
         got = self.launch("--check", "-m", "agy-test")
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
         self.assertIn("OK", got.stdout)
+
+    def test_a_binary_path_with_two_spaces_survives_the_fact_block(self):
+        # The fact block is a shell script and a path's own spaces are the fact. The writer collapsed
+        # every value's whitespace, so --check tested a rewritten path and refused an installed CLI.
+        spaced = self.work / "seats  dir"
+        spaced.mkdir()
+        if os.name == "nt":
+            bin_path = spaced / "agy  stub.cmd"
+            bin_path.write_text('@"%s" "%s" %%*\r\n' % (sys.executable, self.work / "agy_stub.py"),
+                                encoding="utf-8")
+        else:
+            bin_path = spaced / "agy  stub"
+            bin_path.write_text('#!/bin/sh\nexec %s "$@"\n'
+                                % shlex.join([sys.executable, str(self.work / "agy_stub.py")]), encoding="utf-8")
+            bin_path.chmod(0o755)
+        got = self.launch("--check", "-m", "agy-test", env=dict(self.env, AGY_BIN=native(bin_path)))
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertIn("OK", got.stdout)
+
+    def test_check_names_a_failed_fact_read_as_its_own_cause(self):
+        # A failed seat-fact read used to print "agy CLI missing": the operator was sent after a binary
+        # that was installed, and the reason `sc_source_facts` captured was dropped.
+        got = self.launch("--check", "-m", "agy-test", env=dict(self.env, TEST_SEAT_PLAN_FAULT="1"))
+        self.assertEqual(got.returncode, 4, got.stdout + got.stderr)
+        self.assertIn("facts unreadable", got.stdout)
+        self.assertIn("planted seat-fact read failure", got.stdout)
+        self.assertNotIn("CLI missing", got.stdout)
+
+    def test_an_exit_zero_fact_block_missing_a_required_assignment_takes_the_facts_error_route(self):
+        # F11: a seat-fact read that exits 0 with a well-formed block missing SC_BIN is a producer mismatch. The
+        # launcher must report it through its facts-error route, not abort on the unset variable the block never
+        # assigned (or consume a value inherited from elsewhere).
+        shim = self.work / "shim"
+        shim.mkdir()
+        script = shim / "python3"
+        script.write_text('#!/bin/sh\ncase " $* " in\n'
+                          '  *"agy_seat.py plan"*) printf "AG_SETTINGS_JSON=\'%s\'\\nAG_SERVERS=\'%s\'\\n'
+                          'SC_TOOL_PROFILE=\'%s\'\\n" "{}" "" "{}"; exit 0 ;;\nesac\n'
+                          'exec "' + sys.executable.replace("\\", "/") + '" "$@"\n', encoding="utf-8")
+        script.chmod(0o755)
+        path = str(shim).replace("\\", "/") + os.pathsep + self.env["PATH"]
+        got = self.launch("--check", "-m", "agy-test", env=dict(self.env, PATH=path))
+        self.assertEqual(got.returncode, 4, got.stdout + got.stderr)
+        self.assertIn("facts unreadable", got.stdout)
+        self.assertIn("no SC_BIN", got.stdout)
+        self.assertNotIn("unbound variable", got.stdout + got.stderr)
 
     def test_check_is_unavailable_signed_out_empty_or_without_the_id(self):
         for mode in ("signedout", "empty", "noid"):
@@ -151,8 +228,23 @@ class AntigravitySeat(unittest.TestCase):
         self.assertIn("run agy once", signed_out.stdout)
 
     def test_a_scout_run_records_the_served_model_and_tokens_and_sends_the_rail(self):
+        # One launch proves both the record and the chain: each fact used to be its own process (bin,
+        # granted, servers, settings, allowed) and the registry row was resolved twice more for the
+        # transport and the served id. A per-fact call coming back is the defect this case names, so
+        # the census reads this launch rather than paying a second one.
         got, record = self.run_job()
         self.assertEqual(got.returncode, 0, got.stdout[-800:] + got.stderr[-1500:])
+        calls = self.starts()
+        seat = [c[1] for c in calls if c[0] == "agy_seat.py"]
+        self.assertEqual(seat.count("plan"), 1, seat)
+        self.assertEqual([s for s in seat if s in ("bin", "granted", "servers", "settings", "allowed")], [], seat)
+        self.assertEqual((seat.count("run"), seat.count("parse")), (1, 1), seat)
+        plan = next(c for c in calls if c[0] == "agy_seat.py" and c[1] == "plan")
+        self.assertIn("--profile", plan)
+        self.assertIn("--resolved", plan)
+        registry = [c[1] for c in calls if c[0] == "model_registry.py"]
+        self.assertEqual(registry.count("launch-fields"), 1, registry)
+        self.assertNotIn("resolve", registry, registry)
         data = json.loads(record.read_text(encoding="utf-8"))
         self.assertEqual(data["servedModel"], "agy-test-model")
         self.assertGreater((data.get("inputTokens") or 0) + (data.get("outputTokens") or 0), 0)
@@ -186,6 +278,50 @@ class AntigravitySeat(unittest.TestCase):
         self.assertEqual(got.returncode, 0, got.stderr[-800:])
         run = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]
         self.assertIn("[delegate rails", run["stdin"])
+
+    def test_full_disclosure_on_another_root_loads_whole_claude_chain_with_imports(self):
+        # A bare cell (no local CLAUDE.md) falls back to the launcher's .claude/ chain, loading CLAUDE.md and all @-imports.
+        got, _record = self.run_job(kind="judge")
+        self.assertEqual(got.returncode, 0, got.stderr[-800:])
+        run = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]
+        claude = ROOT / ".claude"
+        root_text = (claude / "CLAUDE.md").read_text(encoding="utf-8")
+        imports = [line[1:].strip() for line in root_text.splitlines() if line.startswith("@")]
+        expected_chain = [root_text] + [(claude / rel).read_text(encoding="utf-8")
+                                      for rel in imports if (claude / rel).is_file()]
+        pos = -1
+        for chunk in expected_chain:
+            nxt = run["stdin"].find(chunk, pos + 1)
+            self.assertNotEqual(nxt, -1, "missing or out-of-order chain file in stdin")
+            pos = nxt
+
+        # Another root with its own .claude/CLAUDE.md (without CLAUDE.core.md so agy_workspace skips it)
+        # loads its own whole chain with @ expansion, including nested and subdirectory imports.
+        other = self.work / "other_root"
+        (other / ".claude" / "sub").mkdir(parents=True)
+        (other / ".claude" / "CLAUDE.md").write_text("@layer_one.md\n@sub/layer_two.md\n# OTHER-ROOT-MAIN\n",
+                                                     encoding="utf-8", newline="\n")
+        (other / ".claude" / "layer_one.md").write_text("@nested_leaf.md\nOTHER-LAYER-ONE\n",
+                                                        encoding="utf-8", newline="\n")
+        (other / ".claude" / "nested_leaf.md").write_text("OTHER-NESTED-LEAF\n",
+                                                          encoding="utf-8", newline="\n")
+        (other / ".claude" / "sub" / "layer_two.md").write_text("OTHER-LAYER-TWO\n",
+                                                                encoding="utf-8", newline="\n")
+        got2, _record2 = self.run_job(kind="judge", workdir=other)
+        self.assertEqual(got2.returncode, 0, got2.stderr[-800:])
+        run2 = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]
+        pos = -1
+        for marker in ("# OTHER-ROOT-MAIN", "OTHER-LAYER-ONE", "OTHER-NESTED-LEAF", "OTHER-LAYER-TWO"):
+            nxt = run2["stdin"].find(marker, pos + 1)
+            self.assertNotEqual(nxt, -1, f"missing or out-of-order {marker} in stdin")
+            pos = nxt
+        self.assertNotIn("Development Guidelines", run2["stdin"])
+
+        # Non-full disclosure on another root loads no CLAUDE chain.
+        got3, _record3 = self.run_job(kind="arm", extra=("-D", "pointer", "-t", "Read,Glob,Grep"), workdir=other)
+        self.assertEqual(got3.returncode, 0, got3.stderr[-800:])
+        run3 = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]
+        self.assertNotIn("OTHER-ROOT-MAIN", run3["stdin"])
 
     def test_an_ungoverned_tool_stops_the_run_and_exits_nonzero(self):
         start = time.time()
@@ -223,6 +359,29 @@ class AntigravitySeat(unittest.TestCase):
         got, record = self.run_job(env=dict(self.env, TEST_AGY_EXIT="3"))
         self.assertEqual(got.returncode, 1, got.stdout[-800:] + got.stderr[-1500:])
         self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["exitCode"], 1)
+
+    def test_a_terminal_error_step_ends_the_launch_when_agy_then_stays_silent(self):
+        # Captured 2026-11-28 (wl-stall): the stream ended with an error_message step, agy went silent,
+        # and the launch waited 88 minutes with no record. The error step is the agent's own end; the
+        # marker the stub writes only after its whole linger proves the launch did not wait it out.
+        linger_marker = self.work / "agy_lingered"
+        got, record = self.run_job(env=dict(self.env, TEST_AGY_STREAM=str(FIX / "error_stall.jsonl"),
+                                           TEST_AGY_LINGER="60", TEST_AGY_LINGERED=str(linger_marker),
+                                           SIDECAR_RESULT_GRACE_SEC="2"))
+        self.assertNotEqual(got.returncode, 0, got.stdout[-800:] + got.stderr[-1500:])
+        self.assertTrue(record.exists(), got.stderr[-1500:])
+        self.assertFalse(linger_marker.exists(), "agy ran to its own exit; the launch did not end at the error step")
+        data = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual(data["stopReason"], "terminal-error-step")
+        self.assertEqual(data["exitCode"], 1)
+
+    def test_a_terminal_error_step_then_exit_ends_the_launch_with_a_record(self):
+        got, record = self.run_job(env=dict(self.env, TEST_AGY_STREAM=str(FIX / "error_stall.jsonl")))
+        self.assertNotEqual(got.returncode, 0, got.stdout[-800:] + got.stderr[-1500:])
+        self.assertTrue(record.exists(), got.stderr[-1500:])
+        data = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual(data["stopReason"], "terminal-error-step")
+        self.assertEqual(data["exitCode"], 1)
 
     def test_a_scout_in_the_own_checkout_runs_there_with_the_shell(self):
         got, _record = self.run_job(workdir=ROOT)

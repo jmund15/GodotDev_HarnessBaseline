@@ -176,7 +176,7 @@ check("the call carries its kind's row and the engine's verifier profile", ["k1"
 # ---- 5. a sidecar command's -G/-t resolve through the same resolver
 bash = {"tool_name": "Bash",
         "tool_input": {"command": 'bash .claude/scripts/anthropic_sidecar.sh -m haiku '
-                                  '-l side-1 -G lens -t "+mcp:godot"'}}
+                                  '-l side-1 -G scout -t "+mcp:godot"'}}
 sided = dispatch_table._profile_lines(bash)
 check("a sidecar row produces a profile line", 1, len(sided))
 check("the sidecar line is strict, not inherited", True, " strict " in sided[0])
@@ -187,7 +187,7 @@ check("a sidecar command with no -G/-t prints nothing", [],
 check("an absolute -t list is refused: a kind takes a signed delta only", True, "absolute tool list" in
       dispatch_table._profile_lines(
           {"tool_name": "Bash",
-           "tool_input": {"command": 'bash .claude/scripts/deepseek_sidecar.sh -G lens -t "Read,Glob,Grep"'}})[0])
+           "tool_input": {"command": 'bash .claude/scripts/deepseek_sidecar.sh -G scout -t "Read,Glob,Grep"'}})[0])
 
 # ---- 6. a fan-out job's delta becomes the one signed -t grammar
 check("the signed csv", "+Bash,-mcp:ai-worker",
@@ -195,12 +195,12 @@ check("the signed csv", "+Bash,-mcp:ai-worker",
 import tempfile  # noqa: E402
 prompt = os.path.join(tempfile.mkdtemp(), "p.md")
 open(prompt, "w").write("brief\n")
-job = {"label": "j1", "alias": "haiku", "kind": "lens", "promptFile": prompt, "plan": "anthropic",
+job = {"label": "j1", "alias": "haiku", "kind": "scout", "promptFile": prompt, "plan": "anthropic",
        "tools": {"add": ["Bash"], "remove": ["mcp:ai-worker"]}}
 _label, argv, _out = sidecar_fanout.plan_job(job, None, tempfile.mkdtemp(), authorize=False)
 check("the delta reaches the launcher as -t", "+Bash,-mcp:ai-worker", argv[argv.index("-t") + 1])
 raises("an absolute tools csv beside a delta", "cannot be combined",
-       lambda: sidecar_fanout.plan_job({"label": "j2", "alias": "haiku", "kind": "lens", "promptFile": prompt,
+       lambda: sidecar_fanout.plan_job({"label": "j2", "alias": "haiku", "kind": "scout", "promptFile": prompt,
                                         "plan": "anthropic",
                                         "toolsCsv": "Read,Glob,Grep",
                                         "tools": {"add": ["Bash"]}}, os.environ.get("SC_JOBS"),
@@ -319,7 +319,7 @@ for _name in _declared:
 # ---- 12. the agent-type enforcement label is accepted and rendered
 try:
     _at = dp.resolve_request({"kind": "reviewer"}, enforcement="agent-type")
-    _line = dp.profile_line("lens", _at)
+    _line = dp.profile_line("scout", _at)
 except Exception as exc:
     _at, _line = {"__error__": str(exc)}, ""
 check("an agent-type profile keeps its label", "agent-type", _at.get("enforcement"))
@@ -339,7 +339,7 @@ check("resolve-kind has no --brief flag", True, "--brief" not in tp_cli("resolve
 check("the coverage module is deleted", False, os.path.exists(os.path.join(CLAUDE, "hooks", "_brief_coverage.py")))
 
 # ---- 14. a planted native command per kind runs as its agent type; a stale +Bash grant changes none
-for _kind, _tools, _agent in (("scout", None, "lane-survey"), ("lens", None, "lane-survey"), ("reviewer", None, "lane-review"),
+for _kind, _tools, _agent in (("scout", None, "lane-survey"), ("reviewer", None, "lane-review"),
                               ("reviewer", "+Bash", "lane-review"), ("author", None, "lane-author"),
                               ("judge", None, "lane-review")):
     _job = {"label": "planted", "model": "sonnet", "effort": "low", "kind": _kind}

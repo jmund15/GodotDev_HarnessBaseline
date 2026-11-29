@@ -400,12 +400,12 @@ sc_declared_context_window() {
 }
 
 # The child's output cap (CLAUDE_CODE_MAX_OUTPUT_TOKENS): SIDECAR_MAX_OUTPUT_TOKENS when it is a positive number, else
-# the registry's `max-output` (the model's own maximum, bounded by a quarter of its window). $1, when given, is
-# the window the launcher declares in place of the registry's, and bounds the registry cap at a quarter of it,
-# as model_registry's OUTPUT_WINDOW_DIVISOR does. The client then compacts at its window less min(cap, 20000)
-# less 13000 (`model_registry.client_reserve`, the one owner; `compaction_point` predicts it), so a cap past 20000
-# buys reply room, never a lower compaction point. The client's 32000
-# default discards a paid reply that outgrows it, reasoning included. An unknown model prints nothing.
+# the launch fact `SC_MAX_OUTPUT_REGISTRY` (sc_load_facts, from `launch-fields`): the model's own maximum, bounded by a
+# quarter of its window. $1, when given, is the window the launcher declares in place of the registry's, and bounds the
+# registry cap at a quarter of it, as model_registry's OUTPUT_WINDOW_DIVISOR does. The client then compacts at its
+# window less min(cap, 20000) less 13000 (`model_registry.client_reserve`, the one owner; `compaction_point` predicts
+# it), so a cap past 20000 buys reply room, never a lower compaction point. The client's 32000 default discards a paid
+# reply that outgrows it, reasoning included. An unknown model prints nothing.
 # codex_proxy_sidecar.sh is the exception and does not call this: its cap also sets its output reserve, and
 # its 16000 default comes from a measured compaction point.
 sc_max_output() {
@@ -755,30 +755,63 @@ sc_validate_effort() {
 
 # --------------------------------------------------------------- model resolution
 # One registry process yields every fact a launch's gates read: the model row, the plan state, both
-# context windows, the output cap, the effort vocabulary and the Anthropic client window. Python
-# startup dominates on Windows, so the gates share this one read. A fact whose gate can refuse on its own travels as a `*_ERROR` field, so the refusal
-# still comes from that gate, at its own point in the order.
+# context windows, the output cap, the effort vocabulary, the Anthropic client window and the calling
+# session's plan. Python startup dominates on Windows. A fact whose gate can refuse on its own travels
+# as a `*_ERROR` field, so the refusal still comes from that gate, at its own point in the order.
 #
-# The facts are shell assignments the tool prints (`NAME='value'`); they are sourced, never eval'd.
-# SC_FACTS_STATE keeps a failure sticky: the first gate that needs facts reports it.
+# Every model-registry and capacity fact read prints through its tool's `print_launch_facts`
+# (`NAME='value'` lines). Sourcing runs every line the block holds, so sc_source_facts sources a block only
+# when every line begins `NAME=` (one assignment per line, the printer's protocol), and reports any other
+# line as malformed (rc 4; a tool's own exit codes pass through unchanged) instead of executing it.
+# `--require NAME` (repeatable) names an assignment this call's consumers read: a block that exits 0 without it
+# is a producer mismatch, reported through the same facts error (rc 4), never left to abort a later `set -u`
+# expansion or to pick up a value the caller's environment already held.
+# The tool-profile reads (`tool_profiles.py kind-row`/`resolve-kind`) are still positional and bypass this
+# function. A tool that fails leaves its stderr in `${SC_FACTS_ERROR}` (CRs stripped) for the caller's own
+# refusal. SC_FACTS_STATE keeps a failure sticky: the first gate that needs facts reports it.
+sc_source_facts() {
+  local f err rc=0 bad="" name
+  local require=()
+  while [ "$#" -gt 0 ] && [ "$1" = "--require" ]; do
+    [ "$#" -ge 2 ] || { SC_FACTS_ERROR="--require names no assignment"; return 4; }
+    require+=("$2"); shift 2
+  done
+  f="$(mktemp)" || return 2
+  err="$(mktemp)" || { rm -f "$f"; return 2; }
+  "$@" >"$f" 2>"$err"; rc=$?
+  if [ "$rc" -ne 0 ]; then
+    SC_FACTS_ERROR="$(tr -d '\r' < "$err")"
+    rm -f "$f" "$err"
+    return "$rc"
+  fi
+  bad="$(grep -vnE "^[A-Za-z_][A-Za-z0-9_]*=" "$f" | head -n 1)"
+  if [ -n "$bad" ]; then
+    SC_FACTS_ERROR="the fact tool printed a line that does not begin NAME= (line ${bad%%:*}): ${bad#*:}"
+    rm -f "$f" "$err"
+    return 4
+  fi
+  for name in "${require[@]}"; do
+    if ! grep -qE "^${name}=" "$f"; then
+      SC_FACTS_ERROR="the fact tool printed no ${name}= assignment"
+      rm -f "$f" "$err"
+      return 4
+    fi
+  done
+  . "$f"
+  rm -f "$f" "$err"
+  return 0
+}
+
 sc_load_facts() {
   [ "${SC_FACTS_STATE:-}" = loaded ] && return 0
   [ "${SC_FACTS_STATE:-}" = failed ] && return 1
-  local f err rc=0
-  f="$(mktemp)" || { SC_FACTS_STATE=failed; return 1; }
-  err="$(mktemp)" || { rm -f "$f"; SC_FACTS_STATE=failed; return 1; }
-  python3 "$SC_REGISTRY_CLI" launch-fields "$SC_MODEL" \
+  sc_source_facts python3 "$SC_REGISTRY_CLI" launch-fields "$SC_MODEL" \
     ${SC_PLAN:+--plan "$SC_PLAN"} ${SC_EFFORT:+--effort "$SC_EFFORT"} \
-    ${SC_LONG_CONTEXT:+--long} ${SC_CLIENT_WINDOW:+--client anthropic} >"$f" 2>"$err" || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    SC_FACTS_ERROR="$(tr -d '\r' < "$err")"
-    SC_FACTS_STATE=failed
-    rm -f "$f" "$err"
-    return 1
-  fi
-  rm -f "$err"
-  . "$f"
-  rm -f "$f"
+    ${SC_LONG_CONTEXT:+--long} ${SC_CLIENT_WINDOW:+--client anthropic} \
+    ${SC_SEAT_PLAN:+--seat "$SC_SEAT_PLAN"} || {
+      SC_FACTS_STATE=failed
+      return 1
+    }
   SC_FACTS_STATE=loaded
   return 0
 }
@@ -794,9 +827,9 @@ sc_resolve_model() {
   fi
 }
 
-# A launcher's --check reads the registry here, before its own route checks need a fact: an
-# unusable registry is exit 2, and a row the roster excludes is exit 7. SessionStart publishes the
-# check line, so the roster answer is the same field the dispatch gate reads.
+# A launcher's --check reads the registry here, before its own route checks need a fact.
+# SessionStart publishes this check line, so its roster answer must read the same field the
+# dispatch gate reads.
 sc_check_registry() {
   local first
   if ! sc_load_facts; then
@@ -963,7 +996,7 @@ sc_mark_auth_failure() { # <output> <rc>
 # not asked (it never parses launch flags, which is what sets SC_DISPATCH_PENDING). A resume continues an
 # unfinished call, so it is not refused either, but it still carries the key, so the row it finishes under is
 # found by a later launch of the same work. The key is exported once for sc_write_record. Class: floor (it
-# protects the owner's paid quota; rules/harness_tooling.md §Paid work stops on an observed fact of waste).
+# protects the owner's paid quota; `orchestration` reference `integration.md` (a paid run stops only on an observed fact of waste)).
 sc_gate_repay() {
   [ "${SC_DISPATCH_PENDING:-0}" = 1 ] || return 0
   local ledger="$SC_LEDGER" harness rc=0 prompt_arg=() check_arg=() text_file=""
@@ -1047,13 +1080,16 @@ sc_settings_with_bench_guard() { # <settings-json-or-empty> -> merged json on st
 # NUMBER of the window whose band it printed (`quota.routingWindow`), because the name alone reads
 # backwards and a pace from any other window is a different quantity.
 # The seat is the calling session's PLAN (hooks/_session_transport.py --plan): a session on a second
-# Anthropic login is gated on that login's band. A launcher that changes CLAUDE_CONFIG_DIR for its
-# child reads the seat first into SC_SEAT_PLAN. The read is `provider_capacity.py`'s: cache first, so
-# the gates of one launch share a single usage-endpoint read per cache life.
+# Anthropic login is gated on that login's band. The one facts read already carries it (SC_SEAT_PLAN),
+# resolved in that process or passed through when a launcher that changes CLAUDE_CONFIG_DIR read it
+# first; the spawn below is a fallback for a caller whose facts block lacked it. The read is
+# `provider_capacity.py`'s: cache first, so the gates of one launch share a single usage-endpoint read per
+# cache life.
 sc_gate_band() {
   # A row with no floor is on a free route: nothing about the host's own plan bears on it.
   [ -n "${SC_MIN_BAND:-}" ] || return 0
-  local runner="$SC_ROOT/tools/provider_capacity.py" seat fields="" satisfies="" status rc=0 runner_rc=0 resolve_rc=0
+  local runner="$SC_ROOT/tools/provider_capacity.py" seat="" satisfies="" rc=0 runner_rc=0 resolve_rc=0
+  local status="" band="" pressure=""
   seat="${SC_SEAT_PLAN:-}"
   if [ -z "$seat" ]; then
     seat="$(python3 "$SC_ROOT/hooks/_session_transport.py" --plan 2>/dev/null)"
@@ -1066,7 +1102,7 @@ sc_gate_band() {
   else
     # One read answers the reading and the floor comparison: provider_capacity owns the schema, and
     # model_registry owns the band order, so neither reduction is restated here.
-    fields="$(python3 "$runner" host-band "$seat" --min-band "$SC_MIN_BAND" 2>/dev/null)"; runner_rc=$?
+    sc_source_facts python3 "$runner" host-band "$seat" --min-band "$SC_MIN_BAND"; runner_rc=$?
     if [ "$runner_rc" -eq 3 ]; then
       # A reading the reducer cannot type is an unreadable band (the warning below), not a broken
       # runner: the runner answered, and that is the posture this gate had before the field read.
@@ -1077,8 +1113,8 @@ sc_gate_band() {
   fi
   if [ "$rc" -eq 0 ]; then
     # An empty comparison is the reducer's "no band to compare": an unreadable band.
-    IFS=$'\x1f' read -r status SC_BAND SC_BAND_P satisfies <<< "$fields"
     [ -n "$satisfies" ] || rc=2
+    SC_BAND="$band"; SC_BAND_P="$pressure"
   fi
 
   if [ "$SC_AUTHORIZED" -eq 1 ]; then
@@ -1091,8 +1127,9 @@ sc_gate_band() {
     sc_die 5 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): the seat resolver failed (hooks/_session_transport.py --plan exited $resolve_rc); the host band cannot be read."
   fi
   if [ "$runner_rc" -ne 0 ]; then
-    # The reader itself is broken: that is a failed check, not an unreadable reading.
-    sc_die 5 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): the host capacity runner failed for $seat (exit $runner_rc)."
+    # The reader itself is broken (a crash, or a stray line in its fact block, rc 4): a failed check,
+    # not an unreadable reading. -A above bypasses it as it bypasses every unread band.
+    sc_die 5 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): the host capacity runner failed for $seat (exit $runner_rc)${SC_FACTS_ERROR:+: ${SC_FACTS_ERROR##*$'\n'}}."
   fi
   if [ "$rc" -ne 0 ]; then
     # An unreadable host band is unknown, never below the floor: this route launches with a warning,
@@ -1115,19 +1152,20 @@ sc_gate_band() {
 # Every transport delegates amount evidence to tools/provider_capacity.py. Expected provider
 # outcomes are normalized JSON; a nonzero exit is a runner/schema fault and refuses before launch.
 sc_gate_capacity() {
-  local runner="$SC_ROOT/tools/provider_capacity.py" raw rc status band amount source detail unreadable
+  local runner="$SC_ROOT/tools/provider_capacity.py" rc=0 status="" band="" amount="" source="" detail="" unreadable=""
   if [ ! -f "$runner" ]; then
     sc_die 8 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): provider capacity runner is missing."
   fi
-  # provider_capacity reduces its own reading to the six fields this gate decides on.
-  raw="$(PROVIDER_CAPACITY_TOKEN="${SC_CREDENTIAL:-}" python3 "$runner" "$SC_TRANSPORT" --fields 2>/dev/null)"; rc=$?
-  if [ "$rc" -eq 3 ]; then
+  # provider_capacity reduces its own reading to the six facts this gate decides on.
+  PROVIDER_CAPACITY_TOKEN="${SC_CREDENTIAL:-}" sc_source_facts python3 "$runner" "$SC_TRANSPORT" --fields; rc=$?
+  # rc 3 is the runner's own "the reducer cannot type the reading"; rc 4 is a stray line in the fact
+  # block. Either is a malformed input, and this gate fails closed on both.
+  if [ "$rc" -eq 3 ] || [ "$rc" -eq 4 ]; then
     sc_die 8 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): provider capacity output is malformed."
   fi
   if [ "$rc" -ne 0 ]; then
     sc_die 8 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): provider capacity runner failed (exit $rc)."
   fi
-  IFS=$'\x1f' read -r status band amount source unreadable detail <<< "$raw"
   [ -n "$status" ] || sc_die 8 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): provider capacity output is malformed."
   SC_PROVIDER_BAND="$band"
   case "$status" in
@@ -1198,11 +1236,11 @@ sc_gate_capacity() {
 # -W exists because peak pricing is the user's call, not an agent's (reference/sidecar_dispatch.md).
 # SC_CHECK_MODE=1 (from sc_check_gates) prints the one-line --check answer instead.
 sc_gate_price_window() {
-  local info hhmm policy out_rate
-  if ! info="$(python3 "$SC_REGISTRY_CLI" price-window "$SC_MODEL" --fields 2>&1)"; then
-    sc_die 2 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): price-window lookup failed: ${info%%$'\n'*}"
+  local window="" multiplier="" changes="" hhmm="" policy="" out_rate=""
+  if ! sc_source_facts python3 "$SC_REGISTRY_CLI" price-window "$SC_MODEL" --fields; then
+    sc_die 2 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): price-window lookup failed: ${SC_FACTS_ERROR:-the registry CLI printed nothing}"
   fi
-  IFS=$'\x1f' read -r SC_PRICE_WINDOW SC_PRICE_MULT SC_PRICE_CHANGES hhmm policy out_rate <<< "$info"
+  SC_PRICE_WINDOW="$window"; SC_PRICE_MULT="$multiplier"; SC_PRICE_CHANGES="$changes"
   [ -n "$SC_PRICE_WINDOW" ] ||
     sc_die 2 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): price-window output unparsable"
   SC_PRICE_AT_START="${SC_PRICE_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
@@ -1440,6 +1478,14 @@ sc_kill_tree() {
   kill "$1" 2>/dev/null
   # The seat and all it started carry SIDECAR_SEAT_LAUNCH_ID. One whose Windows parent exited (claude.exe once the
   # subshell that ran env is gone) is outside the tree taskkill walks, and lives on; its tag still names it.
+  sc_end_seat
+  return 0
+}
+
+# Every seat end stops what the seat left behind, a clean exit included: a tool's pool worker or loop whose parent died
+# carries the seat tag and would otherwise outlive the launch while its session lives. end-seat spares a job the seat
+# detached under its own job id (a bench roster, a nested launch).
+sc_end_seat() {
   [ -n "${SC_LAUNCH_ID:-}" ] && python3 "$SC_ROOT/tools/reap.py" end-seat "$SC_LAUNCH_ID" >&2
   return 0
 }
@@ -1713,6 +1759,7 @@ sc_run_watched() {
   sc_admit_launch
   sc_prepare_record || { OUTPUT=""; rc=2; return 2; }
   SC_RUN_STARTED=1
+  [ "${SC_END_SEAT_ARMED:-0}" = 1 ] || { SC_END_SEAT_ARMED=1; sc_on_exit 'sc_end_seat'; }
   local run_fn="$1" progress="${2:-}" tmp w now idle line _sc_off=0 _sc_run=0 _sc_last
   local _sc_result_at="" _sc_result_err="" _sc_ended=0
   case "${SC_STALL_SEC:-0}" in
@@ -2011,6 +2058,69 @@ SC_AUTONOMY
   command -v cygpath >/dev/null 2>&1 && auto_arg="$(cygpath -m "$auto_tmp")"
   SC_APPEND_ARGS=(--append-system-prompt-file "$auto_arg")
   SC_APPEND_FILE="$auto_tmp"
+}
+
+# sc_claude_chain [dir] -> populates SC_CLAUDE_CHAIN with CLAUDE.md and each existing `@`-imported
+# file in traversal order (up to 4 hops, skipping fenced code blocks and cycles). Without an
+# argument, resolves the run's own root ($SC_WORKDIR/.claude if it holds CLAUDE.md, else
+# $SC_WORKDIR if it holds CLAUDE.md, else $SC_ROOT).
+_sc_claude_chain_walk() {
+  local file="$1" depth="$2" dir canon line trimmed fence="" marker target
+  [ -f "$file" ] || return 0
+  dir="$(cd "$(dirname "$file")" 2>/dev/null && { pwd -W 2>/dev/null || pwd; })" || return 0
+  canon="${dir%/}/$(basename "$file")"
+  case "$SC_CLAUDE_CHAIN_SEEN" in
+    *$'\n'"$canon"$'\n'*) return 0 ;;
+  esac
+  SC_CLAUDE_CHAIN_SEEN+="$canon"$'\n'
+  SC_CLAUDE_CHAIN+=("$canon")
+  [ "$depth" -lt 4 ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    trimmed="${line#"${line%%[![:space:]]*}"}"
+    case "$trimmed" in
+      '```'*|'~~~'*)
+        marker="${trimmed:0:3}"
+        if [ -z "$fence" ]; then fence="$marker"
+        elif [ "$fence" = "$marker" ]; then fence=""
+        fi
+        continue ;;
+    esac
+    [ -z "$fence" ] || continue
+    case "$line" in
+      @*)
+        target="${line#@}"
+        target="${target%"${target##*[![:space:]]}"}"
+        case "$target" in ''|[[:space:]]*) continue ;; esac
+        target="${target//\\ / }"
+        case "$target" in
+          '~/'*) target="$HOME/${target#\~/}" ;;
+          /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+          *) target="$dir/$target" ;;
+        esac
+        _sc_claude_chain_walk "$target" "$((depth + 1))"
+        ;;
+    esac
+  done < "$canon"
+  return 0
+}
+
+sc_claude_chain() {
+  SC_CLAUDE_CHAIN=()
+  local base="${1:-}"
+  if [ -z "$base" ]; then
+    if [ -n "${SC_WORKDIR:-}" ] && [ -f "$SC_WORKDIR/.claude/CLAUDE.md" ]; then
+      base="$SC_WORKDIR/.claude"
+    elif [ -n "${SC_WORKDIR:-}" ] && [ -f "$SC_WORKDIR/CLAUDE.md" ]; then
+      base="$SC_WORKDIR"
+    else
+      base="$SC_ROOT"
+    fi
+  fi
+  [ -f "$base/CLAUDE.md" ] || return 0
+  base="$(cd "$base" 2>/dev/null && { pwd -W 2>/dev/null || pwd; })" || return 0
+  local SC_CLAUDE_CHAIN_SEEN=$'\n'
+  _sc_claude_chain_walk "$base/CLAUDE.md" 0
 }
 
 # ------------------------------------------------------------------ claude binary

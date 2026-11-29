@@ -150,8 +150,10 @@ busy_child() { printf '{"type":"system","subtype":"init"}\n'
   while [ "$SECONDS" -lt "$end" ]; do :; done
   printf '{"type":"result","subtype":"success","result":"busy-done"}\n'; }
 P5="$d/progress5.jsonl"; : > "$P5"; REC5="$d/busy.record.json"; seen5=0
+# A saturated host can hold a busy loop under 0.3 s of CPU per 1 s window for the whole 4 s stall window, so this
+# case counts any measurable CPU as alive; the idle child (case 6) uses none.
 (
-  SC_RECORD="$REC5" SC_STALL_SEC=4 SC_WATCH_POLL_SEC=1 SC_CPU_WINDOW_SEC=1 SC_CPU_ALIVE_SEC=0.3 OUTPUT="" rc=""
+  SC_RECORD="$REC5" SC_STALL_SEC=4 SC_WATCH_POLL_SEC=1 SC_CPU_WINDOW_SEC=1 SC_CPU_ALIVE_SEC=0.05 OUTPUT="" rc=""
   sc_run_watched busy_child "$P5"
   printf '%s' "$rc" > "$d/rc5"; printf '%s' "$OUTPUT" > "$d/out5"
 ) &

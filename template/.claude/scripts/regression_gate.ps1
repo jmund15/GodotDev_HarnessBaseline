@@ -57,7 +57,10 @@
   (the checkout's own ledger) and a slim copy, minus the comment-gate snapshot, to
   <git-common-dir>/harness/gate_ledger/<runId>.result.json, which every worktree of the repository shares.
   Cross-session REUSE reads both: a verdict recorded in any checkout serves a run in any other, and its
-  `checkout=` field names the producer. Each record also carries `stages`, a wall-clock start and end per
+  `checkout=` field names the producer. Each record also carries `gateIdentity`, the content identity of the gate
+  code that produced it (TreeDigest.ps1 Get-GateIdentity): the tree digest excludes .claude/, so a verdict or a
+  -RetryOnly state transfer is refused unless the producing gate's identity is known and equal. Each record also
+  carries `stages`, a wall-clock start and end per
   stage (reuse, preflight, guards, build, docs, import, sanity, pool, post); a STAGES line summarizes them.
   Both writes are best-effort, never fatal.
 
@@ -77,7 +80,7 @@ param(
     # lets a reduced-coverage run satisfy a full one. /test_compact needs it to capture
     # counts without ratcheting.
     [switch]   $NoBaselineUpdate,
-    # Keeps the Integration batches the state file recorded green for this exact tree
+    # Keeps the Integration batches the state file recorded green for this exact tree and gate code
     # (IntegrationBatches.ps1 Restore-PriorGreens) and submits only the rest.
     [switch]   $RetryOnly,
     # Run even though a Godot editor holds this checkout: no routing to a twin, and an editor is no holder.
@@ -258,7 +261,7 @@ $script:ActivityKind = 'waiter' # 'waiter' until Enter-GateHeld holds the lease,
 $script:GateOwnerRoot = $null  # Resolve-GateOwnerRoot, once, before the first activity write
 $script:PeersSeenList = @()    # the peer records behind PeersSeen, for the starved BUSY line
 $script:Load        = $null    # peers and slot holders observed at the verdict, recorded in the ledger
-$script:Waited       = $false  # Enter-GateHeld saw a busy checkout; a gate that waited re-checks REUSE
+$script:Waited       = $false  # Enter-GateHeld saw a busy checkout or a taken machine lane; a gate that waited re-checks REUSE
 $script:WaitTickSec  = 60      # how often a long wait prints its WAIT line
 $suiteResults        = [ordered]@{}
 $script:Stages       = [System.Collections.Generic.List[object]]::new()
@@ -395,6 +398,8 @@ function Complete-Gate {
             # record. Guard: empty head/digest on early exits.
             head           = $(if ($script:RunTree) { $script:RunTree.head } else { '' })
             treeDigest     = $(if ($script:RunTree) { $script:RunTree.digest } else { '' })
+            # The code that produced this verdict, separate from the game-tree digest (which excludes .claude/).
+            gateIdentity   = [string] $script:GateIdentity
             importStamp    = (Get-ImportStamp -Repo $repo)
             startedAt      = $script:RunStartedUtc
             finishedAt     = (Get-Date -AsUTC -Format 'o')
@@ -581,6 +586,10 @@ if (-not (Test-Path $csharpSourceP)) {
     Exit-ModuleMissing 'CSharpSource.ps1'
 }
 . $csharpSourceP
+# The identity of the code this run executes, for the ledger record and the retry-state transfer. The tree digest
+# excludes all of .claude/ by design (harness code is not a build input), so equal game data never proves equal gate
+# behavior; an unknown identity refuses reuse and transfer (TreeDigest.ps1 Get-GateIdentity).
+$script:GateIdentity = Get-GateIdentity -Root (Split-Path $PSScriptRoot -Parent) -Repo $repo
 # Walked now and passed to every child: a child of a detached gate has no session in its own chain, and its activity
 # record must still name this gate's session. A -Detach child's own walk usually fails too (its launcher exits within
 # about a second), so it keeps the live pair its launcher passed.
@@ -634,15 +643,16 @@ function Get-CheckoutHolders {
     $reg = @()
     if (-not $LateOnly -and -not (Test-CheckoutLockFree -Repo $Checkout)) {
         $reg = @(Get-LivePeerActivity -OwnRoots @($PID) -ActivityDir $activityDir)
-        $rec = Get-CheckoutHolder -Repo $Checkout
-        if ($rec) {
-            $hp = [int] $rec.holderPid
+        # The record's one reader (RuntimeSlots.ps1 Get-CheckoutLockHolders); this adds the registry's kind and session.
+        $lockRows = @(Get-CheckoutLockHolders -Repo $Checkout)
+        if ($lockRows.Count -gt 0) {
+            $hp = [int] $lockRows[0].Pid
             $act = @($reg | Where-Object { [int] $_.pid -eq $hp }) | Select-Object -First 1
             $kind = if ($act) { [string] $act.kind } else { 'run' }
-            $sess = [string] $rec.sessionId
+            $sess = [string] $lockRows[0].Session
             if (-not $sess -and $act -and $act.PSObject.Properties['sessionId']) { $sess = [string] $act.sessionId }
             if (-not $sess -and $act -and $act.PSObject.Properties['ownerRootPid'] -and $act.ownerRootPid) { $sess = "owner:$($act.ownerRootPid)" }
-            $out.Add((& $mk $kind $hp $sess $rec.acquiredAt ([string] $rec.label) 'lock'))
+            $out.Add((& $mk $kind $hp $sess $lockRows[0].Since ([string] $lockRows[0].Label) 'lock'))
         } else {
             # No live record: an older-code holder, or a failed record write. The registry candidates are the only lock
             # takers that announce themselves, so they are an approximation.
@@ -667,24 +677,25 @@ function Get-CheckoutHolders {
     $out.ToArray()
 }
 
-# The runtime-slot holders, from the slot records: live, unreleased, not this gate. The slots are machine-wide.
+# The live holders of the locks a starved child waited on, from RuntimeSlots.ps1's one reader per lock family. -Families
+# names the families the children's `lock=` operands reported; with none named it reads every family, which is what an
+# older wrapper's operand-less LOCK_TIMEOUT leaves to the probe.
 function Get-SlotHolders {
-    $dir = Get-RuntimeSlotRecordDir
-    $seen = @{}
-    $out = [System.Collections.Generic.List[object]]::new()
-    foreach ($n in 0..($script:RuntimeSlotMax - 1)) {
-        $rec = Read-SlotRecord -RecordDir $dir -Name "slot-$n"
-        if ($null -eq $rec -or $rec -is [string]) { continue }
-        if ($rec.PSObject.Properties['releasedAt'] -and $rec.releasedAt) { continue }
-        if (-not (Test-SlotProcessLive $rec.holderPid $rec.procStart)) { continue }
-        $hp = [int] $rec.holderPid
-        if ($hp -eq $PID -or $seen.ContainsKey($hp)) { continue }
-        $seen[$hp] = $true
-        $held = 0
-        try { $held = [int][math]::Max(0, ((Get-Date).ToUniversalTime() - ([datetime] $rec.acquiredAt).ToUniversalTime()).TotalSeconds) } catch { }
-        $out.Add([pscustomobject]@{ Kind = 'slot'; Pid = $hp; Session = '-'; Since = $rec.acquiredAt; HeldSec = $held; Label = [string] $rec.label; Source = 'slot' })
-    }
-    $out.ToArray()
+    param([string] $Checkout = '', [string[]] $Families = @())
+    @(Get-LockHolders -Repo $Checkout -Families $Families)
+}
+
+# This run's children that came back LOCKED, across every pool (a retry pool replaces $script:PoolResults).
+function Get-LockedChildren {
+    @($script:LockedChildren)
+}
+
+# The lock families this run's LOCKED children named, once each, in the order run_test_suite.ps1 takes them.
+function Get-LockedFamilies {
+    param([object[]] $Results = @())
+    $named = @($Results | Where-Object { $_.PSObject.Properties['lock'] -and $_.lock } | ForEach-Object { [string] $_.lock } | Select-Object -Unique)
+    $roster = @($script:LockFamilies.Keys)
+    @(@($roster | Where-Object { $_ -in $named }) + @($named | Where-Object { $_ -notin $roster }))
 }
 
 function Format-HolderSince { param($When) if ($null -eq $When -or '' -eq $When) { return '-' }; try { ([datetime] $When).ToUniversalTime().ToString('HH:mm:ssZ') } catch { '-' } }
@@ -693,6 +704,23 @@ function Format-HolderLine {
     $pidText = if ($H.Kind -eq 'unrecorded') { '-' } else { "$($H.Pid)" }
     $sess = if ([string] $H.Session -and ([string] $H.Session).Length -gt 8 -and ([string] $H.Session) -notlike 'owner:*') { ([string] $H.Session).Substring(0, 8) } else { [string] $H.Session }
     "holder=$(([string] $H.Kind) -replace ' ', '-') pid=$pidText session=$sess since=$(Format-HolderSince $H.Since) held=$($H.HeldSec)s label=`"$(([string] $H.Label) -replace '"', "'")`""
+}
+
+# The entry wait's one BUSY verdict: the holders its own probe found, or the machine lanes it waited on when the lane
+# stage blocked (`-LaneWaited`, Enter-GateHeld's own fact) and no checkout holder is left. Only that block reads the
+# lanes, and the line then carries lock=machine-slots, so the verdict names the lock it actually waited on; an
+# unrelated live lane holder never becomes the cause.
+function Complete-EntryBusy {
+    param([string] $Site, [string] $Checkout, [object[]] $Holders = @(), [int] $WaitedSec = 0, [bool] $LaneWaited = $false)
+    $h = @($Holders)
+    if ($h.Count -eq 0) { $h = @(Get-CheckoutHolders -Checkout $Checkout) }
+    $lock = ''
+    if ($h.Count -eq 0 -and $LaneWaited) {
+        $h = @(Get-SlotHolders -Checkout $Checkout -Families 'machine-slots')
+        if ($h.Count -gt 0) { $lock = 'machine-slots' }
+    }
+    $next = if ($h.Count -gt 0) { Get-BusyNext $h[0] } else { 're-invoke: the holder left as the wait ended' }
+    Complete-Busy -Site $Site -Holders $h -WaitedSec $WaitedSec -Next $next -Lock $lock
 }
 
 # The step the BUSY line names, by what held the checkout.
@@ -719,14 +747,16 @@ function Get-BusyNext {
 }
 
 # The gate's one BUSY verdict (exit 7, no verdict): one BUSY line, a detail section naming every holder, then the verdict.
-# Nothing failed; the holders are never touched.
+# -Lock names the lock family a starved child waited on (its wrapper's `lock=` operand); the line omits it when the
+# caller knows none. Nothing failed; the holders are never touched.
 function Complete-Busy {
-    param([Parameter(Mandatory)] [string] $Site, [object[]] $Holders = @(), [Parameter(Mandatory)] [string] $Next, [int] $WaitedSec = 0)
+    param([Parameter(Mandatory)] [string] $Site, [object[]] $Holders = @(), [Parameter(Mandatory)] [string] $Next, [int] $WaitedSec = 0, [string] $Lock = '')
     $hs = @($Holders)
     $line = if ($hs.Count -gt 0) { Format-HolderLine $hs[0] } else { 'holder=none pid=- session=- since=- held=0s label="-"' }
-    Emit "BUSY site=$Site $line waited=${WaitedSec}s others=$([math]::Max(0, $hs.Count - 1)) next=`"$($Next -replace '"', "'")`""
+    $lockText = if ($Lock) { " lock=$Lock" } else { '' }
+    Emit "BUSY site=$Site$lockText $line waited=${WaitedSec}s others=$([math]::Max(0, $hs.Count - 1)) next=`"$($Next -replace '"', "'")`""
     $list = if ($hs.Count -gt 0) { ($hs | ForEach-Object { "- $(Format-HolderLine $_)" }) -join "`n" } else { '- (the holder left before the final probe)' }
-    Add-Detail "## Busy — no verdict`n`nSite: $Site. Waited ${WaitedSec}s of -WaitSec $WaitSec.`n`n$list`n`nNext: $Next`n`nNothing failed; this is not a regression signal. Never kill a holder."
+    Add-Detail "## Busy — no verdict`n`nSite: $Site$(if ($Lock) { ". Lock waited on: $Lock" }). Waited ${WaitedSec}s of -WaitSec $WaitSec.`n`n$list`n`nNext: $Next`n`nNothing failed; this is not a regression signal. Never kill a holder."
     Complete-Gate 'BUSY' 7
 }
 
@@ -755,6 +785,7 @@ function Enter-GateHeld {
               "waited=$([int]($now - $t0).TotalSeconds)s left=$([int][math]::Max(0, ($deadline - $now).TotalSeconds))s")
     }
     $h = @()
+    $laneWaited = $false
     while ($true) {
         $h = @(Get-CheckoutHolders -Checkout $Checkout)
         if ($h.Count -gt 0) { & $say $h }
@@ -762,10 +793,15 @@ function Enter-GateHeld {
         if ($h.Count -eq 0 -or $lockOnly) {
             $takeMs = [int][math]::Min(5000, [math]::Max(0, ($deadline - (Get-Date)).TotalMilliseconds))
             $l = Enter-HeldCheckout -Repo $Checkout -Label "gate $runId" -TimeoutMs $takeMs
+            # A checkout can be free while every machine lane is taken: the take then waits its 5 s slice and comes
+            # back with no lane (or holds one after a wait). That is a wait too, and the REUSE re-check below wants it.
+            # The lane stage also counts the broker's own start, so only a full second is a lane wait.
+            $laneWait = if ($l.Acquired -and $l.Row) { [double]$l.Row.wait.lane } else { 0 }
+            $laneWaited = $laneWaited -or ($l.Blocker -eq 'machine-slots') -or ($laneWait -ge 1)
             if ($l.Acquired) {
                 $late = @(Get-CheckoutHolders -Checkout $Checkout -LateOnly)
                 if ($late.Count -eq 0) {
-                    $script:Waited = ($state.Key -ne '')
+                    $script:Waited = ($state.Key -ne '') -or $laneWaited
                     # A quiet checkout waited for nothing: the probe's own time is not a wait.
                     $waitedSec = if ($script:Waited) { [int]((Get-Date) - $t0).TotalSeconds } else { 0 }
                     Emit "WAIT site=$Site acquired=1 waited=${waitedSec}s abandoned=$([int][bool]$l.Abandoned)"
@@ -785,10 +821,8 @@ function Enter-GateHeld {
         }
         if ((Get-Date) -ge $deadline) { break }
     }
-    if ($h.Count -eq 0) { $h = @(Get-CheckoutHolders -Checkout $Checkout) }
     $waited = [int]((Get-Date) - $t0).TotalSeconds
-    $next = if ($h.Count -gt 0) { Get-BusyNext $h[0] } else { 're-invoke: the holder left as the wait ended' }
-    Complete-Busy -Site $Site -Holders $h -WaitedSec $waited -Next $next
+    Complete-EntryBusy -Site $Site -Checkout $Checkout -Holders $h -WaitedSec $waited -LaneWaited $laneWaited
 }
 function Exit-GateHeld {
     if (-not $script:HeldLease) { return }
@@ -1034,7 +1068,7 @@ if ($Watch) {
 }
 
 # ---------------------------------------------------------------- cross-session REUSE
-# A peer's completed verdict for byte-identical content + the same coverage contract + a live
+# A peer's completed verdict for byte-identical content + the same gate code + the same coverage contract + a live
 # toolchain probe IS this run's verdict — the cheapest way to stop two gates fighting is for
 # the second not to run. Called at gate entry, and again once the gate holds the checkout after a wait or a twin
 # sync: a gate that waited behind a peer's run takes the lock after the peer's ledger record landed (Complete-Gate
@@ -1059,6 +1093,9 @@ function Invoke-LedgerReuse {
         if ((Get-Prop $rec 'mode' '') -ne $script:Mode) { continue }
         if ((Get-Prop $rec 'status' '') -notin $servable) { continue }
         if (-not (Test-DigestMatch ([string](Get-Prop $rec 'treeDigest' '')) $curDigest)) { continue }
+        # Equal game bytes do not prove equal gate behavior: a record without a known identity, or one from different
+        # gate code, is another gate's verdict. Test-DigestMatch refuses an empty side, so unknown never matches.
+        if (-not (Test-DigestMatch ([string](Get-Prop $rec 'gateIdentity' '')) $script:GateIdentity)) { continue }
         if (-not (Test-DigestMatch ([string](Get-Prop $rec 'importStamp' '')) $curStamp)) { continue }
         $fin = $null
         try { $fin = ([datetime](Get-Prop $rec 'finishedAt' '')).ToUniversalTime() } catch { }
@@ -1649,9 +1686,17 @@ function Complete-LockedGate {
     if ($lockedSuite -and $suiteResults[$lockedSuite].t.note) {
         Add-Detail "## $lockedSuite — LOCKED`n`n$($suiteResults[$lockedSuite].t.note)"
     }
-    Add-Detail "## Machine-busy — test lock held`n`nAt least one suite reported LOCK_TIMEOUT/LOCKED: its lock-wait window expired while a live holder owned this checkout's lock, the machine's local-work lanes or every runtime slot (the wrapper's STATUS=LOCK_TIMEOUT line names which). Not a regression. The gate ends BUSY and names the slot holders; re-invoke with -RetryOnly once they end."
-    $slots = @(Get-SlotHolders)
-    Complete-Busy -Site 'locked' -Holders $slots -Next (Get-SlotNext $slots)
+    # What each starved child reported, in the job log: its wrapper's lock family is the one fact that names the layer
+    # it waited on, and the pool's results are the only place the operator otherwise never sees it.
+    $lockedChildren = @(Get-LockedChildren)
+    foreach ($x in $lockedChildren) {
+        Emit ("LOCKED label={0} lock={1} dur={2}s wait={3}s" -f $x.label, $(if ($x.lock) { $x.lock } else { 'unknown' }),
+            $x.elapsedSec, [math]::Round([double] $x.lockWaitMs / 1000.0, 0))
+    }
+    Add-Detail "## Machine-busy — test lock held`n`nAt least one suite reported LOCK_TIMEOUT/LOCKED: its lock-wait window expired while a live holder owned this checkout's lock, the machine's local-work lanes or every runtime slot (the wrapper's STATUS=LOCK_TIMEOUT line names which). Not a regression. The gate ends BUSY and names the live holders of the lock it waited on; re-invoke with -RetryOnly once they end."
+    $families = @(Get-LockedFamilies -Results $lockedChildren)
+    $slots = @(Get-SlotHolders -Checkout $repo -Families $families)
+    Complete-Busy -Site 'locked' -Holders $slots -Lock ($families -join ',') -Next (Get-SlotNext $slots)
 }
 
 # R1: a held child the wrapper refused (HELD_REFUSED) or whose recompile opt-out was ignored
@@ -1677,6 +1722,11 @@ function Assert-UnitsAdmitted {
 # pool's -OnPoll is the mid-run editor check (every 5 s): a hit ends the pool, which kills every child, before the gate
 # hands off. Afterwards the run dir is reaped of any orphaned Godot and every child's admission is checked.
 $script:PoolResults = @()
+# Every LOCKED child of every pool this run: each carries its wrapper's `lock=` family, which the BUSY verdict names.
+$script:LockedChildren = [System.Collections.Generic.List[object]]::new()
+# The lock wait each held child spends before LOCK_TIMEOUT: 300 s. A starved wave costs the window, and a BUSY verdict
+# re-derives the missing units from prior greens, so a wait past this buys one retry nothing (gate-speed plan §8 A1).
+$script:GateChildLockWaitMs = 300000
 $script:EditorPollSw = [System.Diagnostics.Stopwatch]::StartNew()
 function Invoke-GatePool {
     param([object[]] $Units, [string] $Phase, [switch] $RecompilePass)
@@ -1688,7 +1738,7 @@ function Invoke-GatePool {
     Emit "POOL phase=$Phase units=$($Units.Count) width=$width slots=$($w.Count) source=$($w.Source)$(if ($gpRecompile) { ' recompilePass=1' })"
     $results = @()
     try {
-        $results = Invoke-RunPool -Units $Units -ResultsRoot $gpRunDir `
+        $results = Invoke-RunPool -Units $Units -ResultsRoot $gpRunDir -LockWaitMs $script:GateChildLockWaitMs `
             -Launch { param($u) Start-SuiteChild -Unit $u -ResultsRoot $gpRunDir -Held -RecompilePass:$gpRecompile } `
             -OnPoll {
                 if ($script:EditorPollSw.ElapsedMilliseconds -lt 5000) { return }
@@ -1702,6 +1752,7 @@ function Invoke-GatePool {
     }
     Invoke-RunDirReap -Site "pool:$Phase"
     $script:PoolResults = @($results)
+    foreach ($x in @($results | Where-Object { $_.status -eq 'LOCKED' })) { $script:LockedChildren.Add($x) }
     Assert-UnitsAdmitted -Results $script:PoolResults
 }
 
@@ -1790,7 +1841,7 @@ if ($script:Recompiled -and -not $sanityRed) {
     if ($quarantine) { Emit "QUARANTINE filter=$quarantine" }
     $intSubUnits = Get-IntegrationSubUnits -Repo $repo -Segments $allUnitSegs -Manifest $man -MaxBatchTests 380
     $plan = New-IntegrationPlan -Segments $allUnitSegs -Manifest $man -TargetBatchSec $intTargetSec -MaxBatchTests 380 -Quarantine $quarantine -SubUnits $intSubUnits -RenderClasses $renderClasses
-    if ($RetryOnly) { foreach ($line in @(Restore-PriorGreens -Plan $plan -StatePath $intStatePath -TreeDigest $script:RunTree.digest)) { Emit $line } }
+    if ($RetryOnly) { foreach ($line in @(Restore-PriorGreens -Plan $plan -StatePath $intStatePath -TreeDigest $script:RunTree.digest -GateIdentity $script:GateIdentity)) { Emit $line } }
     # Logic has no measured duration home; its cap orders its units first.
     $logicUnits = @(Get-LogicUnits -Repo $repo -RenderExcl $renderExcl -TimeoutMs $suiteTimeoutMs)
     Emit "LOGIC units=$($logicUnits.Count) labels=$((@($logicUnits | ForEach-Object { $_.label })) -join ',')"
@@ -1803,7 +1854,7 @@ if ($script:Recompiled -and -not $sanityRed) {
     $intFinal = @{}
     foreach ($x in @($first | Where-Object { $_.label -notlike 'Logic*' })) { $intFinal[$x.label] = $x }
     Update-IntegrationPlan -Plan $plan -Results @($intFinal.Values)
-    Save-BatchState -StatePath $intStatePath -Plan $plan -TargetBatchSec $intTargetSec -TreeDigest $script:RunTree.digest -RunId $runId
+    Save-BatchState -StatePath $intStatePath -Plan $plan -TargetBatchSec $intTargetSec -TreeDigest $script:RunTree.digest -RunId $runId -GateIdentity $script:GateIdentity
     $r = Merge-LogicResults @(@($first | Where-Object { $_.label -like 'Logic*' }) | ForEach-Object { ConvertTo-SuiteResult $_ })
     $t = Test-SuiteTiers -R $r -Label 'Logic'
 
@@ -1825,7 +1876,7 @@ if ($script:Recompiled -and -not $sanityRed) {
         }
         foreach ($x in @($again | Where-Object { $_.label -notlike 'Logic*_retry' })) { $intFinal[($x.label -replace '_retry$', '')] = $x }
         Update-IntegrationPlan -Plan $plan -Results @($again | Where-Object { $_.label -notlike 'Logic*_retry' })
-        Save-BatchState -StatePath $intStatePath -Plan $plan -TargetBatchSec $intTargetSec -TreeDigest $script:RunTree.digest -RunId $runId
+        Save-BatchState -StatePath $intStatePath -Plan $plan -TargetBatchSec $intTargetSec -TreeDigest $script:RunTree.digest -RunId $runId -GateIdentity $script:GateIdentity
         $first += $again
     }
     Assert-NotContention -R $r -StartedAt $poolT0 -Label 'Logic' -PeersAtStart $poolPeers0
@@ -1942,14 +1993,15 @@ if ($tiers -contains 'INCOMPLETE') {
         # instead of returning a partial verdict. The green batches are recorded in the state file, so the re-run is
         # -RetryOnly.
         Add-Detail 'A suite did not FINISH — a unit was left LOCKED or returned no readable result, and the machine-busy signature holds (lock wait, a LOCKED unit, or a peer overlapped the run). Nothing failed; the counts are partial by construction. The gate ends BUSY; re-invoke with -RetryOnly once the holders end.'
-        $starvedBy = @(Get-SlotHolders)
+        $lockedFamilies = @(Get-LockedFamilies -Results @(Get-LockedChildren))
+        $starvedBy = @(Get-SlotHolders -Checkout $repo -Families $lockedFamilies)
         foreach ($pr in @($script:PeersSeenList)) {
             $pp = [int](Get-Prop $pr 'pid' 0)
             if ($pp -le 0 -or @($starvedBy | Where-Object { $_.Pid -eq $pp }).Count -gt 0) { continue }
             $starvedBy += [pscustomobject]@{ Kind = [string](Get-Prop $pr 'kind' 'peer'); Pid = $pp; Session = [string](Get-Prop $pr 'sessionId' '-'); Since = (Get-Prop $pr 'startedAt' $null)
                                               HeldSec = 0; Label = [string](Get-Prop $pr 'label' '-'); Source = 'peer' }
         }
-        Complete-Busy -Site 'starved' -Holders $starvedBy -Next (Get-SlotNext $starvedBy)
+        Complete-Busy -Site 'starved' -Holders $starvedBy -Lock ($lockedFamilies -join ',') -Next (Get-SlotNext $starvedBy)
     }
     Add-Detail 'A suite did not FINISH — a unit returned no readable result (no wrapper output, no or malformed TRX) after the retry pass, with no machine-busy signature. Each unit''s wrapper.out under TRX_DIR shows what it printed. Nothing failed; the counts are partial by construction and prove nothing either way. Re-run the gate; -RetryOnly keeps prior green batches. Do NOT interpret the counts and do NOT treat this as a pass.'
     Complete-Gate 'INCOMPLETE' 6

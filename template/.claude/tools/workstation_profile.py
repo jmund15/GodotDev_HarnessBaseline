@@ -42,6 +42,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks"))
+from _checkout_root import main_checkout_root  # noqa: E402,F401  (re-exported: this module's public name)
 from _git_run import run as git_run  # noqa: E402
 from _hook_state import replace_path  # noqa: E402
 
@@ -306,27 +307,6 @@ def input_hashes(root, paths):
         except OSError:
             hashes[rel] = None
     return hashes
-
-
-def main_checkout_root(root):
-    """The main checkout a worktree belongs to, via `git rev-parse --git-common-dir`.
-
-    A linked worktree's answer is `<main>/.git` (absolute) and the main checkout's is `.git`
-    (relative to itself), so the parent directory is the main root either way — one stamp entry per
-    repository, whichever worktree runs the command. Falls back to `root` when git cannot answer.
-    """
-    root = os.path.abspath(str(root))
-    try:
-        result = git_run(["rev-parse", "--git-common-dir"], cwd=root, timeout=15)
-        common = result.text.strip()
-        if result.returncode == 0 and common:
-            resolved = common if os.path.isabs(common) else os.path.join(root, common)
-            parent = os.path.dirname(os.path.abspath(resolved))
-            if parent:
-                return parent
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return root
 
 
 def profile_key(root):

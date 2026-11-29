@@ -309,11 +309,12 @@ def test_the_doctrine_prints_once_per_context_and_the_gate_still_credits_every_t
     second = deliver("fanout")
     assert _doctrine_lines(first) and not _doctrine_lines(second)
     assert "for-role: tiers fanout" in second and any(l.startswith("| `fanout` |") for l in second.splitlines())
-    assert _hook_state.ladder_slice_tiers(sid) == ["executor", "fanout"]
+    assert sorted({t for e in _hook_state.ladder_loads(
+        _hook_state.read_json_salvage(_hook_state.state_path(sid))).values() for t in e["tiers"]}) == ["executor", "fanout"]
     credit = model_ladder_gate.ladder_credit(sid)
     assert credit.covers("executor") and credit.covers("fanout")
     _hook_state.clear_compaction_keys(sid)
-    assert _hook_state.ladder_slice_tiers(sid) == []
+    assert _hook_state.ladder_loads(_hook_state.read_json_salvage(_hook_state.state_path(sid))) == {}
     assert _doctrine_lines(_print(mr, monkeypatch, tmp_path, sid, "fanout"))
 
 
@@ -362,3 +363,38 @@ def test_an_undelivered_print_leaves_the_next_one_whole(mr, tmp_path, monkeypatc
 
 def test_a_run_with_no_session_prints_the_whole_doctrine(mr, tmp_path, monkeypatch):
     assert _doctrine_lines(_print(mr, monkeypatch, tmp_path, None, "executor"))
+
+
+def test_the_doctrine_question_reads_the_session_the_caller_names(mr, tmp_path, monkeypatch):
+    """The gate embeds a slice for the payload's session from a process whose own `CLAUDE_CODE_SESSION_ID`
+    can name another session (a child, a sidecar, a wrapper), so the credit the question reads is the one
+    belonging to the session the caller names."""
+    monkeypatch.syspath_prepend(str(HOOKS))
+    import _hook_state
+    monkeypatch.setenv("HARNESS_HOOK_STATE_DIR", str(tmp_path / "state"))
+    ladder = mr.ladder_path()
+    assert _hook_state.mark_ladder_slice("named001", ["executor"],
+                                         digest=_hook_state.ladder_text_digest(ladder))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "ambient1")
+    assert mr._doctrine_in_context(ladder, session_id="named001") is True
+    assert mr._doctrine_in_context(ladder, session_id="ambient1") is False
+
+
+def test_for_role_text_cuts_for_the_session_it_is_given(mr, tmp_path, monkeypatch):
+    """A context that holds the doctrine gets the cut without it, keyed to the session the caller names,
+    never to the process environment."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent))
+    from _capacity_fixtures import write_capacity_cache
+    _fixed_launchers(monkeypatch)
+    cache = write_capacity_cache(tmp_path / "capacity.json", mr.load())
+    monkeypatch.setenv("PROVIDER_CAPACITY_CACHE", str(cache))
+    monkeypatch.setenv("HARNESS_HOOK_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.syspath_prepend(str(HOOKS))
+    import _hook_state
+    assert _hook_state.mark_ladder_slice("held0001", ["executor"],
+                                         digest=_hook_state.ladder_text_digest(mr.ladder_path()))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "ambient1")
+    held, err = mr.for_role_text(["executor"], seat="anthropic", session_id="held0001")
+    other, _ = mr.for_role_text(["executor"], seat="anthropic", session_id="ambient1")
+    assert err is None
+    assert not _doctrine_lines(held) and _doctrine_lines(other)

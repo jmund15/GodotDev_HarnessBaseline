@@ -371,15 +371,18 @@ function Get-SafeRunLabel {
 # silent skip). The lock wait outlasts the longest hold of the holder the run can queue behind (every attempt at the
 # longest suite cap, each allowed the progress ceiling, plus a buffer for that holder to finish), whatever this run's
 # own cap: a short unit bounded by its own cap starved behind longer ones. LifetimeMs is the longest a healthy wrapper
-# lives before pre-work and teardown, which the run pool's backstop sits above.
+# lives before pre-work and teardown, which the run pool's backstop sits above. A caller-supplied -LockWaitMs replaces
+# the formula: the gate re-derives a starved unit from its prior greens and keeps one retry, so its children wait the
+# gate's window instead of the longest holder's.
 $script:SuiteLockWaitExtraMs = 120000
 # The gate's longest fixed unit (Logic). Dynamic standalone caps can be larger; their own bound
 # still widens the wait through Max below.
 $script:SuiteLockWaitFloorMs = 480000
 function Get-SuiteRunBounds {
-    param([Parameter(Mandatory)] [int64] $TimeoutMs)
+    param([Parameter(Mandatory)] [int64] $TimeoutMs, [int64] $LockWaitMs = 0)
     $attempts = 2
-    $lockWait = $attempts * [math]::Max($TimeoutMs, $script:SuiteLockWaitFloorMs) * $script:SuiteProgressCeilingFactor + $script:SuiteLockWaitExtraMs
+    $lockWait = if ($LockWaitMs -gt 0) { $LockWaitMs }
+                else { $attempts * [math]::Max($TimeoutMs, $script:SuiteLockWaitFloorMs) * $script:SuiteProgressCeilingFactor + $script:SuiteLockWaitExtraMs }
     [pscustomobject] @{ LockWaitMs = $lockWait; MaxAttempts = $attempts; LifetimeMs = $lockWait + $attempts * $TimeoutMs * $script:SuiteProgressCeilingFactor }
 }
 

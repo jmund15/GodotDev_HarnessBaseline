@@ -2,7 +2,7 @@
 
 opencode_sidecar.sh copies this file beside the proxy config when OC_COMPACTION_EFFORT or OC_COMPACTION_THINK_BUDGET
 is set, and names it in `litellm_settings.callbacks`. On a request whose newest user turn carries Claude Code's
-compaction instruction, it adds `chat_template_kwargs.reasoning_effort` and `thinking_budget_tokens` to the upstream
+compaction instruction (a text block that opens with it), it adds `chat_template_kwargs.reasoning_effort` and `thinking_budget_tokens` to the upstream
 body (llama-server reads both per request) and overwrites the top-level `reasoning_effort` the client set from the
 dispatch's effort, since a server may read that field first (the Inkling engine does); every other request passes
 unchanged. Each match prints one
@@ -17,20 +17,25 @@ try:
 except ImportError:  # the proof imports compaction_overrides without litellm installed
     CustomLogger = object
 
-MARKERS = ("create a detailed summary of the conversation", "summary of the conversation so far")
+# The instruction opens its own text block. The turn after a compaction carries a summary that can quote it mid-text,
+# so a match anywhere in the turn would run that ordinary turn at the compaction effort.
+OPENERS = ("critical: respond with text only", "your task is to create a detailed summary of the conversation")
 
 
-def _newest_user_text(messages):
+def _newest_user_blocks(messages):
     for message in reversed(messages or []):
         if isinstance(message, dict) and message.get("role") == "user":
-            return json.dumps(message.get("content"), ensure_ascii=False).lower()
-    return ""
+            content = message.get("content")
+            if isinstance(content, str):
+                return [content]
+            return [b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text"]
+    return []
 
 
 def compaction_overrides(data, effort, budget):
     """The upstream-body additions for this request, or None when it is not a compaction."""
-    text = _newest_user_text(data.get("messages"))
-    if not any(marker in text for marker in MARKERS):
+    blocks = _newest_user_blocks(data.get("messages"))
+    if not any(b.lstrip().lower().startswith(OPENERS) for b in blocks):
         return None
     extra = {}
     if effort:

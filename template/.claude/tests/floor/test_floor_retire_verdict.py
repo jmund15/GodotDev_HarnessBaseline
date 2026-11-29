@@ -35,7 +35,6 @@ PEER_SID = "5eed5eed-aaaa-4bbb-8ccc-0000000000ff"
 READS = [
     (("worktree", "list"), "listing"),
     (("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"), "default"),
-    (("symbolic-ref", "-q", "--short", "HEAD"), "branch"),
     (("rev-list", "HEAD", "--not", "--remotes"), "unpushed"),
     (("rev-list", "--parents", "HEAD", "--not"), "parents"),
     (("rev-list", "--cherry-pick"), "picked"),
@@ -60,7 +59,7 @@ READS = [
     (("hash-object", "--stdin-paths"), "hash"),
     (("cat-file", "--batch-check"), "store"),
 ]
-CLEAN = {"listing": None, "default": "", "branch": "", "unpushed": "", "anycommit": "", "offremote": "",
+CLEAN = {"listing": None, "default": "", "unpushed": "", "anycommit": "", "offremote": "",
          "toplevel": None, "common": None, "short": "abc\n", "head": "abc def\n", "verify": "", "status": "",
          "remote": "origin\n", "stash": "", "trees": "", "gitmodules": "", "gitmodules_list": "", "stage": "",
          "ignored": "", "others": "", "contains": "", "parents": "", "picked": "", "ancestor": ""}
@@ -237,9 +236,12 @@ WORKTREES = {
 @pytest.mark.parametrize("name", WORKTREES)
 def test_a_linked_worktrees_verdict(plant, name):
     kw, want, says = WORKTREES[name]
-    plant.put("wt", **{k: kw[k] for k in ("status", "unpushed", "branch") if k in kw})
-    if "listing" in kw:
-        plant.put("root", listing=kw["listing"] and "worktree %s\nlocked\n" % plant.target.as_posix())
+    plant.put("wt", **{k: kw[k] for k in ("status", "unpushed") if k in kw})
+    if "listing" in kw or "branch" in kw:
+        row = "worktree %s\nHEAD abc\n%s%s\n" % (plant.target.as_posix(),
+                                                ("branch refs/heads/" + kw["branch"].strip()) if "branch" in kw else "detached",
+                                                "\nlocked" * (kw.get("listing") == "locked"))
+        plant.put("root", listing="" if kw.get("listing") == "" else row)
     plant.write(kw.get("files", ()), kw.get("dirs", ()))
     got, reasons = plant.judge(prs=kw.get("prs", ()))
     assert got is want, reasons
@@ -1020,9 +1022,11 @@ def test_scratch_folders_holding_no_repository(floor, tmp_path, monkeypatch):
 # --- Ownership of a backgrounded add -------------------------------------------------------------------------------------
 START, NOTICE, BORN, DONE, LATE = ("2026-10-24T09:00:00.000Z", "2026-10-24T09:00:02.000Z", "2026-10-24T09:00:03.000Z",
                                    "2026-10-24T09:00:05.000Z", "2026-10-24T09:01:00.000Z")
-VISIBLE = ('cd "{repo}" && git worktree add -q -b scratch/{name} .claude/worktrees/{name} HEAD && '
-           'W=.claude/worktrees/{name} && git -C $W status --short')
+VISIBLE = 'cd "{repo}" && git worktree add -q -b scratch/{name} .claude/worktrees/{name} HEAD 2>&1 | tail -3'
 PLAIN = 'cd "{repo}" && git worktree add -q -b scratch/{name} .claude/worktrees/{name} HEAD'
+# Every list after the add joins by `&&` and `$W` holds its literal there, so the exit code proves the add.
+CHAINED = ('cd "{repo}" && git worktree add -q -b scratch/{name} .claude/worktrees/{name} HEAD && '
+           'W=.claude/worktrees/{name} && git -C $W status --short')
 OK_OUTPUT = "Preparing worktree (new branch 'scratch/{name}')\nHEAD is now at 1234abc init\n"
 
 
@@ -1035,6 +1039,10 @@ OK_OUTPUT = "Preparing worktree (new branch 'scratch/{name}')\nHEAD is now at 12
     ("f", PLAIN, OK_OUTPUT, {"exit_code": 1}, False),
     ("g", VISIBLE, OK_OUTPUT, {"status": "killed"}, False),
     ("h", VISIBLE, OK_OUTPUT, {"out_file": False}, False),
+    ("i", CHAINED, OK_OUTPUT, {"exit_code": 0, "out_file": False}, True),
+    # A later `&&` command failed silently; the add's own visible output still shows it succeeded.
+    ("j", CHAINED, OK_OUTPUT, {"exit_code": 1}, True),
+    ("k", CHAINED, "fatal: a branch named 'scratch/k' already exists\n", {"exit_code": 1}, False),
 ])
 def test_a_backgrounded_add_is_owned_only_on_its_completed_notice(plant, tmp_path, name, command, output, kwargs, want):
     """The transcript's rows decide, given git's one answer (a linked worktree: its git dir is not the common one);

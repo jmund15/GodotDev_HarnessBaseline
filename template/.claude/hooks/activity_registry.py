@@ -3,8 +3,8 @@
 
 The registry is written by regression_gate.ps1 and run_test_suite.ps1; the gate names a live peer at the call it
 affects (WAIT, BUSY, PEERS and CONTENTION lines, via scripts/PeerActivity.ps1). This module is the Python reader
-for the consumers that decide on a live run: `tree_write_blockers` (a working-tree repair defers while a run digests
-the tree) and `proc_table_windows` (shell_census's process snapshot). It is imported, never run as a hook.
+for the consumer that decides on a live run: `tree_write_blockers` (a working-tree repair defers while a run digests
+the tree). It is imported, never run as a hook.
 
 Record schema (one file per activity, <kind>-<pid>.json):
     { pid, procStart, kind: gate|suite|waiter, checkout, sessionId, label,
@@ -67,53 +67,6 @@ def is_live(pid, proc_start) -> bool:
             return False
     except ImportError:
         return _pid_exists(pid)
-
-
-def proc_table_windows():
-    """{pid: (ppid, exe_name_lower)} from one CreateToolhelp32Snapshot; {} where the snapshot fails.
-
-    Stdlib-only on purpose: it must work where psutil is absent. The snapshot
-    carries no creation time. Its one caller is shell_census.aged_candidates.
-    """
-    import ctypes
-    from ctypes import wintypes
-
-    TH32CS_SNAPPROCESS = 0x00000002
-    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
-
-    class PROCESSENTRY32(ctypes.Structure):
-        _fields_ = [
-            ("dwSize", wintypes.DWORD),
-            ("cntUsage", wintypes.DWORD),
-            ("th32ProcessID", wintypes.DWORD),
-            ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
-            ("th32ModuleID", wintypes.DWORD),
-            ("cntThreads", wintypes.DWORD),
-            ("th32ParentProcessID", wintypes.DWORD),
-            ("pcPriClassBase", ctypes.c_long),
-            ("dwFlags", wintypes.DWORD),
-            ("szExeFile", ctypes.c_char * 260),
-        ]
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-    if not snap or snap == INVALID_HANDLE_VALUE:
-        return {}
-    table = {}
-    try:
-        entry = PROCESSENTRY32()
-        entry.dwSize = ctypes.sizeof(PROCESSENTRY32)
-        ok = kernel32.Process32First(snap, ctypes.byref(entry))
-        while ok:
-            table[int(entry.th32ProcessID)] = (
-                int(entry.th32ParentProcessID),
-                entry.szExeFile.decode("mbcs", "replace").lower(),
-            )
-            ok = kernel32.Process32Next(snap, ctypes.byref(entry))
-    finally:
-        kernel32.CloseHandle(snap)
-    return table
 
 
 def normalize_checkout(path: str) -> str:

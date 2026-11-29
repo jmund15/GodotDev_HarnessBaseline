@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The wall-clock cases of the `hooks/_bounded_run.py` proof: a 2-3 s deadline holds within a bound
-and nothing outlives it. Each fails when another proof shares the machine, so this file runs alone;
-the rest of the proof is `test_bounded_run.py`.
+and nothing outlives it. Each bound keeps 7x headroom over the deadline it asserts, so the file runs in
+the pool; the rest of the proof is `test_bounded_run.py`.
 
     python3 .claude/tests/test_bounded_run_timing.py
 """

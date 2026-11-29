@@ -44,6 +44,10 @@ def run(payload, ladder=True, cwd=None, project_dir=None, skill=True):
         root = project_dir or os.environ.get("CLAUDE_PROJECT_DIR") or cwd or os.getcwd()
         _hook_call.arm_doctrine(payload.get("session_id") or "", STATE, root=root, skill=skill, ladder=ladder)
     env = dict(os.environ, HARNESS_HOOK_STATE_DIR=STATE)
+    # The gate reads the session's checkout from CLAUDE_PROJECT_DIR to tell a Skill delivery's copy from
+    # the judged checkout's; the runner sets it, a direct run may not, and an unknown delivery names the
+    # Read alone. Default it to this checkout so a run outside the runner sees the same deny.
+    env.setdefault("CLAUDE_PROJECT_DIR", os.path.realpath(os.path.join(HERE, "..", "..")))
     if project_dir:
         env["CLAUDE_PROJECT_DIR"] = project_dir
     if cwd and isinstance(payload, dict):
@@ -228,6 +232,97 @@ def test_every_workflow_granting_command_can_load_the_doctrine(commands_dir=None
     assert not stuck, "Workflow-granting commands that grant neither Skill nor Read: %s" % stuck
 
 
+def _call_checkout_pair(tmp, owner_grants, call_grants):
+    """(P, B): two harness roots, each with a `deploy` command carrying the given `allowed-tools` line, a
+    committed workflow script, and an uncommitted scratch script, both typing their own evidence schema."""
+    roots = []
+    for name, grants in (("P", owner_grants), ("B", call_grants)):
+        root = os.path.join(tmp, name)
+        for sub in ("commands", "workflows", "scratch"):
+            os.makedirs(os.path.join(root, ".claude", sub))
+        with open(os.path.join(root, ".claude", "commands", "deploy.md"), "w", encoding="utf-8") as fh:
+            fh.write("---\nallowed-tools: %s\n---\nbody\n" % grants)
+        for rel in (("workflows", "committed.js"), ("scratch", "grader.js")):
+            with open(os.path.join(root, ".claude", *rel), "w", encoding="utf-8") as fh:
+                fh.write(LIVE_OWN_EVIDENCE)
+        roots.append(root)
+    return roots
+
+
+def test_the_call_checkout_resolves_its_commands_and_committed_scripts():
+    """A session started in checkout P and run from checkout B: a brief's command grants and the
+    committed-script exemption are read from B, never from the checkout the session started in."""
+    sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
+    import dispatch_mechanism_guard as guard
+    from unittest.mock import patch
+    tmp = tempfile.mkdtemp(prefix="dmg_callroot_")
+    p, b = _call_checkout_pair(tmp, "Bash(git grep:*)", "Workflow")
+    brief = {"tool_name": "Workflow", "session_id": "callroot1", "cwd": b,
+             "tool_input": {"args": {"agents": [{"prompt": "Now run /deploy for the remaining work."}]}}}
+
+    def script(path):
+        return {"tool_name": "Workflow", "session_id": "callroot1", "cwd": b,
+                "tool_input": {"scriptPath": os.path.join(path, ".claude", "workflows", "committed.js")}}
+    scratch = {"tool_name": "Workflow", "session_id": "callroot1", "cwd": b,
+               "tool_input": {"scriptPath": os.path.join(b, ".claude", "scratch", "grader.js")}}
+    with patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": p}):
+        assert guard.nested_fanout_hit(brief), "the call checkout's command grants are the ones read"
+        assert guard.own_evidence_hit(script(b)) is None, "the call's own committed script is outside the check"
+        assert guard.own_evidence_hit(script(p)) == "committed.js", \
+            "another checkout's script is not exempt in this call's tree"
+        assert guard.own_evidence_hit(scratch) == "grader.js", "an uncommitted script still denies"
+
+
+def test_the_session_checkouts_grants_do_not_resolve_the_calls_commands():
+    """The mirror: a command granting Workflow only in the session's checkout puts no grant on a call whose
+    cwd sits in a checkout where that command grants nothing."""
+    sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
+    import dispatch_mechanism_guard as guard
+    from unittest.mock import patch
+    tmp = tempfile.mkdtemp(prefix="dmg_callroot2_")
+    p, b = _call_checkout_pair(tmp, "Workflow", "Bash(git grep:*)")
+    brief = {"tool_name": "Workflow", "session_id": "callroot2", "cwd": b,
+             "tool_input": {"args": {"agents": [{"prompt": "Now run /deploy for the remaining work."}]}}}
+    with patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": p}):
+        assert guard.nested_fanout_hit(brief) is None
+
+
+def test_the_embedded_slice_asks_the_payloads_session_not_the_process_env():
+    """The slice is embedded for the payload's session, but the hook process's own `CLAUDE_CODE_SESSION_ID`
+    can name another session (a child, a sidecar, a wrapper). A payload session that never saw the doctrine
+    receives it even when the environment's session holds it."""
+    sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
+    sys.path.insert(0, os.path.join(HERE, "..", "tools"))
+    import _hook_state
+    import model_ladder_gate as gate
+    import model_registry
+    import sidecar_fanout
+    from _capacity_fixtures import write_capacity_cache
+    from unittest.mock import patch
+    tmp = tempfile.mkdtemp(prefix="dmg_embed_session_")
+    cache = write_capacity_cache(os.path.join(tmp, "capacity.json"), model_registry.load())
+    root = os.path.join(tmp, "call")
+    ladder = os.path.join(root, ".claude", "reference", "model_ladder_evidence.md")
+    os.makedirs(os.path.dirname(ladder))
+    with open(ladder, "w", encoding="utf-8") as fh:
+        fh.write(model_registry.ladder_path().read_text(encoding="utf-8"))
+    planted = os.path.join(root, ".claude", "reference", "external_models.json")
+    with open(planted, "w", encoding="utf-8") as fh:
+        fh.write(model_registry.find_registry().read_text(encoding="utf-8"))
+    env = {"HARNESS_HOOK_STATE_DIR": STATE, "PROVIDER_CAPACITY_CACHE": cache,
+           "CLAUDE_CODE_TRANSPORT": "anthropic", "HARNESS_MODEL_REGISTRY": planted,
+           "CLAUDE_CODE_SESSION_ID": "envsid01"}
+    with patch.dict(os.environ, env), patch.object(sidecar_fanout, "plan_load", lambda data=None: {}):
+        assert _hook_state.mark_ladder_slice("envsid01", ["executor"],
+                                             digest=_hook_state.ladder_text_digest(ladder))
+        _hook_state.mark_skill_in_context("paysid01", "orchestration")
+        reason, fault = gate.doctrine_check({"session_id": "paysid01", "cwd": root},
+                                            tiers=lambda: ["executor"], embed_slice=True)
+    assert fault is None and reason and "## Role definitions" in reason, (reason or "")[-300:]
+    assert "printed earlier in this context" not in reason, \
+        "the payload session never saw the doctrine: " + reason[-300:]
+
+
 def test_a_workflow_granting_command_without_skill_or_read_is_found():
     planted = tempfile.mkdtemp(prefix="dmg_cmds_")
     for name, grant in (("a.md", "Workflow"), ("b.md", "Bash(x:*), Workflow, Read"), ("c.md", "Workflow, Skill(orchestration)"),
@@ -252,6 +347,9 @@ def main():
                   test_unread_ladder_denies_every_dispatch_until_read,
                   test_s14_sibling_precondition_is_retired,
                   test_inline_script_with_its_own_evidence_schema_denies,
+                  test_the_call_checkout_resolves_its_commands_and_committed_scripts,
+                  test_the_session_checkouts_grants_do_not_resolve_the_calls_commands,
+                  test_the_embedded_slice_asks_the_payloads_session_not_the_process_env,
                   test_every_workflow_granting_command_can_load_the_doctrine,
                   test_a_workflow_granting_command_without_skill_or_read_is_found)
     for proof in s13_proofs:
@@ -407,8 +505,8 @@ def main():
         ("the ladder deny cites orchestration §5",
          ladder_note, DENY, "orchestration §5"),
     ]
-    # A session working inside a worktree: the gate accepts only the primary checkout's ladder,
-    # so the denial must name that file absolutely — a relative path resolves to the worktree copy.
+    # A session working inside a worktree: the gate judges the checkout the call runs in, so the denial
+    # must name that checkout's ladder absolutely — a relative path resolves from the shell's cwd.
     primary = tempfile.mkdtemp(prefix="dispatchguard_primary_")
     worktree = os.path.join(primary, ".claude", "worktrees", "wt1")
     for base in (primary, worktree):
@@ -422,10 +520,10 @@ def main():
         os.path.join(worktree, ".claude", "reference", "model_ladder_evidence.md"))
     wt_session = dict(dispatch("Workflow", loaded_0), session_id="dmgwt001")
     wt_note = run(wt_session, ladder=False, cwd=worktree, project_dir=primary)
-    ladder_cases.append(("a worktree-cwd deny names the primary checkout's ladder absolutely",
-                         wt_note, DENY, primary_ladder))
-    ladder_cases.append(("a worktree-cwd deny never names the worktree's stale copy",
-                         (wt_note[0], worktree_ladder not in wt_note[1]), (DENY, True), ""))
+    ladder_cases.append(("a worktree-cwd deny names that checkout's ladder absolutely",
+                         wt_note, DENY, worktree_ladder))
+    ladder_cases.append(("a worktree-cwd deny never names the checkout the session started in",
+                         (wt_note[0], primary_ladder not in wt_note[1]), (DENY, True), ""))
     both = run(dict(dispatch("Workflow", planted), session_id="dmgboth1"), ladder=False, skill=False)
     ladder_cases.append(("missing skill and ladder: one deny names the skill retry",
                          both, DENY, 'Skill(skill="orchestration")'))

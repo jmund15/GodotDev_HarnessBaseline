@@ -12,7 +12,8 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _case_pool import check, checked_cases, emit_section, run_cases, run_sections, run_sharded, unittest_cases  # noqa: E402
+from _case_pool import (check, checked_cases, emit_section, node_group, run_cases, run_sections, run_sharded,
+                        select_cases, unittest_cases)  # noqa: E402
 
 
 def _timed(name):
@@ -177,13 +178,100 @@ def only_proof():
     return problems
 
 
+SHARD_VARS = ("HARNESS_PROOF_SHARD", "HARNESS_PROOF_SHARDS")
+
+
+def _under_shard(index, count, run):
+    """`run()` with the shard environment set to `index` of `count` (no shard for `None`), then put back."""
+    saved = {name: os.environ.pop(name, None) for name in SHARD_VARS}
+    if index is not None:
+        os.environ["HARNESS_PROOF_SHARD"], os.environ["HARNESS_PROOF_SHARDS"] = str(index), str(count)
+    try:
+        return run()
+    finally:
+        for name, value in saved.items():
+            os.environ.pop(name, None)
+            if value is not None:
+                os.environ[name] = value
+
+
+def shard_proof():
+    """A proof's shard count is authored data, and `select_cases` is the one rule that decides a shard's cases: no
+    shard selected runs every case in order; otherwise whole fixture groups are packed largest first onto the
+    least-loaded shard, so every case runs once across the shards and a built-once class fixture builds in one
+    process. `run_cases` and `run_sharded` both read that rule, and a malformed or out-of-range shard selects none."""
+    problems = []
+    cases = ["a", "b", "c", "d", "e", "f", "g"]
+    if select_cases(cases) != cases:
+        problems.append("no shard changed the case list: %r" % select_cases(cases))
+    shares = [_under_shard(k, 3, lambda: select_cases(cases)) for k in range(3)]
+    if shares != [cases[0::3], cases[1::3], cases[2::3]] or sorted(sum(shares, [])) != cases:
+        problems.append("per-case round-robin: %r" % shares)
+    ids = ["f.py::A::t1", "f.py::A::t2", "f.py::B::t1", "f.py::test_x", "f.py::C::t[1]", "f.py::C::t[2]"]
+    grouped = [_under_shard(k, 2, lambda: select_cases(ids, group=node_group)) for k in range(2)]
+    if sorted(sum(grouped, [])) != sorted(ids):
+        problems.append("grouped shards drop or repeat a case: %r" % grouped)
+    if any(i.startswith("f.py::A::") for i in grouped[1]) or not any(i.startswith("f.py::A::") for i in grouped[0]):
+        problems.append("a class's cases split across shards: %r" % grouped)
+    if _under_shard(9, 3, lambda: select_cases(cases)) != cases:
+        problems.append("an out-of-range shard selected a share")
+    if _under_shard(0, 1, lambda: select_cases(cases)) != cases:
+        problems.append("one shard selected a share")
+    # run_cases reads the same rule: shard 0 of 2 runs half the cases.
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc = _under_shard(0, 2, lambda: run_cases([case_reads_env, case_sets_env], jobs=1))
+    if rc != 0 or "1/1 cases pass" not in out.getvalue():
+        problems.append("run_cases ignored the shard: rc=%s %r" % (rc, out.getvalue()))
+    # run_sharded reads it too, and keeps a class's cases in one shard; each planted case names itself.
+    root = tempfile.mkdtemp(prefix="pool_shard_")
+    with open(os.path.join(root, "pytest.ini"), "w", encoding="utf-8") as fh:
+        fh.write("[pytest]\n")  # the planted tree is its own rootdir, never the machine's TEMP
+    planted = os.path.join(root, "test_shard.py")
+    with open(planted, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("class TestA:\n    def test_a1(self):\n        print('RAN TestA.test_a1')\n"
+                 "    def test_a2(self):\n        print('RAN TestA.test_a2')\n"
+                 "def test_b():\n    print('RAN test_b')\n"
+                 "class TestC:\n    def test_c1(self):\n        print('RAN TestC.test_c1')\n")
+    seen = []
+    for k in range(2):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = _under_shard(k, 2, lambda: run_sharded(planted, jobs=1))
+        seen.append({line.split("RAN ", 1)[1] for line in out.getvalue().splitlines() if "RAN " in line})
+        if rc != 0:
+            problems.append("run_sharded shard %d failed: %r" % (k, out.getvalue()[-300:]))
+    if sorted(set().union(*seen)) != ["TestA.test_a1", "TestA.test_a2", "TestC.test_c1", "test_b"]:
+        problems.append("run_sharded ran %r across the shards" % seen)
+    if any(("TestA.test_a1" in shard) != ("TestA.test_a2" in shard) for shard in seen):
+        problems.append("run_sharded split a class's cases: %r" % seen)
+    # The authored rows name proofs that exist, at a whole count above 1, and no proof is still hand-split.
+    here = os.path.dirname(os.path.abspath(__file__))
+    sys.path.insert(0, os.path.join(os.path.dirname(here), "tools"))
+    import adaptation
+    rows = adaptation.get(os.path.dirname(here), "proof_shards")
+    for name, count in sorted(rows.items()):
+        if not isinstance(count, int) or isinstance(count, bool) or count < 2:
+            problems.append("proof_shards %s is not a whole count above 1: %r" % (name, count))
+        if not os.path.isfile(os.path.join(here, name)):
+            problems.append("proof_shards names an absent proof: " + name)
+        stem = name.rsplit(".", 1)[0]
+        siblings = [f for f in os.listdir(here) if f.startswith(stem + "_part")]
+        if siblings:
+            problems.append("a sharded proof still has part files: %r" % siblings)
+    ok = not problems
+    print("%-4s a shard's cases are the authored row's share: whole fixture groups, each case once %s"
+          % ("ok" if ok else "FAIL", problems))
+    return [] if ok else problems
+
+
 def main():
     # This fixture proves available parallel capacity, independent of live machine occupancy.
     pool_root = tempfile.mkdtemp(prefix='case_pool_budget_')
     os.environ.update(HARNESS_SLOT_DIR=pool_root, HARNESS_MACHINE_ROOT=pool_root, HARNESS_MACHINE_SLOTS='6',
                       HARNESS_CASE_JOBS='6')
     os.environ.pop("POOL_SPANS", None)
-    failures = sections_proof() + only_proof()
+    failures = sections_proof() + only_proof() + shard_proof()
     spans = tempfile.mkdtemp()
     os.environ["POOL_SPANS"] = spans
     rc = run_cases([case_slow_a, case_slow_b, case_slow_c, case_slow_d, case_sets_env, case_reads_env], jobs=6)

@@ -4,9 +4,10 @@ static reach.
 A recorded pass is evidence: a row, the receipts it recorded and the inputs it read. `lookup` asks the row
 matcher once and answers `Hit` (the receipts travel with the match) or `Miss` (the parts that moved);
 `lookup_cases` does the same for a `_case_pool` proof's per-case rows. `pack_manifest` and `unpack_manifest` are
-the one codec both kinds of row use. `stored_receipts` reads a store with no key and no write (the behavior
-checker's coverage read). `launch_key` is the digest of the world a proof's launch puts it in; `Reach` is the
-static reach a proof's key is taken over when its observed reads cannot judge a row.
+the one codec both kinds of row use. `stored_receipts` and `stored_reads` read a store with no key and no
+write (the behavior checker's coverage read; the catalog's observed binding). `launch_key` is the digest of the
+world a proof's launch puts it in; `Reach` is the static reach a proof's key is taken over when its observed reads
+cannot judge a row.
 """
 import ast
 import base64
@@ -15,9 +16,11 @@ import hashlib
 import json
 import os
 import re
+import time
 import zlib
 from typing import NamedTuple
 
+from _proof_runner import attempt as _attempt
 from _proof_runner import catalog as _catalog
 
 _TOKEN_RE = re.compile(r"[\w][\w.\-]*")
@@ -26,11 +29,29 @@ _WORD_RE = re.compile(r"\w+")
 # What `launch_key` holds of the launcher's world. A change retires every row the earlier fingerprint recorded.
 _LAUNCH_KEY_VERSION = 1
 
+# A would-hit pass the main check still runs (D7): one in `DEFAULT_VERIFY_EVERY`, and any row older than
+# `STALE_PASS_DAYS`. `verify_every` falls back to `DEFAULT_VERIFY_EVERY` for a non-positive or non-integer rate, so
+# a typo never disables the sample; a caller that sets a positive rate chooses how often it runs.
+_VERIFY_ENV = "MAIN_CHECK_REUSE_VERIFY"
+DEFAULT_VERIFY_EVERY = 5
+STALE_PASS_DAYS = 7
 
 
 class Hit(NamedTuple):
-    """A recorded pass that still holds, with the receipts the row recorded."""
+    """A recorded pass that still holds, with the receipts the row recorded and the row itself."""
     receipts: tuple = ()
+    row: object = None
+
+
+class Attempt(NamedTuple):
+    """One attempt through the pass cache: the run's result, the row a reused pass stands on (`None` when the proof
+    ran), whether it ran only because its would-hit pass was sampled or stale, why a profile cache recorded no pass
+    for it, and why a verify red's row was not deleted. The close names the last two, so neither reads as normal."""
+    result: object
+    row: object = None
+    verified: bool = False
+    unobserved: object = None
+    evict_failed: object = None
 
 
 class Miss(NamedTuple):
@@ -112,18 +133,19 @@ def launch_key(attempt, roots, recorders, interpreter, declared):
                                      sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def lookup(cache, proof, key, cases=None):
-    """The proof's recorded pass under `key`, or the reason none holds. One row match answers both: a `Hit`
-    carries the row's receipts, so a caller never looks the row up again for them. `cases` are the proof's
-    behavior cases; the row holds only when every case recorded a passing receipt for the same input."""
-    row = cache.matched(proof, key)
+def lookup(cache, proof, key, cases=None, shard=None, shards=1):
+    """The proof's recorded pass under `key` for one run scope (a whole run, or `shard` of `shards`), or the reason
+    none holds. One row match answers both: a `Hit` carries the row's receipts and the row, so a caller never looks
+    the row up again for them. `cases` are the proof's behavior cases; the row holds only when every case recorded a
+    passing receipt for the same input."""
+    row = cache.matched(proof, key, shard, shards)
     if row is None:
-        return Miss(cache.miss_reasons(proof))
+        return Miss(cache.miss_reasons(proof, shard, shards))
     receipts = tuple(row.get("observations") or ())
     if cases and not all(any(r.get("caseId") == c["caseId"] and r.get("inputKey") == c["inputKey"]
                              and r.get("status") == "pass" for r in receipts) for c in cases):
         return Miss(("receipts",))
-    return Hit(receipts)
+    return Hit(receipts, row)
 
 
 def lookup_cases(cache, proof):
@@ -148,26 +170,205 @@ def lookup_cases(cache, proof):
     return CaseReuse(held, missed)
 
 
-def stored_receipts(store_dir):
-    """Every receipt the pass store `store_dir` holds, read-only: each row's `observations`, flattened. It
-    needs no key, migrates nothing and writes nothing; a damaged file or a row that recorded none contributes
-    nothing."""
-    receipts = []
+def eligible(path, serial=(), quarantine=()):
+    """Whether a bridged proof may ever reuse a pass (D1). A `.sh`/`.ps1` proof has no recorder, so its reads are
+    unknown; a `proof_serial` proof measures the machine and a `proof_quarantine` proof exists to keep observing a
+    flake. A native pytest file is collected in process and never reaches a `ProofItem`, so it is not asked here."""
+    return path.endswith(_attempt.RECORDABLE) and os.path.basename(path) not in serial \
+        and os.path.basename(path) not in quarantine
+
+
+def verify_every():
+    """How many would-hit proofs still run (D7): `MAIN_CHECK_REUSE_VERIFY`, or `DEFAULT_VERIFY_EVERY` when it is
+    unset or not a positive integer, so the sample can never be turned off by a typo."""
+    try:
+        every = int(os.environ.get(_VERIFY_ENV, ""))
+    except ValueError:
+        return DEFAULT_VERIFY_EVERY
+    return every if every > 0 else DEFAULT_VERIFY_EVERY
+
+
+def sampled(tip, proof, every=None):
+    """True when a proof's deterministic verify slot comes up at `tip`: the first 16 hex digits of
+    `sha256(tip + ":" + proof)`, read as an integer, mod `every == 0`, so the same tip and proof ask the same
+    question at every close."""
+    modulus = every or verify_every()
+    digest = hashlib.sha256(("%s:%s" % (tip, proof)).encode("utf-8")).hexdigest()
+    return int(digest[:16], 16) % modulus == 0
+
+
+def stale(row, days=STALE_PASS_DAYS, now=None):
+    """True when a row is older than `days`, or carries no age: an age cap bounds what the sample can miss for long."""
+    stamp = row.get("ts") if isinstance(row, dict) else None
+    return not isinstance(stamp, (int, float)) or (now if now is not None else time.time()) - stamp > days * 86400
+
+
+def unobserved_evidence(reads, error):
+    """One line naming why a passing observable run recorded no manifest: the manifest fault, or the recorder
+    evidence the launcher kept for a run with no events (event and beacon files, and the output's fault)."""
+    if error is not None:
+        return "manifest failed: %s: %s" % (type(error).__name__, error)
+    if not reads:
+        return "no read sink"
+    return "no recorder events (%d event file(s), %d recorder beacon(s))%s" % (
+        reads.get("log_files", 0), reads.get("beacons", 0),
+        ("; " + reads["faults"]) if reads.get("faults") else "")
+
+
+def _passed():
+    return _attempt.AttemptResult("pass", 0.0, "")
+
+
+def _record(cache, proof, key, sink, cases, receipts, observable, tip, run, reused_cases, shard=None, shards=1):
+    """Record one passing run: the manifest over the sink's recorder events, each `_case_pool` case's row, and the
+    whole pass's row (`_PassCache.record`). A manifest that could not be built names why in the row. `observable`
+    says the launch installed a recorder at all (a `.sh`/`.ps1` proof runs without one). A profile cache (the main
+    check's) records no row whose reads could not be observed — no static row reuses there — and returns the reason,
+    so its caller can name it where `0 reused` is read."""
+    manifest, case_manifests, fault = None, {}, None
+    try:
+        per_case = (sink or {}).get("cases") or {}
+        if per_case or reused_cases:
+            temp = (sink or {}).get("temp")
+            base = cache.manifest(proof, {"events": (sink or {}).get("base"), "temp": temp})
+            for name, events in per_case.items():
+                own = cache.manifest(proof, {"events": events, "temp": temp})
+                if base is not None and own is not None:
+                    case_manifests[name] = merge_manifests([base, own])
+            # The proof's own pass rests on every case: each skipped case's recorded reads too.
+            manifest = None if base is None or len(case_manifests) < len(per_case) else \
+                merge_manifests([base] + list(case_manifests.values()) + list((reused_cases or {}).values()))
+        else:
+            manifest = cache.manifest(proof, sink) if sink else None
+    except Exception as exc:  # noqa: BLE001 - a manifest fault costs only the observed key, never the run
+        fault = exc
+    why = unobserved_evidence(sink, fault) if observable and manifest is None else None
+    if manifest is None and cache.profile_rows:
+        # A profile cache records no row whose reads it could not observe, and this is the one path where the reason
+        # would otherwise vanish: the close then reads `0 reused` as normal. The caller carries `why` to that output.
+        if why:
+            print("UNOBSERVED %s: %s" % (os.path.basename(proof), why))
+        return why
+    if cases:
+        if receipts is not None and all(r.get("status") == "pass" for r in receipts):
+            unobserved = cache.record(proof, key, receipts, manifest=manifest, observable=observable, why=why,
+                                      tip=tip, run=run, shard=shard, shards=shards)
+        else:
+            return
+    else:
+        unobserved = cache.record(proof, key, manifest=manifest, observable=observable, why=why, tip=tip, run=run,
+                                  shard=shard, shards=shards)
+        if case_manifests:
+            cache.record_cases(proof, case_manifests)
+    if unobserved:
+        print("UNOBSERVED %s: %s" % (os.path.basename(proof), unobserved))
+
+
+def attempt(cache, proof, launch, *, lazy=None, cases=None, receipts=None, observable=True, verify=False, tip=None,
+            run_id=None, reused_cases=None, stopped=None, shard=None, shards=1):
+    """One proof's attempt through the pass cache: a lookup before the launch and the runner's fresh recheck after
+    the slot is taken; a pass reuses the row while its observed inputs still hold. A passing run records its pass
+    when the manifest taken after it keys to the key taken before; a red at a key that still holds evicts that row,
+    so a red at unchanged inputs never comes back as a reused pass.
+
+    `shard` and `shards` name the run scope the pass is evidence for: one shard of a sharded proof, or (shard None)
+    the whole proof, so a green shard covers only itself.
+    `launch(recheck, reads_sink)` runs the proof and returns its result; it calls `recheck()` after admission (a
+    caller that waits on no slot ignores it). `observable` says the launch installs a recorder; `receipts`, a list,
+    receives the matched row's behavior receipts on a reuse. Which rows may match is the cache's own (`_PassCache.profile_rows`). `verify` samples a would-hit pass:
+    `sampled` runs it anyway and `stale` runs a row older than `STALE_PASS_DAYS`; a verify red evicts its row.
+    `stopped()` latches a newer close superseding this one: the recheck after the slot answers MOVED. Returns
+    `Attempt`."""
+    if cache is None:
+        return Attempt(_attempt._as_result(launch(None, None)))
+    if lazy is None:
+        lazy = cache.lazy_key(proof)
+    found = lookup(cache, proof, lazy, cases, shard, shards) if lazy else Miss()
+    verified = bool(verify and isinstance(found, Hit)
+                    and (sampled(tip, proof) or stale(found.row)))
+    if isinstance(found, Hit) and not verified:
+        if receipts is not None:
+            receipts.extend(found.receipts)
+        return Attempt(_passed(), row=found.row)
+    hit, key = [], [lazy() if lazy else None]
+
+    def recheck():
+        if stopped is not None and stopped():
+            return _attempt.MOVED
+        if not key[0]:
+            return None
+        key[0] = cache.key(proof, fresh=True)
+        answer = lookup(cache, proof, key[0], cases, shard, shards)
+        if isinstance(answer, Hit):
+            hit[:] = [answer]
+            return _passed()
+        return None
+
+    sink = {}
+    result = _attempt._as_result(launch(recheck, sink))
+    if hit:
+        if receipts is not None:
+            receipts.extend(hit[0].receipts)
+        return Attempt(result, row=hit[0].row)
+    recorded, evict_failed = None, None
+    if verified and result.status == "fail":
+        _, evict_failed = cache.evict(proof, key=found.row.get("okey"), shard=shard, shards=shards)
+        if evict_failed:
+            print("EVICT_FAILED %s: %s" % (os.path.basename(proof), evict_failed))
+    elif result.status == "pass" and key[0] and cache.key(proof, fresh=True) == key[0]:
+        recorded = _record(cache, proof, key[0], sink if sink else None, cases, receipts, observable, tip, run_id,
+                           reused_cases, shard=shard, shards=shards)
+    return Attempt(result, verified=verified, unobserved=recorded, evict_failed=evict_failed)
+
+
+def _stored_rows(store_dir):
+    """(row name, row) for every row the pass store `store_dir` holds, read-only: no key, no migration, no write.
+    A damaged file contributes nothing."""
     try:
         names = sorted(n for n in os.listdir(store_dir) if n.endswith(".json") and not n.startswith(".tmp_"))
     except OSError:
-        return receipts
+        return
     for name in names:
         try:
             with open(os.path.join(store_dir, name), encoding="utf-8") as fh:
                 doc = json.load(fh)
         except (OSError, ValueError):
             continue
-        for entry in doc.values() if isinstance(doc, dict) else ():
+        for key, entry in doc.items() if isinstance(doc, dict) else ():
             for row in entry if isinstance(entry, list) else [entry]:
                 if isinstance(row, dict):
-                    receipts.extend(r for r in row.get("observations") or [] if isinstance(r, dict))
-    return receipts
+                    yield key, row
+
+
+def stored_receipts(store_dir):
+    """Every receipt the pass store `store_dir` holds: each row's `observations`, flattened. A row that recorded
+    none contributes nothing."""
+    return [r for _, row in _stored_rows(store_dir) for r in row.get("observations") or [] if isinstance(r, dict)]
+
+
+def stored_reads(store_dir):
+    """{proof: the files its recorded passes read} over every observed row the pass store `store_dir` holds, one
+    union per proof across checkouts and run scopes (a row's name carries its proof path, then its shard scope). A
+    row with no observed manifest, or one that does not decode, contributes nothing."""
+    reads = {}
+    for name, row in _stored_rows(store_dir):
+        if not row.get("okey"):
+            continue
+        files = _packed_reads(row["zm"]) if row.get("zm") else _manifest_reads(unpack_manifest(row))
+        if files is not None:
+            reads.setdefault(name.partition("::")[0], set()).update(files)
+    return reads
+
+
+def _manifest_reads(manifest):
+    return tuple(manifest.get("digests") or manifest.get("files") or ()) if isinstance(manifest, dict) else None
+
+
+@functools.lru_cache(maxsize=16384)
+def _packed_reads(packed):
+    """The files a packed manifest names. Every catalog a process opens reads the whole store, and decoding its rows
+    is most of that read, so a row's bytes are decoded once."""
+    return _manifest_reads(unpack_manifest({"zm": packed}))
 
 
 def pack_manifest(manifest):
@@ -257,18 +458,15 @@ class Reach(_catalog.Sources):
         load, transitively. The proof's whole text names, prose included, so the reach holds every file
         `bindings` binds the proof to from its runnable text and loads; past the proof, a file only
         a comment or docstring names is not reached: that chain joins every file to every other and would
-        reuse nothing. A part file (`_catalog.part_main`) also reaches all its proof reaches."""
+        reuse nothing."""
         rel = _catalog.norm(os.path.relpath(proof, self.view.root))
-        main = _catalog.part_main(rel, lambda candidate: self.view.exists(_catalog.norm(candidate)))
-        seen = set()
-        for own in [rel] + ([_catalog.norm(main)] if main else []):
-            name = own.rsplit("/", 1)[-1]
-            seen |= {own} | self.declared.get(name, set()) | self._names(own, raw=True)
-            for stem, rels in self.by_stem.items():
-                if _catalog.named_for(name, stem):
-                    seen |= rels
-            for folder in (_catalog.CORPUS.get(name) or self.corpus.get(name, ())):
-                seen |= {r for r in self.files if r.startswith(folder + "/")}
+        name = rel.rsplit("/", 1)[-1]
+        seen = {rel} | self.declared.get(name, set()) | self._names(rel, raw=True)
+        for stem, rels in self.by_stem.items():
+            if _catalog.named_for(name, stem):
+                seen |= rels
+        corpus = _catalog.CORPUS.get(name) or self.corpus.get(name, ())
+        seen |= {r for r in self.files if _catalog.in_corpus(r, corpus)}
         return self._expand(seen, rel)
 
     def _expand(self, seen, rel):

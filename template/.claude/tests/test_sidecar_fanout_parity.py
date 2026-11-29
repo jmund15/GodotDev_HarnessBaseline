@@ -115,7 +115,7 @@ def case(name, fn):
 
 
 # ---- 1. one job spec ---------------------------------------------------------------------------
-DJOB = {"label": "dj", "model": "fake-model-1", "promptPath": PROMPT, "contextPath": CTX, "kind": "lens"}
+DJOB = {"label": "dj", "model": "fake-model-1", "promptPath": PROMPT, "contextPath": CTX, "kind": "scout"}
 
 case("a job in dispatch.js field names plans",
      lambda: flag_values(plan(DJOB)[1], "-f") == [posix(PROMPT)]
@@ -135,7 +135,7 @@ case("a non-string dispatch.js field refuses",
 
 WRAP = {"contextPath": posix(CTX), "jobs": [
     {"label": "w1", "model": "fakem", "promptPath": PROMPT, "kind": "author"},
-    {"label": "w2", "model": "fakem", "promptPath": PROMPT2, "kind": "lens"},
+    {"label": "w2", "model": "fakem", "promptPath": PROMPT2, "kind": "scout"},
 ]}
 _wrap_code, _wrap_out = run_main(WRAP, "wrap", "--max-parallel", "2")
 case("a dispatch.js args object {jobs, contextPath} runs end to end",
@@ -152,7 +152,7 @@ case("every ended job writes <label>.md equal to its final message",
      lambda: open(os.path.join(_wrap_out, "w1.md"), encoding="utf-8").read() == "deliverable of w1\nsecond line"
      and open(os.path.join(_wrap_out, "w2.md"), encoding="utf-8").read() == "deliverable of w2\nsecond line")
 
-_mute_code, _mute_out = run_main([{"label": "mute", "alias": "fakem", "promptFile": PROMPT, "kind": "lens"}],
+_mute_code, _mute_out = run_main([{"label": "mute", "alias": "fakem", "promptFile": PROMPT, "kind": "scout"}],
                                  "mute")
 case("a job with no final message fails its close check and writes no <label>.md",
      lambda: _mute_code == 1 and not os.path.exists(os.path.join(_mute_out, "mute.md")))

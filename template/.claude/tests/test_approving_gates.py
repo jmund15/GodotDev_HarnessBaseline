@@ -249,7 +249,7 @@ def main():
     # The kinds that write nothing pass `-G`; each holds Bash, so the kind row, not the tool set, decides.
     prompt_flags = " -f .claude/reference/prompt.md"
     launcher = "bash .claude/scripts/codex_proxy_sidecar.sh -G "
-    for kind, approved in (("scout", True), ("lens", True), ("reviewer", True), ("judge", True),
+    for kind, approved in (("scout", True), ("reviewer", True), ("judge", True),
                            ("author", False), ("gate", False), ("bench-review", False)):
         passed, _ = approving_gates.sidecar_launch_shape(launcher + kind + prompt_flags, str(root))
         cases.append(("-G %s %s" % (kind, "is approved" if approved else "falls through"), passed == approved))

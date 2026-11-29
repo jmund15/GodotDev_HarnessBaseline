@@ -12,6 +12,7 @@ import io
 import json
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
@@ -130,6 +131,62 @@ class NestedRoot(unittest.TestCase):
         self.assertEqual(review_ledger.ledger_path(linked / "template").resolve(), expected)
 
 
+class NestedRootLane(unittest.TestCase):
+    """A lane of a nested harness root: a harness-root-relative path it does not hold is read from the main
+    checkout's `template/`, never from `<main>`, because the lane's own root sits at that depth."""
+    RULE_TEXT = "shared scratch quote"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.top = Path(cls.tmp.name) / "repo"
+        cls.root = cls.top / "template"
+        cls.top.mkdir()
+        git(cls.top, "init", "-q", "-b", "main")
+        (cls.top / ".gitignore").write_text(".claude/scratch/\ntemplate/.claude/scratch/\n", encoding="utf-8")
+        (cls.root / RULE).parent.mkdir(parents=True)
+        (cls.root / RULE).write_text("one\n", encoding="utf-8")
+        git(cls.top, "add", "-A")
+        git(cls.top, "commit", "-q", "-m", "base")
+        cls.linked = Path(cls.tmp.name) / "linked"
+        git(cls.top, "worktree", "add", "-q", "--detach", str(cls.linked), "HEAD")
+        cls.lane = cls.linked / "template"
+        cls.scratch = cls.root / ".claude/scratch/evidence.md"
+        cls.scratch.parent.mkdir(parents=True)
+        cls.scratch.write_text(cls.RULE_TEXT + "\n", encoding="utf-8")
+        cls.plan = cls.root / ".claude/plans/lane.md"
+        cls.plan.parent.mkdir(parents=True)
+        cls.plan.write_text("# Lane plan\n", encoding="utf-8")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_a_lane_reads_gitignored_evidence_from_the_main_checkouts_nested_root(self):
+        import verify_claims
+        result = verify_claims.check_claims(
+            [{"id": "F1", "evidence": [{"file": ".claude/scratch/evidence.md", "quote": self.RULE_TEXT}]}],
+            root=self.lane)
+        self.assertEqual(result["verdicts"]["F1"]["verdict"], "VERIFIED", result["verdicts"]["F1"])
+
+    def test_a_lane_finds_a_plan_at_its_own_depth_in_the_main_checkout(self):
+        import lens_briefs
+        self.assertEqual([Path(h).resolve() for h in _checkout_root.main_homes(
+            str(self.lane), review_snapshot.layout)], [self.lane.resolve(), self.root.resolve()])
+        lens_briefs._refuse_bad_spec({"sessionAudit": {"plan": ".claude/plans/lane.md"}}, self.lane)
+
+    def test_a_spill_path_a_lane_lacks_is_read_from_the_main_checkouts_nested_root(self):
+        import dispatch_result
+        (self.root / ".claude/scratch/report.md").write_text("report\n", encoding="utf-8")
+        here = os.getcwd()
+        try:
+            os.chdir(str(self.lane))
+            self.assertEqual(Path(dispatch_result._spill_path(".claude/scratch/report.md")).resolve(),
+                             (self.root / ".claude/scratch/report.md").resolve())
+        finally:
+            os.chdir(here)
+
+
 ADAPTATION = ".claude/skills/project_subsystems/adaptation.json"
 LEDGER = ".claude/logs/review_ledger.jsonl"
 
@@ -194,6 +251,14 @@ class DefaultRoot(unittest.TestCase):
         (outer / "proj/sub").mkdir()
         self.assertEqual(Path(_checkout_root.harness_root(outer / "proj/sub")), (outer / "proj/sub").resolve())
 
+    def test_the_helper_never_answers_with_the_users_home_outside_a_repository(self):
+        home = Path(self.tmp.name) / "home"
+        (home / ".claude").mkdir(parents=True)
+        (home / "tmp/proj").mkdir(parents=True)
+        with mock.patch.object(Path, "home", return_value=home):
+            self.assertEqual(Path(_checkout_root.harness_root(home / "tmp/proj")), (home / "tmp/proj").resolve())
+            self.assertEqual(Path(_checkout_root.harness_root(home)), home.resolve())
+
     def test_drift_scan_reads_the_root_adaptation(self):
         empty = Path(self.tmp.name) / "empty.diff"
         empty.write_text("", encoding="utf-8")
@@ -239,7 +304,6 @@ CWD_READS = {
     "scripts/lib/launch_settings.py": (1, "a child named no workdir runs in the launch cwd, so that project's own settings say whether it already registers the floor hook"),
     "tools/baseline_sync.py": (1, "project_root is the baseline family's own walk: a pull proof's checkout carries tools/ without hooks/"),
     "tools/index_commit.py": (1, "git index plumbing: its paths are relative to the git toplevel"),
-    "tools/dispatch_result.py": (1, "git resolves a worktree's main checkout from any subdirectory"),
     "tools/dispatch_size.py": (1, "the base for relative paths a caller wrote in a dispatch spec"),
     "tools/dispatch_take.py": (1, "the process cwd is the fact a retirement check judges"),
     "tools/machine_slots.py": (1, "records the holder's own cwd as a fact in its lane note"),

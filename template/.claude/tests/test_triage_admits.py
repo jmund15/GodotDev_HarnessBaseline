@@ -336,10 +336,11 @@ def test_mode_reads_the_record_then_the_marker(tmp_path, monkeypatch):
     _plant_marker(tmp_path, 'fresh-session')
     assert triage.mode(root=tmp_path, session_id='fresh-session') == 'unattended'
     assert triage.mode(root=tmp_path, session_id='other-session') == 'attended'
+    # The run stays armed until the owner stops it, however old its marker.
     (tmp_path / '.claude' / 'scratch' / 'overnight' / 'active-fresh-session.json').write_text(
         json.dumps({'goal': 'drive', 'session_id': 'fresh-session', 'armed_at': time.time() - 17 * 3600}),
         encoding='utf-8')
-    assert triage.mode(root=tmp_path, session_id='fresh-session') == 'attended'
+    assert triage.mode(root=tmp_path, session_id='fresh-session') == 'unattended'
 
 
 def test_mode_refuses_an_unknown_recorded_value(tmp_path, monkeypatch):

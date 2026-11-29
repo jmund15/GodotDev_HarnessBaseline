@@ -50,7 +50,8 @@ from _hook_state import replace_path  # noqa: E402
 
 LOCK_TIMEOUT = 5.0
 
-DEFAULT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "autolearn_outcomes.jsonl")
+DEFAULT_FILE = os.environ.get("AUTOLEARN_OUTCOMES_FILE") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "autolearn_outcomes.jsonl")
 DEFAULT_CAP = 500
 # Basis (a replay of the ledger, in commit 3b93f523's message): the cap, floor and stop list list the most earlier
 # partners within a list read whole. A partner sharing fewer than two items is reached by codify Step 5's search by

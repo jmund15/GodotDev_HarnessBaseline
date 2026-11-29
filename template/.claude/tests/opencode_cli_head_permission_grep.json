@@ -1,0 +1,1 @@
+{"agent": {"sidecar-readonly": {"mode": "primary", "permission": {"*": {"*": "deny", "**": "deny"}, "read": {"*": "allow", "*.env": "deny", "*.env.*": "deny", "*.env.example": "allow"}, "glob": "allow", "grep": {"*": "deny", "**": "deny"}}}}}

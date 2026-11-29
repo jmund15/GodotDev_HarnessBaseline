@@ -67,7 +67,6 @@ __all__ = [
     "record_ladder_load",
     "ladder_loads",
     "ladder_text_digest",
-    "ladder_slice_tiers",
     "stage_ladder_receipt",
     "consume_ladder_receipt",
     "fail_ladder_receipt",
@@ -324,12 +323,20 @@ def _skill_keys(name, agent_id):
     return "skill_loads:" + suffix, "skill_in_context:" + suffix
 
 
-def mark_skill_in_context(session_id, name, agent_id="", digest=None):
+# The checkout a `Skill` call or typed command delivered its copy from: the session project the client reads.
+# It is recorded beside the load because a launcher child runs without `CLAUDE_PROJECT_DIR`, so it cannot
+# otherwise tell whether a Skill call would bring the copy its own checkout's gate compares.
+SKILL_DELIVERY_KEY = "skill_delivery_root"
+
+
+def mark_skill_in_context(session_id, name, agent_id="", digest=None, delivered_from=None):
     """Record that skill `name` is in this context window (the subagent's when `agent_id` is given); a
     compaction clears it. `digest` is the body digest of the `SKILL.md` the load delivered (`_compaction_record`),
     added to the record's digests (the newest DOCTRINE_DIGEST_CAP kept), so a session that loaded two checkouts'
     differing copies holds both, and `skill_in_context` can tell a held copy the file has since left behind; a
-    load with no file on disk records True."""
+    load with no file on disk records True. `delivered_from` is the root a `Skill` call or typed command read its
+    copy from, kept for the session (not compaction-scoped: the project does not change) so a gate in a launcher
+    child can name the one load that credits its checkout (`skill_delivery_root`)."""
     key, _ = _skill_keys(name, agent_id)
 
     def update(state):
@@ -341,9 +348,19 @@ def mark_skill_in_context(session_id, name, agent_id="", digest=None):
         else:
             fired[key] = True
         state[_COMPACTION_KEY] = fired
+        if delivered_from:
+            state[SKILL_DELIVERY_KEY] = str(delivered_from)
         return True
 
     update_json_locked(state_path(session_id), update)
+
+
+def skill_delivery_root(session_id):
+    """The root (native absolute path) the session's last `Skill` call or typed command delivered its copy from,
+    else "". A process with `CLAUDE_PROJECT_DIR` knows its own; a launcher child, whose cwd is the checkout it
+    launches in, reads this to judge the Skill route (`model_ladder_gate.skill_step`)."""
+    root = read_json_salvage(state_path(session_id)).get(SKILL_DELIVERY_KEY)
+    return root if isinstance(root, str) else ""
 
 
 def skill_in_context(session_id, name, agent_id="", transcript_path=None, root=None):
@@ -353,9 +370,10 @@ def skill_in_context(session_id, name, agent_id="", transcript_path=None, root=N
     `SKILL.md` under `root` (`_compaction_record.skill_file_digest`); the attachment is a session-start snapshot,
     so a whole copy can be stale. The first such read marks every current skill of that attachment. A skill with
     no `SKILL.md` on disk (bundled or plugin) cannot go stale, so it counts. `root` defaults to
-    `CLAUDE_PROJECT_DIR` (a Git Bash `/c/...` spelling is converted for Windows Python) else the cwd; a root
-    that is no readable directory is an unknown, so no copy counts. An attachment not yet on disk, or an
-    unreadable transcript, counts as not re-attached."""
+    `CLAUDE_PROJECT_DIR` (a Git Bash `/c/...` spelling is converted for Windows Python) else the cwd: that is the
+    copy a Skill call delivers. A caller holding the payload passes the call's own checkout instead, so a
+    worktree call is judged against the copy it read there. A root that is no readable directory is an unknown,
+    so no copy counts. An attachment not yet on disk, or an unreadable transcript, counts as not re-attached."""
     fired = (state := read_json_salvage(state_path(session_id))).get(_COMPACTION_KEY)
     records = [fired.get(k) for k in _skill_keys(name, agent_id)] if isinstance(fired, dict) else []
     held = True if True in records else [d for r in records for d in _skill_digests(r)]
@@ -445,13 +463,6 @@ def mark_ladder_slice(session_id, tiers, clear_receipt_failure=False, digest=Non
 
     written, _ = update_json_locked(state_path(session_id), update)
     return bool(written)
-
-
-def ladder_slice_tiers(session_id):
-    """Every tier a ladder slice printed into this context window, whichever ladder text it was cut from, else [].
-    Reads only; the credit against one checkout's ladder is `model_ladder_gate.ladder_credit`."""
-    loads = ladder_loads(read_json_salvage(state_path(session_id)))
-    return sorted({t for entry in loads.values() for t in entry["tiers"]})
 
 
 def normalize_stdout(text):

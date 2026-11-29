@@ -38,12 +38,16 @@ try:
     open(proof, "w").close()
 
     stub = types.SimpleNamespace(root=root, misses={}, miss_files={}, _reads={}, _checkout_name=lambda: "here",
-                                 variants=lambda p: [{"key": "old", "observed": True}])
+                                 tip=None, profile_rows=False,
+                                 variants=lambda p, shard=None, shards=1: [{"key": "old", "observed": True}])
+    # The real predicate: with no tip to prove it answers True and reads nothing else the stub lacks.
+    stub._earned_here = types.MethodType(harness_tests._PassCache._earned_here, stub)
     matched = harness_tests._PassCache._matched(stub, proof, "new")
     check("a static-key row that no longer matches records the miss as static",
-          matched is None and stub.misses.get(".claude/tests/test_x.py") == ["static"], stub.misses)
+          matched is None
+          and stub.misses.get(harness_tests._scope_name(".claude/tests/test_x.py")) == ["static"], stub.misses)
     stub.misses.clear()
-    stub.variants = lambda p: [{"key": "same", "observed": True}]
+    stub.variants = lambda p, shard=None, shards=1: [{"key": "same", "observed": True}]
     check("a static-key row that matches records no miss",
           harness_tests._PassCache._matched(stub, proof, "same") is not None and not stub.misses, stub.misses)
 

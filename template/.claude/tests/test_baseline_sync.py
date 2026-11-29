@@ -5,9 +5,9 @@
 """
 from __future__ import annotations
 
+import ast
 import atexit
 import contextlib
-import hashlib
 import importlib.util
 import io
 import json
@@ -27,26 +27,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 _STAMP_DIR = tempfile.mkdtemp(prefix="baseline_sync_stamp_")
 atexit.register(shutil.rmtree, _STAMP_DIR, True)
 os.environ["HARNESS_TEST_STAMP"] = os.path.join(_STAMP_DIR, "harness_tests_stamp.json")
-from harness_tests import GIT_REPO_ENV  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _hook_call  # noqa: E402
+from _baseline_fixture import (  # noqa: E402
+    RESET_STDERR as _RESET_STDERR, adaptation_contract_scenarios as _adaptation_contract_scenarios,
+    adaptation_json_path as _adaptation_json_path, baseline_one as _baseline_one,
+    baseline_two as _baseline_two, clone as _clone, consumer as _consumer, env as _env, lock as _lock,
+    seed_project_subsystems as _seed_project_subsystems, sha as _sha, skill_md_path as _skill_md_path,
+    write as _write, write_baseline_stubs as _write_baseline_stubs, write_json as _write_json,
+)
 from _case_pool import run_cases  # noqa: E402
 from _git_fixture import (  # noqa: E402
     bare_remote as _remote, branch_sha as _branch_sha, commit_all as _commit, git as _git, init_repo as _init_repo,
     push_main as _push, scratch as _fixture,
 )
 import _git_fixture  # noqa: E402
-
-
-def _env(root: Path) -> dict[str, str]:
-    env = os.environ.copy()
-    # A caller committing from a temporary index (GIT_INDEX_FILE) or another repository must not
-    # redirect the scratch repositories these proofs build: drop every repo-local git variable.
-    for key in GIT_REPO_ENV:
-        env.pop(key, None)
-    env["GIT_CEILING_DIRECTORIES"] = str(root.parent)
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    return env
 
 
 def _run(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
@@ -68,93 +63,6 @@ def _run_spawned(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
     )
 
 
-def _sha(data: bytes) -> str:
-    return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
-
-
-def _write(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
-
-
-_SUBSYSTEMS_SKILL_SEED = (
-    "# project_subsystems\n\n```yaml\nsubsystems:\n"
-    "  - id: fixture-subsystem\n"
-    "    paths: [fixture]\n"
-    "```\n"
-).encode()
-
-
-def _seed_project_subsystems(root: Path) -> None:
-    """A valid `project_subsystems` adaptation contract (Design §8) -- `adaptation.json` at
-    its default (an empty JSON object) plus a `SKILL.md` with a parseable `subsystems:` row
-    -- so a fixture's `classify`/`ignore`/`compose` call does not trip the new refusal
-    incidentally. A caller with its own scenario for these two files writes over this
-    afterward, or supplies its own `rows` entry for the exact relpath."""
-    _write(root / ".claude" / "skills" / "project_subsystems" / "adaptation.json", b"{}\n")
-    _write(root / ".claude" / "skills" / "project_subsystems" / "SKILL.md", _SUBSYSTEMS_SKILL_SEED)
-
-
-def _baseline_one(path: Path, rel: str, content: bytes) -> tuple[Path, str, Path]:
-    remote = _remote(path)
-    work = path / "baseline-work"
-    _init_repo(work)
-    _write(work / "template" / rel, content)
-    commit = _commit(work, "seed")
-    _push(work, remote)
-    return remote, commit, work
-
-
-def _baseline_two(path: Path, rel: str, first: bytes, second: bytes) -> tuple[Path, str, str]:
-    remote = _remote(path)
-    work = path / "baseline-work"
-    _init_repo(work)
-    _write(work / "template" / rel, first)
-    first_commit = _commit(work, "first")
-    _push(work, remote)
-    _write(work / "template" / rel, second)
-    second_commit = _commit(work, "second")
-    _git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
-    return remote, first_commit, second_commit
-
-
-def _clone(remote: Path, destination: Path, shallow: bool = False) -> Path:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    source = remote.as_uri()
-    args = ["clone"]
-    if shallow:
-        args += ["--depth", "1"]
-    args += [source, str(destination)]
-    _git(destination.parent, *args)
-    return destination
-
-
-def _lock(root: Path, remote: Path, ref: str, rel: str, content: bytes) -> None:
-    value = str(remote).replace("\\", "/")
-    data = {
-        "schema": 2,
-        "baseline_repo": value,
-        "baseline_ref": ref,
-        "synced_commit": ref,
-        "profile": "pure,coding,godot",
-        "substitutions": {},
-        "files": {
-            rel: {"status": "tracked", "hash": _sha(content), "layer": "pure"}
-        },
-    }
-    _write(root / ".claude" / "baseline.lock.json", (json.dumps(data, indent=2) + "\n").encode())
-
-
-def _consumer(path: Path, remote: Path, ref: str, rel: str, content: bytes) -> Path:
-    root = path / "consumer"
-    _init_repo(root)
-    _seed_project_subsystems(root)
-    _write(root / rel, content)
-    _lock(root, remote, ref, rel, content)
-    _commit(root, "consumer")
-    return root
-
-
 def _json_output(result: subprocess.CompletedProcess[bytes]) -> dict:
     text = result.stdout.decode("utf-8", errors="replace")
     return json.loads(text)
@@ -165,11 +73,42 @@ def _assert_lf(path: Path) -> None:
         assert b"\r" not in path.read_bytes(), f"CRLF in {path.name}"
 
 
+def _engine_imports() -> list[Path]:
+    """The `tools/` modules `baseline_sync.py` imports at module level, transitively: what a fixture holding a copy
+    of the engine must hold too, for that copy to start. A fixture that copies every module instead pays the pull a
+    whole-tree scan of files its rows never name (~35 ms a file, measured)."""
+    modules = {path.stem: path for path in ENGINE.parent.glob("*.py")}
+    found, pending = {}, ["baseline_sync"]
+    while pending:
+        name = pending.pop()
+        path = modules.get(name)
+        if name in found or path is None:
+            continue
+        found[name] = path
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            if isinstance(node, ast.Import):
+                pending += [alias.name.split(".")[0] for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                pending.append(node.module.split(".")[0])
+    found.pop("baseline_sync", None)
+    return sorted(found.values())
+
+
 def _load_engine():
     spec = importlib.util.spec_from_file_location("baseline_sync_under_test", ENGINE)
     assert spec and spec.loader, "baseline sync target could not be loaded"
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _load_publish():
+    publish = ENGINE.parent / "baseline_publish.py"
+    assert publish.is_file(), "publication target is missing"
+    spec = importlib.util.spec_from_file_location("baseline_publish_under_test", publish)
+    assert spec and spec.loader, "publication target could not be loaded"
+    module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
@@ -327,7 +266,16 @@ def test_stdout_bytes_have_no_crlf() -> None:
         _git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
         checkout = _clone(remote, path / "checkout")
         root = _consumer(path, remote, "main", rel, content)
+        # The property is the transport: every command shares `main`'s `_force_lf_stream` prologue,
+        # so one spawned run per writer family holds it for the family. The rest run in process to
+        # keep their lock mutations and the lock's LF bytes, with no interpreter start each.
+        spawned = {
+            ("check", "--json", "--baseline-dir", str(checkout)),   # JSON on stdout
+            ("diff", rel, "--baseline-dir", str(checkout)),          # sys.stdout.writelines
+            ("pull", rel, "--baseline-dir", str(checkout)),          # print, then the lock writer
+        }
         operations = [
+            ("check", "--json", "--baseline-dir", str(checkout)),
             ("check", "--baseline-dir", str(checkout)),
             ("diff", rel, "--baseline-dir", str(checkout)),
             ("pull", rel, "--baseline-dir", str(checkout)),
@@ -340,9 +288,10 @@ def test_stdout_bytes_have_no_crlf() -> None:
             ("ignore", rel, "--force"),
         ]
         for operation in operations:
-            result = _run_spawned(root, *operation)
+            result = _run_spawned(root, *operation) if operation in spawned else _run(root, *operation)
             output = result.stdout + result.stderr
-            assert b"\r" not in output, f"CRLF from {' '.join(operation)}"
+            if operation in spawned:
+                assert b"\r" not in output, f"CRLF from {' '.join(operation)}"
             assert result.returncode == 0, output.decode("utf-8", errors="replace")
             _assert_lf(root / ".claude" / "baseline.lock.json")
         # `checkout/template/<rel>` is no longer written by any op in this list (the
@@ -480,15 +429,12 @@ def test_cli_root_is_never_a_dot_claude_directory() -> None:
 PROJECT_PLACEHOLDER = "{{" + "PROJECT_NAME" + "}}"  # assembled so the residual-placeholder check never flags this file
 
 
-def _write_json(path: Path, value: object) -> None:
-    _write(path, (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode())
-
-
 _MISSING = object()
 
 
 def _v2_fixture(path: Path, rows: dict[str, dict], *, manifest: bool = True,
-                baseline_root: dict[str, bytes] | None = None):
+                baseline_root: dict[str, bytes] | None = None,
+                substitutions: dict[str, str] | None = None):
     remote = _remote(path)
     baseline = path / "baseline"
     _init_repo(baseline)
@@ -550,7 +496,7 @@ def _v2_fixture(path: Path, rows: dict[str, dict], *, manifest: bool = True,
     lock = {
         "schema": 2,
         "profile": "pure,coding,godot",
-        "substitutions": {},
+        "substitutions": substitutions or {},
         "baseline_repo": str(remote).replace("\\\\", "/"),
         "baseline_ref": "main",
         "synced_commit": baseline_commit,
@@ -689,6 +635,17 @@ def test_check_state_vocabulary_is_a_table() -> None:
          {"status": "local", "layer": "pure"}, b"mine\n", "local", None),
         ("declined.py", b"up\n", b"up\n",
          {"status": "local", "layer": "pure"}, b"mine\n", "local", "needs-judgment"),
+        # Publish ships a row by its push verdict whatever its status says, so a status that keeps the file
+        # (local, forked) beside a push verdict is a disagreement `check` names before a publish ships it.
+        ("pushlocal.py", b"up\n", b"up\n",
+         {"status": "local", "layer": "pure", "judged": {"sha": _sha(b"mine\n"), "verdict": "push"}},
+         b"mine\n", "local", "status-verdict"),
+        ("pushfork.py", b"up\n", b"up\n",
+         {"status": "forked", "layer": "pure", "base": base, "judged": {"sha": _sha(b"mine\n"), "verdict": "push"}},
+         b"mine\n", "forked", "status-verdict"),
+        ("pushtracked.py", b"up\n", b"up\n",
+         {"status": "tracked", "layer": "pure", "base": base, "judged": {"sha": _sha(b"mine\n"), "verdict": "push"}},
+         b"mine\n", "local-modified", "local-modified"),
         ("watch.py", b"up\n", b"up\n",
          {"status": "watch", "layer": "pure"}, b"mine\n", "watch", "watch"),
         ("shadows.py", b"up\n", b"up\n",
@@ -705,7 +662,8 @@ def test_check_state_vocabulary_is_a_table() -> None:
     ]
     manifest = {T + rel: {"layer": "pure"} for rel in (
         "sync.py", "upd.py", "mod.py", "div.py", "removed.py", "missing.py", "fork.py",
-        "forkmoved.py", "forkunknown.py", "shadows.py", "judge.py", "current.py", "new.py")}
+        "forkmoved.py", "forkunknown.py", "shadows.py", "judge.py", "current.py", "new.py",
+        "pushfork.py", "pushtracked.py")}
     manifest[T + "offer.py"] = {"layer": "pure", "sync": "offer"}
     manifest[T + "seeded.py"] = {"layer": "pure", "sync": "seed"}
     manifest[T + "declined.py"] = {"layer": "pure", "sync": "offer"}
@@ -1958,6 +1916,23 @@ def test_paths_unshipped_lists_every_push_row_the_baseline_lacks_whenever_judged
         assert _json_output(result) == sorted([shipped, old_judged, never]), _out(result)
 
 
+def test_paths_unshipped_lists_only_push_rows_and_refuses_another_verdict() -> None:
+    pushed = ".claude/tools/pushed_row.py"
+    kept = ".claude/tools/kept_row.py"
+    with _fixture() as path:
+        root, _baseline, _r, _c = _v2_fixture(path, {
+            pushed: {"upstream": b"one\n", "local": b"one local\n",
+                     "judged": {"sha": _sha(b"one local\n"), "verdict": "push", "at": "2026-09-14T00:00:00Z"}},
+            kept: {"upstream": b"four\n", "local": b"four local\n",
+                   "judged": {"sha": _sha(b"four local\n"), "verdict": "keep-local", "at": "2026-09-14T00:00:00Z"}},
+        })
+        result = _run(root, "paths", "--unshipped", "--json")
+        assert result.returncode == 0, _out(result)
+        assert _json_output(result) == [pushed], _out(result)
+        refusal = _run(root, "paths", "--verdict", "keep-local", "--unshipped")
+        assert refusal.returncode == 2 and b"--unshipped" in refusal.stderr, _out(refusal)
+
+
 def test_paths_unshipped_names_a_push_row_edited_after_its_verdict() -> None:
     moved = ".claude/tools/moved_row.py"
     with _fixture() as path:
@@ -2123,33 +2098,6 @@ def test_v2_concurrent_classify_keeps_both_rows() -> None:
         lock = _load_lock(root)
         assert lock["files"][first]["status"] == "local"
         assert lock["files"][second]["status"] == "local"
-
-
-def _adaptation_json_path(root: Path) -> Path:
-    return root / ".claude" / "skills" / "project_subsystems" / "adaptation.json"
-
-
-def _skill_md_path(root: Path) -> Path:
-    return root / ".claude" / "skills" / "project_subsystems" / "SKILL.md"
-
-
-def _adaptation_contract_scenarios(root: Path):
-    """Design §8's six ways the `project_subsystems` adaptation contract can be missing or
-    malformed, shared between the `classify` and `compose` refusal proofs below: a label, a
-    zero-arg corruption that leaves the pair in that one broken state, and a substring the
-    refusal message must contain (the file, or the file and the wrong-typed key)."""
-    adaptation_path = _adaptation_json_path(root)
-    skill_path = _skill_md_path(root)
-    return [
-        ("adaptation.json missing", lambda: adaptation_path.unlink(), "adaptation.json"),
-        ("adaptation.json unparseable", lambda: _write(adaptation_path, b"{not json"), "adaptation.json"),
-        ("adaptation.json not a JSON object", lambda: _write(adaptation_path, b"[]\n"), "adaptation.json"),
-        ("adaptation.json key wrong-typed",
-         lambda: _write_json(adaptation_path, {"tests_root": 1}), "tests_root"),
-        ("SKILL.md missing", lambda: skill_path.unlink(), "SKILL.md"),
-        ("SKILL.md subsystems block unparseable",
-         lambda: _write(skill_path, b"# no yaml block here\n"), "SKILL.md"),
-    ]
 
 
 def test_v2_classify_refuses_malformed_adaptation_contract() -> None:
@@ -2554,6 +2502,125 @@ def test_placeholder_ok_files_skip_both_substitution_directions() -> None:
     assert engine.forward_for(".claude/hooks/other.py", name_token, subs) == "Game"
     assert engine.reverse_for(".claude/tools/baseline_sync.py", 'label = "Game"\n', subs) == 'label = "Game"\n'
     assert engine.reverse_for(".claude/hooks/other.py", 'label = "Game"\n', subs) == 'label = "%s"\n' % name_token
+
+
+def _slashed(path: Path) -> str:
+    return str(path).replace("\\", "/")
+
+
+def _worktree_roots(root: Path) -> list[str]:
+    """Every checkout root git reports for `root`'s repository, in git's own spelling."""
+    text = _git(root, "worktree", "list", "--porcelain").decode("utf-8", errors="replace")
+    return [line[len("worktree "):].strip().replace("\\", "/")
+            for line in text.splitlines() if line.startswith("worktree ")]
+
+
+def _linked_checkout_fixture(path: Path, rel: str, *, judged_push: bool = False):
+    """A consumer whose one row was pulled in a linked worktree, so the committed copy holds that
+    worktree's root. Returns (main, sibling, baseline, token, upstream, local)."""
+    token = "{{" + "PROJECT_ROOT" + "}}"
+    sibling = path / "consumer-sibling"
+    upstream = ("ROOT = %s/data\n" % token).encode("utf-8")
+    root, baseline, _remote_path, _commit_sha = _v2_fixture(
+        path, {rel: {"upstream": upstream, "local": b"ROOT = unset\n"}},
+        substitutions={token: ""},
+    )
+    _git(root, "worktree", "add", "-q", "-b", "sibling", str(sibling))
+    sibling_root = next(one for one in _worktree_roots(root) if one != _slashed(root.resolve()))
+    local = ("ROOT = %s/data\n" % sibling_root).encode("utf-8")
+    _write(root / rel, local)
+    if judged_push:
+        lock = _load_lock(root)
+        lock["files"][rel]["judged"] = {"sha": _sha(local), "verdict": "push"}
+        _write_json(root / ".claude" / "baseline.lock.json", lock)
+    _commit(root, "row pulled in the sibling checkout")
+    _git(sibling, "reset", "--hard", "main")
+    return root, sibling, baseline, token, upstream, local
+
+
+def test_substitution_maps_every_checkout_root_and_leaves_a_foreign_path_alone() -> None:
+    """A row pulled in a linked worktree holds that checkout's root. Reverse substitution maps every
+    checkout root to the placeholder, so any checkout reads it; forward substitution renders the
+    running checkout's own root; a directory that is no checkout of this repository stays as it is."""
+    engine = _load_engine()
+    rel = ".claude/tools/sibling_root_row.py"
+    with _fixture() as path:
+        root, sibling, _baseline, _token, upstream, sibling_text = _linked_checkout_fixture(path, rel)
+        from_main = engine.load_lock(root.resolve())["substitutions"]
+        from_sibling = engine.load_lock(sibling.resolve())["substitutions"]
+        main_text = "ROOT = %s/data\n" % _slashed(root.resolve())
+        assert engine.forward_for(rel, upstream.decode(), from_main) == main_text
+        assert engine.forward_for(rel, upstream.decode(), from_sibling) == sibling_text.decode()
+        assert engine.reverse_for(rel, sibling_text.decode(), from_main) == upstream.decode()
+        assert engine.reverse_for(rel, sibling_text.decode(), from_sibling) == upstream.decode()
+        foreign = "ROOT = C:/Users/stranger/data\n"
+        assert engine.reverse_for(rel, foreign, from_main) == foreign
+        main_root = _slashed(root.resolve())
+        quoted = 'ROOT = "%s"\n' % main_root
+        assert engine.reverse_for(rel, quoted, from_main) == 'ROOT = "%s"\n' % _token
+        assert engine.reverse_for(rel, "under %s.\n" % main_root, from_main) == "under %s.\n" % _token
+        for twin in ("--twin", ".old", "-backup"):  # a directory that only begins with a checkout root
+            near = "ROOT = %s%s/data\n" % (main_root, twin)
+            assert engine.reverse_for(rel, near, from_main) == near, twin
+            assert engine.render_local(rel, near, from_sibling) == near, twin
+        unrendered = "ROOT = %s/data\n" % _token  # a forward substitution that never ran
+        assert engine.render_local(rel, unrendered, from_main) == unrendered
+        assert engine.render_local(rel, sibling_text.decode(), from_main) == main_text
+        vault = "{{" + "VAULT" + "}}"
+        for value, sep in (("C:/vault", "/"), ("C:\\vault", "\\")):
+            assert engine.reverse_for(rel, "V = %s2%sx\n" % (value, sep), {vault: value}) == "V = %s2%sx\n" % (value, sep)
+            assert engine.reverse_for(rel, "V = %s%sx\n" % (value, sep), {vault: value}) == "V = %s%sx\n" % (vault, sep)
+
+
+def test_diff_reads_a_row_pulled_in_a_linked_worktree_clean_in_both_checkouts() -> None:
+    """The same committed row read from the main checkout and from the worktree that rendered it:
+    neither shows a diff, because both roots render to the same placeholder."""
+    rel = ".claude/tools/sibling_root_row.py"
+    with _fixture() as path:
+        root, sibling, baseline, _token, _upstream, _local = _linked_checkout_fixture(path, rel)
+        for checkout in (root, sibling):
+            result = _run_baseline(checkout, baseline, "diff", rel)
+            assert result.returncode == 0, _out(result)
+            assert _out(result).strip() == "", _out(result)
+
+
+def test_pull_leaves_a_row_that_differs_only_by_checkout_root_untouched_in_both_checkouts() -> None:
+    """A row committed from a sibling checkout reads in sync in every checkout, so a bare pull in either
+    plans nothing for it and its bytes (and so its content and judged shas) stay as committed."""
+    rel = ".claude/tools/sibling_root_row.py"
+    with _fixture() as path:
+        root, sibling, baseline, _token, _upstream, _local = _linked_checkout_fixture(path, rel)
+        for checkout in (root, sibling):
+            before = (checkout / rel).read_bytes()
+            pulled = _run_baseline(checkout, baseline, "pull")
+            assert pulled.returncode == 0, _out(pulled)
+            assert (checkout / rel).read_bytes() == before, (checkout, before, (checkout / rel).read_bytes())
+            checked = _run_baseline(checkout, baseline, "check", "--json")
+            assert json.loads(checked.stdout.decode("utf-8"))["results"].get(rel) == "in-sync", _out(checked)
+
+
+def test_publish_materializes_a_sibling_root_and_settles_so_paths_no_longer_lists_it() -> None:
+    """The publish scrub writes the baseline form from a copy that holds a sibling checkout's root,
+    and step 7 settles the row: `paths --verdict push --unshipped` stops listing a shipped verdict."""
+    publish = _load_publish()
+    engine = _load_engine()
+    rel = ".claude/tools/sibling_root_row.py"
+    with _fixture() as path:
+        root, _sibling, baseline, _token, upstream, local = _linked_checkout_fixture(
+            path, rel, judged_push=True)
+        tree = path / "publish-tree"
+        _init_repo(tree)
+        dest = "template/" + rel
+        _write(tree / dest, local)
+        records = [{"relpath": rel, "dest_path": dest, "kind": "lock", "op": "M"}]
+        lock = engine.load_lock(root.resolve())
+        publish._scrub(tree, records, lock, [], publish.baseline_identity.build_profile())
+        assert (tree / dest).read_bytes() == upstream, (tree / dest).read_bytes()
+        baseline_sha = _git(baseline, "rev-parse", "HEAD").decode().strip()
+        publish._update_lock(root, records, baseline, baseline_sha, {"kind": "worktree"})
+        listed = _run(root, "paths", "--verdict", "push", "--unshipped", "--json")
+        assert listed.returncode == 0, _out(listed)
+        assert _json_output(listed) == [], _out(listed)
 
 
 def test_sub_adds_a_substitution_to_an_existing_lock() -> None:
@@ -3781,9 +3848,8 @@ def test_engine_phase_writes_nothing_while_a_row_cannot_settle_and_the_rerun_lan
             engine_rel: {"upstream": new, "local": old, "hash": _sha(old)},
             clash: {"upstream": b"one\ntwo\nthree\n"},
         })
-        for module in ENGINE.parent.glob("*.py"):
-            if module.name != "baseline_sync.py":
-                shutil.copy(module, root / ".claude" / "tools" / module.name)
+        for module in _engine_imports():
+            shutil.copy(module, root / ".claude" / "tools" / module.name)
         _commit(root, "engine siblings")
         _diverge(root, baseline, clash, b"one\nLOCAL\nthree\n", b"one\nUPSTREAM\nthree\n")
 
@@ -4280,21 +4346,38 @@ def test_judge_push_records_its_verdict_when_the_shipped_set_tree_is_still_held(
             os.environ.clear()
             os.environ.update(env)
             where = engine._shipped_root()
-            before = set(where.glob("shipped_set_*"))
+            # Another case process may hold a live shipped-set tree in this folder: the cleanup removes only
+            # the trees this case made, never every name that appeared while it ran.
+            sibling = where / "shipped_set_sibling"
+            sibling.mkdir(exist_ok=True)
+            (sibling / "keep.txt").write_text("x", encoding="utf-8")
+            made = []
+            real_mkdtemp = tempfile.mkdtemp
+
+            def recording_mkdtemp(*args, **kwargs):
+                created = real_mkdtemp(*args, **kwargs)
+                made.append(created)
+                return created
+
             os.chdir(root)
             os.rmdir = held
+            tempfile.mkdtemp = recording_mkdtemp
             try:
                 code = engine.main(["judge", _RUN_PROOF, "--verdict", "push", "--baseline-dir", str(baseline)])
             except SystemExit as exc:
                 code = exc.code
         finally:
+            tempfile.mkdtemp = real_mkdtemp
             os.rmdir = real_rmdir
             os.chdir(saved_cwd)
             os.environ.clear()
             os.environ.update(saved_env)
-            for left in set(where.glob("shipped_set_*")) - before:
-                shutil.rmtree(left, ignore_errors=True)
+            for left in made:
+                if Path(left).parent == where:
+                    shutil.rmtree(left, ignore_errors=True)
         assert code in (0, None), code
+        assert sibling.is_dir(), "the cleanup removed another case's shipped-set tree"
+        shutil.rmtree(sibling, ignore_errors=True)
         assert _load_lock(root)["files"][_RUN_PROOF]["judged"]["verdict"] == "push"
 
 
@@ -4797,25 +4880,27 @@ def test_new_tool_with_a_row_less_proof_judged_push_in_this_call_publishes() -> 
         else:
             raise AssertionError("an unjudged row-less proof must not prove a new tool")
 
-_RESET_STDERR = b"fatal: unable to access 'https://example.invalid/x.git/': Recv failure: Connection was reset\n"
 
+def _stub_runs(outcomes, batch_stdout=b"deadbeef commit\n"):
+    """A subprocess.run stub replaying (returncode, stderr) outcomes; records each argv.
 
-def _stub_runs(outcomes):
-    """A subprocess.run stub replaying (returncode, stderr) outcomes; records each argv."""
+    The resolve query is one `cat-file --batch-check`; it answers with `batch_stdout` because the
+    resolver reads the pinned sha and type from that line."""
     calls = []
 
     def _run(cmd, *args, **kwargs):
         calls.append(list(cmd))
         code, err = outcomes[min(len(calls), len(outcomes)) - 1]
-        return subprocess.CompletedProcess(cmd, code, stdout=b"deadbeef\n", stderr=err)
+        stdout = batch_stdout if "cat-file" in cmd else b"deadbeef\n"
+        return subprocess.CompletedProcess(cmd, code, stdout=stdout, stderr=err)
 
     return _run, calls
 
 
-def _resolve_with(outcomes):
+def _resolve_with(outcomes, batch_stdout=b"deadbeef commit\n"):
     from unittest import mock
     engine = _load_engine()
-    run, calls = _stub_runs(outcomes)
+    run, calls = _stub_runs(outcomes, batch_stdout)
     err = io.StringIO()
     with mock.patch.object(engine, "NETWORK_RETRY_DELAYS", (0, 0), create=True), \
             mock.patch.object(subprocess, "run", run), contextlib.redirect_stderr(err):
@@ -4856,6 +4941,24 @@ def test_three_transient_fetch_failures_raise_the_existing_error() -> None:
     assert exc is not None and str(exc).startswith("could not fetch baseline ref main: "), exc
     assert "Connection was reset" in str(exc), exc
     assert len(calls) == 3, calls
+
+
+def test_one_batch_check_resolves_the_fetched_commit_and_proves_it_readable() -> None:
+    """The engine prologue paid two spawns for these facts: `rev-parse FETCH_HEAD^{commit}` then
+    `cat-file -e <pin>^{commit}`. One `cat-file --batch-check` answers both."""
+    _engine, calls, _err, pinned, exc = _resolve_with([(0, b"")])
+    assert exc is None, exc
+    assert pinned == "deadbeef", pinned
+    queries = [c for c in calls if "cat-file" in c]
+    assert len(queries) == 1 and "--batch-check" in " ".join(queries[0]), calls
+    assert not [c for c in calls if "rev-parse" in c or "-e" in c], calls
+
+
+def test_a_fetched_commit_the_object_store_lacks_names_the_ref() -> None:
+    _engine, _calls, _err, pinned, exc = _resolve_with(
+        [(0, b"")], batch_stdout=b"FETCH_HEAD^{commit} missing\n")
+    assert pinned is None and exc is not None, (pinned, exc)
+    assert str(exc) == "could not resolve baseline ref main", exc
 
 
 def test_fetch_does_not_retry_a_permanent_tls_certificate_failure() -> None:
@@ -4939,11 +5042,8 @@ def test_self_pull_delivers_both_ends_of_an_api_change_before_checking() -> None
             for rel, before, after in [(engine_rel, old, new), (provider, old_provider, new_provider),
                                        (caller, old_caller, new_caller)]
         })
-        for module in ENGINE.parent.glob("*.py"):
-            if module.name != "baseline_sync.py":
-                shutil.copy(module, root / ".claude" / "tools" / module.name)
-        for module in (ENGINE.parents[1] / "hooks").glob("_*.py"):
-            shutil.copy(module, root / ".claude" / "hooks" / module.name)
+        for module in _engine_imports():
+            shutil.copy(module, root / ".claude" / "tools" / module.name)
         _commit(root, "engine siblings")
         result = subprocess.run([sys.executable, str(root / engine_rel), "pull", "--baseline-dir", str(baseline)],
                                 cwd=root, env=_env(root), stdin=subprocess.DEVNULL, capture_output=True)
@@ -4969,11 +5069,8 @@ with open(pathlib.Path(__file__).with_name('runs.txt'), 'a') as out:
             tool: {"upstream": b"t = 2\n", "local": b"t = 1\n", "hash": _sha(b"t = 1\n")},
             hook: {"upstream": b"h = 2\n", "local": b"h = 1\n", "hash": _sha(b"h = 1\n")},
         })
-        for module in ENGINE.parent.glob("*.py"):
-            if module.name != "baseline_sync.py":
-                shutil.copy(module, root / ".claude" / "tools" / module.name)
-        for module in (ENGINE.parents[1] / "hooks").glob("_*.py"):
-            shutil.copy(module, root / ".claude" / "hooks" / module.name)
+        for module in _engine_imports():
+            shutil.copy(module, root / ".claude" / "tools" / module.name)
         _write(root / ".claude" / "scripts" / "harness_tests.py", runner.encode())
         _commit(root, "engine siblings and a recording runner")
         result = subprocess.run([sys.executable, str(root / engine_rel), "pull", "--baseline-dir", str(baseline)],
@@ -5017,7 +5114,7 @@ def test_pull_delivers_a_binary_row_byte_for_byte() -> None:
 # commit whose rendered text hashes to the row's recorded hash. A row whose hash matches no
 # upstream commit cannot carry a base, and each case names that class instead of hiding it.
 #
-# A historic tree is read from git, not materialized: `local_text` is replaced by one
+# A historic tree is read from git, not materialized: `local_text_raw` is replaced by one
 # `git cat-file --batch` over the project commit. Composed rows are left out of the state
 # comparisons: their output is recomputed from inputs, not read through `hash` or `base`.
 
@@ -5044,7 +5141,7 @@ spec.loader.exec_module(module)
 process = subprocess.Popen(["git", "-C", str(repo), "cat-file", "--batch"],
                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
-def local_text(_root, relpath):
+def local_text_raw(_root, relpath):
     process.stdin.write(("%s:%s\\n" % (commit, relpath)).encode("utf-8"))
     process.stdin.flush()
     header = process.stdout.readline().rstrip(b"\\n").split(b" ")
@@ -5054,7 +5151,8 @@ def local_text(_root, relpath):
     process.stdout.read(1)
     return module.row_text(relpath, body)
 
-module.local_text = local_text
+# The historic engine this driver loads names its raw reader `local_text`.
+setattr(module, "local_text_raw" if hasattr(module, "local_text_raw") else "local_text", local_text_raw)
 lock = json.loads(lock_path.read_text(encoding="utf-8"))
 source = module.BaselineSource(repo, lock["synced_commit"],
                                module._BatchReader(repo, lock["synced_commit"]))
@@ -5127,7 +5225,7 @@ def _old_states(driver: Path, tools: Path, commit: str, lock_path: Path, root: P
 
 
 class _GitTextReader:
-    """`local_text` over a project commit through one `git cat-file --batch`, so a historic
+    """`local_text_raw` over a project commit through one `git cat-file --batch`, so a historic
     tree is read from git instead of extracted to disk. Mirrors `row_text`'s projection."""
 
     def __init__(self, module, repo: Path, commit: str):
@@ -5137,7 +5235,7 @@ class _GitTextReader:
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.DEVNULL)
 
-    def local_text(self, _root, relpath: str) -> str | None:
+    def local_text_raw(self, _root, relpath: str) -> str | None:
         self.process.stdin.write(("%s:%s\n" % (self.commit, relpath)).encode("utf-8"))
         self.process.stdin.flush()
         header = self.process.stdout.readline().rstrip(b"\n").split(b" ")
@@ -5212,14 +5310,14 @@ def _new_states(engine, root: Path, source, lock: dict, commit: str) -> dict:
     """The worktree engine's states for one historic lock, reading local text from `commit`.
     The engine migrates the raw lock itself (`migrate_lock`): no hand `hash` -> `base` rewrite."""
     reader = _GitTextReader(engine, PROJECT_REPO, commit)
-    original = engine.local_text
-    engine.local_text = reader.local_text
+    original = engine.local_text_raw
+    engine.local_text_raw = reader.local_text_raw
     try:
         engine.migrate_lock(lock, source, root)
         return {relpath: engine._v2_state(root, source, lock, relpath, entry)
                 for relpath, entry in lock["files"].items()}
     finally:
-        engine.local_text = original
+        engine.local_text_raw = original
         reader.close()
 
 
@@ -5535,26 +5633,26 @@ def test_foreign_publish_is_not_overwritten_and_move_pin_records_base() -> None:
     local_rel = b"value = 'fixture'\n"
     old_other = b"other = 1\n"
     foreign_other = b"other = 2\n"
-    with publish_proofs._fixture() as path:
-        remote = publish_proofs._remote(path)
+    with _fixture() as path:
+        remote = _remote(path)
         baseline = path / "baseline-work"
-        publish_proofs._init_repo(baseline)
-        publish_proofs._write(baseline / "template" / rel, b"value = 'old'\n")
-        publish_proofs._write(baseline / "template" / other, old_other)
-        publish_proofs._write_baseline_stubs(baseline)
+        _init_repo(baseline)
+        _write(baseline / "template" / rel, b"value = 'old'\n")
+        _write(baseline / "template" / other, old_other)
+        _write_baseline_stubs(baseline)
         manifest = {"version": 2, "files": [
             {"path": rel, "layer": "pure", "sync": "auto"},
             {"path": other, "layer": "pure", "sync": "auto"}]}
-        publish_proofs._write(baseline / "baseline.manifest.json",
-                              (json.dumps(manifest, indent=2) + "\n").encode())
-        pin_a = publish_proofs._commit(baseline, "seed")
-        publish_proofs._push_main(baseline, remote)
+        _write(baseline / "baseline.manifest.json",
+               (json.dumps(manifest, indent=2) + "\n").encode())
+        pin_a = _commit(baseline, "seed")
+        _push(baseline, remote)
 
         root = path / "consumer"
-        publish_proofs._init_repo(root)
-        publish_proofs._seed_project_subsystems(root)
-        publish_proofs._write(root / rel, local_rel)
-        publish_proofs._write(root / other, old_other)
+        _init_repo(root)
+        _seed_project_subsystems(root)
+        _write(root / rel, local_rel)
+        _write(root / other, old_other)
         lock = {
             "schema": 2,
             "baseline_repo": remote.as_uri(),
@@ -5564,20 +5662,20 @@ def test_foreign_publish_is_not_overwritten_and_move_pin_records_base() -> None:
             "substitutions": {},
             "files": {
                 rel: {"status": "tracked", "layer": "pure",
-                      "judged": {"sha": publish_proofs._sha(local_rel), "verdict": "push", "at": "t"}},
+                      "judged": {"sha": _sha(local_rel), "verdict": "push", "at": "t"}},
                 other: {"status": "tracked", "layer": "pure"},
                 ".claude/skills/project_subsystems/adaptation.json": {"status": "local", "layer": "pure", "judged": None},
                 ".claude/skills/project_subsystems/SKILL.md": {"status": "local", "layer": "pure", "judged": None},
             },
         }
-        publish_proofs._write(root / ".claude" / "baseline.lock.json",
+        _write(root / ".claude" / "baseline.lock.json",
                               (json.dumps(lock, indent=2) + "\n").encode())
-        source_commit = publish_proofs._commit(root, "consumer")
+        source_commit = _commit(root, "consumer")
 
         # The foreign publish: upstream moves from pin A to pin B, changing a row we hold.
-        publish_proofs._write(baseline / "template" / other, foreign_other)
-        publish_proofs._commit(baseline, "foreign publish")
-        publish_proofs._git(baseline, "push", "-q", "origin", "HEAD:refs/heads/main")
+        _write(baseline / "template" / other, foreign_other)
+        _commit(baseline, "foreign publish")
+        _git(baseline, "push", "-q", "origin", "HEAD:refs/heads/main")
 
         publish = publish_proofs._load_publish()
         stale = json.loads(json.dumps(lock))
@@ -5600,7 +5698,7 @@ def test_foreign_publish_is_not_overwritten_and_move_pin_records_base() -> None:
                                   [rel], [], False, True, None)
         assert slots.is_dir() and any(slots.iterdir()), "the publish did not admit through the planted slot store"
         assert all(step["status"] == "green" for step in journal["steps"]), journal["steps"]
-        assert publish_proofs._git(remote, "show", "main:template/" + other) == foreign_other, (
+        assert _git(remote, "show", "main:template/" + other) == foreign_other, (
             "publish overwrote the foreign change")
         updated = json.loads((root / ".claude" / "baseline.lock.json").read_text(encoding="utf-8"))
         assert updated["files"][other].get("base") == pin_a, updated["files"][other]
@@ -5629,12 +5727,6 @@ def test_foreign_publish_is_not_overwritten_and_move_pin_records_base() -> None:
             source.close()
 
 
-# The cases run as PARTS proof files side by side in the runner's pool: this file is part 1 and
-# `test_baseline_sync_part<K>.py` run the rest, each case in exactly one part (round-robin), so the close waits on one
-# part's time, not the whole proof's.
-PARTS = 3
-
-
 def test_the_runner_stores_the_engine_reads_are_planted() -> None:
     """The engine times a shipped-set proof by the runner's recorded durations. Read from the live store under the
     repository's git dir, they key every pass of this proof on the whole repository state; this proof plants its own."""
@@ -5644,9 +5736,8 @@ def test_the_runner_stores_the_engine_reads_are_planted() -> None:
         assert os.path.normcase(os.path.realpath(path)).startswith(temp + os.sep), path
 
 
-def main(part: int = 1) -> int:
-    for other in range(2, PARTS + 1):  # a deleted part file would silently drop its cases
-        assert (Path(__file__).parent / ("test_baseline_sync_part%d.py" % other)).is_file(), "missing part %d" % other
+def main() -> int:
+    """Every case, or this shard's share when the pool selected one."""
     cases = [
         test_bare_pull_refuses_a_diverged_binary_row_and_writes_nothing,
         test_self_pull_delivers_both_ends_of_an_api_change_before_checking,
@@ -5668,6 +5759,7 @@ def main(part: int = 1) -> int:
         test_triage_lists_every_identity_hit_the_push_scan_would_refuse,
         test_a_row_equal_to_upstream_is_in_sync_whatever_its_pin,
         test_paths_unshipped_lists_every_push_row_the_baseline_lacks_whenever_judged,
+        test_paths_unshipped_lists_only_push_rows_and_refuses_another_verdict,
         test_paths_unshipped_names_a_push_row_edited_after_its_verdict,
         test_push_refuses_a_literal_placeholder_a_pull_would_render,
         test_j3_push_judge_refuses_an_unlayered_row_upstream_lacks,
@@ -5744,6 +5836,10 @@ def main(part: int = 1) -> int:
         test_pull_source_reads_the_published_line_and_ancestry,
         test_v2_pull_keeps_placeholder_ok_files_verbatim,
         test_placeholder_ok_files_skip_both_substitution_directions,
+        test_substitution_maps_every_checkout_root_and_leaves_a_foreign_path_alone,
+        test_diff_reads_a_row_pulled_in_a_linked_worktree_clean_in_both_checkouts,
+        test_pull_leaves_a_row_that_differs_only_by_checkout_root_untouched_in_both_checkouts,
+        test_publish_materializes_a_sibling_root_and_settles_so_paths_no_longer_lists_it,
         test_v2_migrate_covers_every_status_mapping_source_row,
         test_v2_migrate_layer_for_rows_absent_from_manifest,
         test_v2_concurrent_classify_keeps_both_rows,
@@ -5821,6 +5917,8 @@ def main(part: int = 1) -> int:
         test_network_retry_converts_a_timeout_into_a_retryable_failure,
         test_remote_git_carries_the_network_timeout_and_local_git_does_not,
         test_three_transient_fetch_failures_raise_the_existing_error,
+        test_one_batch_check_resolves_the_fetched_commit_and_proves_it_readable,
+        test_a_fetched_commit_the_object_store_lacks_names_the_ref,
         test_clone_retries_a_reset_then_succeeds,
         test_fetch_does_not_retry_a_permanent_tls_certificate_failure,
         test_fetch_still_retries_a_transient_tls_failure,
@@ -5850,7 +5948,7 @@ def main(part: int = 1) -> int:
         test_a_committed_deletion_leaves_the_pull_journal,
     ]
     _git_fixture.warm()  # one layout for every case process to copy
-    return run_cases(cases[part - 1::PARTS])
+    return run_cases(cases)
 
 
 if __name__ == "__main__":

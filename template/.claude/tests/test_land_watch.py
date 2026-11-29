@@ -570,7 +570,58 @@ def jmodot_off_master_left():
     return head(os.path.join(s, 'Jmodot')) != SECOND and 'feature' in real_catch_up(s)
 
 
+# main-check: the landing session reads the main check that covers its landed sha.
+MC_SESSION = 'https://claude.ai/code/session_planted'
+MC_TIP = 'c' * 40
+
+
+def mc_doc(outcome='red', stage='finalize', checked=MC_TIP, rows=()):
+    return {'checkedTo': checked, 'run': {'outcome': outcome, 'stage': stage, 'end': '2026-11-29T00:11:41Z'},
+            'rows': list(rows)}
+
+
+def mc_row(name, session=MC_SESSION, cleared=None):
+    return {'name': name, 'session': session, 'clearedAt': cleared}
+
+
+def mc_verdict(doc, contains=True):
+    return land_watch.main_check_verdict('a' * 40, doc, lambda sha, tip: contains, MC_SESSION)
+
+
+def mc_waits_until_the_check_covers_the_sha():
+    return (mc_verdict(mc_doc(), contains=False) is None and mc_verdict(None) is None
+            and mc_verdict(mc_doc(checked=None)) is None)
+
+
+def mc_green_exits_0():
+    return mc_verdict(mc_doc(outcome='green'))[1] == 0
+
+
+def mc_a_live_later_run_keeps_the_finished_verdict():
+    line, code = mc_verdict(mc_doc(outcome=None, stage='close', rows=[mc_row('test_a.py')]))
+    return code == 1 and 'test_a.py' in line
+
+
+def mc_red_naming_this_session_exits_1_with_its_rows():
+    line, code = mc_verdict(mc_doc(rows=[mc_row('test_a.py'), mc_row('test_b.py', session='other'),
+                                         mc_row('test_c.py', cleared='2026-11-29T01:00:00Z')]))
+    return code == 1 and 'test_a.py' in line and 'test_b.py' not in line and 'test_c.py' not in line
+
+
+def mc_red_naming_only_other_sessions_exits_0():
+    return mc_verdict(mc_doc(rows=[mc_row('test_b.py', session='other')]))[1] == 0
+
+
+
+
 CASES = [
+    ('main-check: waits while no finished check covers the landed sha', mc_waits_until_the_check_covers_the_sha),
+    ('main-check: a green check exits 0', mc_green_exits_0),
+    ('main-check: a red check naming this session exits 1 and names only its open rows',
+     mc_red_naming_this_session_exits_1_with_its_rows),
+    ('main-check: a red check naming only other sessions exits 0', mc_red_naming_only_other_sessions_exits_0),
+    ('main-check: a live later run keeps the finished verdict for the covered sha',
+     mc_a_live_later_run_keeps_the_finished_verdict),
     ('behind with no local commits: fast-forwards and keeps an unrelated dirty file', moves_behind_keeping_dirty),
     ('diverged, every local commit upstream by patch: keep-resets onto origin, keeping uncommitted edits',
      keep_resets_patch_equivalent),

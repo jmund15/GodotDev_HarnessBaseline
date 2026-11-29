@@ -227,15 +227,19 @@ function Get-TrxUnitDurations {
     $sums = @{}
     [xml] $xml = Get-Content -Path $Path -Raw
     foreach ($r in $xml.TestRun.Results.UnitTestResult) {
+        # GetAttribute, not `$r.testName`/`$r.duration`: vstest omits `duration` on a row it timed nothing for, and the
+        # gate parses under Set-StrictMode, where reading an absent attribute throws instead of yielding $null.
+        $name = [string] $r.GetAttribute('testName')
         if ($AsUnit) { $key = $AsUnit }
         else {
-            if ($r.testName -notmatch '^{{PROJECT_NAME}}\.Tests\.Integration\.([^.]+)\.(?:([^.]+)\.)?') { continue }
+            if ($name -notmatch '^{{PROJECT_NAME}}\.Tests\.Integration\.([^.]+)\.(?:([^.]+)\.)?') { continue }
             $seg = $Matches[1]
             $sub = $Matches[2]
             $key = if ($sub -and $SubUnits.ContainsKey($seg) -and $sub -in $SubUnits[$seg]) { "$seg.$sub" } else { $seg }
         }
         $dur = 0.0
-        if ($r.duration) { $dur = ([TimeSpan]::Parse($r.duration)).TotalSeconds }
+        $durText = [string] $r.GetAttribute('duration')
+        if ($durText) { $dur = ([TimeSpan]::Parse($durText)).TotalSeconds }
         if (-not $sums.ContainsKey($key)) { $sums[$key] = [pscustomobject]@{ seconds = 0.0; tests = 0 } }
         $sums[$key].seconds += $dur
         $sums[$key].tests   += 1
@@ -247,11 +251,12 @@ function Get-TrxUnitDurations {
 function Write-Manifest {
     param([Parameter(Mandatory)] [string] $Path, [hashtable] $Units, [hashtable] $BatchWalls, [hashtable] $Counters)
     $obj = [ordered]@{
-        schema_version = 3
-        description    = 'Per-unit measured Integration test durations (TRX-derived) + per-batch end-to-end work wall { wall, consecutive_failures }. The counter increments on HANG/SILENT_SKIP and resets on GREEN — the diagnosis trigger ledger for batch_diagnosis.ps1. Consumed by run_integration_batched.ps1 for duration-based batch binning, honest reservations, and hang diagnosis. Auto-rewritten by batched runs that measure a GREEN batch; commit alongside test changes. Units missing here bin at 3s and 1 test, each in a batch of its own with the cost ceiling as its hang cap until a run measures it. Stale values shift bin balance, reservations and hang caps.'
+        schema_version = 4
+        description    = 'Per-unit measured Integration test durations (TRX-derived) + per-batch end-to-end work wall { wall, testSec, mode, at } + per-segment failure_counters. A batch wall is modelled as its boot plus each segment''s test seconds scaled by that segment''s k; testSec is the plan''s expected seconds for the batch and mode is headless or windowed. The failure counter increments on HANG/SILENT_SKIP and resets on a completed verdict (GREEN or RED) per segment, while LOCKED and an incomplete result leave it unchanged, so a repack never resets it — the diagnosis trigger ledger for batch_diagnosis.ps1. Consumed by run_integration_batched.ps1 for duration-based batch binning, honest reservations, and hang diagnosis. Auto-rewritten by batched runs that measure a GREEN batch; commit alongside test changes. Units missing here bin at 3s and 1 test, each in a batch of its own with the cost ceiling as its hang cap until a run measures it. Stale values shift bin balance, reservations and hang caps.'
         updated_at     = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
         units          = [ordered]@{}
         batch_wall     = [ordered]@{}
+        failure_counters = [ordered]@{}
     }
     foreach ($k in ($Units.Keys | Sort-Object)) {
         $obj.units[$k] = [ordered]@{
@@ -261,33 +266,58 @@ function Write-Manifest {
     }
     if ($BatchWalls) {
         foreach ($k in ($BatchWalls.Keys | Sort-Object)) {
+            $row = $BatchWalls[$k]
             $obj.batch_wall[$k] = [ordered]@{
-                wall = [math]::Round($BatchWalls[$k], 1)
-                consecutive_failures = $(if ($Counters -and $Counters.ContainsKey($k)) { $Counters[$k] } else { 0 })
+                wall    = [math]::Round([double] $row.wall, 1)
+                testSec = [math]::Round([double] $row.testSec, 1)
+                mode    = [string] $row.mode
+                at      = [string] $row.at
             }
         }
     }
+    if ($Counters) { foreach ($k in (@($Counters.Keys) | Sort-Object)) { $obj.failure_counters[$k] = [int] $Counters[$k] } }
     $obj | ConvertTo-Json -Depth 5 | Set-Content -Path $Path -Encoding utf8
 }
 
-# seconds/tests per unit segment, and wall/consecutive_failures per batch label (v3 objects; v2 scalar walls load).
+# seconds/tests per unit segment; per-batch rows (wall, the test seconds it measured, its run mode and stamp) and
+# per-segment failure counters. v3 objects (wall + a membership-keyed consecutive_failures) and v2 scalar walls load:
+# a v3 row's test seconds are the units it names, its mode is windowed only for the Render unit, and its failure
+# count moves onto each segment it held, so a schema-4 repack does not reset a hang ledger.
 function Read-BatchManifest {
     param([string] $Path)
-    $m = [pscustomobject]@{ seconds = @{}; tests = @{}; batchWall = @{}; counters = @{} }
+    $m = [pscustomobject]@{ seconds = @{}; tests = @{}; batchWall = @{}; counters = @{}; batchRows = @() }
     if (-not (Test-Path $Path)) { return $m }
     $mj = Get-Content $Path -Raw | ConvertFrom-Json
     foreach ($p in $mj.units.PSObject.Properties) {
         $m.seconds[$p.Name] = [double] $p.Value.seconds
         $m.tests[$p.Name]   = [int] $p.Value.tests
     }
+    $rows = [System.Collections.Generic.List[object]]::new()
+    $legacyCounters = @{}
     if ($mj.PSObject.Properties['batch_wall']) {
         foreach ($p in $mj.batch_wall.PSObject.Properties) {
+            $segs = @(([string] $p.Name) -split '\+' | ForEach-Object { [string] $_ })
+            $wall = 0.0; $testSec = 0.0; $mode = ''; $at = ''; $failures = 0
             if ($p.Value -is [PSCustomObject]) {
-                $m.batchWall[$p.Name] = [double] $p.Value.wall
-                $m.counters[$p.Name]  = [int] $p.Value.consecutive_failures
-            } else { $m.batchWall[$p.Name] = [double] $p.Value }
+                $wall = [double] $p.Value.wall
+                if ($p.Value.PSObject.Properties['testSec']) { $testSec = [double] $p.Value.testSec }
+                if ($p.Value.PSObject.Properties['mode']) { $mode = [string] $p.Value.mode }
+                if ($p.Value.PSObject.Properties['at']) { $at = [string] $p.Value.at }
+                if ($p.Value.PSObject.Properties['consecutive_failures']) { $failures = [int] $p.Value.consecutive_failures }
+            } else { $wall = [double] $p.Value }
+            if ($testSec -le 0) {
+                $testSec = [double] (@($segs | Where-Object { $m.seconds.ContainsKey($_) } | ForEach-Object { $m.seconds[$_] } | Measure-Object -Sum).Sum)
+            }
+            if (-not $mode) { $mode = if (($segs -join '+') -eq $script:RenderUnit) { 'windowed' } else { 'headless' } }
+            $m.batchWall[$p.Name] = $wall
+            $rows.Add([pscustomobject]@{ key = [string] $p.Name; segs = $segs; wall = $wall; testSec = $testSec; mode = $mode; at = $at })
+            foreach ($s in $segs) { $legacyCounters[$s] = [math]::Max($(if ($legacyCounters.ContainsKey($s)) { $legacyCounters[$s] } else { 0 }), $failures) }
         }
     }
+    $m.batchRows = $rows.ToArray()
+    if ($mj.PSObject.Properties['failure_counters']) {
+        foreach ($q in $mj.failure_counters.PSObject.Properties) { $m.counters[$q.Name] = [int] $q.Value }
+    } else { $m.counters = $legacyCounters }
     $m
 }
 
@@ -355,6 +385,54 @@ function Get-PlanSubUnits {
     $subs
 }
 
+# A batch's identity across runs: the segments it covers, sorted, never its B-number (which renumbers at the next
+# repack, so a wall filed under it would follow a different set of segments). The measured wall is recorded under this
+# key; the failure counter is keyed per segment. A row with no segments keys by its label, which no membership ever
+# equals, so an unkeyed row is charged its own expected seconds and no stale wall.
+function Get-BatchKey {
+    param($Row = $null, [string[]] $Segs = @())
+    $names = @(if ($Segs.Count -gt 0) { $Segs } elseif ($Row -and $Row.PSObject.Properties['segs']) { @($Row.segs) } else { @() })
+    $names = @($names | ForEach-Object { [string] $_ } | Sort-Object -Unique)
+    if ($names.Count -gt 0) { return ($names -join '+') }
+    if ($Row -and $Row.PSObject.Properties['label']) { return 'label:' + [string] $Row.label }
+    ''
+}
+
+# The batch wall model: a batch's wall is one boot plus each segment's test seconds scaled by that segment's k. The
+# boot is fitted per run mode as the median slack (wall minus the test seconds the batch measured) of the walls held,
+# so one contended or tiny batch cannot set it. Each segment's k comes from the newest wall that held it — never a
+# maximum over its history, so it cannot ratchet — clamped to at least 1.0, the packer's test-time model. A segment
+# no wall covers keeps 1.0; a manifest with no wall charges no boot, so a first run plans from test seconds alone.
+function Get-BatchWallModel {
+    param($Manifest)
+    $boot = @{ headless = 0.0; windowed = 0.0 }
+    $slack = @{}
+    foreach ($row in @($Manifest.batchRows)) {
+        # A row whose test seconds are unknown (a wall filed under a retired B-number, a planted row with no plan
+        # share) measures no boot: its whole wall would read as one. A measured batch of a fraction of a second still
+        # says what a boot costs.
+        if ([double] $row.testSec -le 0.0) { continue }
+        if (-not $slack.ContainsKey([string] $row.mode)) { $slack[[string] $row.mode] = [System.Collections.Generic.List[double]]::new() }
+        $slack[[string] $row.mode].Add([math]::Max(0.0, [double] $row.wall - [double] $row.testSec))
+    }
+    foreach ($mode in @($slack.Keys)) {
+        $sorted = @($slack[$mode] | Sort-Object)
+        $mid = [int][math]::Floor($sorted.Count / 2)
+        $boot[$mode] = if ($sorted.Count % 2 -eq 1) { [double] $sorted[$mid] }
+                       else { ([double] $sorted[$mid - 1] + [double] $sorted[$mid]) / 2.0 }
+    }
+    $factor = @{}
+    # Newest first, the same order Save-BatchManifest retains walls in: each segment's k is its newest wall, and a
+    # converted schema-3 row (no `at`) sorts behind every measured row instead of ahead of them.
+    foreach ($row in @($Manifest.batchRows | Sort-Object -Property at, key -Descending)) {
+        if ([double] $row.testSec -le 0.5) { continue }
+        $b = if ($boot.ContainsKey([string] $row.mode)) { [double] $boot[[string] $row.mode] } else { 0.0 }
+        $k = [math]::Max(1.0, ([double] $row.wall - $b) / [double] $row.testSec)
+        foreach ($s in @($row.segs)) { if (-not $factor.ContainsKey($s)) { $factor[$s] = $k } }
+    }
+    [pscustomobject]@{ boot = $boot; factor = $factor }
+}
+
 # Measured seconds and tests summed over the manifest keys that exist; measured is false when none does.
 function Get-UnitMeasure {
     param($Manifest, [string[]] $Keys)
@@ -367,44 +445,53 @@ function Get-UnitMeasure {
 }
 
 # A planning unit: its measure from the manifest, or the 3 s / 1 test default when unmeasured. Excl are the sub-namespace
-# filters a remainder unit leaves out; an Alone unit never shares a batch.
+# filters a remainder unit leaves out; an Alone unit never shares a batch. wallSec is the work the batch holding this
+# unit costs beyond its boot: its test seconds scaled by the segment's k (Get-BatchWallModel).
 function New-PlanUnit {
-    param($Manifest, [string] $Seg, [string[]] $Keys, [string[]] $Excl = @(), [bool] $Alone = $false)
+    param($Manifest, [string] $Seg, [string[]] $Keys, [string[]] $Excl = @(), [bool] $Alone = $false, $WallModel = $null)
     $m = Get-UnitMeasure -Manifest $Manifest -Keys $Keys
+    $sec = $(if ($m.measured) { $m.sec } else { 3.0 })
+    $k = if ($WallModel -and $WallModel.factor.ContainsKey($Seg)) { [double] $WallModel.factor[$Seg] } else { 1.0 }
     [pscustomobject]@{
-        seg = $Seg; sec = $(if ($m.measured) { $m.sec } else { 3.0 }); tests = $(if ($m.measured) { $m.tests } else { 1 })
+        seg = $Seg; sec = $sec; wallSec = [math]::Round($sec * $k, 2)
+        tests = $(if ($m.measured) { $m.tests } else { 1 })
         unmeasured = (-not $m.measured); alone = $Alone; excl = $Excl
     }
 }
 
-# First-fit decreasing over measured seconds, honoring both -TargetBatchSec and -MaxBatchTests. Batch numbering follows
-# bin creation order (largest first). Units missing from the manifest default to 3 s and 1 test, and each gets a batch of
-# its own: it never shares one, so its batch's cost-ceiling cap covers no other segment's work. A -SubUnits segment
-# (Get-IntegrationSubUnits) plans one unit per sub-namespace plus a remainder unit that excludes them; the remainder runs alone.
-# -RenderClasses (Get-RendererTaggedClasses) leave every batch's filter and form one more unit, `Render`, that selects them: run_test_suite.ps1
-# runs that filter windowed and every batch headless. The unit is measured and retried like a batch, but never binned.
+# First-fit decreasing over each unit's work (its test seconds scaled by its segment's k), honoring both
+# -TargetBatchSec and -MaxBatchTests; every bin is charged the headless boot once, because a batch pays one child
+# start however many segments it holds. With no wall measured the boot is 0 and k is 1, so the two limits are the same
+# number. Batch numbering follows bin creation order (largest first). Units missing from the manifest default to 3 s and
+# 1 test, and each gets a batch of its own: it never shares one, so its batch's cost-ceiling cap covers no other
+# segment's work. A -SubUnits segment (Get-IntegrationSubUnits) plans one unit per sub-namespace plus a remainder unit
+# that excludes them; the remainder runs alone. -RenderClasses (Get-RendererTaggedClasses) leave every batch's filter
+# and form one more unit, `Render`, that selects them: run_test_suite.ps1 runs that filter windowed and every batch
+# headless. The unit is measured and retried like a batch, but never binned.
 function New-IntegrationPlan {
     param([string[]] $Segments, $Manifest, [int] $TargetBatchSec, [int] $MaxBatchTests, [string] $Quarantine = '', [hashtable] $SubUnits = @{}, [string[]] $RenderClasses = @())
+    $wallModel = Get-BatchWallModel -Manifest $Manifest
+    $bootSec = if ($wallModel.boot.ContainsKey('headless')) { [double] $wallModel.boot['headless'] } else { 0.0 }
     $weighted = @(foreach ($seg in $Segments) {
         if ($SubUnits.ContainsKey($seg)) {
-            foreach ($sub in $SubUnits[$seg]) { New-PlanUnit -Manifest $Manifest -Seg "$seg.$sub" -Keys @("$seg.$sub") }
-            New-PlanUnit -Manifest $Manifest -Seg $seg -Keys @($seg) -Excl @($SubUnits[$seg] | ForEach-Object { "$seg.$_" }) -Alone $true
+            foreach ($sub in $SubUnits[$seg]) { New-PlanUnit -Manifest $Manifest -Seg "$seg.$sub" -Keys @("$seg.$sub") -WallModel $wallModel }
+            New-PlanUnit -Manifest $Manifest -Seg $seg -Keys @($seg) -Excl @($SubUnits[$seg] | ForEach-Object { "$seg.$_" }) -Alone $true -WallModel $wallModel
         } else {
-            New-PlanUnit -Manifest $Manifest -Seg $seg -Keys @($Manifest.seconds.Keys | Where-Object { $_ -eq $seg -or $_.StartsWith("$seg.") })
+            New-PlanUnit -Manifest $Manifest -Seg $seg -Keys @($Manifest.seconds.Keys | Where-Object { $_ -eq $seg -or $_.StartsWith("$seg.") }) -WallModel $wallModel
         }
-    }) | Sort-Object sec -Descending
+    }) | Sort-Object wallSec -Descending
     $batches = [System.Collections.Generic.List[object]]::new()
     foreach ($u in $weighted) {
         $placed = $false
         if (-not $u.unmeasured -and -not $u.alone) {
             foreach ($b in $batches) {
-                if (-not $b.unmeasured -and -not $b.alone -and $b.sec + $u.sec -le $TargetBatchSec -and $b.tests + $u.tests -le $MaxBatchTests) {
-                    $b.segs.Add($u.seg); $b.sec += $u.sec; $b.tests += $u.tests; $placed = $true; break
+                if (-not $b.unmeasured -and -not $b.alone -and $b.wall + $u.wallSec -le $TargetBatchSec -and $b.tests + $u.tests -le $MaxBatchTests) {
+                    $b.segs.Add($u.seg); $b.sec += $u.sec; $b.wall += $u.wallSec; $b.tests += $u.tests; $placed = $true; break
                 }
             }
         }
         if (-not $placed) {
-            $nb = [pscustomobject]@{ segs = [System.Collections.Generic.List[string]]::new(); sec = $u.sec; tests = $u.tests; unmeasured = $u.unmeasured; alone = $u.alone; excl = $u.excl }
+            $nb = [pscustomobject]@{ segs = [System.Collections.Generic.List[string]]::new(); sec = $u.sec; wall = ($bootSec + $u.wallSec); tests = $u.tests; unmeasured = $u.unmeasured; alone = $u.alone; excl = $u.excl }
             $nb.segs.Add($u.seg)
             $batches.Add($nb)
         }
@@ -444,7 +531,7 @@ function Get-BatchTimeoutMs {
 # sum would otherwise be killed before the time its reservation holds for it, and never go green to refresh the sum.
 function ConvertTo-PoolUnit {
     param($Row, [string] $Label, [int] $CostCeilingMs, [hashtable] $BatchWall = @{})
-    $basisSec = (Get-BatchReservationMs -Label $Row.label -ExpectedSec $Row.expectedSec -BatchWall $BatchWall) / 1000.0
+    $basisSec = (Get-BatchReservationMs -Key (Get-BatchKey -Row $Row) -ExpectedSec $Row.expectedSec -BatchWall $BatchWall) / 1000.0
     @{ label = $Label; of = $Row.label; filter = $Row.filter; expectSec = [double] $Row.expectedSec; windowed = [bool] $Row.windowed
        timeoutMs = (Get-BatchTimeoutMs -ExpectedSec $basisSec -CostCeilingMs $CostCeilingMs -Unmeasured ([bool] $Row.unmeasured)) }
 }
@@ -469,27 +556,29 @@ function Format-RetryNoTrxLine {
 }
 
 # ---------------------------------------------------------------- reservation
-# Reservation = the honest duration: last run's end-to-end work wall for this label, or the
-# in-suite manifest estimate, whichever is larger. It is the basis of a batch's hang cap and of its
-# diagnosis. No whole-run budget sits above the per-batch caps: contention makes a run slow, and a
-# wedge is the batch cap's to kill.
+# Reservation = the honest duration: last run's end-to-end work wall for this batch's segments (its membership key), or
+# the in-suite manifest estimate, whichever is larger. It is the basis of a batch's hang cap and of its diagnosis. No
+# whole-run budget sits above the per-batch caps: contention makes a run slow, and a wedge is the batch cap's to kill.
 function Get-BatchReservationMs {
-    param([string] $Label, [double] $ExpectedSec, [hashtable] $BatchWall = @{})
+    param([string] $Key, [double] $ExpectedSec, [hashtable] $BatchWall = @{})
     $lastWall = 0.0
-    if ($BatchWall.ContainsKey($Label)) { $lastWall = [double]$BatchWall[$Label] }
+    if ($Key -and $BatchWall.ContainsKey($Key)) { $lastWall = [double]$BatchWall[$Key] }
     [math]::Max([int]($ExpectedSec * 1000), [int]($lastWall * 1000))
 }
 
 # ---------------------------------------------------------------- state
 function Restore-PriorGreens {
-    param($Plan, [string] $StatePath, [string] $TreeDigest)
+    param($Plan, [string] $StatePath, [string] $TreeDigest, [string] $GateIdentity = '')
     $reason = ''
     if (-not (Test-Path $StatePath)) { $reason = 'no-state' }
     elseif (-not $TreeDigest) { $reason = 'no-digest' }
     else {
         $prev = Get-Content $StatePath -Raw | ConvertFrom-Json
         $prevDigest = if ($prev.PSObject.Properties['treeDigest']) { [string]$prev.treeDigest } else { '' }
+        $prevGate = if ($prev.PSObject.Properties['gateIdentity']) { [string]$prev.gateIdentity } else { '' }
         if ($prevDigest -ne $TreeDigest) { $reason = 'digest-mismatch' }
+        elseif (-not $GateIdentity -or -not $prevGate) { $reason = 'no-gate-identity' }
+        elseif ($prevGate -ne $GateIdentity) { $reason = 'gate-identity-mismatch' }
     }
     if ($reason) { Write-Output "RETRY_ONLY_IGNORED reason=$reason"; return }
     $greenLabels = @($prev.batches | Where-Object { $_.status -eq 'GREEN' } | ForEach-Object { $_.label })
@@ -519,27 +608,33 @@ function Update-IntegrationPlan {
 
 # The per-batch breadcrumb .claude/scratch/test_runs/integration_batches.json: one write per call.
 function Save-BatchState {
-    param([Parameter(Mandatory)] [string] $StatePath, $Plan, [int] $TargetBatchSec, [string] $TreeDigest, [string] $RunId = '')
+    param([Parameter(Mandatory)] [string] $StatePath, $Plan, [int] $TargetBatchSec, [string] $TreeDigest, [string] $RunId = '',
+          [string] $GateIdentity = '')
     New-Item -ItemType Directory -Force -Path (Split-Path $StatePath) | Out-Null
     [pscustomobject]@{
         updated_at       = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
         target_batch_sec = $TargetBatchSec
         treeDigest       = $TreeDigest
+        gateIdentity     = $GateIdentity
         runId            = $RunId
         batches          = $Plan
     } | ConvertTo-Json -Depth 5 | Set-Content -Path $StatePath -Encoding utf8
 }
 
-# v3 consecutive_failures: GREEN resets; HANG/SILENT_SKIP increment. RED is adjudicated, LOCKED is
-# machine contention and an incomplete result carries no evidence, so none of them count.
+# Per-segment consecutive_failures: a completed verdict (GREEN or RED) resets; HANG and SILENT_SKIP increment.
+# LOCKED is machine contention and an incomplete result (NO_TRX, NO_OUTPUT, BAD_TRX, EDITOR_OPEN) carries no
+# evidence, so they leave the count unchanged — a lock wait between two hangs must not restart the diagnosis clock.
+# The counter follows the segment that failed, never the B-number or membership that packed it, so a repack keeps it.
 function Get-UpdatedCounters {
     param($Plan, [hashtable] $Counters = @{})
     $out = @{}
     foreach ($k in $Counters.Keys) { $out[$k] = $Counters[$k] }
     foreach ($p in $Plan) {
-        if ($p.status -in 'HANG', 'SILENT_SKIP') {
-            $out[$p.label] = 1 + $(if ($out.ContainsKey($p.label)) { [int] $out[$p.label] } else { 0 })
-        } else { $out[$p.label] = 0 }
+        foreach ($s in @($p.segs)) {
+            if ($p.status -in 'HANG', 'SILENT_SKIP') {
+                $out[$s] = 1 + $(if ($out.ContainsKey($s)) { [int] $out[$s] } else { 0 })
+            } elseif ($p.status -in 'GREEN', 'RED') { $out[$s] = 0 }
+        }
     }
     $out
 }
@@ -563,30 +658,66 @@ function Get-FreshDurations {
 # The manifest's one write per run. With -Fresh measured units (every GREEN batch of this run, red or green run alike) it
 # MERGES them over the existing manifest (a -RetryOnly run measures only its reruns), drops units no longer on disk
 # (-AllSegments is the full enumeration, never a -Only subset), and records the work walls of this run's GREEN batches
-# (a red batch's wall is capped by its hang cap, so it would inflate the next reservation); otherwise it updates only the
-# counters of existing batch_wall entries. Returns the MANIFEST_UPDATED line for a merge, else a MANIFEST_KEPT line
-# naming why the durations stayed.
+# (a red batch's wall is capped by its hang cap, so it would inflate the next reservation). Walls are kept only for this
+# run's memberships plus, for each segment that did not run, the newest wall that held it, so a repack never leaves two
+# memberships of the same segment behind and the model always fits the freshest fact. Otherwise it updates only the
+# per-segment counters. A GREEN batch's wall needs no TRX, so an unparseable TRX costs that batch's units and no other
+# batch's fact; the unparsed batches are named in the partial list. Returns the MANIFEST_UPDATED line for a merge, else
+# a MANIFEST_KEPT line naming why the durations stayed.
 function Save-BatchManifest {
     param([Parameter(Mandatory)] [string] $Path, $Plan, [hashtable] $Counters, $Fresh = $null, [string[]] $AllSegments = @())
-    if ($Fresh -and $Fresh.durations.Count -gt 0) {
+    $greenWalls = @($Plan | Where-Object { $_.status -eq 'GREEN' -and $_.workWall -gt 0 })
+    $measured = $Fresh -and $Fresh.durations.Count -gt 0
+    if ($measured -or $greenWalls.Count -gt 0) {
         $m = Read-BatchManifest -Path $Path
         $merged = @{}
         foreach ($k in $m.seconds.Keys) { $merged[$k] = [pscustomobject]@{ seconds = $m.seconds[$k]; tests = $m.tests[$k] } }
-        foreach ($k in $Fresh.durations.Keys) { $merged[$k] = $Fresh.durations[$k] }
+        if ($measured) { foreach ($k in $Fresh.durations.Keys) { $merged[$k] = $Fresh.durations[$k] } }
         # A segment measured whole replaces its earlier sub-namespace keys; a split segment keeps the subs it did not run.
-        $planSubs = Get-PlanSubUnits -Plan $Plan
-        foreach ($k in @($Fresh.durations.Keys | Where-Object { -not $_.Contains('.') })) {
-            if ($planSubs.ContainsKey($k)) { continue }
-            foreach ($stale in @($merged.Keys | Where-Object { $_.StartsWith("$k.") })) { $merged.Remove($stale) }
+        if ($measured) {
+            $planSubs = Get-PlanSubUnits -Plan $Plan
+            foreach ($k in @($Fresh.durations.Keys | Where-Object { -not $_.Contains('.') })) {
+                if ($planSubs.ContainsKey($k)) { continue }
+                foreach ($stale in @($merged.Keys | Where-Object { $_.StartsWith("$k.") })) { $merged.Remove($stale) }
+            }
         }
         $liveSegs = @($AllSegments) + @(if (@($Plan | Where-Object { $_.label -eq $script:RenderUnit }).Count -gt 0) { $script:RenderUnit })
         foreach ($k in @($merged.Keys)) { if (($k -split '\.')[0] -notin $liveSegs) { $merged.Remove($k) } }
+        $stamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        $ranSegs = @{}
+        foreach ($p in @($Plan | Where-Object { $_.PSObject.Properties['ran'] -and $_.ran })) {
+            foreach ($s in @($p.segs)) { $ranSegs[[string] $s] = $true }
+        }
         $walls = @{}
-        foreach ($k in $m.batchWall.Keys) { $walls[$k] = $m.batchWall[$k] }
-        foreach ($p in $Plan) { if ($p.status -eq 'GREEN' -and $p.workWall -gt 0) { $walls[$p.label] = $p.workWall } }
-        Write-Manifest -Path $Path -Units $merged -BatchWalls $walls -Counters $Counters
-        $partial = if ($Fresh.complete) { '' } else { " partial=$($Fresh.why)" }
-        return "MANIFEST_UPDATED measured=$($Fresh.durations.Count) total=$($merged.Count) walls=$($walls.Count)$partial (commit Tests/integration_batch_durations.json if changed)"
+        foreach ($p in $greenWalls) {
+            $walls[(Get-BatchKey -Row $p)] = [pscustomobject]@{
+                wall = [double] $p.workWall
+                testSec = $(if ($p.PSObject.Properties['expectedSec']) { [double] $p.expectedSec } else { 0.0 })
+                mode = $(if ($p.PSObject.Properties['windowed'] -and $p.windowed) { 'windowed' } else { 'headless' }); at = $stamp
+            }
+        }
+        # Each segment that did not run keeps the newest wall that held it; a segment that ran keeps only this run's.
+        $kept = @{}
+        foreach ($row in @($m.batchRows | Sort-Object -Property at, key -Descending)) {
+            foreach ($s in @($row.segs)) {
+                if ($ranSegs.ContainsKey([string] $s) -or $kept.ContainsKey([string] $s)) { continue }
+                $kept[[string] $s] = $true
+                $walls[[string] $row.key] = [pscustomobject]@{ wall = $row.wall; testSec = $row.testSec; mode = $row.mode; at = $row.at }
+            }
+        }
+        # A wall is kept only while the segments it measured are still live units (this run's plan and measures): a
+        # membership naming a removed segment, and every wall an older manifest filed under a B-number, stop being a
+        # reservation no batch can claim.
+        $liveUnits = @($liveSegs) + @($merged.Keys) + @($Plan | ForEach-Object { if ($_.PSObject.Properties['segs']) { @($_.segs) } })
+        foreach ($k in @($walls.Keys)) {
+            if (@(([string] $k) -split '\+' | Where-Object { $_ -notin $liveUnits }).Count -gt 0) { $walls.Remove($k) }
+        }
+        $liveCounters = @{}
+        foreach ($k in $Counters.Keys) { if ($k -in $liveUnits) { $liveCounters[$k] = $Counters[$k] } }
+        Write-Manifest -Path $Path -Units $merged -BatchWalls $walls -Counters $liveCounters
+        $measuredCount = if ($measured) { $Fresh.durations.Count } else { 0 }
+        $partial = if ($Fresh -and -not $Fresh.complete) { " partial=$($Fresh.why)" } else { '' }
+        return "MANIFEST_UPDATED measured=$measuredCount total=$($merged.Count) walls=$($walls.Count)$partial (commit Tests/integration_batch_durations.json if changed)"
     }
     $kept = if (-not $Fresh) { 'MANIFEST_KEPT reason=run-not-green' }
             elseif (-not $Fresh.complete) { "MANIFEST_KEPT reason=$($Fresh.why)" }
@@ -595,10 +726,11 @@ function Save-BatchManifest {
     try {
         $mjc = Get-Content $Path -Raw | ConvertFrom-Json
         if (-not $mjc.PSObject.Properties['batch_wall']) { return $kept }
-        foreach ($p in $mjc.batch_wall.PSObject.Properties) {
-            if (-not $Counters.ContainsKey($p.Name)) { continue }
-            if ($p.Value -is [PSCustomObject]) { $p.Value.consecutive_failures = $Counters[$p.Name] }
-            else { $p.Value = [ordered]@{ wall = [double]$p.Value; consecutive_failures = $Counters[$p.Name] } }
+        if (-not $mjc.PSObject.Properties['failure_counters']) {
+            $mjc | Add-Member -NotePropertyName failure_counters -NotePropertyValue ([pscustomobject]@{})
+        }
+        foreach ($k in $Counters.Keys) {
+            $mjc.failure_counters | Add-Member -NotePropertyName $k -NotePropertyValue ([int] $Counters[$k]) -Force
         }
         $mjc | ConvertTo-Json -Depth 5 | Set-Content -Path $Path -Encoding utf8
     } catch { Write-Warning "batch counter ledger update failed: $_" }
@@ -612,10 +744,13 @@ function Get-BatchDiagnosisLines {
     if (-not $script:IbDiagLoaded) { return }
     $n = 0
     foreach ($p in $Plan) {
-        $resSec = (Get-BatchReservationMs -Label $p.label -ExpectedSec $p.expectedSec -BatchWall $Manifest.batchWall) / 1000.0
-        $counter = if ($Counters.ContainsKey($p.label)) { [int]$Counters[$p.label] } else { 0 }
+        $key = Get-BatchKey -Row $p
+        $resSec = (Get-BatchReservationMs -Key $key -ExpectedSec $p.expectedSec -BatchWall $Manifest.batchWall) / 1000.0
+        # The batch's ledger is its worst segment's: the trigger asks whether any work it carries keeps failing.
+        $counter = 0
+        foreach ($s in @($p.segs)) { if ($Counters.ContainsKey($s)) { $counter = [math]::Max($counter, [int] $Counters[$s]) } }
         if (-not (Test-BatchNeedsDiagnosis -Batch $p -Counter $counter -ReservationSec $resSec)) { continue }
-        $wall = if ($p.workWall -gt 0) { [double]$p.workWall } elseif ($Manifest.batchWall.ContainsKey($p.label)) { [double]$Manifest.batchWall[$p.label] } else { 0.0 }
+        $wall = if ($p.workWall -gt 0) { [double]$p.workWall } elseif ($key -and $Manifest.batchWall.ContainsKey($key)) { [double]$Manifest.batchWall[$key] } else { 0.0 }
         $last = if ($p.PSObject.Properties['out'] -and $p.out -and (Test-Path -LiteralPath $p.out)) { Get-Content -LiteralPath $p.out -Raw } else { '' }
         $d = Get-BatchDiagnosis -Batch $p -ReservationSec $resSec -WorkWallSec $wall -LastOutput $last -UnitSecs $Manifest.seconds -UnitTests $Manifest.tests
         if ($d) {

@@ -20,10 +20,19 @@ import pytest
 HERE = Path(__file__).resolve().parent
 CLAUDE = HERE.parent
 sys.path[:0] = [str(CLAUDE / "scripts"), str(CLAUDE / "tools"), str(CLAUDE / "hooks")]
-from _proof_runner import catalog  # noqa: E402
+from _proof_runner import attempt, catalog  # noqa: E402
 
 SCRIPT_OK = "import sys\n\nif __name__ == '__main__':\n    print('ok ran')\n"
 SCRIPT_BAD = "import sys\n\nif __name__ == '__main__':\n    print('FAIL planted script failure')\n    sys.exit(1)\n"
+
+
+PACE_FILE = "".join(
+    "import conftest\nimport os\n\n\ndef test_pace_%d():\n"
+    "    path = conftest._PACE._path\n"
+    "    assert path, 'no shared pace file: an xdist worker must see the run\\'s'\n"
+    "    with open(os.path.join(os.path.dirname(__file__), 'pace_%d.txt'), 'w', encoding='utf-8') as fh:\n"
+    "        fh.write(path)\n" % (index, index)
+    for index in range(4))
 
 
 def plant(tmp_path, files, adaptation=None):
@@ -222,15 +231,28 @@ def test_the_conftest_appends_to_the_callers_git_config(tmp_path):
 def test_a_native_case_that_hangs_ends_the_run_at_its_files_cap(tmp_path):
     """A pytest file ran under `run_proof`'s timeout; collected in process, a hang has no one to end it. The case gets
     its file's `proof_timeouts` cap (default 120 s) and a hang names the case and ends the process, which under xdist is
-    one worker that the controller reports as crashed."""
-    hang = "import time\n\n\ndef test_hangs():\n    time.sleep(30)\n"
+    one worker that the controller reports as crashed. The wall bound is what shows the file's 2 s cap ended it rather
+    than the 120 s default. The hang report carries what the case printed before it hung."""
+    hang = "import time\n\n\ndef test_hangs():\n    print('reached the planted step')\n    time.sleep(30)\n"
     tests = plant(tmp_path, {"test_hang.py": hang}, {"proof_timeouts": {"test_hang.py": 2}})
-    for args, named in ((("-p", "no:xdist"), "HANG: test_hang.py::test_hangs ran longer than 2s"),
+    for args, named in ((("-p", "no:xdist"), "HANG: test_hang.py::test_hangs"),
                         (("-n", "2"), "crashed while running 'test_hang.py::test_hangs'")):
         started = time.monotonic()
         code, out = run_pytest(tests, *args)
         assert code != 0 and named in out, out
+        assert "reached the planted step" in out, (args, out)
         assert time.monotonic() - started < 25, out
+
+
+def test_xdist_workers_share_one_pace_file(tmp_path):
+    """Under xdist each worker is its own process and the longest proofs start first, so a worker's own passes
+    arrive too late to stretch the proof it is running: every worker of a run opens the one file the run's uid
+    names, and no worker keeps its pace in memory."""
+    tests = plant(tmp_path, {"test_pace.py": PACE_FILE})
+    code, out = run_pytest(tests, "-n", "2")
+    written = [path.read_text(encoding="utf-8") for path in sorted(tests.glob("pace_*.txt"))]
+    assert code == 0 and len(written) == 4, out
+    assert len(set(written)) == 1 and "harness_proof_pace_" in written[0], out
 
 
 def test_a_quarantined_proof_still_runs_and_reports_but_its_failure_is_no_red(tmp_path):
@@ -278,13 +300,38 @@ def test_under_xdist_the_longest_proofs_start_on_different_workers(tmp_path):
 
 
 def test_a_script_proof_that_outruns_its_bound_is_a_named_red(tmp_path):
-    """The bound is the file's `proof_timeouts` entry, else 120 s; the red names the proof and the expiry."""
-    slow = "import time\n\nif __name__ == '__main__':\n    time.sleep(30)\n"
+    """The bound is the file's `proof_timeouts` entry, else 120 s; the red names the proof and the expiry, and carries
+    what the proof printed before it was ended, unflushed lines included, so the red names where it stopped. The
+    expiry line survives an output longer than the excerpt's tail."""
+    slow = ("import time\n\nif __name__ == '__main__':\n    for n in range(80):\n        print('line %d' % n)\n"
+            "    print('reached the planted step')\n    time.sleep(30)\n")
     tests = plant(tmp_path, {"test_slow.py": slow}, {"proof_timeouts": {"test_slow.py": 2}})
     started = time.monotonic()
     code, out = run_pytest(tests, "-p", "no:xdist")
-    assert code == 1 and "test_slow.py: fail" in out and re.search(r"TIMEOUT after [23]s", out), out
+    expiry = re.search(r"TIMEOUT after (\d+)s", out)
+    # The bound, 2 s, against the 120 s default; the printed seconds include ending the child, which load stretches.
+    assert code == 1 and "test_slow.py: fail" in out and expiry and int(expiry.group(1)) < 20, out
+    assert "reached the planted step" in out, out
     assert time.monotonic() - started < 25, out
+
+
+def test_a_run_without_workers_never_reads_a_parent_runs_pace(tmp_path):
+    """Only an xdist worker's uid names its own run: a run without workers inherits its parent run's uid, and that
+    run's pace must not stretch this one's bounds."""
+    import uuid
+    import _proof_runner.deadline as deadline
+    uid = "parent-%s" % uuid.uuid4().hex
+    pace = Path(deadline.pace_path(uid))
+    pace.write_text("5.0\n5.0\n5.0\n", encoding="utf-8")
+    try:
+        slow = "import time\n\nif __name__ == '__main__':\n    time.sleep(30)\n"
+        tests = plant(tmp_path, {"test_slow.py": slow}, {"proof_timeouts": {"test_slow.py": 2}})
+        code, out = run_pytest(tests, "-p", "no:xdist", env={"PYTEST_XDIST_TESTRUNUID": uid})
+        expiry = re.search(r"TIMEOUT after (\d+)s", out)
+        # The parent's pace (5.0) would stretch the 2 s bound to 10 s; the printed seconds include ending the child.
+        assert code == 1 and expiry and int(expiry.group(1)) < 10, out
+    finally:
+        pace.unlink(missing_ok=True)
 
 
 MARK = "open(os.path.join(os.environ['PLANT_MARKS'], %r), 'a').write('x\\n')"
@@ -348,23 +395,86 @@ def test_every_proof_the_runner_discovers_is_collected():
     assert discovered and not discovered - collected, sorted(discovered - collected)[:40]
 
 
-def test_a_part_file_run_directly_shards_its_main_under_the_bridge_conftest(tmp_path):
-    """`python test_x_part2.py` with no runner around it: `run_sharded`'s collect and shard children are pytest runs
-    inside a proof, so the bridge conftest collects the main's real cases, not one `::proof` item. The main holds a
-    script body, so the bridge would otherwise take it as one proof case."""
-    part = ("import os\nimport sys\n\nHERE = os.path.dirname(os.path.abspath(__file__))\nsys.path.insert(0, HERE)\n"
-            "from _case_pool import run_sharded  # noqa: E402\n\nif __name__ == '__main__':\n"
-            "    sys.exit(run_sharded(os.path.join(HERE, 'test_x.py'), 1, 2, jobs=1))\n")
-    main = "print('script body')\n\n\ndef test_a():\n    pass\n\n\ndef test_b():\n    pass\n"
-    tests = plant(tmp_path, {"test_x.py": main,
-                             "test_x_part2.py": part})
-    shutil.copy(HERE / "_case_pool.py", tests / "_case_pool.py")
-    env = {k: v for k, v in os.environ.items() if k not in ("HARNESS_PROOF_TIMEOUT_S", "PYTEST_ADDOPTS")}
-    env["PYTHONPATH"] = os.pathsep.join([str(CLAUDE / "scripts"), str(CLAUDE / "tools"), str(CLAUDE / "hooks")])
-    done = subprocess.run([sys.executable, "test_x_part2.py"], capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", cwd=str(tests), env=env, timeout=240)
-    out = done.stdout + done.stderr
-    assert done.returncode == 0 and "names no case" not in out and "1 cases in 1 shards" in out, out
+SHARDED = ("import os\n\nif __name__ == '__main__':\n"
+           "    mark = os.path.join(os.environ['PLANT_MARKS'], os.environ['HARNESS_PROOF_SHARD'])\n"
+           "    open(mark, 'w', encoding='utf-8').write(os.environ['HARNESS_PROOF_SHARD'] + '/'"
+           " + os.environ['HARNESS_PROOF_SHARDS'])\n")
+
+
+def _adaptation(root, rows):
+    folder = root / ".claude" / "skills" / "project_subsystems"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "adaptation.json").write_text(json.dumps(rows), encoding="utf-8")
+
+
+def test_a_shard_row_runs_the_proof_as_one_bridged_item_per_shard(tmp_path):
+    """The bridge reads `proof_shards`: one `proof` item per shard, each a child told its `HARNESS_PROOF_SHARD` and
+    `HARNESS_PROOF_SHARDS`, so xdist spreads a slow proof's cases over the workers without a part file."""
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    tests = plant(tmp_path, {"test_sharded.py": SHARDED}, {"proof_shards": {"test_sharded.py": 2}})
+    code, out = run_pytest(tests, "-n", "2", env={"PLANT_MARKS": str(marks)})
+    assert code == 0, out
+    assert re.search(r"PASSED test_sharded\.py::proof\[1/2\]", out) and \
+        re.search(r"PASSED test_sharded\.py::proof\[2/2\]", out), out
+    assert sorted(p.read_text() for p in marks.iterdir()) == ["0/2", "1/2"], sorted(p.name for p in marks.iterdir())
+
+
+def test_an_unsharded_proof_runs_once_with_no_shard(tmp_path):
+    """A proof with no `proof_shards` row is one child, and that child sees no shard, so it runs every case."""
+    path = tmp_path / "test_plain.py"
+    path.write_text("import os\n\nif __name__ == '__main__':\n"
+                    "    assert 'HARNESS_PROOF_SHARD' not in os.environ\n"
+                    "    open(os.path.join(os.environ['PLANT_MARKS'], 'once'), 'w', encoding='utf-8').write('x')\n",
+                    encoding="utf-8", newline="\n")
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    saved = os.environ.get("PLANT_MARKS")
+    os.environ["PLANT_MARKS"] = str(marks)
+    try:
+        status, _seconds, detail = attempt.run_proof(str(path), timeout=30, root=str(tmp_path))
+    finally:
+        if saved is None:
+            os.environ.pop("PLANT_MARKS", None)
+        else:
+            os.environ["PLANT_MARKS"] = saved
+    assert status == "pass" and [p.name for p in marks.iterdir()] == ["once"], detail
+
+
+def test_run_proof_reads_the_shard_row_and_runs_each_shard_once(tmp_path):
+    """The runner's route (`harness_tests.py` launches `run_proof`) reads the same row: a proof with none selected
+    runs all its shards side by side, each told its index and count."""
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    path = tmp_path / "test_sharded.py"
+    path.write_text(SHARDED, encoding="utf-8", newline="\n")
+    _adaptation(tmp_path, {"proof_shards": {"test_sharded.py": 3}})
+    saved = os.environ.get("PLANT_MARKS")
+    os.environ["PLANT_MARKS"] = str(marks)
+    try:
+        assert attempt.shard_count(str(path), str(tmp_path)) == 3
+        status, _seconds, detail = attempt.run_proof(str(path), timeout=60, root=str(tmp_path))
+    finally:
+        if saved is None:
+            os.environ.pop("PLANT_MARKS", None)
+        else:
+            os.environ["PLANT_MARKS"] = saved
+    assert status == "pass" and sorted(p.read_text() for p in marks.iterdir()) == ["0/3", "1/3", "2/3"], detail
+    assert attempt.shard_count(str(tmp_path / "test_absent.py"), str(tmp_path)) == 1
+    _adaptation(tmp_path, {"proof_shards": {"test_sharded.py": "many"}})
+    assert attempt.shard_count(str(path), str(tmp_path)) == 1
+
+
+def test_a_proof_that_hands_its_file_to_the_case_pool_gets_no_extra_pytest_pass(tmp_path):
+    """A `main` that hands its file to `run_sharded` runs every case there; the runner must not add a second pytest
+    pass over the same cases, which would run each twice under the bridge and the runner."""
+    shapes = ("sys.exit(run_sharded(__file__))", "sys.exit(run_sharded(os.path.abspath(__file__), jobs=1))")
+    for index, tail in enumerate(shapes):
+        path = tmp_path / ("test_handoff_%d.py" % index)
+        path.write_text("import os\nimport sys\n\nsys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\n"
+                        "from _case_pool import run_sharded  # noqa: E402\n\n\ndef test_case():\n    pass\n\n\n"
+                        "if __name__ == '__main__':\n    " + tail + "\n", encoding="utf-8", newline="\n")
+        assert attempt._pytest_cases(str(path)) == [], tail
 
 
 def test_pytest_proofs_take_no_lane_and_never_borrow_the_live_pool(tmp_path):

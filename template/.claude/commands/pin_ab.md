@@ -91,14 +91,14 @@ Workflow({scriptPath: ".claude/workflows/dispatch.js", args: {
   measurement: "<lens>: <a-model>·<a-effort> vs <b-model>·<b-effort>",
   jobs: [
   {label: "<lens>@control",    promptPath: "<mandate.md>", model: "<a-model>", effort: "<a-effort>",
-   kind: "lens"},
+   kind: "scout"},
   {label: "<lens>@challenger", promptPath: "<mandate.md>", model: "<b-model>", effort: "<b-effort>",
-   kind: "lens"}
+   kind: "scout"}
 ]}})
 ```
 
-`kind` is required by the engine. Use `lens` whenever the lens applies project rules; a `scout`
-cannot follow doctrine it never received, and pinning it here would confound the kind with the model.
+`kind` is required by the engine. Both arms take `scout`: it holds the read tools and the full
+disclosure a survey needs, and one kind on both sides keeps the comparison on the model.
 
 Done when: both jobs return non-null. A null arm is a failed dispatch, **not** a zero score — rerun
 that arm rather than recording it as a loss.

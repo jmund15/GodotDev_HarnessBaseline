@@ -14,11 +14,19 @@ nonzero when it could not do its job, and `finalize` ends nonzero when the run r
 
 close     Fetches `origin/main` and the state branch, resets the worktree to the tip, updates its submodules to the
           tip's gitlinks, writes the run's start to the state, and runs the project's pytest over `.claude/tests`
-          (`pytest -n $MAIN_CHECK_WORKERS`, `auto` when the env sets none, then the tip's `proof_serial` proofs alone) with a junit file, printing each pass's command and its exit with its last line. The junit file becomes the close
+          (`pytest -n $MAIN_CHECK_WORKERS`, `auto` when the env sets none, then the tip's `proof_serial` proofs alone) with a junit file,
+          below normal priority (`yield_options`), so the sessions sharing the machine keep the CPU and the passes take the idle share, printing each pass's command and its exit with its last line. The junit file becomes the close
           record: a file with a failing case is a red proof row (its first failing line, or `timeout` for a case that
           outran its bound), and each `proof_quarantine` entry prints with its cause and its result. A red never stops
           another test and nothing is retried or bisected, so a row carries no culprit commit. The run is killed at
           90% of the cap and then has no verdict.
+          Pass reuse (`HARNESS_MAIN_CHECK` names the tip, so the bridge keys rows to it): a bridged `.py`/`.js`/`.mjs`
+          proof whose observed inputs and launch profile are byte-identical to a pass an earlier main check recorded at
+          an ancestor tip is reported as reused, naming that tip and run, and the verify rate `MAIN_CHECK_REUSE_VERIFY`
+          (owned by `_proof_runner/evidence.py`) samples one in that many to run anyway; a sampled red evicts the pass
+          and is a `reuse-escape` row. Native pytest files,
+          `.sh`/`.ps1`, `proof_serial`, `proof_quarantine` and every proof whose inputs moved always run. A checkout
+          with changes the tip does not hold (`HARNESS_NO_PASS_CACHE`) turns reuse off and the record says why.
 gate      Runs the project's `gate_cadence.main` command (`tools/adaptation.py`; absent: no gate, never owed) when the
           range owes it (`gate_owed`) or the run was dispatched. Exit 0 passes; exit 1 fails and names each failed
           test as a `FAILED_TEST=<id>` stdout line, and a fail naming none is no verdict; an exit in `retry_exits`
@@ -65,8 +73,10 @@ from _git_run import run as git_run  # noqa: E402
 from _msys import resolve_argv  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "tools"))
+sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "scripts"))
 import adaptation  # noqa: E402
 import gate_cadence  # noqa: E402
+from _proof_runner import deadline as _deadline  # noqa: E402
 
 REMOTE = "origin"
 STATE_BRANCH = "main-check-state"
@@ -90,9 +100,11 @@ CLOSE_ECHO = re.compile(r"^(FAILED |ERROR |QUARANTINE )")
 PROOF_FILE = re.compile(r"^(?:test_.+|.+_test)\.(?:py|js|mjs|sh|ps1)$")
 TIMEOUT_LINE = re.compile(r"TIMEOUT after \d+s")
 CRASH_LINE = re.compile(r"worker '\S+' crashed while running")
+CAUSE_LINES = {"timeout": TIMEOUT_LINE, "crash": CRASH_LINE}  # a case that outran its bound, in the order a red is classified
 CLOSE_TESTS = ".claude/tests"
-GATE_STREAM = ("STAGE", "FAILED_TEST", "VERDICT", "BUSY", "WAIT")
-GATE_PROJECT_STREAM = ("BUILD", "IMPORT_GATE", "SUITE", "BATCH", "DIAGNOSE", "DETAIL", "GATE_ERROR", "TREE_CHANGED", "MANIFEST")
+GATE_STREAM = ("STAGE", "FAILED_TEST", "VERDICT", "BUSY", "WAIT", "LOCKED")
+GATE_PROJECT_STREAM = ("BUILD", "IMPORT_GATE", "SUITE", "BATCH", "DIAGNOSE", "DETAIL", "GATE_ERROR", "TREE_CHANGED", "MANIFEST",
+                       "TOTAL", "LOCKWAIT")
 GATE_ECHO = re.compile("^(%s)" % "|".join(GATE_STREAM + GATE_PROJECT_STREAM))
 FAILED_TEST_LINE = re.compile(r"^FAILED_TEST=(.+)$", re.MULTILINE)
 CAUSE_LINE = re.compile(r"INTERNALERROR|ERROR|[Ee]rror")
@@ -212,9 +224,20 @@ def settings_env(repo):
     return env
 
 
-def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds):
+YIELD_NICE = 10
+
+
+def yield_options():
+    """The Popen keywords that start a process tree below normal priority: on Windows the below-normal priority class,
+    which every child inherits unless it asks for its own class; elsewhere a nice increment, which children inherit."""
+    if os.name == "nt":
+        return {"creationflags": subprocess.BELOW_NORMAL_PRIORITY_CLASS}
+    return {"preexec_fn": lambda: os.nice(YIELD_NICE)}
+
+
+def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds, yielding=False):
     """(returncode or None when the cap ended it, output). Every line of the log that `echo` matches streams to
-    stdout as it appears; the process tree ends with the cap."""
+    stdout as it appears; the process tree ends with the cap. A `yielding` run starts its tree below normal priority."""
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     shown = 0
 
@@ -231,7 +254,7 @@ def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds):
 
     with open(log_path, "wb") as sink:
         proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=sink, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                start_new_session=(os.name != "nt"))
+                                start_new_session=(os.name != "nt"), **(yield_options() if yielding else {}))
         tree = ProcessTree(proc)
         began = time.monotonic()
         try:
@@ -419,41 +442,104 @@ def tracked_proofs(repo, tip):
             if os.path.dirname(path) in (CLOSE_TESTS, CLOSE_TESTS + "/floor") and PROOF_FILE.match(os.path.basename(path))}
 
 
+def checkout_reuse(repo):
+    """Why pass reuse is off for this close, or None when the checkout is exactly the landed tree (D6). A tracked
+    file the checkout modified, or a submodule not at the tip's gitlink, means the proofs would read bytes the tip
+    does not hold, and an unreadable checkout is unknown. Ignored and untracked files are the close's own exhaust,
+    not input: the status read drops untracked files (`--untracked-files=no`), so one never turns reuse off."""
+    try:
+        dirty = git(repo, "status", "--porcelain", "--untracked-files=no").splitlines()
+        subs = git_try(repo, "submodule", "status").text.splitlines() \
+            if os.path.exists(os.path.join(repo, ".gitmodules")) else []
+    except GitError as exc:
+        return "the checkout could not be read: %s" % exc
+    off = [line for line in subs if line[:1] in "-+U"]
+    if dirty:
+        return "the checkout holds changes the tip does not: %s" % "; ".join(dirty[:3])
+    if off:
+        return "a submodule is not at the tip's gitlink: %s" % "; ".join(off[:3])
+    return None
+
+
+def case_marks(case):
+    """The junit `properties` of one test case: the reuse facts `conftest` writes (`reused`, `reuse_verify`,
+    `unobserved`, `reuse_evict`)."""
+    return {prop.get("name"): prop.get("value") or "" for prop in case.iter("property")}
+
+
 def close_record(junit_paths, head, base, quarantine):
     """The close's record from the junit files of its pytest passes (`-o junit_family=xunit1`, which names each case's
     `file`). `proofs` are the files with a case that ran (a skip proves nothing), `red` the files with a failing or erroring case, each with its first
     failing text; a case that outran its bound names itself (`TIMEOUT after Ns`, or its worker crashing) and the red
-    carries that `cause`. A case marked xfail is a quarantined result, never a red: `quarantine` maps each entry of the
-    project's `proof_quarantine` to `failed` or `passed`."""
-    ran, red, results = set(), {}, {}
+    carries that `cause`; a sampled reuse that came back red is a `reuse-escape` (D7). A case marked xfail is a
+    quarantined result, never a red: `quarantine` maps each entry of the project's `proof_quarantine` to `failed` or
+    `passed`. `reused` is the pass each reused proof stands on ({proof, earnedAt, run}, none of them ran),
+    `verified` the sampled would-hit proofs with their outcome {proof: pass|red}, `unobserved` the proofs whose
+    profile run recorded no pass, with the reason ({proof: why}), and `un_evicted` the sampled reds whose row the
+    store could not delete, with the reason ({proof: why})."""
+    ran, red, results, reused, verified = set(), {}, {}, [], {}
+    unobserved, un_evicted = {}, {}
     for path in junit_paths:
         for case in ElementTree.parse(path).iter("testcase"):
             name = posixpath.basename((case.get("file") or "").replace("\\", "/")) or case.get("name") or "?"
+            marks = case_marks(case)
             bad = case.find("failure") if case.find("failure") is not None else case.find("error")
             skipped = case.find("skipped")
             xfailed = skipped is not None and skipped.get("type") == "pytest.xfail"
+            if "reused" in marks and bad is None and skipped is None:
+                earned, _, run = marks["reused"].partition(":")
+                reused.append({"proof": name, "earnedAt": earned or None, "run": run or None})
+                continue
+            if "reuse_verify" in marks:
+                verified[name] = marks["reuse_verify"]
+            if "unobserved" in marks:
+                unobserved[name] = marks["unobserved"]
+            if "reuse_evict" in marks:
+                un_evicted[name] = marks["reuse_evict"]
             if skipped is None:
                 ran.add(name)
             if name in quarantine:
                 results[name] = "failed" if xfailed or bad is not None else results.get(name, "passed")
             if bad is not None and name not in quarantine:
                 text = ((bad.get("message") or "") + "\n" + (bad.text or "")).strip()
-                cause = "timeout" if TIMEOUT_LINE.search(text) else "crash" if CRASH_LINE.search(text) else None
+                cause = next((kind for kind, line in CAUSE_LINES.items() if line.search(text)), None)
+                if cause is None and verified.get(name) == "red":
+                    cause = "reuse-escape"
                 red.setdefault(name, {"proof": name, "detail": text, "cause": cause, "commit": None})
     return {"head": head, "base": base, "ts": time.time(), "verdict": "red" if red else "green",
             "red": sorted(red.values(), key=lambda r: r["proof"]), "proofs": sorted(ran),
+            "reused": reused, "verified": verified, "unobserved": unobserved, "un_evicted": un_evicted,
             "quarantine": {name: results.get(name, "not run") for name in quarantine}}
 
 
-def close_doc(code, text, junits, tip, range_start, quarantine, began, ended):
+def close_doc(code, text, junits, tip, range_start, quarantine, began, ended, reuse_disabled=None):
     """The `close` record of a run whose last pytest pass ended `code` (None: the cap killed it) with output `text` over
     the junit files of its passes. `record` is None when the run did not finish, which `finalize` reads as no verdict;
-    `cause` is the last output line naming an error, else its last line."""
+    `cause` is the last output line naming an error, else its last line. `reuse` counts the passes the close reused,
+    the sampled ones it verified, and why reuse was off when it was (`reuse_disabled`)."""
     finished = code in (0, 1) and all(os.path.exists(path) for path in junits)
     lines = [l for l in text.splitlines() if l.strip()]
-    return {"exit": code, "timedOut": code is None, "startedAt": began, "endedAt": ended, "wall": ended - began,
-            "record": close_record(junits, tip, range_start, quarantine) if finished else None,
-            "cause": next((l for l in reversed(lines) if CAUSE_LINE.search(l)), lines[-1] if lines else "no output")}
+    record = close_record(junits, tip, range_start, quarantine) if finished else None
+    doc = {"exit": code, "timedOut": code is None, "startedAt": began, "endedAt": ended, "wall": ended - began,
+           "record": record,
+           "cause": next((l for l in reversed(lines) if CAUSE_LINE.search(l)), lines[-1] if lines else "no output")}
+    if record is not None:
+        doc["reuse"] = {"hits": len(record["reused"]), "verified": record["verified"], "disabled": reuse_disabled}
+    return doc
+
+
+def reuse_line(reuse, record, saved):
+    """The close's `reuse:` line: the passes it reused and the recorded seconds they saved, the sampled ones it
+    verified, why reuse was off, and each proof whose run recorded no pass or whose sampled red left its row in the
+    store — a count of zero never hides one."""
+    line = "reuse: %d reused (%ds recorded), %d verified" % (reuse["hits"], round(saved), len(reuse["verified"]))
+    if reuse["disabled"]:
+        line += "; disabled: " + reuse["disabled"]
+    for label, reasons in (("unobserved", record.get("unobserved") or {}),
+                           ("not evicted", record.get("un_evicted") or {})):
+        if reasons:
+            line += "; %d %s (%s)" % (len(reasons), label, sorted(reasons.items())[0][1])
+    return line
 
 
 def quarantine_lines(quarantine, record):
@@ -522,6 +608,16 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES):
         return 1
 
     env = settings_env(repo)
+    reuse_disabled = checkout_reuse(repo)
+    if not reuse_disabled and os.environ.get("HARNESS_NO_PASS_CACHE"):
+        reuse_disabled = "the caller set HARNESS_NO_PASS_CACHE"
+    # The bridge reads these: the tip it proves (a pass from another history never reuses), the run its rows name,
+    # and a disable the dirty check above owns.
+    env["HARNESS_MAIN_CHECK"] = tip
+    env["HARNESS_MAIN_CHECK_RUN"] = run_id
+    if reuse_disabled:
+        env["HARNESS_NO_PASS_CACHE"] = "1"
+        say("reuse disabled: " + reuse_disabled)
     closed = time.time()
     say("close %s..%s" % (range_start[:12], tip[:12]))
     claude = os.path.join(repo, ".claude")
@@ -533,16 +629,20 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES):
         label = os.path.basename(junit)[len("close_"):-len(".xml")]
         say("pytest %s pass: %s" % (label, " ".join(command)))
         code, out = run_logged(command, cwd=repo, env=env, log_path=junit.replace(".xml", ".log"),
-                               echo=CLOSE_ECHO, cap_seconds=max(1, deadline - time.time()))
+                               echo=CLOSE_ECHO, cap_seconds=max(1, deadline - time.time()), yielding=True)
         say(pass_line(label, code, out or ""))
         text += out or ""
         junits.append(junit)
         if code not in (0, 1):
             break
-    doc = close_doc(code, text, junits, tip, range_start, quarantine, closed, time.time())
+    doc = close_doc(code, text, junits, tip, range_start, quarantine, closed, time.time(), reuse_disabled)
     if doc["record"]:
         for line in quarantine_lines(quarantine, doc["record"]):
             say(line)
+        reuse, known = doc["reuse"], _deadline.read_known(claude)
+        saved = sum(_deadline.recorded_time(present.get(item["proof"], item["proof"]), known) or 0.0
+                    for item in doc["record"]["reused"])
+        say(reuse_line(reuse, doc["record"], saved))
     put_record(repo, run_id, "close", doc)
     return 0
 
@@ -780,9 +880,12 @@ def judge_gate(gate, owed):
     return False, "gate: exit %s is no verdict" % code, [], False
 
 
-def first_failure_line(detail):
+def first_failure_line(detail, cause=None):
+    """The line that names a red: a timeout or crash names itself (`TIMEOUT after Ns`), whatever the proof printed
+    before it was ended; any other red names its first failure-marked line, else its first line."""
     lines = [l.strip() for l in (detail or "").splitlines() if l.strip()]
-    line = next((l for l in lines if FAILURE_MARK.search(l)), lines[0] if lines else "")
+    mark = CAUSE_LINES.get(cause) or FAILURE_MARK
+    line = next((l for l in lines if mark.search(l)), lines[0] if lines else "")
     return line[:FIRST_LINE_MAX]
 
 
@@ -852,7 +955,7 @@ def run_finalize(repo, run_id):
     for red in reds:
         name, detail = red.get("proof"), red.get("detail")
         cause = red.get("cause")  # `timeout` or `crash`: a case that outran its bound
-        rows.append(new_row(name, "proof", None, session, first_failure_line(detail), now, cause=cause))
+        rows.append(new_row(name, "proof", None, session, first_failure_line(detail, cause), now, cause=cause))
         if cause is None:
             new_reds.add(name)
     if failed:

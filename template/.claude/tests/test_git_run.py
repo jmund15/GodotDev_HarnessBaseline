@@ -168,14 +168,15 @@ READS = (["rev-parse", "HEAD"], ["--no-optional-locks", "status", "--porcelain"]
          ["hash-object", "--stdin"], ["ls-files"], ["for-each-ref"], ["merge-base", "a", "b"], ["rev-list", "HEAD"],
          ["show", "HEAD"], ["worktree", "list", "--porcelain"], ["remote"], ["remote", "get-url", "origin"],
          ["blame", "f"])
-NOT_READS = (["commit", "-m", "x"], ["worktree", "add", "w"], ["worktree"], ["remote", "add", "o", "u"], ["push"],
-             ["st"], ["--exec-path=x", "log"], ["-C", "x"], ["checkout", "--", "f"], [])
+WRITES = (["commit", "-m", "x"], ["worktree", "add", "w"], ["worktree"], ["remote", "add", "o", "u"], ["push"],
+          ["update-ref", "r", "h"], ["fetch", "origin"], ["st"], ["--exec-path=x", "log"], ["-C", "x"],
+          ["checkout", "--", "f"], [])
 
 
-def case_a_read_through_a_launcher_spawns_the_binary_it_runs_with_its_environment():
+def case_a_call_through_a_launcher_spawns_the_binary_it_runs_with_its_environment():
     """`cmd/git.exe` respawns `mingw64/bin/git.exe` after prepending its `mingw64/bin`, `usr/bin` and `$HOME/bin` to
-    PATH and setting MSYSTEM; a read skips that spawn and hands git the same environment. Anything else keeps the
-    launcher, and a PATH whose git is no launcher, or a non-Windows host, changes nothing."""
+    PATH and setting MSYSTEM; every call, read or write, skips that spawn and hands git the same environment. A PATH
+    whose git is no launcher, or a non-Windows host, changes nothing."""
     root = tempfile.mkdtemp(prefix="gitrun_install_")
     _plant_install(root)
     direct = os.path.join(root, "mingw64", "bin", "git.exe")
@@ -184,7 +185,7 @@ def case_a_read_through_a_launcher_spawns_the_binary_it_runs_with_its_environmen
     try:
         with mock.patch.object(subprocess, "run", fake), mock.patch.object(gr, "_WINDOWS", True), \
                 mock.patch.dict(os.environ, {"PATH": os.path.join(root, "cmd"), "HOME": home, "KEEP": "1"}):
-            for args in READS:
+            for args in READS + WRITES:
                 gr.run(args, env={"GIT_DIR": None, "OVERLAY": "1"})
                 assert seen["argv"] == ["git"] + args and seen["executable"] == direct, (args, seen)
                 env = seen["env"]
@@ -193,9 +194,6 @@ def case_a_read_through_a_launcher_spawns_the_binary_it_runs_with_its_environmen
                                 os.path.join(home, "bin"), os.path.join(root, "cmd")], (args, head)
                 assert env["MSYSTEM"] == "MINGW64" and env["KEEP"] == "1" and env["OVERLAY"] == "1", args
                 assert "GIT_DIR" not in env, args
-            for args in NOT_READS:
-                gr.run(args)
-                assert seen["executable"] is None and seen["env"] is None, (args, seen)
             gr.run(["rev-parse"], prefix=("-C", "x"), optional_locks=False)
             assert seen["executable"] == direct, seen
         with mock.patch.object(subprocess, "run", fake), mock.patch.object(gr, "_WINDOWS", True), \
@@ -218,9 +216,10 @@ def _git_for_windows_launcher():
 
 
 def case_the_environment_matches_the_live_launchers_for_every_spawn_git_makes():
-    """Live: on a PATH without Git's own folders (the land runner's), what git hands a program it spawns (here an
-    alias's shell, standing in for a filter, textconv or hook) is the same through the launcher and through the
-    direct binary with `_launcher_env`. Not Windows or no Git for Windows install: nothing to compare."""
+    """Live: on a PATH without Git's own folders (the land runner's), what a write hands the hook it runs (its
+    environment, PATH and the `sh` and `git` that PATH finds; a hook stands in for a filter, textconv or alias) is
+    the same through the launcher and through the direct binary with `_launcher_env`. Not Windows or no Git for
+    Windows install: nothing to compare."""
     root = _git_for_windows_launcher() if os.name == "nt" else None
     if root is None:
         print("     (no Git for Windows launcher on this host: the live comparison has no subject)")
@@ -231,18 +230,33 @@ def case_the_environment_matches_the_live_launchers_for_every_spawn_git_makes():
     base = {k: v for k, v in os.environ.items() if k not in ("MSYSTEM", "PLINK_PROTOCOL", "EXEPATH", "SHLVL")}
     base["PATH"] = os.pathsep.join(e for e in base.get("PATH", "").split(os.pathsep)
                                    if e and os.path.normcase(os.path.normpath(e)) not in own)
-    alias = ["-c", "alias.e=!env", "e"]
+    base.update(GIT_AUTHOR_NAME="p", GIT_AUTHOR_EMAIL="p@p", GIT_COMMITTER_NAME="p", GIT_COMMITTER_EMAIL="p@p",
+                GIT_AUTHOR_DATE="@1 +0000", GIT_COMMITTER_DATE="@1 +0000")
+    direct_exe = os.path.join(root, "mingw64", "bin", "git.exe")
+    repo = tempfile.mkdtemp(prefix="gitrun_hook_")
+    dump = os.path.join(repo, ".git", "hook.env")
+    subprocess.run([direct_exe, "init", "-q", repo], check=True, capture_output=True, timeout=60)
+    with open(os.path.join(repo, ".git", "hooks", "pre-commit"), "w", newline="\n") as hook:
+        hook.write('#!/bin/sh\n{ echo "SH=$(command -v sh)"; echo "GIT=$(command -v git)"; env; } > .git/hook.env\n')
 
-    def child_env(exe, env):
-        out = subprocess.run([exe] + alias, capture_output=True, env=env, timeout=60).stdout.decode("utf-8", "replace")
-        return {k: v for k, v in (line.split("=", 1) for line in out.splitlines() if "=" in line) if k != "_"}
+    def hook_env(exe, env):
+        subprocess.run([exe, "commit", "-q", "--allow-empty", "-m", "x"], cwd=repo, capture_output=True, env=env,
+                       timeout=60, check=True)
+        with open(dump, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+        os.remove(dump)
+        return {k: v for k, v in (line.split("=", 1) for line in lines if "=" in line) if k != "_"}
 
-    for label, mod in (("as given", {}), ("HOME unset", {"HOME": None}), ("MSYSTEM preset", {"MSYSTEM": "MSYS"})):
-        env = {k: v for k, v in dict(base, **mod).items() if v is not None}
-        via_launcher = child_env(os.path.join(root, "cmd", "git.exe"), env)
-        direct = child_env(os.path.join(root, "mingw64", "bin", "git.exe"), gr._launcher_env(env, root))
-        differs = sorted(k for k in set(via_launcher) | set(direct) if via_launcher.get(k) != direct.get(k))
-        assert via_launcher and not differs, (label, {k: (via_launcher.get(k), direct.get(k)) for k in differs})
+    try:
+        for label, mod in (("as given", {}), ("HOME unset", {"HOME": None}), ("MSYSTEM preset", {"MSYSTEM": "MSYS"})):
+            env = {k: v for k, v in dict(base, **mod).items() if v is not None}
+            via_launcher = hook_env(os.path.join(root, "cmd", "git.exe"), env)
+            direct = hook_env(direct_exe, gr._launcher_env(env, root))
+            differs = sorted(k for k in set(via_launcher) | set(direct) if via_launcher.get(k) != direct.get(k))
+            assert via_launcher.get("SH") and not differs, \
+                (label, {k: (via_launcher.get(k), direct.get(k)) for k in differs})
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
 
 
 def case_an_uncapped_call_ends_when_its_http_transfer_stalls():

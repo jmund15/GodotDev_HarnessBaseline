@@ -830,6 +830,33 @@ check("session read: lists exactly the two items session A added, in document or
 check("session read: session B's read lists only its own item",
       tool.session_additions(wl, SID_B) == [("Rename the beta probe", "other context")])
 
+# --- an add reports the session's running count of open additions, so a second deferral is a visible choice ---
+p = stage(tempfile.mkdtemp(prefix="wl_session_count_"), worklog=W4, mirror=M4)
+run_add(p, "Tighten the alpha seam", "--class", "chore", "--scope", "1", "--domain", "Alpha",
+        "--context", "active context", "--date", TODAY, session=SID_A)
+r = run_add(p, "Rename the beta probe", "--class", "chore", "--scope", "1", "--domain", "Alpha",
+            "--context", "other context", "--date", TODAY, session=SID_A)
+check("session count: the add prints the session's open additions and the gate it answers to",
+      "this session's open worklog additions: 2" in r.stdout and "Do-now gate" in r.stdout, r.stdout[-400:])
+r = run_add(p, "Measure gamma latency", "--class", "chore", "--scope", "1", "--domain", "Alpha",
+            "--context", "untagged context", "--date", TODAY)
+check("session count: an add with no runtime session prints no count", "open worklog additions" not in r.stdout)
+
+# --- complete closes a Future Scope line: it leaves the callout, the count drops, the archive gains the XLINE ---
+p = stage(tempfile.mkdtemp(prefix="wl_fs_complete_"), worklog=W4, mirror=M4)
+before_mirror = read(p, "worklog-titles.md")
+r = run(p, "Existing future probe idea", "--ref", "abc1234")
+wl = read(p, "Worklog.md")
+check("fs complete: rc=0 and reports completed", r.returncode == 0 and "completed: Existing future probe idea" in r.stdout,
+      r.stdout[-300:] + r.stderr[-300:])
+check("fs complete: the line is gone", "Existing future probe idea" not in wl)
+check("fs complete: the other future line stays", "Existing future queue idea" in wl)
+check("fs complete: the count drops", "> [!example]- Future Scope (1 item)" in wl, wl[-700:])
+check("fs complete: an emptied domain heading goes", "> ### Delta" not in wl)
+check("fs complete: archive gains the XLINE",
+      "- [x] `design` · scope `1` · Existing future probe idea (completed " in read(p, "Worklog-Archive.md"))
+check("fs complete: the mirror is untouched", read(p, "worklog-titles.md") == before_mirror)
+
 # ================================ an item header the parse does not read ================================
 # A header may carry text after `added DATE`; a line the parse refuses is reported, never skipped.
 HDR = "- [ ] **%s** — `debug` · scope `1` · added 2026-10-29\n" % TARGET
@@ -894,8 +921,8 @@ warned = subprocess.run(
      "print(m.session_additions(open(sys.argv[2],encoding='utf-8').read(),'x'))", str(TOOL), str(
          stage(tempfile.mkdtemp(prefix="wl_unparsed_ro_"), worklog=bad) / "Worklog.md")],
     capture_output=True, text=True, encoding="utf-8")
-check("unparsed line: session_additions still answers and warns on stderr",
-      warned.returncode == 0 and warned.stdout.strip() == "[]" and "line %d" % bad_line in warned.stderr,
+check("unparsed line: session_additions still answers, and leaves the warning to the close report",
+      warned.returncode == 0 and warned.stdout.strip() == "[]" and warned.stderr.strip() == "",
       (warned.returncode, warned.stdout, warned.stderr))
 
 # lines that are not top-level open items in Active/Ledger are not reported

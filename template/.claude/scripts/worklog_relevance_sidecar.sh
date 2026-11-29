@@ -109,13 +109,77 @@ PYEOF
 # `checked.obsidianOpened` field is the tripwire — treat false as a broken run, not a clean one.
 VAULT_DIR="$HOME/OneDrive/Documents/ObsidianVault/DevProjects/{{PROJECT_NAME}}"
 [ -d "$VAULT_DIR" ] || { echo "vault dir missing: $VAULT_DIR — the grant would not land and the check would return a false empty" >&2; exit 2; }
-ARGS=(-f "$PROMPT_TMP" -S "$SCHEMA" -t "-mcp:semantic-search,-mcp:ai-worker" -a "$VAULT_DIR" -G lens
+ARGS=(-f "$PROMPT_TMP" -S "$SCHEMA" -t "-mcp:semantic-search,-mcp:ai-worker" -a "$VAULT_DIR" -G scout
       -l worklog:relevance -R "$RECORD" -d "$REPO" -e "$EFFORT" -o json)
 [ -n "$MODEL" ] && ARGS+=(-m "$MODEL")
 [ -n "$TIMEOUT" ] && ARGS+=(-T "$TIMEOUT")
 
 OUTPUT="$(bash "$SIDECAR" "${ARGS[@]}")"
 rc=$?
+
+# A result whose own fields contradict each other is a failed output step, never a clean sweep: the
+# sidecar would otherwise print a self-contradicting placeholder as if it were a real overlap check.
+# This is the twin of `contradictions()` in .claude/workflows/worklog_relevance.js; the Workflow
+# sandbox has no require, so (like the schema) the two runtimes cannot share one copy.
+# tests/test_worklog_relevance_sidecar.py runs both over one fixture list, so neither drifts alone.
+# The routes part after a contradiction: the Workflow route still holds its agent, so it re-asks once
+# with the contradiction named; this one-shot CLI has no agent to re-ask, so it exits 1 for a rerun.
+# The five rules follow from the mandate's definition of `checked.stoppedAt` (worklog_relevance.prompt.md).
+CHECK_RC=0
+BROKEN="$(OUT_V="$OUTPUT" python3 - <<'PYEOF'
+import json, os, sys
+try:
+    data = json.loads(os.environ["OUT_V"])
+except Exception:
+    raise SystemExit(0)  # not JSON: the print path surfaces the prose verbatim
+result = data.get("result") if isinstance(data, dict) else None
+if isinstance(result, str):
+    try:
+        res = json.loads(result)
+    except Exception:
+        raise SystemExit(0)  # a prose result is surfaced verbatim, not a self-contradiction
+elif isinstance(result, dict):
+    res = result
+else:
+    raise SystemExit(0)
+c = res.get("checked") if isinstance(res, dict) else None
+ov = res.get("overlaps") if isinstance(res, dict) else None
+if not isinstance(c, dict) or not isinstance(ov, list):
+    sys.stdout.write("the result holds no `checked` record or no `overlaps` array")
+    raise SystemExit(1)
+found = []
+listed = c["shortlisted"] if isinstance(c.get("shortlisted"), list) else []
+position = c.get("stoppedAt")
+verified = position in ("verified-none", "verified-overlaps")
+if ov and position != "verified-overlaps":
+    found.append("stoppedAt '%s' with %d overlaps" % (position, len(ov)))
+if not ov and position == "verified-overlaps":
+    found.append("stoppedAt 'verified-overlaps' with no overlaps")
+if verified and not c.get("obsidianOpened"):
+    found.append("stoppedAt '%s' with obsidianOpened false" % position)
+if verified and not listed:
+    found.append("stoppedAt '%s' with an empty shortlisted" % position)
+if position in ("empty-shortlist", "triviality-gate") and (listed or c.get("obsidianOpened")):
+    found.append("stoppedAt '%s' with %s" % (position, "a non-empty shortlisted" if listed else "obsidianOpened true"))
+if found:
+    sys.stdout.write("; ".join(found))
+    raise SystemExit(1)
+raise SystemExit(0)
+PYEOF
+)"; CHECK_RC=$?
+if [ "$CHECK_RC" -eq 1 ]; then
+  MSG="worklog-relevance: the relevance agent returned a self-contradicting result, so no overlap check is on record (this is not a clean sweep): ${BROKEN}. Rerun the check."
+  if [ "$RAW" -eq 1 ]; then
+    printf '%s\n' "$OUTPUT"
+    printf '%s\n' "$MSG" >&2
+  else
+    MSG_V="$MSG" python3 -c 'import json, os; print(json.dumps({"error": os.environ["MSG_V"]}))'
+  fi
+  exit 1
+elif [ "$CHECK_RC" -ne 0 ]; then
+  printf 'worklog-relevance: the contradiction check could not run (%s), so no overlap check is on record\n' "$BROKEN" >&2
+  exit 2
+fi
 
 if [ "$RAW" -eq 1 ]; then
   printf '%s\n' "$OUTPUT"

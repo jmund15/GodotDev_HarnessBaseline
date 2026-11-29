@@ -187,6 +187,27 @@ try {
         Assert-True 'P4b a waiter outlasts one retrying holder''s worst-case progress-ceiling hold' ($short.LockWaitMs -ge 2 * 480000 * 3 + 120000) "short=$($short | ConvertTo-Json -Compress)"
     }
 
+    # P4c: a pool owner can bound its children's lock wait (the gate's 300 s), and the child's own argv and the pool's
+    # backstop both follow the bound, so a starved child gives up at the short window instead of the long default.
+    Invoke-Case 'P4c an owner''s shorter lock window reaches the child and its backstop' {
+        Reset-Launched
+        $b = Get-SuiteRunBounds -TimeoutMs 480000 -LockWaitMs 300000
+        Assert-True 'P4c an override is the lock wait, and the lifetime follows it' ($b.LockWaitMs -eq 300000 -and $b.MaxAttempts -eq 2 -and
+            $b.LifetimeMs -eq (300000 + 2 * 480000 * $script:SuiteProgressCeilingFactor)) "bounds=$($b | ConvertTo-Json -Compress)"
+        $unit = @{ label = 'Gated'; filter = 'FullyQualifiedName~X'; timeoutMs = 480000; windowed = $false }
+        $bounded = @(Get-SuiteChildArgv -Unit ($unit + @{ lockWaitMs = 300000 }) -ResultsRoot $script:RunsRoot -Held) -join ' '
+        Assert-True 'P4c a bounded child''s argv carries its owner''s lock window' ($bounded -match '-LockWaitMs 300000') $bounded
+        $plain = @(Get-SuiteChildArgv -Unit $unit -ResultsRoot $script:RunsRoot -Held) -join ' '
+        Assert-True 'P4c a child its owner did not bound carries no override' ($plain -notmatch '-LockWaitMs') $plain
+        $saved = $script:PoolBackstopTailMs
+        $script:PoolBackstopTailMs = 300
+        try {
+            $r = Invoke-RunPool -Units @(New-Unit -Label 'Bounded' -SleepMs 2500 -TimeoutMs 200 -Lines (Get-GreenLines 'Bounded')) `
+                -ResultsRoot $script:RunsRoot -Launch $stubLauncher -MaxParallel 1 -LockWaitMs 300
+        } finally { $script:PoolBackstopTailMs = $saved }
+        Assert-True 'P4c the pool backstop follows the shortened window: a child past it is HANG' (@($r).Count -eq 1 -and $r[0].status -eq 'HANG') "status=$(@($r | ForEach-Object status) -join ',')"
+    }
+
     Invoke-Case 'P5 incomplete evidence gets a distinct status, never pass or fail' {
         Reset-Launched
         $units = @(

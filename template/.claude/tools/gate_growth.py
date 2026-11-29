@@ -280,6 +280,15 @@ def _open_entries(store, runs=None):
     return reconcile(store, durations, runs if isinstance(runs, list) else [])
 
 
+def _miss_parts(miss):
+    """The changed parts a proof's recorded miss names: a scope-keyed mapping's parts over every scope the run
+    asked (a whole proof's one, or each shard's), or the bare list a row recorded before misses carried their
+    scope holds."""
+    if isinstance(miss, dict):
+        return sorted({part for parts in miss.values() for part in (parts or ())})
+    return sorted(set(miss or ()))
+
+
 def reuse_lost(row):
     """[(cause, proofs, seconds)] over the proofs `row` reran, largest seconds first: the one reuse-key part that
     changed (`other:<part>` when only another checkout's row was there to compare, `unobserved` when the checkout's
@@ -288,7 +297,7 @@ def reuse_lost(row):
     for p in row.get("proofs", []):
         if not isinstance(p, dict) or p.get("reused"):
             continue
-        miss = p.get("miss") or []
+        miss = _miss_parts(p.get("miss"))
         cause = miss[0] if len(miss) == 1 else "several" if miss else "no pass"
         n, s = groups.get(cause, (0, 0.0))
         groups[cause] = (n + 1, s + float(p.get("run_s") or 0))

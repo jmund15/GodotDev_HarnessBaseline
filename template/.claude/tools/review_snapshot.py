@@ -442,14 +442,18 @@ def hash_object(root: Path, data: bytes, rel: str | None = None, *, write=False,
     return _text(done.stdout).strip()
 
 
-def hash_objects(root: Path, paths, *, write=False) -> dict:
-    """path -> blob id for each worktree file, raw bytes, in one call."""
+def hash_objects(root: Path, paths, *, write=False, raw=False) -> dict:
+    """path -> blob id for each worktree file, in one call, keyed by the path as given: an absolute path is used
+    as it is, so a fold hashes a subject's files into another checkout's store. `raw` hashes the worktree bytes
+    with `--no-filters`, the id a fold replays; without it the clean filters apply, giving the id a commit or
+    index entry for the same bytes carries, so the two differ wherever a checkout filter (autocrlf) rewrites
+    them. `write` stores each object for a later reader."""
     ordered = list(paths)
     if not ordered:
         return {}
     # An id is compare-only unless the caller stores it for a later reader; the frozen-blob proof lists this line.
     # `--stdin-paths` resolves a relative path from the toplevel, not the cwd, so the input is absolute.
-    args = ["hash-object", "--stdin-paths"]
+    args = ["hash-object", "--stdin-paths"] + (["--no-filters"] if raw else [])
     if write:
         args.insert(1, "-w")
     absolute = [(Path(root) / path).as_posix() for path in ordered]
@@ -832,8 +836,7 @@ class Snapshot:
             return paths
         paths |= set(_lines(["show", "--no-renames", "--relative", "--name-only", "--format=", new], self.repo))
         ids = self.__dict__.setdefault("_patch_ids", {})
-        return {path for path in paths if _file_patch_id(self.repo, old, path, ids)
-                != _file_patch_id(self.repo, new, path, ids)}
+        return {path for path in paths if patch_id(self.repo, old, ids, path) != patch_id(self.repo, new, ids, path)}
 
     def merge_touched(self, sha: str, path: str) -> bool:
         """True when a merge between `sha` and HEAD rewrote `path` in its conflict resolution."""
@@ -877,29 +880,22 @@ def _commit_present(repo: Path, sha: str) -> bool:
     return _commit_of(repo, sha) is not None
 
 
-def _patch_id(repo: Path, sha: str, cache: dict):
-    """A commit's `git patch-id --stable`, memoized; None when it has no patch."""
-    if sha not in cache:
-        show = _call(["show", "--no-color", "--no-renames", "--format=", sha], repo)
-        if isinstance(show, Unreadable) or show.returncode != 0 or not show.stdout.strip():
-            cache[sha] = None
-        else:
-            out = _call(["patch-id", "--stable"], repo, input=show.stdout)
-            words = _text(out.stdout).split() if not isinstance(out, Unreadable) and out.returncode == 0 else []
-            cache[sha] = words[0] if words else "unreadable:" + sha
-    return cache[sha]
-
-
-def _file_patch_id(repo: Path, commit: str, path: str, cache: dict):
-    key = (commit, path)
+def patch_id(repo, sha: str, cache: dict, path: str | None = None):
+    """`git patch-id --stable` of `sha`'s own change, or of its change to `path` alone, memoized in `cache`; None when
+    there is no such patch or git cannot show the commit, "unreadable:<sha>" when patch-id fails. A whole commit
+    is read with renames detected (`-M`, whatever `diff.renames` says): a rename replayed onto a base that changed
+    the renamed file elsewhere is the same patch, as an edit replayed beside another edit is. One path is read
+    with `--no-renames`: the pathspec hides the other side of a rename, so that path is an add or a delete."""
+    key = sha if path is None else (sha, path)
     if key not in cache:
-        show = _call(["show", "--no-color", "--no-renames", "--format=", commit, "--", path], repo)
+        show = _call(["show", "--no-color", "-M" if path is None else "--no-renames", "--format=", sha]
+                     + ([] if path is None else ["--", path]), Path(repo))
         if isinstance(show, Unreadable) or show.returncode != 0 or not show.stdout.strip():
             cache[key] = None
         else:
-            out = _call(["patch-id", "--stable"], repo, input=show.stdout)
+            out = _call(["patch-id", "--stable"], Path(repo), input=show.stdout)
             words = _text(out.stdout).split() if not isinstance(out, Unreadable) and out.returncode == 0 else []
-            cache[key] = words[0] if words else "unreadable:" + commit
+            cache[key] = words[0] if words else "unreadable:" + sha
     return cache[key]
 
 
@@ -923,10 +919,6 @@ def is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
 
 def commit_present(repo: Path, sha: str) -> bool:
     return _commit_present(Path(repo), sha)
-
-
-def patch_id(repo: Path, sha: str, cache: dict):
-    return _patch_id(Path(repo), sha, cache)
 
 
 def blob_at(top: Path, revision: str, path: str):

@@ -424,28 +424,28 @@ CASES = [
 
     # ---- every job declares one `kind`; the kind alone sets -G, -D, tools and the schema -------
     ("a job with no kind is refused, naming `kind` and the public kinds",
-     lambda: refuses(KJOB, "needs a kind (scout|lens|reviewer|author|judge|gate)")),
+     lambda: refuses(KJOB, "needs a kind (scout|reviewer|author|judge|gate)")),
     ("`kind author` plans -G author and no -D",
      lambda: (flag(plan(dict(KJOB, kind="author"))[1], "-G"), flag(plan(dict(KJOB, kind="author"))[1], "-D"))
      == ("author", None)),
     ("...and its resolved built-ins include Edit, Write and Bash",
      lambda: {"Edit", "Write", "Bash"} <= set(sf.job_builtins(dict(KJOB, kind="author")))),
     ("a job carrying `shape` is refused, naming `use kind`",
-     lambda: refuses(dict(KJOB, kind="lens", shape="any"), "use kind")),
+     lambda: refuses(dict(KJOB, kind="scout", shape="any"), "use kind")),
     ("a job carrying `disclosure` is refused, naming `use kind`",
-     lambda: refuses(dict(KJOB, kind="lens", disclosure="full"), "use kind")),
+     lambda: refuses(dict(KJOB, kind="scout", disclosure="full"), "use kind")),
     ("a job carrying `agentType` is refused, naming `use kind`",
-     lambda: refuses(dict(KJOB, kind="lens", agentType="retired-seat"), "use kind")),
+     lambda: refuses(dict(KJOB, kind="scout", agentType="retired-seat"), "use kind")),
     ("the internal kind bench-score is refused on the fanout route, naming the public kinds",
-     lambda: refuses(dict(KJOB, kind="bench-score"), "scout, lens, reviewer, author, judge")),
-    ("`kind lens` plans -G lens and no -D",
-     lambda: (flag(plan(dict(KJOB, kind="lens"))[1], "-G"), flag(plan(dict(KJOB, kind="lens"))[1], "-D"))
-     == ("lens", None)),
+     lambda: refuses(dict(KJOB, kind="bench-score"), "scout, reviewer, author, judge")),
+    ("`kind scout` plans -G scout and no -D",
+     lambda: (flag(plan(dict(KJOB, kind="scout"))[1], "-G"), flag(plan(dict(KJOB, kind="scout"))[1], "-D"))
+     == ("scout", None)),
     ("`kind scout` plans -G scout and no -D",
      lambda: (flag(plan(dict(KJOB, kind="scout"))[1], "-G"), flag(plan(dict(KJOB, kind="scout"))[1], "-D"))
      == ("scout", None)),
     ("no public kind plans a -D, and the legacy adapter is gone",
-     lambda: all("-D" not in plan(dict(KJOB, kind=k))[1] for k in ("scout", "lens", "reviewer", "author", "judge"))
+     lambda: all("-D" not in plan(dict(KJOB, kind=k))[1] for k in ("scout", "reviewer", "author", "judge"))
      and not hasattr(sf.tool_profiles, "kind_launcher_flags")),
     ("`toolsCsv` on a public kind is refused, naming a signed delta",
      lambda: refuses(dict(KJOB, kind="scout", toolsCsv="Read,Glob,Grep"), "signed")),
@@ -466,7 +466,7 @@ CASES = [
     ("an arm job without `armDisclosure` is refused at planning, naming it",
      lambda: refuses(dict(KJOB, kind="arm", baseBuiltins="Read,Grep"), "armDisclosure")),
     ("`armDisclosure` on any other kind is refused",
-     lambda: refuses(dict(KJOB, kind="lens", armDisclosure="pointer"), "armDisclosure")),
+     lambda: refuses(dict(KJOB, kind="scout", armDisclosure="pointer"), "armDisclosure")),
 
     # ---- `-e` against the TRANSPORT's effort vocabulary ---------------------------------------
     # The checked set is the transport's, not a row's own `converged`/`open` rungs: the ladder cell

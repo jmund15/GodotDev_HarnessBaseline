@@ -118,7 +118,7 @@ const ENGINES = {
 
   const ideas = { generators: [{ key: 'one', instr: 'x' }, { key: 'two', instr: 'y' }],
     contextPrefix: 'fixture', critic: { model: 'gpt-test-native', effort: 'medium' }, __transport: CODEX,
-    kind: 'lens', __kindProfile: P.lens }
+    kind: 'scout', __kindProfile: P.scout }
   const ideaResult = opts => opts.label.startsWith('gen:')
     ? { candidates: [{ name: opts.label, shape: 'fixture' }] } : { notes: [] }
   const invalidIdea = await run('idea_fanout.js', { ...ideas,

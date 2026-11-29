@@ -72,6 +72,21 @@ def cache_reading(plan, band):
                       "credits": None, "scopes": []}}
 
 
+def read_published(path, deadline):
+    """The non-empty text `path` holds once published, or None by `deadline`. An absent file and one another
+    process holds for a moment are both "not published yet": Windows denies the read while a launcher renames
+    the file into place, and the product's own readers (`watch_records.ended_code`) retry the same way."""
+    while time.monotonic() < deadline:
+        try:
+            text = Path(path).read_text(encoding="utf-8").strip()
+        except OSError:
+            text = ""
+        if text:
+            return text
+        time.sleep(0.1)
+    return None
+
+
 class PlanFixture(unittest.TestCase):
     """The planted registry, logins, capacity cache and claude CLI every live case shares."""
 
@@ -342,11 +357,10 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"OK","sessi
         record = str(self.work / "detached.record.json")
         result = self.launch(WRAP, record, env=dict(self.env, STUB_ENV_OUT=str(child_env)), extra=("-X",))
         self.assertEqual(result.returncode, 0, result.stderr)
-        deadline = time.monotonic() + 120
         exit_file = Path(record + ".exit")
-        while not (exit_file.exists() and exit_file.read_text().strip()) and time.monotonic() < deadline:
-            time.sleep(0.1)
-        self.assertEqual(exit_file.read_text().strip(), "0")
+        code = read_published(exit_file, time.monotonic() + 120)
+        self.assertIsNotNone(code, "the detached launcher never published %s" % exit_file.name)
+        self.assertEqual(code, "0")
         self.assertEqual(child_env.read_text(encoding="utf-8").strip(), "TR=anthropic-secondary")
 
 
