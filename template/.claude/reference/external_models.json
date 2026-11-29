@@ -120,6 +120,8 @@
       "_comment": "A llama-server on this machine, started and held by ai-worker's backend_hold.py for the dispatch's life (GPU lock, crash restart, effort as the server's launch default); the Claude Code child reaches it through opencode_sidecar.sh's LiteLLM proxy. Port, window and upstream id must match ai-worker models.yaml backends.llama_server; the launcher's --check compares them.",
       "baseUrl": "http://127.0.0.1:8091/v1",
       "launcher": ".claude/scripts/local_llama_sidecar.sh",
+      "localTier": "full",
+      "_localTierComment": "Its models need a 16 GB-class GPU; on a machine whose recorded local_tier (workstation_profile.py) ranks below full, every local row is unavailable.",
       "costModel": "free",
       "maxChildren": {
         "count": 1,
