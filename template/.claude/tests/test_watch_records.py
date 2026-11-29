@@ -476,6 +476,11 @@ class _Router:
 
 
 _WATCHER_IO = threading.local()
+# The process environment is one region: each watcher installs its own for its whole run and restores it after.
+# A kill is asynchronous, so without this lock a killed watcher's restore lands inside the next watcher's run,
+# which then reads the wrong hook-state dir and exits NONE (`checkin-quiet` -> `nonzero` did exactly that).
+# Two watchers at once are the `live=True` arm's; in-process watchers run one at a time.
+_WATCHER_ENV = threading.Lock()
 sys.stdout, sys.stderr = _Router(sys.stdout, "out"), _Router(sys.stderr, "err")
 sys.path.insert(0, str(ROOT / "tools"))
 import wake_digest  # noqa: E402
@@ -509,6 +514,17 @@ class InProcessWatcher:
         self._thread.start()
 
     def _run(self):
+        try:
+            _WATCHER_ENV.acquire()
+        except _Killed:
+            self.returncode = -9
+            return
+        try:
+            self._run_watcher()
+        finally:
+            _WATCHER_ENV.release()
+
+    def _run_watcher(self):
         _WATCHER_IO.out, _WATCHER_IO.err = self._out, self._err
         try:
             self._saved = {key: os.environ.get(key) for key in self._env}
@@ -764,7 +780,7 @@ with tempfile.TemporaryDirectory(prefix="watch_wake_") as temp:
     s.arm()
     check(polled(s.root / "state", polls=2, proc=s.proc), "the watcher polled before the default check-in")
     check(s.proc.poll() is None and "CHECKIN" not in s.text(), "before the default check-in nothing wakes", s.text())
-    s.proc.kill()
+    killed(s.proc)  # drained: its env restore must finish before the next case stages its own
 
     # --- a non-zero exit wakes immediately, with the sibling still running
     s = Session("nonzero")
