@@ -146,14 +146,15 @@ fi
 # The burn is the child shell itself, not a spawned interpreter: a python start on a loaded host costs the
 # first CPU window, so the watchdog could read the child idle before its CPU showed and mark it stalled.
 busy_child() { printf '{"type":"system","subtype":"init"}\n'
-  local end=$((SECONDS + 8))
+  local end=$((SECONDS + 16))
   while [ "$SECONDS" -lt "$end" ]; do :; done
   printf '{"type":"result","subtype":"success","result":"busy-done"}\n'; }
 P5="$d/progress5.jsonl"; : > "$P5"; REC5="$d/busy.record.json"; seen5=0
-# A saturated host can hold a busy loop under 0.3 s of CPU per 1 s window for the whole 4 s stall window, so this
-# case counts any measurable CPU as alive; the idle child (case 6) uses none.
+# A saturated host can hold a busy loop under 0.3 s of CPU per 1 s window, so this case counts any measurable CPU
+# as alive; the idle child (case 6) uses none. A tree_cpu.py reading takes 1-5 s on a saturated host, and the first
+# live check needs the baseline reading plus a second one, so the stall window is 12 s, not 4.
 (
-  SC_RECORD="$REC5" SC_STALL_SEC=4 SC_WATCH_POLL_SEC=1 SC_CPU_WINDOW_SEC=1 SC_CPU_ALIVE_SEC=0.05 OUTPUT="" rc=""
+  SC_RECORD="$REC5" SC_STALL_SEC=12 SC_WATCH_POLL_SEC=1 SC_CPU_WINDOW_SEC=1 SC_CPU_ALIVE_SEC=0.05 OUTPUT="" rc=""
   sc_run_watched busy_child "$P5"
   printf '%s' "$rc" > "$d/rc5"; printf '%s' "$OUTPUT" > "$d/out5"
 ) &

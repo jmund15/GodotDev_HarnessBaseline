@@ -1785,6 +1785,9 @@ sc_run_watched() {
   _sc_off=$(stat -c %s "$progress" 2>/dev/null || echo 0)
   ( "$run_fn" | tee -a "$progress" > "$tmp" ) &
   w=$!
+  # The baseline reading is taken now, so the first CPU window already measures work: on a loaded host a reading
+  # costs seconds, and a first reading that only set the baseline let a short stall window lapse before any check.
+  sc_tree_working "$w" || :
   while kill -0 "$w" 2>/dev/null; do
     sc_poll_wait "$w"
     sc_watch_step "$progress"
