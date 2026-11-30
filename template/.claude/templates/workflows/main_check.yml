@@ -4,6 +4,7 @@
 # dropped run's commits are proved at the newer tip. The job timeout is the stage caps plus finalize;
 # main_check.py reads it to set the run's liveUntil. The runner and the main-check worktree come from the repository
 # variables MAIN_CHECK_RUNNER (a JSON label array) and MAIN_CHECK_DIR (an absolute path).
+# The job exports no env: every name it exports reaches each proof's launch profile, so the run id goes on the command line.
 name: main-check
 on:
   push:
@@ -20,8 +21,6 @@ jobs:
       run:
         shell: pwsh
         working-directory: ${{ vars.MAIN_CHECK_DIR }}
-    env:
-      RUN_KEY: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Check out the tip, so the script that runs is the tip's
         run: |
@@ -43,12 +42,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Close
         timeout-minutes: 360
-        run: python3 .claude/scripts/main_check.py close --run-id $env:RUN_KEY --cap-minutes 360 ${{ github.event_name == 'workflow_dispatch' && '--dispatched' || '' }}
+        run: python3 .claude/scripts/main_check.py close --run-id ${{ github.run_id }}-${{ github.run_attempt }} --cap-minutes 360 ${{ github.event_name == 'workflow_dispatch' && '--dispatched' || '' }}
       - name: Gate
         if: always()
         timeout-minutes: 360
-        run: python3 .claude/scripts/main_check.py gate --run-id $env:RUN_KEY --cap-minutes 360
+        run: python3 .claude/scripts/main_check.py gate --run-id ${{ github.run_id }}-${{ github.run_attempt }} --cap-minutes 360
       - name: Finalize
         if: always()
         timeout-minutes: 30
-        run: python3 .claude/scripts/main_check.py finalize --run-id $env:RUN_KEY
+        run: python3 .claude/scripts/main_check.py finalize --run-id ${{ github.run_id }}-${{ github.run_attempt }}

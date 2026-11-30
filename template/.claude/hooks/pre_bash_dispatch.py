@@ -231,6 +231,7 @@ run_call_router = _optional_hooks.load('run_call_router', on_error=_failed_impor
 baseline_classification_guard = _load('baseline_classification_guard')
 bash_length_guard = _load('bash_length_guard')
 correction_record_guard = _load('correction_record_guard')
+reach_observer = _load('reach_observer')
 _APPROVING_GATES_IMPORT_ERROR = _IMPORT_ERRORS.get('approving_gates')
 _BASELINE_GUARD_IMPORT_ERROR = _IMPORT_ERRORS.get('baseline_classification_guard')
 
@@ -271,8 +272,12 @@ HOOKS = (
     (harness_shell_write_guard, ()),
     (sidecar_dispatch_context, ()),
     (approving_gates, ()),
+    # The fidelity probe's deny is the chain's last deny: the observer records the units it delivers, so none follows it.
+    (bash_backslash_fidelity, ("--deny",)),
+    # After the last deny and before the rewrite: it logs a launch or worktree retire the chain admitted, silently.
+    (reach_observer, ()),
     # Last: it rewrites the command through updatedInput, so every deny above must win first.
-    (bash_backslash_fidelity, ()),
+    (bash_backslash_fidelity, ("--rewrite",)),
 )
 HOOKS = tuple((module, argv_tail) for module, argv_tail in HOOKS if module is not None)
 
@@ -368,7 +373,7 @@ def _bounded(module):
 
 
 def _dispatch(raw_payload, hooks, ends):
-    decision, reason, contexts, extra, user_stderr = None, None, [], {}, []
+    decision, reason, contexts, extra, user_stderr, lost = None, None, [], {}, [], []
     started = _spent_mark()  # before the router: its once-lines drop with every other hook's on a block
     payload = json.loads(raw_payload)
     stop = payload.get('tool_name') == 'TaskStop'
@@ -383,18 +388,25 @@ def _dispatch(raw_payload, hooks, ends):
             exc = run_call_router.error
         updated, routing_context = {}, []
         user_stderr.append("run_call_router failed, call left unrouted: %s" % exc)
-        contexts.append("[pre_bash_dispatch] run_call_router fault: %s; call left unrouted. "
-                        "Repair .claude/hooks/run_call_router.py." % exc)
+        contexts.append(("run_call_router", "[pre_bash_dispatch] run_call_router fault: %s; call left unrouted. "
+                         "Repair .claude/hooks/run_call_router.py." % exc))
     if updated:
         payload['tool_input'] = updated
         raw_payload = json.dumps(payload)
         extra['updatedInput'] = updated
-    contexts.extend(routing_context)  # a route's line states whose code the call runs even when no rewrite was needed
+    contexts.extend(("run_call_router", line) for line in routing_context)  # a route's line states whose code the call runs even when no rewrite was needed
     for module, argv_tail in hooks:
         before = _spent_mark()
+        member_payload = raw_payload
+        if module is reach_observer:
+            try:  # the observer delivers reference units behind the notes held so far; without the size it delivers none
+                from _hook_parts import with_held
+                member_payload = json.dumps(with_held(payload, [text for _, text in contexts]))
+            except Exception:
+                pass
         with (_git_run.deadline(max(0.0, ends - time.monotonic())) if _bounded(module)
               else contextlib.nullcontext()) as clock:
-            code, out, err = run_hook(module, argv_tail, raw_payload)
+            code, out, err = run_hook(module, argv_tail, member_payload)
         if clock is not None and clock.spent:
             give_back(started, before)
             return 2, "", _denied(OUT_OF_TIME % BUDGET_S)
@@ -411,7 +423,8 @@ def _dispatch(raw_payload, hooks, ends):
         if code != 0:
             fault = "[pre_bash_dispatch] %s exited %s: %s" % (module.__name__, code, err.strip()[-1500:])
             user_stderr.append(fault)
-            contexts.append(fault + "; its checks did not run. Repair .claude/hooks/%s.py." % module.__name__)
+            contexts.append((module.__name__, fault + "; its checks did not run. Repair .claude/hooks/%s.py."
+                             % module.__name__))
             continue
         hso = _hook_output(out)
         pd = hso.get("permissionDecision")
@@ -425,7 +438,11 @@ def _dispatch(raw_payload, hooks, ends):
                 "permissionDecisionReason": _denied(block)}}), ""
         ctx = hso.get("additionalContext")
         if isinstance(ctx, str) and ctx.strip():
-            contexts.append(ctx)
+            contexts.append((module.__name__, ctx))
+        from _hook_parts import FAULT_FIELD  # a member's lost delivery goes to the join, never to the client
+        lost_line = hso.get(FAULT_FIELD)
+        if isinstance(lost_line, str) and lost_line.strip():
+            lost.append(lost_line)
         if pd in _DECISION_RANK and _DECISION_RANK[pd] > _DECISION_RANK.get(decision, 0):
             decision, reason = pd, hso.get("permissionDecisionReason")
         if isinstance(hso.get('updatedInput'), dict):
@@ -434,7 +451,7 @@ def _dispatch(raw_payload, hooks, ends):
             extra['updatedInput'] = payload['tool_input']
         for key, value in hso.items():
             if key not in ("hookEventName", "permissionDecision", "permissionDecisionReason",
-                           "additionalContext", "updatedInput") and key not in extra:
+                           "additionalContext", "updatedInput", FAULT_FIELD) and key not in extra:
                 extra[key] = value
 
     # Throttled orphaned-search reaper. After the chain so a block or deny (above) never spends a snapshot whose
@@ -444,7 +461,7 @@ def _dispatch(raw_payload, hooks, ends):
             import runaway_scan_reaper
             lines = runaway_scan_reaper.check(raw_payload)
             if lines:
-                contexts.append("\n".join(lines))
+                contexts.append(("runaway_scan_reaper", "\n".join(lines)))
         except Exception:
             pass
 
@@ -453,8 +470,11 @@ def _dispatch(raw_payload, hooks, ends):
         hso["permissionDecision"] = decision
         if reason:
             hso["permissionDecisionReason"] = reason
-    if contexts:
-        hso["additionalContext"] = "\n\n".join(contexts)
+    from _hook_parts import join_contexts  # one bounded join: a context that does not fit drops whole, never a unit
+    text, faults = join_contexts(contexts, faults=lost, payload=payload)
+    user_stderr.extend(fault.rstrip("\n") for fault in faults)
+    if text:
+        hso["additionalContext"] = text
     hso.update(extra)
     stdout_text = json.dumps({"hookSpecificOutput": hso}) if len(hso) > 1 else ""
     return 0, stdout_text, "\n".join(user_stderr)

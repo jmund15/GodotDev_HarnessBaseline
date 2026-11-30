@@ -26,6 +26,7 @@ from conftest import git, plant_project, write
 
 # --- test_dangerous_shell_guard_rm_scope.py -------------------------------------------------------------------
 RM_SCOPE_BLOCK = [
+    'cd {temp} && W=$(python3 w.py) && rm -rf mut1',  # R3's control: a relative target needs the directory
     'echo "$(rm -rf src)"',
     'echo "x `rm -rf src` y"',
     "echo $'\\'' ; rm -rf src",
@@ -52,6 +53,9 @@ RM_SCOPE_BLOCK = [
     "rm -rf /tmp",
     "rm -rf /tmp/*",
     "rm -rf $UNSET/x",
+    # F20: the program word and the mode flags are read as bash passes them, so a held name runs the same row.
+    "RM=rm; $RM -rf src",
+    "RM=rm; F=-rf; $RM $F src",
     "rm -rf ~",
     "rm -rf .claude/scratch/../../src",
     "rm -rf .claude/scratch/x src",
@@ -120,6 +124,10 @@ RM_SCOPE_BLOCK_POWERSHELL = [
     "del -r src",
 ]
 RM_SCOPE_PASS = [
+    # merge replay R3: an absolute temp target names its own directory, whatever a body did to the shell's
+    'W=$(cygpath -m {temp}) && rm -rf {temp}/mut1', 'W=$(python3 w.py) && rm -rf {temp}/mut1',
+    # merge replay row 124: a body running a program a grammar row reads in full and proves writes nothing
+    'cd {temp} && D=mut1 && W=$(sort f | comm -12 - <(sort g)) && rm -rf "$D"',
     "rm -rf .claude/scratch/ladder_audit/fanout && echo ok",
     "P=.claude/scratch/recompact_probe; rm -rf $P/out",
     'R="."; rm -rf "$R/.claude/scratch/commitmsg"',
@@ -128,6 +136,7 @@ RM_SCOPE_PASS = [
     'echo "a $(grep -c \'"rm -rf src\' f) b"',
     "cat > brief.md <<'EOF'\ntry: find . -exec rm -r {} +\nEOF\necho done",
     "rm -f a.txt",
+    "RM=rm; $RM -f a.txt",  # F20: a held name is the same non-recursive `rm`
     "rm -f a.txt; grep -r pattern .",
     "rm -f out.json; bash launcher.sh -R record.json -P prog.log",
     "rm -f x && tool --recursive-check",
@@ -190,6 +199,17 @@ ARGUMENT_POSITION_BLOCK = [
 ]
 
 
+def test_each_dispatch_reads_the_environment_it_runs_with(plant, monkeypatch):
+    """F7/F17: the resolved reading that discovers a delete comes from the environment and the filesystem, so it
+    lives one payload. A later dispatch of the same command and cwd under another environment reads afresh: with
+    `RM=echo` the call deletes nothing, with `RM=rm` it is the delete `rm -rf /important` is."""
+    command = "$RM -rf /important"
+    monkeypatch.setenv("RM", "echo")
+    assert bash(command, plant).kind == "allow"
+    monkeypatch.setenv("RM", "rm")
+    assert bash(command, plant).denied
+
+
 @pytest.mark.parametrize("command", ARGUMENT_POSITION_PASS)
 def test_a_word_in_argument_position_or_a_path_like_a_switch_deletes_nothing(plant, command):
     assert bash(command, plant).kind == "allow", bash(command, plant).reason[:200]
@@ -200,111 +220,21 @@ def test_a_delete_in_any_runner_position_stays_denied(plant, command):
     assert bash(command, plant).denied
 
 
-def test_a_cd_into_a_directory_an_earlier_command_removes_is_not_certain(plant, monkeypatch):
+def test_a_cd_into_a_directory_an_earlier_command_removes_is_not_certain(plant):
     """A `;`-joined cd into a path an earlier command of the same call removed fails, so the delete after it runs in
-    the project. The guard reads existence when it runs; the call's own earlier commands change that fact. The walk
-    trusts only the commands it models as leaving a path in place, so a remover it does not name, an unresolved
-    program word, `source`, a git call and a `mv -t` all make the move uncertain."""
+    the project: the end-to-end row for a removal before a `cd`. The directory the walk holds after each remover,
+    unread command and substitution form is asserted in `test_shell_walk.py` (S7)."""
     parent = Path(tempfile.gettempdir(), "removal_parent")  # the guard's temp root, where a tree delete is provable
     gone = parent / "gone"
     gone.mkdir(parents=True)
     body = gone.as_posix().replace("\\", "/")
-    top = parent.as_posix().replace("\\", "/")
     assert bash('rm -rf "%s"; cd "%s"; rm -rf src' % (body, body), plant).denied
-    assert bash('mv "%s" "%s/moved"; cd "%s"; rm -rf src' % (body, top, body), plant).denied
-    # A glob target may have matched the directory the cd names.
-    assert bash('rm -rf "%s/"*; cd "%s"; rm -rf src' % (top, body), plant).denied
-    # Removers the walk does not model by name, and any command it cannot read at all, are the same class.
-    monkeypatch.delenv("PE_REMOVAL_TOOL", raising=False)
-    assert bash('$PE_REMOVAL_TOOL "%s"; cd "%s"; rm -rf src' % (body, body), plant).denied
-    assert bash('source ./clean.sh; cd "%s"; rm -rf src' % body, plant).denied
-    assert bash('git worktree remove --force "%s"; cd "%s"; rm -rf src' % (body, body), plant).denied
-    assert bash('mv -t "%s/elsewhere" "%s"; cd "%s"; rm -rf src' % (top, body, body), plant).denied
-    assert bash('rmdir -p "%s/sub"; cd "%s"; rm -rf src' % (body, body), plant).denied
-    # A substitution body runs a command too: a remover inside `$(...)`, backticks, a process substitution or an
-    # unquoted heredoc body deletes the directory exactly as a top-level remover does.
-    for form in ('echo $(mv "%s" "%s/m")', 'D=$(mv "%s" "%s/m")', 'export D=$(mv "%s" "%s/m")',
-                 'X=$(mv "%s" "%s/m") echo hi', 'test -z "$(mv "%s" "%s/m")"',
-                 'printf "%%s" `mv "%s" "%s/m"`', 'echo <(mv "%s" "%s/m")', 'echo x > >(mv "%s" "%s/m")'):
-        command = (form % (body, top)) + '; cd "%s"; rm -rf src' % body
-        assert bash(command, plant).denied, command
-    assert bash('echo <<EOF\n$(mv "%s" "%s/m")\nEOF\ncd "%s"; rm -rf src' % (body, top, body), plant).denied
-    # N12: a current-shell body's remover runs in the parent shell.
-    for form in ('X=${ mv "%s" "%s/m"; }', 'echo ${| mv "%s" "%s/m"; }', 'echo "${ mv "%s" "%s/m"; }"'):
-        assert bash((form % (body, top)) + '; cd "%s"; rm -rf src' % body, plant).denied, form
     # A command that only creates the directory keeps the cd certain: the must-allow side of the same rule.
     assert bash('mkdir -p "%s"; cd "%s"; rm -rf src' % (body, body), plant).kind == "allow"
-    assert bash('echo "%s"; cd "%s"; rm -rf src' % (body, body), plant).kind == "allow"
-    assert bash('test -d "%s"; cd "%s"; rm -rf src' % (body, body), plant).kind == "allow"
-    # A substitution body that leaves every path in place keeps the move certain, like the command holding it.
-    assert bash('echo "$(pwd)"; cd "%s"; rm -rf src' % body, plant).kind == "allow"
-    assert bash('D=$(echo hi); cd "%s"; rm -rf src' % body, plant).kind == "allow"
 
 
-# A substitution runs its body wherever the lexer reads it, so the walk judges every body the call holds before it
-# trusts any `cd`. Each row puts one `$(...)` in a different place the parser builds a segment; the holder around it is
-# a command the walk trusts, so the body alone decides. `{s}` is the substitution.
-SUBSTITUTION_POSITIONS = {
-    "word": "echo {s}",
-    "assignment": "X={s}",
-    "assignment_prefix": "X={s} true",
-    "redirect_target": "echo x > {s}",
-    "here_string": "echo <<< {s}",
-    "heredoc_body": "echo <<EOF\n{s}\nEOF",
-    "pipeline_stage": "echo {s} | echo",
-    "background_job": "echo {s} &",
-    "and_or": "true && echo {s}",
-    "negated": "! echo {s}",
-    "brace_group": "{ echo {s}; }",
-    "brace_closer": "{ :; } > {s}",
-    "subshell": "( echo {s} )",
-    "if_condition": "if test -n {s}; then :; fi",
-    "if_closer": "if :; then :; fi > {s}",
-    "until_head": "until test -n {s}; do :; done",
-    "for_words": "for x in {s}; do :; done",
-    "select_words": "select x in {s}; do :; done",
-    "for_arithmetic_header": "for (( i = {s}; i < 1; i++ )); do :; done",
-    "loop_closer": "for x in 1; do :; done > {s}",
-    "case_subject": "case {s} in *) ;; esac",
-    "case_pattern": "case x in {s}) ;; esac",
-    "case_closer": "case x in *) ;; esac > {s}",
-    "function_body": "f() { echo {s}; }",
-    "function_keyword_body": "function f { echo {s}; }",
-    "arithmetic_command": "(( {s} ))",
-    "conditional_command": "[[ -n {s} ]]",
-    "array_assignment": "A=( {s} )",
-}
-# Every expansion form the lexer reads a body from, in the one position `word`: the lexer reads a word the same way in
-# every position, so the positions above need only `$(...)`. `{b}` is the body.
-SUBSTITUTION_FORMS = {
-    "dollar_paren": "echo $({b})",
-    "backtick": "echo `{b}`",
-    "quoted_dollar_paren": 'echo "$({b})"',
-    "quoted_backtick": 'echo "`{b}`"',
-    "default_expansion": "echo ${X:-$({b})}",
-    "quoted_default_expansion": 'echo "${X:-$({b})}"',
-    "default_expansion_backtick": "echo ${X:-`{b}`}",
-    "nested_default_expansion": "echo ${X:-${Y:-$({b})}}",
-    "assign_default_expansion": "echo ${X:=$({b})}",
-    "process_substitution_in": "echo <({b})",
-    "process_substitution_out": "echo x > >({b})",
-    "heredoc_backtick": "echo <<EOF\n`{b}`\nEOF",
-    "heredoc_default_expansion": "echo <<EOF\n${X:-$({b})}\nEOF",
-    "arithmetic_expansion": "echo $(( $({b}) + 1 ))",
-    "arithmetic_expansion_backtick": "echo $(( `{b}` + 1 ))",
-    "quoted_arithmetic_expansion": 'echo "$(( $({b}) + 1 ))"',
-    "heredoc_arithmetic_expansion": "echo <<EOF\n$(( $({b}) + 1 ))\nEOF",
-    "default_arithmetic_expansion": "echo ${X:-$(( $({b}) + 1 ))}",
-}
-
-
-def _substitution_rows():
-    for label, template in SUBSTITUTION_POSITIONS.items():
-        yield pytest.param(template.replace("{s}", "$({b})"), id="position-" + label)
-    for label, template in SUBSTITUTION_FORMS.items():
-        yield pytest.param(template, id="form-" + label)
-
-
+# S7: the walk's directory and values after each of these forms are asserted in `test_shell_walk.py`; the rows below are
+# the end-to-end row of each effect kind, so a form the walk reads right but the guard no longer acts on still fails.
 @pytest.fixture
 def removal_target(plant):
     parent = Path(tempfile.gettempdir(), "removal_parent")
@@ -313,98 +243,40 @@ def removal_target(plant):
     return gone.as_posix(), parent.as_posix()
 
 
-@pytest.mark.parametrize("holder", list(_substitution_rows()))
-def test_a_remover_in_any_substitution_makes_every_cd_uncertain(plant, removal_target, holder):
+def test_a_remover_in_a_substitution_makes_every_cd_uncertain(plant, removal_target):
     body, top = removal_target
-    command = holder.replace("{b}", 'mv "%s" "%s/m"' % (body, top)) + '\ncd "%s"; rm -rf src' % body
+    command = 'echo $(mv "%s" "%s/m")\ncd "%s"; rm -rf src' % (body, top, body)
     assert bash(command, plant).denied, command
 
 
-@pytest.mark.parametrize("holder", list(_substitution_rows()))
-def test_an_inert_body_in_any_substitution_keeps_the_cd_certain(plant, removal_target, holder):
-    body, _top = removal_target
-    command = holder.replace("{b}", "echo hi") + '\ncd "%s"; rm -rf src' % body
+def test_a_remover_in_a_body_the_call_never_runs_leaves_the_cd_certain(plant, removal_target):
+    """A function definition runs nothing: bash runs its body only at a call, and a call of the name is read as
+    unread code as a whole (VC6), so a remover in an uncalled definition reaches no `cd` of the call."""
+    body, top = removal_target
+    command = 'f() { echo $(mv "%s" "%s/m"); }\ncd "%s"; rm -rf src' % (body, top, body)
     decision = bash(command, plant)
     assert decision.kind == "allow", (command, decision.reason[:300])
 
 
-def test_the_substitution_positions_reach_every_node_the_parser_builds():
-    """The position rows are complete when their trees hold every node type the parser builds, and the lexer records
-    each row's body, so a new node type or expansion form without a row fails here."""
-    from _shell_lex import NODES, nodes, parse
-    seen = set()
-    for template in list(SUBSTITUTION_POSITIONS.values()):
-        parsed = parse(template.replace("{s}", "$(echo marker)"))
-        assert parsed.tree is not None, template
-        seen |= {type(node) for node in nodes(parsed.tree)}
-        assert any(sub.body == "echo marker" for seg in parsed.segments for sub in seg.substitutions), template
-    for template in SUBSTITUTION_FORMS.values():
-        parsed = parse(template.replace("{b}", "echo marker"))
-        assert any(sub.body == "echo marker" for seg in parsed.segments for sub in seg.substitutions), template
-    assert set(NODES) <= seen, set(NODES) - seen
-
-
-@pytest.mark.parametrize("holder", ["echo $((1+2))", "X=$(( 2 * (3 + 4) ))", 'echo "$((1+2))"',
-                                    "echo <<EOF\n$((1+2))\nEOF", "echo ${X:-$((1+2))}", "echo $((1)) $((2))"],
-                         ids=["word", "nested_parens", "quoted", "heredoc", "default_expansion", "two"])
-def test_an_arithmetic_expansion_runs_no_command(plant, removal_target, holder):
-    """`$(( ))` that closes as `))` is arithmetic, which runs no command of its own."""
+def test_an_inert_body_in_a_substitution_keeps_the_cd_certain(plant, removal_target):
     body, _top = removal_target
-    command = holder + '\ncd "%s"; rm -rf src' % body
+    command = 'echo $(echo hi)\ncd "%s"; rm -rf src' % body
     decision = bash(command, plant)
     assert decision.kind == "allow", (command, decision.reason[:300])
 
 
-@pytest.mark.parametrize("holder", ['echo $((mv "{b}" "{t}/m") )', 'echo $((mv "{b}" "{t}/m")+(true))',
-                                    'echo "$((mv "{b}" "{t}/m") )"'],
-                         ids=["space_before_close", "two_groups", "quoted"])
-def test_a_dollar_double_paren_that_does_not_close_as_double_paren_is_a_command_substitution(
-        plant, removal_target, holder):
-    """Bash reads `$((` as arithmetic only when its parentheses close as `))`; any other text runs a subshell."""
+def test_a_function_the_call_defined_is_no_inert_body(plant, removal_target):
+    """A function the call defines runs its own body wherever its name is called, a substitution body included."""
     body, top = removal_target
-    command = holder.replace("{b}", body).replace("{t}", top) + '\ncd "%s"; rm -rf src' % body
+    command = 'echo() { mv "%s" "%s/m"; }; X=$(echo); cd "%s"; rm -rf src' % (body, top, body)
     assert bash(command, plant).denied, command
 
 
-def test_a_quote_inside_an_expansion_inside_a_quote_hides_no_body(plant, removal_target):
-    """Inside `"..."`, a `${...}` holds its own quotes: `"${X:-")"}"` is one quoted word, so the `)` in it closes no
-    substitution and the body after it still runs inside the `$( )`. Bash runs the `mv` below in the substitution."""
-    body, top = removal_target
-    command = 'echo "$(echo "${X:-")"}"; mv "%s" "%s/m")"; cd "%s"; rm -rf src' % (body, top, body)
-    assert bash(command, plant).denied, command
-    inert = 'echo "$(echo "${X:-")"}"; echo hi)"; cd "%s"; rm -rf src' % body
-    assert bash(inert, plant).kind == "allow", inert
-    assert bash('echo "${X:-"a"}"; cd "%s"; rm -rf src' % body, plant).kind == "allow"
-
-
-@pytest.mark.parametrize("command", [
-    'echo() { mv "{b}" "{t}/m"; }; X=$(echo); cd "{b}"; rm -rf src',
-    'printf() { mv "{b}" "{t}/m"; }; X=`printf`; cd "{b}"; rm -rf src',
-    # A literal eval's definition is the call's too.
-    "eval 'echo() { mv \"{b}\" \"{t}/m\"; }'; X=$(echo); cd \"{b}\"; rm -rf src",
-], ids=["dollar_paren", "backtick", "eval_defined"])
-def test_a_function_the_call_defined_is_no_inert_body(plant, removal_target, command):
-    """A function the call defines runs its own body wherever its name is called, a substitution body included, so a
-    name it shadows is trusted there no more than at the top level."""
-    body, top = removal_target
-    command = command.replace("{b}", body).replace("{t}", top)
-    assert bash(command, plant).denied, command
-
-
-def test_a_defined_name_no_body_calls_leaves_the_bodies_inert(plant, removal_target):
-    body, _top = removal_target
-    command = 'f() { :; }; X=$(echo hi); cd "%s"; rm -rf src' % body
-    assert bash(command, plant).kind == "allow", command
-
-
-@pytest.mark.parametrize("operand", ['"$PE_EVAL_CODE"', "$PE_EVAL_CODE", '"$(echo hi)"', "'(' "],
-                         ids=["quoted_variable", "bare_variable", "substitution", "unparseable"])
-def test_an_eval_the_walk_cannot_read_makes_every_later_cd_uncertain(plant, removal_target, monkeypatch, operand):
+def test_an_eval_the_walk_cannot_read_makes_every_later_cd_uncertain(plant, removal_target, monkeypatch):
     """An `eval` of anything but literal words may run a remover the walk never reads, so a later move is uncertain."""
     body, _top = removal_target
     monkeypatch.delenv("PE_EVAL_CODE", raising=False)
-    command = 'eval %s; cd "%s"; rm -rf src' % (operand, body)
-    assert bash(command, plant).denied, command
+    assert bash('eval "$PE_EVAL_CODE"; cd "%s"; rm -rf src' % body, plant).denied
 
 
 def test_a_literal_eval_of_inert_words_keeps_the_cd_certain(plant, removal_target):
@@ -413,135 +285,43 @@ def test_a_literal_eval_of_inert_words_keeps_the_cd_certain(plant, removal_targe
     assert bash(command, plant).kind == "allow", command
 
 
-# Every loop form the parser builds, with a body that moves the directory after the delete: the next iteration's
-# `cd` runs after the move. `{body}` is the loop body.
-LOOP_FORMS = {
-    "for": "for i in 1 2; do {body}; done",
-    "select": "select i in 1 2; do {body}; done",
-    "while": "while true; do {body}; done",
-    "until": "until false; do {body}; done",
-    "arithmetic_for": "for (( i = 0; i < 2; i++ )); do {body}; done",
-    "nested_inner_cd": "for i in 1 2; do for j in 1; do cd \"{b}\"; rm -rf src; done; {tail}; done",
-}
-
-
-@pytest.mark.parametrize("form", list(LOOP_FORMS.values()), ids=list(LOOP_FORMS))
-def test_a_remover_anywhere_in_a_loop_body_makes_every_cd_in_it_uncertain(plant, removal_target, form):
+def test_a_remover_in_a_loop_body_makes_every_cd_in_it_uncertain(plant, removal_target):
     """The body runs again after its own last command, so a move or remove anywhere in it precedes every `cd` in it."""
     body, top = removal_target
-    tail = 'mv "%s" "%s/m"' % (body, top)
-    command = form.replace("{body}", 'cd "{b}"; rm -rf src; ' + tail).replace("{tail}", tail).replace("{b}", body)
+    command = 'for i in 1 2; do cd "%s"; rm -rf src; mv "%s" "%s/m"; done' % (body, body, top)
     assert bash(command, plant).denied, command
 
 
-@pytest.mark.parametrize("form", [f for k, f in LOOP_FORMS.items() if "{body}" in f],
-                         ids=[k for k, f in LOOP_FORMS.items() if "{body}" in f])
-def test_an_inert_loop_body_keeps_its_cd_certain(plant, removal_target, form):
-    """A delete in the body is itself a remover, so the directory the walk holds after the `cd` is what decides."""
-    from _shell_walk import literal_values
-    body, top = removal_target
-    for tail, certain in (("echo done", True), ('mv "%s" "%s/m"' % (body, top), False)):
-        command = form.replace("{body}", 'cd "%s"; pwd; %s' % (body, tail))
-        held = literal_values(command, str(plant)).at(command.index("pwd")).get("PWD")
-        assert (held == body) is certain, (command, held)
-
-
-# Readers the walk trusts: no argument form of any moves or removes a path or runs another program. Each runs before
-# the `cd` at the top level and in a substitution body. The real case: a `$(grep -c ...)` in a commit call.
-INERT_READERS = [
-    "read X", "type cat", "cat f", "tac f", "head -n 1 f", "tail -n 1 f", "wc -l f", "cut -d, -f1 f", "tr a b",
-    "nl f", "od -c f", "base64 f", "cksum f", "md5sum f", "sha1sum f", "sha256sum f", "comm a b", "paste a b",
-    "join a b", "fold f", "grep -c x f", "cmp a b", "basename a/b", "dirname a/b", "realpath f", "readlink f",
-    "ls -la", "stat f", "du -sh .", "df .", "uname -a", "date +%s", "seq 3", "expr 1 + 2", "id -u", "whoami",
-    "printenv HOME", "nproc", "sleep 1", "which cat",
-]
-# One form of each writes, removes or runs a program, so the walk does not trust it.
-UNTRUSTED_NEIGHBOURS = [
-    "sed -i s/a/b/ f", "awk 'BEGIN{system(\"x\")}'", "find . -delete", "sort -o f f", "uniq a b", "xargs echo",
-    "tee f", "git status", "diff -l a b", "env X=1 true", "hash -p /bin/true cat", "less f", "touch f",
-]
-
-
-@pytest.mark.parametrize("position", ["{c}; cd \"{b}\"; rm -rf src", "X=$({c}); cd \"{b}\"; rm -rf src"],
-                         ids=["top_level", "substitution"])
-@pytest.mark.parametrize("reader", INERT_READERS)
-def test_a_pure_reader_before_a_cd_keeps_it_certain(plant, removal_target, position, reader):
+def test_a_pure_reader_before_a_cd_keeps_it_certain(plant, removal_target):
     body, _top = removal_target
-    command = position.replace("{c}", reader).replace("{b}", body)
-    decision = bash(command, plant)
-    assert decision.kind == "allow", (command, decision.reason[:300])
+    assert bash('cat f; cd "%s"; rm -rf src' % body, plant).kind == "allow"
 
 
-@pytest.mark.parametrize("position", ["{c}; cd \"{b}\"; rm -rf src", "X=$({c}); cd \"{b}\"; rm -rf src"],
-                         ids=["top_level", "substitution"])
-@pytest.mark.parametrize("neighbour", UNTRUSTED_NEIGHBOURS)
-def test_a_command_with_a_write_or_exec_form_before_a_cd_leaves_it_uncertain(plant, removal_target, position,
-                                                                             neighbour):
+def test_a_command_with_a_write_or_exec_form_before_a_cd_leaves_it_uncertain(plant, removal_target):
     body, _top = removal_target
-    command = position.replace("{c}", neighbour).replace("{b}", body)
-    assert bash(command, plant).denied, command
+    assert bash('sed -i s/a/b/ f; cd "%s"; rm -rf src' % body, plant).denied
 
 
-@pytest.mark.parametrize("command", ['PATH="{t}:$PATH"; cat f; cd "{b}"; rm -rf src',
-                                    'export PATH="{t}:$PATH"; X=$(grep -c x f); cd "{b}"; rm -rf src',
-                                    'X=$(PATH="{t}" cat f); cd "{b}"; rm -rf src'],
-                         ids=["assignment", "export", "prefix_in_substitution"])
-def test_a_call_that_sets_path_trusts_no_reader_by_name(plant, removal_target, command):
+def test_a_call_that_sets_path_trusts_no_reader_by_name(plant, removal_target):
     """A PATH the call sets may resolve a trusted reader's name to any program."""
     body, top = removal_target
-    command = command.replace("{b}", body).replace("{t}", top)
-    assert bash(command, plant).denied, command
+    assert bash('PATH="%s:$PATH"; cat f; cd "%s"; rm -rf src' % (top, body), plant).denied
 
 
-@pytest.mark.parametrize("command", ["cat > m <<'EOF'\nset PATH first\nEOF\ncd \"{b}\"; rm -rf src",
-                                    'echo "the PATH is long"; cd "{b}"; rm -rf src',
-                                    'echo "$PATH"; CDPATH_NOTE=1; cd "{b}"; rm -rf src'],
-                         ids=["heredoc_prose", "quoted_prose", "read_and_neighbour_name"])
-def test_a_call_that_only_mentions_path_keeps_the_cd_certain(plant, removal_target, command):
+def test_a_call_that_only_mentions_path_keeps_the_cd_certain(plant, removal_target):
     body, _top = removal_target
-    command = command.replace("{b}", body)
-    decision = bash(command, plant)
-    assert decision.kind == "allow", (command, decision.reason[:300])
+    assert bash('echo "the PATH is long"; cd "%s"; rm -rf src' % body, plant).kind == "allow"
 
 
-# CDPATH may send a relative `cd` name to another directory: a call that sets it leaves that move uncertain, and a
-# call that only names it (a heredoc, a quoted word) leaves it certain, as for PATH. The relative `.claude` is a
-# directory the planted project holds, so `rm -rf scratch/x` is inside the project when the `cd` is certain.
-@pytest.mark.parametrize("command", ["CDPATH=/elsewhere; cd .claude; rm -rf scratch/x",
-                                    "export CDPATH=/elsewhere; cd .claude; rm -rf scratch/x",
-                                    "export CDPATH; cd .claude; rm -rf scratch/x",
-                                    ": ${CDPATH:=/elsewhere}; cd .claude; rm -rf scratch/x"],
-                         ids=["assignment", "export", "bare_export", "default_assignment"])
-def test_a_call_that_sets_cdpath_leaves_a_relative_cd_uncertain(plant, command):
-    assert bash(command, plant).denied, command
+# The relative `.claude` is a directory the planted project holds, so `rm -rf scratch/x` is inside the project when
+# the `cd` is certain.
+def test_a_call_that_sets_cdpath_leaves_a_relative_cd_uncertain(plant):
+    assert bash("CDPATH=/elsewhere; cd .claude; rm -rf scratch/x", plant).denied
 
 
-@pytest.mark.parametrize("command", ["cat > m <<'EOF'\nset CDPATH first\nEOF\ncd .claude; rm -rf scratch/x",
-                                    'echo "the CDPATH is long"; cd .claude; rm -rf scratch/x'],
-                         ids=["heredoc_prose", "quoted_prose"])
-def test_a_call_that_only_mentions_cdpath_keeps_a_relative_cd_certain(plant, command):
-    decision = bash(command, plant)
-    assert decision.kind == "allow", (command, decision.reason[:300])
-
-
-def test_pwd_before_a_cd_keeps_it_certain(plant, removal_target):
-    """`pwd` reads the directory and changes nothing, at the top level as in a substitution body."""
-    body, _top = removal_target
-    assert bash('pwd; cd "%s"; rm -rf src' % body, plant).kind == "allow"
-
-
-def test_a_call_of_a_function_the_call_defined_is_an_unknown_command(plant):
-    """A function redefining `false`, `:` or `true` inverts the branch the walk would otherwise read. A later call of
-    any name the call defined is an unknown command: both outcomes are possible and every value is unknown, whether
-    or not the walk models the name."""
-    box = Path(tempfile.gettempdir(), "function_call")
-    box.mkdir(parents=True, exist_ok=True)
-    at = box.as_posix().replace("\\", "/")
-    for command in ('false() { :; }; false || D="%s/"; rm -rf "${D}src"' % at,
-                    ':() { return 1; }; : && D="%s/"; rm -rf "${D}src"' % at,
-                    'true() { return 1; }; true && D="%s/"; rm -rf "${D}src"' % at,
-                    'clean() { :; }; clean && D="%s/"; rm -rf "${D}src"' % at):
-        assert bash(command, plant).denied, command
+def test_a_call_that_only_mentions_cdpath_keeps_a_relative_cd_certain(plant):
+    decision = bash('echo "the CDPATH is long"; cd .claude; rm -rf scratch/x', plant)
+    assert decision.kind == "allow", decision.reason[:300]
 
 @pytest.fixture
 def plain_temp(plant):
@@ -607,39 +387,12 @@ def test_rm_scope_env_var_target(plant, plain_temp, monkeypatch, command, blocke
 
 
 # A use reads what the shell has there, never an assignment it does not reach: one later in the command, or one a
-# subshell (`|`, `&`, a parenthesised group) never hands back. `export` and `${NAME}` are the same resolution.
-USE_BEFORE_ASSIGN = [
-    'rm -rf "$PE_ORDER_BASE/order_probe"; PE_ORDER_BASE=%s',
-    'rm -rf "${PE_ORDER_BASE}/order_probe"; PE_ORDER_BASE=%s',
-    'rm -rf "$PE_ORDER_BASE/order_probe"; export PE_ORDER_BASE=%s',
-    'PE_ORDER_BASE=%s | true; rm -rf "$PE_ORDER_BASE/order_probe"',
-    '(PE_ORDER_BASE=%s); rm -rf "$PE_ORDER_BASE/order_probe"',
-    # Grouping the parser must place from its structure, not from the raw text between segments: a piped brace
-    # group is a subshell, and a `)` in a comment or a heredoc body closes no group.
-    '{ true; PE_ORDER_BASE=%s; } | cat; rm -rf "$PE_ORDER_BASE/order_probe"',
-    '( true # )\nPE_ORDER_BASE=%s ); rm -rf "$PE_ORDER_BASE/order_probe"',
-    '( cat <<EOF\n)\nEOF\nPE_ORDER_BASE=%s ); rm -rf "$PE_ORDER_BASE/order_probe"',
-    # An assignment behind `&&` may be skipped; a later point after the chain ends sees no value.
-    'false && PE_ORDER_BASE=%s; rm -rf "$PE_ORDER_BASE/order_probe"',
-    'false && PE_ORDER_BASE=%s && (true); rm -rf "$PE_ORDER_BASE/order_probe"',
-    'true || PE_ORDER_BASE=%s; rm -rf "$PE_ORDER_BASE/order_probe"',
-    'if false; then\nPE_ORDER_BASE=%s\nfi; rm -rf "$PE_ORDER_BASE/order_probe"',
-    'for i in 1; do\nPE_ORDER_BASE=%s\ndone; rm -rf "$PE_ORDER_BASE/order_probe"',
-    'case x in x)\nPE_ORDER_BASE=%s\n;; esac; rm -rf "$PE_ORDER_BASE/order_probe"',
-    'f() {\nPE_ORDER_BASE=%s\n}; f; rm -rf "$PE_ORDER_BASE/order_probe"',
-    # A `&` backgrounds the whole and-or list before it; a `}` argument closes no group; a case pattern's `)`
-    # closes no subshell.
-    'PE_ORDER_BASE=%s && true & rm -rf "$PE_ORDER_BASE/order_probe"',
-    'if false; then\necho }\nPE_ORDER_BASE=%s\nfi; rm -rf "$PE_ORDER_BASE/order_probe"',
-    '( case x in x) PE_ORDER_BASE=%s ;; esac ); rm -rf "$PE_ORDER_BASE/order_probe"',
-]
-
-
-@pytest.mark.parametrize("command", USE_BEFORE_ASSIGN)
-def test_a_use_before_its_assignment_reads_the_inherited_value(plant, monkeypatch, command):
+# subshell never hands back. The value the walk holds at each form is asserted in `test_shell_walk.py` (S7).
+def test_a_use_before_its_assignment_reads_the_inherited_value(plant, monkeypatch):
     monkeypatch.setenv("PE_ORDER_BASE", str(plant).replace("\\", "/"))  # a recursive delete here is blocked
     scratch = str(plant / ".claude" / "scratch" / "order_probe").replace("\\", "/")
-    assert bash(command % scratch, plant).denied
+    command = 'rm -rf "$PE_ORDER_BASE/order_probe"; PE_ORDER_BASE=%s' % scratch
+    assert bash(command, plant).denied
 
 
 def test_an_assignment_before_its_use_still_reads_it(plant, monkeypatch):
@@ -652,99 +405,110 @@ def test_an_assignment_before_its_use_still_reads_it(plant, monkeypatch):
         assert bash(command % scratch, plant).kind == "allow", command
 
 
-# A `cd` moves the shell's directory only in the shell that runs it, and only when it runs and succeeds. A pipeline
-# stage, a background list and a parenthesised group each run in a subshell; a branch may be skipped; a `cd` to a
-# missing directory fails. The delete after any of them still runs in the project.
-SHELL_DIRECTORY_UNCERTAIN = [
-    'cd $TEMP | cat; rm -rf .claude/hooks',
-    'cd $TEMP & rm -rf src',
-    '(cd $TEMP); rm -rf src',
-    'cd $TEMP && true & rm -rf src',
-    'cd $TEMP || true & rm -rf src',
-    'if false; then\necho }\ncd $TEMP\nfi; rm -rf src',
-    '( case x in x) cd $TEMP ;; esac ); rm -rf src',
-    'cd "$TEMP/nope_xyz_123"; rm -rf src',
-    # Assigning `PWD` changes the variable, never the directory.
-    'PWD=$TEMP; rm -rf src',
-    'export PWD=$TEMP; rm -rf src',
-    # A function definition may shadow a builtin the walk models: a later `cd` runs the function.
-    'cd() { :; }; cd $TEMP; rm -rf src',
-    'function cd { :; }; cd $TEMP; rm -rf src',
-]
-SHELL_DIRECTORY_CERTAIN = [
-    'cd $TEMP && rm -rf src',
-    'cd $TEMP; rm -rf src',
-    # An ordinary expansion and a brace group are no current-shell body.
-    'cd $TEMP; echo ${X:-y} "${X}" ${#X} ${!X} ${X/a/b} ${X@Q}; { echo hi; }; rm -rf src',
-    '(cd $TEMP); cd $TEMP; rm -rf src',
-    '(cd $TEMP && rm -rf src)',
-    'cd $TEMP || exit 1; rm -rf src',
-    'if true; then\ncd $TEMP\nrm -rf src\nfi',
-]
-# From a temp directory, a construct that moves the shell back into the project: the delete after it runs there.
-SHELL_DIRECTORY_BACK_IN_PROJECT = [
-    'cd $TEMP; (cd "{project}" && rm -rf src)',
-    'cd $TEMP; for i in 1 2; do\nrm -rf src\ncd "{project}"\ndone',
-    'cd $TEMP; while true; do\nrm -rf src\ncd "{project}"\ndone',
-    'cd $TEMP; if cd "{project}"; then true; fi; rm -rf src',
-    'cd $TEMP; ! cd "{project}"; rm -rf src',
-    'cd $TEMP; time cd "{project}"; rm -rf src',
-    'cd $TEMP; builtin cd "{project}"; rm -rf src',
-    'cd $TEMP; command cd "{project}"; rm -rf src',
-    'cd $TEMP; cd -P "{project}"; rm -rf src',
-    'cd $TEMP; X=1 cd "{project}"; rm -rf src',
-    'cd $TEMP; pushd "{project}"; rm -rf src',
-    'cd $TEMP; eval "cd {project}"; rm -rf src',
-    'cd $TEMP; source <(echo cd {project}); rm -rf src',
-    'cd $TEMP; f() {\nrm -rf src\n}; cd "{project}"; f',
-    'cd $TEMP; trap \'cd "{project}"\' DEBUG; rm -rf src',
-    'cd $TEMP; D=; : ${D:={project}/}; rm -rf "${D}src"',
-    # `builtin`/`command` run the program they name past `-p`/`--`; only `-v`/`-V` print.
-    'cd $TEMP; command -p cd "{project}"; rm -rf src',
-    'cd $TEMP; builtin -- cd "{project}"; rm -rf src',
-    # A head word holding an expansion is the program the shell runs, which may be `cd`.
-    'cd $TEMP; CMD=cd; $CMD "{project}"; rm -rf src',
-    'cd $TEMP; CMD=cd; "$CMD" "{project}"; rm -rf src',
-    'cd $TEMP; ${CMD:-cd} "{project}"; rm -rf src',
-    'cd $TEMP; $(echo cd) "{project}"; rm -rf src',
-    # A current-shell body's `cd` moves the parent; the whole call reads as unread (N11).
-    'cd $TEMP; X=${ cd "{project}"; }; rm -rf src',
-    'cd $TEMP; echo ${| cd "{project}"; }; rm -rf src',
-    'cd $TEMP; echo "${ cd "{project}"; }"; rm -rf src',
-    # The body runs after this delete, but a loop or a function may run the call again: the call is unread from its
-    # first command.
-    'cd $TEMP; rm -rf src; X=${ :; }',
-]
-# The move back stays in a subshell, or runs only as the shell exits, so the delete still runs in the temp directory.
-SHELL_DIRECTORY_STAYS_IN_TEMP = [
-    'cd $TEMP; { cd "{project}"; } | cat; rm -rf src',
-    'cd $TEMP; cd "{project}" && true & rm -rf src',
-    'cd $TEMP; trap \'cd "{project}"\' EXIT; rm -rf src',
-]
-
-
+# A `cd` moves the shell's directory only in the shell that runs it, and only when it runs and succeeds: a pipeline
+# stage, a background list, a parenthesised group and a skipped branch hand none back. The directory the walk holds
+# after each form is asserted in `test_shell_walk.py` (S7); one end-to-end row of each kind stays here.
 def _in_project(command, plant):
     return command.replace("{project}", str(plant).replace("\\", "/"))
 
 
-@pytest.mark.parametrize("command", SHELL_DIRECTORY_UNCERTAIN)
-def test_a_cd_the_shell_may_not_hold_never_moves_the_delete(plant, command):
-    assert bash(command, plant).denied
+def test_a_cd_the_shell_may_not_hold_never_moves_the_delete(plant):
+    assert bash(_in_project('cd $TEMP | cat; rm -rf .claude/hooks', plant), plant).denied
 
 
-@pytest.mark.parametrize("command", SHELL_DIRECTORY_CERTAIN)
-def test_a_cd_the_shell_certainly_ran_moves_the_delete(plant, command):
-    assert bash(command, plant).kind == "allow", command
+def test_a_cd_the_shell_certainly_ran_moves_the_delete(plant):
+    assert bash('cd $TEMP && rm -rf src', plant).kind == "allow"
 
 
-@pytest.mark.parametrize("command", SHELL_DIRECTORY_BACK_IN_PROJECT)
-def test_a_construct_that_moves_back_into_the_project_keeps_the_delete_there(plant, command):
-    assert bash(_in_project(command, plant), plant).denied
+def test_a_construct_that_moves_back_into_the_project_keeps_the_delete_there(plant):
+    assert bash(_in_project('cd $TEMP; (cd "{project}" && rm -rf src)', plant), plant).denied
 
 
-@pytest.mark.parametrize("command", SHELL_DIRECTORY_STAYS_IN_TEMP)
-def test_a_move_back_inside_a_subshell_leaves_the_delete_in_temp(plant, command):
-    assert bash(_in_project(command, plant), plant).kind == "allow"
+def test_a_move_back_inside_a_subshell_leaves_the_delete_in_temp(plant):
+    assert bash(_in_project('cd $TEMP; { cd "{project}"; } | cat; rm -rf src', plant), plant).kind == "allow"
+
+
+@pytest.fixture
+def spaced_temp(plant):
+    """A temp directory whose name holds a space, with a `src` inside it, so a quoted reading would allow."""
+    box = Path(tempfile.mkdtemp(prefix="pe_split_")) / "a b"
+    (box / "src").mkdir(parents=True)
+    return box.as_posix()
+
+
+# Bash splits an unquoted expansion's value at IFS characters and globs each field, and brace-expands an unquoted
+# word: the word a reader would see as one path is several, or none (N5-N7, VC1).
+@pytest.mark.parametrize("form", [
+    'X="{box}"; cd $X; rm -rf src',  # N5: `cd` gets two operands and fails; the delete runs in the project
+    'X="{box}/x {project}/src"; rm -rf $X',  # N6: two targets, one the project's `src`
+    'IFS=/; X="{box}"; cd $X; rm -rf src',  # N7: split at `/`
+    'rm -rf {box}/{{x,..}}',  # a brace expansion names the temp box's parent
+], ids=["N5", "N6", "N7", "brace"])
+def test_a_word_bash_splits_or_expands_is_no_one_path(plant, spaced_temp, form):
+    box = spaced_temp if "IFS" not in form and "brace" not in form else str(Path(spaced_temp).parent.as_posix())
+    command = form.format(box=box, project=str(plant).replace("\\", "/"))
+    assert bash(command, plant).denied, command
+
+
+def test_a_quoted_expansion_stays_one_path(plant, spaced_temp):
+    assert bash('X="%s"; cd "$X"; rm -rf src' % spaced_temp, plant).kind == "allow"
+    assert bash('X="%s/src"; rm -rf "$X"' % spaced_temp, plant).kind == "allow"
+
+
+def test_a_flagless_mkdir_of_a_split_value_names_no_folder(plant, spaced_temp):
+    import dangerous_shell_guard as dsg
+    assert dsg._mkdir_targets('X="%s/n"; mkdir $X' % spaced_temp, str(plant)) == []
+    assert dsg._mkdir_targets('X="%s/n"; mkdir "$X"' % spaced_temp, str(plant)) != []
+
+
+def test_a_read_tilde_names_the_literal_directory_not_home(plant):
+    """F7/F24: a reading that still carries a `~` is the directory named `~` under the shell's cwd, so the delete
+    reader judges that path and drops its leading-`~` rejection; a quoted `~` and a held quoted one read alike."""
+    import dangerous_shell_guard as dsg
+    literal = dsg._delete_targets("rm -rf '~/src'", str(plant))
+    held = dsg._delete_targets("X='~/src'; rm -rf \"$X\"", str(plant))
+    assert literal == [("~/src", "~/src", str(plant))]
+    assert held == [("$X", "~/src", str(plant))]
+    assert bash("X='~/src'; rm -rf \"$X\"", plant).denied  # the literal path is no exemption the fact list proves
+
+
+# S4/S5: code a command installs or reads from a value, a builtin row that moves and removes nothing, and a child
+# shell's removal. The directory the walk holds after each form is asserted in `test_shell_walk.py` (S7); one
+# end-to-end row of each kind stays here. `{b}` is a temp directory a `cd` names, `{t}` its parent, `{p}` the project.
+def _s4_form(form, removal_target, plant):
+    body, top = removal_target
+    return form.format(b=body, t=top, p=str(plant).replace("\\", "/"))
+
+
+def test_code_a_command_installs_from_a_value_leaves_the_cd_uncertain(plant, removal_target):
+    command = _s4_form('alias cd=:\ncd "{b}" && rm -rf src', removal_target, plant)
+    assert bash(command, plant).denied, command
+
+
+def test_a_builtin_row_that_moves_and_removes_nothing_keeps_the_cd_certain(plant, removal_target):
+    command = _s4_form('set -euo pipefail; cd "{b}"; rm -rf src', removal_target, plant)
+    decision = bash(command, plant)
+    assert decision.kind == "allow", (command, decision.reason[:300])
+
+
+def test_the_form_of_a_trusted_row_that_runs_code_still_denies(plant, removal_target):
+    assert bash(_s4_form('set -x; cd "{b}"; rm -rf src', removal_target, plant), plant).denied
+
+
+@pytest.mark.parametrize("form", ['( mv "{b}" "{t}/m" ); cd "{b}"; rm -rf src',
+                                  '{{ cd "{b}"; rm -rf src; }} | mv "{b}" "{t}/m"',
+                                  '{{ cd "{b}"; rm -rf src; }} & mv "{b}" "{t}/m"'],
+                         ids=["child_shell", "pipeline_sibling", "job"])
+def test_a_sibling_or_child_shell_removal_reaches_every_later_cd(plant, removal_target, form):
+    assert bash(_s4_form(form, removal_target, plant), plant).denied
+
+
+def test_a_function_the_call_never_calls_poisons_nothing(plant, removal_target):
+    """VC6: a definition runs nothing, so neither the values nor the directory its body sets are dropped. A call of
+    a name the call defines is unread instead, so no later `cd` there is certain."""
+    body, _top = removal_target
+    assert bash('f() { cd "%s"; }; cd "%s"; rm -rf src' % (body, body), plant).kind == "allow"
+    assert bash('f() { :; }; f; cd "%s"; rm -rf src' % body, plant).denied
 
 
 def test_a_folder_a_later_assignment_names_is_not_one_this_session_made(plant, tmp_path, monkeypatch):
@@ -793,6 +557,8 @@ ABSENT_BLOCKED = [
     "rm -rf Assets/absent",
     "rm -rf .claude/scratch/probe",
     "rm -rf .claude/scratch/0f0e0d0c-1b1a-2918-1716-151413121110",
+    "rm -rf .claude/scratch/applytest -- -keep_me",
+    "rm -r .claude/scratch/applytest -- -f",
 ]
 
 
@@ -1192,6 +958,9 @@ OWNED_BLOCK = [
     'TMPD=$(mktemp -d); rm -rf "$TMPD" && rm -rf /important',
     'TMPD=$(mktemp -d); rm -rf "$TMPD"; format C:',
     'TMPD=$(mktemp -d -t foo/bar); rm -rf "$TMPD"',
+    'TMPD=$(mktemp -d); rm -r "$TMPD" -- -keep_me',
+    'TMPD=$(mktemp -d); rm -r "$TMPD" -- ./keep_me',
+    'TMPD=$(mktemp -d); rm --rec "$TMPD" -- /extra/path',
 ]
 OWNED_PASS = [
     F8303_COMMAND,

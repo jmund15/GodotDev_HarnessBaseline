@@ -596,8 +596,9 @@ class Session:
 
 
 def session_state(root):
-    path = root / "state" / (SID[:8] + ".json")
-    return json.loads(path.read_text()) if path.exists() else {}
+    # A live watcher replaces this file while the case polls it, and a bare read of a file mid-replace raises
+    # PermissionError on Windows.
+    return _hook_state.read_json_salvage(str(root / "state" / (SID[:8] + ".json")), wait_s=HANG_BOUND)
 
 
 def under_test(code, env=None):

@@ -183,14 +183,16 @@ threads = [threading.Thread(target=lambda: outs.append(pre(SIDECAR_TX))) for _ i
 check("parallel tool calls of one job deliver one revision once",
       sum(1 for _, o, _ in outs if "parallel." in context(o)) == 1, outs)
 
-# ---- an amendment past the client's 10,000-character hook-text cap ---------------------------------------------------
+# ---- an amendment past the client's hook-text cap ---------------------------------------------------
+sys.path.insert(0, os.path.join(CLAUDE, "hooks"))
+from amend_delivery import HOOK_TEXT_CAP  # noqa: E402
 long_lines = ["Long line %04d pads this amendment past the hook text cap." % i for i in range(300)]
 write(AMEND, "Amendment long: first line.\n" + "\n".join(long_lines) + "\nLast line LONG-END.\n")
 rc, out, err = pre(SIDECAR_TX)
 ctx = context(out)
 tail = re.search(r"from line (\d+)", ctx)
-check("an amendment past the cap arrives inline up to 10,000 characters, naming its file and the line to continue from",
-      rc == 0 and 0 < len(ctx) <= 10000 and "Amendment long: first line." in ctx and AMEND in ctx and bool(tail)
+check("an amendment past the cap arrives inline up to HOOK_TEXT_CAP characters, naming its file and the line to continue from",
+      rc == 0 and 0 < len(ctx) <= HOOK_TEXT_CAP and "Amendment long: first line." in ctx and AMEND in ctx and bool(tail)
       and "LONG-END" not in ctx, (len(ctx), ctx[-400:]))
 check("the inline part ends on a whole line before the continuation line",
       bool(tail) and ("Long line %04d" % (int(tail.group(1)) - 3)) in ctx and ("Long line %04d" % (int(tail.group(1)) - 2)) not in ctx,

@@ -4,8 +4,9 @@
     python3 .claude/tools/floor_replay.py --base <rev> --since <rev> [--newest N] [--limit N] [--json OUT]
 
 Extracts every Bash tool call that an assistant row records from this project's session transcripts, nested subagent
-and workflow transcripts included — the stores `session_digest.project_dirs` finds for every checkout of this
-repository — and judges each with its recorded command and cwd through
+and workflow transcripts included — the stores `_logins` finds for every checkout of this
+repository under every login the machine holds, whichever login runs the replay; the header names each store read
+and the call count — and judges each with its recorded command and cwd through
 `pre_bash_dispatch.decide` at the current tree and at `--base`. It prints each row whose verdict or deny reason
 changed, with both results, then the totals. A changed deny reason or rewritten input is a changed row: an agent reads
 or runs it.
@@ -13,17 +14,35 @@ or runs it.
 that reads the live session's state would answer from replay-time state and charge that drift to the code. Each
 judge also runs with every `CLAUDE_*` variable but `CLAUDE_PROJECT_DIR` removed and a home of its own.
 
-The report's header names what both sides share so that a difference is the code's (`NORMALISED`): a reason names
-the judged tree and the checkout's `.claude` as `<tree>` and the judge's home as `<home>`, and provider capacity, the
-machine's live quota, is one planted `available` reading per probed transport in each judge's home
-(`tools/provider_capacity.py`'s planted writer), restamped before it ages out, so no judge starts a live probe.
+A difference between the two sides is the code's only when both sides decided it against the same state. So the two
+judges answer one row at a time — both decide a row before either takes the next — from identical homes (one
+template copied per judge), and both read one copy of this checkout's index: a snapshot taken when the run started,
+substituted at `_git_run.run` whenever a git read resolves to this checkout's own default index (leaving explicit
+`GIT_INDEX_FILE` overrides, `rev-parse --git-path` queries and reads targeting another checkout or linked worktree
+intact; a revision without `_git_run` cannot be held to it, so the run refuses it). Reads targeting another checkout
+or a linked worktree read that repository's live index, which this replay cannot hold still, and the report counts
+the rows by the index their reads recorded: the run-start copy or a live index. Each changed row also names the git reads its judge made and their answers, recorded
+through the revision's `_git_run.run`, so a read whose answer differed between the two sides is named rather than
+charged to the code. HEAD, refs and the working tree are read live; a read whose answer differed names that drift.
+
+The report's header names what both sides shared (`normalised`): a reason names the judged tree and the checkout's
+`.claude` as `<tree>` and the judge's home as `<home>`, the planted index and the recorded reads as above, and the
+facts the run fixture's plant returned. The hook is the module a project's `adaptation.json` names in its
+`floor_replay_plant` entry (relative to `.claude/`), so this shared tool names no project module or area: the
+project's hook owns whatever state it plants. `replay_plant(home)` writes that environment into the home template
+and returns an object with `facts` and `env(home)` — the only facts the report carries — `replay_facts()`
+states those facts without writing, and `replay_refresh()` keeps a judge's copy fresh before every row. A
+configured hook that is missing or broken, or adaptation data that does not read (so the entry cannot be told from
+a lost one), fails the run before any judge starts; a project that names no hook plants nothing and says nothing
+about it. The parent resolves the plant once and hands that path to each judge (`--plant`), so a setting that changes
+mid-run reaches no worker.
 
 The judge runs in one child process per tree, at the same time, so each revision's own hooks decide and the current
 tree is judged as it stands, uncommitted edits included. `--base` materializes that revision's whole `.claude`
 through `git archive`, inside the repository's scratch folder, so both sides carry the data their code reads and
-every git read answers for this checkout; `--base-tree` and `--tree` take a prepared `.claude`-shaped directory.
-The child's `CLAUDE_PROJECT_DIR` stays this checkout: the floor is the revision under test, the project it guards
-is the one being replayed.
+every git read answers for this checkout; `--base-tree` and `--tree` take a prepared `.claude`-shaped directory, a
+relative one resolved once against the caller's working directory. The child's `CLAUDE_PROJECT_DIR` stays this
+checkout: the floor is the revision under test, the project it guards is the one being replayed.
 
 `--since <rev>` keeps transcripts modified at or after that revision's commit time; it defaults to `--base`. A
 transcript still being written adds calls between runs, so `--until <iso>` drops the rows stamped later, and a run
@@ -33,22 +52,29 @@ judge once.
 """
 import argparse
 import contextlib
+import hashlib
+import importlib.util
 import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TOOL = Path(__file__).resolve()
+PLANT_KEY = "floor_replay_plant"  # adaptation.json's entry naming the project's optional hook, relative to `.claude/`
+PLANT_HOOK = None  # a proof's override path; a project names its hook in adaptation data, so this tool names none
+INDEX_RELATIVE = ".claude/index"
+SNAPSHOT_SOURCE_ENV = "FLOOR_REPLAY_SNAPSHOT_SOURCE"
 
 
 @dataclass(frozen=True)
@@ -60,9 +86,25 @@ class Call:
 
 
 @dataclass(frozen=True)
+class Read:
+    """One git read a judge made for a row: the argv it passed, the cwd it ran in (a place token included), its
+    exit code, a digest of its answer, and which index it read (`snapshot`, `live`, `explicit`, or `""`)."""
+    argv: str
+    cwd: str
+    code: int
+    answer: str
+    index: str = ""
+
+    def as_list(self):
+        return [self.argv, self.cwd, self.code, self.answer, self.index] if self.index else [
+            self.argv, self.cwd, self.code, self.answer]
+
+
+@dataclass(frozen=True)
 class Result:
     kind: str
     reason: str
+    reads: tuple = ()
 
 
 def decision_of(output):
@@ -85,6 +127,8 @@ class Extraction:
     stores_read: int
     skipped: dict
     newest: str | None = None
+    read: list = None  # the stores that were walked, as text, in the order they were read
+    requested: list = None  # the stores the run named, as text, in the same order: `read` is what listed
 
 
 def _when(text):
@@ -118,14 +162,22 @@ def rows(path, skipped):
                 skipped["non_json"] += 1
 
 
+def _store_order(stores):
+    """`stores`, each once, in an order that depends on the stores alone: the calling login and the order a caller
+    named them in never change which rows a bounded run takes first."""
+    return sorted(dict.fromkeys(Path(store) for store in stores), key=lambda store: os.path.normcase(str(store)))
+
+
 def extract(stores, newest=None, since=None, until=None):
     """The Bash tool calls that assistant rows record in every transcript under `stores` (nested subagent and
-    workflow transcripts included), written at or after `since` (a commit time), in file then row order, one per
+    workflow transcripts included), written at or after `since` (a commit time), in store, file then row order (stores
+    by path, files newest first, then by path), one per
     (command, cwd, transcript, session) tuple. With `until` (an ISO time), rows stamped later are skipped; a row with
     no timestamp is never later. `newest` is the latest stamp among the rows read."""
     calls, seen = [], set()
     skipped = dict.fromkeys(SKIP_KINDS, 0)
-    stores_read = 0
+    stores = _store_order(stores)
+    read = []
     cutoff = _when(until)
     latest = None
     for store in stores:
@@ -134,14 +186,14 @@ def extract(stores, newest=None, since=None, until=None):
         except OSError:
             skipped["unreadable"] += 1
             continue
-        stores_read += 1
+        read.append(str(store))
         stamped = []
         for path in listed:
             try:
                 stamped.append((path.stat().st_mtime, path))
             except OSError:
                 skipped["unreadable"] += 1
-        stamped.sort(key=lambda pair: pair[0], reverse=True)
+        stamped.sort(key=lambda pair: (-pair[0], str(pair[1])))
         files = [path for stamp, path in stamped if since is None or stamp >= since]
         for path in files[:newest] if newest else files:
             for row in rows(path, skipped):
@@ -167,7 +219,7 @@ def extract(stores, newest=None, since=None, until=None):
                     if call not in seen:
                         seen.add(call)
                         calls.append(call)
-    return Extraction(calls, stores_read, skipped, latest[1] if latest else None)
+    return Extraction(calls, len(read), skipped, latest[1] if latest else None, read, [str(store) for store in stores])
 
 
 def _skipped_line(skipped):
@@ -176,11 +228,15 @@ def _skipped_line(skipped):
 
 
 def transcript_stores(root):
-    """This login's transcript folders for every checkout of `root`'s repository, as `session_digest` finds them."""
+    """The transcript folders that exist for every checkout of `root`'s repository under every login the machine
+    holds, as `_logins` finds them: the corpus is the machine's, so the login that runs the replay
+    (`CLAUDE_CONFIG_DIR`) changes the order the lookup finds the stores in and never which ones are read, or the order
+    returned. The lookup is core's login seam, so it runs with no provider registry installed."""
     sys.path.insert(0, str(HERE))
-    from session_digest import projects_dir, project_dirs
-    own = projects_dir(str(root)).parent
-    return [store for store in project_dirs(str(root)) if store.parent == own and store.is_dir()]
+    from _logins import checkouts, login_roots, slug
+    names = {slug(checkout) for checkout in checkouts(str(root))}
+    return _store_order(store for store in (Path(base) / name for base in login_roots() for name in names)
+                        if store.is_dir())
 
 
 def resolve_rev(repo, rev):
@@ -201,13 +257,28 @@ def commit_time(repo, rev):
     return int(done.stdout.strip())
 
 
+def checkout_pointer(repo, root):
+    """Write `root/.git` naming `repo`'s git directory, so a router imported from an archived revision derives the
+    live checkout's identity through `_checkout_root` exactly as the live router does: `run_call_router._main_root`
+    defers to `main_checkout_root` whenever `MAIN/.git` is a file, and `MAIN` is the archive root. Returns whether
+    it wrote one."""
+    done = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-dir"],
+                          capture_output=True, text=True, encoding="utf-8")
+    if done.returncode or not done.stdout.strip():
+        return False
+    (Path(root) / ".git").write_text("gitdir: %s\n" % Path(done.stdout.strip()).as_posix(), encoding="utf-8")
+    return True
+
+
 def revision_tree(repo, rev, scratch=None):
     """The harness of `repo` at `rev`: its whole `.claude` directory, materialized under the repository's scratch
-    folder.
+    folder, with the live checkout's `.git` pointer planted at the archive root.
 
     Carrying every tracked file the hooks and tools read means both sides answer with their own revision's data, so
-    a difference in the report is the code's, not a missing file's. The tree sits inside the repository, so every
-    git read answers for this checkout."""
+    a difference in the report is the code's, not a missing file's. The tree sits inside the repository, and the
+    pointer gives it the checkout's worktree identity, so every git read and the worktree router answer for this
+    checkout on both sides. A run whose git cannot name that directory refuses here, as it refuses an archive it
+    cannot build, because the tree it made would carry no identity."""
     done = subprocess.run(["git", "-C", str(repo), "archive", rev, ".claude"], capture_output=True)
     if done.returncode:
         sys.exit("floor replay: cannot read %s from %s: %s" % (rev, repo,
@@ -220,109 +291,534 @@ def revision_tree(repo, rev, scratch=None):
             archive.extractall(root, filter="data")
         except TypeError:  # Python before 3.12 has no extraction filter
             archive.extractall(root)
+    if not checkout_pointer(repo, root):
+        shutil.rmtree(root, ignore_errors=True)
+        sys.exit("floor replay: cannot name %s's git directory, so the tree at %s would not carry the checkout's "
+                 "identity" % (repo, root))
     return root / ".claude"
 
 
-def _judge_rows(calls, evidence):
-    rows = []
-    for call in calls:
-        row = {"command": call.command, "cwd": call.cwd}
-        if evidence:
-            row["transcript_path"], row["session_id"] = call.transcript, call.session
-        rows.append(json.dumps(row))
-    return "".join(row + "\n" for row in rows)
+def _judge_row(call, evidence):
+    """One line of the judge's input: the call, and its transcript and session only when the run sends evidence."""
+    row = {"command": call.command, "cwd": call.cwd}
+    if evidence:
+        row["transcript_path"], row["session_id"] = call.transcript, call.session
+    return json.dumps(row)
 
 
-NORMALISED = ("the judged tree and the checkout's .claude read as <tree>", "each judge's home reads as <home>",
-              "provider capacity is one planted `available` reading per probed transport on both sides")
+def _adaptation_reader():
+    """The live tool's own `adaptation.py`, loaded by path as the plant hook is: a judge imports the judged
+    revision's module of that name first, and it must never answer for the live project's data."""
+    spec = importlib.util.spec_from_file_location("floor_replay_adaptation", str(HERE / "adaptation.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-def _judge_env(home):
+def plant_entry(claude_dir=None):
+    """The replay-plant hook's module path, or None: `PLANT_HOOK` when a proof sets one, else the path the project's
+    `adaptation.json` names in `floor_replay_plant` (relative to `.claude/`, `claude_dir` or the live tool's
+    checkout). The entry is read by the live tool's own `adaptation.py`, loaded by path, so a module the judge has
+    already imported from the judged revision never stands in for it. The hook owns everything an area outside the
+    floor must plant in a judge's environment; a project with no such area names none, so its replay plants nothing
+    and claims nothing. The shared tool names no project module: the project's data does."""
+    if PLANT_HOOK is not None:
+        return Path(PLANT_HOOK)
+    claude = Path(claude_dir) if claude_dir is not None else HERE.parent
+    problems = []
+    try:
+        entry = _adaptation_reader().load(str(claude), problems).get(PLANT_KEY)
+    except (OSError, ValueError) as error:
+        problems.append(str(error))
+    if problems:  # an adaptation file that does not read may hold the plant key, so absence cannot be told from loss
+        sys.exit("floor replay: the project's adaptation data does not read, so its %s entry cannot be resolved:\n%s"
+                 % (PLANT_KEY, "\n".join(problems)))
+    return claude / entry.strip() if isinstance(entry, str) and entry.strip() else None
+
+
+def plant_hook(claude_dir=None):
+    """The project's optional replay-plant hook, loaded by path so the judged revision's copy never stands in for
+    it, or None when this project names none. A configured entry that is missing, cannot be loaded, or holds no
+    `replay_plant(home)` fails the run here, at setup, rather than letting a judge replay against an unplanted
+    environment."""
+    path = plant_entry(claude_dir)
+    return None if path is None else load_plant(path)
+
+
+def load_plant(path):
+    """The replay-plant module at `path`, loaded by path. The parent resolves the plant once (`run_fixture`) and each
+    worker loads that one resolution, so a setting that changes mid-run reaches no worker."""
+    path = Path(path)
+    if not path.is_file():
+        sys.exit("floor replay: the project's floor_replay_plant entry names %s, but no such file exists" % path)
+    spec = importlib.util.spec_from_file_location("floor_replay_plant", str(path))
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as error:  # the configured plant's import failure, which must name itself
+        sys.exit("floor replay: the replay plant %s cannot be loaded: %s" % (path, error))
+    if not callable(getattr(module, "replay_plant", None)):
+        sys.exit("floor replay: the replay plant %s has no replay_plant(home)" % path)
+    return module
+
+
+def default_index(cwd, answers=None, git_dir=None):
+    """The index file `cwd`'s git reads when the call names none (`git rev-parse --git-path index`), resolved and
+    case-folded, or None when git cannot answer. Asked with `GIT_INDEX_FILE` and `GIT_DIR` stripped (unless `git_dir`
+    is given), so an override a row planted never answers for another directory. `answers`, a dict the run owns,
+    memoizes per `(cwd, git_dir)`, so a run asks once per distinct target and no answer outlives it. A call that
+    names its own `GIT_INDEX_FILE` still reads that one, as it does live."""
+    answers = {} if answers is None else answers
+    key = (os.path.normcase(os.path.abspath(cwd)), os.path.normcase(git_dir) if git_dir else None)
+    if key not in answers:
+        answer = None
+        if os.path.isdir(cwd):
+            env = {name: value for name, value in os.environ.items() if name not in ("GIT_INDEX_FILE", "GIT_DIR")}
+            if git_dir:
+                env["GIT_DIR"] = git_dir
+            try:
+                done = subprocess.run(["git", "-C", cwd, "rev-parse", "--git-path", "index"],
+                                      capture_output=True, text=True, encoding="utf-8", env=env)
+                if done.returncode == 0 and done.stdout.strip():
+                    path = Path(done.stdout.strip())
+                    if not path.is_absolute():
+                        path = Path(cwd) / path
+                    answer = os.path.normcase(os.path.realpath(path))
+            except OSError:
+                answer = None
+        answers[key] = answer
+    return answers[key]
+
+
+def _git_options_module():
+    """`hooks/_git_options.py`, which owns git's global options and the one reader of them (`leading`), loaded by path and
+    kept out of `sys.modules` so a judged tree's own hook modules are never shadowed by this checkout's."""
+    spec = importlib.util.spec_from_file_location("_git_options", HERE.parent / "hooks" / "_git_options.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_GIT_OPTIONS = _git_options_module()
+
+
+def _git_read_target(args, cwd=None, env=None, prefix=()):
+    """`(effective_cwd, git_dir, subcommand, sub_args)` for one `_git_run.run` invocation, following git's leading
+    global options (`-C`, `--git-dir`, read by `_git_options.leading`) and `env`'s `GIT_DIR` so snapshot substitution
+    matches the repository git will actually read."""
+    tokens = [str(token) for token in prefix] + [str(token) for token in args]
+    effective_cwd = str(cwd) if cwd else os.getcwd()
+    if env is not None and "GIT_DIR" in env:
+        git_dir = env["GIT_DIR"]
+    else:
+        git_dir = os.environ.get("GIT_DIR")
+    options, at = _GIT_OPTIONS.leading(tokens)
+    for option in options:
+        if option.value is None:
+            continue
+        if option.name == "-C":
+            effective_cwd = os.path.join(effective_cwd, option.value)
+        elif option.name == "--git-dir":
+            git_dir = option.value
+    if at >= len(tokens):
+        return effective_cwd, git_dir, None, []
+    return effective_cwd, git_dir, tokens[at], tokens[at + 1:]
+
+
+def index_path(root):
+    """The index file the repository at `root` uses, or None when it has none. A linked worktree's own index is the
+    one `git rev-parse --git-path index` names, not the main checkout's."""
+    path = default_index(root)
+    return Path(path) if path and os.path.isfile(path) else None
+
+
+def index_snapshot(template_home, root):
+    """The checkout's index copied into `template_home`, as its path relative to a judge's home, or None when the
+    checkout has no index file. Every judge reads this copy through GIT_INDEX_FILE, so a commit-index verdict reads
+    the staged bytes as they stood when the run started on both sides; a call that selects its own index still
+    reads that one."""
+    source = index_path(root)
+    if source is None:
+        return None
+    target = Path(template_home) / INDEX_RELATIVE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+    return INDEX_RELATIVE
+
+
+def _home_template():
+    return Path(tempfile.mkdtemp(prefix="floor_replay_home_"))
+
+
+def _judge_home(template):
+    """A judge's home: an identical copy of the template, so no file both judges read differs by its location."""
+    home = Path(tempfile.mkdtemp(prefix="floor_replay_judge_home_"))
+    shutil.copytree(template, home, dirs_exist_ok=True)
+    return home
+
+
+def _judge_env(home, index=None, snapshot_source=None):
     """The child's environment: this checkout as its project, and no live session's name or state. A guard that
     keys on the session id or the caller's home then answers from an empty one on both sides, so the comparison
-    never charges this session's drift to the code. Provider capacity is read from the home's planted cache."""
+    never charges this session's drift to the code. A planted index names this judge's own copy of the run-start
+    snapshot and `snapshot_source` names the checkout's canonical index path that copy stands in for; with none,
+    an inherited GIT_INDEX_FILE is dropped so the judge reads the repository's live index."""
     env = {name: value for name, value in os.environ.items() if not name.startswith("CLAUDE_")}
     env["CLAUDE_PROJECT_DIR"] = str(harness_root())
     env["HOME"] = env["USERPROFILE"] = str(home)
-    env["PROVIDER_CAPACITY_CACHE"] = str(Path(home) / ".claude" / "provider_capacity.json")
+    if index:
+        env["GIT_INDEX_FILE"] = str(Path(home) / index)
+        if snapshot_source:
+            env[SNAPSHOT_SOURCE_ENV] = snapshot_source
+        else:
+            env.pop(SNAPSHOT_SOURCE_ENV, None)
+    else:
+        env.pop("GIT_INDEX_FILE", None)
+        env.pop(SNAPSHOT_SOURCE_ENV, None)
     return env
 
 
-def capacity_template(folder):
-    """One planted `available` reading per probed transport of this checkout's registry, written once to `folder`
-    for both judges by the tool that owns the cache format (`provider_capacity`), or None in a project without the
-    provider-capacity area to read."""
+PLACES_FACT = ("the judged tree and the checkout's .claude read as <tree>", "each judge's home reads as <home>")
+INDEX_FACT = ("the run-start index copy is substituted per `_git_run` read resolving to this checkout's default "
+              "index; a read targeting another checkout or linked worktree, or naming its own index, reads that "
+              "index live")
+NO_INDEX_FACT = "the checkout had no index file when the run started, so each judge reads its index live"
+READS_FACT = ("each changed row names the git reads its judge made through the revision's `_git_run.run` and their "
+              "answers; a read outside that seam is not named, and HEAD, refs and the working tree are read live")
+
+
+def normalised_facts(root=None, fixture=None):
+    """What both sides shared in a run, as the report's `normalised` lines: the places a reason names, the index the
+    judges read (the fixture's own snapshot when the caller passes the fixture that judged, with no read of the
+    live index; else the checkout's index as it stands), the optional plant hook's facts (the fixture's when it
+    judged, else the hook's stated facts), and how a changed row's reads are named."""
+    root = Path(root) if root is not None else Path(harness_root())
+    facts = list(PLACES_FACT)
+    if fixture is not None:
+        facts.append(INDEX_FACT if fixture.snapshot else NO_INDEX_FACT)
+    else:
+        facts.append(NO_INDEX_FACT if index_path(root) is None else INDEX_FACT)
+    if fixture is not None:
+        facts.extend(fixture.facts)
+    else:
+        hook = plant_hook()
+        finder = getattr(hook, "replay_facts", None) if hook is not None else None
+        if finder is not None:
+            facts.extend(finder())
+    facts.append(READS_FACT)
+    return tuple(facts)
+
+
+def _trace_git_reads(tree, fixed_index=None, snapshot_source=None):
+    """The list each git read is appended to; the run stops when the revision has no `_git_run` seam, which is the
+    only place the run-start index can be substituted. The revision's one
+    git subprocess is wrapped, and every loaded module holding the original function (a `from _git_run import run
+    as git_run`) is rebound to the wrapper, so a read made through an alias is recorded too. When `fixed_index` and
+    `snapshot_source` are given, each git read whose resolved default index matches `snapshot_source` gets
+    `GIT_INDEX_FILE = fixed_index` (except `rev-parse --git-path`, which queries the index's path on disk), leaving
+    reads of other worktrees/checkouts and explicit `GIT_INDEX_FILE` overrides intact."""
+    if not (Path(tree) / "hooks" / "_git_run.py").is_file():
+        sys.exit("floor replay: the tree at %s has no hooks/_git_run.py, so the run-start index cannot be substituted "
+                 "at its git reads; judge a revision that carries it" % tree)
+    import _git_run
+    original = _git_run.run
+    record = []
+    index_answers = {}
+
+    def run(args, **kwargs):
+        call_kwargs = dict(kwargs)
+        call_env = call_kwargs.get("env")
+        explicit_index = call_env is not None and call_env.get("GIT_INDEX_FILE") is not None
+        index_kind = ""
+        if explicit_index:
+            index_kind = "explicit"
+        else:
+            eff_cwd, git_dir, sub, sub_args = _git_read_target(
+                args, cwd=call_kwargs.get("cwd"), env=call_env, prefix=call_kwargs.get("prefix") or ())
+            if not (sub == "rev-parse" and "--git-path" in sub_args):
+                target_idx = default_index(eff_cwd, index_answers, git_dir=git_dir)
+                if fixed_index is not None and snapshot_source is not None and target_idx is not None \
+                        and target_idx == snapshot_source:
+                    patched = dict(call_env) if call_env is not None else {}
+                    patched["GIT_INDEX_FILE"] = fixed_index
+                    call_kwargs["env"] = patched
+                    index_kind = "snapshot"
+                elif target_idx is not None:
+                    index_kind = "live"
+        result = original(args, **call_kwargs)
+        record.append(Read(" ".join(str(arg) for arg in args), _place_free(kwargs.get("cwd") or "", tree),
+                           result.returncode,
+                           hashlib.sha1(result.stdout + b"\0" + result.stderr).hexdigest()[:12],
+                           index_kind))
+        return result
+
+    _git_run.run = run
+    for module in list(sys.modules.values()):
+        namespace = getattr(module, "__dict__", None)
+        if not namespace:
+            continue
+        for name, value in list(namespace.items()):
+            if value is original:
+                try:
+                    setattr(module, name, run)
+                except (AttributeError, TypeError):
+                    pass
+    return record
+
+
+def _read_answer(line):
+    row = json.loads(line)
+    return Result(row["kind"], row["reason"], tuple(Read(*entry) for entry in row.get("reads") or ()))
+
+
+def _stop(tree, proc, err, reader):
+    """Fail the run with the judge's stderr: its answer stream ended, so the row it was sent went undecided."""
     try:
-        sys.path.insert(0, str(HERE))
-        import provider_capacity
-    except ImportError:
-        return None
-    return provider_capacity.write_capacity_cache(str(Path(folder) / "capacity_template.json"))
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    reader.join(timeout=5)
+    sys.exit("floor replay: the judge at %s stopped before answering a row (exit %s):\n%s"
+             % (tree, proc.returncode, "".join(err).strip()[-2000:]))
 
 
-class CapacityPlant:
-    """The planted provider capacity one judge reads: the template's readings, restamped as observed now every
-    `REFRESH_S`, inside the capacity cache's 600 s life, so a long run never falls through to a live probe."""
-    REFRESH_S = 240
-
-    def __init__(self, template, target):
-        self.blob = json.loads(Path(template).read_text(encoding="utf-8"))
-        self.target = Path(target)
-        self.at = None
-
-    def refresh(self, now=None):
-        now = time.time() if now is None else now
-        if self.at is not None and now - self.at < self.REFRESH_S:
-            return
-        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
-        for entry in self.blob.values():
-            if isinstance(entry, dict) and "observedAt" in entry:
-                entry["observedAt"] = stamp
-        self.target.parent.mkdir(parents=True, exist_ok=True)
-        self.target.write_text(json.dumps(self.blob), encoding="utf-8")
-        self.at = now
-
-
-def judge_trees(trees, calls, evidence=False):
-    """`[[Result]]`, one list per tree, in `trees` order: every tree's floor decides `calls` in a child of its own,
-    with its own empty home, and the children run at the same time. With `evidence`, the payload carries the call's
-    transcript and session; without it, every check that needs the session's live state fails closed on both sides
-    alike."""
-    rows_in = _judge_rows(calls, evidence)
-    homes = [Path(tempfile.mkdtemp(prefix="floor_replay_home_")) for _ in trees]
-    shared = Path(tempfile.mkdtemp(prefix="floor_replay_plant_"))
-    results = []
+def _exchange(trees, procs, calls, evidence):
+    """Each judge's answers, one list per tree, in call order: the same row goes to every judge before any takes the next, so the verdicts of a row are decided against the same
+    moment of live state, while both children still decide at the same time."""
+    answers = [[] for _ in procs]
+    errs, readers = [], []
+    for proc in procs:
+        buffer = []
+        reader = threading.Thread(target=lambda p=proc, b=buffer: b.append(p.stderr.read()), daemon=True)
+        reader.start()
+        errs.append(buffer)
+        readers.append(reader)
     try:
-        template = capacity_template(shared)
-        plant = ["--capacity", str(template)] if template else []
-        procs = [subprocess.Popen([sys.executable, str(TOOL), "--judge", str(tree)] + plant, stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                                  env=_judge_env(home))
-                 for tree, home in zip(trees, homes)]
-        with ThreadPoolExecutor(max_workers=len(procs)) as pool:  # both trees judge at the same time
-            answers = list(pool.map(lambda proc: proc.communicate(rows_in), procs))
+        for call in calls:
+            line = _judge_row(call, evidence) + "\n"
+            for position, proc in enumerate(procs):
+                try:
+                    proc.stdin.write(line)
+                    proc.stdin.flush()
+                except (BrokenPipeError, OSError):
+                    _stop(trees[position], proc, errs[position], readers[position])
+            for position, proc in enumerate(procs):
+                answer = proc.stdout.readline()
+                if not answer.strip():
+                    _stop(trees[position], proc, errs[position], readers[position])
+                answers[position].append(_read_answer(answer))
     finally:
-        import shutil
-        for folder in homes + [shared]:
-            shutil.rmtree(folder, ignore_errors=True)
-    for tree, proc, (out, err) in zip(trees, procs, answers):
+        for proc in procs:
+            try:
+                proc.stdin.close()
+            except (OSError, ValueError):
+                pass
+        for proc in procs:
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        for reader in readers:
+            reader.join(timeout=10)
+    for position, (tree, proc) in enumerate(zip(trees, procs)):
         if proc.returncode:
             sys.exit("floor replay: the judge at %s failed (exit %s):\n%s"
-                     % (tree, proc.returncode, err.strip()[-2000:]))
-        parsed = []
-        for line in out.splitlines():
-            if line.strip():
-                row = json.loads(line)
-                parsed.append(Result(row["kind"], row["reason"]))
-        if len(parsed) != len(calls):
-            sys.exit("floor replay: the judge at %s answered %d of %d calls" % (tree, len(parsed), len(calls)))
-        results.append(parsed)
-    return results
+                     % (tree, proc.returncode, "".join(errs[position]).strip()[-2000:]))
+        if len(answers[position]) != len(calls):
+            sys.exit("floor replay: the judge at %s answered %d of %d calls"
+                     % (tree, len(answers[position]), len(calls)))
+    return answers
+
+
+@dataclass(frozen=True)
+class Fixture:
+    """One run's shared environment: `count` judge homes and their environments, whether the run took an index
+    snapshot at all, and the facts the plant built. A report reads this fixture's snapshot and facts, never a later
+    read of the same sources."""
+    homes: list
+    envs: list
+    snapshot: bool = False
+    facts: tuple = ()
+    plant: str | None = None  # the plant module's path the parent resolved, for every worker to load
+
+
+@contextlib.contextmanager
+def run_fixture(count):
+    """The one run environment a replay and a timing share: a home template carrying the optional plant hook's
+    environment and the checkout's run-start index snapshot, then `count` identical copies of it, each with its
+    judge's environment. Yields a `Fixture` and removes the homes when the block ends, so every run prices and
+    judges the same fixture."""
+    template = _home_template()
+    homes = []
+    try:
+        root = Path(harness_root())
+        path = plant_entry()
+        hook = load_plant(path) if path is not None else None
+        plant = hook.replay_plant(str(template)) if hook is not None else None
+        if hook is not None and (not callable(getattr(plant, "env", None)) or not hasattr(plant, "facts")):
+            sys.exit("floor replay: %s's replay_plant(home) returned no object with `facts` and `env(home)`"
+                     % getattr(hook, "__file__", "the replay plant"))
+        facts = tuple(plant.facts) if hook is not None else ()
+        index = index_snapshot(template, root)
+        snapshot_source = default_index(root) if index is not None else None
+        envs = []
+        for _ in range(count):
+            home = _judge_home(template)
+            homes.append(home)
+            env = _judge_env(home, index, snapshot_source)
+            if plant is not None:
+                env.update(plant.env(str(home)))
+            envs.append(env)
+        yield Fixture(homes, envs, index is not None, facts, str(path) if path is not None else None)
+    finally:
+        shutil.rmtree(template, ignore_errors=True)
+        for home in homes:
+            shutil.rmtree(home, ignore_errors=True)
+
+
+def judge_trees(trees, calls, evidence=False, fixture=None):
+    """`[[Result]]`, one list per tree, in `trees` order: every tree's floor decides every call in a child of its
+    own, and the children take the calls one row at a time, both deciding a row before either takes the next. Both
+    children run the one fixture `run_fixture` builds — the caller's when it passes one, so a report reads the
+    snapshot and facts that judged the rows — so a difference between the two sides is the code's. With
+    `evidence`, the payload carries the call's transcript and session; without it, every check that needs the
+    session's live state fails closed on both sides alike."""
+    trees = [Path(tree).resolve() for tree in trees]
+    if fixture is None:
+        with run_fixture(len(trees)) as made:
+            return judge_trees(trees, calls, evidence, made)
+    if len(fixture.envs) != len(trees):
+        raise ValueError("floor replay: fixture has %d judge environments for %d trees"
+                         % (len(fixture.envs), len(trees)))
+    procs = []
+    try:
+        procs = [subprocess.Popen([sys.executable, str(TOOL), "--judge", str(tree), *_plant_args(fixture)],
+                                  stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                  env=env)
+                 for tree, env in zip(trees, fixture.envs)]
+        return _exchange(trees, procs, calls, evidence)
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def _plant_args(fixture):
+    return ["--plant", fixture.plant] if fixture.plant else []
 
 
 def judge_tree(tree, calls, evidence=False):
     """`[Result]` for `calls` decided by the floor in `tree` (a `.claude` directory), one per call, in order."""
     return judge_trees([tree], calls, evidence)[0]
+
+
+def time_trees(trees, calls):
+    """`[[{delete_ms, full_ms, git}]]`, one list per tree: every call in `calls` timed by the floor in each tree (a
+    `.claude` directory) from the one run fixture `judge_trees` gives the judges — one home template, one run-start
+    index snapshot for every revision — one tree at a time so the numbers are not two runs
+    competing for the CPU. `delete_ms` is the time the guard's PreToolUse entry spent in `check_bash_command`,
+    `full_ms` that whole entry, and `git` whether the row reached the Git phase. It is `tools/floor_time.py`'s child
+    side: the timing harness itself, no verdicts."""
+    with run_fixture(len(trees)) as fixture:
+        return [time_tree(tree, calls, fixture, position) for position, tree in enumerate(trees)]
+
+
+def time_tree(tree, calls, fixture, position=0):
+    """`[{delete_ms, full_ms, git}]` for `calls` through one `.claude` directory, in the home and environment `fixture`
+    holds at `position`. A caller that times its trees one at a time (`tools/floor_time.py`, which prints each
+    revision as it finishes) builds the fixture once for all of them and passes each tree its own position."""
+    return _time_tree(Path(tree).resolve(), calls, fixture.envs[position], fixture.plant)
+
+
+def _time_row(call):
+    """(command, cwd) for a `Call` or for a `{command, cwd}` dict (the frozen corpus `tools/floor_time.py` holds)."""
+    if isinstance(call, dict):
+        return call["command"], call.get("cwd")
+    return call.command, call.cwd
+
+
+def _time_tree(tree, calls, env, plant=None):
+    rows = "".join(json.dumps({"command": command, "cwd": cwd}) + "\n" for command, cwd in map(_time_row, calls))
+    proc = subprocess.Popen([sys.executable, str(TOOL), "--time", str(tree), *(["--plant", plant] if plant else [])],
+                            stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                            env=env)
+    try:
+        out, err = proc.communicate(rows)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    if proc.returncode:
+        sys.exit("floor timing: the timer at %s failed (exit %s):\n%s"
+                 % (tree, proc.returncode, (err or "").strip()[-2000:]))
+    parsed = [json.loads(line) for line in out.splitlines() if line.strip()]
+    if len(parsed) != len(calls):
+        sys.exit("floor timing: the timer at %s answered %d of %d calls" % (tree, len(parsed), len(calls)))
+    return parsed
+
+
+def time_stream(tree, plant=None):
+    """Read `{command, cwd}` rows on stdin and write one `{delete_ms, full_ms, git}` line per row: the child side of
+    `time_trees`. The tree's own hooks are imported and its guard's PreToolUse entry (`check`, the function
+    `pre_bash_dispatch` reaches through the guard's `main`) decides each row, so the timed route is the live one: a
+    delete that blocks stops the row before the Git phase, and a rewritten delete is re-checked. `delete_ms` is the
+    time that entry spent in `check_bash_command`, `full_ms` the whole entry, and `git` whether the row reached the
+    Git phase. Each row opens its own memo, as one live hook call does, and its git reads take the run-start index
+    snapshot as `judge_stream` describes."""
+    tree = Path(tree).resolve()
+    for part in ("hooks", "tools"):
+        sys.path.insert(0, str(Path(tree) / part))
+    import dangerous_shell_guard as guard
+    reached = []
+
+    def counting(*args, **kwargs):
+        answer = original_gate(*args, **kwargs)
+        reached.append(answer if gate is not None else answer is not None)
+        return answer
+    gate = getattr(guard, "_names_git", None)
+    original_gate = gate if gate is not None else getattr(guard, "git_verdict", None)
+    if original_gate is not None:
+        setattr(guard, "_names_git" if gate is not None else "git_verdict", counting)
+    real_check = guard.check_bash_command
+    delete = []
+
+    def timed(*args, **kwargs):
+        start = time.perf_counter()
+        try:
+            return real_check(*args, **kwargs)
+        finally:
+            delete.append(time.perf_counter() - start)
+    guard.check_bash_command = timed
+    entry = guard.check
+    seam = getattr(guard, "_git_commit", None)
+    memo = getattr(seam, "memoized", None)
+    fixed_index = os.environ.pop("GIT_INDEX_FILE", None)
+    snapshot_source = os.environ.pop(SNAPSHOT_SOURCE_ENV, None)
+    _trace_git_reads(tree, fixed_index=fixed_index, snapshot_source=snapshot_source)
+    hook = load_plant(plant) if plant else None
+    refresh = getattr(hook, "replay_refresh", None) if hook is not None else None
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        if callable(refresh):
+            refresh()
+        row = json.loads(line)
+        command, cwd = row["command"], row.get("cwd")
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}, "hook_event_name": "PreToolUse"}
+        if cwd:
+            payload["cwd"] = cwd
+        with (memo() if memo else contextlib.nullcontext()):
+            # `pre_bash_dispatch.dispatch` holds one memo for the chain: the entry reads one repo state, as the live
+            # hook's call does.
+            del reached[:]
+            del delete[:]
+            start = time.perf_counter()
+            entry(payload)
+            end = time.perf_counter()
+        sys.stdout.write(json.dumps({"delete_ms": sum(delete) * 1000.0, "full_ms": (end - start) * 1000.0,
+                                     "git": any(reached)}) + "\n")
+        sys.stdout.flush()
 
 
 def _spellings(place):
@@ -339,7 +835,7 @@ def _place_free(text, tree):
     """`text` with the places a judge names that no decision turns on read as a fixed token: the two `.claude`
     locations as `<tree>` (the judged tree's own, and the checkout's, CLAUDE_PROJECT_DIR, which a hook names when it
     reads the project; a base copy names its own tree and the current tree names the checkout), and the judge's own
-    home, a fresh temp folder on every run, as `<home>`."""
+    home, a fresh temp folder on every run, as `<home>`. `tree` is absolute: the caller resolves it once."""
     places = [(Path(tree), "<tree>")]
     if os.environ.get("CLAUDE_PROJECT_DIR"):
         places.append((Path(os.environ["CLAUDE_PROJECT_DIR"]) / ".claude", "<tree>"))
@@ -350,11 +846,16 @@ def _place_free(text, tree):
     return text
 
 
-def judge_stream(tree, capacity=None):
-    """Read calls as JSON lines on stdin and write one `{kind, reason}` line per call: the child side of
-    `judge_tree`. The tree's own hooks are imported here, before any other floor module. `capacity` is the planted
-    capacity template, kept fresh in this judge's PROVIDER_CAPACITY_CACHE."""
-    plant = CapacityPlant(capacity, os.environ["PROVIDER_CAPACITY_CACHE"]) if capacity else None
+def judge_stream(tree, plant=None):
+    """Read calls as JSON lines on stdin and write one `{kind, reason, reads}` line per call: the child side of
+    `judge_trees`. The tree's own hooks are imported here, before any other floor module, and their git reads are
+    recorded per row for the report. Each row opens its own memo, as one live hook call does, so a row's answers
+    come from the state it read and its recorded reads are its own. A git read whose target resolves to this
+    checkout's default index reads the run-start copy, substituted at `_git_run.run` (`_trace_git_reads`); a read of
+    another repository, which this replay cannot hold still, reads its live index, and a call naming its own index
+    reads that one. The optional plant hook's `replay_refresh()` keeps a planted environment fresh before every
+    row."""
+    tree = Path(tree).resolve()
     for part in ("hooks", "tools"):
         sys.path.insert(0, str(Path(tree) / part))
     import pre_bash_dispatch  # noqa: E402  the revision under test
@@ -363,23 +864,32 @@ def judge_stream(tree, capacity=None):
     except ImportError:
         _git_commit = None
     memo = (_git_commit and (getattr(_git_commit, "fresh", None) or getattr(_git_commit, "memoized", None)))
-    with (memo() if memo else contextlib.nullcontext()):  # one memo for the batch where the revision has one
-        for count, line in enumerate(sys.stdin, 1):
-            if not line.strip():
-                continue
-            if plant:
-                plant.refresh()
-            row = json.loads(line)
-            payload = {"tool_name": "Bash", "tool_input": {"command": row["command"]},
-                       "hook_event_name": "PreToolUse"}
-            for key in ("cwd", "transcript_path", "session_id"):
-                if row.get(key):
-                    payload[key] = row[key]
+    fixed_index = os.environ.pop("GIT_INDEX_FILE", None)
+    snapshot_source = os.environ.pop(SNAPSHOT_SOURCE_ENV, None)
+    record = _trace_git_reads(tree, fixed_index=fixed_index, snapshot_source=snapshot_source)
+    hook = load_plant(plant) if plant else None
+    refresh = getattr(hook, "replay_refresh", None) if hook is not None else None
+    for count, line in enumerate(sys.stdin, 1):
+        if not line.strip():
+            continue
+        if callable(refresh):
+            refresh()
+        row = json.loads(line)
+        payload = {"tool_name": "Bash", "tool_input": {"command": row["command"]},
+                   "hook_event_name": "PreToolUse"}
+        for key in ("cwd", "transcript_path", "session_id"):
+            if row.get(key):
+                payload[key] = row[key]
+        del record[:]
+        with (memo() if memo else contextlib.nullcontext()):  # this row's reads, as one hook call makes them
             result = decision_of(pre_bash_dispatch.decide(payload))
-            sys.stdout.write(json.dumps({"kind": result.kind, "reason": _place_free(result.reason, tree)}) + "\n")
-            if count % 2000 == 0:
-                sys.stderr.write("judged %d\n" % count)
-                sys.stderr.flush()
+        reads = [read.as_list() for read in record]
+        sys.stdout.write(json.dumps({"kind": result.kind, "reason": _place_free(result.reason, tree),
+                                     "reads": reads}) + "\n")
+        sys.stdout.flush()
+        if count % 2000 == 0:
+            sys.stderr.write("judged %d\n" % count)
+            sys.stderr.flush()
 
 
 def harness_root():
@@ -411,6 +921,57 @@ def _changed(old, new):
     return old.kind in ("deny", "ask", "rewrite") and old.reason != new.reason
 
 
+def read_evidence(old, new):
+    """The reads that separate two answers, as data: the reads both judges made with the same answer (`shared`), the
+    reads both made whose answer differed, and the reads only one judge made. A row whose recorded reads and answers
+    are all equal was decided by different code, or by state no recorded read carried."""
+    def grouped(reads):
+        groups = {}
+        for read in reads:
+            groups.setdefault((read.argv, read.cwd), []).append([read.code, read.answer])
+        return groups
+    before, after = grouped(old.reads), grouped(new.reads)
+    shared, differing = 0, []
+    for key in sorted(before.keys() & after.keys()):
+        if before[key] == after[key]:
+            shared += len(before[key])
+        else:
+            differing.append({"read": key[0], "cwd": key[1], "before": before[key], "after": after[key]})
+    return {"shared": shared,
+            "differing": differing,
+            "only_before": [{"read": key[0], "cwd": key[1]} for key in sorted(before.keys() - after.keys())],
+            "only_after": [{"read": key[0], "cwd": key[1]} for key in sorted(after.keys() - before.keys())]}
+
+
+READS_SHOWN = 6
+
+
+def _answers_text(answers):
+    return ", ".join("%s %s" % (code, answer) for code, answer in answers)
+
+
+def _read_lines(old, new):
+    """The changed row's read evidence as report lines: what only one judge read, what both read with different
+    answers, and how many reads both made with the same answer."""
+    if not (old.reads or new.reads):
+        return ["  reads: none recorded (no read through the revision's `_git_run.run`)"]
+    evidence = read_evidence(old, new)
+    lines = ["  reads: %d shared, %d differing, %d only before, %d only after"
+             % (evidence["shared"], len(evidence["differing"]), len(evidence["only_before"]),
+                len(evidence["only_after"]))]
+    for item in evidence["differing"][:READS_SHOWN]:
+        lines.append("  read differs: %s%s (before %s / after %s)"
+                     % (item["read"], " in " + item["cwd"] if item["cwd"] else "",
+                        _answers_text(item["before"]), _answers_text(item["after"])))
+    for label in ("only_before", "only_after"):
+        for item in evidence[label][:READS_SHOWN]:
+            lines.append("  read %s: %s%s" % (label.replace("_", " "), item["read"],
+                                              " in " + item["cwd"] if item["cwd"] else ""))
+    if not (evidence["differing"] or evidence["only_before"] or evidence["only_after"]):
+        lines[0] += " (every recorded answer equal: no recorded read separates the two sides)"
+    return lines
+
+
 CD_TARGET = re.compile(r"(?:^|[;&|(\n])\s*cd\s+(?:/[dD]\s+)?(\"[^\"]*\"|'[^']*'|[^\s;&|()]+)")
 GIT_C_TARGET = re.compile(r"\bgit\s+-C\s+(\"[^\"]*\"|'[^']*'|[^\s;&|()]+)")
 GIT_BASH_DRIVE = re.compile(r"^/([A-Za-z])/")
@@ -434,15 +995,29 @@ def absent_targets(call):
     return found
 
 
+def _used_index(kind, *results):
+    return any(read.index == kind for result in results for read in result.reads)
+
+
+def _used_live_index(*results):
+    return _used_index("live", *results)
+
+
 def changed_rows(calls, before, after):
-    """Each changed row: its call, both results, and the call's absent `cd`/`git -C` targets."""
-    return [{"call": call, "old": old, "new": new, "absent": absent_targets(call)}
+    """Each changed row: its call, both results, the call's absent `cd`/`git -C` targets, and whether any recorded
+    git read used a live index outside the run-start snapshot."""
+    if not (len(calls) == len(before) == len(after)):
+        raise ValueError("floor replay: mismatched lengths for calls (%d), before (%d) and after (%d)"
+                         % (len(calls), len(before), len(after)))
+    return [{"call": call, "old": old, "new": new, "absent": absent_targets(call),
+             "live_index": _used_live_index(old, new)}
             for call, old, new in zip(calls, before, after) if _changed(old, new)]
 
 
 def replay_totals(calls, before, after):
     """The totals as data: call counts, each side's verdict tally, the moves by kind (`reason-only` when the verdict
-    held) and the calls naming an absent cd or git -C target."""
+    held), the calls naming an absent cd or git -C target, and the calls whose recorded git reads read a live index
+    or the run-start copy."""
     changed = changed_rows(calls, before, after)
     moves = {}
     for row in changed:
@@ -451,21 +1026,25 @@ def replay_totals(calls, before, after):
         moves[key] = moves.get(key, 0) + 1
     return {"calls": len(calls), "unchanged": len(calls) - len(changed), "changed": len(changed),
             "before": _tally(before), "after": _tally(after), "moves": moves,
-            "absent_target": sum(1 for call in calls if absent_targets(call))}
+            "absent_target": sum(1 for call in calls if absent_targets(call)),
+            "live_index_rows": sum(1 for old, new in zip(before, after) if _used_live_index(old, new)),
+            "snapshot_index_rows": sum(1 for old, new in zip(before, after) if _used_index("snapshot", old, new))}
 
 
-def replay_report(calls, before, after):
-    """The changed rows (both verdicts and reasons) and the totals, as text."""
+def replay_report(calls, before, after, normalised=None):
+    """The changed rows (both verdicts, reasons and read evidence) and the totals, as text."""
     changed = changed_rows(calls, before, after)
     totals = replay_totals(calls, before, after)
     moves = totals["moves"]
-    out = ["normalised: " + "; ".join(NORMALISED),
+    out = ["normalised: " + "; ".join(normalised if normalised is not None else normalised_facts()),
            "calls %d (%d unchanged)" % (totals["calls"], totals["unchanged"]),
            "before: %s" % _render(totals["before"]),
            "after:  %s" % _render(totals["after"]),
            "changed %d: %s" % (totals["changed"], ", ".join("%s %d" % (key, moves[key]) for key in sorted(moves))
                                or "none"),
-           "calls naming an absent cd or git -C target: %d (today's disk)" % totals["absent_target"]]
+           "calls naming an absent cd or git -C target: %d (today's disk)" % totals["absent_target"],
+           "calls reading a live index: %d" % totals["live_index_rows"],
+           "calls reading the run-start index: %d" % totals["snapshot_index_rows"]]
     for index, row in enumerate(changed, 1):
         call, old, new = row["call"], row["old"], row["new"]
         out.append("")
@@ -473,6 +1052,9 @@ def replay_report(calls, before, after):
         out.append("$ " + _one_line(call.command))
         out.append("  before: %s %s" % (old.kind, " ".join(old.reason.split())))
         out.append("  after:  %s %s" % (new.kind, " ".join(new.reason.split())))
+        out.extend(_read_lines(old, new))
+        if row["live_index"]:
+            out.append("  index: live (at least one git read resolved outside the run-start snapshot)")
         if row["absent"]:
             out.append("  absent target: %s" % ", ".join(row["absent"]))
     return "\n".join(out)
@@ -493,14 +1075,20 @@ def main(argv):
                         help="send each call's transcript and session id; a check that reads the live session's "
                              "state then answers from replay-time state, so the default omits them and both sides "
                              "fail closed alike")
+    parser.add_argument("--plant", metavar="PATH",
+                        help="the plant module the parent resolved (--judge and --time children only)")
     parser.add_argument("--judge", metavar="TREE", help="judge calls as JSON lines on stdin with TREE's floor")
-    parser.add_argument("--capacity", help=argparse.SUPPRESS)  # a judge's planted capacity template
+    parser.add_argument("--time", metavar="TREE",
+                        help="time each call on stdin through TREE's floor (tools/floor_time.py's child side)")
     args = parser.parse_args(argv)
     if args.judge:
-        judge_stream(args.judge, args.capacity)
+        judge_stream(args.judge, args.plant)
+        return 0
+    if args.time:
+        time_stream(args.time, args.plant)
         return 0
     root = Path(harness_root())
-    stores = [Path(store) for store in args.store] or transcript_stores(root)
+    stores = args.store or transcript_stores(root)
     since = args.since or args.base
     if args.until and _when(args.until) is None:
         sys.exit("floor replay: --until %r is not an ISO time" % args.until)
@@ -510,28 +1098,31 @@ def main(argv):
     extraction = extract(stores, args.newest, commit_time(root, since_sha) if since_sha else None, args.until)
     calls = extraction.calls[:args.limit] if args.limit else extraction.calls
     created = None if args.base_tree else revision_tree(root, base_sha)
-    base_tree = Path(args.base_tree) if args.base_tree else created
-    tree = Path(args.tree) if args.tree else Path(root) / ".claude"
-    print("floor replay: %d calls from %d stores read; %s; newest row %s; before %s, after %s"
-          % (len(calls), extraction.stores_read, _skipped_line(extraction.skipped), extraction.newest, base_tree,
-             tree), flush=True)
+    base_tree = Path(args.base_tree).resolve() if args.base_tree else created
+    tree = Path(args.tree).resolve() if args.tree else Path(root) / ".claude"
+    print("floor replay: %d calls from %d stores read (%s); %s; newest row %s; before %s, after %s"
+          % (len(calls), extraction.stores_read, ", ".join(extraction.read), _skipped_line(extraction.skipped),
+             extraction.newest, base_tree, tree), flush=True)
     try:
-        before, after = judge_trees([base_tree, tree], calls, args.session_evidence)
+        with run_fixture(2) as fixture:
+            before, after = judge_trees([base_tree, tree], calls, args.session_evidence, fixture)
     finally:
         if created:
-            import shutil
             shutil.rmtree(created.parent, ignore_errors=True)  # the temp folder `revision_tree` made, not only its .claude
-    report = replay_report(calls, before, after)
+    facts = normalised_facts(root, fixture=fixture)
+    report = replay_report(calls, before, after, facts)
     print(report)
     if args.json:
         Path(args.json).write_text(json.dumps({
-            "stores": [str(store) for store in stores], "base": base_sha or str(base_tree), "head": head,
+            "stores_requested": extraction.requested, "stores_scanned": extraction.read, "base": base_sha or str(base_tree), "head": head,
             "since": since_sha, "until": args.until, "newest_row": extraction.newest, "tree": str(tree),
             "calls": len(calls), "stores_read": extraction.stores_read, "skipped": extraction.skipped,
-            "normalised": list(NORMALISED),
+            "normalised": list(facts),
             "totals": replay_totals(calls, before, after),
             "changed": [{"command": row["call"].command, "cwd": row["call"].cwd,
                          "transcript": row["call"].transcript, "absent": row["absent"],
+                         "live_index": row["live_index"],
+                         "reads": read_evidence(row["old"], row["new"]),
                          "before": {"kind": row["old"].kind, "reason": row["old"].reason},
                          "after": {"kind": row["new"].kind, "reason": row["new"].reason}}
                         for row in changed_rows(calls, before, after)]},

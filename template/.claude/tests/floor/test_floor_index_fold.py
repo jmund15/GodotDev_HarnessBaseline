@@ -91,92 +91,6 @@ def test_pwd_resolves_after_cd_and_in_the_check(repo):
     assert Path(seam.commit_invocations(command, "/")[0].cwd).resolve() == repo.resolve()
 
 
-@pytest.mark.parametrize("use", ('"$W"', '"${W}"'))
-def test_a_variable_assigned_after_the_git_call_does_not_name_its_repo(repo, use):
-    """`git -C` runs before the assignment, so the shell's `-C` operand is the inherited value, not the repo."""
-    target = shlex.quote(str(repo))
-    assert seam.commit_invocations('git -C %s commit -m change; W=%s' % (use, target), "/")[0].cwd is None
-    assert Path(seam.commit_invocations('W=%s; git -C %s commit -m change' % (target, use), "/")[0].cwd).resolve() == repo.resolve()
-
-
-# `git -C` reads the same engine: an assignment in a subshell never reaches the parent, and one behind `&&`,
-# `||` or a control-flow body may be skipped, so the checkout stays unresolved.
-MIS_SCOPED_ASSIGNMENT = [
-    '{ true; W=/own/wt2; } | cat; git -C "$W" status',
-    '( true # )\nW=/own/wt2 ); git -C "$W" status',
-    '( cat <<EOF\n)\nEOF\nW=/own/wt2 ); git -C "$W" status',
-    'false && W=/own/wt2; git -C "$W" status',
-    'false && W=/own/wt2 && (true); git -C "$W" status',
-    'true || W=/own/wt2; git -C "$W" status',
-    'if false; then\nW=/own/wt2\nfi; git -C "$W" status',
-    'for i in 1; do\nW=/own/wt2\ndone; git -C "$W" status',
-    'case x in x)\nW=/own/wt2\n;; esac; git -C "$W" status',
-    'f() {\nW=/own/wt2\n}; f; git -C "$W" status',
-    'W=/own/wt2 && true & git -C "$W" status',
-    'if false; then\necho }\nW=/own/wt2\nfi; git -C "$W" status',
-    '( case x in x) W=/own/wt2 ;; esac ); git -C "$W" status',
-    # A substitution in a loop header, a case subject or a select list runs before the walk reaches the body, so it
-    # reads the values the shell holds there, never an earlier segment's.
-    'W=/own/wt2; W=$(echo /main); for f in $(git -C "$W" status); do :; done',
-    'W=/own/wt2; W=$(echo /main); case $(git -C "$W" status) in x) ;; esac',
-    'W=/own/wt2; W=$(echo /main); select f in $(git -C "$W" status); do :; done',
-]
-
-
-@pytest.mark.parametrize("command", MIS_SCOPED_ASSIGNMENT)
-def test_a_subshell_or_skipped_assignment_never_names_the_git_checkout(repo, command, monkeypatch):
-    monkeypatch.delenv("W", raising=False)
-    call = seam.git_invocations(command, str(repo))[0]
-    assert call.cwd is None, call.cwd
-
-
-# A GIT_* export reaches a commit only from the shell that runs the commit: a subshell, a background list and a
-# skipped `||` alternative hand it nothing.
-EXPORT_OUTSIDE_THE_COMMITS_SHELL = [
-    "(export GIT_INDEX_FILE=/alt.index); git commit -m x",
-    "export GIT_INDEX_FILE=/alt.index & git commit -m x",
-    "true || export GIT_INDEX_FILE=/alt.index; git commit -m x",
-]
-
-
-@pytest.mark.parametrize("command", EXPORT_OUTSIDE_THE_COMMITS_SHELL)
-def test_a_git_export_outside_the_commits_shell_never_reaches_it(repo, command, monkeypatch):
-    monkeypatch.delenv("GIT_INDEX_FILE", raising=False)
-    call = seam.git_invocations(command, str(repo))[0]
-    assert call.git_env == {}, call.git_env
-
-
-def test_an_unconditional_git_export_still_reaches_the_commit(repo, monkeypatch):
-    monkeypatch.delenv("GIT_INDEX_FILE", raising=False)
-    call = seam.git_invocations("export GIT_INDEX_FILE=/alt.index; git commit -m x", str(repo))[0]
-    assert call.git_env == {"GIT_INDEX_FILE": "/alt.index"}, call.git_env
-
-
-# A point the walk cannot read (a sourced file, an unresolved program word, an `eval` of a value, a DEBUG trap, a
-# function or loop body that may set anything) drops every value. The names the shell had exported stay unprovable
-# rather than vanishing: an absent GIT_INDEX_FILE reads as the default index, which judges content the commit never
-# had. Each row is one unknown kind the engine names.
-UNKNOWN_VALUE_POINTS = [
-    "source ./env.sh",
-    "$PE_UNSET_TOOL --check",
-    'eval "$PE_UNSET_SETUP"',
-    "trap 'echo hi' DEBUG",
-    "f() { $1; }",
-    "f() { :; }; f",
-    'for t in a b; do "$t"; done',
-]
-
-
-@pytest.mark.parametrize("unknown", UNKNOWN_VALUE_POINTS)
-def test_a_known_git_export_stays_unprovable_after_a_point_the_walk_cannot_read(repo, unknown, monkeypatch):
-    for name in ("GIT_INDEX_FILE", "PE_UNSET_TOOL", "PE_UNSET_SETUP"):
-        monkeypatch.delenv(name, raising=False)
-    command = "export GIT_INDEX_FILE=/alt.index; %s; git commit -m x" % unknown
-    call = seam.git_invocations(command, str(repo))[-1]
-    assert call.git_env["GIT_INDEX_FILE"] == walk._UNPROVABLE, call.git_env
-    assert seam.resolve_index(call.git_env, call.cwd)[0] is None
-
-
 def test_a_function_call_may_export_the_index_so_an_absolute_dash_C_commit_denies(repo):
     """A later call of a function the call defined runs a body the walk does not read there, so the index it may
     export stays unprovable; the absolute `-C` names the repository, so the commit reaches that check."""
@@ -187,35 +101,11 @@ def test_a_function_call_may_export_the_index_so_an_absolute_dash_C_commit_denie
     assert got.denied and "GIT_INDEX_FILE" in got.reason, got.reason
 
 
-def test_a_sourced_files_own_export_is_unprovable_too(repo, monkeypatch):
-    """The call cannot read a sourced file, so a GIT_* name it never exported is no more provable than one it did."""
-    monkeypatch.delenv("GIT_INDEX_FILE", raising=False)
-    call = seam.git_invocations("source ./env.sh; git commit -m x", str(repo))[-1]
-    assert call.git_env["GIT_INDEX_FILE"] == walk._UNPROVABLE, call.git_env
-
-
 def test_an_absolute_dash_C_names_its_repo_without_the_shells_directory(repo):
     """A point the walk cannot read leaves no PWD; an absolute `-C` names its repository anyway, as the shell runs
     it, so the commit guards can still read the repo it targets."""
     call = seam.commit_invocations("source ./env.sh; git -C %s commit -m x" % shlex.quote(str(repo)), "/")[0]
     assert Path(call.cwd).resolve() == repo.resolve(), call.cwd
-
-
-@pytest.mark.parametrize("command", ['cd $NOPE_X; echo $(git restore .)', 'cd $NOPE_X; git restore .',
-                                     'cd "$TEMP/nope_xyz_123"; git restore .'])
-def test_an_unknown_directory_never_reads_the_checking_process_pwd(repo, command, monkeypatch):
-    monkeypatch.delenv("NOPE_X", raising=False)
-    monkeypatch.setenv("PWD", str(repo))
-    calls = seam.git_invocations(command, str(repo))
-    assert calls and all(call.cwd is None for call in calls), [call.cwd for call in calls]
-
-
-def test_a_certain_assignment_still_names_the_git_checkout(repo):
-    target = shlex.quote(str(repo))
-    for command in ('W=%s; git -C "$W" status', 'W=%s && git -C "$W" status',
-                    'false || W=%s; git -C "$W" status',  # `false` always fails, so the alternative always runs
-                    'if true; then\nW=%s\ngit -C "$W" status\nfi', '(W=%s; git -C "$W" status)'):
-        assert Path(seam.git_invocations(command % target, "/")[0].cwd).resolve() == repo.resolve(), command
 
 
 @pytest.mark.parametrize("command", [
@@ -255,6 +145,39 @@ def test_fold_of_a_quoted_glob_uses_a_git_pathspec(repo):
 def test_commit_repeated_chdir_resolves_in_order(repo, command, expected):
     invocation = seam.commit_invocations(command, str(repo))[0]
     assert Path(invocation.cwd).resolve() == Path(walk.resolve_cd(str(repo), expected)).resolve()
+
+
+def test_a_split_dash_C_value_names_no_repository(repo):
+    """VC1: `git -C $X` passes each field of an unquoted value; the quoted form names the one directory."""
+    spaced = repo / "a b"
+    spaced.mkdir()
+    split = seam.commit_invocations('X="%s"; git -C $X commit -m x' % spaced.as_posix(), str(repo))[0]
+    assert (split.cwd, split.opaque) == (None, "chdir")
+    quoted = seam.commit_invocations('X="%s"; git -C "$X" commit -m x' % spaced.as_posix(), str(repo))[0]
+    assert Path(quoted.cwd).resolve() == spaced.resolve()
+
+
+def test_each_argument_word_reads_once_as_the_word_bash_passes(repo):
+    call = seam.git_invocations('X="a b"; git init $X {c,d} "$X" lit', str(repo))[-1]
+    assert call.read_rest == [None, None, "a b", "lit"]
+
+
+def test_git_init_exempts_the_fresh_repository_it_creates(repo, tmp_path):
+    """F9: the floor's decision is the fresh-repository exemption, not the `read_rest` list: a commit in a
+    repository this same call's `git init` creates is allowed, its quoted control too, and the same commit without
+    the init, or with an init target the walk cannot read, denies."""
+    fresh = (tmp_path / "fresh").as_posix()
+    spaced = (tmp_path / "fresh dir").as_posix()
+    assert bash('git init -q "%s" && git -C "%s" commit -m x' % (fresh, fresh), repo).kind == "allow"
+    assert bash('git init -q "%s" && git -C "%s" commit -m x' % (spaced, spaced), repo).kind == "allow"
+    assert bash('git -C "%s" commit -m x' % fresh, repo).denied
+    # The commit directory holds still and only the init argument is unread, so the deny is the init's (F12).
+    assert bash('X="%s"; git init -q $X && git -C "%s" commit -m x' % (spaced, spaced), repo).denied
+
+
+def test_a_restore_of_a_brace_expanded_path_is_judged_unreadable(repo):
+    """Bash restores each path the brace names; read as one absent literal path it would overwrite nothing."""
+    assert bash("git restore {'tracked file.txt',nope}", repo).denied
 
 
 def nested(body):

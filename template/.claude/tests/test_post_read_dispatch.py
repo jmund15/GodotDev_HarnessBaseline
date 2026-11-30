@@ -191,6 +191,75 @@ def main():
     check("a relative harness Read in the call's checkout meets that checkout's held skill (no notice)",
           r.returncode == 0 and "Harness file" not in (r.stdout or ""), r.stdout[:300] + r.stderr[:200])
 
+    # 2c. One bounded join: the client cuts one value at HOOK_TEXT_CAP, so a member appended after an emitting
+    # member can never cut a unit that member already recorded as delivered.
+    import post_read_dispatch
+    from _hook_parts import HOOK_TEXT_CAP, merged_size
+    reaper_text = "[reaper] reaped pid 1"
+    room = HOOK_TEXT_CAP - merged_size([reaper_text])
+    unit = "U" * (room - 3) + "END"
+    stdout, stderr = post_read_dispatch.render([("reaper", reaper_text), ("skill_load_marker", unit),
+                                                ("harness_read_notice", "Harness file notice. " * 20)])
+    sent = json.loads(stdout)["hookSpecificOutput"]["additionalContext"]
+    check("a unit sized to exactly HOOK_TEXT_CAP - merged_size behind a reaper line arrives whole",
+          sent.endswith("U" * 10 + "END") and len(sent) == HOOK_TEXT_CAP, "%d" % len(sent))
+    check("a member appended after the emitting member drops whole and the fault names it",
+          "Harness file notice" not in sent and "harness_read_notice" in stderr, stderr[:200])
+    stdout, stderr = post_read_dispatch.render([("reaper", reaper_text), ("harness_read_notice", "short note")])
+    check("contexts that fit are joined by a blank line with no fault",
+          json.loads(stdout)["hookSpecificOutput"]["additionalContext"] == reaper_text + "\n\nshort note"
+          and stderr == "")
+    check("no context prints nothing", post_read_dispatch.render([]) == ("", ""))
+
+    # 3b. The reach member answers only a Read, reads the declarations once per Read, and a fault in it is one
+    # advisory line, never a failure. In-process: a planted checkout and state directory, so no real state is written.
+    import uuid
+    import _reach
+    import _reach_plant
+    plant = _reach_plant.Plant()
+    plant.use()
+    check("a non-Read tool draws no reach text",
+          post_read_dispatch.read_reach({"tool_name": "Grep", "session_id": "prd00040", "tool_input": {}}, 0) == ("", (), ""))
+    inside = plant.payload("Read", {"file_path": plant.path(".claude/rules/planted_rule.md")},
+                           tool_response={"content": "x"})
+    outside = plant.payload("Read", {"file_path": os.path.join(tmp, "elsewhere.txt")}, tool_response={"content": "x"})
+    report = plant.payload("Read", {"file_path": plant.write(".claude/scratch/main_check/r1/report.md", "report")},
+                           tool_response={"content": "x"})
+    calls = []
+    real_declared = _reach.declared
+    _reach.declared = lambda root: calls.append(root) or real_declared(root)
+    try:
+        post_read_dispatch.read_reach(inside, 0)
+        inside_calls, calls[:] = len(calls), []
+        post_read_dispatch.read_reach(report, 0)
+        report_calls, calls[:] = len(calls), []
+        post_read_dispatch.read_reach(outside, 0)
+        outside_calls = len(calls)
+    finally:
+        _reach.declared = real_declared
+    check("a Read inside the checkout reads the declarations once", inside_calls == 1, str(inside_calls))
+    check("a Read of a harness-written artifact reads them once for both of its key kinds, path and read",
+          report_calls == 1, str(report_calls))
+    check("a Read outside the checkout that names no artifact reads none", outside_calls == 0, str(outside_calls))
+    real_units = _reach.units_for
+
+    def planted_fault(*args, **kwargs):
+        raise RuntimeError("planted reach fault")
+    _reach.units_for = planted_fault
+    try:
+        first = post_read_dispatch.read_reach(inside, 0)
+        other_payload = dict(inside, session_id=str(uuid.uuid4()))
+    finally:
+        _reach.units_for = real_units
+    check("a fault in the reach member is one data line naming the cause, delivered nothing, and the Read is allowed",
+          first[0] == "" and first[2].startswith("[reach]") and "RuntimeError" in first[2] and "_reach.py" in first[2],
+          repr(first))
+    told, _err = post_read_dispatch.render([], [first[2]], inside)
+    again, _err = post_read_dispatch.render([], [first[2]], inside)
+    other, _err = post_read_dispatch.render([], [first[2]], other_payload)
+    check("the dispatcher's join tells the fault line once per window", "[reach]" in told and again == "", again)
+    check("another session is told again", "[reach]" in other, other)
+
     # 3. Malformed payload: the dispatcher fails open.
     r = run("{not json", env)
     check("malformed payload exits 0 with an empty or valid hook payload",

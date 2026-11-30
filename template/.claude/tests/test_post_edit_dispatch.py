@@ -112,14 +112,14 @@ def registration_cases():
         settings = json.load(fh)
     commands = []
     for group in settings["hooks"]["PostToolUse"]:
-        if group.get("matcher") != "Write|Edit":
+        if group.get("matcher") != "Write|Edit|Bash|Workflow":
             continue
-        commands.extend(h.get("command", "") for h in group.get("hooks", []))
-    yield ("settings.json registers post_edit_dispatch.py for Write|Edit",
+        commands.extend(h.get("command", "") for h in group.get("hooks", []) if not h.get("if"))
+    yield ("settings.json registers post_edit_dispatch.py for Write|Edit, every Bash call (a shell write) and Workflow",
            any("post_edit_dispatch.py" in c for c in commands))
     yield ("no consolidated sub-hook keeps its own Write|Edit registration",
            not any(name + ".py" in c for c in commands for name in SUBHOOKS))
-    yield ("the Write|Edit PostToolUse surface is exactly one command", len(commands) == 1)
+    yield ("the Write|Edit|Bash|Workflow PostToolUse surface is exactly one command", len(commands) == 1)
 
 
 def main():
@@ -257,8 +257,33 @@ def main():
     huge = ("huge_advisory", lambda payload: {"context": "x" * 1_000_000})
     rc, out, err = module.dispatch(payload, chain=(noisy, huge))
     cases.append(("E8: an oversized late context is bounded without losing prior warnings",
-                  "advisory-from-noisy" in context(out) and len(out) < 100_000
-                  and "huge_advisory" in err and "truncated" in err))
+                  "advisory-from-noisy" in context(out) and len(out) < 100_000 and "huge_advisory" in err))
+
+    # --- one bounded join: the client cuts one value at HOOK_TEXT_CAP, so the dispatcher never sends more ---
+    from _hook_parts import HOOK_TEXT_CAP, merged_size
+    unit = ("emitter", lambda payload: {"context": "U" * 9_000 + "\nEND-OF-UNIT"})
+    late = ("late", lambda payload: {"context": "late advisory " * 150})
+    rc, out, err = module.dispatch(payload, chain=(unit, late))
+    got = context(out)
+    cases.append(("a 9,000-character context arrives whole (no per-member cut below the cap)",
+                  got.endswith("END-OF-UNIT") and len(got) == 9_000 + len("\nEND-OF-UNIT")))
+    cases.append(("a trailing context that would pass the cap drops whole and the fault names its hook",
+                  "late advisory" not in got and len(got) <= HOOK_TEXT_CAP and "late" in err))
+    reaper_line = ("reaper", lambda payload: {"context": "[reaper] reaped pid 1"})
+    room = HOOK_TEXT_CAP - merged_size(["[reaper] reaped pid 1"])
+    exact = ("emitter", lambda payload: {"context": "E" * (room - 3) + "END"})
+    rc, out, err = module.dispatch(payload, chain=(reaper_line, exact))
+    got = context(out)
+    cases.append(("a unit sized to exactly HOOK_TEXT_CAP - merged_size behind a reaper line arrives whole",
+                  got.endswith("E" * 10 + "END") and len(got) == HOOK_TEXT_CAP and err == ""))
+    lines = ("lines", lambda payload: {"context": "".join("line %05d of an oversized advisory\n" % i
+                                                       for i in range(2_000))})
+    rc, out, err = module.dispatch(payload, chain=(lines,))
+    got = context(out)
+    cases.append(("one oversized first context is cut at whole lines to the cap, with a fault note",
+                  0 < len(got) <= HOOK_TEXT_CAP and got.endswith("\n") and got.splitlines()[-1].startswith("line ")
+                  and all(len(line) == len("line 00000 of an oversized advisory") for line in got.splitlines())
+                  and "lines" in err))
 
     failures = [label for label, ok in cases if not ok]
     for label, ok in cases:

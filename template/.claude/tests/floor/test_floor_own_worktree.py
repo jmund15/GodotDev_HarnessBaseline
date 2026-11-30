@@ -273,7 +273,8 @@ def test_loop_with_echo_between_adds_counts_every_iteration(own):
                'echo ok-$n; done; git worktree list' % own.root.as_posix())
     assert set(named(_unrolled_loops(command))) == {wt / "mine", wt / "mine2"}
     # A `;`-joined list runs every add; only a command that can end the shell before one takes it out.
-    for between, want in (("exit 1", [wt / "mine"]),
+    # `exit 0` ends every run after the first add with success; an `exit 1` would leave the call no success outcome.
+    for between, want in (("exit 0", [wt / "mine"]),
                           # `cd ..` moves the add's own directory, but only a `cd` after a command the value walk
                           # models exactly stays certain: the earlier add is not one, so the second is not named.
                           ("cd ..", [wt / "mine"]),
@@ -513,17 +514,29 @@ def test_first_add_with_visible_errors_owns_whatever_follows(own, command, outpu
     ("{add}; true", "error: could not lock config file"),
     ("{add} 2>/dev/null; true", ""), ("{add} 2>&1 | grep -v fatal; true", ""), ("{add} 2>&1 | head -1; true", ""),
     ("cd elsewhere; {add} 2>&1 | tail -1; true", ""), ("exit 0; {add}", ""),
+    # F4: a silent failure before the `&&` skips the add, and the later `; true` still exits 0 with clean text.
+    ("git grep -q x && {add} 2>&1 | tail -1; true", ""),
 ])
 def test_failed_or_hidden_add_output_is_not_ours(own, command, output):
     assert own.blocked([own.created_row(command.format(add=ADD)), own.result_row(output)])
 
 
-def test_a_substitution_anywhere_in_the_call_leaves_the_cd_before_the_add_uncertain(own):
-    """A substitution body the walk does not trust (here `git rev-parse`) may have removed the directory a `cd` names,
-    wherever it stands in the call, so the add's directory is unknown and the add proves no ownership."""
-    row = own.created_row("cd {root}; H=$(git rev-parse --short HEAD); git grep -n x; {add} 2>&1 | tail -1".format(
+def test_a_substitution_before_the_add_leaves_the_later_directory_unknown(own):
+    """A substitution body the walk does not trust (here `tar`, a program no grammar row models) may have replaced the
+    directory the shell stands in, so the add's relative target is read from a directory no run proves and the add
+    proves no ownership."""
+    row = own.created_row("cd {root}; H=$(tar -tf a.tar); git grep -n x; {add} 2>&1 | tail -1".format(
         add=ADD, root=own.root.as_posix()))
     assert own.blocked([row, own.result_row("")])
+
+
+def test_a_git_read_in_a_substitution_before_the_add_keeps_the_later_directory(own):
+    """round 7 F1: the walk of a call that already ran holds no environment baseline, so a body the grammar proves
+    writes nothing (`git rev-parse`) keeps the shell's directory there as it does in a live call (VC47), and the add's
+    relative target proves ownership."""
+    row = own.created_row("cd {root}; H=$(git rev-parse --short HEAD); git grep -n x; {add} 2>&1 | tail -1".format(
+        add=ADD, root=own.root.as_posix()))
+    assert not own.blocked([row, own.result_row("")])
 
 
 def test_a_later_or_turns_a_pre_add_failure_into_success(own):
@@ -533,12 +546,8 @@ def test_a_later_or_turns_a_pre_add_failure_into_success(own):
 
 
 def test_a_prefixed_shell_end_before_the_add_takes_it_out(own):
-    """The program reader steps past `builtin`/`command` and `NAME=value`, as the shell does: `builtin exec` ends the
-    shell, so the add runs on no path that reaches a later result."""
-    from _shell_lex import parse, simples
-    import _own_worktree as ow
-    assert [ow._program(simple) for simple in simples(parse("builtin exit 0; X=1 exec true; command return").tree)] == [
-        "exit", "exec", "return"]
+    """A prefixed `builtin exec` ends the shell (`_shell_walk.classify` reads it as outcome `none`), so the add runs
+    on no path that reaches a later result."""
     row = own.created_row("builtin exec true; {add}; true".format(add=ADD))
     assert own.blocked([row, own.result_row("")])
 
@@ -550,11 +559,53 @@ def test_errexit_before_the_add_clears_the_failing_path_reading(own):
     assert own.blocked([row, own.result_row("Exit code 1", is_error=True)])
 
 
+def test_a_redirect_only_exec_does_not_end_the_shell_before_the_add(own):
+    """VC15: `exec 2>&1` runs the next command, so the add's success-path reading stands."""
+    row = own.created_row("exec 2>&1; {add} 2>&1 | tail -1".format(add=ADD))
+    assert not own.blocked([row, own.result_row("")])
+
+
+def test_a_subshells_set_e_does_not_clear_the_failing_path_reading(own):
+    """VC15: a subshell's options die with it, so `( set -e )` leaves the add on every failing path."""
+    row = own.created_row("( set -e ); false; {add} 2>&1 | tail -1".format(add=ADD))
+    assert not own.blocked([row, own.result_row("Exit code 1", is_error=True)])
+
+
+@pytest.mark.parametrize("command", ["(exit 0); {add} 2>&1 | tail -1", "(exit 0) && {add} 2>&1 | tail -1",
+                                     "(exit 1); {add} 2>&1 | tail -1", "(false; exit) ; {add} 2>&1 | tail -1"])
+def test_a_child_shells_exit_ends_the_child_and_keeps_the_ownership_proof(own, command):
+    """F4: an `exit` in a `( )` group ends that child, and the parent sees its status (§4.4), so the add still runs
+    on every path of the call and its clean result proves it."""
+    row = own.created_row(command.format(add=ADD))
+    assert not own.blocked([row, own.result_row("")])
+
+
+def test_a_child_shells_failing_exit_under_errexit_ends_the_call_on_the_failure_path(own):
+    """F4's other side: with errexit on in the parent, a child that exits 1 fails the group and ends the call, so a
+    failed result does not prove the add ran."""
+    row = own.created_row("set -e; (exit 1); {add} 2>&1 | tail -1".format(add=ADD))
+    assert own.blocked([row, own.result_row("Exit code 1", is_error=True)])
+
+
+def test_a_literal_evals_set_e_clears_the_failing_path_reading(own):
+    """VC15: a `set -e` inside a literal `eval` runs in this shell, so a failed result proves nothing."""
+    row = own.created_row("eval 'set -e'; false; {add} 2>&1 | tail -1".format(add=ADD))
+    assert own.blocked([row, own.result_row("Exit code 1", is_error=True)])
+
+
+def test_an_unread_point_before_the_add_leaves_errexit_possibly_on(own, create_tools):
+    """VC15: code the walk cannot read may turn errexit on, so a failed result proves nothing."""
+    command = fill("source f; " + SINGLE, root=own.root.as_posix(), name="mine")
+    rows = [own.created_row(command), own.result_row("Exit code 1", is_error=True)]
+    assert own.blocked(rows)
+
+
 OTHER_ADD = "git worktree add -q -b other .claude/worktrees/other HEAD"
 
 
 @pytest.mark.parametrize("command,output,blocked", [
-    ("{other} && {add}; git worktree list", "", False), ("{other}; {add}", "", False),
+    # F4: `{other}` failing skips the add and `git worktree list` still exits 0, so a success path never ran it.
+    ("{other} && {add}; git worktree list", "", True), ("{other}; {add}", "", False),
     ("cd {root} && {other} && {add} 2>&1 | tail -1", "", False),
     ("{other} && {add}; git worktree list", "fatal: '.claude/worktrees/other' already exists", True),
     ("{other} && {add} 2>/dev/null; true", "", True),
@@ -644,6 +695,26 @@ def test_loop_with_a_failure_line_or_foreign_timestamp_stays_unproven(own):
 def _variable_rows(own, command):
     """The creation row for `command` with `{root}` filled in, and its result, carrying the fixture's timestamps."""
     return [own.created_row(command.format(root=own.root.as_posix())), own.result_row("")]
+
+
+def test_an_errexit_failure_before_the_add_clears_the_failed_result_reading(own):
+    """F5: with `set -e`, a failing command before the add ends the shell, so a failed result does not prove the add
+    ran; a later `set +e` lowers the flag at the add but cannot restore the path it skipped. Without errexit an
+    earlier `false` skips nothing, so the same failed result still proves the add."""
+    add = "git worktree add -q -b fx .claude/worktrees/mine HEAD 2>&1 | tail -1"
+    errexit = 'set -e; false; set +e; %s' % add
+    control = "false; %s" % add
+    got = own.result_row("Exit code 1", is_error=True)
+    with same_state():
+        assert own.blocked([own.created_row(errexit), got]), "errexit ended the shell before the add"
+        assert not own.blocked([own.created_row(control), got])
+
+
+def test_an_ordinary_add_reads_its_arguments_at_the_parsed_point(own):
+    """F7/F12: the ordinary add path reads its target through the shared word reader with no text rewrite before it,
+    and the ownership decision credits the variable target it names: the probe passes on the fixture's transcript."""
+    command = 'P="{root}"; git worktree add $P/.claude/worktrees/mine HEAD'
+    assert own.code(PROBE, _variable_rows(own, command)) == 0
 
 
 def test_a_variable_path_loop_add_proves_ownership(own):
@@ -883,8 +954,15 @@ def _names(command, root):
     pytest.param("exit 1; " + SINGLE, [], id="exit before"),
     # A later `||` turns a pre-add failure into a clean success, so the create's clean text proves nothing: the
     # visible reading is the only one this shape offers and it is not sound.
-    pytest.param(SINGLE + " || true", [], id="a masked exit: a `||` can hide a skipped create"),
+    pytest.param(SINGLE.replace('cd "<root>"', 'cd "<root>/gone"') + " || true", [],
+                 id="a masked exit: a `||` can hide a skipped create"),
+    # F4: the walk proves the `cd` to an existing directory cannot fail, so every run reaches the create.
+    pytest.param(SINGLE + " || true", ["mine"], id="a `||` after a create no earlier failure can skip"),
     pytest.param(SINGLE.replace("--from main", "--from $BASE"), [], id="expansion"),
+    # F7: a create tool's arguments are read as the shell passes them, so a quoted tool path and name still name it.
+    pytest.param(SINGLE.replace("python3 .claude/tools/example_lane_tool.py create <name>",
+                                'python3 ".claude/tools/example_lane_tool.py" create "<name>"'),
+                 ["mine"], id="quoted tool and name"),
     pytest.param(SINGLE + " --import 2>&1 | tail -6 | cut -c1-250", ["mine"],
                  id="tail then a cut from column 1: every line start, and so any fatal:, stays visible"),
     pytest.param(SINGLE + " 2>&1 | cut -c5-80", [], id="a cut past column 1 can hide fatal:"),

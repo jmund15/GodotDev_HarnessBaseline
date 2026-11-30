@@ -56,6 +56,8 @@ Every drive runs these stages in order. Each hands over what its **Complete when
 
 Each entry command states the sizing in its first report, before Ground runs: each stage's planned depth with one reason, read from the work's facts (reach, whether the design is settled, what will show it works, size, the rigor in force; `execution_depth.md` §Fields), with `triage.py lookup`'s derived reach and oracle beside it; a sizing below a derived value says why. The floors stay: `/design_drive`'s existing-doc check and design-lock, and plan check for a plan holding a decision no reviewer has seen. A stage whose return changes a later stage's depth re-sizes it, and the next report says so.
 
+**Plan drafts.** Dispatch the plan draft to an architect-tier arm in a multi-Part chain, or when the session model sits above the architect tier on the ladder. A standalone Part on an architect-tier session drafts inline: dispatching your own tier is round-trip overhead with no gain at matched effort. At elevated session effort, dispatch the converged chunk at the ladder's tight-spec cell, own tier included, with its runs (`orchestration` §11), and keep review in-session. A thin design surface is the drive's halt rule H1, never grounds for a stronger author. Choose the architect effort from the ladder for the unresolved design load, state the input fact, and dispatch it through `/delegate` at the resolved model and effort. The pointer brief holds the design-section anchors, the exploration dossier path, memory constraints and the plan-file format, because over a chain the driving session's context is the binding constraint and the arm reads sources in its own.
+
 ## After each stage
 
 Read each stage's return against its Complete-when line, as `orchestration` reference `integration.md` §When it returns says, and take the next step it names.
@@ -84,7 +86,7 @@ that patch as its resume point. A red test left in the tree fails every other se
   whose Complete-when line owed the premise (§Leaks). Examples: `/plan_part`
   macro drift, a plan-named file or type that is missing, a depended-on deliverable that is present but behaves wrong,
   a needed decision the plan lacks. A claim that confirms the plan does not halt. Residual design ambiguity found
-  mid-drive is a kick-back signal, never grounds for an effort raise (session effort: `orchestration` reference `drive_dispatch.md` *Plan drafts*).
+  mid-drive is a kick-back signal, never grounds for an effort raise (session effort: §Sizing *Plan drafts*).
 - **H2: scope cannot be bounded.** The file list cannot be bounded at plan time, or execution finds the work
   materially larger. Growth alone re-plans the milestones. Scope found mid-run to fail the Size litmus (a milestone
   that cannot be planned until earlier work lands) is a failed triage premise: it halts and proposes promotion;

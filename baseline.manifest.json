@@ -1742,6 +1742,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/hooks/_git_options.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/hooks/_git_run.py",
       "layer": "pure",
       "sync": "auto"
@@ -1768,6 +1773,11 @@
     },
     {
       "path": ".claude/hooks/_job_prompt.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/hooks/_keyed_cache.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -1813,6 +1823,21 @@
     },
     {
       "path": ".claude/hooks/_push_range.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/hooks/_reach.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/hooks/_reach_artifact.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/hooks/_reach_unit.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -2139,6 +2164,16 @@
     {
       "path": ".claude/hooks/provisional_totality_guard.py",
       "layer": "godot",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/hooks/reach_carry.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/hooks/reach_observer.py",
+      "layer": "pure",
       "sync": "auto"
     },
     {
@@ -3232,6 +3267,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/skills/instruction_quality/reference/layers.md",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/skills/instruction_quality/reference/orchestration.md",
       "layer": "pure",
       "sync": "auto"
@@ -3242,7 +3282,17 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/skills/instruction_quality/reference/reach_declarations.md",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/skills/instruction_quality/reference/skills_and_commands.md",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/skills/instruction_quality/reference/splitting_a_body.md",
       "layer": "pure",
       "sync": "auto"
     },
@@ -3752,6 +3802,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/_reach_plant.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/_registry_ids.js",
       "layer": "pure",
       "sync": "auto"
@@ -4072,6 +4127,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/fixtures/fast_path_corpus.jsonl",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/fixtures/finding_id_vectors.json",
       "layer": "coding",
       "sync": "auto"
@@ -4113,6 +4173,21 @@
     },
     {
       "path": ".claude/tests/fixtures/guard_denials/denials.jsonl",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/fixtures/hook_cap_probe/a1-cap.stream",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/fixtures/hook_cap_probe/cap12000.out.txt",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/fixtures/hook_cap_probe/cap9000.out.txt",
       "layer": "pure",
       "sync": "auto"
     },
@@ -4303,6 +4378,56 @@
     },
     {
       "path": ".claude/tests/fixtures/pricing/wfspend/subagents/workflows/wf_7bb35523-cf4/agent-aa654b8b7a22d05e3.meta.json",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/fixtures/reach_census/denies_classifier_only.jsonl",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/fixtures/reach_census/denies_clean.jsonl",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/fixtures/reach_census/denies_edit_only.jsonl",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/fixtures/reach_census/denies_main.jsonl",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/fixtures/reach_census/denies_sub.jsonl",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/fixtures/reach_census/edit_reads.jsonl",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/fixtures/reach_census/precursors.jsonl",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/fixtures/reach_census/reach_log.jsonl",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/fixtures/reach_census/reach_report.jsonl",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/fixtures/reach_census/windows.jsonl",
       "layer": "pure",
       "sync": "auto"
     },
@@ -4623,6 +4748,11 @@
     },
     {
       "path": ".claude/tests/floor/test_floor_kill.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/floor/test_floor_main_parity.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -5492,6 +5622,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_floor_time.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_fold_check.py",
       "layer": "pure",
       "sync": "auto"
@@ -5603,6 +5738,11 @@
     },
     {
       "path": ".claude/tests/test_git_optional_locks.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_git_options.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -5822,6 +5962,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_hook_cap_probe.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_hook_detach_console.py",
       "layer": "pure",
       "sync": "auto"
@@ -5873,6 +6018,11 @@
     },
     {
       "path": ".claude/tests/test_kernel_pool.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_keyed_cache.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -6427,6 +6577,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_post_edit_dispatch_bash_fast_path.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_post_read_dispatch.py",
       "layer": "pure",
       "sync": "auto"
@@ -6608,6 +6763,31 @@
     },
     {
       "path": ".claude/tests/test_quota_fit.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_reach_carry.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_reach_census.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_reach_injection.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_reach_instruction_quality.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_reach_observer.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -7038,6 +7218,11 @@
     },
     {
       "path": ".claude/tests/test_shell_walk.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_shell_writes.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -7972,6 +8157,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tools/_logins.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tools/_supervised_launch.py",
       "layer": "pure",
       "sync": "auto"
@@ -8132,6 +8322,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tools/floor_time.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tools/fold_check.py",
       "layer": "pure",
       "sync": "auto"
@@ -8178,6 +8373,11 @@
     },
     {
       "path": ".claude/tools/guard_text.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tools/hook_cap_probe.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -8358,6 +8558,11 @@
     },
     {
       "path": ".claude/tools/quota_fit.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tools/reach_census.py",
       "layer": "pure",
       "sync": "auto"
     },

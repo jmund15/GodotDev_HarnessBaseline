@@ -60,6 +60,16 @@ def test_a_machine_below_the_tier_cannot_select_local_rows(mr, tmp_path, monkeyp
     assert local_ids and not any(mr.model_available(i, data) for i in local_ids)
 
 
+def test_a_recorded_unavailable_reason_survives_the_gate(mr, tmp_path, monkeypatch):
+    _profile(tmp_path, monkeypatch, "none")
+    path = _registry(tmp_path)
+    real = json.loads(path.read_text(encoding="utf-8"))
+    real["transports"]["local"]["status"] = {"state": "unavailable", "reason": "owner: server rebuilding"}
+    path.write_text(json.dumps(real), encoding="utf-8")
+    status = mr.transport_status("local", mr.load(path))
+    assert status["state"] == "unavailable" and status["reason"] == "owner: server rebuilding"
+
+
 def test_a_full_machine_keeps_local_rows(mr, tmp_path, monkeypatch):
     _profile(tmp_path, monkeypatch, "full")
     data = mr.load(_registry(tmp_path))
@@ -85,5 +95,6 @@ def test_an_unknown_tier_value_is_a_registry_error(mr, tmp_path, monkeypatch):
 
 
 def test_the_live_registry_gates_the_local_transport(mr):
+    import workstation_profile
     real = json.loads((HERE.parent / "reference" / "external_models.json").read_text(encoding="utf-8"))
-    assert real["transports"]["local"].get("localTier") == "full"
+    assert real["transports"]["local"].get("localTier") in workstation_profile.TIERS[:-1]

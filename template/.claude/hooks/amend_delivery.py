@@ -39,8 +39,12 @@ HEAD_LINES = 50
 # Opens the record a Workflow harness puts before the computed task when the session's user request triggered the run:
 # the session's own words, never the job's brief, so it is not the job's prompt record.
 RELAY_HEAD = "[Workflow harness — user request]"
-# The client's cap on hook text it injects (additionalContext, stdout); past it the client shows a 2,000-character
-# preview and a saved-file path instead (code.claude.com/docs/en/hooks; observed on a 12,030-character amendment).
+# The client's cap on one hook command's text, in characters of the decoded context (additionalContext, or bare
+# SessionStart stdout); past it the client shows a 2,000-character preview and a saved-file path instead. Measured
+# at PreToolUse, PostToolUse and SessionStart: 10,000 characters arrive whole and 10,001 do not, and the cap counts
+# neither UTF-8 bytes nor the stdout document (`work/overhaul/reference-reach-s0-probe.md`; `tools/hook_cap_probe.py`
+# reruns it). Each registered command meets the cap on its own. The number is this constant's alone: every other
+# file names `HOOK_TEXT_CAP`.
 HOOK_TEXT_CAP = 10_000
 # Opens a blocked stop's reason. `tools/dispatch_result.py` `answered_after_report` reads it: the reply after it is the
 # job's full report, re-issued as the reason asks, not a trailing answer.

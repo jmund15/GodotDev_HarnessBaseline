@@ -44,6 +44,7 @@ import json
 import os
 import re
 import subprocess
+from collections import namedtuple
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,38 +54,38 @@ if _HOOKS_DIR not in sys.path:
     sys.path.insert(0, _HOOKS_DIR)
 from _shell_lex import (OPAQUE_WRAPPERS, POWERSHELLS, SHELLS, PowerShellText, base, cmd_switches, command_index,  # noqa: E402
                         command_words, executable_spans, executable_text, lex, options, ps_param, simples, walk)
-from _delete_rule import (ANY_SESSION_ID, empty_leftover, holds_only_ignored_output,  # noqa: E402
+from _delete_rule import (ANY_SESSION_ID, _UNSAFE_PATH_CHARS, empty_leftover, holds_only_ignored_output,  # noqa: E402
                           is_regenerable_clone, is_plant_exhaust, is_proof_plant, is_retired_worktree,
                           names_ignored_output, project_data, regenerable_segments, worktree_unstored)
 from _own_worktree import session_created_worktree  # noqa: E402
 import _git_commit  # noqa: E402
 if _git_commit.lex is None:
     raise ImportError("_shell_lex failed to import: %s" % _git_commit.LEXER_ERROR)
-from _shell_walk import literal_values, expand_literal, resolve_cd  # noqa: E402
-from _git_commit import (git_invocations, run_git, resolve_index, in_project, parse_commit_args, _pathspec_file,
-                         commit_options, GLOBAL_FLAGS_WITH_VALUE)
+from _shell_walk import (GLOB, expand_literal, literal_values, literal_word, resolve_cd, resolve_path,  # noqa: E402
+                         _git_env_at, _head, _UNPROVABLE, changed_environment, command_environment,
+                         moves_configuration)
+from _git_commit import (common_dir, git_invocations, run_git, resolve_index, in_project, parse_commit_args,
+                         _pathspec_file, commit_options, canonical_path)
+from _git_options import GIT_OPTIONS, leading  # noqa: E402
 from _commit_scope import (publication, publishes_index, stage_record_base, stage_record_path,  # noqa: E402
                            writes_index)
 from _git_commit import bypass_declared, ref_names_created, ref_resolves, refs_created, unexpanded_hint  # noqa: E402
 from _checkout_root import worktree_chain  # noqa: E402
+from _shell_writes import _PROGRAMS, _RECURSIVE, git_config_form  # noqa: E402
 import _git_run  # noqa: E402
 from _transcript_calls import Call, Result, session_events  # noqa: E402
 
 
+def _rm(args):
+    """`rm`'s options through its one table (`_shell_writes._PROGRAMS`): a typed prefix, `--recursive` as `-r`, and
+    every word after `--` an operand."""
+    return options(args, *_PROGRAMS["rm"])
+
+
 def _forces_removal(args: list[str]) -> bool:
-    """True when a flag stops the delete reporting an absent operand, so deleting nothing exits 0
-    (`rm -f`, `-rf`, `-fr`, `--force`). Only then does `true` stand in for the segment."""
-    return any(a.lower() == '--force' or (re.fullmatch(r'-[A-Za-z]+', a) and 'f' in a.lower())
-               for a in args)
-
-
-# GNU rm's long options, so a typed prefix (`--rec`) resolves as rm resolves it.
-_RM_LONG = ("force", "interactive", "one-file-system", "no-preserve-root", "preserve-root", "recursive", "dir",
-            "verbose", "help", "version")
-
-
-def _rm_flags(args):
-    return options(args, long=_RM_LONG).flags
+    """True when `-f` or `--force` stops the delete reporting an absent operand, so deleting nothing exits 0. Only
+    then does `true` stand in for the segment."""
+    return bool(_rm(args).flags & {"f", "force"})
 
 
 def _cmd_tree(args):
@@ -109,20 +110,25 @@ class Delete:
     judged: tuple = ()
     absent_ok: object = None
     tree: bool = True
-    operands: object = None   # `operands(args)` -> the targets among the words after the name; None: every non-dash word
+    operands: object = None   # `operands(args)` -> indices of the targets among the words after the name; None: every non-dash word
+
+    def targets(self, args):
+        """The indices of the words after the name that this delete removes."""
+        return self.operands(args) if self.operands else [i for i, word in enumerate(args) if not word.startswith("-")]
 
 
 def _find_roots(args):
-    """The start paths of a `find` call: the words after any leading `-H`/`-L`/`-P` up to the first expression word
-    (`-name`, `(`, `!`). None named means find starts at `.`, which no row judges, so the delete is denied."""
+    """The indices of a `find` call's start paths: the words after any leading `-H`/`-L`/`-P` up to the first
+    expression word (`-name`, `(`, `!`). None named means find starts at `.`, which no row judges, so the delete is
+    denied. An index names its source word, so no two equal spellings can trade places (F1)."""
     i = 0
     while i < len(args) and args[i] in ("-H", "-L", "-P"):
         i += 1
     roots = []
-    for word in args[i:]:
-        if word.startswith(("-", "(", "!", "\\(")):
+    for index in range(i, len(args)):
+        if args[index].startswith(("-", "(", "!", "\\(")):
             break
-        roots.append(word)
+        roots.append(index)
     return roots
 
 
@@ -135,12 +141,11 @@ DELETES = (
     Delete("rmdir", ("rmdir",), _cmd_tree, "BLOCKED: Dangerous recursive directory removal (rmdir /s)"),
     Delete("format", ("format",), lambda args: any(re.match(r"[A-Za-z]:", a) for a in args),
            "BLOCKED: Format drive command detected", tree=False),
-    Delete("rm", ("rm",), lambda args: bool(_rm_flags(args) & {"r", "R"}),
-           "BLOCKED: Dangerous recursive delete (rm -r / -R / -rf)", judged=("rm",), absent_ok=_forces_removal),
+    Delete("rm", ("rm",), lambda args: bool(_rm(args).flags & _RECURSIVE["rm"]),
+           "BLOCKED: Dangerous recursive delete (rm -r / -R / -rf)", judged=("rm",), absent_ok=_forces_removal,
+           operands=lambda args: _rm(args).operand_at),
     Delete("find", ("find",), lambda args: "-delete" in args,
            "BLOCKED: Dangerous recursive delete (find -delete)", judged=("find",), operands=_find_roots),
-    Delete("rm-long", ("rm",), lambda args: "recursive" in _rm_flags(args),
-           "BLOCKED: Dangerous recursive delete (rm --recursive)", judged=("rm",), absent_ok=_forces_removal),
     # PowerShell's names for Remove-Item; `-Recurse` may be spelled by any prefix (`-r`), as PowerShell binds it.
     Delete("remove-item", ("remove-item", "ri", "del", "erase", "rd", "rmdir", "rm"),
            lambda args: any(ps_param(a, "recurse") for a in args),
@@ -153,10 +158,7 @@ def _git_subcommand(words, k):
     """True when `words[k]` is the subcommand of a git call in the same segment (`git -C x rm`)."""
     for j in range(k - 1, -1, -1):
         if base(words[j]) == "git":
-            i = j + 1
-            while i < k and words[i].startswith("-"):
-                i += 2 if words[i] in GLOBAL_FLAGS_WITH_VALUE else 1
-            return i == k
+            return j + 1 + leading(words[j + 1:])[1] == k
     return False
 
 
@@ -192,9 +194,7 @@ def _read_as_data(words, k, piped=False):
         return False
     name = base(words[i])
     if name == "git":
-        j = i + 1
-        while j < k and words[j].startswith("-"):
-            j += 2 if words[j] in GLOBAL_FLAGS_WITH_VALUE else 1
+        j = i + 1 + leading(words[i + 1:])[1]
         return j < k and words[j] in _GIT_READERS
     return name in _DATA_READERS
 
@@ -210,14 +210,42 @@ def _delete_row(words, k, piped=False):
     return None if row is None or _git_subcommand(words, k) or _read_as_data(words, k, piped) else row
 
 
-def _deletes(command):
-    """[(row, depth, segment, index)] for each delete in `command` and every body it runs (`_shell_lex.walk`)."""
+# A word's reading can differ from its spelling only through an expansion, a command substitution or a `~`; a
+# command holding none reads the same either way, so candidate discovery skips the walk there (F1/F20).
+_RESOLVED_MARKERS = ("$", "`", "~")
+
+
+def _views(command, cwd):
+    """[(segments, depth, values)] for `command` and every body it runs: `values` is the walk over the text the
+    segments belong to, built only where a word could read differently from its spelling, else None (every
+    spelling is its reading). One walk serves candidate discovery and the readers that follow it (F20). The walk
+    reads the environment and the filesystem, so it lives one payload: the per-dispatch memo `pre_bash_dispatch`
+    holds (`_git_commit.cached`), never the process (F7/F17)."""
+    return _git_commit.cached(("views", type(command).__name__, command, cwd or ""), lambda: tuple(
+        (segments, depth, literal_values(text, cwd or _project_root())
+         if any(marker in text for marker in _RESOLVED_MARKERS) else None)
+        for _kind, text, segments, depth in walk(command)))
+
+
+def _readings(seg, values):
+    """Each word of `seg` as the one word bash passes where the walk reads it, else its spelling: a program word
+    that stays unread keeps today's verdict (F1/F20)."""
+    if values is None:
+        return [word.value for word in seg.words]
+    state = values.at(seg.start)
+    return [word.value if (reading := literal_word(word, state)) is None else reading for word in seg.words]
+
+
+def _deletes(command, cwd=None):
+    """[(row, depth, segment, index)] for each delete in `command` and every body it runs (`_shell_lex.walk`). The
+    program word and the mode flags are read as bash passes them, so `RM=rm; $RM -rf src` is the row `rm -rf src`
+    is; only the source spelling of a word the walk cannot read decides discovery (F20)."""
     found = []
-    for _kind, _text, segments, depth in walk(command):
+    for segments, depth, values in _views(command, cwd):
         for n, seg in enumerate(segments):
-            values = [w.value for w in seg.words]
+            words = _readings(seg, values)
             piped = _pipes_into_runner(seg, segments[n + 1] if n + 1 < len(segments) else None)
-            found += [(row, depth, seg, k) for k in range(len(values)) for row in [_delete_row(values, k, piped)] if row]
+            found += [(row, depth, seg, k) for k in range(len(words)) for row in [_delete_row(words, k, piped)] if row]
     return found
 
 
@@ -227,7 +255,6 @@ def _deletes(command):
 # `.claude/.cache/../..` (the repo root). Evidence folders (`.claude/scratch`) and checkouts
 # (`.claude/worktrees`) are gitignored but are NOT caches, so they stay blocked unless
 # `_delete_rule` proves the target loses nothing.
-_UNSAFE_PATH_CHARS = re.compile(r"[*?\[\]{}$~%]")
 _CACHE_HINT = " Allowed: caches, temp dirs, clean pushed scratch clones, retired worktrees (`orchestration` reference `worktrees.md`), scratch folders holding no git repository, folders this session made with a flagless mkdir."
 
 
@@ -363,7 +390,7 @@ def _is_regenerable_target(token: str, cwd: str | None, transcript_path: str | N
     (`_delete_rule`: nothing outside the regenerable entries, every commit pushed or landed; a worktree this session
     created also lets its ignored files and its stored edits go); optionally explain failure."""
     root = _project_root()
-    target = resolve_cd(cwd or root, token)
+    target = resolve_path(cwd or root, token)  # a read value: a `~` left in it is the directory `~`, never HOME (F7)
     peer = _peer_working_in(target, transcript_path)
     if peer:
         if reasons is not None:
@@ -411,7 +438,7 @@ def _deletable_by_fact(target: str, here: str | None = None, transcript_path: st
     and resolved evaluators admit it. The cheapest fact decides first; the transcript read comes last."""
     return (_is_cache_path(target, here) or _is_own_session_scratch(target, here, transcript_path)
             or (here is not None and not _UNSAFE_PATH_CHARS.search(target)
-                and _is_ignored_output(_norm(resolve_cd(here, target)), transcript_path))
+                and _is_ignored_output(_norm(resolve_path(here, target)), transcript_path))
             or _is_regenerable_target(target, here, transcript_path)
             or (here is not None and _is_regenerable_resolved(target, here))
             or _session_made_dir(target, here, transcript_path))
@@ -451,7 +478,7 @@ def rewrite_absent_forced_deletes(command: str, cwd: str | None = None) -> str |
     for start, end, segment in spans:
         assignments = values.at(start)
         here = assignments.get("PWD")
-        delete_shape = any(row.tree for row, *_ in _deletes(segment))
+        delete_shape = any(row.tree for row, *_ in _deletes(segment, cwd or _project_root()))
         parsed = command_words(segment)
         if parsed is None:
             if delete_shape:
@@ -464,8 +491,9 @@ def rewrite_absent_forced_deletes(command: str, cwd: str | None = None) -> str |
         if (here is None or row is None or row.absent_ok is None or base(words[0]) not in row.judged
                 or not row.absent_ok(words[1:])):
             return None
-        targets = [t for t in words[1:] if not t.startswith("-")]
-        if not targets or not all(_absent_scratch_target(expand_literal(t, assignments), here)
+        tail = parsed[0][1:]
+        targets = [tail[i] for i in row.targets([w.value for w in tail])]
+        if not targets or not all(_absent_scratch_target(literal_word(t, assignments), here)
                                   for t in targets):
             return None
         elisions.append((start, end))
@@ -507,9 +535,6 @@ def _is_mktemp_owned(name: str, raw: str) -> bool:
 # same command assigns once, and the tracked `cd`; every one must land strictly below the system temp
 # directory, in a named subdirectory of `.claude/scratch`, or in a regenerable cache of this checkout
 # or one of its `.claude/worktrees/*` checkouts. The classifier still judges what passes here.
-_GLOB_CHARS = re.compile(r'[*?\[\]]')
-
-
 def _norm(path: str) -> str:
     return os.path.normcase(os.path.realpath(path))
 
@@ -616,15 +641,14 @@ def _mkdir_targets(command: str, cwd: str | None) -> list[str]:
     for seg in lex(command):
         assignments = values.at(seg.start)
         here = assignments.get("PWD")
-        tokens = [w.text for w in seg.words]
-        if not tokens:
+        readings = [literal_word(word, assignments) for word in seg.words]  # one resolved view (F1)
+        if not readings or here is None or len(readings) < 2:
             continue
-        if tokens[0] != "mkdir" or here is None or len(tokens) < 2 or any(t.startswith("-") for t in tokens[1:]):
+        if readings[0] != "mkdir" or any(word is None or word.startswith("-") for word in readings[1:]):
             continue
-        for token in tokens[1:]:
-            value = expand_literal(token, assignments)
+        for value in readings[1:]:
             if value and not _UNSAFE_PATH_CHARS.search(value):
-                out.append(_norm(resolve_cd(here, value)))
+                out.append(_norm(resolve_path(here, value)))
     return out
 
 
@@ -635,7 +659,7 @@ def _session_made_dir(value: str, here: str, transcript_path: str | None) -> boo
     holds no git repository and no live peer session works in it. No creation time on this platform fails closed."""
     if not transcript_path or here is None:
         return False
-    target = _norm(resolve_cd(here, value))
+    target = _norm(resolve_path(here, value))
     try:
         born = os.stat(target).st_birthtime
     except (OSError, AttributeError):
@@ -659,7 +683,17 @@ def _session_made_dir(value: str, here: str, transcript_path: str | None) -> boo
 def _is_regenerable_resolved(target: str, here: str) -> bool:
     if _UNSAFE_PATH_CHARS.search(target):
         return False
-    return _is_regenerable_or_scratch(_norm(resolve_cd(here, target)))
+    return _is_regenerable_or_scratch(_norm(resolve_path(here, target)))
+
+
+def _own_root(value):
+    """A directory to resolve the delete target `value` against when the shell's directory is unknown: its own parent,
+    for a target that names its root whatever the directory (a drive path, Git Bash's `/c/...` and `/tmp`, any
+    absolute path off Windows), else None. A Git Bash `/usr/...` names the Git install's root, never resolved here."""
+    posix = value.replace("\\", "/")
+    if not (re.match(r"[A-Za-z]:/|/[A-Za-z](?:/|$)|/tmp(?:/|$)", posix) or (os.name != "nt" and posix.startswith("/"))):
+        return None
+    return os.path.dirname(resolve_path("", value).rstrip("/\\")) or None
 
 
 def _delete_targets(raw: str, cwd: str | None):
@@ -669,8 +703,9 @@ def _delete_targets(raw: str, cwd: str | None):
     it cannot be proved (an unexpanded value, `~`, `%`, a glob in a directory part, an unknown cwd). None for the
     whole command when a delete is not the program its parsed segment runs (inside `$(...)`, backticks, a launcher
     body, behind `sudo`/`xargs`), is typed as a name whose operands its row does not judge, or names no target, or
-    when no segment deletes. One parse serves the targets, their positions and the segments iterated."""
-    deletes = [d for d in _deletes(raw) if d[0].tree]
+    when no segment deletes. A target that names its own root resolves against its parent when the directory is
+    unknown (`_own_root`). One parse serves the targets, their positions and the segments iterated."""
+    deletes = [d for d in _deletes(raw, cwd) if d[0].tree]
     if not deletes:
         return None
     values = literal_values(raw, cwd or _project_root())
@@ -684,24 +719,31 @@ def _delete_targets(raw: str, cwd: str | None):
     for seg in values.segments:
         assignments = values.at(seg.start)
         here = assignments.get("PWD")
-        tokens = [w.text for w in seg.words]
         if seg.start not in heads:
             continue
         at = positions.get(seg.start)
-        if at is None or at >= len(tokens) or base(tokens[at]) not in heads[seg.start].judged or seg.substitutions:
+        # One ordered view of the resolved arguments: the program, options and operands are read as bash passes them,
+        # and each selected operand keeps its source word (F1). An opaque word takes no value role; for the option
+        # test it keeps its source spelling, so a word spelled as an option never becomes an operand (F1).
+        source = list(seg.words)
+        readings = [literal_word(word, assignments) for word in source]
+        role = [reading if reading is not None else word.value for reading, word in zip(readings, source)]
+        if at is None or at >= len(role) or base(role[at]) not in heads[seg.start].judged or seg.substitutions:
             return None
         row = heads[seg.start]
-        targets = row.operands(tokens[at + 1:]) if row.operands else [t for t in tokens[at + 1:] if not t.startswith('-')]
-        if not targets:
+        tail = role[at + 1:]
+        indices = row.targets(tail)
+        if not indices:
             return None
-        for token in targets:
-            value = expand_literal(token, assignments)
-            path = None
-            if value is not None and here is not None and not value.startswith('~') and '%' not in value:
+        for word in (source[at + 1 + index] for index in indices):
+            # The word's own glob stays as the pattern bash matches: a glob in the last part judges its directory.
+            value = literal_word(word, assignments, glob=True)
+            path, anchor = None, here if here is not None or value is None else _own_root(value)
+            if value is not None and anchor is not None and '%' not in value:
                 head, tail = os.path.split(value.replace("\\", "/").rstrip("/"))
-                if not _GLOB_CHARS.search(head):
-                    path = head if _GLOB_CHARS.search(tail) else value
-            found.append((token, path, here))
+                if not GLOB.search(head):
+                    path = head if GLOB.search(tail) else value
+            found.append((word.text, path, anchor))
     return found or None
 
 
@@ -728,7 +770,7 @@ def _delete_reason(raw: str, cwd: str | None, transcript_path: str | None) -> st
     for _token, value, here in _delete_targets(raw, cwd) or ():
         if not value or _UNSAFE_PATH_CHARS.search(value):
             continue
-        target = _norm(resolve_cd(here, value))
+        target = _norm(resolve_path(here, value))
         reasons = []
         if target == home or _strictly_under(target, home):
             if not _is_regenerable_target(value, here, transcript_path, reasons):
@@ -771,7 +813,7 @@ def check_bash_command(command: str, cwd: str | None = None,
 
 
 def _check_bash_command(command: str, cwd: str | None, transcript_path: str | None) -> tuple[bool, str]:
-    found = {row.key for row, *_ in _deletes(command)}
+    found = {row.key for row, *_ in _deletes(command, cwd)}
     for row in DELETES:
         if row.key not in found:
             continue
@@ -815,49 +857,534 @@ SAME_COMMAND_WRITE = ("BLOCKED commit (CLAUDE.core.md §Shell Discipline: an ind
                       "runs earlier in this command, and every commit guard reads the index before the command "
                       "runs, so they would judge this commit without that write; git's commit-msg hook cannot "
                       "re-check it here (%s). Run the `%s` in its own Bash call, then commit.")
+# A file a commit guard reads when the hook runs, written earlier in the same call: the guard judged content git
+# will not read, so nothing can name the paths this commit publishes (R1).
+SAME_CALL_FILE_WRITE = ("BLOCKED harness `git commit` (CLAUDE.core.md §Shell Discipline: a prep step runs in its own "
+                        "Bash call before the guard-gated call) — `--pathspec-from-file=%s` is written earlier in "
+                        "this command, and every commit guard reads that file when the hook runs, so it judged "
+                        "content git will never see. Write the pathspec file in its own Bash call, then commit.")
+
+
+def _same_call_spec_write(call):
+    """The deny for a commit whose `--pathspec-from-file` file a command that may run before it in the same call may
+    write, or None. A write the walk cannot place counts as possibly that file (R1). The file is read from the git
+    target directory, which the call's one reading compares against."""
+    spec = _pathspec_file(call.rest)
+    if not spec or spec == _UNPROVABLE or call.cwd is None or call.report is None:
+        return None
+    if not call.report.writes(call, [resolve_path(call.cwd, spec)]):
+        return None
+    return SAME_CALL_FILE_WRITE % spec
+
+
+# --- R1's class: inputs the command consumes, changed earlier in the same call -------------------------------------
+# Each guard reads these when the hook runs and the command reads them after it, so a command of the same call that
+# may run before it and changes one makes the guard judge a state the command never acts on. Every check asks the
+# call's one reading (`_git_commit.CallReport`), and none skips on the command's text. The commit-msg entry re-runs
+# the commit checks against the index git writes, so an index or ref write before a hooked commit keeps D-IW's allow;
+# the entry itself is what that re-check runs, so a same-call write to it can never be re-checked.
+SAME_CALL_INDEX_WRITE = (
+    "BLOCKED commit (CLAUDE.core.md §Shell Discipline: an index write runs in its own Bash call) — %s runs earlier "
+    "in this command, and every commit guard reads the index before the command runs, so they would judge this "
+    "commit without that change; git's commit-msg hook cannot re-check it here (%s). Run the write in its own Bash "
+    "call, then commit.")
+SAME_CALL_HOOK_WRITE = (
+    "BLOCKED `git commit` (CLAUDE.core.md §Shell Discipline: an index or ref write runs in its own Bash call) — %s "
+    "runs earlier in this command and may change `%s`, the commit-time entry git runs, which is what re-runs every "
+    "commit judge against the index the commit publishes. Run that command in its own Bash call, then commit.")
+SAME_CALL_REF_WRITE = (
+    "BLOCKED `%s` (CLAUDE.core.md §Shell Discipline: index and ref writes run in their own Bash call) — `%s` runs "
+    "earlier in this command and may write `%s`, a ref this %s reads before the command runs, so it would judge a "
+    "different commit than the one git acts on. Run the ref write in its own Bash call, then %s.")
+_INDEX_TOOL = "index_commit.py"
+
+
+def _shown(target, path):
+    """`path` for a deny: its place in the repository, else the absolute path."""
+    try:
+        rel = os.path.relpath(path, target)
+    except ValueError:  # another drive: no relative form
+        return path
+    return path if rel.startswith("..") else rel.replace("\\", "/")
+
+
+def _default_index(cwd, git_env):
+    """The index a commit publishes when no GIT_INDEX_FILE names one: git's own path for it, or None."""
+    out = run_git(["rev-parse", "--git-path", "index"], cwd, git_env)
+    return resolve_path(cwd, out.strip()) if out and out.strip() else None
+
+
+def _flag_value(words, readings, start, flag):
+    """The reading of the operand a `--flag <value>` or `--flag=<value>` after `start` names, or None."""
+    for index in range(start, len(words)):
+        token = words[index].value
+        if token == flag and index + 1 < len(words):
+            return readings[index + 1]
+        if token.startswith(flag + "="):
+            reading = readings[index]
+            return reading[len(flag) + 1:] if reading and reading.startswith(flag + "=") else None
+    return None
+
+
+def _index_program_write(call, index):
+    """Why a command that may run before `call` may write `index` though no path it names is the index: the staging
+    tool building that index, or a non-git program run with a GIT_INDEX_FILE that may name it (one naming it, a value
+    the shell does not hold, or a relative value where the shell's directory is unknown). None when none does."""
+    stem = os.path.basename(index)
+    for act, own in call.report.before(call):
+        if own:
+            continue
+        state, words = act.state, list(act.segment.words)
+        at = _head(words)
+        if at >= len(words):
+            continue
+        readings = [literal_word(word, state) for word in words]
+        head = readings[at]
+        tool = next((k for k, reading in enumerate(readings)
+                     if reading is not None and os.path.basename(reading.replace("\\", "/")) == _INDEX_TOOL), None)
+        # The tool is the program itself or the interpreter's script operand, never another program's argument.
+        if tool not in (at, at + 1) or (tool == at + 1 and os.path.basename(
+                str(head or "").replace("\\", "/")).lower() not in ("python", "python3", "py")):
+            tool = None
+        if tool is not None and tool + 1 < len(words) and readings[tool + 1] in ("stage", "resync"):
+            sub = readings[tool + 1]
+            name = _flag_value(words, readings, tool + 1, "--name")
+            if (sub == "resync" and stem == "index") or (sub == "stage" and name and stem == "index-" + name):
+                return "`%s %s`" % (words[tool].value, sub)
+        if head is None or os.path.basename(str(head).replace("\\", "/")).lower() == "git":
+            continue  # an unread program word is the report's unread write; git's own writes are `_index_git_write`'s
+        named = command_environment(state, words, at).get("GIT_INDEX_FILE")
+        if not named:
+            continue
+        here = state.get("PWD")
+        if named == _UNPROVABLE or (here is None and not os.path.isabs(named)) \
+                or canonical_path(resolve_path(here or "", named)) == canonical_path(index):
+            return "`%s` (run with GIT_INDEX_FILE=%s)" % (head, named)
+    return None
+
+
+def _index_identity(git):
+    """The index location the git invocation `git` reads and writes (`canonical_path`): its GIT_INDEX_FILE, else git's
+    own path for its repository. None when that is not provable (an unknown directory, a value the shell does not
+    hold, a repository git cannot name when the hook runs)."""
+    if git.cwd is None:
+        return None
+    named = (git.git_env or {}).get("GIT_INDEX_FILE")
+    if named == _UNPROVABLE or (named and ("$" in named or "`" in named)):
+        return None
+    return canonical_path(resolve_path(git.cwd, named) if named else _default_index(git.cwd, git.git_env))
+
+
+def _index_git_write(call, reader):
+    """The git command that may run before `call` in the same call and write the index `reader()` names, as the deny
+    names it, or None: a git index writer (`writes_index`) whose own index is that one or cannot be proved. The
+    reader's index is read only once a writer exists; None (it cannot be named) is no proof the writer's differs,
+    so every writer counts."""
+    wanted, read = None, False
+    for act, own in call.report.before(call):
+        git = act.call
+        if own or git is None or not writes_index([git.sub] + list(git.rest)):
+            continue
+        if not read:
+            wanted, read = canonical_path(reader()), True
+        theirs = _index_identity(git)
+        if wanted is None or theirs is None or theirs == wanted:
+            return "git " + git.sub
+    return None
+
+
+def _commit_index(target, git_env):
+    """(the index a commit in `target` with `git_env` publishes, True when GIT_INDEX_FILE names it), or None when the
+    guard cannot read which (`resolve_index` denies that commit on its own)."""
+    resolved, problem = resolve_index(git_env, target)
+    if problem:
+        return None
+    index = (resolved or {}).get("GIT_INDEX_FILE")
+    if index:
+        return index, True
+    index = _default_index(target, resolved)
+    return (index, False) if index else None
+
+
+def _same_call_git_index_write(call, sub, target, git_env):
+    """The deny for a publication whose index a git index writer that may run before it in the same call writes, or
+    None. The writer's index is compared with the one the publication reads, so a writer of another index or
+    repository is no change, and one whose index cannot be proved counts. The deny follows `_unhooked_publish`
+    (D-IW)."""
+    if call.cwd is None or call.report is None:
+        return None
+    writer = _index_git_write(call, lambda: (_commit_index(target, git_env) or (None,))[0])
+    if writer is None:
+        return None
+    unhooked = _unhooked_publish([sub] + list(call.rest), target, git_env, call)
+    return SAME_COMMAND_WRITE % (writer, unhooked, writer) if unhooked else None
+
+
+def _unnamed_writer(call, worktree=False):
+    """A deny's cause for a command that may run before `call` and write paths its words do not name (code the walk
+    does not read, a program it does not model, and with `worktree` a git work-tree writer), or None."""
+    for act, own in call.report.before(call):
+        if not own and (act.unread or worktree and any(row.bound == "worktree" for row in act.rows())):
+            return "`%s`, whose writes the guard does not name," % act.shown
+    return None
+
+
+def _same_call_index_write(call, sub, target, git_env):
+    """The deny for a commit whose index, or the stage record beside it, a command that may run before it in the same
+    call may change through a path, or None: a write to its path, or a program run against it (a git writer is
+    `_same_call_git_index_write`'s). The commit-msg entry re-runs the commit checks against the index git writes, so
+    the deny follows `_unhooked_publish` (D-IW). Its one shortcut is the reading's own fact: no command before it may
+    change a path."""
+    if call.cwd is None or call.report is None or not call.report.changes(call):
+        return None
+    read = _commit_index(target, git_env)
+    if read is None:
+        return None
+    index, explicit = read
+    cause = None
+    if call.report.writes(call, [index]):
+        cause = _unnamed_writer(call) or "a write to the index `%s`" % _shown(target, index)
+    elif explicit and call.report.writes(call, [str(index) + ".paths.json"]):
+        cause = "a change to the stage record `%s`" % _shown(target, str(index) + ".paths.json")
+    if cause is None:
+        cause = _index_program_write(call, index)
+    if cause is None:
+        return None
+    unhooked = _unhooked_publish([sub] + list(call.rest), target, git_env, call)
+    return SAME_CALL_INDEX_WRITE % (cause, unhooked) if unhooked else None
+
+
+def _ref_key(name):
+    """The ref a name denotes, so a writer's target and the ref a guard read compare as one: `refs/heads/x`,
+    `heads/x` and `x` read as `heads/x`, `refs/tags/x` and `tags/x` as `tags/x`, HEAD as HEAD. None for a word the
+    shell does not hold or a wildcard."""
+    if not name or name == _UNPROVABLE or any(mark in str(name) for mark in "$`*?"):
+        return None
+    name = str(name).strip()
+    if name == "HEAD":
+        return "HEAD"
+    for prefix, short in (("refs/heads/", "heads/"), ("refs/tags/", "tags/"), ("refs/remotes/", "remotes/"),
+                          ("heads/", "heads/"), ("tags/", "tags/")):
+        if name.startswith(prefix):
+            return short + name[len(prefix):]
+    return name if name.startswith("refs/") else "heads/" + name
+
+
+# `git tag`'s options that put it in list mode (`--sort` and `--format` do not: `git tag --sort=x v1` creates v1), and
+# the ones that create, sign or delete a tag.
+_TAG_LISTERS = frozenset(("l", "n", "contains", "no-contains", "points-at", "merged", "no-merged"))
+_TAG_MAKERS = frozenset(("a", "s", "u", "f", "m", "F", "e", "d", "cleanup", "trailer", "create-reflog"))
+
+
+def _ref_writer(git):
+    """(the ref keys the git invocation `git` writes | None when it may write any, the command as it reads) for one
+    that writes HEAD or a ref, or None. Its words are the ones bash passes (`read_rest`). `reset`/`checkout`/`switch`
+    move HEAD (and the branch `-b`/`-B` names); a rename or an unread operand may write any ref."""
+    sub = git.sub
+    rest = list(git.rest) if git.read_rest is None else [_UNPROVABLE if w is None else w for w in git.read_rest]
+    if sub not in ("update-ref", "symbolic-ref", "branch", "reset", "checkout", "switch", "tag"):
+        return None
+    if sub == "tag":
+        parsed = _git_opts("tag", rest)
+        if not parsed.flags & _TAG_MAKERS and parsed.flags & (_TAG_LISTERS | {"v"}):
+            return None  # list mode or a verify reads; git refuses a filter beside a creating or deleting option
+        names = parsed.operands if "d" in parsed.flags else parsed.operands[:1]
+        if not names:
+            return None
+        keys = {_ref_key("refs/tags/" + name) if name != _UNPROVABLE else None for name in names}
+        return (None if None in keys else keys), "git tag %s" % " ".join(names)
+    parsed = _git_opts(sub, rest)
+    if sub in ("update-ref", "symbolic-ref"):
+        if "stdin" in parsed.flags and sub == "update-ref":
+            return None, "git update-ref --stdin"
+        ref = parsed.operands[0] if parsed.operands else None
+        if not ref:
+            return None
+        key = _ref_key(ref)
+        return ({key} if key else None), "git %s %s" % (sub, ref)
+    if sub == "branch":
+        if parsed.flags & {"f", "force"}:
+            name = parsed.operands[0] if parsed.operands else None
+            key = _ref_key(name) if name else None
+            return ({key} if key else None), "git branch -f %s" % (name or "")
+        return None  # create, delete and rename write a name the guard did not read
+    if sub == "reset":
+        if not parsed.operands:
+            return None  # no commit operand: the index is reset to HEAD and no ref moves
+        return {"HEAD"}, "git reset %s" % parsed.operands[0]
+    # `-b`/`-c` (`--create`) makes a branch at HEAD, so HEAD's commit stays; `-B`/`-C` (`--force-create`) moves that
+    # branch, and a start operand (`checkout -b <new> <start>`) moves HEAD too.
+    keys = set()
+    made = False
+    for key, moves in (("b", False), ("c", False), ("create", False), ("B", True), ("C", True),
+                       ("force-create", True)):
+        for name in filter(None, parsed.values.get(key, ())):
+            made = True
+            if (ref := _ref_key(name)):
+                keys.add(ref)
+            if moves or parsed.operands:
+                keys.add("HEAD")
+    if not made:
+        if "--" in rest:
+            return None  # a pathspec checkout restores files; HEAD stays where it is
+        keys.add("HEAD")  # a branch name, a commit or a path moves HEAD to a different commit
+    return keys, "git %s" % sub
+
+
+def _commit_refs(target, git_env):
+    """The refs a commit reads before it runs: HEAD and the branch HEAD names."""
+    refs = {"HEAD"}
+    branch = run_git(["symbolic-ref", "-q", "--short", "HEAD"], target, git_env)
+    if branch and branch.strip():
+        refs.add("heads/" + branch.strip())
+    return refs
+
+
+def _record_reads(record):
+    """The ref keys one resolved push record (`PushRef`) reads when the hook runs: the local refs it reads its commit
+    from, and the upstream `remotes/<remote>/<target>` its outgoing range is read against."""
+    return set(record.refs) | {"remotes/%s/%s" % (record.remote, record.target)}
+
+
+def _push_reads(planned):
+    """The ref keys a push reads, from its resolved plan (`_planned_push`): each record's (`_record_reads`), plus its
+    wide keys (`*` when it names every ref, `tags/` for `--tags`). `*` for a push the resolution cannot read; empty
+    for a push that sends nothing."""
+    plan, error = planned
+    if error is not None:
+        return {"*"}  # a push the resolution cannot read may publish any ref
+    if plan is None:
+        return set()
+    records, wide = plan
+    refs = set(wide)
+    for record in records:
+        refs |= _record_reads(record)
+    return refs
+
+
+def _key_overlap(one, other):
+    """True when two ref keys may name a common ref: either is any (`*`), they are equal, or one is a namespace bound
+    (a key ending in `/`, such as `tags/` or `remotes/`) the other lies under. Symmetric."""
+    return (one == "*" or other == "*" or one == other or (one.endswith("/") and other.startswith(one))
+            or (other.endswith("/") and one.startswith(other)))
+
+
+def _ref_overlap(written, read):
+    """The first key of `written` (None: any ref) that may name a ref in `read`, for a deny to show, else None. The
+    one overlap operation every ref check reads, whichever side holds a namespace bound."""
+    for key in sorted(read if written is None else written):
+        if any(_key_overlap(key, other) for other in read):
+            return key
+    return None
+
+
+def _same_repo(here, env, target, git_env):
+    """True or False whether the writer's repository is the commit's or push's; None when either cannot be proved."""
+    if here is None:
+        return None
+    theirs, ours = common_dir(here, env), common_dir(target, git_env)
+    return None if theirs is None or ours is None else theirs == ours
+
+
+# The git subcommands that make a commit and so move HEAD's branch.
+_COMMIT_MAKERS = ("commit", "merge", "rebase", "am", "cherry-pick", "revert")
+
+
+# One ref write a command that may run before a git call makes in its repository: `keys` the ref keys it may write
+# (`_ref_key`'s spelling, or a namespace bound ending in `/`), None for any ref; `writer` the command as it reads;
+# `kind` "ref" (a ref writer, a fetch's local ref writes), "unread" (code the walk does not read), "commit" (a
+# commit-making call: HEAD and its branch) or "fetch" (a fetch's or pull's remote-tracking update, `remotes/`).
+RefEffect = namedtuple("RefEffect", "keys writer kind")
+
+
+def _ref_effects(call, target, git_env):
+    """[`RefEffect`] for each command that may run before `call` in the same call: the one ref-effect set of the
+    invocation, which every ref check reads, each choosing by `kind` at its verdict. A git call in another repository
+    moves none of `target`'s refs."""
+    found = []
+    for act, own in call.report.before(call):
+        if own:
+            continue
+        git = act.call
+        if git is None:
+            if act.unread:
+                found.append(RefEffect(None, act.shown, "unread"))
+            continue
+        if _same_repo(git.cwd, git.git_env or {}, target, git_env) is False:
+            continue
+        shown = "git " + git.sub
+        if git.sub in ("fetch", "pull"):
+            written = _fetch_writes(git, target, git_env)
+            found.append(RefEffect(None if written is None else frozenset(written), shown, "ref"))
+            found.append(RefEffect(frozenset({"remotes/"}), shown, "fetch"))
+        if git.sub in _COMMIT_MAKERS or git.sub == "pull":
+            found.append(RefEffect(frozenset(_commit_refs(git.cwd or target, git.git_env or git_env)), shown, "commit"))
+        elif git.sub != "fetch":
+            written = _ref_writer(git)
+            if written is not None:
+                found.append(RefEffect(None if written[0] is None else frozenset(written[0]), written[1], "ref"))
+    return found
+
+
+def _fetch_writes(git, target, git_env):
+    """The local ref keys a `git fetch`, or a pull's fetch, writes outside the remote-tracking refs: FETCH_HEAD, each
+    destination its refspecs name (the command line's, and the configured `remote.<r>.fetch` and `--refmap` ones git
+    updates opportunistically), and the bound `tags/` for `--tags`, `--prune-tags` or a tag wildcard. Its
+    remote-tracking writes are the invocation's "fetch" effect (`_ref_effects`). None when it may write any: an unread
+    word, refspecs read from stdin, or a wildcard destination outside refs/tags/ and refs/remotes/."""
+    rest = [_UNPROVABLE if word is None else word for word in _read_rest(git)]
+    parsed = _git_opts(git.sub, rest)
+    if "stdin" in parsed.flags:
+        return None
+    keys = {"FETCH_HEAD"} | ({"tags/"} if parsed.flags & {"t", "tags", "prune-tags"} else set())
+    operands = list(parsed.operands)
+    specs = [] if parsed.flags & {"all", "multiple"} else operands[1:]
+    if _UNPROVABLE in operands:
+        return None  # an unread remote or refspec
+    configured = run_git(["config", "--get-regexp", r"^remote\..*\.fetch$"], git.cwd or target,
+                         git.git_env if git.cwd else git_env) or ""
+    specs += [line.split(" ", 1)[1] for line in configured.splitlines() if " " in line]
+    specs += parsed.values.get("refmap", [])
+    words = iter(specs)
+    for spec in words:
+        if spec == "tag":
+            spec = "refs/tags/%s:refs/tags/%s" % ((next(words, "*"),) * 2)
+        spec = spec.lstrip("+")
+        if spec.startswith("^") or ":" not in spec:
+            continue  # a negative refspec, or one that stores only FETCH_HEAD
+        dst = spec.split(":", 1)[1]
+        if not dst or dst.startswith("refs/remotes/"):
+            continue
+        if "*" in dst:
+            if not dst.startswith("refs/tags/"):
+                return None
+            keys.add("tags/")
+            continue
+        key = _ref_key(dst)
+        if key is None:
+            return None
+        keys.add(key)
+    return keys
+
+
+def _same_call_ref_write(call, sub, rest, target, git_env, planned=None, effects=None):
+    """The deny for a commit or push whose refs a command that may run before it in the same call writes, or None.
+    It reads the invocation's ref effects (`effects`, `_ref_effects`) of kind "ref" or "unread": a commit-making call
+    and a fetch's remote-tracking update move refs as git's own commit and fetch do, and only the close reader
+    (`_same_call_refs_moved`) counts them. A push's refs are its resolved plan's (`planned`, `_planned_push`,
+    `_push_reads`). A commit's deny follows `_unhooked_publish` (D-IW, and it reports every amend); a push has no
+    commit-time re-check."""
+    if call.cwd is None or call.report is None:
+        return None
+    effects = _ref_effects(call, target, git_env) if effects is None else effects
+    moves = [effect for effect in effects if effect.kind in ("ref", "unread")]
+    if not moves:
+        return None
+    commit_side = publishes_index(sub, rest)
+    acted = _commit_refs(target, git_env) if commit_side else _push_reads(
+        planned if planned is not None else _planned_push(rest, target, git_env))
+    if not acted:
+        return None
+    for written, writer, _kind in moves:
+        key = _ref_overlap(written, acted)
+        if key is None:
+            continue
+        if commit_side and not _unhooked_publish([sub] + list(rest), target, git_env, call):
+            return None  # the commit-msg entry re-runs the commit checks against the index git writes (D-IW)
+        shown = "HEAD" if key == "HEAD" else ("every ref" if key == "*" else "refs/" + key)
+        return SAME_CALL_REF_WRITE % (sub, writer, shown, "commit" if commit_side else "push",
+                                      "commit" if commit_side else "push")
+    return None
+
+
+_FULL_SHA = re.compile(r"[0-9a-f]{40}")
+_OBJECT_NAME = re.compile(r"[0-9a-f]{4,64}")  # a full or abbreviated object name, SHA-1 or SHA-256
+
+
+def _same_call_refs_moved(call, target, git_env, effects=None):
+    """The ref keys every ref effect of the invocation (`effects`, `_ref_effects`) may move, in `_ref_key`'s spelling
+    or as a namespace bound, `*` for one that may move any ref. A stored green close proved the refs when the hook
+    ran; a reader of that close reads the proved commit as unproved where one of these keys overlaps (`_ref_overlap`)
+    a ref the push reads (`_record_reads`)."""
+    if call.cwd is None or call.report is None:
+        return frozenset()
+    moved = set()
+    for keys, _writer, _kind in (_ref_effects(call, target, git_env) if effects is None else effects):
+        moved |= {"*"} if keys is None else keys
+    return frozenset(moved)
+
+
+# The refs git tries, in order, for a short name on the source side of a push (`git help revisions`): a source name
+# resolves through the first that exists, so its dependency is every one that exists.
+_SOURCE_RULES = ("%s", "refs/%s", "refs/tags/%s", "refs/heads/%s", "refs/remotes/%s", "refs/remotes/%s/HEAD")
+
+
+def _resolve_source(source, root, git_env):
+    """(the commit git pushes for `source`, the local ref keys it reads that commit from) as git resolves them in
+    `root` when the hook runs. The commit is None where git cannot resolve it. The keys are HEAD and its branch for
+    `HEAD`, every ref a name may resolve to by git's rules, none for a full sha (it sends that commit whatever any ref
+    says), and `*` (any ref) for a word the shell does not hold, a revision expression the guard does not trace and a
+    source no ref and no object answers."""
+    if source == _UNPROVABLE or any(mark in source for mark in "$`*?"):
+        return None, frozenset({"*"})
+    rev = run_git(["rev-parse", "--verify", "--quiet", source + "^{commit}"], root, git_env)
+    commit = rev.strip() if rev and rev.strip() else None
+    if _FULL_SHA.fullmatch(source):
+        return commit, frozenset()
+    if source in ("HEAD", "@"):
+        return commit, frozenset(_commit_refs(root, git_env))
+    base = re.split(r"[~^]", source, maxsplit=1)[0]
+    if not base or any(mark in base for mark in "@{}:"):
+        return commit, frozenset({"*"})
+    candidates = [rule % base for rule in _SOURCE_RULES if (rule % base).startswith("refs/")]
+    listed = run_git(["for-each-ref", "--format=%(refname)"] + candidates, root, git_env) or ""
+    found = {line.strip() for line in listed.splitlines()} & set(candidates)
+    keys = {_ref_key(name) for name in found}
+    if commit is not None and not keys and _OBJECT_NAME.fullmatch(base):
+        named = run_git(["rev-parse", "--verify", "--quiet", base], root, git_env)
+        if named and named.strip().startswith(base):
+            return commit, frozenset()  # an object name, which no ref move changes
+    # Any other name no `refs/` entry answers (FETCH_HEAD, ORIG_HEAD, MERGE_HEAD) is a file a command may rewrite.
+    return commit, frozenset(keys) if keys and None not in keys else frozenset({"*"})
+
+
+def _harness_hooks(cwd, git_env):
+    """True when a commit in `cwd` with `git_env` (the invocation's one environment) runs this harness's hooks path,
+    False when git's configuration names another, None when that configuration is not one the guard holds. It reads
+    the configuration git will see: `-c` (GIT_CONFIG_PARAMETERS), a GIT_CONFIG_* value, HOME, XDG_CONFIG_HOME and the repository's own
+    `core.hooksPath`, never the command's text (a commit message is data)."""
+    if any(value == _UNPROVABLE for key, value in (git_env or {}).items() if moves_configuration(key)):
+        return None
+    configured = run_git(["config", "--get", "core.hooksPath"], cwd, git_env)
+    return bool(configured) and configured.strip().replace("\\", "/").rstrip("/") == ".claude/githooks"
+
+
+def _same_call_hook_write(call, rest, target, git_env):
+    """The deny for a commit whose commit-time entry a command that may run before it in the same call writes, or
+    None: git runs that entry when it writes the commit and it is what re-runs every commit judge there, so the guard
+    read a hook the commit will not run. A commit that skips the hook, or one git runs with a hooks path that is not
+    this harness's, runs no such entry."""
+    if _skips_hooks(rest) or call.cwd is None or call.report is None or not call.report.changes(call):
+        return None
+    top = run_git(["rev-parse", "--show-toplevel"], target, git_env)
+    if not top or not top.strip():
+        return None
+    root = resolve_path(target, top.strip())
+    rel = next((rel for rel in _COMMIT_TIME_FILES
+                if call.report.writes(call, [os.path.join(root, ".claude", *rel.split("/"))])), None)
+    if rel is None:
+        return None
+    if _harness_hooks(target, git_env) is False and not _hook_config_change(call, target, git_env):
+        return None  # git runs another hooks path, and nothing earlier in the call may change that
+    return SAME_CALL_HOOK_WRITE % (_unnamed_writer(call, worktree=True) or "a write to `%s`" % rel, rel)
 
 
 # The options of each git subcommand a discard case reads, as git's parse-options reads them (`_shell_lex.options`:
 # bundles, a value in the bundle or the next word, unique long prefixes, options after operands until `--`): short
 # letters taking a value, long names, long names taking a value. A long list is complete enough to
 # resolve a prefix the way git does; a prefix that could mean a dangerous option counts as that option.
-_GIT_OPTIONS = {
-    "branch": ("u",
-               ("delete", "force", "quiet", "remotes", "all", "list", "move", "copy", "verbose", "track", "no-track",
-                "set-upstream-to", "unset-upstream", "edit-description", "contains", "no-contains", "merged",
-                "no-merged", "points-at", "sort", "format", "color", "column", "abbrev", "ignore-case", "omit-empty",
-                "create-reflog", "recurse-submodules", "show-current"),
-               ("set-upstream-to", "points-at", "sort", "format")),
-    "reset": ("",
-              ("hard", "soft", "mixed", "merge", "keep", "quiet", "patch", "intent-to-add", "recurse-submodules",
-               "pathspec-from-file", "pathspec-file-nul", "refresh", "no-refresh"), ("pathspec-from-file",)),
-    "clean": ("e", ("dry-run", "force", "interactive", "quiet", "exclude"), ("exclude",)),
-    "push": ("o",
-             ("all", "branches", "mirror", "delete", "tags", "follow-tags", "dry-run", "porcelain", "force",
-              "force-with-lease", "force-if-includes", "repo", "set-upstream", "thin", "no-thin", "quiet", "verbose",
-              "progress", "recurse-submodules", "verify", "no-verify", "signed", "atomic", "push-option", "ipv4",
-              "ipv6", "receive-pack", "exec", "prune"), ("repo", "receive-pack", "exec", "push-option")),
-    "checkout": ("bB",
-                 ("quiet", "progress", "force", "ours", "theirs", "track", "no-track", "guess", "detach", "orphan",
-                  "ignore-skip-worktree-bits", "merge", "conflict", "patch", "ignore-other-worktrees",
-                  "overwrite-ignore", "recurse-submodules", "overlay", "no-overlay", "pathspec-from-file",
-                  "pathspec-file-nul"), ("orphan", "conflict", "pathspec-from-file")),
-    "restore": ("s",
-                ("source", "staged", "worktree", "ours", "theirs", "merge", "conflict", "ignore-unmerged", "overlay",
-                 "no-overlay", "quiet", "progress", "patch", "pathspec-from-file", "pathspec-file-nul",
-                 "recurse-submodules", "ignore-skip-worktree-bits"), ("source", "pathspec-from-file")),
-    "switch": ("cC",
-               ("create", "force-create", "detach", "guess", "no-guess", "force", "discard-changes", "merge",
-                "conflict", "orphan", "track", "no-track", "quiet", "progress", "recurse-submodules",
-                "ignore-other-worktrees"), ("create", "force-create", "conflict", "orphan")),
-    "update-ref": ("m", ("no-deref", "stdin", "create-reflog"), ()),
-    "gc": ("", ("prune", "no-prune", "aggressive", "auto", "quiet", "force", "keep-largest-pack", "cruft",
-                     "max-cruft-size", "expire-to", "detach"), ()),
-}
-
-
 def _git_opts(sub, args):
-    return options(list(args), *_GIT_OPTIONS[sub])
+    return options(list(args), *GIT_OPTIONS[sub])
 
 
 _SIDE_UNSAFE = (".tscn", ".tres")
@@ -1521,7 +2048,7 @@ def session_trailer(session_id):
     if not session_id:
         return None
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-    from model_registry import core_logins
+    from _logins import core_logins
     for login in core_logins():
         for path in (Path(login) / "sessions").glob("*.json"):
             try:
@@ -1722,11 +2249,12 @@ def _skips_hooks(rest):
     return "n" in commit_options(rest).flags
 
 
-def _unhooked_publish(args, cwd, git_env, command):
+def _unhooked_publish(args, cwd, git_env, call=None):
     """Why git's commit-msg hook cannot re-check what this publication commits with every check the chain ran, or
     None when it can (D-IW, owner 2026-11-23: an index write may precede a commit only where the hook re-checks).
     The hook re-runs them (`pre_bash_dispatch.commit_time`) only for a plain `git commit` it runs in a repository
-    whose commit-time entry is this harness's own."""
+    whose commit-time entry is this harness's own, by the configuration git reads when the commit runs: with `call`,
+    a change to it earlier in the same call withholds the waiver (`_hook_config_change`)."""
     if args[0] != "commit":
         return "git runs the commit-msg hook for `git commit`, not for `git %s`" % args[0]
     if _skips_hooks(args[1:]):
@@ -1735,15 +2263,116 @@ def _unhooked_publish(args, cwd, git_env, command):
         return "an amend: the amend check read HEAD before this command moved it"
     if merge_in_progress(cwd, git_env):
         return "the commit closes a merge, which the hook passes"
-    if re.search(r"hookspath|GIT_CONFIG_(?:PARAMETERS|COUNT)", command, re.I):
-        return "the command overrides git config"
-    configured = run_git(["config", "--get", "core.hooksPath"], cwd, git_env)
+    hooks = _harness_hooks(cwd, git_env)
+    if hooks is None:
+        return ("git reads a configuration the guard does not hold (a GIT_CONFIG_* value, HOME or XDG_CONFIG_HOME the "
+                "shell does not hold)")
+    changed = _hook_config_change(call, cwd, git_env) if call is not None else None
+    if changed:
+        return changed + ", so the hooks path git runs is not the one the guard read"
     top = run_git(["rev-parse", "--show-toplevel"], cwd, git_env)
-    if not configured or not top or configured.strip().replace("\\", "/").rstrip("/") != ".claude/githooks":
-        return "the repository's core.hooksPath is not .claude/githooks"
+    if not hooks or not top:
+        return "the hooks path git runs is not .claude/githooks"
     if not _same_commit_time_entry(Path(top.strip()) / ".claude"):
         return ("the repository's commit-time entry is not this checkout's: its githooks/commit-msg, "
                 "hooks/pre_bash_dispatch.py or commit judges differ, as in an older lane")
+    return None
+
+
+# --- The configuration git reads for the hooks path, changed earlier in the same call (round 3 F3) -----------------
+# The hook-recheck waiver rests on git running this harness's commit-time entry, which `_harness_hooks` reads from
+# the configuration when the hook runs. A command that may run before the commit and change that configuration makes
+# the read stale: a config write on this repository or a scope it reads, a write to a file git reads it from, an
+# environment change that moves those files, or code the walk does not read.
+_HOOK_CONFIG_SECTIONS = ("core", "include", "includeif")
+
+
+def _hook_key(name, section_only=False):
+    """True when the config key (or section) `name` may decide the hooks path git runs: `core.hooksPath` and every
+    include, by git's case rule for section and key names. An unread name may be any."""
+    if name is None or name == _UNPROVABLE:
+        return True
+    section, _, rest = name.partition(".")
+    section = section.lower()
+    if section_only or section in ("include", "includeif"):
+        return section in _HOOK_CONFIG_SECTIONS
+    return section == "core" and rest.rpartition(".")[2].lower() == "hookspath"
+
+
+def _config_files(target, git_env):
+    """The normalized files git reads configuration from for a command in `target` with `git_env`: the repository's
+    and the worktree's, the global ones, and every file `--show-origin` names (includes and the system file)."""
+    env = dict(os.environ, **{k: v for k, v in (git_env or {}).items() if v is not None})
+    files = []
+    for name in ("config", "config.worktree"):
+        out = run_git(["rev-parse", "--git-path", name], target, git_env)
+        if out and out.strip():
+            files.append(resolve_path(target, out.strip()))
+    if env.get("GIT_CONFIG_GLOBAL"):
+        files.append(env["GIT_CONFIG_GLOBAL"])
+    elif env.get("HOME"):
+        files.append(os.path.join(env["HOME"], ".gitconfig"))
+    xdg = env.get("XDG_CONFIG_HOME") or (os.path.join(env["HOME"], ".config") if env.get("HOME") else None)
+    if xdg:
+        files.append(os.path.join(xdg, "git", "config"))
+    listed = run_git(["config", "--list", "--show-origin", "--includes"], target, git_env) or ""
+    for line in listed.splitlines():
+        origin = line.split("\t", 1)[0]
+        if origin.startswith("file:"):
+            files.append(resolve_path(target, origin[len("file:"):]))
+    return [os.path.normcase(os.path.abspath(path)) for path in files]
+
+
+def _config_write(git, target, git_env, files):
+    """True when the git invocation `git` may change a setting that decides the hooks path git runs for `target`:
+    a `git config` write of such a key on that repository, on a scope every repository reads, or to a file in
+    `files`. The words fix the key, the scope and the mode where they hold them; an unread word may be any."""
+    if git.sub != "config":
+        return False
+    rest = [_UNPROVABLE if word is None else word for word in _read_rest(git)]
+    sub, writes, operands, flags, scope_file = git_config_form(rest, _UNPROVABLE)
+    if not writes:
+        return False
+    if scope_file is not None:
+        if scope_file != _UNPROVABLE and git.cwd is not None and os.path.normcase(
+                os.path.abspath(resolve_path(git.cwd, scope_file))) not in files:
+            return False
+    elif not flags & {"global", "system"} and _same_repo(git.cwd, git.git_env or {}, target, git_env) is False:
+        return False
+    if sub in ("edit",) or flags & {"e", "edit"}:
+        return True
+    if sub == "rename-section" or "rename-section" in flags:
+        # A rename moves the old section's keys into the new one: either name may be one git reads for the hooks
+        # path (renaming into `include` or `includeIf.*` creates an include git reads).
+        names = operands[:2] if len(operands) >= 2 else [None]
+        return any(_hook_key(name, section_only=True) for name in names)
+    sections = sub == "remove-section" or "remove-section" in flags
+    return _hook_key(operands[0] if operands else None, section_only=sections)
+
+
+def _hook_config_change(call, target, git_env):
+    """What may change, before `call` in the same call, the configuration git reads for `target`'s hooks path, as a
+    deny names it, or None: an earlier config write, a write to a file git reads it from (code the walk does not
+    read included), or an environment value that moves those files. The environment is the one git runs with
+    (`git_env`, the invocation's one environment, whose shell part is `call.config_env`): an inline prefix counts, a
+    name the shell never exports does not."""
+    if call.report is None:
+        return None
+    files, env = None, git_env
+    for act, own in call.report.before(call):
+        if own or act.call is None or act.call.sub != "config":
+            continue
+        if files is None:
+            files = _config_files(target, env)
+        if _config_write(act.call, target, git_env, files):
+            return "`git config` runs earlier in this command"
+    if call.report.changes(call) and call.report.writes(
+            call, files if files is not None else _config_files(target, env)):
+        return "an earlier command of this call may write a file git reads its configuration from"
+    shell = call.config_env  # git's own `-c` is read by the hooks-path query itself
+    if shell is None or any(moves_configuration(name) for name in changed_environment(shell, call.assignments)):
+        return ("this call changes the environment git finds its configuration by (a GIT_CONFIG_* value, HOME or "
+                "XDG_CONFIG_HOME)")
     return None
 
 
@@ -1780,9 +2409,14 @@ def _unproved_publish(args):
 _INIT_VALUE_FLAGS = ("-b", "--initial-branch", "--template", "--separate-git-dir", "--object-format", "--ref-format")
 
 
-def _init_target(rest, target, git_env, expand):
+def _read_rest(call):
+    """Each word of `call.rest` as the one word bash passes, None where it is not one (all None when unread)."""
+    return call.read_rest if call.read_rest is not None else [None] * len(call.rest)
+
+
+def _init_target(rest, target, git_env):
     """(the path `git init <rest>` makes a repository at, its normalized key, True when no repository has its top
-    there yet)."""
+    there yet), or None when its directory operand is not one word the walk reads."""
     named, takes_value = [], False
     for a in rest:
         if takes_value:
@@ -1791,7 +2425,9 @@ def _init_target(rest, target, git_env, expand):
             takes_value = True
         elif not a.startswith("-"):
             named.append(a)
-    made = resolve_cd(target, expand(named[0])) if named else target
+    if named and named[0] == _UNPROVABLE:
+        return None
+    made = resolve_path(target, named[0]) if named else target
     top = run_git(["rev-parse", "--show-toplevel"], made, git_env)
     made_key = os.path.normcase(os.path.abspath(made))
     return made, made_key, top is None or os.path.normcase(os.path.abspath(top.strip())) != made_key
@@ -1813,7 +2449,39 @@ def _names_outside(word, cwd, root):
     return False
 
 
-def scope_verdict(sub, rest, cwd, git_env=None, inline_env=None, refs_pending=()):
+def _paired(rest, raw_rest):
+    """Each argument's reading with its source spelling, in order (the reading twice when no source list came)."""
+    if not raw_rest or len(raw_rest) != len(rest):
+        return [(word, word) for word in rest]
+    return list(zip(rest, raw_rest))
+
+
+def _source_words(rest, raw_rest):
+    """Each argument's source spelling where its reading is opaque (`_UNPROVABLE`), else its reading: the role comes
+    from the resolved view, and only an unread word keeps the text the shell still has to expand (F1)."""
+    return [raw if reading == _UNPROVABLE else reading for reading, raw in _paired(rest, raw_rest)]
+
+
+_PATHSPEC_FILE_FLAG = "--pathspec-from-file"
+
+
+def _unread_pathspec_file(rest, raw_rest):
+    """The source spelling of a `--pathspec-from-file` operand the walk cannot read, or None. An attached
+    `--pathspec-from-file=$F` loses the flag with its unread word, so the selection would read the index instead of
+    the file git will read; the source spelling is what the deny names and what tells the reader the next step
+    (F23)."""
+    pairs = _paired(rest, raw_rest)
+    for index, (reading, raw) in enumerate(pairs):
+        if reading != _UNPROVABLE:
+            continue
+        if raw.startswith(_PATHSPEC_FILE_FLAG + "="):
+            return raw
+        if index and pairs[index - 1][1] == _PATHSPEC_FILE_FLAG:
+            return raw
+    return None
+
+
+def scope_verdict(sub, rest, cwd, git_env=None, inline_env=None, refs_pending=(), raw_rest=None):
     """The deny for a commit-like call whose published paths git cannot list, or None: no loss check can judge
     content it cannot name, so an unverifiable scope fails closed (v1 `git_guardrails.harness_verdict`'s denies). A
     bare merge, cherry-pick or revert of a ref an earlier step of the same command creates passes: that ref does not
@@ -1822,9 +2490,14 @@ def scope_verdict(sub, rest, cwd, git_env=None, inline_env=None, refs_pending=()
     the word-split text and git refused that path)."""
     if bypass_declared(inline_env, SCOPE_BYPASS):
         return None
+    unread_spec = _unread_pathspec_file(rest, raw_rest) if sub == "commit" else None
+    if unread_spec:
+        return ("BLOCKED harness `git commit` — `%s` is expanded by the shell after the hook reads the command, so "
+                "the pathspec file's content cannot be listed. Write the file's path literally." % unread_spec)
     root = run_git(["rev-parse", "--show-toplevel"], cwd, git_env)
+    sourced = _source_words(rest, raw_rest)
     if sub == "commit" and root is not None:
-        outside = next((word for word in parse_commit_args(rest)[2]
+        outside = next((word for word in parse_commit_args(sourced)[2]
                         if ("$" in word or "`" in word) and _names_outside(word, cwd, root.strip())), None)
         if outside:
             return ("BLOCKED harness commit — the pathspec `%s` is expanded by the shell after the hook reads it, "
@@ -1842,12 +2515,13 @@ def scope_verdict(sub, rest, cwd, git_env=None, inline_env=None, refs_pending=()
         return ("BLOCKED harness commit — `git rev-parse --show-toplevel` failed; cannot "
                 "verify commit scope." + unexpanded_hint(cwd))
     paths, failed_cmd = publication(sub, rest, cwd, git_env).selection
-    if (paths is None and not publishes_index(sub, rest) and ref_names_created(refs_pending, rest)
-            and not ref_resolves(rest, cwd, git_env)):
+    if (paths is None and not publishes_index(sub, rest) and ref_names_created(refs_pending, sub, rest)
+            and not ref_resolves(sub, rest, cwd, git_env)):
         return None
     if paths is None:
         # A ref or path the shell expands after the hook reads the command (a loop variable) names nothing yet.
-        unexpanded = next((word for word in rest if "$" in word and word in failed_cmd), None)
+        unexpanded = next((raw for reading, raw in _paired(rest, raw_rest)
+                           if reading == _UNPROVABLE and "$" in raw and reading in failed_cmd), None)
         if unexpanded:
             return ("BLOCKED harness `git %s` — `%s` is expanded by the shell after the hook reads the command, so "
                     "the paths it publishes cannot be listed. Write it literally%s."
@@ -1858,11 +2532,22 @@ def scope_verdict(sub, rest, cwd, git_env=None, inline_env=None, refs_pending=()
 
 
 # --- The harness push close (v1 `git_guardrails.harness_push_verdict`, a floor guard) -----------------------------
-def _push_ranges(rest, root, git_env, push_range, targets=None):
-    """Local evidence for each published source; no network calls in the hook. A `targets` list receives each
-    range's (remote, destination branch), in range order."""
+# One refspec git pushes, resolved once: the remote, the source as the command spells it (diagnostics only), the
+# destination branch, the commit git sends (None where git cannot resolve the source) and the local ref keys that
+# commit is read from (`_resolve_source`). The upstream the close reads is `refs/remotes/<remote>/<target>`.
+PushRef = namedtuple("PushRef", "remote source target commit refs", defaults=(None, frozenset({"*"})))
+
+
+def _push_plan(rest, root, git_env, push_range):
+    """(records, wide) for `git push <rest>`: one `PushRef` per refspec git pushes, resolved as git resolves them
+    (`--repo`, the first operand, the configured `remote.<r>.push`, then `push.default`) down to the commit it sends
+    and the local refs it reads that commit from, and `wide` holding `*` when the push names every ref (`--all`,
+    `--mirror`, a matching `:`) and the bound `tags/` for `--tags`. None for a push that runs no transfer (a dry run,
+    a delete),
+    and `([], wide)` for one `push.default=nothing` leaves with no refspec. The one push parse: the outgoing range,
+    the close it is read against, the same-call ref check and the acted-ref reader all read these records."""
     if "--dry-run" in rest or "-n" in rest or "--delete" in rest or "-d" in rest:
-        return []
+        return None
     operands, remote, option = [], None, None
     for arg in rest:
         if option:
@@ -1881,7 +2566,7 @@ def _push_ranges(rest, root, git_env, push_range, targets=None):
         return (run_git(["config", "--get", key], root, git_env) or "").strip()
     if remote is None:
         remote = operands.pop(0) if operands else push_range.push_destination(root, git_env)[0]
-    specs, args = [], iter(operands)
+    specs, args, wide = [], iter(operands), set()
     for arg in args:
         if arg == "tag":
             name = next(args, None)
@@ -1891,9 +2576,11 @@ def _push_ranges(rest, root, git_env, push_range, targets=None):
         else:
             specs.append(arg)
     if "--all" in rest or "--mirror" in rest:
+        wide.add("*")
         namespace = "refs" if "--mirror" in rest else "refs/heads"
         specs += (run_git(["for-each-ref", "--format=%(refname)", namespace], root, git_env) or "").splitlines()
     if "--tags" in rest:
+        wide.add("tags/")
         specs += (run_git(["for-each-ref", "--format=%(refname)", "refs/tags"], root, git_env) or "").splitlines()
     if not specs:
         specs = (run_git(["config", "--get-all", "remote." + remote + ".push"], root, git_env) or "").splitlines()
@@ -1902,34 +2589,54 @@ def _push_ranges(rest, root, git_env, push_range, targets=None):
         if mode == "matching":
             specs = [":"]
         elif mode == "nothing":
-            return []
+            return [], wide
         else:
             target = config("branch." + branch + ".merge") if mode in ("simple", "upstream") else ""
             specs = ["HEAD:" + (target or "refs/heads/" + branch)]
-    expanded = []
+    records = []
     for spec in specs:
         if spec.lstrip("+") == ":":
+            wide.add("*")
             heads = (run_git(["for-each-ref", "--format=%(refname)", "refs/heads"], root, git_env) or "").splitlines()
-            expanded += [ref for ref in heads if run_git(["rev-parse", "--verify", "refs/remotes/" + remote + "/"
-                         + ref.removeprefix("refs/heads/")], root, git_env)]
-        else:
-            expanded.append(spec)
-    ranges = []
-    for spec in expanded:
+            records += [PushRef(remote, ref, ref.removeprefix("refs/heads/"), *_resolve_source(ref, root, git_env))
+                        for ref in heads if run_git(["rev-parse", "--verify", "refs/remotes/" + remote + "/"
+                                                     + ref.removeprefix("refs/heads/")], root, git_env)]
+            continue
         source, _, target = spec.lstrip("+").partition(":")
         if not source:
             continue
-        rev = run_git(["rev-parse", "--verify", source + "^{commit}"], root, git_env)
-        if not rev:
-            raise RuntimeError("cannot resolve push source " + source)
         target = (target or source).removeprefix("refs/heads/")
         if target == "HEAD":
-            target = (run_git(["branch", "--show-current"], root, git_env) or "").strip()
-        ref = "refs/remotes/" + remote + "/" + target
-        base = push_range.close_base(root, push_ref=ref, head=rev.strip(), git_env=git_env, remote=remote)
-        ranges.append((base, rev.strip()))
-        if targets is not None:
-            targets.append((remote, target))
+            target = branch
+        records.append(PushRef(remote, source, target, *_resolve_source(source, root, git_env)))
+    return records, wide
+
+
+def _planned_push(rest, root, git_env):
+    """(`_push_plan`'s result, None) for `git push <rest>`, or (None, the error) when the resolution cannot read it:
+    each push is resolved once, and every reader takes this pair."""
+    import _push_range as push_range
+    try:
+        return _push_plan(rest, root, git_env, push_range), None
+    except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as exc:
+        return None, exc
+
+
+def _push_ranges(planned, root, git_env, push_range, records=None):
+    """Local evidence for each published source of a resolved push (`_planned_push`); no network calls in the hook.
+    A `records` list receives each range's `PushRef`, in range order."""
+    plan, error = planned
+    if error is not None:
+        raise error
+    ranges = []
+    for record in (plan[0] if plan else ()):
+        if record.commit is None:
+            raise RuntimeError("cannot resolve push source " + record.source)
+        ref = "refs/remotes/" + record.remote + "/" + record.target
+        base = push_range.close_base(root, push_ref=ref, head=record.commit, git_env=git_env, remote=record.remote)
+        ranges.append((base, record.commit))
+        if records is not None:
+            records.append(record)
     return ranges
 
 
@@ -1939,12 +2646,16 @@ def _adaptation_str(key):
     return value if isinstance(value, str) else ""
 
 
-def harness_push_verdict(rest, cwd, inline_env=None, git_env=None):
+def harness_push_verdict(rest, cwd, inline_env=None, git_env=None, moved=None, planned=None):
     """The deny for `git push <rest>`, or None. Where the project declares no `adaptation.json` `main_check`, each
     outgoing harness ref must be the commit a green close proved, with its base and paths; a commit landed after the
     close stays local, and the push names the proven commit. A push to a branch under `land_prefix` passes: the land
     runner integrates it and the close is not its job. Where `main_check` is declared the default branch is proved
     after the push, so no close is required; a push source the guard cannot resolve is still denied.
+    `moved` is `_same_call_refs_moved`: the refs an earlier command of the same call may move. Where one of them is
+    a ref this push reads its commit from or the upstream ref its range reads, the close's facts are the ones the
+    hook read and not the ones git acts on, so the push takes the path it takes with no stored close. `planned` is
+    the push's one resolution (`_planned_push`), resolved here when the caller holds none.
     `approving_gates.py` still approves only a push of a stored green close's commit."""
     if bypass_declared(inline_env, SCOPE_BYPASS):
         return None
@@ -1964,11 +2675,12 @@ def harness_push_verdict(rest, cwd, inline_env=None, git_env=None):
     if not root:
         return next_step % "cannot resolve the push checkout"
     root = root.strip()
-    targets = []
+    records = []
     try:
-        ranges = _push_ranges(rest, root, git_env, push_range, targets)
-        outgoing = [(base, rev, push_range.close_paths(root, base, rev, remote, git_env))
-                    for (base, rev), (remote, _target) in zip(ranges, targets)]
+        ranges = _push_ranges(planned if planned is not None else _planned_push(rest, root, git_env), root, git_env,
+                              push_range, records)
+        outgoing = [(base, rev, push_range.close_paths(root, base, rev, record.remote, git_env))
+                    for (base, rev), record in zip(ranges, records)]
     except RuntimeError as exc:
         source = str(exc).removeprefix("cannot resolve push source ")
         if source != str(exc):
@@ -1981,13 +2693,17 @@ def harness_push_verdict(rest, cwd, inline_env=None, git_env=None):
         return next_step % "cannot resolve the outgoing harness range"
     if declared:
         return None
-    harness = [(base, rev, paths, dest) for (base, rev, paths), dest in zip(outgoing, targets)
-               if paths and not (land and dest[1].removeprefix("refs/heads/").startswith(land))]
+    harness = [(base, rev, paths, record) for (base, rev, paths), record in zip(outgoing, records)
+               if paths and not (land and record.target.removeprefix("refs/heads/").startswith(land))]
     if not harness:
         return None
     close = push_range.green_close(root)
     proven = close.get("head") if close else None
-    for base, rev, paths, (remote, target) in harness:
+    moved = frozenset(moved or ())
+    for base, rev, paths, record in harness:
+        remote, target = record.remote, record.target
+        if moved and _ref_overlap(moved, _record_reads(record)) is not None:
+            close, proven = None, None  # the refs the close proved are not the ones this push acts on
         if proven and rev != proven:
             return ("BLOCKED harness push (rules/harness_tooling.md) — the green close proved %s, not the pushed "
                     "%s; push the proven commit: `git push %s %s:%s`, or check that ref out and run `python3 "
@@ -1998,24 +2714,24 @@ def harness_push_verdict(rest, cwd, inline_env=None, git_env=None):
     return None
 
 
-def _names_git(command):
+def _names_git(command, cwd=None):
     """True when a word of `command`, or of a body it runs, is git as the shell runs it (`_shell_lex.base`: any case,
-    `.exe`, a path, quotes and escapes removed). The cheap gate before the git parse: `GIT`, `g\\it` and `g"i"t`
-    run git too."""
-    return any(base(word.value) == "git" for _kind, _text, segments, _depth in walk(command)
-               for segment in segments for word in segment.words)
+    `.exe`, a path, quotes and escapes removed) once the walk reads it (`G=git; $G status` runs git). The cheap gate
+    before the git parse: `GIT`, `g\\it` and `g"i"t` run git too; a word the walk cannot read keeps its spelling,
+    as today (F20)."""
+    return any(base(word) == "git" for segments, _depth, values in _views(command, cwd)
+               for segment in segments for word in _readings(segment, values))
 
 
 def git_verdict(command, cwd, transcript_path=None, session_id=None):
     """The first git loss in `command`, or None. A call inside a shell launcher body (`bash -c`, `eval`, ...)
     borrows no worktree ownership; its resolved repository facts still count."""
-    if not _names_git(command):
+    if not _names_git(command, cwd):
         return None
     cwd = cwd or "."
     born = set()  # repos this same command creates with `git init`
     initialized = set()  # existing repos outside this project the command runs `git init` on
     project_root = _project_root()
-    index_write = None  # the latest git index write seen so far in this command
     ref_makers = {}  # repo -> ref names an earlier invocation of this command creates there
     for call in git_invocations(command, cwd):
         args = [call.sub] + call.rest
@@ -2029,33 +2745,33 @@ def git_verdict(command, cwd, transcript_path=None, session_id=None):
                 message = (_UNPROVED_PREFIX + cause + step) % {"sub": call.sub}
             if message:
                 return message
-            if writes_index(args):
-                index_write = "git " + args[0]
             continue
 
-        def expand(token):
-            return expand_literal(token, call.assignments) or token
+        # Each argument word as the one word bash passes; one that is not reads as unprovable, never as its text.
+        read = [args[0]] + [_UNPROVABLE if word is None else word for word in _read_rest(call)]
         key = os.path.normcase(os.path.abspath(target))
         if args[0] == "init":
-            made, made_key, fresh = _init_target(args[1:], target, git_env, expand)
-            if fresh:
-                born.add(made_key)
-            elif not in_project(made, project_root, git_env):
-                initialized.add(made_key)
+            init = _init_target(read[1:], target, git_env)
+            if init is not None and init[2]:
+                born.add(init[1])
+            elif init is not None and not in_project(init[0], project_root, git_env):
+                initialized.add(init[1])
             continue
-        judged_args = [expand(arg) for arg in args] if args[0] in ('checkout', 'restore') else args
-        message = verdict(judged_args, target, git_env, owner_transcript)
+        # One resolved view for every verdict, never the raw text for some subcommands and readings for others (F1).
+        message = verdict(read, target, git_env, owner_transcript)
         if not message and args[0] == "push" and key not in born:
             # A repository this same command's `git init` creates holds only this command's commits: no harness
             # checkout exists yet for the close to prove, and its path is not on disk for the close to read.
-            message = harness_push_verdict(args[1:], target, call.inline_env, git_env)
-        if index_write and not message and key not in born and key not in initialized \
-                and publishes_index(args[0], args[1:]):
-            unhooked = _unhooked_publish(args, target, git_env, command)
-            if unhooked:
-                message = SAME_COMMAND_WRITE % (index_write, unhooked, index_write)
-        if writes_index(args):
-            index_write = "git " + args[0]
+            # The push source role comes from the resolved view; an unread source keeps the text it will expand to.
+            planned = _planned_push(_source_words(args[1:], call.raw_rest), target, git_env)
+            effects = _ref_effects(call, target, git_env) if call.report is not None else []
+            message = harness_push_verdict(_source_words(args[1:], call.raw_rest), target, call.inline_env, git_env,
+                                           _same_call_refs_moved(call, target, git_env, effects), planned)
+            if not message:
+                # A push reads the refs it sends when the hook runs; no commit-time entry re-checks them (R1's class).
+                message = _same_call_ref_write(call, args[0], args[1:], target, git_env, planned, effects)
+        if not message and key not in born and key not in initialized and publishes_index(args[0], args[1:]):
+            message = _same_call_git_index_write(call, args[0], target, git_env)
         if (not message and (args[0] in ("commit", "merge", "cherry-pick", "revert")
                              or publishes_index(args[0], args[1:])) and key not in born):
             git_env, problem = resolve_index(git_env, target)
@@ -2063,10 +2779,17 @@ def git_verdict(command, cwd, transcript_path=None, session_id=None):
                 message = "BLOCKED commit (memory gotcha_concurrent_session_hazards #16) — %s." % problem
             elif args[0] == "commit":
                 message = commit_verdict(args[1:], target, git_env, session_id)
+            if not message and args[0] == "commit":
+                message = _same_call_spec_write(call)
             if not message:
-                scoped = [expand(arg) for arg in args] if args[0] == "commit" else args
-                message = scope_verdict(scoped[0], scoped[1:], target, git_env, call.inline_env,
-                                        ref_makers.get(key, ()))
+                message = scope_verdict(args[0], args[1:], target, git_env, call.inline_env,
+                                        ref_makers.get(key, ()), raw_rest=call.raw_rest)
+            if not message and publishes_index(args[0], args[1:]):
+                message = _same_call_ref_write(call, args[0], args[1:], target, git_env)
+            if not message and publishes_index(args[0], args[1:]):
+                message = _same_call_index_write(call, args[0], target, git_env)
+            if not message and args[0] == "commit":
+                message = _same_call_hook_write(call, args[1:], target, git_env)
         if args[0] in REF_MAKERS:
             ref_makers.setdefault(key, set()).update(refs_created(args[0], args[1:]))
         if message:

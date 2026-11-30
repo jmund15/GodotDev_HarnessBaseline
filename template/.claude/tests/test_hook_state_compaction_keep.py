@@ -2,6 +2,7 @@
 ladder markers and stamps the clear. The client's `invoked_skills` attachment can restore a
 skill (tests/test_compaction_state.py proves that read)."""
 import importlib.util
+import re
 from pathlib import Path
 
 import pytest
@@ -56,17 +57,34 @@ def test_a_load_after_the_clear_is_in_context(hs):
     assert hs.skill_in_context("keep0004", "orchestration")
 
 
-def test_the_live_orchestration_skill_fits_the_reattach_limit():
+def _assert_fits_the_reattach_limit(path):
     spec = importlib.util.spec_from_file_location("hook_state_size_probe", HOOKS / "_hook_state.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    path = HOOKS.parent / "skills" / "orchestration" / "SKILL.md"
     with open(path, encoding="utf-8", newline="") as fh:
         size = len(fh.read())
     assert size <= module.SKILL_REATTACH_CHARS, (
-        f"orchestration/SKILL.md is {size} characters, over SKILL_REATTACH_CHARS={module.SKILL_REATTACH_CHARS}: "
-        "the client re-attaches it truncated after a compaction, so every dispatch after one needs a re-invoke; "
-        "move text to skills/orchestration/reference/.")
+        f"{path.name} is {size} characters, over SKILL_REATTACH_CHARS={module.SKILL_REATTACH_CHARS}: "
+        "the client re-attaches it truncated after a compaction, so every dispatch after one needs a re-invoke. "
+        "Split by decision moment, never trim: skills/instruction_quality/reference/splitting_a_body.md §Splitting a body.")
+
+
+def test_the_live_orchestration_skill_fits_the_reattach_limit():
+    _assert_fits_the_reattach_limit(HOOKS.parent / "skills" / "orchestration" / "SKILL.md")
+
+
+def test_an_over_limit_body_fails_and_the_move_it_cites_exists(tmp_path):
+    spec = importlib.util.spec_from_file_location("hook_state_cap_probe", HOOKS / "_hook_state.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    body = tmp_path / "SKILL.md"
+    body.write_text("x" * (module.SKILL_REATTACH_CHARS + 1), encoding="utf-8", newline="")
+    with pytest.raises(AssertionError) as raised:
+        _assert_fits_the_reattach_limit(body)
+    cited = re.search(r"(skills/[A-Za-z0-9_./-]+\.md) §([A-Za-z ]+)\.", str(raised.value))
+    assert cited, "a failure cites the file and section that hold the move"
+    cited_path = HOOKS.parent / cited.group(1)
+    assert cited_path.is_file() and ("## " + cited.group(2)) in cited_path.read_text(encoding="utf-8"), cited.groups()
 
 
 def test_a_skill_call_and_a_full_read_both_mark_in_context(tmp_path, monkeypatch):

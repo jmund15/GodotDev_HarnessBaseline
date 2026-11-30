@@ -2,7 +2,7 @@
 """PreToolUse SendMessage guard: a message reaches a local peer session or subagent only while its cache is warm.
 
 Home: CLAUDE.interactive.md §Peers. The recipient resolves through the runtime's local
-registry in every declared login (`model_registry.login_dirs`; <login>/sessions/<pid>.json: name, sessionId,
+registry in every declared login (`_logins.login_dirs`; <login>/sessions/<pid>.json: name, sessionId,
 messagingSocketPath, status) by name, `name [ref]` sessionId prefix, or socket path. A single match passes while
 it is `busy` or its transcript's (<login>/projects/*/<sessionId>.jsonl) newest stamped entry is within WARM_SEC; any
 other single match is denied. A recipient that is this session's subagent id passes while its transcript
@@ -45,21 +45,21 @@ SUBAGENT_REASON = (
 
 
 def _logins():
-    """Every declared login directory; none when the registry cannot load, so the guard fails open."""
+    """Every declared login directory; none when the login module cannot load, so the guard fails open."""
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-        from model_registry import session_project_roots
+        from _logins import session_project_roots
         return [Path(p).parent for p in session_project_roots()]
     except Exception:
         return []
 
 
 def _find_transcript(session_id, allow_dir=False):
-    """The session's transcript (`model_registry.find_session_transcript`); None when absent, ambiguous or
-    the registry cannot load, so the guard fails open."""
+    """The session's transcript (`_logins.find_session_transcript`); None when absent, ambiguous or
+    the login module cannot load, so the guard fails open."""
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-        from model_registry import find_session_transcript
+        from _logins import find_session_transcript
         return find_session_transcript(session_id, allow_dir=allow_dir)
     except Exception:
         return None

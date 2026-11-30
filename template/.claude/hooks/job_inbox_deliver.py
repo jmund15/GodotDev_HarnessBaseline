@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 HEAD = "Message from your dispatcher (binds like your brief):"
-# The client injects hook text up to 10,000 characters and previews 2,000 past it (`amend_delivery.HOOK_TEXT_CAP`);
+# The client injects hook text up to `amend_delivery.HOOK_TEXT_CAP` characters and previews 2,000 past it;
 # one character is at most 4 bytes, so a chunk of this many bytes always fits.
 CAP_BYTES = 9_000
 _KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")

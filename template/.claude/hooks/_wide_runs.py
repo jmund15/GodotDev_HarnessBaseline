@@ -270,7 +270,7 @@ def _in_printed_string(text):
     return quote is not None and bool(PRINTED_OPEN.search(text[:opened]))
 
 
-def _python_runs(text, cwd, root, rows, depth):
+def _python_runs(text, cwd, root, rows, depth, reads=None):
     """Inspect literal process-call arguments, not Python strings used as paths or output."""
     try:
         tree = ast.parse(text)
@@ -303,13 +303,16 @@ def _python_runs(text, cwd, root, rows, depth):
         if isinstance(value, (list, tuple)) and all(isinstance(word, str) for word in value):
             value = shlex.join(value)
         if isinstance(value, str):
-            yield from _command_runs(value, cwd, root, rows, depth + 1)
+            yield from _command_runs(value, cwd, root, rows, depth + 1, reads)
 
 
-def _file_runs(path, cwd, root, rows, depth):
-    """Wide runs inside a script file the command executes."""
+def _file_runs(path, cwd, root, rows, depth, reads=None):
+    """Wide runs inside a script file the command executes. Each place the script was looked for is appended to `reads`,
+    found or not, so a caller that caches the verdict sees the script appear, change or go."""
     for base in (cwd, root):
         full = os.path.normpath(os.path.join(base, path))
+        if reads is not None:
+            reads.append(full)
         if os.path.isfile(full):
             break
     else:
@@ -323,14 +326,14 @@ def _file_runs(path, cwd, root, rows, depth):
     except OSError:
         return
     if full.lower().endswith(".py"):
-        yield from _python_runs(text, cwd, root, rows, depth)
+        yield from _python_runs(text, cwd, root, rows, depth, reads)
         return
     if full.lower().endswith(".ps1"):
         text = re.sub(r"<#.*?#>", "", text, flags=re.S)
     for line in _logical_lines(text):
         if line.lstrip().startswith(("#", "//", "REM ")):
             continue
-        found = list(_command_runs(line, cwd, root, rows, depth + 1))
+        found = list(_command_runs(line, cwd, root, rows, depth + 1, reads))
         yield from found
         if found:
             continue
@@ -346,7 +349,7 @@ def _file_runs(path, cwd, root, rows, depth):
                 yield hit
 
 
-def _command_runs(command, cwd, root, rows, depth=0):
+def _command_runs(command, cwd, root, rows, depth=0, reads=None):
     """Wide runs a shell command (or script text) starts."""
     if depth > SCAN_DEPTH:
         return
@@ -374,28 +377,30 @@ def _command_runs(command, cwd, root, rows, depth=0):
         if exe in POWERSHELLS:
             body_at = next((lowered.index(flag) + 1 for flag in ("-command", "-c") if flag in lowered), None)
             if body_at is not None and body_at < len(args):
-                yield from _command_runs(" ".join(args[body_at:]), cwd, root, rows, depth + 1)
+                yield from _command_runs(" ".join(args[body_at:]), cwd, root, rows, depth + 1, reads)
             elif "-file" in lowered and lowered.index("-file") + 1 < len(args):
-                yield from _file_runs(args[lowered.index("-file") + 1], cwd, root, rows, depth)
+                yield from _file_runs(args[lowered.index("-file") + 1], cwd, root, rows, depth, reads)
             continue
         if exe in INTERPRETERS:
             if "-c" in args and args.index("-c") + 1 < len(args):
                 body = args[args.index("-c") + 1]
                 if exe in ("python", "python3", "py"):
-                    yield from _python_runs(body, cwd, root, rows, depth)
+                    yield from _python_runs(body, cwd, root, rows, depth, reads)
                 else:
-                    yield from _command_runs(body, cwd, root, rows, depth + 1)
+                    yield from _command_runs(body, cwd, root, rows, depth + 1, reads)
             else:
                 script = next((arg for arg in args if not arg.startswith("-")), None)
                 if script:
-                    yield from _file_runs(script, cwd, root, rows, depth)
+                    yield from _file_runs(script, cwd, root, rows, depth, reads)
             continue
         if exe.endswith((".sh", ".ps1", ".bash", ".cmd", ".bat")):
-            yield from _file_runs(words[0], cwd, root, rows, depth)
+            yield from _file_runs(words[0], cwd, root, rows, depth, reads)
 
 
-def classify(command, cwd="", root=None):
-    """The wide runs `command` starts: [{"runner": <matched invocation>, "reason": <why wide>}]."""
+def classify(command, cwd="", root=None, reads=None):
+    """The wide runs `command` starts: [{"runner": <matched invocation>, "reason": <why wide>}]. A list passed as `reads`
+    gets every script path the scan looked for to its depth (`_file_runs`), so a caller can stamp the files a verdict
+    rests on."""
     root = os.path.abspath(os.fspath(root)) if root else ROOT
     data = adaptation.get(os.path.join(root, ".claude"), "gate_cadence")
     errors = gate_cadence.errors(data)
@@ -405,7 +410,7 @@ def classify(command, cwd="", root=None):
     if not rows:
         return []
     found = []
-    for run in _command_runs(command or "", cwd or os.getcwd(), root, rows):
+    for run in _command_runs(command or "", cwd or os.getcwd(), root, rows, 0, reads):
         if run not in found:
             found.append(run)
     return found

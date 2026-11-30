@@ -47,7 +47,9 @@ check, re-entered on the first Monitor command containing `\\`), and a `claude -
 PreToolUse event on a Workflow call, so repair inside such a child is unverified.
 
 Channel: hookSpecificOutput.updatedInput, permissionDecision: deny, or additionalContext.
-Registered last in pre_bash_dispatch.HOOKS, so an earlier deny wins before this runs.
+Registered twice in pre_bash_dispatch.HOOKS: `--deny` (the probe deny alone) ahead of the reach observer, so no deny
+follows the units the observer delivers, and `--rewrite` (the repair and its advisory) last, so an earlier deny wins
+before it runs. With no flag it does both, for a standalone run.
 Proofs: tests/test_bash_backslash_fidelity.py, tests/test_bash_fidelity_probe.py.
 """
 import json
@@ -244,8 +246,10 @@ def _backslash_output(payload):
     return out if len(out) > 1 else None
 
 
-def evaluate(payload):
-    """Repair colon operands before applying the client-specific backslash repair."""
+def evaluate(payload, part="all"):
+    """Repair colon operands before applying the client-specific backslash repair. `part` is `"deny"` (only the probe
+    deny), `"rewrite"` (everything but it) or `"all"`: the dispatcher runs the deny ahead of the reach observer, which
+    records the units it delivers, and the rewrite after it."""
     from _git_commit import segments, executable_text, join_continuations, _tokens
     if not isinstance(payload, dict) or payload.get('tool_name') != 'Bash':
         return None
@@ -253,11 +257,13 @@ def evaluate(payload):
     command = tool_input.get('command')
     if not isinstance(command, str):
         return None
-    if not is_probe_invocation(command) and executes_probe(command):
+    if part != "rewrite" and not is_probe_invocation(command) and executes_probe(command):
         return {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
                 'permissionDecisionReason': '[bash-fidelity] The probe must be the whole command '
                 '(tools/bash_fidelity_probe.py usage); otherwise the hook can corrupt its measurement. '
                 'Run exactly: ' + PROBE_COMMAND}
+    if part == "deny":
+        return None
     replacements, cursor = [], 0
     text = executable_text(command)
     joined = join_continuations(command)
@@ -295,7 +301,7 @@ def main():
     except Exception:
         return 0
     try:
-        out = evaluate(payload)
+        out = evaluate(payload, {"--deny": "deny", "--rewrite": "rewrite"}.get(sys.argv[1] if sys.argv[1:] else "", "all"))
         if out:
             sys.stdout.write(json.dumps({"hookSpecificOutput": out}))
     except Exception:

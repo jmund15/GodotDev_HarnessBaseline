@@ -169,6 +169,8 @@ ROWS = [
     ("repo", "git reset --hard", "deny", "git reset --keep"),
     ("repo", "git stash drop", "deny", "refs/preserve/"),
     ("repo", "git push --force", "deny", "rebase"),
+    # F1: the option role comes from the resolved view; the raw `$F` hides the force flag from the check.
+    ("repo", "F=--force; git push $F", "deny", "rebase"),
     ("repo", "git clean -f", "deny", "-n"),
     ("repo", "git gc --prune=now", "deny", "git gc"),
     ("repo", "git stash clear", "deny", CITE),
@@ -263,6 +265,11 @@ ROWS = [
     ("repo", "bash <<'EOF'\ngit reset --hard\nEOF", "deny", None),
     # N-F3: the command word as the shell runs it (Windows resolves any case and `.exe`; quotes and escapes vanish),
     # for every git check, and `--repo` naming the remote of a force-push.
+    # F20: the program word is read as the shell runs it, so a held name runs the same row; an unread one keeps
+    # today's verdict.
+    ("repo", "G=git; $G reset --hard", "deny", "git reset --keep"),
+    ("repo", "G=git; $G status --short", "allow", None),
+    ("repo", "$EDITOR f.txt", "allow", None),
     ("repo", "GIT reset --hard", "deny", "git reset --keep"),
     ("repo", "Git.exe reset --hard", "deny", "git reset --keep"),
     ("repo", "g\\it reset --hard", "deny", "git reset --keep"),

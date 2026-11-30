@@ -6,7 +6,9 @@ shared-state hooks by name and reports one row per remaining registered hook,
 an unconditional markdown reference while ignoring a phase-gated one, and
 `tools/load_census.*.json` profiles supply rule bundles, budgets, entrypoints,
 hook sets, SessionStart skips and the code-edit probe."""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -20,6 +22,9 @@ import _settings_probe
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _hook_call  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
+from amend_delivery import HOOK_TEXT_CAP  # noqa: E402
 
 TOOLS_DIR = Path(__file__).resolve().parents[1] / "tools"
 MODULE_PATH = TOOLS_DIR / "load_census.py"
@@ -1624,7 +1629,7 @@ class SessionStartEmissionTests(unittest.TestCase):
 
     def test_a_planted_session_start_stdout_past_the_hook_text_cap_fails_budgets(self):
         with tempfile.TemporaryDirectory() as td:
-            root, home = self._tree(td, 10_001)
+            root, home = self._tree(td, HOOK_TEXT_CAP + 1)
             fails = lc.check_budgets(lc.build_report(root, home=home, need_session_start_hooks=True))
             self.assertTrue(any("stub_start.py" in f for f in fails), fails)
 
@@ -1640,7 +1645,7 @@ class SessionStartEmissionTests(unittest.TestCase):
 
     def test_a_planted_session_start_stdout_at_the_hook_text_cap_passes(self):
         with tempfile.TemporaryDirectory() as td:
-            root, home = self._tree(td, 10_000)
+            root, home = self._tree(td, HOOK_TEXT_CAP)
             fails = lc.check_budgets(lc.build_report(root, home=home, need_session_start_hooks=True))
             self.assertFalse(any("stub_start.py" in f for f in fails), fails)
 
@@ -1710,6 +1715,540 @@ class BudgetsHelpTests(unittest.TestCase):
             result = run_tool(["--root", str(root), "--caps"])
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
             self.assertIn("--caps needs --budgets", result.stderr)
+
+
+
+class ReachCensusTests(unittest.TestCase):
+    """`reach_report` (design §5.2, §6 step 3): references no delivery reaches, declared keys no proof plants, units over
+    the hook cap, units due at one event past one value, and each re-attached body's headroom and median growth. The
+    census reports the measures and never a `split due` label: the hot-set review judges the split."""
+
+    PLANTED = {("companion", "s"), ("artifact", "rows")}
+
+    def _root(self, td):
+        root = Path(td) / ".claude"
+        root.mkdir()
+        return root
+
+    def _decl(self, root, rel, keys, body="body\n", decision="decide a thing"):
+        lines = ["---", f"decision: {decision}", "reach:"] + [f"  - {k}: {v}" for k, v in keys] + ["---", body]
+        write(root / rel, "\n".join(lines))
+
+    def _report(self, root, **kw):
+        return lc.reach_report(root, history=False, planted=kw.pop("planted", self.PLANTED), **kw)
+
+    def test_a_reference_no_delivery_reaches_is_reported_and_a_clean_tree_reports_none(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            self._decl(root, "skills/s/reference/a.md", [("companion", "s")])
+            self.assertEqual(self._report(root)["unreached"], [])
+            write(root / "skills" / "s" / "reference" / "b.md", "no frontmatter\n")
+            write(root / "skills" / "s" / "SKILL.md", "a body, not a reference\n")
+            self.assertEqual(self._report(root)["unreached"], [".claude/skills/s/reference/b.md"])
+
+    def test_a_preload_consumer_and_a_hook_that_reads_the_file_each_reach_a_reference(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            for name in ("preloaded", "railed", "direct", "stray"):
+                write(root / "reference" / f"{name}.md", "x\n")
+            write(root / "commands" / "agents" / "lens.md", "text\npreload: reference/preloaded.md\n")
+            write(root / "hooks" / "rail.py", textwrap.dedent("""
+                import os
+                from pathlib import Path
+                DOC = Path(__file__).parent.parent / "reference" / "railed.md"
+
+                def inject():
+                    return DOC.read_text(encoding="utf-8")
+
+                def inject_direct(root):
+                    with open(os.path.join(root, ".claude", "reference", "direct.md"), encoding="utf-8") as fh:
+                        return fh.read()
+                """))
+            self.assertEqual(self._report(root)["unreached"], [".claude/reference/stray.md"])
+
+    def test_a_hook_that_only_names_a_reference_does_not_reach_it(self):
+        """A path in a message, a docstring, a table or a constant nothing reads is a pointer: the agent finds the file
+        by diligence, so the census still reports it."""
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            for name in ("quoted", "messaged", "documented", "checked"):
+                write(root / "reference" / f"{name}.md", "x\n")
+            write(root / "hooks" / "pointer.py", textwrap.dedent('''
+                """Rule home: reference/documented.md."""
+                from pathlib import Path
+                FILES = ("quoted.md",)
+                CHECKED = Path(".claude") / "reference" / "checked.md"
+                DENY = "Read reference/messaged.md before this call."
+
+                def decide(root):
+                    return (root / CHECKED).is_file() and open(root / "reference" / "other.md").read()
+                '''))
+            self.assertEqual(self._report(root)["unreached"],
+                             [".claude/reference/checked.md", ".claude/reference/documented.md",
+                              ".claude/reference/messaged.md", ".claude/reference/quoted.md"])
+
+    def test_a_declared_key_absent_from_planted_keys_is_reported(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            self._decl(root, "skills/s/reference/a.md", [("companion", "s"), ("artifact", "rows"), ("path", ".claude/x/*.md")])
+            got = self._report(root)["unplanted"]
+            self.assertEqual(got, [{"path": ".claude/skills/s/reference/a.md", "kind": "path", "value": ".claude/x/*.md"}])
+            self.assertEqual(self._report(root, planted=self.PLANTED | {("path", ".claude/x/*.md")})["unplanted"], [])
+
+    def test_planted_keys_are_read_from_the_proof_modules_beside_the_tools(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            self._decl(root, "skills/s/reference/a.md", [("companion", "s"), ("artifact", "rows")])
+            write(root / "tests" / "test_reach_x.py", "PLANTED_KEYS = (('companion', 's'),)\n")
+            write(root / "tests" / "test_reach_y.py", "PLANTED_KEYS = (('artifact', 'rows'),)\n")
+            write(root / "tests" / "test_reach_none.py", "VALUE = 1\n")
+            got = lc.reach_report(root, history=False)
+            self.assertEqual(got["unplanted"], [])
+            os.remove(root / "tests" / "test_reach_y.py")
+            self.assertEqual([k["value"] for k in lc.reach_report(root, history=False)["unplanted"]], ["rows"])
+
+    def _unit_of(self, root, rel, chars):
+        """A unit whose delivered text is `chars` characters: its head names the decision and the path."""
+        head = "[reference] %s: %s\n\n" % ("decide a thing", ".claude/" + rel)
+        self._decl(root, rel, [("companion", "s")], body="x" * (chars - len(head)))
+
+    def test_a_unit_one_character_over_the_hook_cap_is_reported(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            self._unit_of(root, "skills/s/reference/fits.md", HOOK_TEXT_CAP)
+            self._unit_of(root, "skills/s/reference/over.md", HOOK_TEXT_CAP + 1)
+            got = self._report(root)["over_cap"]
+            self.assertEqual(got, [{"path": ".claude/skills/s/reference/over.md", "chars": HOOK_TEXT_CAP + 1}])
+
+    def test_units_due_at_one_event_are_reported_when_their_total_exceeds_one_value(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            third = HOOK_TEXT_CAP // 2 + 100
+            self._unit_of(root, "skills/s/reference/a.md", third)
+            self._unit_of(root, "skills/s/reference/b.md", third)
+            self._decl(root, "skills/s/reference/c.md", [("artifact", "rows")], body="y" * third)
+            got = {row["event"]: row for row in self._report(root)["due_together"]}
+            self.assertEqual(sorted(got), ["compaction", "companion:s"])
+            self.assertEqual(got["companion:s"]["units"],
+                             [".claude/skills/s/reference/a.md", ".claude/skills/s/reference/b.md"])
+            self.assertGreater(got["companion:s"]["chars"], HOOK_TEXT_CAP)
+
+    def _sized(self, root, rel, keys, chars):
+        head = "[reference] %s: %s\n\n" % ("decide a thing", ".claude/" + rel)
+        self._decl(root, rel, keys, body="x" * (chars - len(head)))
+
+    def _union_report(self, root):
+        with tempfile.TemporaryDirectory() as state:
+            os.environ["HARNESS_HOOK_STATE_DIR"] = state
+            try:
+                return {row["event"]: row for row in self._report(root)["due_together"]}
+            finally:
+                os.environ.pop("HARNESS_HOOK_STATE_DIR", None)
+
+    def test_one_artifact_carrying_two_fields_is_judged_on_the_union_of_their_units(self):
+        """A jobs file setting a `plan` and listing `rows` fires both keys at one write: each key's units fit one value
+        alone, and their union does not. A field set no real artifact carries is no event."""
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            self._sized(root, "skills/s/reference/rows.md", [("artifact", "rows")], 6000)
+            self._sized(root, "skills/s/reference/plan.md", [("artifact", "plan")], 6000)
+            write(root / "scratch" / "rows_only.json", json.dumps({"jobs": [{"rows": {"a": "b"}}]}))
+            self.assertEqual(self._union_report(root), {})
+            write(root / "scratch" / "jobs.json", json.dumps({"jobs": [{"plan": "claude", "rows": {"a": "b"}}]}))
+            got = self._union_report(root)
+            self.assertEqual(sorted(got), ["artifact:plan+rows+slice-rows"])
+            self.assertEqual(got["artifact:plan+rows+slice-rows"]["units"],
+                             [".claude/skills/s/reference/plan.md", ".claude/skills/s/reference/rows.md"])
+            self.assertGreater(got["artifact:plan+rows+slice-rows"]["chars"], HOOK_TEXT_CAP)
+
+    def test_a_path_several_globs_match_is_judged_on_the_union_of_their_units(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            self._sized(root, "reference/wide.md", [("path", ".claude/commands/*.md")], 6000)
+            self._sized(root, "reference/narrow.md", [("path", ".claude/commands/x*.md")], 6000)
+            write(root / "commands" / "b.md", "a command\n")
+            self.assertEqual(self._union_report(root), {})
+            write(root / "commands" / "xa.md", "a command\n")
+            got = self._union_report(root)
+            self.assertEqual(sorted(got), ["read:.claude/commands/xa.md"])
+            self.assertEqual(got["read:.claude/commands/xa.md"]["units"],
+                             [".claude/reference/narrow.md", ".claude/reference/wide.md"])
+
+    def test_a_whole_skill_read_is_judged_on_its_companion_and_path_units_together(self):
+        """A whole Read of a `SKILL.md` loads the skill and is a Read of that path: one value carries the skill's
+        companion units and the units the path's globs declare."""
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            self._sized(root, "skills/s/reference/core.md", [("companion", "s")], 6000)
+            self._sized(root, "reference/bodies.md", [("path", ".claude/skills/*/SKILL.md")], 6000)
+            write(root / "skills" / "t" / "SKILL.md", "a body\n")
+            self.assertEqual(self._union_report(root), {})
+            write(root / "skills" / "s" / "SKILL.md", "a body\n")
+            got = self._union_report(root)
+            self.assertEqual(sorted(got), ["read:.claude/skills/s/SKILL.md"])
+            self.assertEqual(got["read:.claude/skills/s/SKILL.md"]["units"],
+                             [".claude/reference/bodies.md", ".claude/skills/s/reference/core.md"])
+
+    def _values(self, root):
+        with tempfile.TemporaryDirectory() as state:
+            os.environ["HARNESS_HOOK_STATE_DIR"] = state
+            try:
+                return self._report(root, planted=self.PLANTED | {("artifact", "plan"), ("artifact", "lean")})
+            finally:
+                os.environ.pop("HARNESS_HOOK_STATE_DIR", None)
+
+    def test_each_event_reports_the_values_it_needs_and_the_summary_counts_real_artifacts_by_values(self):
+        """The carry delivers an event's units across values (`_reach.values_needed`); the census reports, per event, how
+        many values its union needs, and counts the real artifacts by that number."""
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            self._sized(root, "skills/s/reference/rows.md", [("artifact", "rows")], 6000)
+            self._sized(root, "skills/s/reference/plan.md", [("artifact", "plan")], 6000)
+            write(root / "scratch" / "rows_only.json", json.dumps({"jobs": [{"rows": {"a": "b"}}]}))
+            write(root / "scratch" / "both.json", json.dumps({"jobs": [{"plan": "claude", "rows": {"a": "b"}}]}))
+            got = self._values(root)
+            self.assertEqual({row["event"]: row["values"] for row in got["due_together"]}, {"artifact:plan+rows+slice-rows": 2})
+            self.assertEqual(got["values_needed"]["normal"]["1"]["artifacts"], 1)
+            self.assertEqual(got["values_needed"]["normal"]["2"]["artifacts"], 1)
+            self.assertEqual(got["values_needed"]["lean"], {})
+
+    def test_a_lean_state_unit_is_judged_in_its_own_variant_of_every_event_that_carries_rows(self):
+        """`artifact:lean` is no field of a file: it is due where `rows` is written while the owner's lean condition holds.
+        The census judges each rows event twice, without it and with it."""
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            self._sized(root, "skills/s/reference/rows.md", [("artifact", "rows")], 7000)
+            self._sized(root, "skills/s/reference/lean.md", [("artifact", "lean")], 4000)
+            write(root / "scratch" / "rows_only.json", json.dumps({"jobs": [{"rows": {"a": "b"}}]}))
+            got = self._values(root)
+            self.assertEqual(got["values_needed"]["normal"]["1"]["artifacts"], 1)
+            self.assertEqual(got["values_needed"]["lean"]["2"]["artifacts"], 1)
+            self.assertEqual({row["event"]: row["values"] for row in got["due_together"]}, {"artifact:lean+rows+slice-rows": 2})
+
+    def test_fixture_copies_of_a_scratch_tree_are_not_real_artifacts(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            self._sized(root, "skills/s/reference/rows.md", [("artifact", "rows")], 3000)
+            jobs = json.dumps({"jobs": [{"rows": {"a": "b"}}]})
+            write(root / "scratch" / "real.json", jobs)
+            for copy in ("mut", "fixtures", "tree", "_claude_scratch"):
+                write(root / "scratch" / "run" / copy / "deep" / "copy.json", jobs)
+            got = self._values(root)
+            self.assertEqual(got["artifacts"]["files"], 1)
+            self.assertEqual(got["values_needed"]["normal"]["1"]["artifacts"], 1)
+
+    def _jobs_tree(self, td):
+        root = self._root(td)
+        self._plant_jobs(root)
+        return root
+
+    def _plant_jobs(self, root, wide=True, second_orders=True):
+        """A jobs file that names two briefs; both order the wide runner `gate_cadence` names, so the jobs file
+        carries `runtime-concurrent`."""
+        runner = {"runner": r"(?i)(?:python3?\s+)?(?:\S*/)?harness_tests\.py\b", "exempt": [], "narrow": None}
+        write(root / "skills" / "project_subsystems" / "adaptation.json", json.dumps(
+            {"gate_cadence": {"slice": [], "merge": [], "close": [], "wide": [runner] if wide else []}}))
+        order = "# Brief\n\n```task\n{\"check\": [\"python3 .claude/tests/harness_tests.py\"]}\n```\n"
+        quiet = "# Brief\n\n```task\n{\"check\": [\"true\"]}\n```\n"
+        write(root / "scratch" / "b1.md", order)
+        write(root / "scratch" / "b2.md", order if second_orders else quiet)
+        write(root / "scratch" / "jobs.json", json.dumps({"jobs": [
+            {"promptFile": ".claude/scratch/b1.md", "kind": "author"},
+            {"promptFile": ".claude/scratch/b2.md", "kind": "author"}]}))
+
+    def _fields_of_jobs(self, root):
+        found = lc.artifact_field_sets([root])[0]
+        return sorted(next((f for f in found if "runtime-concurrent" in f), set()))
+
+    def test_the_artifact_field_cache_is_discarded_when_the_field_reader_changes(self):
+        """The cache keys a file's fields by its path, mtime and size under the signature of every input the parse reads
+        (`_fields_signature`), so a changed signature must retire every entry: a stale field set would judge an event
+        no write fires."""
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as state:
+            root = self._root(td)
+            write(root / "scratch" / "jobs.json", json.dumps({"jobs": [{"rows": {"a": "b"}}]}))
+            os.environ["HARNESS_HOOK_STATE_DIR"] = state
+            real = lc._fields_signature
+            try:
+                lc._fields_signature = lambda tree: "v1"
+                self.assertEqual(list(lc.artifact_field_sets([root])[0]), [frozenset({"rows", "slice-rows"})])
+                import _keyed_cache
+                key = os.path.normcase(str(root.resolve()))
+                cached = _keyed_cache.get(lc.ARTIFACT_CACHE, key, "v1")
+                for stamp in cached.values():
+                    stamp[2] = ["plan"]
+                _keyed_cache.put(lc.ARTIFACT_CACHE, key, "v1", cached, 8)
+                self.assertEqual(list(lc.artifact_field_sets([root])[0]), [frozenset({"plan"})], "same inputs: reused")
+                lc._fields_signature = lambda tree: "v2"
+                self.assertEqual(list(lc.artifact_field_sets([root])[0]), [frozenset({"rows", "slice-rows"})],
+                                 "new inputs: reparsed")
+            finally:
+                lc._fields_signature = real
+                os.environ.pop("HARNESS_HOOK_STATE_DIR", None)
+
+    def test_a_cached_entry_is_rederived_when_the_wide_runner_table_the_parse_reads_changes(self):
+        """`runtime-concurrent` is decided against `gate_cadence.wide`: editing that table changes the fields of a jobs
+        file whose own bytes, and the briefs it names, did not change."""
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as state:
+            root = self._jobs_tree(td)
+            os.environ["HARNESS_HOOK_STATE_DIR"] = state
+            try:
+                self.assertIn("runtime-concurrent", self._fields_of_jobs(root), "planted: two briefs order the runner")
+                self.assertIn("runtime-concurrent", self._fields_of_jobs(root), "unchanged inputs: the cache reuses it")
+                stamp = (root / "scratch" / "jobs.json").stat().st_mtime_ns
+                write(root / "skills" / "project_subsystems" / "adaptation.json", json.dumps(
+                    {"gate_cadence": {"slice": [], "merge": [], "close": [], "wide": []}}))
+                self.assertEqual((root / "scratch" / "jobs.json").stat().st_mtime_ns, stamp, "the jobs file is untouched")
+                self.assertNotIn("runtime-concurrent", self._fields_of_jobs(root), "the table no longer names the runner")
+            finally:
+                os.environ.pop("HARNESS_HOOK_STATE_DIR", None)
+
+    def test_a_cached_entry_is_rederived_when_a_script_a_brief_orders_changes(self):
+        """The wide-runner classifier opens a script a brief's command launches (to depth 2): editing that script flips
+        `runtime-concurrent` while the jobs file and both briefs stay as they were."""
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as state:
+            root = self._jobs_tree(td)
+            wrapper = root.parent / "scripts" / "wrap.sh"
+            write(wrapper, "python3 .claude/tests/harness_tests.py\n")
+            write(root / "scratch" / "b2.md", "# Brief\n\n```task\n{\"check\": [\"bash scripts/wrap.sh\"]}\n```\n")
+            os.environ["HARNESS_HOOK_STATE_DIR"] = state
+            try:
+                self.assertIn("runtime-concurrent", self._fields_of_jobs(root), "planted: the wrapper orders the runner")
+                self.assertIn("runtime-concurrent", self._fields_of_jobs(root), "unchanged inputs: the cache reuses it")
+                brief = (root / "scratch" / "b2.md").stat().st_mtime_ns
+                write(wrapper, "echo quiet\n")
+                self.assertEqual((root / "scratch" / "b2.md").stat().st_mtime_ns, brief, "the brief is untouched")
+                self.assertNotIn("runtime-concurrent", self._fields_of_jobs(root), "the wrapper stopped ordering it")
+            finally:
+                os.environ.pop("HARNESS_HOOK_STATE_DIR", None)
+
+    def test_a_cached_entry_is_rederived_when_a_brief_the_jobs_file_names_changes(self):
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as state:
+            root = self._jobs_tree(td)
+            os.environ["HARNESS_HOOK_STATE_DIR"] = state
+            try:
+                self.assertIn("runtime-concurrent", self._fields_of_jobs(root))
+                stamp = (root / "scratch" / "jobs.json").stat().st_mtime_ns
+                write(root / "scratch" / "b2.md", "# Brief\n\n```task\n{\"check\": [\"true\"]}\n```\n")
+                self.assertEqual((root / "scratch" / "jobs.json").stat().st_mtime_ns, stamp, "the jobs file is untouched")
+                self.assertNotIn("runtime-concurrent", self._fields_of_jobs(root), "one brief stopped ordering the runner")
+            finally:
+                os.environ.pop("HARNESS_HOOK_STATE_DIR", None)
+
+    def test_the_fields_signature_follows_every_input_the_parse_reads_and_no_other(self):
+        import tool_profiles
+        with tempfile.TemporaryDirectory() as td:
+            root = self._jobs_tree(td)
+            base = lc._fields_signature(root)
+            self.assertEqual(lc._fields_signature(root), base, "unchanged inputs: the same signature")
+            write(root / "scratch" / "b1.md", "a brief is no input of the signature\n")
+            self.assertEqual(lc._fields_signature(root), base)
+            self._plant_jobs(root, wide=False)
+            self.assertNotEqual(lc._fields_signature(root), base, "gate_cadence rows")
+            self._plant_jobs(root)
+            self.assertEqual(lc._fields_signature(root), base)
+            table = Path(td) / "tool_profiles.json"
+            table.write_text(Path(tool_profiles.TABLE_PATH).read_text(encoding="utf-8") + "\n", encoding="utf-8")
+            real = tool_profiles.TABLE_PATH
+            tool_profiles.TABLE_PATH = str(table)
+            try:
+                self.assertNotEqual(lc._fields_signature(root), base, "the kinds table")
+            finally:
+                tool_profiles.TABLE_PATH = real
+            for name in lc.FIELD_READERS:
+                self.assertTrue(os.path.isfile(__import__(name).__file__), name)
+
+    def test_the_fields_signature_follows_the_units_a_declared_narrowing_reads(self):
+        """A `declared` narrowing decides wide or narrow from unit names in the files its glob matches, so a change to
+        one of them changes the signature; a file outside the glob does not."""
+        with tempfile.TemporaryDirectory() as td:
+            root = self._jobs_tree(td)
+            runner = {"runner": r"(?i)\bunit_runner\b", "exempt": [],
+                      "narrow": {"declared": {"arg": "--only", "glob": "src/**/*_test.txt", "decl": [r"case (\w+)"]}}}
+            write(root / "skills" / "project_subsystems" / "adaptation.json", json.dumps(
+                {"gate_cadence": {"slice": [], "merge": [], "close": [], "wide": [runner]}}))
+            unit = root.parent / "src" / "a_test.txt"
+            write(unit, "case alpha\n")
+            write(root.parent / "src" / "notes.txt", "case beta\n")
+            base = lc._fields_signature(root)
+            write(root.parent / "src" / "notes.txt", "case gamma, outside the glob\n")
+            self.assertEqual(lc._fields_signature(root), base, "a file the glob does not match")
+            write(unit, "case alpha\ncase delta\n")
+            self.assertNotEqual(lc._fields_signature(root), base, "a unit file the narrowing reads")
+
+    def test_one_json_report_runs_the_reach_census_once(self):
+        """`--json` prints or writes the report build_report made: the reach section is measured once, with its history."""
+        calls = []
+        real = lc.reach_report
+        lc.reach_report = lambda root, rev=None, history=True, planted=None: calls.append(history) or {"bodies": []}
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td) / ".claude"
+                make_minimal_root(root)
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(lc.main(["--root", str(root), "--json"]), 0)
+                self.assertEqual(json.loads(out.getvalue())["reach"], {"bodies": []})
+                out_path = Path(td) / "report.json"
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(lc.main(["--root", str(root), "--json", str(out_path)]), 0)
+                self.assertEqual(json.loads(out_path.read_text(encoding="utf-8"))["reach"], {"bodies": []})
+        finally:
+            lc.reach_report = real
+        self.assertEqual(calls, [True, True])
+
+    def test_units_due_at_one_event_that_fit_one_value_report_nothing(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            self._unit_of(root, "skills/s/reference/a.md", 3000)
+            self._unit_of(root, "skills/s/reference/b.md", 3000)
+            self.assertEqual(self._report(root)["due_together"], [])
+
+    def _repo(self, td):
+        """A repository whose `.claude/` holds two bodies grown over later commits: `big` grows 100, 300 and 200 with one
+        shrink (median growth 200, headroom 450) and `tight` grows 50, 80 and 120 (median 80, headroom 50)."""
+        repo = Path(td) / "repo"
+        repo.mkdir()
+        shas = []
+
+        def git(*args):
+            done = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                                  capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return done.stdout.strip()
+
+        def commit(name, big=None, tight=None):
+            for rel, size in (("big", big), ("tight", tight)):
+                if size is not None:
+                    write(repo / ".claude" / "skills" / rel / "SKILL.md", "x" * size)
+            git("add", "-A")
+            git("commit", "-q", "-m", name)
+            shas.append(git("rev-parse", "HEAD"))
+
+        git("init", "-q")
+        commit("root", big=19_000, tight=19_700)
+        commit("a", big=19_100)
+        commit("b", tight=19_750)
+        commit("c", big=19_400)
+        commit("d", big=19_350)
+        commit("e", tight=19_830)
+        commit("f", big=19_550)
+        commit("g", tight=19_950)
+        return repo, shas
+
+    def _bodies(self, report):
+        return {row["path"]: row for row in report["bodies"]}
+
+    def test_a_body_below_and_one_above_its_median_growth_each_report_headroom_and_median_without_a_split_label(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo, _ = self._repo(td)
+            report = lc.reach_report(repo / ".claude", history=True, planted=set())
+            rows = self._bodies(report)
+            big, tight = rows[".claude/skills/big/SKILL.md"], rows[".claude/skills/tight/SKILL.md"]
+            self.assertEqual((big["headroom"], big["median_growth"]), (450, 200))
+            self.assertEqual((tight["headroom"], tight["median_growth"]), (50, 80))
+            self.assertLess(tight["headroom"], tight["median_growth"])
+            self.assertGreater(big["headroom"], big["median_growth"])
+            self.assertNotIn("split due", json.dumps(report).lower())
+            self.assertEqual([r["path"] for r in report["bodies"]][0], ".claude/skills/tight/SKILL.md")
+
+    def test_median_growth_is_the_upper_median_of_the_last_20_touching_commits_that_grew_the_body(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo, _ = self._repo(td)
+            rows = self._bodies(lc.reach_report(repo / ".claude", history=True, planted=set()))
+            self.assertEqual(rows[".claude/skills/big/SKILL.md"]["growth_commits"], 3)
+
+    def test_without_history_a_body_reports_headroom_and_no_median(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo, _ = self._repo(td)
+            row = self._bodies(lc.reach_report(repo / ".claude", history=False, planted=set()))[
+                ".claude/skills/big/SKILL.md"]
+            self.assertEqual((row["headroom"], row["median_growth"]), (450, None))
+
+    def test_a_tree_outside_any_repository_reports_headroom_and_names_the_missing_history(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._root(td)
+            write(root / "skills" / "s" / "SKILL.md", "x" * 100)
+            report = lc.reach_report(root, history=True, planted=set())
+            self.assertEqual(report["bodies"][0]["headroom"], lc.SKILL_REATTACH_CHARS - 100)
+            self.assertIsNone(report["bodies"][0]["median_growth"])
+            self.assertEqual(report["history"], "unavailable")
+
+    def test_rev_measures_the_bodies_at_a_past_revision(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo, shas = self._repo(td)
+            result = run_tool(["--root", str(repo / ".claude"), "--json", "--rev", shas[2]])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            rows = {r["path"]: r for r in json.loads(result.stdout)["bodies"]}
+            self.assertEqual(rows[".claude/skills/big/SKILL.md"]["headroom"], 20_000 - 19_100)
+            self.assertEqual(rows[".claude/skills/tight/SKILL.md"]["headroom"], 20_000 - 19_750)
+            self.assertEqual(rows[".claude/skills/tight/SKILL.md"]["median_growth"], 50)
+
+    def test_rev_names_a_revision_the_repository_lacks(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo, _ = self._repo(td)
+            result = run_tool(["--root", str(repo / ".claude"), "--json", "--rev", "no-such-rev"])
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("no-such-rev", result.stderr)
+
+    def _counting_reach(self, calls):
+        return lambda root, rev=None, history=True, planted=None: calls.append(history) or {"bodies": []}
+
+    def test_build_report_builds_the_reach_section_only_for_a_caller_that_reads_it(self):
+        calls, real = [], lc.reach_report
+        lc.reach_report = self._counting_reach(calls)
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td) / ".claude"
+                home = make_complete_root(root)
+                plain = lc.build_report(root, home=home)
+                budgets = lc.build_report(root, home=home, need_budget_hooks=True)
+                self.assertEqual(calls, [], "no reach scan for a report, a budget check or the close's tripwire read")
+                self.assertNotIn("reach", plain)
+                self.assertNotIn("reach", budgets)
+                self.assertEqual(lc.over_baseline(budgets), lc.over_baseline(plain))
+                asked = lc.build_report(root, home=home, reach=True)
+            self.assertEqual(calls, [True])
+            self.assertEqual(asked["reach"], {"bodies": []})
+        finally:
+            lc.reach_report = real
+
+    def test_the_real_reach_section_carries_its_measures_with_the_git_history(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / ".claude"
+            home = make_complete_root(root)
+            reach = lc.build_report(root, home=home, reach=True)["reach"]
+            self.assertEqual(sorted(reach), ["artifacts", "bodies", "due_together", "history", "over_cap", "unplanted",
+                                             "unreached", "values_needed"])
+            self.assertNotEqual(reach["history"], "skipped")
+
+    def test_only_a_json_run_outside_budgets_and_hook_profiling_reads_the_reach_section(self):
+        calls, real = [], lc.reach_report
+        lc.reach_report = self._counting_reach(calls)
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td) / ".claude"
+                make_minimal_root(root)
+                out = Path(td) / "report.json"
+                with contextlib.redirect_stdout(io.StringIO()):
+                    lc.main(["--root", str(root)])
+                    lc.main(["--root", str(root), "--budgets", "--json", str(out)])
+                self.assertEqual(calls, [], "a printed report and --budgets --json scan no reach")
+                self.assertNotIn("reach", json.loads(out.read_text(encoding="utf-8")))
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(lc.main(["--root", str(root), "--json", str(out)]), 0)
+                self.assertEqual(calls, [True])
+                self.assertIn("reach", json.loads(out.read_text(encoding="utf-8")))
+        finally:
+            lc.reach_report = real
+
+    def test_a_bare_json_flag_prints_the_report_to_stdout(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / ".claude"
+            home = make_complete_root(root)
+            env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+            result = run_tool(["--root", str(root), "--json"], env=env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("unreached", json.loads(result.stdout)["reach"])
 
 
 if __name__ == "__main__":

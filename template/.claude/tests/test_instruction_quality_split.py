@@ -51,10 +51,23 @@ def section(text, number):
     return m.group(0) if m else ""
 
 
+def fit_result(skill_text):
+    """`(fits, detail)`: whether a body fits the re-attach cap, and the failure detail naming the move."""
+    size = len(skill_text)
+    return (size <= _hook_state.SKILL_REATTACH_CHARS,
+            "%d characters. Split by decision moment, never trim: skills/instruction_quality/reference/splitting_a_body.md "
+            "§Splitting a body." % size)
+
+
 def main():
     skill = read(SKILL_DIR, "SKILL.md")
     check("SKILL.md fits the client's re-attach cap (%d chars)" % _hook_state.SKILL_REATTACH_CHARS,
-          len(skill) <= _hook_state.SKILL_REATTACH_CHARS, len(skill))
+          *fit_result(skill))
+    over = fit_result("x" * (_hook_state.SKILL_REATTACH_CHARS + 1))
+    cited = re.search(r"(skills/[A-Za-z0-9_./-]+\.md) §([A-Za-z ]+)\.", over[1])
+    cited_path = os.path.join(CLAUDE, *cited.group(1).split("/")) if cited else ""
+    check("an over-cap SKILL.md fails, and the file and section its failure cites exist",
+          not over[0] and bool(cited) and os.path.isfile(cited_path) and ("## " + cited.group(2)) in read(cited_path), over)
     check("SKILL.md still carries the cap-bound sections whole",
           all(section(skill, n).count("\n") >= 1 for n in KEPT), [n for n in KEPT if not section(skill, n)])
 

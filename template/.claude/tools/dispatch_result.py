@@ -60,8 +60,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-import model_registry  # noqa: E402
-
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -90,7 +88,9 @@ def _consume_deps():
 
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
 _FULL_LINE = re.compile(r"^FULL:\s*(\S.*?)\s*$")
-TERMINAL_STATUSES = frozenset(model_registry.WORKFLOW_TERMINAL_STATES)
+# The one set of host workflow statuses that mean the run has finished (`model_registry` re-exports this).
+WORKFLOW_TERMINAL_STATES = ("completed", "failed", "killed", "cancelled", "error", "stopped")
+TERMINAL_STATUSES = frozenset(WORKFLOW_TERMINAL_STATES)
 DEFAULT_CHECK_TIMEOUT = 540
 DIGEST_LINES = 30
 DIGEST_CHARS = 2000
@@ -380,11 +380,23 @@ def _materialize_one(out_dir, label, value):
     return "wrote", write_deliverable(out_dir, label, text)
 
 
+def _mark_landed(out_dir, run_dir, labels):
+    """Merge the landed labels into the marker that makes a Read of a landed deliverable a `read: workflow-result`
+    moment (`_reach.mark_workflow_results`, the writer the Workflow launch shares). A write fault prints one stderr
+    line and never fails the run. A checkout copied without `.claude/hooks` (a bench sandbox) has no reader for it."""
+    try:
+        from _reach import mark_workflow_results
+    except ImportError:
+        return
+    mark_workflow_results(out_dir, labels, Path(run_dir).as_posix())
+
+
 def materialize_workflow(run_dir, out_dir):
-    missing = 0
+    missing, landed = 0, []
     for label, value in _journal_jobs(run_dir / "journal.jsonl"):
         status, path = _materialize_one(out_dir, label, value)
         if status == "kept" or status == "wrote":
+            landed.append(label)
             print(f"{status} {path.as_posix()}")
         elif status == "no-result":
             print(f"no-result {label}")
@@ -392,6 +404,8 @@ def materialize_workflow(run_dir, out_dir):
         else:
             print(f"spill-missing {label} {path}")
             missing += 1
+    if landed:
+        _mark_landed(out_dir, run_dir, landed)
     return 1 if missing else 0
 
 

@@ -144,6 +144,21 @@ def test_the_lexer_records_a_current_shell_body_and_no_other_brace(command, expe
     assert _recorded(command) == expected
 
 
+# Each character of a word's value carries how the shell quoted it: `u` unquoted (split, globbed, brace- and
+# tilde-expanded), `d` inside double quotes (expanded, never split), `s` literal (single quotes, `$'...'`, a backslash).
+QUOTING = [
+    ("a", "u"), ('"a b"', "ddd"), ("'$X'", "ss"), ("\\$X", "su"), ('"\\$X"', "sd"), ("$'\\n'", "s"),
+    ('a"$X"b', "uddu"), ("$X", "uu"), ('"$(pwd)"', "dddddd"), ("${X}", "uuuu"), ("~/'a b'", "uusss"),
+    ("$(pwd)/x", "uuuuuuuu"), ('"a\\b"', "ddd"), ("''", ""),
+]
+
+
+@pytest.mark.parametrize("raw, expected", QUOTING)
+def test_each_value_character_carries_its_quoting(raw, expected):
+    word = lex("echo " + raw)[0].words[1]
+    assert (len(word.value), word.quoting) == (len(expected), expected)
+
+
 def test_a_nested_current_shell_body_is_a_body_of_the_one_around_it():
     texts = [text.strip() for _kind, text, _segments, depth in walk("echo ${ echo ${| cd /; }; }") if depth]
     assert texts == ["echo ${| cd /; };", "cd /;"]

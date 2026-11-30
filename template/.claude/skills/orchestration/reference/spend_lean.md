@@ -1,3 +1,8 @@
+---
+decision: Which row a job takes while the owner's lean condition holds
+reach:
+  - artifact: lean
+---
 # Lean spend
 
 Lean is an owner-set condition beside rigor, and it moves the cells jobs run on, never the verification width rigor sets. While it holds, each dispatch takes the cheapest (model, effort) cell that does the job reliably, even at slightly lower quality than the cell the job's bar picks outside lean. A cell is not reliable for a job when its `±` clause names a failure on that shape at that depth; a gap the clause names as a margin is the quality lean gives up. Fresh cross-system design stays on the rows the ladder names for it; scoped design, surveys and execution go cheaper. It changes pins only, never triage fields, admission, width, mandates or the cross-family requirement.

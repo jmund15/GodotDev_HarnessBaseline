@@ -262,6 +262,19 @@ def test_jobs_file_expands():
     assert pins()._args({"args": {"jobs": [JOB]}}) == {"jobs": [JOB]}
 
 
+def test_jobs_file_beside_an_inline_injected_path_expands_and_the_file_it_names_wins():
+    """An agent re-issuing args copied from an expanded call sends `__jobsFile` beside `jobsFile`; it neither raises nor
+    keeps the stale path."""
+    root, path = _scratch_file("native.args.json", {"jobs": [JOB], "spillDir": ".claude/scratch/t"})
+    for key in ("__jobsFile", "__argsFile"):
+        ti = {"args": {"jobsFile": path, key: "stale/path.json"}}
+        assert _with_root(root, lambda: pins().jobs_file_refusal(ti)) is None, key
+        got = _with_root(root, lambda: pins().expanded_args(ti))
+        assert got["jobs"] == [JOB] and got["__jobsFile"] == path, (key, got)
+        assert "jobsFile" not in got
+    assert _with_root(root, lambda: pins().expanded_args({"args": {"jobsFile": path}}))["__jobsFile"] == path
+
+
 def test_jobs_file_refusals():
     root, good = _scratch_file("g.json", {"jobs": [JOB]})
     outside = os.path.join(tempfile.mkdtemp(prefix="pins_out_"), "o.json")

@@ -21,11 +21,12 @@ import _git_commit  # noqa: E402
 import _git_run  # noqa: E402
 import _push_range  # noqa: E402
 from _win_path import native_path  # noqa: E402
+from _shell_walk import literal_word  # noqa: E402
 
 try:
-    import model_registry  # noqa: E402
+    import _logins  # noqa: E402
 except Exception:
-    model_registry = None
+    _logins = None
 
 Contract = namedtuple("Contract", "name judge shape approver")
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -241,9 +242,9 @@ def _digest_script(root, value):
 def _transcript_roots():
     """This session's transcript root (`CLAUDE_CONFIG_DIR`), then the default home root as fallback."""
     home = (Path.home() / ".claude" / "projects").resolve()
-    if model_registry is None:
+    if _logins is None:
         return (home,)
-    return (Path(model_registry.session_projects_dir()).resolve(), home)
+    return (Path(_logins.session_projects_dir()).resolve(), home)
 
 
 def _digest_path_ok(root, option, value):
@@ -325,13 +326,15 @@ def _commit_shape(argv, root):
     parsed = _git_commit_args(argv)
     if parsed is None:
         return False, "the command is not `git commit`"
-    args, chdir, inline_env = parsed
-    expected = [] if chdir is None else ["-C", chdir.paths[0]]
+    args, chdirs, inline_env = parsed
+    expected = [] if chdirs is None else ["-C", chdirs[0].value]
     if inline_env or argv[1:len(argv) - len(args)] != expected:
         return False, "only `-C <project root>` may precede `commit` (no `-c` or other global flags)"
-    if chdir is not None:
-        target = Path(native_path(chdir))
-        if not target.is_absolute() or os.path.normcase(str(target.resolve())) != os.path.normcase(str(root)):
+    if chdirs is not None:
+        reading = literal_word(chdirs[0], {})  # argv words arrive quoted by `shlex.join`: each reads as itself
+        target = None if reading is None else Path(native_path(reading))
+        if (target is None or not target.is_absolute()
+                or os.path.normcase(str(target.resolve())) != os.path.normcase(str(root))):
             return False, "`git -C` must name the project root"
     rest = args[1:]
     split = rest.index("--") if "--" in rest else len(rest)

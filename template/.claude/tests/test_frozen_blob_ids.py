@@ -55,8 +55,15 @@ def command_word_lines(source):
                 prose.update(range(first.lineno, first.end_lineno + 1))
         if isinstance(node, ast.Dict):
             prose.update(key.lineno for key in node.keys if isinstance(key, ast.Constant))
+    # A membership table lists the word to ask whether another word is it: a set literal, or the collection a
+    # `set(...)`/`frozenset(...)` call builds. Its elements never run.
+    tables = [node for node in ast.walk(tree) if isinstance(node, ast.Set)]
+    tables += [arg for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+               and node.func.id in ("set", "frozenset") for arg in node.args
+               if isinstance(arg, (ast.Tuple, ast.List, ast.Set))]
+    listed = {id(element) for table in tables for element in table.elts}
     return {node.lineno for node in ast.walk(tree)
-            if isinstance(node, ast.Constant) and node.value == WORD} - prose
+            if isinstance(node, ast.Constant) and node.value == WORD and id(node) not in listed} - prose
 
 
 def comment_lines(lines, suffix):
@@ -149,6 +156,21 @@ class FrozenBlobIds(unittest.TestCase):
                 "<#\ngit hash-object --stdin-paths\n#>\n$found = 1\n", encoding="utf-8")
             found = unwritten_calls(td, [".claude/tools"])
         self.assertEqual([p for p, _ in found], [".claude/tools/recorder.py"])
+
+
+    def test_a_membership_table_of_subcommand_names_is_no_call_site(self):
+        """A set or frozenset that lists git subcommands asks whether a word is one; it never runs it. A list or an
+        argument that holds the word runs it."""
+        with tempfile.TemporaryDirectory() as td:
+            tools = Path(td) / ".claude/tools"
+            tools.mkdir(parents=True)
+            (tools / "table.py").write_text(
+                'INSIDE = frozenset((\n    "status", "log",\n    "hash-object", "write-tree",\n))\n'
+                'READS = {"cat-file", "hash-object"}\nOTHER = set(["hash-object"])\n', encoding="utf-8")
+            (tools / "recorder.py").write_text('ids = run(["hash-object", "--stdin-paths"])\n'
+                                               'blob = git(root, "hash-object", "--", path)\n', encoding="utf-8")
+            found = unwritten_calls(td, [".claude/tools"])
+        self.assertEqual(sorted(p for p, _ in found), [".claude/tools/recorder.py"] * 2)
 
 
 if __name__ == "__main__":

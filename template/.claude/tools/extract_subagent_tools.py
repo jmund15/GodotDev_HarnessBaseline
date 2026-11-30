@@ -42,7 +42,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from model_registry import find_session_transcript, session_projects_dir, session_project_roots  # noqa: E402
+from _logins import find_session_transcript, session_projects_dir, session_project_roots  # noqa: E402
 
 PROJECTS_ROOT = Path(session_projects_dir())
 
@@ -69,7 +69,7 @@ def find_subagent_jsonl(
     Resolution order:
     1. If session_id + project_dir provided: direct path lookup (O(1)).
     2. If session_id provided but no project_dir: the session's directory
-       through `model_registry.find_session_transcript`. (Subagent files
+       through `_logins.find_session_transcript`. (Subagent files
        sometimes appear under the worktree's project dir even when cwd is the
        main repo.) An absent or ambiguous session finds nothing.
     3. Without session_id: glob across all projects for any

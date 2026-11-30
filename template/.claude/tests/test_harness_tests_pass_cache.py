@@ -2700,6 +2700,28 @@ def case_the_scheduler_identity_never_moves_the_launch_profile():
           not _with_env(dict(close_b, MAIN_CHECK_SETTINGS_ENV_VALUE="one"), lambda: holds(repo, proof)))
 
 
+_LAUNCHER_STATE = ("PYTEST_CURRENT_TEST", "GITHUB_RUN_ID", "GITHUB_SHA", "GITHUB_ENV", "RUNNER_TRACKING_ID",
+                   "ACTIONS_ORCHESTRATION_ID")
+
+
+def case_the_launchers_test_and_job_state_never_moves_the_launch_profile():
+    """The main check's workers build their profile inside a pytest case, under the runner's job: pytest names the
+    case it runs (`PYTEST_CURRENT_TEST`) and the CI runner names its job and run (its reserved `GITHUB_`, `RUNNER_` and
+    `ACTIONS_` names). Both describe who launched the proof, never its launch world, so a proof never inherits them
+    and a pass recorded under one case and run holds under another; a pass-through value still moves the profile."""
+    repo, proof, _counter = make_repo()
+    run_a = {name: "a-" + name for name in _LAUNCHER_STATE}
+    run_b = {name: "b-" + name for name in _LAUNCHER_STATE}
+    _with_env(run_a, lambda: record_pass(repo, proof))
+    check("a pass recorded under one pytest case and CI run holds under another",
+          _with_env(run_b, lambda: holds(repo, proof)))
+    check("a pass-through value beside them still moves the launch profile",
+          not _with_env(dict(run_b, MAIN_CHECK_SETTINGS_ENV_VALUE="one"), lambda: holds(repo, proof)))
+    env = _with_env(run_a, lambda: harness_tests._attempt.proof_env(os.path.join(repo, "proof_temp"), 5, repo))
+    leaked = [name for name in _LAUNCHER_STATE if name in env]
+    check("a proof never inherits its launcher's test or job state", not leaked, "leaked=%s" % leaked)
+
+
 def case_a_reach_only_cache_starts_no_profile_program():
     """F5: the launch profile is needed only by the parts that key a pass (`observed_parts`, `record`), so a cache
     built to ask a reach starts none of its four programs, and the first cache that needs it pays once per process."""

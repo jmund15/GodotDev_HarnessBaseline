@@ -43,6 +43,7 @@ import os
 import re
 import sys
 
+from _hook_parts import CONTEXT_SEP, join_contexts, merged_size as size_of
 from _owner_text import LEADING_INJECTION_RE
 from _hook_state import state_path, update_json_locked, fire_once_since_compaction, mark_skill_in_context
 
@@ -62,20 +63,26 @@ def main() -> None:
         input_data = json.load(sys.stdin)
     except (json.JSONDecodeError, ValueError):
         sys.exit(0)
-    note = process(input_data)
-    if note:
+    note, fault = process(input_data)
+    text, notes = join_contexts([("skill_load_marker", note)] if note else [], faults=[fault] if fault else [],
+                                payload=input_data)
+    if text:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit" if "prompt" in input_data else "PostToolUse",
-            "additionalContext": note,
+            "additionalContext": text,
         }}))
+    sys.stderr.write("".join(notes))
     sys.exit(0)
 
 
-def process(input_data):
-    """Record a loaded skill for this session; return the advisory text to emit, or "".
+def process(input_data, merged_size=0):
+    """`(text, fault)`: record a loaded skill for this session; `text` is the advisory to emit, or "", and `fault` the
+    line (`_reach.fault_text`, else "") for companion units this load could not deliver, data for the join that fits it
+    (`main`, or `post_read_dispatch`'s).
 
     `post_read_dispatch` calls this for the Read family, so a full SKILL.md Read counts as a load
-    without another settings entry; the Skill registration still runs `main()`.
+    without another settings entry; the Skill registration still runs `main()`. `merged_size` is
+    `_hook_parts.merged_size` of the contexts the caller's value holds before this text.
     """
     tool = input_data.get("tool_name")
     if tool is None and "prompt" in input_data:
@@ -89,7 +96,7 @@ def process(input_data):
     else:
         bare = ""
     if not bare:
-        return ""
+        return "", ""
 
     session_id = input_data.get("session_id") or ""
     agent_id = input_data.get("agent_id") or ""
@@ -108,11 +115,30 @@ def process(input_data):
     else:
         digest, delivered_from = _loaded_digest(bare, input_data)
     mark_skill_in_context(session_id, bare, agent_id, digest=digest, delivered_from=delivered_from)
+    note = ""
     if bare == "orchestration" and not agent_id and fire_once_since_compaction(session_id, "skill_load_marker:ladder"):
-        return ladder_note()
-    if bare == "workflow-authoring" and not agent_id and fire_once_since_compaction(session_id, "skill_load_marker:dispatch"):
-        return DISPATCH_NOTE
-    return ""
+        note = ladder_note()
+    elif bare == "workflow-authoring" and not agent_id and fire_once_since_compaction(session_id, "skill_load_marker:dispatch"):
+        note = DISPATCH_NOTE
+    return companion_note(input_data, tool, bare, note, merged_size)
+
+
+def companion_note(input_data, tool, name, note, merged_size):
+    """`(text, fault)`: `note` followed by the companion units declared for skill `name` that fit what the cap leaves
+    behind it, and the fault line (else "") for a delivery lost. A Read delivers the copy under the file's own checkout;
+    a Skill call or typed command, the session project's."""
+    session_id = input_data.get("session_id") or ""
+    agent_id = input_data.get("agent_id") or ""
+    held = merged_size + (size_of([note]) if note else 0)
+    try:
+        import _reach
+        root = _read_root(input_data) if tool == "Read" else _reach.session_root(input_data)
+        units = _reach.units_for(root, "companion", name, session_id, agent_id)
+        text, _kept, fault = _reach.emit(session_id, agent_id, units, root, held)
+    except Exception as exc:  # noqa: BLE001 - advisory: the load is recorded, the call goes ahead
+        import _reach
+        text, fault = "", _reach.fault_text(exc, "the companion units of %s were not delivered" % name)
+    return CONTEXT_SEP.join(part for part in (note, text) if part), fault
 
 
 def typed_command_name(prompt):
@@ -129,21 +155,21 @@ def typed_command_name(prompt):
     return match.group(1).split(":")[-1] if match else ""
 
 
+def _read_root(payload):
+    """The checkout holding the `.claude/skills/<name>/SKILL.md` a Read named: four path levels up. The path is the one
+    the reach hooks resolve (`_reach.read_path`): a worktree call's relative `.claude/skills/...` is the copy it read,
+    never the checkout the session started in."""
+    import _reach
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(_reach.read_path(payload)))))
+
+
 def _read_digest(payload):
     """The body digest of the `SKILL.md` a full Read just delivered, whichever checkout holds it; None when it
-    cannot be read. A relative Read path resolves in the call's checkout (`_checkout_root.call_root`), so a
-    worktree call's `.claude/skills/...` is the copy it read, never the checkout the session started in."""
+    cannot be read."""
     try:
-        import _checkout_root
         import _compaction_record
-        import _win_path
-        path = _win_path.native_path(str((payload.get("tool_input") or {}).get("file_path") or ""))
-        if not os.path.isabs(path):
-            found = _checkout_root.call_root(payload)
-            base = str(found) if found is not None else (
-                os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or os.getcwd())
-            path = os.path.join(base, path)
-        with open(path, encoding="utf-8") as fh:
+        import _reach
+        with open(_reach.read_path(payload), encoding="utf-8") as fh:
             return _compaction_record.skill_body_digest(fh.read())
     except Exception:
         return None

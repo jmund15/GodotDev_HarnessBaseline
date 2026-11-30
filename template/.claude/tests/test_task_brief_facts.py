@@ -114,6 +114,13 @@ def test_only_a_scratch_write_of_a_task_block_is_judged(env, tmp_path):
     assert write(str(env / ".claude" / "scratch" / "gone.md")) is None
 
 
+def test_a_jobs_file_with_no_fence_gets_the_dispatch_prep_notice_and_a_script_quoting_the_fence_gets_nothing(env):
+    jobs = brief(env, json.dumps([{"label": "a", "kind": "scout", "alias": "m1"}]), "jobs.json")
+    assert 'Skill(skill="orchestration")' in context(write(jobs))
+    script = brief(env, "SAMPLE = '''\n" + GOOD + "'''\n", "tool.py")
+    assert write(script, sid="s2") is None
+
+
 def test_dispatcher_delivers_it_as_post_tool_use_context(env):
     assert "task_brief_facts" in [name for name, _ in post_edit_dispatch.CHAIN]
     path = brief(env, EMPTY_CHECK)

@@ -1,6 +1,11 @@
+---
+decision: A slice's row and effort pin, and the `pick` and `spec` fields that record why
+reach:
+  - artifact: slice-rows
+---
 # Per-slice pins
 
-Read before pinning a slice's row and effort, to decide whether its test intent is clearly defined or ambiguous (`orchestration` §5 points here).
+Injected when a jobs file lists rows for a job that is not a review job; applies when pinning a slice's row and effort, to decide whether its test intent is clearly defined or ambiguous (`orchestration` §5 indexes it).
 
 Record that reading on the call itself — `pick` (`cell|room|owner|default`) and `spec` (`tight|judged`; `judged` records that no check scores the job, so no tool computes its effort) on a job — because the reason is gone once the session compacts; both are optional, and a value the enums do not name is refused at launch while an omitted one is recorded as unrecorded rather than guessed.
 - **`pick: owner` is the only pass for a pin outside its tier.** A job recorded `pick: owner` runs the row it names even when that row does not hold the job's tier, and the dispatch line `pick: owner runs <alias> outside the <tier> rows` records it. Owner words in the session never lift a row; a job without `pick: owner` is refused.

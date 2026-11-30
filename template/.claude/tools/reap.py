@@ -183,11 +183,11 @@ from _win_path import drive_path, native_path  # noqa: E402
 LEDGER = REPO / ".claude" / "logs" / "reap_ledger.jsonl"
 STOPPED_LAUNCHES_KEY = "sidecar_stopped_launches"  # session hook state; watch_records.py reads it
 sys.path.insert(0, str(REPO / ".claude" / "tools"))
-import model_registry  # noqa: E402
+import _logins  # noqa: E402
 import sidecar_argv  # noqa: E402
 import cli_usage  # noqa: E402
 
-PROJECTS_ROOT = Path(model_registry.session_projects_dir())
+PROJECTS_ROOT = Path(_logins.session_projects_dir())
 REASONS = ("duplicate", "orphan", "stalled", "superseded", "queued")
 RETIRED_REASONS = {"owner": "omit --reason: a target that is not never-kill and not another session's needs none, and "
                             "whether the owner ordered the stop is judged on the call, not by this tool"}
@@ -892,7 +892,7 @@ def launchers_of(table, launch, pid):
 
 
 def session_registry_dirs():
-    return [folder for login in model_registry.login_dirs() if (folder := Path(login) / "sessions").is_dir()]
+    return [folder for login in _logins.login_dirs() if (folder := Path(login) / "sessions").is_dir()]
 
 
 class _Registry(dict):
@@ -917,7 +917,7 @@ def registered_sessions(table):
     out = _Registry()
     try:
         folders = session_registry_dirs()
-    except model_registry.RegistryError as exc:
+    except _logins.LoginSourceError as exc:
         if _RUN is not None:
             _RUN["registry"], _RUN["registry_error"] = None, str(exc)
         return None
@@ -1252,7 +1252,7 @@ def session_transcript(sid):
     login's own stores first, then the other logins (`find_session_transcript`)."""
     if not sid or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sid):
         return None
-    return model_registry.find_session_transcript(sid, model_registry.session_project_roots(PROJECTS_ROOT))
+    return _logins.find_session_transcript(sid, _logins.session_project_roots(PROJECTS_ROOT))
 
 
 def orphan_evidence(table, pid):

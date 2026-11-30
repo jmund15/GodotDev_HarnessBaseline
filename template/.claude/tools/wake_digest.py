@@ -195,8 +195,8 @@ def workflow_lines(host, events):
 def transcript_path(session_id):
     """The session's transcript `<projects>/<project>/<session>.jsonl`, else None: the current login's
     own stores first, then the other logins (`find_session_transcript`). None when absent or ambiguous."""
-    import model_registry
-    found = model_registry.find_session_transcript(session_id)
+    import _logins
+    found = _logins.find_session_transcript(session_id)
     return str(found) if found else None
 
 

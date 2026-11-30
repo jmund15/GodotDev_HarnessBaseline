@@ -149,9 +149,9 @@ def session_plan(env=None, data=None):
     if not any(dirs.values()):
         return route
     try:
-        import model_registry
-        observed = model_registry.login_dir(env.get("CLAUDE_CONFIG_DIR") or model_registry.DEFAULT_LOGIN_DIR)
-        found = [n for n, d in dirs.items() if d and model_registry.login_dir(d) == observed]
+        import _logins
+        observed = _logins.login_dir(env.get("CLAUDE_CONFIG_DIR") or _logins.DEFAULT_LOGIN_DIR)
+        found = [n for n, d in dirs.items() if d and _logins.login_dir(d) == observed]
     except Exception:
         return UNKNOWN
     return found[0] if len(found) == 1 else UNKNOWN

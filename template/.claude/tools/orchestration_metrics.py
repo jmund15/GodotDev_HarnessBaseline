@@ -931,7 +931,8 @@ def outcome_of(r):
 def _projects_root():
     """The transcript root of the session's config dir (`CLAUDE_CONFIG_DIR`, a second account's store;
     default `~/.claude`)."""
-    return model_registry.session_projects_dir()
+    import _logins
+    return _logins.session_projects_dir()
 
 
 def _candidate_project_dirs(root=None, strict=False):
@@ -978,8 +979,9 @@ def find_session_dir(session_id=None):
             explicit_path = os.path.abspath(os.path.expanduser(session_id))
             if os.path.isdir(explicit_path):
                 return explicit_path
-        found = model_registry.find_session_transcript(
-            sid, itertools.chain([root], model_registry.session_project_roots()), prefix=True, allow_dir=True)
+        import _logins
+        found = _logins.find_session_transcript(
+            sid, itertools.chain([root], _logins.session_project_roots()), prefix=True, allow_dir=True)
         return str(found.with_suffix('')) if found else None
 
     cands = _candidate_project_dirs(root)

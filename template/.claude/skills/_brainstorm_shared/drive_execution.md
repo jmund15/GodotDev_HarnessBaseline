@@ -24,6 +24,7 @@
   edits get the parent's review before commit.
   Execution state lives in the task record (`orchestration` reference `checkpointing.md`), never in a Workflow. The driving session keeps spec
   ownership, diff review, gate adjudication and commits.
+- **Continue file.** A dispatched executor whose slice needs a review before the next slice writes its slice report and diff stat to a file and waits for the parent's continue file in one foreground until-loop call (recipe in `guards/common.md`), because a returned Workflow child cannot be resumed.
 - Lane/slice verification and lane/Part/drive close follow `change_control` §Gate cadence, and the merge tier and owner touchpoints follow the drive's mode (`execution_depth.md` §Mode names each value's effect).
 - The orchestrator records a verdict on every delegated slice diff, as an inline read with no agent. A rejected slice
   is re-dispatched to repair the named violation over its diff; the repaired diff's review is a later round

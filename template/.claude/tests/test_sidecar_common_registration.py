@@ -24,6 +24,7 @@ import _hook_call
 import _mcp_plant
 import _transport_fixture
 import sidecar_launch
+from _bounded_run import ProcessTree
 
 # The launcher validates its tool profile against the MCP servers the caller's config registers; a runner has none.
 _mcp_plant.plant()
@@ -153,8 +154,8 @@ for loaded in [name for name in PATCHES if name in sys.modules]: PATCHES[loaded]
             self.env.pop(key, None)
 
     def run_cmd(self, args, payload=None, env=None):
-        proc = subprocess.run(args, cwd=ROOT, env=env or self.env, input=json.dumps(payload) if payload else None,
-                              capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=180)
+        proc = run_tree(args, cwd=ROOT, env=env or self.env, input_text=json.dumps(payload) if payload else None,
+                        timeout=180)
         self.assertNotIn('Traceback', proc.stderr, proc.stderr)
         return proc
 
@@ -316,11 +317,64 @@ class Registration(LaunchFixture):
         self.assertEqual(self.counts(), {'tier': 1, 'preflight': 1})
 
 
+def run_tree(args, *, cwd, env, timeout, input_text=None):
+    """`subprocess.run` with the command's whole process tree ended at the bound: `run` kills only the parent, so a
+    child holding the output pipe keeps `run` waiting and keeps writing into the fixture. Output goes to temp files
+    for the same reason. Raises `TimeoutExpired` at the bound."""
+    with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        stdin.write((input_text or '').encode('utf-8'))
+        stdin.seek(0)
+        proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=stdin, stdout=out, stderr=err,
+                                start_new_session=(os.name != 'nt'))
+        tree = ProcessTree(proc)
+        try:
+            returncode = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            returncode = None
+        finally:
+            tree.end()
+        texts = []
+        for fh in (out, err):
+            fh.seek(0)
+            texts.append(fh.read().decode('utf-8', 'replace'))
+    if returncode is None:
+        raise subprocess.TimeoutExpired(args, timeout, texts[0], texts[1])
+    return subprocess.CompletedProcess(args, returncode, *texts)
+
+
+class RunCmd(unittest.TestCase):
+    """`run_cmd`'s bound: a command past it ends with every process it started, so none keeps writing into the
+    fixture the case removes next (WinError 145 on Windows)."""
+
+    def test_a_timeout_ends_the_commands_children_and_raises_timeout_expired(self):
+        with tempfile.TemporaryDirectory(prefix='run_cmd_', ignore_cleanup_errors=True) as tmp:
+            beat = Path(tmp) / 'beat.txt'
+            child = '\n'.join(['import sys, time', 'while True:', '    open(sys.argv[1], "a").write("x")',
+                               '    time.sleep(0.1)'])
+            parent = '\n'.join(['import subprocess, sys, time',
+                                'subprocess.Popen([sys.executable, "-c", sys.argv[2], sys.argv[1]])',
+                                'time.sleep(120)'])
+            began = time.monotonic()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                run_tree([sys.executable, '-c', parent, str(beat), child], cwd=tmp, env=dict(os.environ), timeout=5)
+            self.assertLess(time.monotonic() - began, 60, 'the bound ended the command, not its children')
+            self.assertTrue(beat.exists(), 'the child started before the bound')
+            time.sleep(0.5)
+            size = beat.stat().st_size
+            time.sleep(1.0)
+            self.assertEqual(beat.stat().st_size, size, 'the child kept writing after the bound')
+
+    def test_a_command_inside_its_bound_returns_its_exit_and_both_streams(self):
+        code = 'import sys; print(sys.stdin.read().upper()); print("e", file=sys.stderr); sys.exit(3)'
+        proc = run_tree([sys.executable, '-c', code], cwd=os.getcwd(), env=dict(os.environ), timeout=60, input_text='ab')
+        self.assertEqual((proc.returncode, proc.stdout.strip(), proc.stderr.strip()), (3, 'AB', 'e'))
+
+
 def main():
     """Every case, or this shard's share when the pool selected one. Its launches each spend seconds on Python
     starts, so its `proof_shards` row gives the halves their own lane."""
     from _case_pool import run_cases, unittest_cases
-    return run_cases(unittest_cases(Registration))
+    return run_cases(unittest_cases(Registration, RunCmd))
 
 
 if __name__ == '__main__':

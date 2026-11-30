@@ -294,10 +294,10 @@ def _registry_started(row):
 
 def _registry_rows():
     """Every session-registry row this machine's logins hold: `<login>/sessions/<pid>.json`."""
-    import model_registry
+    import _logins
     try:
-        logins = model_registry.login_dirs()
-    except Exception:  # an unreadable model registry must never end a watcher: see host_anchor's posture
+        logins = _logins.login_dirs()
+    except Exception:  # an unreadable login source must never end a watcher: see host_anchor's posture
         return
     for login in logins:
         folder = os.path.join(login, "sessions")

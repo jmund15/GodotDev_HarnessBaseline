@@ -14,8 +14,11 @@ nonzero when it could not do its job, and `finalize` ends nonzero when the run r
 
 close     Fetches `origin/main` and the state branch, resets the worktree to the tip, updates its submodules to the
           tip's gitlinks, writes the run's start to the state, and runs the project's pytest over `.claude/tests`
-          (`pytest -n $MAIN_CHECK_WORKERS`, `auto` when the env sets none, then the tip's `proof_serial` proofs alone) with a junit file,
-          below normal priority (`yield_options`), so the sessions sharing the machine keep the CPU and the passes take the idle share, printing each pass's command and its exit with its last line. The junit file becomes the close
+          (`pytest -n $MAIN_CHECK_WORKERS`, half the machine's logical cores when the env sets none (`close_workers`), then
+          the tip's `proof_serial` proofs alone) with a junit file, at the priority the close was started at and in the width
+          that leaves the sessions sharing the machine the other half, printing each pass's command and its exit with its last line. Beside each pass a probe
+          at the same priority records the seconds the probe was held off the CPU, by higher-priority work or equal-priority load (`starvation_probe`;
+          the close record's `starved`, per pass): a wall-clock bound in any proof of that pass ran that much short. The junit file becomes the close
           record: a file with a failing case is a red proof row (its first failing line, or `timeout` for a case that
           outran its bound), and each `proof_quarantine` entry prints with its cause and its result. A red never stops
           another test and nothing is retried or bisected, so a row carries no culprit commit. The run is killed at
@@ -53,6 +56,8 @@ no-verdict. A row is open while `clearedAt` is null and stays 30 days after it c
 """
 import argparse
 import calendar
+import collections
+import contextlib
 import copy
 import json
 import os
@@ -224,20 +229,86 @@ def settings_env(repo):
     return env
 
 
-YIELD_NICE = 10
+def close_workers(env):
+    """The pytest width of the close's parallel pass: `MAIN_CHECK_WORKERS` when the env sets it, else half the
+    machine's logical cores (never below 1). The half is a stand-in for D2's width trial (`work/overhaul/
+    speed-round-2026-11-27.md`), which measures the width in a quiet window and replaces this default. Passes run at
+    their caller's priority, since a lower one is starved whenever other work fills the cores and every proof that
+    decides on a wall-clock bound then turns red; the width is what leaves the sessions part of the machine."""
+    return env.get("MAIN_CHECK_WORKERS") or str(max(1, (os.cpu_count() or 2) // 2))
 
 
-def yield_options():
-    """The Popen keywords that start a process tree below normal priority: on Windows the below-normal priority class,
-    which every child inherits unless it asks for its own class; elsewhere a nice increment, which children inherit."""
-    if os.name == "nt":
-        return {"creationflags": subprocess.BELOW_NORMAL_PRIORITY_CLASS}
-    return {"preexec_fn": lambda: os.nice(YIELD_NICE)}
+# A slice of the probe's own CPU work that took this much more wall than CPU was held off the CPU, by higher-priority
+# work or equal-priority load. The slice outlasts the priority boost a waking thread gets, so the probe reads what a
+# CPU-bound proof gets, not what a sleeper gets.
+STALL_S = 1.0
+_PROBE = """import sys, time
+with open(sys.argv[1], 'a', encoding='utf-8') as out:
+    out.write('start %.1f\\n' % time.time()); out.flush()
+    stop = time.monotonic() + float(sys.argv[2])
+    while time.monotonic() < stop:
+        wall, cpu = time.monotonic(), time.thread_time()
+        while time.thread_time() - cpu < 0.1: pass
+        held = time.monotonic() - wall - (time.thread_time() - cpu)
+        out.write('%.1f %.2f\\n' % (time.time(), held)); out.flush()
+        time.sleep(0.4)
+"""
 
 
-def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds, yielding=False):
+@contextlib.contextmanager
+def starvation_probe(path, cap_seconds):
+    """For the block, a child at the priority the pass runs at (this process's, which the pass inherits) that does 0.1 s of CPU work every half
+    second and appends to `path` each slice's end time and the wall it ran past its CPU: the seconds a probe
+    at the pass's priority was held off the CPU, by higher-priority work or equal-priority load, which no proof's own
+    deadline sees. Once the child is gone the
+    block appends `end <time>`, so a stall still open when the pass ended is read too (`starvation`). The child
+    ends by itself after `cap_seconds`, the pass's own deadline, so one whose parent was killed outside the `finally`
+    does not run on."""
+    proc = subprocess.Popen([sys.executable, "-c", _PROBE, path, str(cap_seconds)], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        yield
+    finally:
+        proc.kill()
+        proc.wait()
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("end %.1f\n" % time.time())
+
+
+def starvation(path):
+    """`{"stalls", "seconds", "longest"}` over the probe's slices held STALL_S or more, plus the gap from its last
+    slice (or its start) to its `end` when that gap reaches STALL_S: a probe held off the CPU until the pass ended.
+    None when the probe never started (no file, or no start line), since a probe that never ran measured nothing.
+    A row it cannot parse is skipped."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            rows = [row.split() for row in fh.read().splitlines()]
+    except OSError:
+        return None
+    marks, held = {}, []
+    last = None
+    for parts in rows:
+        try:
+            if len(parts) == 2 and parts[0] in ("start", "end"):
+                marks[parts[0]] = float(parts[1])
+                last = marks["start"] if parts[0] == "start" else last
+            elif len(parts) == 2:
+                at, late = float(parts[0]), float(parts[1])
+                last = at
+                if late >= STALL_S:
+                    held.append(late)
+        except ValueError:
+            continue
+    if "start" not in marks:
+        return None
+    if "end" in marks and last is not None and marks["end"] - last >= STALL_S:
+        held.append(round(marks["end"] - last, 2))
+    return {"stalls": len(held), "seconds": round(sum(held), 2), "longest": max(held, default=0.0)}
+
+
+def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds):
     """(returncode or None when the cap ended it, output). Every line of the log that `echo` matches streams to
-    stdout as it appears; the process tree ends with the cap. A `yielding` run starts its tree below normal priority."""
+    stdout as it appears; the process tree ends with the cap."""
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     shown = 0
 
@@ -254,7 +325,7 @@ def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds, yielding=False):
 
     with open(log_path, "wb") as sink:
         proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=sink, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                start_new_session=(os.name != "nt"), **(yield_options() if yielding else {}))
+                                start_new_session=(os.name != "nt"))
         tree = ProcessTree(proc)
         began = time.monotonic()
         try:
@@ -463,7 +534,7 @@ def checkout_reuse(repo):
 
 def case_marks(case):
     """The junit `properties` of one test case: the reuse facts `conftest` writes (`reused`, `reuse_verify`,
-    `unobserved`, `reuse_evict`)."""
+    `unobserved`, `reuse_evict`, `reuse_miss`)."""
     return {prop.get("name"): prop.get("value") or "" for prop in case.iter("property")}
 
 
@@ -476,9 +547,10 @@ def close_record(junit_paths, head, base, quarantine):
     `passed`. `reused` is the pass each reused proof stands on ({proof, earnedAt, run}, none of them ran),
     `verified` the sampled would-hit proofs with their outcome {proof: pass|red}, `unobserved` the proofs whose
     profile run recorded no pass, with the reason ({proof: why}), and `un_evicted` the sampled reds whose row the
-    store could not delete, with the reason ({proof: why})."""
+    store could not delete, with the reason ({proof: why}), and `missed` the proofs the pass cache ran because no row
+    held, with the parts that moved ({proof: comma-joined parts, or `no row`})."""
     ran, red, results, reused, verified = set(), {}, {}, [], {}
-    unobserved, un_evicted = {}, {}
+    unobserved, un_evicted, missed = {}, {}, {}
     for path in junit_paths:
         for case in ElementTree.parse(path).iter("testcase"):
             name = posixpath.basename((case.get("file") or "").replace("\\", "/")) or case.get("name") or "?"
@@ -496,6 +568,8 @@ def close_record(junit_paths, head, base, quarantine):
                 unobserved[name] = marks["unobserved"]
             if "reuse_evict" in marks:
                 un_evicted[name] = marks["reuse_evict"]
+            if "reuse_miss" in marks:
+                missed[name] = marks["reuse_miss"]
             if skipped is None:
                 ran.add(name)
             if name in quarantine:
@@ -509,6 +583,7 @@ def close_record(junit_paths, head, base, quarantine):
     return {"head": head, "base": base, "ts": time.time(), "verdict": "red" if red else "green",
             "red": sorted(red.values(), key=lambda r: r["proof"]), "proofs": sorted(ran),
             "reused": reused, "verified": verified, "unobserved": unobserved, "un_evicted": un_evicted,
+            "missed": missed,
             "quarantine": {name: results.get(name, "not run") for name in quarantine}}
 
 
@@ -531,7 +606,7 @@ def close_doc(code, text, junits, tip, range_start, quarantine, began, ended, re
 def reuse_line(reuse, record, saved):
     """The close's `reuse:` line: the passes it reused and the recorded seconds they saved, the sampled ones it
     verified, why reuse was off, and each proof whose run recorded no pass or whose sampled red left its row in the
-    store — a count of zero never hides one."""
+    store, and why the proofs that ran missed (a tally of the parts that moved) — a count of zero never hides one."""
     line = "reuse: %d reused (%ds recorded), %d verified" % (reuse["hits"], round(saved), len(reuse["verified"]))
     if reuse["disabled"]:
         line += "; disabled: " + reuse["disabled"]
@@ -539,6 +614,11 @@ def reuse_line(reuse, record, saved):
                            ("not evicted", record.get("un_evicted") or {})):
         if reasons:
             line += "; %d %s (%s)" % (len(reasons), label, sorted(reasons.items())[0][1])
+    missed = record.get("missed") or {}
+    if missed:
+        parts = collections.Counter(part for why in missed.values() for part in why.split(",") if part)
+        tally = ", ".join("%s %d" % (part, n) for part, n in sorted(parts.items(), key=lambda kv: (-kv[1], kv[0])))
+        line += "; %d missed (%s)" % (len(missed), tally)
     return line
 
 
@@ -623,14 +703,19 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES):
     claude = os.path.join(repo, ".claude")
     quarantine = adaptation.get(claude, "proof_quarantine") or {}
     deadline = began + cap_minutes * 60 * DEADLINE_SHARE
-    code, text, junits = 0, "", []
+    code, text, junits, starved = 0, "", [], {}
     for command, junit in pytest_passes(run_dir(repo, run_id), adaptation.get(claude, "proof_serial"),
-                                        env.get("MAIN_CHECK_WORKERS", "auto")):
+                                        close_workers(env)):
         label = os.path.basename(junit)[len("close_"):-len(".xml")]
         say("pytest %s pass: %s" % (label, " ".join(command)))
-        code, out = run_logged(command, cwd=repo, env=env, log_path=junit.replace(".xml", ".log"),
-                               echo=CLOSE_ECHO, cap_seconds=max(1, deadline - time.time()), yielding=True)
+        probe = junit.replace(".xml", ".starvation.txt")
+        cap = max(1, deadline - time.time())
+        with starvation_probe(probe, cap):
+            code, out = run_logged(command, cwd=repo, env=env, log_path=junit.replace(".xml", ".log"),
+                                   echo=CLOSE_ECHO, cap_seconds=cap)
         say(pass_line(label, code, out or ""))
+        starved[label] = starvation(probe)
+        say("pytest %s pass starvation: %s" % (label, json.dumps(starved[label])))
         text += out or ""
         junits.append(junit)
         if code not in (0, 1):
@@ -643,6 +728,7 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES):
         saved = sum(_deadline.recorded_time(present.get(item["proof"], item["proof"]), known) or 0.0
                     for item in doc["record"]["reused"])
         say(reuse_line(reuse, doc["record"], saved))
+    doc["starved"] = starved
     put_record(repo, run_id, "close", doc)
     return 0
 

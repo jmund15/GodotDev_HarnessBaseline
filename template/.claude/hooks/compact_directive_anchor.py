@@ -16,7 +16,7 @@ question text is shortened and the tool's trailing instruction is removed. The d
 `is_substantive_owner_prompt()` helper owns the filter so compact recovery and digest selection stay in parity.
 
 The hook prints in two parts, each registered as its own SessionStart(compact) command, because Claude Code
-caps each hook's output at 10,000 characters on its own (past it the client swaps the text for a file path
+caps each hook's output at `HOOK_TEXT_CAP` characters on its own (past it the client swaps the text for a file path
 and a 2,000-character preview). Each part has its own byte cap, TOTAL_BYTES. `--opening` prints the first
 HEAD_WHOLE messages, which set the session's goal, whole at any length, oldest first while they fit
 (`fit_opening`; when even the first cannot, it alone prints, clipped); a line after them names each opening

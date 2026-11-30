@@ -25,7 +25,7 @@ Cases:
 - a probe run without `--client-version` exits 2;
 - the reaper's PostToolUse matcher equals the anchored string exactly;
 - non-Bash and backslash-free commands emit nothing;
-- a dangerous_shell_guard deny still wins through the registered dispatcher, which is registered last.
+- a dangerous_shell_guard deny still wins through the registered dispatcher, whose rewrite is registered last.
 
     python3 .claude/tests/test_bash_backslash_fidelity.py
 """
@@ -307,6 +307,15 @@ def main():
     check("a probe call inside a larger command is denied",
           not crashed and hso.get("permissionDecision") == "deny"
           and probe_cmd in hso.get("permissionDecisionReason", ""), hso)
+    p, hso, crashed = run(HOOK, payload(chained, transcript), base_env, args=("--deny",))
+    check("--deny alone denies a probe call inside a larger command",
+          not crashed and hso.get("permissionDecision") == "deny", hso)
+    p, hso, crashed = run(HOOK, payload(chained, transcript), base_env, args=("--rewrite",))
+    check("--rewrite alone never denies it: the deny already ran ahead of the reach observer",
+          not crashed and hso.get("permissionDecision") != "deny", hso)
+    p, hso, crashed = run(HOOK, payload(mention, transcript), base_env, args=("--deny",))
+    check("--deny alone leaves a backslash command unrepaired and undenied",
+          not crashed and not hso, hso)
     observed = ('cd "<repo>" && ' + probe_cmd.replace(
         'bash_fidelity_probe.py ', 'bash_fidelity_probe.py --client-version 2.1.290 ')
         + ' 2>&1 | tail -1; git grep bash_fidelity_probe.py')
@@ -354,8 +363,11 @@ def main():
     try:
         import pre_bash_dispatch
         last = pre_bash_dispatch.HOOKS[-1]
-        check("bash_backslash_fidelity is registered last in pre_bash_dispatch.HOOKS",
-              last[0].__name__ == "bash_backslash_fidelity" and tuple(last[1]) == (), last)
+        check("the rewrite half of bash_backslash_fidelity is registered last in pre_bash_dispatch.HOOKS",
+              last[0].__name__ == "bash_backslash_fidelity" and tuple(last[1]) == ("--rewrite",), last)
+        check("its deny half is registered too, ahead of the rewrite",
+              any(m.__name__ == "bash_backslash_fidelity" and tuple(a) == ("--deny",)
+                  for m, a in pre_bash_dispatch.HOOKS[:-1]))
     except Exception as exc:
         check("pre_bash_dispatch imports", False, repr(exc))
     write_record(record, True, False)
