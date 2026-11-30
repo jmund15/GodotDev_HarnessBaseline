@@ -154,13 +154,20 @@ def copy_repo(template, dest, overlay=False):
     `overlay` lays the tree over what `dest` already holds instead: files the case wrote first stay. The copy is a
     repository change, so the floor's read memo is dropped."""
     if overlay:
-        shutil.copytree(template, dest, symlinks=True, dirs_exist_ok=True)
+        shutil.copytree(template, dest, symlinks=True, dirs_exist_ok=True, ignore=_git_locks)
         _git_commit.invalidate()
         return
     if os.path.lexists(dest):
         shutil.rmtree(dest, onerror=_writable)
-    shutil.copytree(template, dest, symlinks=True)
+    shutil.copytree(template, dest, symlinks=True, ignore=_git_locks)
     _git_commit.invalidate()
+
+
+def _git_locks(directory, names):
+    """A `.lock` file under `.git` is a live git process's transient state, never the repository's: git can delete
+    one between the copy's listing and its read (background maintenance did, in a close proof on a hosted runner)."""
+    parts = os.path.normpath(directory).split(os.sep)
+    return [n for n in names if n.endswith(".lock")] if ".git" in parts else []
 
 
 def _writable(func, path, _exc):
