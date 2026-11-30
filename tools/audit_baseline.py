@@ -146,6 +146,8 @@ CORE_DOMAIN_ALLOWLIST = {
     ".claude/commands/plan_check.md",
     ".claude/skills/instruction_quality/SKILL.md",
     ".claude/workflows/review_fanout.js",
+    # git's own option table: `--namespace` and `--submodule-prefix` are git option names, not code-domain nouns.
+    ".claude/hooks/_git_options.py",
 }
 # Universal doctrine that legitimately discusses framework types as examples.
 LAYER_MISTAG_ALLOWLIST = {
