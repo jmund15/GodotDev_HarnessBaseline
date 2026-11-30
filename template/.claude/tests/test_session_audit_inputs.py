@@ -521,6 +521,7 @@ class TriggerInputsTests(DoctrineFixture):
         self.assertEqual(self.frozen_decisions(second), [])
         self.assertFalse(second["needsAudit"])
 
+    @needs_harness_seat
     def test_panel_partial_or_unread_frozen_inputs_are_not_credited_even_when_a_file_is_covered(self):
         self._write(DOCTRINE, "rule\n")
         self._commit("rule")
