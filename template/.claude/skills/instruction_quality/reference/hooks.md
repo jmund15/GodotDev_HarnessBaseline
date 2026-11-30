@@ -1,3 +1,10 @@
+---
+decision: it changes a hook, a guard, a hook's registration or a model-facing hook string
+class: edit
+sections: §13-§16
+reach:
+  - path: .claude/hooks/*.py
+---
 # Hook files — §13–§16
 
 Read in full when the edit changes a hook, a guard, a dispatcher, a hook's settings registration or any model-facing string a hook emits. `SKILL.md` §1–§6b apply to it too.

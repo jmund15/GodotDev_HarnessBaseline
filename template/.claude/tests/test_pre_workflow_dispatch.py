@@ -401,9 +401,10 @@ def in_process_cases():
           out.get("permissionDecision") is None and "dispatch_mechanism_guard" in out.get("additionalContext", ""), out)
 
     names = [getattr(m, "__name__", "") for m, _ in pwd.HOOKS]
-    check("the six Workflow|Agent members are wired, the args-file expander first and the provider guard last",
+    check("the Workflow|Agent members are wired, the args-file expander first, the provider guard the last deny member "
+          "and the reach observer after it",
           names == ["expand_args_file", "fill_efforts", "subagent_dispatch_guard", "workflow_script_lf_guard",
-                    "dispatch_mechanism_guard", "workflow_provider_guard"], names)
+                    "dispatch_mechanism_guard", "workflow_provider_guard", "reach_observer"], names)
 
 
 def args_file_cases():
@@ -432,7 +433,7 @@ def args_file_cases():
 
     got = expands(".claude/scratch/run/args.json")
     check("argsFile: a valid file expands to its JSON object",
-          got and (got.get("updatedInput") or {}).get("args") == {"agents": [{"key": "seat-a", "tier": "fanout"}]},
+          got and (got.get("updatedInput") or {}).get("args") == {"agents": [{"key": "seat-a", "tier": "fanout"}], "__argsFile": ".claude/scratch/run/args.json"},
           got)
     checkout = Path(tempfile.mkdtemp(prefix="pwd_checkout_"))
     subprocess.run(["git", "init", "-q", str(checkout)], check=True)
@@ -441,7 +442,7 @@ def args_file_cases():
     (checkout / "sub" / "dir").mkdir(parents=True)
     got = expands(".claude/scratch/run/args.json", checkout / "sub" / "dir")
     check("argsFile: a session whose shell sits in a subdirectory resolves against its checkout",
-          got and (got.get("updatedInput") or {}).get("args") == {"agents": []}, got)
+          got and (got.get("updatedInput") or {}).get("args") == {"agents": [], "__argsFile": ".claude/scratch/run/args.json"}, got)
     (checkout / ".claude" / "scratch" / "run" / "jobs.json").write_text(json.dumps({"jobs": [{"label": "a"}]}),
                                                                         encoding="utf-8")
     refusal, expanded = pwd._jobs_file(payload({"jobsFile": ".claude/scratch/run/jobs.json"}, checkout / "sub"))
@@ -454,7 +455,7 @@ def args_file_cases():
     check("argsFile: a JSON-string args carrying only argsFile expands the same way",
           (pwd.expand_args_file({"tool_name": "Workflow", "cwd": str(root),
                                  "tool_input": {"args": json.dumps({"argsFile": ".claude/scratch/run/args.json"})}})
-           or {}).get("updatedInput", {}).get("args") == {"agents": [{"key": "seat-a", "tier": "fanout"}]})
+           or {}).get("updatedInput", {}).get("args") == {"agents": [{"key": "seat-a", "tier": "fanout"}], "__argsFile": ".claude/scratch/run/args.json"})
 
     for label, path in (("outside scratch", ".claude/other/args.json"),
                         ("a `..` segment leaving scratch", ".claude/scratch/../other/args.json"),

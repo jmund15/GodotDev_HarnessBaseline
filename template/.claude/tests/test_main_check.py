@@ -317,14 +317,12 @@ class MainCheckCase(RepoCase):
         """The flags of each call the planted gate script got, as the stub's own calls file lists them."""
         return [','.join(run['flags']) for run in self.gate_runs if run['script'] == 'planted_gate']
 
-    def run_child(self, cmd, *, cwd, env, log_path, echo, cap_seconds, yielding=False):
+    def run_child(self, cmd, *, cwd, env, log_path, echo, cap_seconds, **options):
         """`main_check.run_logged` for a stage's child: a planted plan answers unless the case names the child `live`."""
         kind = 'close' if echo is main_check.CLOSE_ECHO else 'gate'
-        self.caps.append((kind, cap_seconds, yielding))
+        self.caps.append((kind, cap_seconds, options))
         if kind in self.live:
-            # The live child runs at this process's priority: a below-normal one starves on a busy machine, and
-            # `RunLogged` proves what `yielding` sets.
-            return REAL_RUN_LOGGED(cmd, cwd=cwd, env=env, log_path=log_path, echo=echo, cap_seconds=cap_seconds)
+            return REAL_RUN_LOGGED(cmd, cwd=cwd, env=env, log_path=log_path, echo=echo, cap_seconds=cap_seconds, **options)
         scratch = Path(cwd) / '.claude' / 'scratch'
         if kind == 'close':
             plan = json.loads((scratch / 'close_plan.json').read_text(encoding='utf-8'))
@@ -815,9 +813,9 @@ class GateRuns(StageCase):
         self.last_out = self.mc('gate', '--repo', str(self.repo), '--run-id', 'r1', '--cap-minutes', '10')[1]
         wall, kill = time.time() - began, 600 * main_check.KILL_SHARE
         self.assertEqual(len(self.gate_calls()), 1, self.last_out)
-        (_, cap, yielding), = self.caps
+        (_, cap, options), = self.caps
         self.assertTrue(kill - wall - 1 <= cap <= kill, 'the gate hands its child its share of --cap-minutes: %r' % cap)
-        self.assertFalse(yielding, 'the gate runs at the priority its caller has')
+        self.assertEqual(options, {}, 'the gate runs at the priority its caller has')
         self.assertTrue(self.record('r1', 'gate')['timedOut'], self.last_out)
         rc, out = self.stage('finalize', 'r1')
         self.assertEqual((self.state['checkedTo'], self.state['run']['outcome']), (start, 'no-verdict'), out)
@@ -1104,6 +1102,15 @@ class PassCommand(unittest.TestCase):
     def passes(self, serial=None, workers='auto'):
         return main_check.pytest_passes('folder', serial or {}, workers)
 
+    def test_the_default_width_is_half_the_logical_cores_and_the_env_overrides_it(self):
+        with patch.object(os, 'cpu_count', return_value=24):
+            self.assertEqual(main_check.close_workers({}), '12')
+            self.assertEqual(main_check.close_workers({'MAIN_CHECK_WORKERS': '5'}), '5')
+        with patch.object(os, 'cpu_count', return_value=1):
+            self.assertEqual(main_check.close_workers({}), '1', 'a width is never zero')
+        with patch.object(os, 'cpu_count', return_value=None):
+            self.assertEqual(main_check.close_workers({}), '1')
+
     def test_the_parallel_pass_runs_the_tests_folder_at_the_asked_width(self):
         (command, junit), = self.passes(workers='7')
         self.assertEqual(command[command.index('-n') + 1], '7')
@@ -1151,6 +1158,11 @@ class WorkflowFile(unittest.TestCase):
         self.assertEqual(re.findall(r'main_check\.py (close|gate|finalize) ', self.text), ['close', 'gate', 'finalize'])
         steps = re.split(r'\n      - name: ', self.text)[2:]
         self.assertEqual([('if: always()' in step) for step in steps], [False, True, True])
+
+    def test_the_workflow_exports_no_environment(self):
+        """Every name the job exports reaches each proof's launch profile, so a per-run value (the run id) would key
+        every pass to its own run; the run id goes on the command line instead."""
+        self.assertNotRegex(self.text, r'(?m)^\s*env:', 'the workflow exports an env block')
 
     def test_one_run_goes_at_a_time_and_a_pending_run_is_never_cancelled(self):
         self.assertIn('group: main-check', self.text)
@@ -1234,31 +1246,152 @@ class RunLogged(unittest.TestCase):
         self.assertIn('FAILED planted::proof - fail', out)
         self.assertEqual(shown.getvalue().splitlines(), ['  FAILED planted::proof - fail'])
 
-    def test_a_yielding_run_starts_its_child_below_normal_priority(self):
-        # Read from this process as the child starts, so a child that gets no CPU on a busy machine still answers;
-        # the cap ends it. Windows hands the class on to every process that child starts.
+
+def priority_of(proc):
+    """The Windows priority class (a nice value elsewhere) of `proc`, or of this process for None."""
+    if os.name == 'nt':
+        import ctypes
+        k32 = ctypes.WinDLL('kernel32')
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        k32.GetPriorityClass.argtypes = [ctypes.c_void_p]
+        return k32.GetPriorityClass(k32.GetCurrentProcess() if proc is None else int(proc._handle))
+    return os.getpriority(os.PRIO_PROCESS, 0 if proc is None else proc.pid)
+
+
+CHILD_PRIORITY = """import ctypes, os, sys
+if os.name == 'nt':
+    k32 = ctypes.WinDLL('kernel32')
+    k32.GetCurrentProcess.restype = ctypes.c_void_p
+    k32.GetPriorityClass.argtypes = [ctypes.c_void_p]
+    got = k32.GetPriorityClass(k32.GetCurrentProcess())
+else:
+    got = os.getpriority(os.PRIO_PROCESS, 0)
+open(sys.argv[1], 'w').write(str(got))
+"""
+
+
+def _suspended(proc, seconds):
+    """Hold `proc` off the CPU for `seconds`, as higher-priority work holds a lower-priority process."""
+    if os.name == 'nt':
+        import ctypes
+        ntdll = ctypes.WinDLL('ntdll')
+        ntdll.NtSuspendProcess.argtypes = ntdll.NtResumeProcess.argtypes = [ctypes.c_void_p]
+        ntdll.NtSuspendProcess(int(proc._handle))
+        time.sleep(seconds)
+        ntdll.NtResumeProcess(int(proc._handle))
+    else:
+        import signal
+        os.kill(proc.pid, signal.SIGSTOP)
+        time.sleep(seconds)
+        os.kill(proc.pid, signal.SIGCONT)
+
+
+class StarvationProbe(unittest.TestCase):
+    def test_the_summary_counts_each_late_wake_and_an_absent_or_unstarted_probe_is_none(self):
+        with tempfile.TemporaryDirectory(prefix='starve_') as tmp:
+            path = os.path.join(tmp, 'probe.txt')
+            self.assertIsNone(main_check.starvation(path), 'no probe file: the probe never ran')
+            Path(path).write_text('', encoding='utf-8')
+            self.assertIsNone(main_check.starvation(path), 'a probe that never started measured nothing')
+            Path(path).write_text('start 100.0\n100.6 0.00\n101.5 0.90\n103.1 1.50\n110.0 4.00\nend 110.3\nnot a row\n',
+                                  encoding='utf-8')
+            self.assertEqual(main_check.starvation(path), {'stalls': 2, 'seconds': 5.5, 'longest': 4.0},
+                             'a slice held under STALL_S is no stall, and an end close to the last slice opens none')
+            Path(path).write_text('start 100.0\n100.5 0.01\nend 100.9\n', encoding='utf-8')
+            self.assertEqual(main_check.starvation(path), {'stalls': 0, 'seconds': 0.0, 'longest': 0.0})
+            Path(path).write_text('start 100.0\n100.5 0.01\nend 130.5\n', encoding='utf-8')
+            self.assertEqual(main_check.starvation(path), {'stalls': 1, 'seconds': 30.0, 'longest': 30.0},
+                             'a probe held off the CPU until the pass ended still counts that stall')
+            Path(path).write_text('start 100.0\nend 160.0\n', encoding='utf-8')
+            self.assertEqual(main_check.starvation(path), {'stalls': 1, 'seconds': 60.0, 'longest': 60.0},
+                             'a probe that finished no slice was held the whole pass')
+
+    def test_a_live_probe_runs_at_its_callers_priority_and_records_the_time_it_was_held_off_the_cpu(self):
         seen = []
+        real_popen = subprocess.Popen
 
-        def tree(proc):
-            if os.name == 'nt':
-                import ctypes
-                k32 = ctypes.WinDLL('kernel32')
-                k32.GetPriorityClass.argtypes = [ctypes.c_void_p]
-                seen.append(k32.GetPriorityClass(int(proc._handle)))
-            else:
-                seen.append(os.getpriority(os.PRIO_PROCESS, proc.pid))
-            return REAL_PROCESS_TREE(proc)
+        def popen(*args, **kwargs):
+            proc = real_popen(*args, **kwargs)
+            seen.append(proc)
+            return proc
+        with tempfile.TemporaryDirectory(prefix='starve_', ignore_cleanup_errors=True) as tmp:
+            path = os.path.join(tmp, 'probe.txt')
+            with patch.object(main_check.subprocess, 'Popen', popen), main_check.starvation_probe(path, 600):
+                proc, = seen
+                deadline = time.monotonic() + 60
+                while 'start' not in (Path(path).read_text(encoding='utf-8') if os.path.exists(path) else ''):
+                    self.assertLess(time.monotonic(), deadline, 'the probe never started')
+                    time.sleep(0.05)
+                self.assertEqual(priority_of(proc), priority_of(None), 'the probe runs at the priority the pass does')
+                _suspended(proc, 2.5)
+                while not (main_check.starvation(path) or {}).get('stalls'):
+                    self.assertLess(time.monotonic(), deadline, 'the probe recorded no stall')
+                    time.sleep(0.05)
+            self.assertIsNotNone(proc.poll(), 'the probe ends with its block')
+            self.assertTrue(Path(path).read_text(encoding='utf-8').splitlines()[-1].startswith('end '),
+                            'the block records when the probe stopped')
+            summary = main_check.starvation(path)
+        self.assertGreaterEqual(summary['longest'], 2.0, summary)
 
-        child = [sys.executable, '-c', 'import time; time.sleep(60)']
-        with tempfile.TemporaryDirectory(prefix='run_logged_', ignore_cleanup_errors=True) as tmp, \
-                patch.object(main_check, 'ProcessTree', tree), contextlib.redirect_stdout(io.StringIO()):
-            REAL_RUN_LOGGED(child, cwd=tmp, env=dict(os.environ), log_path=os.path.join(tmp, 'x.log'),
-                            echo=main_check.CLOSE_ECHO, cap_seconds=1, yielding=True)
-        expected = 0x4000 if os.name == 'nt' else min(19, os.getpriority(os.PRIO_PROCESS, 0) + main_check.YIELD_NICE)
-        self.assertEqual(seen, [expected], 'BELOW_NORMAL_PRIORITY_CLASS is 0x4000')
+    def test_a_probe_whose_parent_is_gone_ends_at_the_pass_deadline(self):
+        # The parent's `finally` is what kills a probe on every normal path. Here the block is still open (the parent
+        # has not killed anything), as when main_check.py is killed hard, and the probe must end by itself.
+        seen = []
+        real_popen = subprocess.Popen
+
+        def popen(*args, **kwargs):
+            proc = real_popen(*args, **kwargs)
+            seen.append(proc)
+            return proc
+        with tempfile.TemporaryDirectory(prefix='starve_', ignore_cleanup_errors=True) as tmp:
+            path = os.path.join(tmp, 'probe.txt')
+            with patch.object(main_check.subprocess, 'Popen', popen), main_check.starvation_probe(path, 1.5):
+                proc, = seen
+                try:
+                    proc.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    self.fail('the probe outlived its pass deadline')
+                self.assertEqual(proc.returncode, 0)
+            self.assertIn('start', Path(path).read_text(encoding='utf-8'))
+
 
 class CloseStage(MainCheckCase):
     """The close stage over a real remote: the state fetch, the checkout and the child it starts."""
+
+    def test_a_live_pass_runs_at_the_priority_the_close_was_started_at(self):
+        # Below-normal passes are starved whenever normal-priority work fills every core, so each proof that
+        # decides on a wall-clock bound turns red. Measured by the pass child itself.
+        self.write(ADAPTATION, json.dumps({}))
+        self.commit_as('seed')
+        self.push()
+        self.live = ('close',)
+        seen = Path(self.aux.name) / 'child_priority.txt'
+
+        def passes(folder, serial, workers):
+            return [([sys.executable, '-c', CHILD_PRIORITY, str(seen)], os.path.join(folder, 'close_probe.xml'))]
+
+        with patch.object(main_check, 'pytest_passes', passes):
+            self.mc('close', '--repo', str(self.repo), '--run-id', 'r1', '--cap-minutes', '10')
+        self.assertEqual(seen.read_text(), str(priority_of(None)))
+
+    def test_the_close_record_carries_each_passs_starvation_summary(self):
+        self.write(ADAPTATION, json.dumps({'proof_serial': {'test_alone.py': 'alone'}}))
+        self.commit_as('serial')
+        self.push()
+        self.plan_close({'proofs': ['test_alone.py'], 'red': []})
+        probed = []
+
+        @contextlib.contextmanager
+        def probe(path, cap_seconds):
+            probed.append(os.path.basename(path))
+            Path(path).write_text('start 1.0\n2.0 1.25\n', encoding='utf-8')
+            yield
+        with patch.object(main_check, 'starvation_probe', probe):
+            self.stage('close', 'r1')
+        doc = self.record('r1', 'close')
+        self.assertEqual(probed, ['close_parallel.starvation.txt', 'close_serial.starvation.txt'])
+        self.assertEqual(doc['starved'], {'parallel': {'stalls': 1, 'seconds': 1.25, 'longest': 1.25},
+                                          'serial': {'stalls': 1, 'seconds': 1.25, 'longest': 1.25}})
 
     def test_a_real_pytest_run_becomes_red_rows_and_quarantine_lines_in_the_close_record(self):
         # The live child boundary once: no close plan, so a real pytest runs the planted tests and the junit file it wrote is read.
@@ -1303,9 +1436,9 @@ class CloseStage(MainCheckCase):
         with patch.object(main_check, 'pytest_passes', passes):
             self.mc('close', '--repo', str(self.repo), '--run-id', 'r1', '--cap-minutes', '10', env=env)
         wall, deadline = time.time() - began, 600 * main_check.DEADLINE_SHARE
-        (_, cap, yielding), = self.caps
+        (_, cap, options), = self.caps
         self.assertTrue(deadline - wall - 1 <= cap <= deadline, 'the close hands its child the rest of its deadline: %r' % cap)
-        self.assertTrue(yielding, 'the close runs its pytest passes below normal priority')
+        self.assertEqual(options, {}, 'the close runs its pytest passes at the priority its caller has')
         self.assertEqual(json.loads(seen.read_text()), {'MC_PROBE': 'project', 'MC_BOTH': 'project'})
         self.assertEqual(asked, [({'test_main_check_planted.py': 'alone', 'test_gone.py': 'a file no longer there'}, '5')])
 
@@ -1554,6 +1687,13 @@ class CloseReuse(StageCase):
         with patch.object(harness_tests._attempt, 'profile_digest', return_value='another launch world'):
             outcome, calls = self.attempt(self.profile())
         self.assertTrue(calls, 'a changed launch profile runs')
+        self.assertEqual(outcome.missed, ('profile',), 'the miss names the part that moved')
+
+    def test_a_proof_with_no_row_misses_with_no_part_named(self):
+        self.reset_store()
+        outcome, calls = self.attempt(self.profile())
+        self.assertTrue(calls)
+        self.assertEqual(outcome.missed, (), 'no row judged, so no part moved')
 
     def test_a_dev_checkouts_row_never_reuses_in_the_profile(self):
         self.record(harness_tests._PassCache(str(self.repo), tip=self.tip))
@@ -1677,6 +1817,18 @@ class CloseReuse(StageCase):
         self.assertIn('1 not evicted', line, line)
         self.assertIn('tombstone', line, line)
 
+    def test_the_close_record_tallies_why_each_proof_missed_and_the_reuse_line_says_so(self):
+        junit = Path(self.aux.name) / 'close_missed.xml'
+        write_marks(junit, [('test_a.py', {'reuse_miss': 'profile'}, None),
+                            ('test_b.py', {'reuse_miss': 'files,profile'}, None),
+                            ('test_c.py', {'reuse_miss': 'no row'}, None),
+                            ('test_d.py', {'reused': 'abc:run-1'}, None)])
+        record = main_check.close_record([str(junit)], 'tip', 'base', {})
+        self.assertEqual(record['missed'], {'test_a.py': 'profile', 'test_b.py': 'files,profile',
+                                            'test_c.py': 'no row'})
+        line = main_check.reuse_line({'hits': 1, 'verified': {}, 'disabled': None}, record, 0.0)
+        self.assertIn('3 missed (profile 2, files 1, no row 1)', line, line)
+
 
 class CheckoutReuse(MainCheckCase):
     """The dirty-checkout decision over a real remote: the close turns reuse off, tells the bridge, and records why."""
@@ -1689,9 +1841,9 @@ class CheckoutReuse(MainCheckCase):
         seen = {}
         real = self.run_child
 
-        def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds, yielding=False):
+        def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds, **options):
             seen.update(env)
-            return real(cmd, cwd=cwd, env=env, log_path=log_path, echo=echo, cap_seconds=cap_seconds)
+            return real(cmd, cwd=cwd, env=env, log_path=log_path, echo=echo, cap_seconds=cap_seconds, **options)
         self.plan_close('green')
         with patch.dict(os.environ):
             os.environ.pop('HARNESS_NO_PASS_CACHE', None)
@@ -1798,6 +1950,7 @@ class LiveReuse(unittest.TestCase):
         rc, first = self.pytest_once()
         self.assertEqual(rc, 0, self.last)
         self.assertNotIn('reused', first[0][1], 'the first close records a pass')
+        self.assertEqual(first[0][1].get('reuse_miss'), 'no row', 'the first close names why it ran: ' + self.last)
         self.assertEqual(self.runs(), 1)
         rc, second = self.pytest_once()
         self.assertEqual(rc, 0, self.last)
@@ -1808,6 +1961,8 @@ class LiveReuse(unittest.TestCase):
         rc, third = self.pytest_once()
         self.assertEqual(rc, 0, self.last)
         self.assertNotIn('reused', third[0][1], 'a one-byte edit reruns the proof')
+        self.assertNotIn(third[0][1].get('reuse_miss'), (None, 'no row', 'profile'),
+                         'the edit names a moved input, never the profile: ' + self.last)
         self.assertEqual(self.runs(), 2)
 
     def test_a_green_shard_never_covers_a_red_sibling(self):

@@ -1,6 +1,11 @@
+---
+decision: An effort set by hand, and what to do when a job under-resolves
+reach:
+  - artifact: hand-effort
+---
 # Effort
 
-Read from `orchestration` §5 *Effort* before setting an effort by hand, or when a job under-resolves.
+Injected when an effort is written by hand (`orchestration` §5 *Effort* indexes it); it also covers a job that under-resolves.
 
 A check-scored job's effort is a lookup: `model_registry.effort_for` reads its `spec` (with its `kind`) against the row's ladder cell, and every route fills it and caps an explicit effort above it. Only an owner-named pin (`pick: owner`) or a measurement run keeps a higher effort; a `justification` is recorded for metrics and changes no effort.
 

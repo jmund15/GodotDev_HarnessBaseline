@@ -1,3 +1,11 @@
+---
+decision: it changes a skill or a command
+class: edit
+sections: §7-§11
+reach:
+  - path: .claude/commands/**/*.md
+  - path: .claude/skills/**/*.md
+---
 # Skill and command files — §7–§11
 
 Read in full when the edit changes a skill or a command. `SKILL.md` §1–§6b apply to it too.

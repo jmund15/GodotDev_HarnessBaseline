@@ -1313,7 +1313,7 @@ def _session_transcript() -> str | None:
     if tools not in sys.path:
         sys.path.append(tools)
     try:
-        from model_registry import find_session_transcript
+        from _logins import find_session_transcript
         found = find_session_transcript(sid)
     except Exception:  # a registry fault leaves the worktree unproven, the safe side
         return None

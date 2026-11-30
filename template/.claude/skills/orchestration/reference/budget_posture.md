@@ -1,6 +1,11 @@
+---
+decision: A job's paying plan (a `plan` override, a pay-per-token route, a credit-plan row) and the posture bands
+reach:
+  - artifact: plan
+---
 # Budget posture
 
-Read when the posture line reports `5h used faster than its time` or a Surplus band, and §Paying plans before a job's `plan` override, a pay-per-token route or a credit-plan row (`orchestration` §5b points here).
+Injected when a jobs file sets a `plan` (§Paying plans: a `plan` override, a pay-per-token route or a credit-plan row). §Posture bands applies when the posture line reports `5h used faster than its time` or a Surplus band. `orchestration` §5b indexes both.
 
 ## Paying plans
 

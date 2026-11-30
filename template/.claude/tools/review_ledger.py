@@ -35,6 +35,13 @@ writes a tombstone only for a named subject path absent at the reviewed head wit
 uncommitted removals and never-created paths are not recorded. Panel engagement still applies to deletions.
 `premise_commits` holds only the frozen full commit IDs supplied through `record --premise-commits`,
 bound to the explicit `--head` and optional `--blobs` manifest. Missing inputs cover no premises.
+`decision_hashes` holds the content id of each session decision a `harness-quality` seat covered (from the frozen
+`decisions.json` beside `--premise-commits`): a panel seat earns them only when one read span covered every line of that frozen
+artifact with no gap naming it, even when no repository file was in scope; an inline or script row carries no read
+spans and earns none; a later freeze skips a decision whose id a covering,
+undegraded `harness-quality` row at the current rule text holds (`judged_decisions`). `input_hashes` does the same per
+frozen `task.json` and `plan.md` artifact beside `--premise-commits` (`judged_inputs`): a later freeze skips an input
+whose id such a row holds.
 A commit a rebase or land rewrote matches the frozen commit whose `git patch-id --stable` it shares.
 A row covers mandate `m` on file `f` only when
 every clause of `CLAUSES` holds. Clause 9 (standing) is the one clause that reads another row: a panel row whose model
@@ -1508,6 +1515,67 @@ def reviewed_blob(cover: Cover, path: str, mandates, seats, *, skip_derived: boo
     return None
 
 
+def decision_hash(row: dict) -> str:
+    """A session decision row's content id: its task and decision, never the path its record sits at."""
+    body = json.dumps({"task": row.get("task"), "decision": row.get("decision")}, sort_keys=True)
+    return "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def input_hash(text: str) -> str:
+    """A frozen input's content id (its UTF-8 text), as the freeze writes it."""
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _judged_ids(cover: Cover, mandate: str, field: str) -> set:
+    """The ids under `field` a recorded seat of `mandate` judged: a covering, undegraded row at the current rule text."""
+    rule = cover.rule(mandate)
+    return {digest for row in cover.rows
+            if row.get("mandate") == mandate and row.get("outcome") in COVERING_OUTCOMES
+            and not row.get("degraded") and row.get("ruleHash") == rule
+            for digest in row.get(field) or []}
+
+
+def judged_decisions(cover: Cover, mandate: str) -> set:
+    """The decision hashes a recorded seat of `mandate` judged."""
+    return _judged_ids(cover, mandate, "decision_hashes")
+
+
+def judged_inputs(cover: Cover, mandate: str) -> set:
+    """The `task.json` and `plan.md` hashes a recorded seat of `mandate` judged."""
+    return _judged_ids(cover, mandate, "input_hashes")
+
+
+def _frozen_artifact_key(beside: Path, toplevel: Path | None) -> str:
+    resolved = beside.resolve()
+    return normalize_files(toplevel, [resolved])[0] if toplevel is not None else resolved.as_posix()
+
+
+def _frozen_decision_artifact(premise_commits: str, toplevel: Path | None) -> tuple[str | None, list]:
+    """`(normalized path, [decision_hash])` for the frozen `decisions.json` beside `--premise-commits`, or `(None, [])`
+    when absent or empty."""
+    beside = Path(premise_commits).with_name("decisions.json")
+    if not beside.is_file():
+        return None, []
+    try:
+        hashes = [decision_hash(row) for row in json.loads(beside.read_text(encoding="utf-8"))]
+    except (OSError, ValueError, AttributeError) as exc:
+        raise ToolError(f"cannot read the frozen decisions {beside}: {exc}") from exc
+    return (_frozen_artifact_key(beside, toplevel), hashes) if hashes else (None, [])
+
+
+def _frozen_input_artifacts(premise_commits: str, toplevel: Path | None) -> dict[str, str]:
+    """`{normalized path: input_hash}` for each frozen `task.json` and `plan.md` beside `--premise-commits`."""
+    artifacts = {}
+    for name in ("task.json", "plan.md"):
+        beside = Path(premise_commits).with_name(name)
+        if beside.is_file():
+            try:
+                artifacts[_frozen_artifact_key(beside, toplevel)] = input_hash(beside.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise ToolError(f"cannot read the frozen input {beside}: {exc}") from exc
+    return artifacts
+
+
 def _prose_harness_scope(files, subject_kind: str, cover) -> bool:
     """A session or PR scope of harness paths none of which runs, below thorough rigor. Triage's
     `candidate-lenses` admission (`execution_depth.md` §Candidate width) applies the same rule. Only these two
@@ -1520,7 +1588,7 @@ def _prose_harness_scope(files, subject_kind: str, cover) -> bool:
 def _owes(path: str, mandate: str, *, prose_scope: bool = False) -> bool:
     if path.endswith(".md") and (mandate.startswith("cq.") or mandate == "tq"):
         return False
-    if mandate == "harness-quality":
+    if mandate == FROZEN_INPUT_MANDATE:
         return path.startswith(".claude/") or path.rsplit("/", 1)[-1] in ("CLAUDE.md", "MEMORY.md")
     return not prose_scope
 
@@ -2073,7 +2141,7 @@ def served_model():
     session = os.environ.get("CLAUDE_CODE_SESSION_ID")
     if not session:
         return None
-    found = _import("model_registry").find_session_transcript(session)
+    found = _import("_logins").find_session_transcript(session)
     for transcript in [found] if found else []:
         try:
             with transcript.open("rb") as handle:
@@ -2093,6 +2161,8 @@ def served_model():
     return None
 
 
+FROZEN_INPUT_MANDATE = "harness-quality"  # the one mandate whose seat judges the frozen decisions and inputs
+
 _CLIPPED = re.compile(r" …\[\+\d+ chars\]$")
 
 
@@ -2108,8 +2178,13 @@ def _engaged(path: str, names: list, called, gaps, diffed=frozenset()) -> bool:
         return False
     if path not in diffed and (path not in names or (called is not None and path not in called)):
         return False
+    return not _named_in_gaps(path, gaps)
+
+
+def _named_in_gaps(path: str, gaps) -> bool:
+    """True when a gap string names `path`'s basename as a whole word in any letter case (backslashes read as `/`)."""
     named = re.compile(r"(?<![\w.-])" + re.escape(path.rsplit("/", 1)[-1]) + r"(?![\w-])", re.I)
-    return not any(named.search(str(gap).replace("\\", "/")) for gap in gaps)
+    return any(named.search(str(gap).replace("\\", "/")) for gap in gaps)
 
 
 _DIFF_HEADER = re.compile(r"^diff --git a/.+ b/(.+)$")
@@ -2128,24 +2203,39 @@ def _diff_subject(file: str, section: list, hashes: dict | None, toplevel) -> st
     return found[0] if len(found) == 1 else None
 
 
-def _must_read_engaged(must_read_spans, toplevel, hashes: dict | None = None) -> set:
-    """The repo paths a seat reviewed through its must-read entries: a must-read file one span of whose `read`
-    lines covers every line, and in a must-read diff each `diff --git a/<path> b/<path>` section (its header
-    through the line before the next header) that one span covers. `must_read_spans` is
-    `review_result.must_read_spans` output; an unreadable entry engages nothing."""
-    engaged = set()
+def _must_read_entries(must_read_spans, toplevel):
+    """`(repo path, the file's own lines, entry)` for each readable must-read entry. `must_read_spans` is
+    `review_result.must_read_spans` output; an unreadable entry yields nothing."""
     for entry in must_read_spans if toplevel is not None and isinstance(must_read_spans, list) else []:
+        if not isinstance(entry, dict) or not entry.get("path"):
+            continue
         rel = _import("review_result").target_path(f"Read:{entry.get('path')}", toplevel)
+        if not rel:
+            continue
         path = _import("verify_claims").resolve_path(toplevel, rel)
         rel = normalize_files(toplevel, [path])[0]
         try:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         except (OSError, ValueError):
             continue
+        yield rel, lines, entry
+
+
+def _reads_whole(lines: list, entry: dict) -> bool:
+    """True when one span of the entry's `read` covers every line of the file as the ledger counts it, never as
+    the seat reported it."""
+    return any(start <= 1 and len(lines) <= end for start, end in entry.get("read") or [])
+
+
+def _must_read_engaged(must_read_spans, toplevel, hashes: dict | None = None) -> set:
+    """The repo paths a seat reviewed through its must-read entries: a must-read file one span of whose `read`
+    lines covers every line, and in a must-read diff each `diff --git a/<path> b/<path>` section (its header
+    through the line before the next header) that one span covers."""
+    engaged = set()
+    for rel, lines, entry in _must_read_entries(must_read_spans, toplevel):
         headers = [(number, match.group(1)) for number, line in enumerate(lines, 1)
                    if (match := _DIFF_HEADER.match(line))]
-        if not headers and not Path(rel).is_absolute() and any(
-                start <= 1 and len(lines) <= end for start, end in entry.get("read") or []):
+        if not headers and not Path(rel).is_absolute() and _reads_whole(lines, entry):
             engaged.add(rel)
         for index, (first, file) in enumerate(headers):
             last = headers[index + 1][0] - 1 if index + 1 < len(headers) else len(lines)
@@ -2651,10 +2741,28 @@ class _RecordContext(NamedTuple):
     catalog: dict
     measured: bool
     earlier: tuple | None
+    frozen_decisions: tuple = (None, ())
+    frozen_inputs: dict | None = None
+
+
+def _covered_frozen_artifacts(seat: dict, toplevel, frozen_paths: set[str], names: list, called) -> set[str]:
+    """Frozen input artifact paths (`decisions.json`, `task.json`, `plan.md`) that `seat` covered completely with no
+    gap naming the artifact. When `mustReadSpans` is present (panel routes), an artifact counts only when one read span
+    covers every line of the file (`_reads_whole`); without `mustReadSpans`, falls back to `_engaged`."""
+    gaps = seat.get("gaps")
+    if not frozen_paths or gaps is None:
+        return set()
+    spans = seat.get("mustReadSpans")
+    if not (isinstance(spans, list) and toplevel is not None):
+        return {path for path in frozen_paths if _engaged(path, names, called, gaps)}
+    wanted = {os.path.normcase(path): path for path in frozen_paths}
+    return {wanted[key] for rel, lines, entry in _must_read_entries(spans, toplevel)
+            if (key := os.path.normcase(rel)) in wanted and _reads_whole(lines, entry)
+            and not _named_in_gaps(wanted[key], gaps)}
 
 
 def _seat_rows(seat, seat_findings, record: _RecordContext) -> list:
-    roster, ctx, hashes, base, stamp, rid, catalog, measured, earlier = record
+    roster, ctx, hashes, base, stamp, rid, catalog, measured, earlier, frozen_decisions, frozen_inputs = record
     rows = []
     pinned = roster.get(seat["seat"]) or {}
     tier = seat["tier"] or pinned.get("tier") or _lens_tier(seat["seat"])
@@ -2671,6 +2779,10 @@ def _seat_rows(seat, seat_findings, record: _RecordContext) -> list:
     diffed = _must_read_engaged(seat.get("mustReadSpans"), ctx.toplevel, hashes)
     engaged = {p: h for p, h in hashes.items() if _engaged(p, names, called, seat.get("gaps"), diffed)}
     rest = {p: h for p, h in hashes.items() if p not in engaged}
+    dec_path, dec_hashes = frozen_decisions or (None, ())
+    frozen_inputs = frozen_inputs or {}
+    frozen_paths = ({dec_path} if dec_path else set()) | set(frozen_inputs)
+    covered_artifacts = _covered_frozen_artifacts(seat, ctx.toplevel, frozen_paths, names, called)
     cited = None if seat_findings is None else [p for p in _finding_paths(seat_findings, ctx.toplevel) if p]
     yielded = {"findingFiles": None if cited is None else sorted(set(cited))}
     if measured:
@@ -2688,11 +2800,18 @@ def _seat_rows(seat, seat_findings, record: _RecordContext) -> list:
                       record=seat.get("record"), tier=tier, effort=effort, seat=seat["seat"],
                       seatMandates=keys, findings=seat["count"] if outcome == "findings" else 0,
                       mustReadEvidence=seat.get("mustReadEvidence"), **yielded)
+        seat_dec = list(dec_hashes) if (mandate == FROZEN_INPUT_MANDATE and dec_path and dec_path in covered_artifacts) else []
+        seat_in = [h for p, h in frozen_inputs.items() if p in covered_artifacts] if mandate == FROZEN_INPUT_MANDATE else []
+        covered_inputs = bool(seat_dec or seat_in)
+        input_fields = {
+            **({"decision_hashes": seat_dec} if seat_dec else {}),
+            **({"input_hashes": seat_in} if seat_in else {}),
+        }
         row_id = f"{rid}:{seat['seat']}:{mandate}"
         if outcome in COVERING_OUTCOMES:
-            if engaged or outcome == "findings":
-                rows.append(dict(shared, id=row_id, files=engaged, outcome=outcome))
-            if rest or not engaged:
+            if engaged or covered_inputs or outcome == "findings":
+                rows.append(dict(shared, id=row_id, files=engaged, outcome=outcome, **input_fields))
+            if rest or (not engaged and not covered_inputs):
                 rows.append(dict(shared, id=row_id + "#unengaged", files=rest, outcome="incomplete", findings=0))
         else:
             rows.append(dict(shared, id=row_id, files=hashes, outcome=outcome))
@@ -2833,7 +2952,7 @@ def record(request: RecordRequest, repo: Path) -> list:
         if not snapshot:
             raise ToolError(f"--head {args.head} names no commit in {repo}")
     ctx = Ctx(repo, args.base_ref, snapshot=snapshot)
-    premise_commits = []
+    premise_commits, frozen_decisions, frozen_inputs = [], (None, []), {}
     if args.premise_commits:
         if snapshot is None:
             raise ToolError("--premise-commits needs --head to bind the frozen audit inputs")
@@ -2848,6 +2967,8 @@ def record(request: RecordRequest, repo: Path) -> list:
         for sha in premise_commits:
             if not _is_ancestor(repo, sha, snapshot):
                 raise ToolError(f"--premise-commits {sha} is not a commit ancestor of --head {snapshot}")
+        frozen_decisions = _frozen_decision_artifact(args.premise_commits, ctx.toplevel)
+        frozen_inputs = _frozen_input_artifacts(args.premise_commits, ctx.toplevel)
     frozen = {normalize_files(ctx.toplevel, [path])[0]: sha for path, sha in blob_map(args.blobs).items()} if args.blobs else {}
     delta_map = None
     if args.delta:
@@ -2938,7 +3059,8 @@ def record(request: RecordRequest, repo: Path) -> list:
         rows.append(dict(base, id=f"{name}:{stamp}:{mandate}", ts=stamp, mandate=mandate, ruleHash=rule,
                          ruleBlob=rule_blob(repo, mandate, catalog=catalog), reviewer=reviewer, family="none", model=None, modelObserved=False, tier=None, effort=None,
                          seat=name, seatMandates=[mandate], files=hashes, outcome=args.outcome,
-                         findings=0, **({"from": origins} if origins is not None else {}),
+                         findings=0,
+                         **({"from": origins} if origins is not None else {}),
                          **({"delta": delta} if delta is not None else {})))
     else:
         seat_named = bool(args.sidecar_result)
@@ -2987,7 +3109,8 @@ def record(request: RecordRequest, repo: Path) -> list:
             if not (problem and ledger_path(repo).exists()):
                 earlier = (stamp, ledger_rows)
         record = _RecordContext(roster=roster, ctx=ctx, hashes=hashes, base=base, stamp=stamp, rid=rid,
-                                catalog=catalog, measured=measured, earlier=earlier)
+                                catalog=catalog, measured=measured, earlier=earlier,
+                                frozen_decisions=frozen_decisions, frozen_inputs=frozen_inputs)
         for seat in seats:
             rows.extend(_seat_rows(seat, _seat_yield(by_seat, seat), record))
         if roster:

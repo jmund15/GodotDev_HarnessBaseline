@@ -1,6 +1,11 @@
+---
+decision: How many seats a review panel takes, and at what depth
+reach:
+  - artifact: review
+---
 # Sizing a review panel
 
-Read before seating a fixed review panel (`orchestration` §2 *Sizing the width* points here).
+Injected when a review spec is written; applies before seating a fixed review panel (`orchestration` §2 *Sizing the width* indexes it).
 
 A fixed review panel has three settings. **Coverage** is the command's mandates, and each review stage covers what only its input can show. A review before execution judges decisions: scope, missed consumers, premises, grounding, test readiness and doctrine conflicts. A review after execution judges what only the result shows (bugs, gaps, divergence from the approved plan) and the shipped text. Proposed literal wording is judged once, at close: its first round reviews each shipped text hunk; later rounds review only hunks changed since that read. A mandate that judges what another stage's mandate already judges is a coverage defect: rescope one of them. **Width** is the seat count: one seat per admitted mandate, unless the size or room rule below merges seats. Width buys recall. A supplementary seat (ladder §Role definitions) is the one seat beyond that count: an added reader on mandates a qualified seat already carries. It adds recall and no mandate, and covers none alone. **Depth** is model and effort per seat, set by how deep defects can hide, never by seat count; the ladder names the review tier and effort.
 <!-- basis: thin; reverses-if: an escaped defect falls under a mandate a full-width panel covered, so the width did not buy that recall; review-when: escape tier:!inline since:2026-10-01 >= 1 -->

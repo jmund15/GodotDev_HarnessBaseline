@@ -178,8 +178,8 @@ def main(argv=None) -> int:
         return refuse("--session, --at and --closing are required")
     transcript = args.transcript
     if not transcript:
-        import model_registry
-        hits = model_registry.session_transcript_hits(args.session)
+        import _logins
+        hits = _logins.session_transcript_hits(args.session)
         if len(hits) != 1:
             return refuse("%d transcripts for session %s" % (len(hits), args.session))
         transcript = hits[0]

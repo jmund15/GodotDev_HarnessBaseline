@@ -23,6 +23,8 @@ import session_digest  # noqa: E402
 import session_end_check  # noqa: E402
 import task_record  # noqa: E402
 import model_registry  # noqa: E402
+import _logins  # noqa: E402
+import adaptation  # noqa: E402
 import orchestration_metrics  # noqa: E402
 import extract_subagent_tools  # noqa: E402
 import wake_digest  # noqa: E402
@@ -34,6 +36,7 @@ import peer_message_guard  # noqa: E402
 SESSION = 'abcd1234-launch-session'
 LABEL = 'verify-civlsz'
 _REAL_LOGIN_DIRS = model_registry.login_dirs
+_REAL_CORE_LOGINS = _logins.core_logins
 
 
 def git(root, *args):
@@ -58,6 +61,9 @@ class Stores(unittest.TestCase):
             patch = mock.patch.object(module, 'login_dirs', return_value=[str(self.config)])
             patch.start()
             self.addCleanup(patch.stop)
+        patch = mock.patch.object(_logins, 'core_logins', return_value=[])  # the stores are the provider's list alone
+        patch.start()
+        self.addCleanup(patch.stop)
         self.main_store = session_digest.projects_dir(str(self.main))
         self.worktree_store = session_digest.projects_dir(str(self.worktree))
 
@@ -278,7 +284,7 @@ class CrossLoginStores(Stores):
             self.assertEqual(Path(next(model_registry.session_project_roots())), self.config / 'projects')
 
     def test_default_login_is_first_when_config_dir_is_unset(self):
-        with mock.patch.dict(os.environ), mock.patch.object(model_registry, 'DEFAULT_LOGIN_DIR', str(self.config)):
+        with mock.patch.dict(os.environ), mock.patch.object(_logins, 'DEFAULT_LOGIN_DIR', str(self.config)):
             os.environ.pop('CLAUDE_CONFIG_DIR', None)
             self.assertEqual([Path(root) for root in model_registry.session_project_roots()],
                              [self.config / 'projects', self.other / 'projects'])
@@ -289,12 +295,45 @@ class CrossLoginStores(Stores):
         default_login = other_home / '.claude'
         with (mock.patch.dict(os.environ, {'HOME': str(other_home), 'USERPROFILE': str(other_home),
                                            model_registry.ENV_OVERRIDE: str(absent)}),
-              mock.patch.object(model_registry, 'login_dirs', _REAL_LOGIN_DIRS)):
+              mock.patch.object(model_registry, 'login_dirs', _REAL_LOGIN_DIRS),
+              mock.patch.object(_logins, 'core_logins', _REAL_CORE_LOGINS)):
             expected = self.transcript(default_login / 'projects' / self.main_store.name)
             self.assertEqual([Path(root) for root in model_registry.session_project_roots()],
                              [self.config / 'projects', default_login / 'projects'])
             self.assertEqual(reap.session_transcript(SESSION), expected)
             self.assertEqual(peer_message_guard._logins(), [self.config, default_login])
+
+    def test_core_modules_import_and_discover_transcripts_without_model_registry(self):
+        """Core transcript/login readers import and resolve transcripts across core-declared logins when the
+        provider registry plugin (`model_registry`) is absent."""
+        expected = self.transcript(self.foreign_store)
+        script = (
+            "import os, sys, json\n"
+            "from pathlib import Path\n"
+            "sys.modules['model_registry'] = None\n"
+            f"sys.path.insert(0, {str(TOOLS)!r})\n"
+            f"sys.path.insert(0, {str(TOOLS.parent / 'hooks')!r})\n"
+            "import _logins, session_digest, reap, peer_message_guard, extract_subagent_tools, wake_digest, "
+            "guard_denials, transcript_usage, codify_prompt, job_inbox, approving_gates\n"
+            f"wt = {str(self.worktree)!r}\n"
+            f"sid = {SESSION!r}\n"
+            "out = {\n"
+            "  'logins': str(_logins.find_session_transcript(sid)),\n"
+            "  'digest': str(session_digest.pick_transcript(session_digest.projects_dir(wt), sid, None, cwd=wt)),\n"
+            "  'reap': str(reap.session_transcript(sid)),\n"
+            "  'wake': str(wake_digest.transcript_path(sid)),\n"
+            "  'extract': str(extract_subagent_tools.find_session_jsonl(sid)),\n"
+            "}\n"
+            "print(json.dumps(out))\n"
+        )
+        env = dict(os.environ,
+                   CLAUDE_CONFIG_DIR=str(self.config),
+                   HARNESS_DECLARED_LOGINS=os.pathsep.join([str(self.config), str(self.other)]))
+        done = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        got = json.loads(done.stdout.strip().splitlines()[-1])
+        for key, path in got.items():
+            self.assertEqual(Path(path), expected, key)
 
     def test_explicit_transport_lookup_does_not_borrow_another_login(self):
         self.transcript(self.foreign_store)
@@ -460,6 +499,44 @@ class CrossLoginStores(Stores):
         found = model_registry.find_session_transcript(SESSION, allow_dir=True)
         self.assertEqual(found.with_suffix(''), self.main_store / SESSION)
         self.assertEqual(Path(orchestration_metrics.find_session_dir(SESSION)), self.main_store / SESSION)
+
+
+class LoginDiscovery(unittest.TestCase):
+    """`_logins.login_dirs`: core logins always, plus a provider's seat logins and the declared logins, each once."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name).resolve()
+        patch = mock.patch.dict(os.environ, {'HOME': str(self.base / 'home'), 'USERPROFILE': str(self.base / 'home'),
+                                             'CLAUDE_CONFIG_DIR': str(self.base / 'cfg')})
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop(_logins.DECLARED_LOGINS_ENV, None)
+
+    def keys(self, logins):
+        return [_logins.login_dir(login) for login in logins]
+
+    def test_a_provider_adds_seat_logins_and_never_replaces_the_core_ones(self):
+        seat = self.base / 'seat'
+        with mock.patch.object(_logins, '_provider_logins', return_value=[str(seat)]):
+            got = self.keys(_logins.login_dirs())
+        self.assertEqual(got, self.keys(_logins.core_logins() + [str(seat)]))
+
+    def test_a_provider_repeating_the_core_logins_adds_them_once(self):
+        seat = self.base / 'seat'
+        with mock.patch.object(_logins, '_provider_logins', return_value=_logins.core_logins() + [str(seat)]):
+            got = self.keys(_logins.login_dirs())
+        self.assertEqual(got, self.keys(_logins.core_logins() + [str(seat)]))
+
+    def test_adaptation_declared_logins_reach_login_dirs(self):
+        claude = self.base / 'claude'
+        declared = self.base / 'declared'
+        adaptation_file = adaptation.adaptation_path(claude)
+        adaptation_file.parent.mkdir(parents=True)
+        adaptation_file.write_text(json.dumps({'declared_logins': [str(declared)]}), encoding='utf-8')
+        got = self.keys(_logins.login_dirs(claude))
+        self.assertEqual(got, self.keys(_logins.core_logins() + [str(declared)]))
 
 
 class RegistryDiscovery(unittest.TestCase):

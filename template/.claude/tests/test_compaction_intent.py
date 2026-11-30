@@ -33,7 +33,8 @@ HERE = Path(__file__).resolve().parent
 HOOKS = HERE.parent / "hooks"
 FIXTURE = HERE / "fixtures" / "compaction_intent" / "rows.jsonl"
 SID = "f3a34186-0000-4000-8000-intentproof0"
-HOOK_OUTPUT_LIMIT = 10_000
+sys.path.insert(0, str(HOOKS))
+from amend_delivery import HOOK_TEXT_CAP as HOOK_OUTPUT_LIMIT  # noqa: E402
 
 GOAL_A = "GOAL-A-START " + " ".join(f"set-in-stone-{i}" for i in range(180))[:2850] + " GOAL-A-END"
 GOAL_B = "GOAL-B-START " + " ".join(f"idea-brainstorm-{i}" for i in range(250))[:4470] + " GOAL-B-END"

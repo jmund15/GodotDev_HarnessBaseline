@@ -434,12 +434,21 @@ def kill_waits(tmp):
     os.chmod(os.path.join(fake, "kill"), 0o755)
     with open(os.path.join(fake, "kill.cmd"), "w", encoding="utf-8", newline="\r\n") as f:
         f.write('@if "%1"=="-KILL" echo x> "%PROOF_TMP%\\killed"\n@exit /b 0\n')
+    with open(os.path.join(fake, "getconf"), "w", encoding="utf-8", newline="\n") as f:
+        f.write('#!/bin/sh\necho x >> "$PROOF_TMP/getconf_calls"\necho 100\n')
+    os.chmod(os.path.join(fake, "getconf"), 0o755)
+    with open(os.path.join(fake, "getconf.cmd"), "w", encoding="utf-8", newline="\r\n") as f:
+        f.write('@echo x>> "%PROOF_TMP%\\getconf_calls"\n@echo 100\n')
     env = {"PATH": fake + os.pathsep + os.environ.get("PATH", "")}
     marker = os.path.join(tmp, "killed")
+    getconf_calls = os.path.join(tmp, "getconf_calls")
     proot = root.replace("\\", "/")
-    body = ("$sw = [Diagnostics.Stopwatch]::StartNew(); "
+    # WAITED starts at the wait's first liveness read (the real function, wrapped), because a loaded host can take
+    # seconds to return from the kill spawns before it, and that time is not the bound under test.
+    body = ("$readStamp = ${function:Get-ProcessStartStamp}; "
+            "function Get-ProcessStartStamp { if (-not $script:wait) { $script:wait = [Diagnostics.Stopwatch]::StartNew() }; & $readStamp @args }; "
             "$out = @(Stop-ProcessTree -ProcessId 4242 -Platform linux -ProcRoot '%s' %s); "
-            "'MS=' + $sw.ElapsedMilliseconds; 'EMITTED=' + $out.Count; "
+            "'WAITED=' + $(if ($script:wait) { $script:wait.ElapsedMilliseconds } else { -1 }); 'EMITTED=' + $out.Count; "
             "'STATE=' + ([IO.File]::ReadAllText('%s/4242/stat').Split(' ')[2])")
 
     def die_later():
@@ -450,18 +459,23 @@ def kill_waits(tmp):
         plant("Z")
     flip = threading.Thread(target=die_later, daemon=True)
     flip.start()
-    rc, out, _ = drive(body % (proot, "", proot), tmp, env)
+    # A bound far past the flip, so the case decides on the process reading gone, not on how fast the flip ran.
+    rc, out, _ = drive(body % (proot, "-WaitMs 60000", proot), tmp, env)
     flip.join(5)
     got = kv(out)
     check("on Linux Stop-ProcessTree returns only once the killed process reads gone",
           rc == 0 and got.get("STATE") == "Z" and got.get("EMITTED") == "0", f"rc={rc} {out!r}")
-    if os.path.exists(marker):
-        os.remove(marker)
+    for path in (marker, getconf_calls):
+        if os.path.exists(path):
+            os.remove(path)
     plant("S")
     rc, out, _ = drive(body % (proot, "-WaitMs 1000", proot), tmp, env)
     got = kv(out)
+    # Below the 5000 ms default, so a ceiling hit means -WaitMs was ignored.
     check("a process that never reads gone ends the wait at its bound, quietly",
-          rc == 0 and 900 <= int(got.get("MS", "0")) < 5000 and got.get("EMITTED") == "0", f"rc={rc} {out!r}")
+          rc == 0 and 900 <= int(got.get("WAITED", "0")) < 5000 and got.get("EMITTED") == "0", f"rc={rc} {out!r}")
+    calls = open(getconf_calls, encoding="utf-8").read().split() if os.path.exists(getconf_calls) else []
+    check("Stop-ProcessTree reads the clock rate once, not on every poll", len(calls) == 1, f"getconf calls={len(calls)}")
 
 
 if __name__ == "__main__":

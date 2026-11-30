@@ -317,8 +317,10 @@ def test_pure_profile_denies_recursive_delete_without_godot_members(tmp_path):
         assert 'failed to import' not in reason and 'Traceback' not in proc.stderr, (command, reason)
         assert 'Dangerous recursive' in reason or 'Format drive' in reason, (command, reason)
 
-    pmap(one, ('rm -rf /', 'rm -rf ~/peer', 'rm -r /usr/peer', 'rm -f a && rm -rf /usr/peer',
-               'Remove-Item -Recurse -Force ~/peer', 'format C:'))
+    # Each target is outside the temp tree: a `~/...` target is the shell's HOME, and the runner plants a home
+    # inside its temp root, which the delete rule's temp-tree exemption admits (F7 judges that path).
+    pmap(one, ('rm -rf /', 'rm -rf /peer', 'rm -r /usr/peer', 'rm -f a && rm -rf /usr/peer',
+               'Remove-Item -Recurse -Force C:\\peer', 'format C:'))
 
 
 def test_pure_profile_destructive_import_fault_denies(tmp_path):
@@ -437,6 +439,45 @@ def test_launcher_commit_reaches_each_guard(monkeypatch, tmp_path):
                 code, out, err = pre_bash_dispatch.dispatch(
                     payload('Bash', launcher + ' ' + shlex.quote('git status --short')), ((member, argv),))
                 assert code == 0 and calls == [], (name, launcher, code, out, err)
+
+
+def test_the_floor_and_commit_judges_share_one_reading_per_command(monkeypatch, tmp_path):
+    """Round-4 F4 (plan §4.10, one reading per call): inside one dispatch, the floor (`git_invocations`) and a commit
+    judge (`commit_invocations`) read one walk of the command they judge. A member's rewrite gets its own reading, and
+    so does the same command after `invalidate()`."""
+    import _git_commit
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q",
+                    "--allow-empty", "-m", "seed"], check=True, capture_output=True)
+    monkeypatch.setattr(pre_bash_dispatch.run_call_router, 'route', lambda _: ({}, []))
+    builds, original = [], _git_commit._git_invocations
+
+    def counting(command, cwd, inherited, *args, **kwargs):
+        if len(args) < 5 and "place" not in kwargs:  # a top-level reading, never a body inside one
+            builds.append(str(command))
+        return original(command, cwd, inherited, *args, **kwargs)
+    monkeypatch.setattr(_git_commit, "_git_invocations", counting)
+
+    def rewrite():
+        data = json.load(sys.stdin)
+        command = data["tool_input"]["command"]
+        assert _git_commit.git_invocations(command, data["cwd"])  # a consumer of the command before the rewrite
+        print(json.dumps({"hookSpecificOutput": {"updatedInput": {"command": command + " -q"}}}))
+    rewriter = SimpleNamespace(__name__='rewriter', __file__='rewriter.py', main=rewrite)
+    judges = ((rewriter, ()), (pre_bash_dispatch.dangerous_shell_guard, ()),
+              (pre_bash_dispatch.baseline_classification_guard, ()))
+    first = "git commit --allow-empty -m x"
+    code, out, err = pre_bash_dispatch.dispatch(payload('Bash', first, str(repo)), judges)
+    assert code == 0 and '"deny"' not in out, (out, err)
+    assert builds == [first, first + " -q"], builds
+    builds.clear()
+    with _git_commit.memoized():
+        _git_commit.git_invocations(first, str(repo))
+        _git_commit.commit_invocations(first, str(repo))
+        _git_commit.invalidate()
+        _git_commit.git_invocations(first, str(repo))
+    assert builds == [first, first], builds
 
 
 def test_git_import_fallback_sees_launcher_bodies():

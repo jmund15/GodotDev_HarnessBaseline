@@ -474,9 +474,9 @@ def main():
         projects.mkdir(parents=True)
         (projects / "inline-author.jsonl").write_text(json.dumps({"type": "assistant",
             "message": {"model": "claude-opus-5-5"}}) + "\n", encoding="utf-8")
-        import model_registry
+        import _logins
         with patch.dict(os.environ, CLAUDE_PROJECT_DIR=repo, CLAUDE_CODE_SESSION_ID="inline-author"), \
-                patch.object(model_registry, "session_projects_dir", return_value=str(projects.parent)):
+                patch.object(_logins, "session_projects_dir", return_value=str(projects.parent)):
             tr.open_record("roles", "inline-author", "role chain")
             tr.add_job("roles", "inline-author", "design", "session", "launched", subject=["subject.txt"])
             Path(repo, "subject.txt").write_text("draft\n", encoding="utf-8")

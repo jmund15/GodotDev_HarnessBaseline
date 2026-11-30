@@ -103,7 +103,8 @@ def _jobs_file_load(args, root=None):
                 return None, ("args.jobsFile %r holds %r. Injected keys and the currency lifts stay inline "
                               "and are the owner's to give (workflow_provider_guard)." % (path, key))
     expanded = {k: v for k, v in args.items() if k != "jobsFile"}
-    return dict(loaded, **expanded), None
+    # `__jobsFile` keeps the path the jobs came from, so a launch reader after the expansion still names the file
+    return {**loaded, **expanded, "__jobsFile": path}, None
 
 
 def jobs_file_refusal(tool_input, root=None):

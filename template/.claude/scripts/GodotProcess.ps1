@@ -402,11 +402,17 @@ function Test-NativeCrashExit {
     $ExitCode -eq 132
 }
 
+$script:ClockTicksPerSecond = 0
+
 function Get-ClockTicksPerSecond {
+    # Read once per process: each read spawns getconf, which a loaded host stretches from milliseconds to seconds,
+    # and every Linux poll loop here reads the rate.
+    if ($script:ClockTicksPerSecond) { return $script:ClockTicksPerSecond }
     $tck = 0
     $getconf = (Get-Command getconf -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-    if ($getconf -and [int]::TryParse((& $getconf CLK_TCK 2>$null), [ref] $tck) -and $tck -gt 0) { return $tck }
-    100
+    if (-not ($getconf -and [int]::TryParse((& $getconf CLK_TCK 2>$null), [ref] $tck) -and $tck -gt 0)) { $tck = 100 }
+    $script:ClockTicksPerSecond = $tck
+    $tck
 }
 
 # The identity stamp of a running process, as a UTC time, or $null when it is gone. A recorded stamp is compared

@@ -23,9 +23,28 @@ REFERENCE_CITE = re.compile(r"→ `(reference/[A-Za-z0-9_./-]+\.md)`|\]\((refere
 
 
 class SkillBodiesUnderCapTests(unittest.TestCase):
+    def assert_under_cap(self, root):
+        rows = lc.reattach_over_cap(root)
+        self.assertEqual(rows, [], "invocable bodies over %d characters: %s. A body at the cap is split by decision "
+                         "moment, never trimmed: skills/instruction_quality/reference/splitting_a_body.md §Splitting a body."
+                         % (SKILL_REATTACH_CHARS, rows))
+
     def test_no_live_invocable_body_is_over_the_cap(self):
-        rows = lc.reattach_over_cap(CLAUDE)
-        self.assertEqual(rows, [], "invocable bodies over %d characters: %s" % (SKILL_REATTACH_CHARS, rows))
+        self.assert_under_cap(CLAUDE)
+
+    def test_an_over_cap_body_fails_and_the_move_it_cites_exists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            body = root / "skills" / "planted" / "SKILL.md"
+            body.parent.mkdir(parents=True)
+            body.write_text("x" * (SKILL_REATTACH_CHARS + 1), encoding="utf-8", newline="")
+            with self.assertRaises(AssertionError) as raised:
+                self.assert_under_cap(root)
+            cited = re.search(r"(skills/[A-Za-z0-9_./-]+\.md) §([A-Za-z ]+)\.", str(raised.exception))
+            self.assertTrue(cited, "a failure cites the file and section that hold the move")
+            cited_path = CLAUDE / cited.group(1)
+            self.assertTrue(cited_path.is_file() and ("## " + cited.group(2)) in cited_path.read_text(encoding="utf-8"),
+                            cited.groups())
 
     def test_a_planted_oversized_skill_is_reported(self):
         with tempfile.TemporaryDirectory() as tmp:

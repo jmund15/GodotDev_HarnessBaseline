@@ -65,7 +65,7 @@ Run steps 1–3.
 2. With `--design-only`: report the recommended starting Part and stop.
 3. Otherwise: carry every topic Part to shipped code on the spine's Parts path. A `plan-pending` Part runs `/part_drive <part>`. An `arch-pending` or `arch-rework` Part whose open piece needs no owner fork (a pin, a spike, an upstream Part) is this drive's design work under the approved lock: its pin or spike runs as a job once its inputs settle, `/update_roadmap` re-routes it, and it then runs `/part_drive`, with no second design-lock. An open piece that is an owner fork is H3.
    - **Halts:** the spine's Parts path and halts apply. A halt in any Part stops the chain; report Parts completed vs. remaining.
-   - **Drafts:** chain mode pins `orchestration` reference `drive_dispatch.md` *Plan drafts*.
+   - **Drafts:** chain mode pins `drive_spine.md` §Sizing *Plan drafts*.
    - **No `--plan-only`:** design-lock approved every Part, so a converged plan goes straight to execution.
    - **Playtest surfacing:** after each `/part_drive`'s `/update_roadmap` run, if any MVP's Status flipped to `🧪 Ready for playtest`, surface it with its Playtest plan (roadmap_triggers_mvp.md §6.11). The drive ends at a playtestable state, and the user should playtest before `/mvp_plan verify`. If a flipped MVP has no Playtest plan, name the gap explicitly (the `/update_roadmap` Step 5 warning fires it) rather than reporting the chain clean.
 

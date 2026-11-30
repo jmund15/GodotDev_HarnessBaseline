@@ -2,7 +2,7 @@
 """Hook: UserPromptSubmit and PostToolUse — kill orphaned runaway search processes.
 
 Coverage: `check(payload)` runs in-process inside pre_bash_dispatch (Bash, PowerShell, Monitor),
-post_read_dispatch (read family, Write, WebFetch, WebSearch) and post_edit_dispatch (Write, Edit).
+post_read_dispatch (read family, Write, WebFetch, WebSearch) and post_edit_dispatch (Write, Edit, Bash, Workflow).
 This file's own PostToolUse registration uses the anchored matcher
 `^(?:Agent|Workflow|TaskStop|TaskOutput|Skill|ToolSearch|LSP|NotebookEdit|mcp__.*)$` for the
 long-running tools no dispatcher covers. Short coordination tools (AskUserQuestion, SendMessage,

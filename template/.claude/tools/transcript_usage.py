@@ -27,7 +27,7 @@ import sys
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import model_registry  # noqa: E402
+import _logins  # noqa: E402
 import spend_ledger  # noqa: E402
 
 HOST_TRANSPORT = "anthropic"
@@ -192,7 +192,7 @@ def scan(root=None, since=None, ledger_path=None):
     `excluded` ({session: transport} for non-host sessions), `files` scanned, and the malformed line
     count with the files that held them.
     """
-    root = root or model_registry.session_projects_dir()
+    root = root or _logins.session_projects_dir()
     ledger = ledger_transports(ledger_path)
     best, excluded, files, bad_lines, bad_files = {}, {}, 0, 0, []
     for path in transcript_files(root, since):

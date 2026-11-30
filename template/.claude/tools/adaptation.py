@@ -82,6 +82,15 @@ not a non-empty string is no exclusion).
 (`scripts/opencode_run_sidecar.sh` passes them to `tools/opencode_seat.py`; empty: no tree is denied),
 so a project names its vault, holdout and bench cell trees there and the shipped seat carries no
 project's names.
+`floor_replay_plant` is a project's optional replay-plant hook module, a path relative to `.claude/`
+(`tools/floor_replay.py` loads it by path; empty: the replay plants nothing and reports nothing), so a
+project that owns an area outside the floor plants it without the shared replay naming that project's module.
+`declared_logins` lists extra Claude config directories (beyond `~/.claude` and `CLAUDE_CONFIG_DIR`) that
+`tools/_logins.py` includes in core login and transcript discovery even when no provider registry is installed
+(empty: none).
+`login_provider` is an optional plugin module path relative to `.claude/` (`tools/_logins.py` adds the seat
+logins its `login_dirs()` returns to the core logins, which always come first; empty: core logins and
+`declared_logins` only).
 
 `pr_pipeline` holds the project steps of the shared batch PR loop (`commands/pr_pipeline.md`): one list per hook point
 (`discover`, `sync`, `pre_review`, `gate`, `checklist`, `post_merge`), each entry a command line or a `/command` name; the
@@ -151,6 +160,9 @@ DEFAULTS: dict = {
     "gate_cadence": {"slice": [], "merge": [], "close": [], "wide": []},
     "drift_scan": {},
     "seat_forbidden_trees": [],
+    "floor_replay_plant": "",
+    "declared_logins": [],
+    "login_provider": "",
     "pr_pipeline": {"discover": [], "sync": [], "pre_review": [], "gate": [], "checklist": [], "post_merge": []},
     "rigor_defaults": {
         "harness": {"paths": [".claude/**"], "level": "normal"},
@@ -206,6 +218,9 @@ _TYPES: dict = {
     "gate_cadence": dict,
     "drift_scan": dict,
     "seat_forbidden_trees": list,
+    "floor_replay_plant": str,
+    "declared_logins": list,
+    "login_provider": str,
     "pr_pipeline": dict,
     "rigor_defaults": dict,
 }

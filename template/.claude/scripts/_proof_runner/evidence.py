@@ -46,12 +46,14 @@ class Hit(NamedTuple):
 class Attempt(NamedTuple):
     """One attempt through the pass cache: the run's result, the row a reused pass stands on (`None` when the proof
     ran), whether it ran only because its would-hit pass was sampled or stale, why a profile cache recorded no pass
-    for it, and why a verify red's row was not deleted. The close names the last two, so neither reads as normal."""
+    for it, why a verify red's row was not deleted, and the parts that moved when no row held (`Miss.reasons`; None
+    when the cache was not asked or a row held). The close names each, so none reads as normal."""
     result: object
     row: object = None
     verified: bool = False
     unobserved: object = None
     evict_failed: object = None
+    missed: object = None
 
 
 class Miss(NamedTuple):
@@ -318,7 +320,8 @@ def attempt(cache, proof, launch, *, lazy=None, cases=None, receipts=None, obser
     elif result.status == "pass" and key[0] and cache.key(proof, fresh=True) == key[0]:
         recorded = _record(cache, proof, key[0], sink if sink else None, cases, receipts, observable, tip, run_id,
                            reused_cases, shard=shard, shards=shards)
-    return Attempt(result, verified=verified, unobserved=recorded, evict_failed=evict_failed)
+    missed = found.reasons if isinstance(found, Miss) else None
+    return Attempt(result, verified=verified, unobserved=recorded, evict_failed=evict_failed, missed=missed)
 
 
 def _stored_rows(store_dir):

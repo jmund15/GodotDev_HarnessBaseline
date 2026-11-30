@@ -16,6 +16,8 @@ Order (the first block wins; advisories emit after all checks):
                                            silent where the machine has no model registry
   4. harness_edit_skill_reminder.process — harness edit → deny until instruction_quality is in context,
                                            then a once-per-compaction advisory
+     reach_observer.process              — logs whether the declared reference units are in context; silent, never
+                                           denies (after the last deny member, so a denied edit is never logged)
   5. running_script_edit_guard.process   — live script instance → advisory
      repeat_fix_notice.process           — first edit of a runtime harness file with a repeat of counted fixes
                                            → advisory naming them and the redesign route
@@ -24,6 +26,8 @@ Sub-hook contract: `process(payload)` returns one of
   {"block": <message>}   hard block — stderr + exit 2, the tool call is aborted
   {"deny": <reason>}     permissionDecision deny — stdout JSON + exit 0, also aborts
   {"context": <text>}    model-visible advisory, merged into ONE additionalContext
+  {"fault": <line>}      a lost reference delivery (`_reach.fault_text`): the join tells it behind the contexts, where it
+                         fits and once per window
   {"stderr": <text>}     non-blocking note on stderr
   {"updatedInput": ...} corrected tool input, forwarded to later hooks and the client
   None                   nothing to say
@@ -33,7 +37,9 @@ own main() for standalone runs and for pre_bash_dispatch.py's in-process use.
 
 Output contract:
   - Advisories merge into one hookSpecificOutput.additionalContext payload (exit 0) —
-    the only model-visible advisory channel on PreToolUse (archive_hook_gotchas.md).
+    the only model-visible advisory channel on PreToolUse (archive_hook_gotchas.md). `_hook_parts.join_contexts` bounds
+    it at `HOOK_TEXT_CAP`: a context that does not fit drops whole and names its hook on stderr, so a unit
+    `reach_observer` recorded as delivered is never displaced by a member after it.
   - A sub-hook fault blocks only when its module sets `FAIL_CLOSED = True` (floor),
     the same contract as pre_bash_dispatch. Other faults allow with additionalContext
     naming the fault and preserve later checks. No edit sub-hook is floor today.
@@ -48,6 +54,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _optional_hooks  # noqa: E402
+from _hook_parts import join_contexts, with_held  # noqa: E402
 
 CHAIN = (
     ("pattern_enforcer", "enforcement"),
@@ -56,6 +63,7 @@ CHAIN = (
     ("provenance_label_guard", "enforcement"),
     ("model_name_guard", "advisory"),
     ("harness_edit_skill_reminder", "advisory"),
+    ("reach_observer", "advisory"),
     ("running_script_edit_guard", "advisory"),
     ("repeat_fix_notice", "advisory"),
 )
@@ -84,13 +92,13 @@ def _member_fault(name, phase, exc, fail_closed, contexts, notes):
     notes.append(fault)
     if fail_closed:
         return 2, "", "".join(notes) + f"{name} is a floor guard; repair it before editing.\n"
-    contexts.append(fault.strip() + f"; its checks did not run. Repair .claude/hooks/{name}.py.")
+    contexts.append((name, fault.strip() + f"; its checks did not run. Repair .claude/hooks/{name}.py."))
     return None
 
 
 def dispatch(input_data, chain=None):
     """Run the chain over one payload. Returns (exit_code, stdout_text, stderr_text)."""
-    contexts, notes = [], []
+    contexts, notes, lost = [], [], []
     updated = None
     started = _hook_state.spent_mark() if _hook_state else 0
     for entry in (chain if chain is not None else CHAIN):
@@ -109,7 +117,8 @@ def dispatch(input_data, chain=None):
             continue
         fail_closed = getattr(member, "FAIL_CLOSED", False)
         try:
-            result = process(input_data) or {}
+            result = process(
+                with_held(input_data, [text for _, text in contexts]) if name == "reach_observer" else input_data) or {}
             if not isinstance(result, dict):
                 raise TypeError("process result is not an object")
         except Exception as exc:
@@ -130,13 +139,17 @@ def dispatch(input_data, chain=None):
             updated = result["updatedInput"]
             input_data = dict(input_data, tool_input=updated)
         if result.get("context"):
-            contexts.append(result["context"])
+            contexts.append((name, result["context"]))
+        if result.get("fault"):
+            lost.append(result["fault"])
         if result.get("stderr"):
             notes.append(result["stderr"])
 
     fields = {}
-    if contexts:
-        fields["additionalContext"] = "\n\n".join(contexts)
+    text, faults = join_contexts(contexts, faults=lost, payload=input_data)
+    notes.extend(faults)
+    if text:
+        fields["additionalContext"] = text
     if updated is not None:
         fields["updatedInput"] = updated
     stdout = _payload(**fields) if fields else ""

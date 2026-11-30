@@ -25,7 +25,13 @@ import sys as _cli_usage_sys
 from pathlib import Path as _cli_usage_path
 _cli_usage_sys.path.insert(0, str(_cli_usage_path(__file__).resolve().parent))
 from cli_usage import usage
-from model_registry import projects_dir as _login_projects_dir, session_project_roots, session_transcript_hits
+from _logins import (
+    checkouts,
+    projects_dir as _login_projects_dir,
+    session_project_roots,
+    session_transcript_hits,
+    slug,
+)
 import argparse
 import hashlib
 import json
@@ -95,7 +101,7 @@ def is_substantive_owner_prompt(message: dict) -> bool:
 def projects_dir(cwd: str) -> Path:
     """The transcript folder for `cwd` under the session's config dir (`CLAUDE_CONFIG_DIR`, a second
     account's store; default `~/.claude`), expanded as a model-registry login is (`%VAR%`, `~`, `/c/`)."""
-    return Path(_login_projects_dir(os.environ.get("CLAUDE_CONFIG_DIR"))) / re.sub(r"[^A-Za-z0-9]", "-", cwd)
+    return Path(_login_projects_dir(os.environ.get("CLAUDE_CONFIG_DIR"))) / slug(cwd)
 
 
 def project_dirs(cwd: str) -> list[Path]:
@@ -104,14 +110,7 @@ def project_dirs(cwd: str) -> list[Path]:
     Within each login, `cwd` leads the main checkout and linked worktrees. Constructing these paths
     does not inspect another login's store; identity callers stop at their first matching login.
     A directory outside git contributes only its own checkout slug per login."""
-    roots = [cwd]
-    try:
-        argv = ["worktree", "list", "--porcelain"]
-        listing = git_run(argv, cwd=cwd, timeout=15).check(argv).text
-        roots += [line[len("worktree "):].strip() for line in listing.splitlines() if line.startswith("worktree ")]
-    except (OSError, subprocess.SubprocessError):
-        pass
-    stores = list(dict.fromkeys(projects_dir(root) for root in roots))
+    stores = list(dict.fromkeys(projects_dir(root) for root in checkouts(cwd)))
     login_roots = iter(session_project_roots())
     next(login_roots)
     names = list(dict.fromkeys(store.name for store in stores))
@@ -136,7 +135,7 @@ def searched_stores(stores: list[Path], logins: bool = False) -> list[Path]:
 
 
 def store_transcripts(stores: list[Path], session: str, prefix: bool = False, logins: bool = False) -> list[Path]:
-    """`model_registry.session_transcript_hits` over the roots holding `searched_stores(stores, logins)`,
+    """`_logins.session_transcript_hits` over the roots holding `searched_stores(stores, logins)`,
     keeping only hits inside those stores: a session of another project is not this repository's. The login
     of `stores[0]` answers first and alone; the other logins are one pool, so a match in two of them is
     ambiguous. One path is the session's, two or more are ambiguous."""

@@ -1,3 +1,11 @@
+---
+decision: it changes dispatch, workflow, fan-out or review-lens text, or text that could name a model or an effort
+class: edit
+sections: §12
+reach:
+  - path: .claude/workflows/**/*.md
+  - path: .claude/skills/orchestration/**/*.md
+---
 # Orchestration files — §12
 
 Read in full when the edit changes dispatch, workflow, fan-out or review-lens text, or any mechanism-layer text that could name a model or an effort. `SKILL.md` §1–§6b apply to it too.

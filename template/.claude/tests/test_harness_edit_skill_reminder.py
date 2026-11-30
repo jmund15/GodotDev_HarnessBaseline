@@ -58,7 +58,7 @@ def owner_lines(rel, heading):
 
 LADDER_RULE_LINES = owner_lines("commands/ladder_ingest.md", "What lands on the ladder")
 assert LADDER_RULE_LINES
-LAYERS_LINES = owner_lines("skills/instruction_quality/reference/principles.md", "Layers")
+LAYERS_LINES = owner_lines("skills/instruction_quality/reference/layers.md", "Layers")
 assert LAYERS_LINES
 LAYER_FILES = ("CLAUDE.md", "CLAUDE.core.md", "CLAUDE.coding.md", "CLAUDE.godot.md", "CLAUDE.interactive.md",
                "guards/common.md", "guards/common.godot.md")
@@ -139,7 +139,7 @@ def main():
     cases.append(("a harness edit before the skill is in context is denied, naming its one load route and the re-check",
                   got == DENY and "skills/instruction_quality/SKILL.md" in reason
                   and 'Skill(skill="instruction_quality")' in reason
-                  and reason.count("reference/principles.md") == 1))
+                  and "reference/principles.md" not in reason.split("\n\n--- ", 1)[0]))
     got, reason = edit(HOOKPY, env)
     cases.append(("a hook .py edit with the skill absent is allowed (harness code is not agent-facing text)",
                   got == ALLOW))
@@ -364,13 +364,44 @@ def main():
 
     # An owned note falls back to its home line, never a clipped section, when the section cannot reach the agent.
     import harness_edit_skill_reminder as hook  # noqa: E402
-    cases.append(("advance_notice names reference/principles.md",
-                  "reference/principles.md" in hook.advance_notice(HARNESS)))
+    cases.append(("advance_notice asks for the load and does not name the principles read the load delivers",
+                  "reference/principles.md" not in hook.advance_notice(HARNESS)))
     cases.append(("build_reminder names reference/principles.md",
                   "reference/principles.md" in hook.build_reminder(HARNESS)))
+    # The standing principles line names the read only while the window holds no delivery of the unit (the skill's load
+    # delivers it), and a delivery to one agent leaves another agent's window unserved.
+    import _hook_state  # noqa: E402
+    repo = os.path.abspath(os.path.join(HERE, "..", ".."))
+    saved = {key: os.environ.get(key) for key in ("HARNESS_HOOK_STATE_DIR", "CLAUDE_PROJECT_DIR")}
+    os.environ["HARNESS_HOOK_STATE_DIR"] = tempfile.mkdtemp(prefix="hesrheld_", dir=tmp)
+    os.environ["CLAUDE_PROJECT_DIR"] = repo
+    try:
+        rel = ".claude/skills/instruction_quality/reference/principles.md"
+        _hook_state.mark_doc_in_context("held-yes", rel, "", _hook_state.doc_digest(os.path.join(repo, rel)))
+        surfaces = (lambda *who: hook.advance_notice(HARNESS, False, *who), lambda *who: hook.deny_text(HARNESS, *who),
+                    lambda *who: hook.build_reminder(HARNESS, *who))
+        pending, loaded = surfaces[:2], surfaces[2]
+        cases.append(("with no delivery record and the load pending, the notice and the deny leave the read to the load",
+                      not any("reference/principles.md" in surface("held-no", "") for surface in pending)))
+        cases.append(("with no delivery record and the skill loaded, the reminder names reference/principles.md",
+                      "reference/principles.md" in loaded("held-no", "")))
+        cases.append(("with the unit delivered no surface sends the agent to read reference/principles.md again",
+                      not any("reference/principles.md" in surface("held-yes", "") for surface in surfaces)))
+        cases.append(("a delivery to the main session leaves a subagent's window unserved: the line names the read",
+                      "reference/principles.md" in loaded("held-yes", "sub")))
+        cases.append(("the harness goal file stays named when the unit is delivered",
+                      all("harness goal file" in surface("held-yes", "") for surface in surfaces)))
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
     cases.append(("build_reminder carries the commit's premises duty to the editor who commits next",
                   "`premises` block" in hook.build_reminder(HARNESS)
                   and "reference/evidence_contract.md" in hook.build_reminder(HARNESS)))
+    cases.append(("build_reminder carries the other half of the doctrine-commit rule: a thin or reasoned basis binds",
+                  all(token in hook.build_reminder(HARNESS) for token in ("basis: thin", "basis: reasoned"))))
 
     # A file in another checkout: every path the notice and deny name, and the body the deny embeds, come
     # from that checkout, never the session project's copy.
@@ -390,8 +421,7 @@ def main():
     notice = hook.advance_notice(other_file)
     deny = hook.deny_text(other_file)
     cases.append(("another checkout's edit names that checkout's reference files in the notice",
-                  other_ref + "/skills_and_commands.md" in notice
-                  and other_ref + "/principles.md" in notice))
+                  other_ref + "/skills_and_commands.md" in notice))
     cases.append(("another checkout's edit names and embeds that checkout's reference file in the deny",
                   other_ref + "/skills_and_commands.md" in deny
                   and "OTHER-CHECKOUT skills_and_commands.md" in deny))
@@ -439,17 +469,17 @@ def main():
         else:
             os.environ["HARNESS_HOOK_STATE_DIR"] = latch_env
 
-    # A chain or delegate-overlay file is a layer file: its edit carries principles.md §Layers, once per section.
+    # A chain or delegate-overlay file is a layer file: its edit carries layers.md §Layers, once per section.
     for n, name in enumerate(LAYER_FILES):
         session = "hesrl%03d" % n
         mark_skill_loaded(tmp, session)
         got, reason = edit("C:/repo/.claude/" + name, env, session=session)
         missing = [line for line in LAYERS_LINES if line not in reason]
-        cases.append(("a first edit of %s carries principles.md §Layers whole (missing: %d)" % (name, len(missing)),
-                      got == NUDGE and "reference/principles.md" in reason and not missing))
+        cases.append(("a first edit of %s carries layers.md §Layers whole (missing: %d)" % (name, len(missing)),
+                      got == NUDGE and "reference/layers.md" in reason and not missing))
     mark_skill_loaded(tmp, "hesrl100")
     got, reason = edit(WT + "/.claude/CLAUDE.md", env, session="hesrl100")
-    cases.append(("a worktree checkout's own CLAUDE.md carries principles.md §Layers whole",
+    cases.append(("a worktree checkout's own CLAUDE.md carries layers.md §Layers whole",
                   got == NUDGE and all(line in reason for line in LAYERS_LINES)))
     mark_skill_loaded(tmp, "hesrl101")
     got, reason = edit("C:/repo/CLAUDE.md", env, session="hesrl101")

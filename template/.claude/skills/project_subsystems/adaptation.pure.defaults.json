@@ -1,4 +1,5 @@
 {
+  "login_provider": "tools/model_registry.py",
   "instruction_scope": {
     "paths": [
       ".claude/CLAUDE*.md",

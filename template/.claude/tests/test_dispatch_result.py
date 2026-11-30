@@ -93,6 +93,60 @@ case("a label is sanitized the way dispatch.js names its spill file",
      lambda: os.path.isfile(os.path.join(SPILL, "odd_label_x.md")))
 case("a structured result is written as JSON",
      lambda: json.loads(read(os.path.join(SPILL, "odd_label_x.md")) or "null") == {"structured": True})
+
+
+# The Read that consumes a materialized deliverable is a `read: workflow-result` moment (`_reach.read_artifact_kinds`):
+# the procedure that reaches it runs Bash tools, so nothing under the run's own directory marks the file.
+def _kind_of(path):
+    sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
+    import _reach
+    return " ".join(_reach.read_artifact_kinds(path.replace("\\", "/")))
+
+
+_NO_RESULT = plant_run("nores", [started("dead", "b1")],
+                       record={"runId": "wf_test-1", "args": {"spillDir": os.path.join(TMP, "nores_spill")}})
+os.makedirs(os.path.join(TMP, "nores_spill"))
+cli(_NO_RESULT)
+open(os.path.join(TMP, "nores_spill", "dead.md"), "w", encoding="utf-8").write("a file nothing materialized\n")
+case("a deliverable the tool wrote is a workflow-result for the Read that consumes it",
+     lambda: _kind_of(os.path.join(SPILL, "scout.md")) == "workflow-result")
+case("so is one the job spilled itself and the tool kept",
+     lambda: _kind_of(os.path.join(SPILL, "author.md")) == "workflow-result")
+case("a file beside a run that landed no deliverable is not",
+     lambda: _kind_of(os.path.join(TMP, "nores_spill", "dead.md")) == "")
+case("a file in a directory the tool never wrote to is not",
+     lambda: _kind_of(os.path.join(TMP, "wf", "notes.md")) == "")
+# The marker names the deliverables, not the folder: a brief, diff or context file beside them is no result
+# (a Workflow's spillDir is often the task's own scratch folder).
+for _name, _text in (("context.md", "a brief a seat reads, not a result"), ("scout.reply.md", "the job's trailing reply"),
+                     ("scout.json", "{}")):
+    open(os.path.join(SPILL, _name), "w", encoding="utf-8").write(_text)
+case("a non-deliverable file in a marked folder is not a workflow-result",
+     lambda: _kind_of(os.path.join(SPILL, "context.md")) == "")
+case("a deliverable's own .reply file is",
+     lambda: _kind_of(os.path.join(SPILL, "scout.reply.md")) == "workflow-result")
+case("a file of a deliverable's stem that is not the .md is not",
+     lambda: _kind_of(os.path.join(SPILL, "scout.json")) == "")
+case("a label the tool sanitized is named by its file's stem",
+     lambda: _kind_of(os.path.join(SPILL, "odd_label_x.md")) == "workflow-result")
+_SECOND = plant_run("second", [started("late", "c1"), result("c1", "a later run's deliverable")],
+                    record={"runId": "wf_test-1", "args": {"spillDir": SPILL}})
+cli(_SECOND)
+case("a second run into the same folder adds its labels and keeps the first's",
+     lambda: _kind_of(os.path.join(SPILL, "late.md")) == "workflow-result"
+     and _kind_of(os.path.join(SPILL, "scout.md")) == "workflow-result")
+
+# A write fault on the marker costs the trigger, never the verdict on deliverables that landed.
+_BLOCKED_SPILL = os.path.join(TMP, "blocked_spill")
+os.makedirs(os.path.join(_BLOCKED_SPILL, "workflow.results.json"))  # a directory where the marker file goes
+_BLOCKED = plant_run("blocked", [started("solo", "d1"), result("d1", "solo deliverable")],
+                     record={"runId": "wf_test-1", "args": {"spillDir": _BLOCKED_SPILL}})
+_blocked_code, _blocked_out, _blocked_err = cli(_BLOCKED)
+case("a marker that cannot be written leaves a landed run exiting 0 with the deliverable written",
+     lambda: _blocked_code == 0 and read(os.path.join(_BLOCKED_SPILL, "solo.md")) == "solo deliverable")
+case("and says so on one stderr line",
+     lambda: len([l for l in _blocked_err.splitlines() if l.strip()]) == 1 and "workflow.results.json" in _blocked_err)
+
 sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
 import dispatch_result  # noqa: E402
