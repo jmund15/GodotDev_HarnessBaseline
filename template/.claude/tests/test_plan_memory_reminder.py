@@ -29,6 +29,8 @@ ROWS = [
     {"name": "Pipelines", "paths": ["Pipes/**"],
      "memory_keywords": ["conveyor"], "skills": [], "rules": []},
     {"name": "Words only", "memory_keywords": ["gizmo"], "skills": ["gizmo_skill"], "rules": []},
+    {"name": "MCP Tools", "paths": [".claude/tools/*mcp*", ".claude/hooks/*mcp*"],
+     "memory_keywords": ["MCP"], "skills": [], "rules": []},
 ]
 PROSE = "This plan will return the stat of each state and status. " * 8
 
@@ -80,6 +82,13 @@ def test_harness_paths_are_not_project_scope_even_where_a_glob_would_match(hook)
     body = files_plan(".claude/tests/test_x.py", ".claude/hooks/Widgets/y.py", "C:/repo/.claude/Widgets/z.md")
     assert call(hook, write(hook, "a.md", body)) is None
     assert call(hook, write(hook, "b.md", files_plan(".claude/tests/test_x.py", "src/Widgets/Core.cs")))
+
+
+def test_an_authored_claude_glob_owns_a_harness_file(hook):
+    ctx = call(hook, write(hook, "mcp.md", files_plan(".claude/tools/foo_mcp_bar.py")))["context"]
+    assert "MCP Tools" in ctx and ".claude/tools/foo_mcp_bar.py" in ctx
+    # A generic glob still never bleeds into the harness.
+    assert call(hook, write(hook, "bleed.md", files_plan(".claude/Widgets/y.cs"))) is None
 
 
 def test_plan_with_no_declared_file_is_silent(hook):

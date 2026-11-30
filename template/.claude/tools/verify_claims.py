@@ -330,7 +330,7 @@ def _prepared(entry):
     return entry[0]
 
 
-def _check_quote(kind, cited, quote, artifact, ctx, legacy):
+def _check_quote(kind, cited, quote, artifact, ctx, legacy, question=None):
     path_text, span = citation_path(cited) if cited else (None, None)
     source = None
     if artifact:
@@ -360,6 +360,9 @@ def _check_quote(kind, cited, quote, artifact, ctx, legacy):
         extra["rangeHit"] = _match(prepare("\n".join(lines)), quote)
     if not _holds(text, quote, lambda: _prepared(held)):
         return _result(kind, UNVERIFIED, "quote-absent", **extra)
+    decided = _transcript_decision(source, quote, question)
+    if decided is not None:
+        return _result(kind, **decided, **extra)
     if legacy:
         needle, body = normalize(quoted_text(quote)).casefold(), _prepared(held)
         if not needle:
@@ -408,7 +411,8 @@ def _check_file(item, ctx):
         return _check_commit(cited, commit.group("sha"), commit.group("path"), item.get("quote"), ctx)
     if _COMMAND.match(cited):
         return _result("file", UNCHECKED, "not-a-path", file=cited)
-    return _check_quote("file", cited, item.get("quote"), item.get("artifact"), ctx, bool(item.get("legacy")))
+    return _check_quote("file", cited, item.get("quote"), item.get("artifact"), ctx, bool(item.get("legacy")),
+                        item.get("question"))
 
 
 def _check_url(item, ctx):
@@ -640,15 +644,10 @@ def _command_inputs(ctx, cwd, pathspecs):
 # ---- owner leg -----------------------------------------------------------------------------------------
 
 
-def _owner_turns(ctx):
-    """`(turns, why, answers, prepared)`: the owner's turns, the answer rows keyed by uuid with their (question,
-    label) pairs, and each turn's prepared text by uuid, filled lazily."""
-    sid = ctx.session_id or os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
-    if not sid:
-        return None, "no-session", {}, {}
+def _turns_at(path):
+    """`(turns, answers, prepared)` for the transcript at `path`, parsed once per file stamp: cited sources
+    include live transcripts of tens of MB. `turns` is None when the file cannot be read."""
     import _owner_text
-    import task_record
-    path = task_record._session_transcript(sid)
     try:
         key = str(Path(path).resolve())
         stat = Path(path).stat()
@@ -660,7 +659,61 @@ def _owner_turns(ctx):
         entry = (stamp, _owner_text.owner_turns(path), dict(_owner_text.owner_answer_pairs(path) or []), {})
         _OWNER_TURNS[key] = entry
     _, turns, answers, prepared = entry
+    return turns, answers, prepared
+
+
+def _owner_turns(ctx):
+    """`(turns, why, answers, prepared)`: the owner's turns, the answer rows keyed by uuid with their (question,
+    label) pairs, and each turn's prepared text by uuid, filled lazily."""
+    sid = ctx.session_id or os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    if not sid:
+        return None, "no-session", {}, {}
+    import task_record
+    turns, answers, prepared = _turns_at(task_record._session_transcript(sid))
     return turns, None if turns is not None else "transcript-unreadable", answers, prepared
+
+
+def _owner_turn_decision(turns, answers, prepared, quote, question):
+    """The decision the owner's turns make for `quote`: a result dict, or None when no turn holds it. A picked
+    label verifies only with the question it answered, because the label alone is the menu's word, not the
+    owner's meaning. Both the owner leg and a `{file, quote}` on the same transcript read this one decision."""
+    bare_label = False
+    answered = []
+    for uuid, text in turns:
+        if uuid not in prepared:
+            prepared[uuid] = prepare(text)
+        if not _match(prepared[uuid], quote, whole_words=True):
+            continue
+        if uuid not in answers:
+            return {"verdict": VERIFIED, "reason": "owner-turn"}
+        if not question:
+            bare_label = True
+        elif any(_match(prepare(label), quote, whole_words=True) and _match(prepare(asked), question)
+                 for asked, label in answers[uuid]):
+            return {"verdict": VERIFIED, "reason": "owner-turn"}
+        else:
+            answered.extend(asked for asked, _ in answers[uuid])
+    if bare_label:
+        return {"verdict": UNVERIFIED, "reason": "answer-without-question",
+                "detail": "a picked label verifies with `question`, the question the owner answered"}
+    if answered:
+        return {"verdict": UNVERIFIED, "reason": "label-question-mismatch",
+                "detail": "the owner picked that label under another question: " + "; ".join(answered)}
+    return None
+
+
+def _transcript_decision(path, quote, question):
+    """`_owner_turn_decision` for a quote the file leg found at `path`, or None when `path` is not a session
+    transcript, holds no AskUserQuestion answer, or no owner turn holds the quote: a transcript label carries
+    the owner's meaning only with its question, and a typed prompt, a tool result or assistant text keeps the
+    file leg's verdict. A session transcript is JSON Lines (`<session id>.jsonl`), so every other cited file is
+    left to the file leg without a second read."""
+    if Path(path).suffix.lower() != ".jsonl":
+        return None
+    turns, answers, prepared = _turns_at(path)
+    if not answers:
+        return None
+    return _owner_turn_decision(turns or [], answers, prepared, quote, question)
 
 
 def _check_owner(item, ctx):
@@ -669,22 +722,9 @@ def _check_owner(item, ctx):
         return _result("owner", UNVERIFIED, "empty-quote")
     turns, why, answers, prepared = _owner_turns(ctx)
     question = item.get("question")
-    bare_label = False
-    answered = []
-    for uuid, text in turns or []:
-        if uuid not in prepared:
-            prepared[uuid] = prepare(text)
-        if not _match(prepared[uuid], quote, whole_words=True):
-            continue
-        if uuid not in answers:
-            return _result("owner", VERIFIED, "owner-turn")
-        if not question:
-            bare_label = True
-        elif any(_match(prepare(label), quote, whole_words=True) and _match(prepare(asked), question)
-                 for asked, label in answers[uuid]):
-            return _result("owner", VERIFIED, "owner-turn")
-        else:
-            answered.extend(asked for asked, _ in answers[uuid])
+    decided = _owner_turn_decision(turns or [], answers, prepared, quote, question)
+    if decided is not None and decided["verdict"] == VERIFIED:
+        return _result("owner", **decided)
     task = item.get("task")
     if task:
         import task_record
@@ -697,12 +737,8 @@ def _check_owner(item, ctx):
             return _result("owner", UNCHECKED, statuses[0].lower())
     if turns is None:
         return _result("owner", UNCHECKED, why)
-    if bare_label:
-        return _result("owner", UNVERIFIED, "answer-without-question",
-                       detail="a picked label verifies with `question`, the question the owner answered")
-    if answered:
-        return _result("owner", UNVERIFIED, "label-question-mismatch",
-                       detail="the owner picked that label under another question: " + "; ".join(answered))
+    if decided is not None:
+        return _result("owner", **decided)
     return _result("owner", UNVERIFIED, "quote-absent")
 
 

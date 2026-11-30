@@ -9,6 +9,7 @@ check and admits. Nothing launches Godot, dotnet or a test run.
 import json
 import os
 import shutil
+import subprocess
 
 import _pwsh_drive
 from _module_closure import copy_closure
@@ -63,6 +64,15 @@ def main(tmp, tool=TOOL):
     rc, out, _ = run("Assert-WideRunAllowed -Entry 'run_test_suite.ps1' -Filter 'FullyQualifiedName~Tests.Logic.FooTests'")
     check("a sidecar narrow class filter is admitted", rc == 0 and "admitted=1" in out and "SKIPPED" not in out,
           f"rc={rc} {out!r}")
+    # `-Repo` names the checkout the run targets: its RED-first test class is what makes the filter narrow, even
+    # when the guard's own cwd (or its root) never saw that class.
+    wt = os.path.join(tmp, "repo-wt")
+    os.makedirs(wt)
+    subprocess.run(["git", "init", "-q"], cwd=wt, check=True, capture_output=True)
+    write(os.path.join(wt, "Tests", "Logic", "BarTests.cs"), "public class BarTests {}\n")
+    rc, out, _ = run("Assert-WideRunAllowed -Entry 'run_test_suite.ps1' -Repo '%s' -Filter 'FullyQualifiedName~Tests.Logic.BarTests'" % wt)
+    check("a narrow class filter is read from the -Repo checkout it runs in",
+          rc == 0 and "admitted=1" in out and "SKIPPED" not in out, f"rc={rc} {out!r}")
     rc, out, _ = run("Assert-WideRunAllowed -Entry 'regression_gate.ps1' -Flags 'StaticOnly'")
     check("a sidecar gate run with an exempt flag is admitted", rc == 0 and "admitted=1" in out and "SKIPPED" not in out,
           f"rc={rc} {out!r}")

@@ -9,10 +9,11 @@ Two consumers read it, so the set is derived once, here, from the gate's own sou
   what it prints.
 
 The set is every routed entrypoint, every code file their own `Join-Path` lines name (a dot-source or a launch,
-`../hooks` and `../tools` included), a `.pin.ps1` folder filter, a `.claude/tools/` file's checkout-local imports
-(transitively), the guards `StaticGuards.ps1` runs from its own table, the project's `gate_guards` guards, and this
-file, which the gate launches to compute the set. Nothing here is a list of another layer's files: the graph is read
-from the text at call time.
+`../hooks` and `../tools` included), a `.pin.ps1` folder filter, the checkout-local imports of every Python file in
+the set (followed transitively through the one AST walk, `_import_closure.module_imports`, so a gate hook's helper
+is code the gate runs too), the guards `StaticGuards.ps1` runs from its own table, the project's `gate_guards`
+guards, and this file, which the gate launches to compute the set. Nothing here is a list of another layer's files:
+the graph is read from the text at call time.
 
 A file whose text the walk needs and cannot read answers `None`: the route then keeps main's copy and the identity is
 unknown, which never matches. A file the set merely names (a guard, this module) is kept without a read, because a
@@ -21,13 +22,16 @@ hashes the set fails on it instead.
 """
 import fnmatch
 import json
+import os
 import posixpath
 import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _import_closure import module_file as _module_file, module_imports  # noqa: E402
+
 SCRIPTS = '.claude/scripts/'
-TOOLS = '.claude/tools/'
 HOOKS = '.claude/hooks/'
 SELF = HOOKS + '_gate_code.py'
 ENTRYPOINTS = ('run_test_suite', 'verify', 'regression_gate', 'run_integration_batched')
@@ -37,7 +41,6 @@ CODE_SUFFIXES = ('.ps1', '.py', '.sh', '.js')
 JOIN = re.compile(r"Join-Path\s+(\([^)]*\)|\$[\w:]+)\s+'([^']+)'", re.I)
 FILTER = re.compile(r"Get-ChildItem\s+-LiteralPath\s+(\$[\w:]+)[^\r\n]*-Filter\s+'([^']+)'", re.I)
 ROOTED_VAR = re.compile(r"\$(\w+)\s*=\s*\$PSScriptRoot\b", re.I)
-IMPORT = re.compile(r"^(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))", re.M)
 # A gate script's `[ordered]@{ name = '<file>.py' }` table (StaticGuards.ps1's guard table). Entries are joined to
 # the hooks directory at run time, and only a bare `.py` name can be a guard file.
 GUARD_TABLE = re.compile(r"\[ordered\]\s*@\{([^{}]*)\}", re.I | re.S)
@@ -99,6 +102,7 @@ def dependencies(root, project_root=None):
     `project_root`'s `gate_guards` table (default: `root`'s own). None when the walk cannot read a file it parses, or
     the table is unparseable."""
     root = Path(root)
+    claude = root / '.claude'
     seen, todo = {SELF}, [SCRIPTS + name + '.ps1' for name in ENTRYPOINTS]
     while todo:
         rel = todo.pop()
@@ -124,18 +128,41 @@ def dependencies(root, project_root=None):
                             and fnmatch.fnmatch(child.name, pattern) and directory + child.name not in seen:
                         todo.append(directory + child.name)
             seen.update(static_guards(text))
-        elif rel.startswith(TOOLS) and rel.endswith('.py'):
-            for dotted in (first or second for first, second in IMPORT.findall(text)):
-                name = dotted.split('.')[0] + '.py'
-                for candidate in (posixpath.dirname(rel) + '/' + name, TOOLS + name, HOOKS + name):
-                    if (root / candidate).is_file():
-                        if candidate not in seen:
-                            todo.append(candidate)
-                        break
     guards = _project_guards(project_root if project_root is not None else root)
     if guards is None:
         return None
-    return frozenset(seen | set(guards))
+    seen |= set(guards)
+    # Every Python file the set names contributes its checkout-local imports. A guard the reference tree lacks
+    # stays in `seen` unread, so a branch that ADDS one still routes to its own copy; a guard that is present is
+    # walked like any other gate module.
+    visited, pending = set(), [rel for rel in seen if rel.endswith('.py')]
+    while pending:
+        rel = pending.pop()
+        if rel in visited:
+            continue
+        visited.add(rel)
+        try:
+            text = (root / rel).read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            continue
+        try:
+            names = module_imports(text)
+        except SyntaxError:
+            return None
+        for dotted in names:
+            target = _module_file(claude, dotted.split('.'))
+            if target is None:
+                continue
+            found = [target]
+            if target.name != '__init__.py' and (target.parent / '__init__.py').is_file() \
+                    and target.parent.parent.name in ('hooks', 'tools', 'scripts'):
+                found.append(target.parent / '__init__.py')
+            for module in found:
+                rel_name = '.claude/' + module.relative_to(claude).as_posix()
+                if rel_name not in seen:
+                    seen.add(rel_name)
+                    pending.append(rel_name)
+    return frozenset(seen)
 
 
 def _main(argv):

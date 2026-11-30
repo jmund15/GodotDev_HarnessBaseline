@@ -5,7 +5,7 @@ Hook: PreToolUse on Write|Edit — at the first edit of a runtime harness file, 
 
 `reference/mechanism_litmus.md` (*A fix re-asks the litmus*) routes a repeated fix into a redesign. The
 decision it informs is the edit, and the fact it needs is the file's own fix history, read from git when
-the edit happens: `mechanism_census.fix_history` counts the file's fix commits in the census window
+the edit happens: `mechanism_census.counted_fixes` counts the file's fix commits in the census window
 (every fix counts; a redesign commit with its plan restarts the count). Two or
 more is a repeat (`mechanism_census.MIN_REPEAT_FIXES`, the census's own floor for listing a file). The notice reports facts only: the
 count, the newest fix subjects and the clause's pointer. Whether the clause binds this file (it binds the files the
@@ -48,7 +48,7 @@ def process(input_data):
     rel = ".claude/" + tail
     if not mechanism_census.runtime_harness_path(rel):
         return None
-    root = normalize(path)[:-len(rel)]
+    root = normalize(os.path.abspath(path))[:-len(rel)]
     if not os.path.isdir(root):
         return None
     key = "repeat_fix_notice:" + normalize(path) + _agent_suffix(input_data.get("agent_id"))

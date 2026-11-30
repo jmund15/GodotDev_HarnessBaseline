@@ -66,7 +66,10 @@ class FailedRetry(unittest.TestCase):
         rc, text = self.run_quiet(om.rate, self.session, LABEL, "clean", effort="high", with_sidecar=False)
         self.assertEqual(rc, 0, text)
         self.assertNotIn("REFUSED", text)
-        self.assertEqual(text.strip(), "rated %s:%s: clean" % (RUN, LABEL), "a clean rating prints its one line")
+        with open(om.PENDING_VERDICTS, encoding="utf-8") as handle:
+            stored = json.load(handle)["%s:%s" % (RUN, LABEL)]
+        outcome = stored.get("outcome") if isinstance(stored, dict) else stored[0] if isinstance(stored, list) else stored
+        self.assertEqual(outcome, "clean", stored)
 
     def test_rate_batch_accepts_the_exact_key(self):
         rc, text = self.run_quiet(om.rate_batch, self.session,

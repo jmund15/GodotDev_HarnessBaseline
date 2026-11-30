@@ -1762,6 +1762,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/hooks/_import_closure.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/hooks/_inprocess_hook.py",
       "layer": "pure",
       "sync": "auto"
@@ -5704,6 +5709,11 @@
     {
       "path": ".claude/tests/test_gate_growth_recovery.py",
       "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_gate_tree_digest.ps1",
+      "layer": "godot",
       "sync": "auto"
     },
     {
