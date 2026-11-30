@@ -11,6 +11,9 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _hook_call  # noqa: E402
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks"))
+from amend_delivery import HOOK_TEXT_CAP  # noqa: E402
+
 CLAUDE = Path(__file__).resolve().parents[1]
 HOOK = CLAUDE / "hooks" / "job_inbox_deliver.py"
 HEAD = "Message from your dispatcher (binds like your brief):"
@@ -139,7 +142,7 @@ class JobInboxDeliverTests(unittest.TestCase):
             if not hso:
                 break
             text = hso["additionalContext"]
-            self.assertLessEqual(len(text), 10_000)
+            self.assertLessEqual(len(text), HOOK_TEXT_CAP)
             seen.append(text[len(HEAD):])
         self.assertGreater(len(seen), 1)
         joined = "".join(seen)

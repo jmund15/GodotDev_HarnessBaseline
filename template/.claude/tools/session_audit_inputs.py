@@ -49,7 +49,7 @@ from _git_run import run as _git_run  # noqa: E402
 # Which mandates need a file's whole frozen source as a must-read input. The instruction-quality
 # mandate judges the hunk and opens a file only to test consistency, so its diff carries the
 # evidence; a mandate this map does not name keeps the source, so a narrowed view never drops code.
-SOURCE_REQUIRED = {"harness-quality": False}
+SOURCE_REQUIRED = {ledger.FROZEN_INPUT_MANDATE: False}
 
 
 def source_required(mandate: str) -> bool:
@@ -315,9 +315,13 @@ def _freeze(*, root, out, roster, session_base, base_ref=None, files=(), widen=F
     if problem:
         raise ledger.LedgerUnreadable(problem)
     cover = ledger.Cover(ctx, catalog, rows, escapes, "session")
-    text = ledger.query(cover, files=files, mandates=["harness-quality"], roster=roster,
+    text = ledger.query(cover, files=files, mandates=[ledger.FROZEN_INPUT_MANDATE], roster=roster,
                         mode=ledger.Mode(overrides=blobs | deleted)).uncovered()
     decisions = session_decisions(root, session, task)
+    # A decision a harness seat already judged at this content is not handed again; a new or changed one is.
+    judged = ledger.judged_decisions(cover, ledger.FROZEN_INPUT_MANDATE)
+    fresh = [row for row in decisions if ledger.decision_hash(row) not in judged]
+    decisions_judged, decisions = len(decisions) - len(fresh), fresh
     record = None
     if task:
         directory = Path(task_record.record_dir(root))
@@ -338,6 +342,19 @@ def _freeze(*, root, out, roster, session_base, base_ref=None, files=(), widen=F
         if not any(source.is_relative_to(home) for home in homes):
             raise ledger.ToolError(f"plan {plan} is outside {root} and its main checkout")
         plan_text = source.read_text(encoding="utf-8")
+    # The record's decisions come once, through decisions.json; its `updated` stamp moves on every write.
+    # A task record or plan a harness seat judged at this content is not handed again; a changed one is handed whole.
+    record_text = None
+    if record is not None:
+        kept = {k: v for k, v in record.items() if k not in ("decisions", "updated")}
+        record_text = json.dumps(kept, indent=2) + "\n"
+    judged_inputs = ledger.judged_inputs(cover, ledger.FROZEN_INPUT_MANDATE)
+    inputs_judged = sum(1 for body in (record_text, plan_text)
+                        if body is not None and ledger.input_hash(body) in judged_inputs)
+    if record_text is not None and ledger.input_hash(record_text) in judged_inputs:
+        record_text = None
+    if plan_text is not None and ledger.input_hash(plan_text) in judged_inputs:
+        plan_text = None
     messages = []
     commit_diffs = []
     for commit in commits:
@@ -398,7 +415,7 @@ def _freeze(*, root, out, roster, session_base, base_ref=None, files=(), widen=F
     ids = write("premise-commits.json", [c["sha"] for c in commits], True)
     blob_path = write("blobs.json", blobs, True)
     decisions_artifact = emit("decisions", "decisions.json", json.dumps(decisions, indent=2) + "\n")
-    payload = "\n".join(messages) + "\nSession task_record.py decisions:\n" + json.dumps(decisions, indent=2)
+    payload = "\n".join(messages)
     doctrine_artifact = emit("doctrine", "doctrine-commits.md",
                              "\n".join("> " + line for line in payload.splitlines()) + "\n")
     groups_artifact = emit("restate", "restate-groups.txt", scan_text)
@@ -414,8 +431,8 @@ def _freeze(*, root, out, roster, session_base, base_ref=None, files=(), widen=F
             source_artifacts[path] = source
             entry["source"] = source["artifact"]
     extras = []
-    if record is not None:
-        extras.append(emit("task-record", "task.json", json.dumps(record, indent=2) + "\n"))
+    if record_text is not None:
+        extras.append(emit("task-record", "task.json", record_text))
     if plan_text is not None:
         extras.append(emit("plan", "plan.md", plan_text))
 
@@ -429,7 +446,7 @@ def _freeze(*, root, out, roster, session_base, base_ref=None, files=(), widen=F
     # A view exists only for the harness mandate and mandates the packet admitted files for: a code seat
     # with no admitted pair reads the packet's frozen diff of each of its files (lens_briefs._must_read_for
     # reads any view first).
-    mandates = ["harness-quality"] + [mandate for mandate in admitted if mandate != "harness-quality"]
+    mandates = [ledger.FROZEN_INPUT_MANDATE] + [mandate for mandate in admitted if mandate != ledger.FROZEN_INPUT_MANDATE]
     shared = [doctrine_artifact, decisions_artifact, groups_artifact] + commit_artifacts + extras
     views = {}
     for mandate in mandates:
@@ -476,8 +493,9 @@ def _freeze(*, root, out, roster, session_base, base_ref=None, files=(), widen=F
               "premiseCommits": ids, "blobs": blob_path, "doctrineCommits": doctrine_artifact["artifact"],
               "restateGroups": groups_artifact["artifact"], "restateScanExit": scan_exit,
               "mustRead": must_read, "artifacts": artifacts, "views": views, "sizes": sizes,
-              "uncoveredText": text,
-              "needsAudit": bool(text or decisions or record or plan_text)}
+              "uncoveredText": text, "decisionsJudged": decisions_judged,
+              "inputsJudged": inputs_judged,
+              "needsAudit": bool(text or decisions or record_text or plan_text)}
     out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline="\n")
     return result
 

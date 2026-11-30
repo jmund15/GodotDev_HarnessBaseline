@@ -25,6 +25,7 @@ import close_predicates
 import drift_scan
 import escape_log
 import mechanism_census
+import reach_census
 import restate_scan
 import review_ledger
 import review_snapshot
@@ -309,6 +310,11 @@ class DefaultRoot(unittest.TestCase):
             self.assertIn("1 consumer file(s) scanned", out.getvalue())
         self.in_each_layout(check)
 
+    def test_the_reach_census_defaults_to_the_roots_transcript_folder(self):
+        import re
+        self.in_each_layout(lambda root: self.assertEqual(
+            reach_census.default_project(), re.sub(r"[^A-Za-z0-9]", "-", str(root))))
+
     def test_escape_log_resolves_against_the_root(self):
         self.in_each_layout(lambda root: self.assertEqual(Path(escape_log.claude_dir()).resolve(), root / ".claude"))
 
@@ -344,6 +350,7 @@ CWD_READS = {
     "tools/baseline_sync.py": (1, "project_root is the baseline family's own walk: a pull proof's checkout carries tools/ without hooks/"),
     "tools/index_commit.py": (1, "git index plumbing: its paths are relative to the git toplevel"),
     "tools/dispatch_size.py": (1, "the base for relative paths a caller wrote in a dispatch spec"),
+    "tools/floor_replay.py": (1, "a `_git_run.run` read made with no cwd runs git in the process's cwd, so the index substitution resolves its target from there"),
     "tools/dispatch_take.py": (1, "the process cwd is the fact a retirement check judges"),
     "tools/machine_slots.py": (1, "records the holder's own cwd as a fact in its lane note"),
     "tools/orchestration_metrics.py": (2, "a diagnostic prints the cwd it searched; the session-store match is a separate use"),

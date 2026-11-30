@@ -280,6 +280,7 @@ def main():
         ("`git -c` config falls through", "git -c core.hooksPath=x commit %s" % msg),
         ("`git -C` another repo falls through", "git -C %s commit %s" % (
             (root / "output").as_posix(), msg)),
+        ("a second `git -C` falls through", "git -C %s -C . commit %s" % (root_posix, msg)),
         ("a message file outside scratch falls through", "git commit -F m.txt"),
         ("a missing message file falls through", "git commit -F .claude/scratch/none.txt"),
         ("a message file in a peer worktree falls through",

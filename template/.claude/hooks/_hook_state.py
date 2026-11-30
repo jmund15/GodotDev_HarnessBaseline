@@ -187,8 +187,15 @@ DOCTRINE_DIGEST_CAP = 8
 LADDER_RECEIPT_KEY = "ladder_receipt"
 LADDER_RECEIPT_CAP = 8
 LADDER_RECEIPT_FAILURE_KEY = "ladder_receipt_failure"
+# Reference units one event's value had no room for, per agent: `{agent suffix: [{"path", "root"}]}` (`add_pending`).
+REACH_PENDING_KEY = "reach_pending"
+# Reach fault lines no value had room for, per agent: `{agent suffix: [line]}` (`add_pending_faults`), told by the agent's
+# next value with room. The window's once-per-window `reach_fault` mark is spent only when one is told.
+REACH_FAULT_KEY = "reach_pending_faults"
+REACH_FAULT_KEEP = 8
 _COMPACTION_CLEAR_KEYS = (_COMPACTION_KEY, LADDER_LOADS_KEY, LADDER_READY_KEY, LADDER_SLICE_KEY,
-                          LADDER_DIGEST_KEY, LADDER_RECEIPT_KEY, LADDER_RECEIPT_FAILURE_KEY)
+                          LADDER_DIGEST_KEY, LADDER_RECEIPT_KEY, LADDER_RECEIPT_FAILURE_KEY, REACH_PENDING_KEY,
+                          REACH_FAULT_KEY)
 _LOCK_WAIT_SECONDS = 2.0
 
 
@@ -404,6 +411,191 @@ def skill_in_context(session_id, name, agent_id="", transcript_path=None, root=N
             mark_skill_in_context(session_id, skill, digest=on_disk)
             current.append(skill)
     return name in current
+
+
+def compaction_window(session_id):
+    """The session's context-window id: the time of its last SessionStart(compact) clear, 0 before the first. It is the
+    marker `fire_once_since_compaction` already keeps, so no second window marker exists."""
+    stamp = read_json_salvage(state_path(session_id)).get(_COMPACTED_AT_KEY)
+    return stamp if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) else 0
+
+
+def _doc_key(path, agent_id):
+    return "doc_in_context:" + str(path).replace("\\", "/") + _agent_suffix(agent_id)
+
+
+def doc_digest(path):
+    """The digest of the document at the native path `path`, as `mark_doc_in_context` records it, else None when it
+    cannot be read."""
+    return ladder_text_digest(path)
+
+
+def mark_doc_in_context(session_id, path, agent_id="", digest=None):
+    """Record that the document at repo-relative `path`, in the bytes `digest` names, is in this context window (the
+    subagent's when `agent_id` is given). The record sits with the compaction-scoped keys, so a compaction clears it
+    with every other marker (`clear_compaction_keys`)."""
+    key = _doc_key(path, agent_id)
+
+    def update(state):
+        fired = state.get(_COMPACTION_KEY)
+        fired = fired if isinstance(fired, dict) else {}
+        fired[key] = digest or True
+        state[_COMPACTION_KEY] = fired
+        return True
+
+    update_json_locked(state_path(session_id), update)
+
+
+def doc_records(session_id):
+    """The window's delivery records (`mark_doc_in_context`, `claim_docs`) as one dict, read once: a caller that asks
+    about many documents (`doc_held`, `doc_was_carried`) reads the state file once, not once per document."""
+    fired = read_json_salvage(state_path(session_id)).get(_COMPACTION_KEY)
+    return fired if isinstance(fired, dict) else {}
+
+
+def doc_held(records, path, agent_id="", root=None):
+    """True when `records` (`doc_records`) hold a delivery of the document at repo-relative `path` (the subagent's own
+    when `agent_id` is given) and the file under `root` still holds the delivered bytes: an edited document counts as
+    not delivered, as a stale skill copy does. `root` defaults to `CLAUDE_PROJECT_DIR`, else the cwd. The file is read
+    only for a document that has a record."""
+    held = records.get(_doc_key(path, agent_id))
+    if not held:
+        return False
+    current = doc_digest(os.path.join(root or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd(), path))
+    return current is not None and held == current
+
+
+def doc_in_context(session_id, path, agent_id="", root=None):
+    """`doc_held` over the state file's records, for one document."""
+    return doc_held(doc_records(session_id), path, agent_id, root)
+
+
+def claim_docs(session_id, agent_id, entries, late=False):
+    """Record, in one locked update, the delivery of each `(repo-relative path, digest)` of `entries` whose record does
+    not already hold that digest, and return those paths: the ones this call is first to deliver. A path another event
+    of the agent recorded between this event's check and its claim is not returned, so two events never both deliver a
+    unit. `late` also marks each claimed unit as reached late (`doc_was_carried` reads the mark). The records sit with the
+    compaction-scoped keys, so a compaction clears them. When the state cannot be written no claim can be proved, so
+    every path is returned: a unit delivered twice is the lesser loss."""
+    def update(state):
+        fired = state.get(_COMPACTION_KEY)
+        fired = fired if isinstance(fired, dict) else {}
+        won = []
+        for path, digest in entries:
+            key = _doc_key(path, agent_id)
+            if fired.get(key) == (digest or True):
+                continue
+            fired[key] = digest or True
+            if late:
+                fired[_carried_key(path, agent_id)] = True
+            won.append(path)
+        state[_COMPACTION_KEY] = fired
+        return won
+
+    written, won = update_json_locked(state_path(session_id), update)
+    return won if written else [path for path, _ in entries]
+
+
+def _carried_key(path, agent_id):
+    return "doc_carried:" + str(path).replace("\\", "/") + _agent_suffix(agent_id)
+
+
+def doc_was_carried(records, path, agent_id=""):
+    """True when `records` (`doc_records`) show the unit at `path` delivered late in this window (`claim_docs(late=True)` writes the mark)."""
+    return bool(records.get(_carried_key(path, agent_id)))
+
+
+def add_pending(session_id, agent_id, entries):
+    """Append `entries` (`{"path": repo-relative path, "root": the checkout that supplies its copy}`) to this agent's
+    pending reference units, skipping a path already pending. A compaction clears them (`clear_compaction_keys`).
+    True when the state was written; False when the lock timed out or the write failed, which the caller reports:
+    a carried unit that cannot be recorded is lost."""
+    suffix = _agent_suffix(agent_id)
+
+    def update(state):
+        held = state.get(REACH_PENDING_KEY)
+        held = held if isinstance(held, dict) else {}
+        queue = [e for e in held.get(suffix) or [] if isinstance(e, dict)]
+        known = {e.get("path") for e in queue}
+        for entry in entries:
+            if entry["path"] not in known:
+                queue.append({"path": entry["path"], "root": entry["root"]})
+                known.add(entry["path"])
+        held[suffix] = queue
+        state[REACH_PENDING_KEY] = held
+        return True
+
+    return update_json_locked(state_path(session_id), update)[0]
+
+
+def pending_state(session_id, agent_id=""):
+    """`(units, faults)` the agent has waiting, from one read of the state file: its pending reference units in the order
+    they were carried (`add_pending`) and the fault lines no value had room for (`add_pending_faults`)."""
+    state = read_json_salvage(state_path(session_id))
+    suffix = _agent_suffix(agent_id)
+    held = state.get(REACH_PENDING_KEY)
+    queue = held.get(suffix) if isinstance(held, dict) else None
+    lines = state.get(REACH_FAULT_KEY)
+    lines = lines.get(suffix) if isinstance(lines, dict) else None
+    return ([dict(e) for e in queue or [] if isinstance(e, dict) and e.get("path") and e.get("root")],
+            [line for line in lines or [] if isinstance(line, str) and line])
+
+
+def read_pending(session_id, agent_id=""):
+    """The agent's pending reference units, in the order they were carried; reads only."""
+    return pending_state(session_id, agent_id)[0]
+
+
+def add_pending_faults(session_id, agent_id, lines):
+    """Keep the fault `lines` for this agent's next value with room, skipping a line already kept and holding at most
+    `REACH_FAULT_KEEP` (the oldest go first). A compaction clears them (`clear_compaction_keys`). True when the state
+    was written; False when the lock timed out or the write failed, which the caller reports."""
+    suffix = _agent_suffix(agent_id)
+
+    def update(state):
+        held = state.get(REACH_FAULT_KEY)
+        held = held if isinstance(held, dict) else {}
+        queue = [line for line in held.get(suffix) or [] if isinstance(line, str)]
+        queue += [line for line in dict.fromkeys(lines) if line not in queue]
+        held[suffix] = queue[-REACH_FAULT_KEEP:]
+        state[REACH_FAULT_KEY] = held
+        return True
+
+    return update_json_locked(state_path(session_id), update)[0]
+
+
+def pop_pending_faults(session_id, agent_id=""):
+    """Take the agent's kept fault lines out of the state and return them: the value that tells them is the only one that
+    does, once. The caller puts back what it did not tell (`add_pending_faults`)."""
+    suffix = _agent_suffix(agent_id)
+
+    def update(state):
+        held = state.get(REACH_FAULT_KEY)
+        if not isinstance(held, dict) or not held.get(suffix):
+            return []
+        taken = [line for line in held.pop(suffix) if isinstance(line, str) and line]
+        state[REACH_FAULT_KEY] = held
+        return taken
+
+    written, taken = update_json_locked(state_path(session_id), update)
+    return taken if written and taken else []
+
+
+def pop_pending(session_id, agent_id=""):
+    """Take the agent's pending reference units out of the state and return them, so two events of one agent that run
+    together never both deliver the same unit. The caller puts back what it did not deliver (`add_pending`)."""
+    suffix = _agent_suffix(agent_id)
+
+    def update(state):
+        held = state.get(REACH_PENDING_KEY)
+        if not isinstance(held, dict) or not held.get(suffix):
+            return []
+        taken = [e for e in held.pop(suffix) if isinstance(e, dict) and e.get("path") and e.get("root")]
+        state[REACH_PENDING_KEY] = held
+        return taken
+
+    written, taken = update_json_locked(state_path(session_id), update)
+    return taken if written and taken else []
 
 
 def ladder_text_digest(path):

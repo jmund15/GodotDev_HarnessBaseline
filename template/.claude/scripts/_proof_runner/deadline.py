@@ -1,6 +1,8 @@
 """How long a proof may run: its base — a `proof_timeouts` cap, else `LOAD_FACTOR` times its last whole pass when
 that beats `DEFAULT_TIMEOUT`, else `DEFAULT_TIMEOUT` — and the live pace that stretches the base while the proof
-runs, so only a proof slower than the rest of its run ever reaches the bound.
+runs, so only a proof slower than the rest of its run ever reaches the bound. The pace is a median: load that
+slows most proofs of the run is absorbed, and load that hits only some of them (a spike while the rest ran
+quick) barely moves it, so those proofs can still reach their bound.
 
 Both callers make the same decisions here rather than each keeping a copy: `scripts/harness_tests.py` for a local
 run, and the pytest bridge (`tests/conftest.py`) for the main check. Under xdist every worker is its own process
@@ -133,8 +135,9 @@ def factor_of(ratios):
 
 class LivePace:
     """How much slower than recorded this run's passing proofs ran: the median of elapsed over recorded seconds,
-    never below 1. A proof's deadline stretches by it while the proof runs, so load every proof on the machine
-    shares never times one out, and a proof slower than its peers still does.
+    never below 1. A proof's deadline stretches by it while the proof runs, so load that most proofs of the run
+    share does not time one out, and a proof slower than its peers still does. Load that hits only some proofs
+    moves the median little, so those proofs can time out.
 
     With `path` (`pace_path`), every worker of the run shares one file: each pass appends its ratio there and a
     proof still running reads the median of all of them. A pass is counted once, from the file when it reached

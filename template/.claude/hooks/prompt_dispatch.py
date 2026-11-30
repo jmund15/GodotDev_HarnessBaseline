@@ -31,8 +31,11 @@ every member, the behaviour before the split.
 
 Output: each member's stdout is normalized (empty and `{}` dropped; a JSON object yields its
 hookSpecificOutput.additionalContext, dropped with a stderr note when absent; anything else
-verbatim), joined in CHAIN
-order with a newline, and printed; `{}` when nothing remains (Claude Code #10463). Faults,
+verbatim), joined in CHAIN order by `_hook_parts.join_contexts` into one value of at most `HOOK_TEXT_CAP`
+characters (a context that does not fit drops whole and names itself on stderr), and printed; `{}` when nothing
+remains (Claude Code #10463). A `TAIL` member (`skill_load_marker`, which records the units it emits as delivered) runs
+after the others finish, with the size of what they hold, and returns its text and its fault as data: the join fits
+its units behind theirs and tells its fault only where it fits. Faults,
 timeouts and exits are named on stderr and in the timing record; none blocks the prompt or erases
 another member's output. A `fault` or `exit<n>` member's output is dropped (a crashing standalone
 hook delivers none), except members in _SWALLOWS, whose own `__main__` block swallows the
@@ -66,6 +69,7 @@ if _HOOKS_DIR not in sys.path:
     sys.path.insert(0, _HOOKS_DIR)
 
 import _optional_hooks  # noqa: E402 - after the sys.path insert above
+from _hook_parts import join_contexts, merged_size  # noqa: E402
 
 # (module basename, budget seconds). A plain literal: other tools read it with ast.literal_eval.
 CHAIN = (
@@ -90,6 +94,11 @@ AUDIENCE = {
     "overnight_ask_guard": "owner",      # the owner's `/overnight off`; a delegate has no run to end
     "skill_load_marker": "any",          # records a typed `/name` skill load as state, text only for orchestration
 }
+
+# Members that deliver reference units, which a typed command's context must not cut: each runs after the concurrent
+# members finish, through its `process(payload, merged_size) -> (text, fault)`, so what it records as delivered fits
+# what the value has left behind theirs. A member of CHAIN too (budget, audience and timing row).
+TAIL = frozenset({"skill_load_marker"})
 
 # Members whose standalone `__main__` block swallows main()'s exceptions and exits 0, so text they
 # printed before the exception is still delivered there.
@@ -129,6 +138,7 @@ class _Member:
         self.inp = io.StringIO(payload_text)
         self.out, self.err = _Capture(), _Capture()
         self.status, self.trace, self.ms = "ok", "", 0
+        self.result = None  # a TAIL member's `(text, fault)`
         self.abandoned = self.done = False
         self.lock = threading.Lock()
         self.thread = None
@@ -160,6 +170,21 @@ def _run_member(member, local):
             member.done = True
 
 
+def _run_tail(member, payload, held):
+    """A TAIL member's run: `module.process(payload, held)`, its `(text, fault)` kept on the member."""
+    started = time.monotonic()
+    status, trace, result = "ok", "", ("", "")
+    try:
+        result = importlib.import_module(member.name).process(payload, held)
+    except BaseException:
+        status, trace = "fault", "(runtime) %s" % traceback.format_exc()
+    with member.lock:
+        if not member.abandoned:
+            member.status, member.trace, member.result = status, trace, result
+            member.ms = round((time.monotonic() - started) * 1000)
+            member.done = True
+
+
 def _normalize(text):
     """(text for the model, True when a JSON object with no additionalContext was dropped)."""
     text = text.strip()
@@ -177,6 +202,15 @@ def _normalize(text):
                 return context.strip(), False
             return "", True
     return text, False
+
+
+def _payload(payload_text):
+    """The prompt payload as a dict ({} when it is not one)."""
+    try:
+        payload = json.loads(payload_text)
+    except ValueError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
 
 
 def _human_typed(payload_text):
@@ -218,7 +252,7 @@ def _write_timing(path, payload_text, wall_ms, members, result):
 
 
 def _render(members):
-    """(text parts, stderr notes) for finished members. Pure: no streams, no threads."""
+    """(`(name, text)` pairs, stderr notes) for finished members. Pure: no streams, no threads."""
     parts, notes = [], []
     for member in members:
         if member.status == "timeout":
@@ -231,11 +265,11 @@ def _render(members):
         if member.err.getvalue().strip():
             notes.append("[prompt-dispatch] %s stderr: %s\n" % (member.name, member.err.getvalue().rstrip()))
         if member.status == "ok" or (member.status == "fault" and member.name in _SWALLOWS):
-            text, dropped = _normalize(member.out.getvalue())
+            text, dropped = (member.result[0], False) if member.result is not None else _normalize(member.out.getvalue())
             if dropped:
                 notes.append("[prompt-dispatch] %s emitted JSON without additionalContext; dropped\n" % member.name)
             if text:
-                parts.append(text)
+                parts.append((member.name, text))
     return parts, notes
 
 
@@ -252,6 +286,8 @@ def dispatch(payload_text, chain=None, timing_path=None):
     members = [_Member(name, budget, payload_text)
                for name, budget in _optional_hooks.adopted(CHAIN if chain is None else chain)
                if typed or AUDIENCE.get(name) != "owner"]
+    tails = [m for m in members if m.name in TAIL]
+    members = [m for m in members if m.name not in TAIL]
     saved = (sys.stdin, sys.stdout, sys.stderr, sys.argv)
     abandoned = False
     try:
@@ -278,6 +314,23 @@ def dispatch(payload_text, chain=None, timing_path=None):
             sys.stdin, sys.stdout, sys.stderr = saved[:3]
 
     parts, notes = _render(members)
+    payload = _payload(payload_text)
+    for member in tails:  # behind the concurrent members: what they hold is known, so the units fit what is left
+        member.thread = threading.Thread(target=_run_tail, args=(member, payload, merged_size([t for _, t in parts])),
+                                         daemon=True, name="prompt-dispatch-%s" % member.name)
+        member.thread.start()
+        member.thread.join(member.budget)
+        with member.lock:
+            if not member.done:
+                member.abandoned, member.status, member.ms = True, "timeout", round(member.budget * 1000)
+            elif member.ms > member.budget * 1000:
+                member.status = "timeout"
+        more, more_notes = _render([member])
+        parts, notes = parts + more, notes + more_notes
+    members += tails
+    faults = [m.result[1] for m in tails if m.status == "ok" and m.result and m.result[1]]
+    text, joined = join_contexts(parts, faults=faults, payload=payload)
+    notes += joined
     result = {}
     writer = threading.Thread(
         target=_write_timing, daemon=True, name="prompt-dispatch-timing",
@@ -286,7 +339,7 @@ def dispatch(payload_text, chain=None, timing_path=None):
     writer.join(_TIMING_WRITE_BUDGET)
     if not result.get("ok"):
         notes.append("[prompt-dispatch] timing log write failed or stalled\n")
-    return 0, "\n".join(parts) or "{}", "".join(notes)
+    return 0, text or "{}", "".join(notes)
 
 
 def _percentile(values, fraction):

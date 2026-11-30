@@ -54,6 +54,7 @@ __all__ = [
 ]
 
 SCHEMA = 1
+# Best first: model_registry's local-tier gate ranks by this order, so a new tier goes in its rank's place.
 TIERS = ("full", "small", "none")
 AI_WORKER_VALUES = ("present", "absent")
 

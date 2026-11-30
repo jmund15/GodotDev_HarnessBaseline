@@ -139,6 +139,11 @@ def main():
         bash('deny git -C main add', 2, 'git -C %s add a.py' % M)
         bash('deny git -C main checkout', 2, 'git -C %s checkout -- a.py' % M)
         bash('deny git -C main commit', 2, 'git -C %s commit -m x' % M)
+        bash('deny git -C main after another global option', 2, 'git -C %s -c k=v commit -m x' % M)
+        bash('deny git -c then -C main', 2, 'git -c k=v -C %s commit -m x' % M)
+        bash('deny git -C main after --git-dir', 2, 'git -C %s --git-dir x commit -m x' % M)
+        bash('deny git -C main after --no-pager', 2, 'git -C %s --no-pager commit -m x' % M)
+        bash('allow git -C main -c then a read', 0, 'git -C %s -c k=v status' % M)
         bash('deny python -c writing a main path', 2, "python3 -c \"open('%s/a.py','w').write('x')\"" % M)
         bash('deny python Path write_text into main', 2,
              "python3 -c \"from pathlib import Path; Path('%s/a.py').write_text('x')\"" % M)

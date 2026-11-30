@@ -7,7 +7,7 @@ description: >-
 
 Make instructions followable at the lowest useful context cost: a file gives the reader that loads it everything its decision needs at that moment, in one reading, and nothing an editor, historian or other task needs. Apply the sections relevant to the file class; do not load unrelated procedure bodies. Section numbers are cited across the harness — never renumber.
 
-**Harness principles:** before changing agent-facing text, read `reference/principles.md` (H1–H15; §5 layer table).
+**Harness principles:** `reference/principles.md` (H1–H15) arrives whole with this skill's load. Each of these arrives whole at the Read that precedes its decision: `reference/layers.md` (the layer table, at a Read of a chain file), `reference/splitting_a_body.md` (the move at the cap, at a Read of a body) and `reference/reach_declarations.md` (a reference's delivery, at a Read of a reference).
 
 ## Universal principles
 
@@ -56,7 +56,7 @@ Always-loaded admission:
 - **A4:** do not duplicate unconditional startup injections; verify their model/load conditions before removing an owner.
 - **A5:** inspect per-section load and before/after bytes. Each added standing line states the pre-trigger decision it must affect and why an existing or narrower surface cannot carry it. The addition need not displace text of equal size. Loaded-set byte caps live in `load_census.py` `BUDGETS`; a project's tripwire baselines live in its own `tools/load_census.project.json` `budgets` as `[null, N]`, because a tripwire measures that project's own text and the shared tool carries no project's number. A project with no recorded baseline gets no tripwire row. `known_oversized_no_selector` lives in the same project file. This section states no cap or baseline, only the per-body triggers for a review. Growth past a recorded baseline blocks nothing; `load_census.py` `over_baseline` names the budgets the close's hot-set review judges.
 
-A triggered body is split, never trimmed: `reference/principles.md` §Layers holds the split test and what a split keeps.
+A triggered body is split by decision moment, never trimmed; `reference/splitting_a_body.md` holds the move at the cap and what a split keeps.
 
 Keep verdicts in guidance; dates, measurements and incident narratives belong in cold evidence. A rule never carries its provenance: no "(owner decision)" or "by user decision" label, because the agent gains no action from it and the auto-mode classifier reads it as self-written consent. Who decided goes in the commit message or memory (`provenance_label_guard.py` blocks an added label). A scan-all catalog needs an index plus selected bodies; a reader who knows the domain needs domain-specific references. Generate selector indexes rather than maintain a second copy. Prefix-anchored path rules defer real cost; extension-wide globs merely postpone it. Memory promotion is a split: rule to its triggered owner; the note keeps only a clause the owner lacks, and a note the owner states in full is deleted. Check first whether an auto-loading skill already owns the domain; then it is an index cut, not a promotion. A relocated or cut rule has a home only when the destination states the same decision in its own sentence; shared vocabulary is not a home. `/codify` owns placement.
 

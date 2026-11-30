@@ -1,6 +1,12 @@
+---
+decision: Runtime-test lanes that run together, a job in another checkout, and retiring a worktree
+reach:
+  - artifact: runtime-concurrent
+  - artifact: workdir
+---
 # Worktrees and runtime-test lanes
 
-Read before running runtime-test lanes concurrently, before a job runs in another checkout (`isolation: "worktree"` or a sidecar `workdir`), or before retiring a worktree (`orchestration` §2 and §7 point here).
+Injected when a jobs file runs two or more runtime-test jobs or sets a `workdir`; applies before running runtime-test lanes concurrently, before a job runs in another checkout (`isolation: "worktree"` or a sidecar `workdir`), and before retiring a worktree (`orchestration` §2 and §7 index it).
 
 ## Runtime-slot rule
 

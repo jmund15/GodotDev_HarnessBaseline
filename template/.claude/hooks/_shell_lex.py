@@ -2,21 +2,29 @@
 
     lex(command)               -> [Segment]  each simple command: words, redirects, heredocs, substitutions, the
                                              operator that ends it, its source span
-    parse(command)             -> Parsed(segments, tree)  the same segments and the structure bash gives them: lists,
-                                  and-or chains, pipelines, `&` jobs, `( )`/`{ }` groups, if/while/until/for/case,
-                                  functions; tree None when the command does not parse
+    parse(command)             -> Parsed(segments, tree, closers)  the same segments and the structure bash gives
+                                  them: lists, and-or chains, pipelines, `&` jobs, `( )`/`{ }` groups,
+                                  if/while/until/for/case, functions; tree None when the command does not parse.
+                                  `closers` maps each closing segment's start (`}`, `fi`, `done`, `esac`, the redirect
+                                  after a `( )`) to the start of the first segment the compound it closes holds: the
+                                  segment its opening word begins (`if`, `{`, `while`, `case`), and for a `( )` group
+                                  the first segment inside it, never the `(` itself. The walk places the compound's
+                                  redirections there (`_shell_walk.LiteralValues.entry`), since bash opens them
+                                  before the body runs
     walk(command)              -> (kind, text, [Segment], depth) for the command and every body it runs: `$(...)`,
                                   backticks, `<(...)`, `bash -c`, `eval`, `watch`, `cmd /c`, `pwsh -Command`, and a
                                   heredoc fed to a shell
     simples(node)              -> [Simple]  every simple command of a parsed tree, in source order
     options(args, ...)         -> Options  GNU/git option parsing: bundled and split short flags, a value in the
                                   bundle or the next word, unique long prefixes, `--name=value`, options after
-                                  operands, `--`
+                                  operands, `--`; the index of each value's word and of each operand. The one
+                                  reader of a program's option table (`_shell_writes._PROGRAMS`, `_git_options`)
     ps_param(word, name)       -> bool  a PowerShell parameter spelled by any prefix, `-Name:value` included
     cmd_switches(words)        -> set   cmd.exe switches: `/S`, `//S` (Git Bash), `/F/S/Q`, `-S` for a tool taking `-`
 
 A word's `value` is what the shell passes (quotes removed, escapes applied; a substitution stays as its source text,
-so a reader sees it is not literal), `text` keeps backslashes (a Windows path), `raw` is the source. Quoted text is
+so a reader sees it is not literal), `text` keeps backslashes (a Windows path), `raw` is the source, and `quoting`
+says how each character of `value` was quoted, which `_shell_walk.literal_word` reads. Quoted text is
 one word, so `grep "rm -rf"` holds no `rm` word while `"rm" -rf` does. A heredoc body is data unless a shell reads
 it; its `$(...)` still runs when the delimiter is unquoted. PowerShell text (a `PowerShellText` command, or a body
 `walk` reads as `pwsh`) adds its here-strings: `@'...'@` and `@"..."@` are one word, recorded as a heredoc whose
@@ -27,14 +35,19 @@ import os
 import re
 from collections import namedtuple
 
-Word = namedtuple("Word", "value text raw start end")
+# `quoting`: one character per character of `value`, how the shell quoted it: `u` unquoted (split, globbed, brace- and
+# tilde-expanded), `d` inside double quotes (expanded, never split), `s` literal (single quotes, `$'...'`, a backslash).
+# `parts`: the word's lexical parts in order as `(text, kind)`, `kind` its quoting class (`u` unquoted, `s` literal,
+# `d` double-quoted). A reader expands inside one part only, so a `$` of one part is never read with the text of
+# another; an empty quoted fragment (`""`) is a zero-width part.
+Word = namedtuple("Word", "value text raw start end quoting parts", defaults=((),))
 Redirect = namedtuple("Redirect", "op target start end")
 Heredoc = namedtuple("Heredoc", "delimiter quoted body start end reader")
 # `current`: bash 5.3's `${ cmd; }` and `${| cmd; }`, whose body runs in the parent shell, not a child.
 Substitution = namedtuple("Substitution", "body start end current", defaults=(False,))
 Segment = namedtuple("Segment", "words redirects heredocs substitutions start end op")
 Op = namedtuple("Op", "op start")
-Options = namedtuple("Options", "flags exact values operands")
+Options = namedtuple("Options", "flags exact values operands where operand_at")
 
 _BLANKS = " \t\r"
 _CURRENT_OPEN = " \t\n|"  # what may follow `${` in a current-shell substitution
@@ -176,7 +189,27 @@ class _Lexer:
     def word(self, i, subs):
         """(Word, end) for the word starting at `i`; its substitution bodies are appended to `subs`."""
         s, n = self.s, self.n
-        start, value, text = i, [], []
+        start, value, text, quoting, chunks = i, [], [], [], []
+        marked = [0]  # value parts already given a quoting
+
+        def push(chunk, kind, hard=True):
+            """Record one lexical part; a run of plain characters of one kind joins the part before it. A part keeps
+            its pieces in a list until the word is done and joins them once, so a long unquoted word appends one
+            character per step instead of copying the part so far (F26)."""
+            if not chunk and not hard:
+                return
+            if chunks and not hard and chunks[-1][0] == kind:
+                chunks[-1][1].append(chunk)
+            else:
+                chunks.append([kind, [chunk]])
+
+        def mark(kind):  # the value characters appended since the last mark were quoted as `kind`
+            grown = 0
+            for index in range(marked[0], len(value)):  # an index walk, so no list slice per character (F26)
+                grown += len(value[index])
+                push(value[index], kind, hard=False)
+            quoting.append(kind * grown)
+            marked[0] = len(value)
         while i < n:
             c = s[i]
             if c in "<>" and s.startswith("(", i + 1):
@@ -184,6 +217,7 @@ class _Lexer:
                 subs.append(Substitution(s[i + 2:end], i + 2, end))
                 value.append(s[i:end + 1])
                 text.append(s[i:end + 1])
+                mark("u")
                 i = end + 1
                 continue
             if c in _WORD_STOP:
@@ -194,6 +228,7 @@ class _Lexer:
                     continue
                 value.append(s[i + 1:i + 2])
                 text.append(s[i:i + 2])
+                mark("s")
                 i += 2
                 continue
             if c in "'\"" or s.startswith(("$'", '$"'), i):
@@ -204,26 +239,39 @@ class _Lexer:
                     # malformed command can only over-block.
                     value.append(c)
                     text.append(c)
+                    mark("s")
                     i += 1
                 elif s[i + opener - 1] == "'":
+                    before = sum(map(len, value))
                     i = self._ansi(i + 2, value, text) if opener == 2 else self._literal(i + 1, value, text)
+                    mark("s")
+                    if sum(map(len, value)) == before:
+                        push("", "s")  # an empty quoted fragment is still a word
                 else:
-                    i = self._dquote(i + opener, value, text, subs)
+                    before = sum(map(len, value))
+                    i = self._dquote(i + opener, value, text, subs, quoting, push)
+                    if sum(map(len, value)) == before:
+                        push("", "d")
+                    marked[0] = len(value)
                 continue
             if s.startswith("$(", i) or c == "`":
                 i = self._substitution(i, value, text, subs)
+                mark("u")
                 continue
             if s.startswith("${", i):
                 end = self._brace(i, subs)
                 value.append(s[i:end + 1])
                 text.append(s[i:end + 1])
+                mark("u")
                 i = end + 1
                 continue
             value.append(c)
             text.append(c)
+            mark("u")
             i += 1
         i = min(i, n)
-        return Word("".join(value), "".join(text), s[start:i], start, i), i
+        parts = tuple(("".join(pieces), kind) for kind, pieces in chunks)  # each part joins once (F26)
+        return Word("".join(value), "".join(text), s[start:i], start, i, "".join(quoting), parts), i
 
     def _quote_end(self, i, kind):
         """Index of the quote closing a `'`, `$'` or `"` span whose text starts at `i`; len when it never closes."""
@@ -270,28 +318,47 @@ class _Lexer:
         text.append(s[i:end + 1])
         return end + 1
 
-    def _dquote(self, i, value, text, subs):
+    def _dquote(self, i, value, text, subs, quoting, push):
+        """A double-quoted span: an escaped `$`, backtick, quote or backslash is literal (`s`), the rest `d`. Its
+        parts keep each escape and substitution its own part, so a reader joins no text across one."""
         s, n = self.s, self.n
+        first = True
         while i < n and s[i] != '"':
             c = s[i]
             if c == "\\" and i + 1 < n:
                 nxt = s[i + 1]
                 if nxt in '$`"\\\n':
                     value.append("" if nxt == "\n" else nxt)
+                    quoting.append("" if nxt == "\n" else "s")
+                    if nxt != "\n":
+                        push(nxt, "s", hard=first)
+                        first = False
                 else:
                     value.append(s[i:i + 2])
+                    quoting.append("dd")
+                    push(s[i:i + 2], "d", hard=first)
+                    first = False
                 text.append(s[i:i + 2])
                 i += 2
             elif s.startswith("$(", i) or c == "`":
                 i = self._substitution(i, value, text, subs)
+                quoting.append("d" * len(value[-1]))
+                push(value[-1], "d", hard=first)
+                first = False
             elif s.startswith("${", i):
                 end = self._brace(i, subs)
                 value.append(s[i:end + 1])
                 text.append(s[i:end + 1])
+                quoting.append("d" * len(value[-1]))
+                push(value[-1], "d", hard=first)
+                first = False
                 i = end + 1
             else:
                 value.append(c)
                 text.append(c)
+                quoting.append("d")
+                push(c, "d", hard=first)
+                first = False
                 i += 1
         return i + 1
 
@@ -388,7 +455,7 @@ class _Lexer:
             return None
         start, end = opened.end(), close + 3
         body = s[start:max(start, close)].removesuffix("\r")
-        word = Word(body, body, s[i:end], i, end)
+        word = Word(body, body, s[i:end], i, end, "s" * len(body), ((body, "s"),))  # its one lexical part (F22)
         self.here[id(word)] = (quote, start, max(start, close))
         cur["words"].append(word)
         self._span(cur, i, end)
@@ -538,7 +605,7 @@ Loop = namedtuple("Loop", "kind head body segments")      # while/until (head: c
 Case = namedtuple("Case", "subject clauses")              # the `case WORD` segment; [(body, ";;" | ";&" | ";;&" | "")]
 Function = namedtuple("Function", "name body segments")  # runs only when called; `name` is the word it shadows
 Opaque = namedtuple("Opaque", "segments")                 # `(( ))`, `[[ ]]`, `NAME=(...)`: runs here, sets only names it names
-Parsed = namedtuple("Parsed", "segments tree")            # tree None: the command does not parse
+Parsed = namedtuple("Parsed", "segments tree closers", defaults=(None,))  # the module header's `parse` line
 
 _CLOSERS = frozenset(("then", "elif", "else", "fi", "do", "done", "esac", "}"))
 _CASE_ENDS = frozenset((";;", ";&", ";;&"))
@@ -555,6 +622,17 @@ class _Parser:
 
     def __init__(self, stream):
         self.stream, self.i, self.k = stream, 0, 0
+        self.closers = {}
+
+    def close(self, want, entry):
+        """Take the closing word `want` of the compound that starts at `entry` and record its segment's owner."""
+        segment = self.peek()
+        self.take_word(want, last=True)
+        self.closers[segment.start] = entry
+
+    def entry(self, begin):
+        """The start of the first segment a compound beginning at stream item `begin` holds."""
+        return next(item.start for item in self.stream[begin:] if isinstance(item, Segment))
 
     def peek(self):
         while self.i < len(self.stream):
@@ -646,21 +724,25 @@ class _Parser:
                 return self._through_close(begin, 1)  # `((`: an arithmetic command
             body = self.compound_list()
             self.take_op(")")
+            after = self.peek()
+            if isinstance(after, Segment) and not after.words and after.redirects:
+                self.closers[after.start] = self.entry(begin)  # `( ... ) > f`: the group's own redirections
+                self.i += 1
             return Group("subshell", body)
         word = self.word()
         if word == "{":
             self.k += 1
             body = self.compound_list()
-            self.take_word("}", last=True)
+            self.close("}", self.entry(begin))
             return Group("brace", body)
         if word == "if":
-            return self._if()
+            return self._if(begin)
         if word in ("while", "until"):
             self.k += 1
             head = self.compound_list()
             self.take_word("do")
             body = self.compound_list()
-            self.take_word("done", last=True)
+            self.close("done", self.entry(begin))
             return Loop(word, head, body, self.span(begin))
         if word in ("for", "select"):
             return self._for(begin)
@@ -727,7 +809,7 @@ class _Parser:
                     raise _Unparsed
                 return Opaque(tuple(x for x in self.stream[begin:self.i] if isinstance(x, Segment)))
 
-    def _if(self):
+    def _if(self, begin):
         self.k += 1
         branches, orelse = [], None
         while True:
@@ -740,7 +822,7 @@ class _Parser:
         if self.word() == "else":
             self.k += 1
             orelse = self.compound_list()
-        self.take_word("fi", last=True)
+        self.close("fi", self.entry(begin))
         return If(branches, orelse)
 
     def _for(self, begin):
@@ -761,7 +843,7 @@ class _Parser:
         self.newlines()
         self.take_word("do")
         body = self.compound_list()
-        self.take_word("done", last=True)
+        self.close("done", self.entry(begin))
         return Loop("for", head, body, self.span(begin))
 
     def _case(self, begin):
@@ -776,7 +858,7 @@ class _Parser:
         while True:
             self.newlines()
             if self.word() == "esac":
-                self.take_word("esac", last=True)
+                self.close("esac", self.entry(begin))
                 return Case(subject, clauses)
             if self.op() == "(":
                 self.i += 1
@@ -792,7 +874,7 @@ class _Parser:
                 continue
             clauses.append((body, ""))
             self.newlines()
-            self.take_word("esac", last=True)
+            self.close("esac", self.entry(begin))
             return Case(subject, clauses)
 
     def _function_body(self, begin, name):
@@ -802,12 +884,13 @@ class _Parser:
 
 
 def parse(command, kind=None):
-    """Parsed(segments, tree) of `command`: `lex`'s segments and the structure the shell gives them (the node types
-    above), or tree None when the command does not parse here, so its reader knows nothing it structures."""
+    """Parsed(segments, tree, closers) of `command`: `lex`'s segments, the structure the shell gives them (the node
+    types above) and each compound closer's entry (the module header), or tree None when the command does not parse
+    here, so its reader knows nothing it structures."""
     pwsh = kind == "pwsh" or (kind is None and isinstance(command, PowerShellText))
     text = str(command or "")
     parsed = _remembered(("parse", text, pwsh), lambda: _parse(text, pwsh))
-    return Parsed(list(parsed.segments), parsed.tree)
+    return Parsed(list(parsed.segments), parsed.tree, parsed.closers)
 
 
 def _parse(text, pwsh):
@@ -820,7 +903,7 @@ def _parse(text, pwsh):
             raise _Unparsed
     except (_Unparsed, RecursionError):
         tree = None
-    return Parsed(segments, tree)
+    return Parsed(segments, tree, dict(parser.closers) if tree is not None else {})
 
 
 # The children of each node type, in source order. A new node type is added here or every reader skips its commands.
@@ -915,16 +998,19 @@ def walk(command, kind=None, depth=0):
 
 # -- option readers -----------------------------------------------------------------------------------------------
 def options(args, short_values="", long=(), long_values=(), aliases=None, short_optional=""):
-    """Options(flags, exact, values, operands) of a GNU/git-style argument list.
+    """Options(flags, exact, values, operands, where, operand_at) of a GNU/git-style argument list.
 
     `flags` holds each short letter present and each long name a typed `--prefix` can mean (every candidate when it is
     ambiguous, so a check for a dangerous option fails closed); `exact` holds the long names spelled in full, for a
     check whose option makes the call safe. A short letter in `short_values` takes the rest of its bundle or the next
     word, one in `short_optional` only the rest of its bundle; a long name in `long_values` takes `=value` or the next
     word. `aliases` maps a long name to the short letter it spells, so both land on one key. `values` maps each key
-    to its values in order. Options after operands count until `--`. Every other letter is a flag."""
+    to its values in order; a value the list ends before reads as "". `where` maps each key to the index in `args` of
+    the word each value comes from, parallel to `values`: the next word, or the option's own word for an attached or
+    `=` value (None for a missing or empty one); `operand_at` is the index of each operand. Options after operands
+    count until `--`. Every other letter is a flag."""
     aliases = aliases or {}
-    flags, exact, values, operands = set(), set(), {}, []
+    flags, exact, values, where, operands, operand_at = set(), set(), {}, {}, [], []
     names = tuple(long) + tuple(long_values)
     i = 0
     while i < len(args):
@@ -932,6 +1018,7 @@ def options(args, short_values="", long=(), long_values=(), aliases=None, short_
         i += 1
         if a == "--":
             operands.extend(args[i:])
+            operand_at.extend(range(i, len(args)))
             break
         if a.startswith("--"):
             typed, eq, value = a[2:].partition("=")
@@ -940,8 +1027,9 @@ def options(args, short_values="", long=(), long_values=(), aliases=None, short_
                 continue
             hits = hits or [typed]
             takes = all(h in long_values for h in hits)
+            at = i - 1 if value else None
             if takes and not eq and i < len(args):
-                value, i = args[i], i + 1
+                value, at, i = args[i], i, i + 1
             for h in hits:
                 key = aliases.get(h, h)
                 flags.update((h, key))
@@ -949,19 +1037,23 @@ def options(args, short_values="", long=(), long_values=(), aliases=None, short_
                     exact.add(h)
                 if eq or takes:
                     values.setdefault(key, []).append(value)
+                    where.setdefault(key, []).append(at)
             continue
         if a.startswith("-") and len(a) > 1:
             for k, letter in enumerate(a[1:], 1):
                 flags.add(letter)
                 if letter in short_values or letter in short_optional:
                     value = a[k + 1:]
+                    at = i - 1 if value else None
                     if not value and letter in short_values and i < len(args):
-                        value, i = args[i], i + 1
+                        value, at, i = args[i], i, i + 1
                     values.setdefault(letter, []).append(value)
+                    where.setdefault(letter, []).append(at)
                     break
             continue
         operands.append(a)
-    return Options(flags, exact, values, operands)
+        operand_at.append(i - 1)
+    return Options(flags, exact, values, operands, where, operand_at)
 
 
 def ps_param(word, name, minimum=1):
@@ -1103,11 +1195,8 @@ def executable_spans(command):
         yield seg.start, seg.end, command[seg.start:seg.end]
 
 
-ShellWord = namedtuple("ShellWord", "value start end")
-
-
 def command_words(segment):
-    """([ShellWord], insertion offset) for a simple literal command, else None. New arguments go before the first
+    """([Word], insertion offset) for a simple literal command, else None. New arguments go before the first
     redirect or comment. Substitutions and heredocs need shell evaluation, so a rewriter leaves those forms alone."""
     segments = lex(segment)
     if len(segments) != 1:
@@ -1115,7 +1204,7 @@ def command_words(segment):
     seg = segments[0]
     if seg.substitutions or seg.heredocs or re.search(r"\$\(|`|<<", re.sub(r"'[^']*'", "", segment)):
         return None
-    out = [ShellWord(w.value, w.start, w.end) for w in seg.words]
+    out = list(seg.words)
     insert = min([r.start for r in seg.redirects] + [len(segment.rstrip())])
     comment = re.search(r"(?:^|(?<=\s))#", segment[seg.end:])
     if comment and not seg.redirects:

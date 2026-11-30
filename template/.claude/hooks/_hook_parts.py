@@ -5,7 +5,12 @@ preview, and it caps each registered command on its own. A hook whose text can p
 (`<hook>.py --part 1` .. `--part N` in `settings.base.json`); each computes the same whole text and prints its slice
 through `part_of`.
 
-A part holds whole lines only, counted in UTF-8 bytes (the stricter reading of the cap), so no line is cut and a part
+The client counts characters of the decoded text, not bytes (measured, `HOOK_TEXT_CAP` in `amend_delivery.py`). A part
+counts UTF-8 bytes, which are never fewer than the characters, so a part inside the cap in bytes is inside it for the
+client. `merged_size` and `join_contexts` below count characters, the measured unit, because a dispatcher's unit sized
+to what the cap leaves must arrive whole.
+
+A part holds whole lines only, so no line is cut and a part
 that arrives alone is still a set of complete lines. The slices joined in order are the whole text. A part past the end
 of the text prints nothing. A text that needs more than N parts prints N parts, the last ending with the caller's
 `overflow(dropped_lines)` note in place of the lines that did not fit, so the session is told and nothing drops
@@ -109,14 +114,99 @@ def _write_whole(path, text):
     replace_path(tmp, path)
 
 
-def head_of(text, room):
-    """The whole leading lines of `text` that fit `room` UTF-8 bytes: `(kept_text, kept_lines, total_lines)`.
+def head_of(text, room, size=_size):
+    """The whole leading lines of `text` that fit `room` units: `(kept_text, kept_lines, total_lines)`. `size(line)` is
+    the unit: UTF-8 bytes by default (a part's cap), `len` for characters (the unit of the client's cap, as
+    `join_contexts` measures).
 
     For a hook that prints one output under the cap and points at a file for the rest, where `part_of` would
     register more commands. A first line wider than `room` keeps nothing."""
     lines = text.splitlines(keepends=True)
     kept, used = 0, 0
-    while kept < len(lines) and used + _size(lines[kept]) <= room:
-        used += _size(lines[kept])
+    while kept < len(lines) and used + size(lines[kept]) <= room:
+        used += size(lines[kept])
         kept += 1
     return "".join(lines[:kept]), kept, len(lines)
+
+
+CONTEXT_SEP = NL + NL
+
+
+def merged_size(contexts):
+    """Characters of `contexts` once a dispatcher joins them, plus the separator the next context sits behind.
+
+    The client counts the decoded `additionalContext` in characters (`amend_delivery.HOOK_TEXT_CAP`, measured in
+    `work/overhaul/reference-reach-s0-probe.md`), so a unit an emitter writes in `HOOK_TEXT_CAP - merged_size(prior)`
+    characters arrives whole behind `prior`. `[]` is 0."""
+    return sum(len(c) for c in contexts) + len(CONTEXT_SEP) * len(contexts)
+
+
+HELD_FIELD = "reach_held_chars"
+FAULT_FIELD = "reach_fault_line"
+FAULT_MARK = "reach_fault"
+
+
+def with_held(payload, contexts):
+    """`payload` (a dict) carrying, under `HELD_FIELD`, the size (`merged_size`) of the `contexts` (strings) a PreToolUse
+    dispatcher already holds. The dispatcher hands it to the one member that delivers reference units (`reach_observer`),
+    so those units fit what the cap leaves behind the other members' notes. The member returns a fault as data, under
+    `FAULT_FIELD` of its printed `hookSpecificOutput`, for the dispatcher to hand to `join_contexts`."""
+    return dict(payload, **{HELD_FIELD: merged_size(contexts)})
+
+
+def join_contexts(named, cap=HOOK_TEXT_CAP, faults=(), payload=None):
+    """`(text, notes)`: the `(name, context)` pairs of one dispatcher joined into one value of at most `cap` characters,
+    and the lines for the user's stderr.
+
+    One value reaches the model whole only up to the cap, and a unit an emitter recorded as delivered must arrive
+    whole, so a context that does not fit in what the cap leaves drops whole (a later, smaller one that fits is kept).
+    An oversized first context keeps its whole leading lines (`head_of`, counted in characters like the cap), since
+    nothing precedes it to protect.
+    Each dropped or cut context adds one note naming its hook.
+
+    `faults` are the lines (`_reach.fault_text`) the dispatcher's members returned as data for a delivery they lost, and
+    `payload` is the call's own, which names the window and agent. This is the one place a fault is told: behind the
+    kept contexts, where it fits what the cap leaves, and only then is the window's once-per-window `FAULT_MARK`
+    spent. A fault with no room is not told and leaves the mark: the join keeps it for the agent (`_keep_fault`), whose
+    next event with room tells it once (`_reach.drain` returns it), and adds one note naming where it went. When it cannot
+    be kept, the note is the only report."""
+    kept, notes = [], []
+    for name, text in named:
+        if not kept and len(text) > cap:
+            head, lines, total = head_of(text, cap, len)
+            notes.append("[hook-join] %s context cut to %d of %d lines: %d characters pass the %d-character cap\n"
+                         % (name, lines, total, len(text), cap))
+            if head:
+                kept.append(head)
+            continue
+        room = cap - merged_size(kept)
+        if len(text) > room:
+            notes.append("[hook-join] %s context dropped: %d characters do not fit the %d left of the %d-character cap\n"
+                         % (name, len(text), max(room, 0), cap))
+            continue
+        kept.append(text)
+    for line in faults:
+        if len(line) > cap - merged_size(kept):
+            where = ("the next event with room tells it" if _keep_fault(payload, line)
+                     else "it could not be kept for a later event")
+            notes.append("[hook-join] reach fault not told, no room in this value; %s: %s\n" % (where, line.rstrip()))
+        elif _spend_fault_mark(payload):
+            kept.append(line)
+    return CONTEXT_SEP.join(kept), notes
+
+
+def _keep_fault(payload, line):
+    """True when `line` was kept for the call's agent (`_hook_state.add_pending_faults`); False without a session or when the
+    state cannot be written."""
+    from _hook_state import add_pending_faults
+    payload = payload if isinstance(payload, dict) else {}
+    session_id = str(payload.get("session_id") or "")
+    return bool(session_id) and add_pending_faults(session_id, str(payload.get("agent_id") or ""), [line])
+
+
+def _spend_fault_mark(payload):
+    """True the first time the call's window and agent ask since the session started or last compacted."""
+    from _hook_state import _agent_suffix, fire_once_since_compaction
+    payload = payload if isinstance(payload, dict) else {}
+    return fire_once_since_compaction(str(payload.get("session_id") or ""),
+                                      FAULT_MARK + _agent_suffix(payload.get("agent_id")))

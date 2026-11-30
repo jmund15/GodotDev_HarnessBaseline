@@ -123,7 +123,7 @@ def check_detached_jobs_carry_id():
     owners = ('hooks/_bounded_run.py',)
     for rel in (f for f in listed if not f.startswith('tests/') and f not in owners):
         text = (CLAUDE / rel).read_text(encoding='utf-8', errors='replace')
-        for m in re.finditer(r'job_env', text):
+        for m in re.finditer(r'\bjob_env\b', text):
             FAILURES.append('%s:%d names job_env; a detached worker takes its env from detach_options(env)'
                             % (rel, text.count(chr(10), 0, m.start()) + 1))
 

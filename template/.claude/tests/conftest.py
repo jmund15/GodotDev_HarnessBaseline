@@ -179,8 +179,8 @@ def pytest_handlecrashitem(crashitem, report, sched):
 
 def _watch(item, seconds, done):
     """Ends the process when `item` runs past `seconds` stretched by the run's pace, read again every
-    `STRETCH_RECHECK_S` while the case runs: load every case on the machine shares never ends one, and a case
-    slower than its peers still ends. A case that ends first is left alone."""
+    `STRETCH_RECHECK_S` while the case runs: load that most cases of the run share does not end one, a case slower
+    than its peers still ends, and load that hits only some cases moves the pace little, so those can end too. A case that ends first is left alone."""
     began = time.monotonic()
     while True:
         factor = _PACE.factor()
@@ -286,7 +286,7 @@ def _run_case(path, shard=None, shards=1):
                                 shard=shard, shards=shards)
     if outcome.result.status == "pass":
         _PACE.observe(outcome.result.run_s, _deadline.recorded_time(str(path), _KNOWN))
-    return outcome.result, outcome.row, outcome.verified, outcome.unobserved, outcome.evict_failed
+    return outcome.result, outcome.row, outcome.verified, outcome.unobserved, outcome.evict_failed, outcome.missed
 
 
 class ProofItem(pytest.Item):
@@ -295,13 +295,16 @@ class ProofItem(pytest.Item):
         self.shard, self.shards = shard, shards
 
     def runtest(self):
-        result, row, verified, unobserved, evict_failed = _run_case(self.path, self.shard, self.shards)
+        result, row, verified, unobserved, evict_failed, missed = _run_case(self.path, self.shard, self.shards)
         if row is not None:
             # D8: a reuse names the tip and run its byte-identical pass stands on, in the junit the close reads.
             self.user_properties.append(("reused", "%s:%s" % (row.get("tip") or "-", row.get("run") or "-")))
         elif verified and result.status in ("pass", "fail"):
             # Only a run that reached a verdict is a verify result: a skip or a cannot-run proves nothing.
             self.user_properties.append(("reuse_verify", "pass" if result.status == "pass" else "red"))
+        if missed is not None:
+            # Why the profile cache ran the proof (the parts that moved), so the close can tally why nothing reused.
+            self.user_properties.append(("reuse_miss", ",".join(missed) or "no row"))
         if unobserved:
             # A profile run that recorded no pass names why, so the close's `0 reused` never reads as normal.
             self.user_properties.append(("unobserved", unobserved))

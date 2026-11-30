@@ -59,10 +59,10 @@ def test_ladder_once_per_compaction(tmp_path, monkeypatch):
     monkeypatch.setenv('HARNESS_HOOK_STATE_DIR', str(tmp_path))
     monkeypatch.setattr(marker, 'ladder_note', lambda: 'ladder')
     payload = {'tool_name': 'Skill', 'session_id': 'ladder', 'tool_input': {'skill': 'orchestration'}}
-    assert marker.process(payload) == 'ladder'
-    assert marker.process(payload) == ''
+    assert marker.process(payload)[0] == 'ladder'
+    assert marker.process(payload)[0] == ''
     state.clear_compaction_keys('ladder')
-    assert marker.process(payload) == 'ladder'
+    assert marker.process(payload)[0] == 'ladder'
 
 
 def test_bounded_read_uses_actual_coverage_not_requested_limit():

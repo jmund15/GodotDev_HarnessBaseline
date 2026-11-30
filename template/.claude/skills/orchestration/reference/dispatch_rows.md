@@ -1,6 +1,12 @@
+---
+decision: Which rows a job lists, its cache lifetime, and when a larger window applies
+reach:
+  - artifact: rows
+  - artifact: long-context
+---
 # A job's rows and window
 
-Read before leaving a cheaper row out of a job's rows, setting its cache lifetime, or pinning a larger window (`orchestration` Pre-Dispatch Checklist points here).
+Injected when a jobs file with rows is written; applies before leaving a cheaper row out of a job's rows, setting its cache lifetime, or pinning a larger window (`orchestration` Pre-Dispatch Checklist indexes it).
 
 ## Which rows a job lists
 

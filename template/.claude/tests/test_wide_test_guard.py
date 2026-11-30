@@ -207,6 +207,22 @@ def case_reach():
           verdict("bash " + write("quiet.sh", "# python3 .claude/scripts/harness_tests.py --close\necho done\n")) is None)
 
 
+def case_reads():
+    """`classify` reports each file it opened to judge a command, to the scan depth, so a caller that caches a verdict
+    stamps them."""
+    clear_env()
+    inner = write("reads/inner.sh", "python3 .claude/scripts/harness_tests.py --close\n")
+    outer = write("reads/outer.sh", "bash %s\n" % inner)
+    reads = []
+    check("a command through two scripts is wide", bool(wide_runs.classify("bash " + outer, TMP, guard.ROOT, reads)))
+    check("every script it read is reported", {os.path.normpath(p) for p in reads} == {
+        os.path.normpath(outer), os.path.normpath(inner)}, str(reads))
+    none = []
+    check("a command that runs no script reads none",
+          wide_runs.classify(CLOSE, TMP, guard.ROOT, none) and none == [], str(none))
+    check("the reads argument is optional", bool(wide_runs.classify("bash " + outer, TMP, guard.ROOT)))
+
+
 def case_invalid_rows():
     clear_env()
     saved = guard.ROOT
@@ -346,7 +362,7 @@ if __name__ == "__main__":
     guard.ROOT = planted_root("harness", ROW_TABLE)
     try:
         for fn in (case_classifier, case_delegate_verdicts,
-                   case_sidecar, case_print_child, case_reach, case_gate_type_owner, case_unreadable_table,
+                   case_sidecar, case_print_child, case_reach, case_reads, case_gate_type_owner, case_unreadable_table,
                    case_invalid_rows, case_declared_narrowing, case_must_allow,
                    case_command_mode):
             try:

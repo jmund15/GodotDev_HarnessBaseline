@@ -8,7 +8,7 @@ segments, words and heredocs once for every hook; this module keeps the v1 impor
 
     executable_text(command)          -> command without heredoc bodies (match content against this)
     executable_spans(command)         -> (start, end, text) per top-level segment
-    command_words(segment)            -> ([ShellWord], insertion offset) for a simple literal command, else None
+    command_words(segment)            -> ([_shell_lex.Word], insertion offset) for a simple literal command, else None
     executable_word(words, segment)   -> index of the first word after `NAME=value` prefixes
     runs_script(command, script)      -> True when a segment executes `script`
 
@@ -21,7 +21,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _shell_lex import ShellWord, command_words, executable_spans, executable_text, executable_word  # noqa: E402,F401
+from _shell_lex import command_words, executable_spans, executable_text, executable_word  # noqa: E402,F401
 
 _PYTHON = re.compile(r"^(?:python[\d.]*|py)$")
 _PREFIXES = frozenset(("nohup", "setsid", "exec"))

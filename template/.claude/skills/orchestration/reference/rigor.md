@@ -1,3 +1,8 @@
+---
+decision: The rigor level a run records, and which findings count at it
+reach:
+  - artifact: review
+---
 # Rigor
 
 Rigor (`light | normal | thorough`) is the one lever for how much a run must catch: how widely and deeply its results are verified (how many readers, which mandates get a seat, which findings count and owe a later round). `normal` is the balance of cost, time and quality the owner set; `light` and `thorough` move verification from it. Rigor never moves the cell a job runs on: the job's bar and the lean condition do (`reference/model_ladder_evidence.md` selection line). Every stage that dispatches, reviews or folds reads it here; a layer that adds stages lists what rigor changes in each of them beside its own admission rules.

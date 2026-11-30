@@ -122,6 +122,11 @@ CASES = [
     ("cp -t into hooks", "cp -t .claude/hooks .claude/scratch/new_guard.py", "Bash", ALLOW),
     ("cp --target-directory into hooks", "cp --target-directory=.claude/hooks .claude/scratch/new_guard.py", "Bash", ALLOW),
     ("cp -t out to scratch", "cp -t .claude/scratch .claude/hooks/x.py", "Bash", ALLOW),
+    # F3: the floor's write report and this guard read one operand grammar.
+    ("cp -at bundle into rules", "cp -at .claude/rules .claude/scratch/x.md", "Bash", DENY),
+    ("ln -sf onto a rule", "ln -sf .claude/scratch/x.md .claude/rules/x.md", "Bash", DENY),
+    ("truncate a rule", "truncate -s 0 .claude/rules/x.md", "Bash", DENY),
+    ("install -m into scratch", "install -m 644 .claude/rules/x.md .claude/scratch/x.md", "Bash", ALLOW),
     ("sed -i script naming a hook path, file outside", "sed -i 's#a#.claude/hooks/x.py#' /tmp/f.txt", "Bash", ALLOW),
     ("python -c open w on hook .py", "python3 -c \"open('.claude/hooks/x.py','w').write('y')\"", "Bash", ALLOW),
     ("absolute settings redirect (OF6 O1)", "echo '{}' > C:/repo/.claude/settings.json", "Bash", ALLOW),

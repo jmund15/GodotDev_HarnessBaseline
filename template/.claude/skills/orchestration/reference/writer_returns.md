@@ -1,6 +1,12 @@
+---
+decision: What a writing job's brief asks for and what its return holds
+reach:
+  - artifact: writer-kind
+  - read: job-output
+---
 # Writer-delegate returns
 
-Read when briefing or consuming a delegate that writes (`orchestration` §4 points here).
+Injected when a writing job is briefed or a job's output is read; applies when briefing or consuming a delegate that writes (`orchestration` §4 indexes it).
 
 - A delegate that writes returns a `choices` block, one `{unit, why}` row per unit whose content its brief or plan does not state; an empty block claims none, and a missing one fails `check --block choices=unit,why`. Review routes those units per [`later_rounds.md`](later_rounds.md).
 - A delegate writes its report to the file its brief names (`<spillDir>/<label>.md`) before its turn ends. Capture keeps that file as the delivery and sets a later final message aside as `<label>.reply.md`. With no such file the final message is the delivery, and capture warns when the stream shows it answered a later turn.

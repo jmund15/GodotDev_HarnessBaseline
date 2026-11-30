@@ -5,6 +5,7 @@ imports. Each case plants a bypass shape that used to slip past at least one gua
     python3 .claude/tests/test_git_commit_seam.py
 """
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -52,6 +53,19 @@ def _run():
                                "printf '%s' 'git checkout -- file.txt'; git status", cwd)
     cases.append(('case_heredoc_and_readonly_mentions_do_not_match',
                   [call.sub for call in found] == ['status']))
+
+    # F1: the subcommand role is assigned on the resolved words, so a commit behind a variable is judged as one.
+    found = gc.commit_invocations("S=commit; git $S -m x", cwd)
+    cases.append(("a subcommand the walk reads names the git subcommand it runs",
+                  len(found) == 1 and found[0].sub == "commit"))
+
+    # F7: a Git selector's read value is normalised once with `resolve_path`: a `~` it still carries is the literal
+    # directory `~` under the repository, never HOME again.
+    selector_repo = make_repo()
+    found = gc.git_invocations("git --git-dir='~/x' status", selector_repo)
+    want = os.path.normcase(os.path.abspath(os.path.join(selector_repo, "~", "x")))
+    cases.append(("a git selector keeps a literal tilde relative to the repository",
+                  len(found) == 1 and os.path.normcase(found[0].git_env.get("GIT_DIR", "")) == want))
 
     # A `;`-joined cd moves the shell only into a directory that exists: a missing one fails and leaves it.
     drift = tempfile.mkdtemp(prefix="gcseam_drift_")
@@ -165,7 +179,7 @@ def _run():
                   and found[0].git_env == {'GIT_INDEX_FILE': None}))
     found = gc.commit_invocations("IDX=outer; bash -c 'GIT_INDEX_FILE=$IDX git commit -m x'", launch_cwd)
     cases.append(('a non-exported variable is not inherited by a shell',
-                  len(found) == 1 and found[0].git_env == {'GIT_INDEX_FILE': '$IDX'}))
+                  len(found) == 1 and found[0].git_env == {'GIT_INDEX_FILE': sw._UNPROVABLE}))
     found = gc.commit_invocations("export GIT_INDEX_FILE=outer; bash -c 'git commit -m x'", launch_cwd)
     cases.append(('a shell body inherits exported git env',
                   len(found) == 1 and found[0].git_env == {'GIT_INDEX_FILE': 'outer'}))
@@ -300,6 +314,28 @@ def _run():
     paths, failed = gc.incoming_paths("revert", ["-m", "1", "feature"], repo)
     cases.append(("revert -m <parent> <rev> reads the rev, not the mainline number",
                   failed is None and paths is not None and ".claude/hooks/h.py" in paths))
+
+    # round 8 F7: each subcommand's own option row says which words carry a value, so `-s` is cherry-pick's signoff
+    # (no value) but merge's strategy (one), and `--mainline` and `--cleanup` take theirs
+    for sub, flags in (("merge", ["--cleanup", "strip"]), ("merge", ["--into-name", "x"]),
+                       ("merge", ["--no-ff", "-Sabc"]), ("cherry-pick", ["--mainline", "1"]),
+                       ("cherry-pick", ["-s"]), ("cherry-pick", ["--cleanup", "strip", "-x"]),
+                       ("cherry-pick", ["--strategy", "ort"]), ("revert", ["--mainline", "1"]),
+                       ("revert", ["-s", "--cleanup", "strip"])):
+        paths, failed = gc.incoming_paths(sub, flags + ["feature"], repo)
+        cases.append(("%s %s <branch> reads the branch" % (sub, " ".join(flags)),
+                      failed is None and paths is not None and ".claude/hooks/h.py" in paths))
+
+    cases.append(("merge <branch> resolves as a ref", gc.ref_resolves("merge", ["--cleanup", "strip", "feature"], repo)))
+    cases.append(("a cherry-pick's mainline value is no ref", not gc.ref_resolves("cherry-pick", ["-m", "1"], repo)))
+    cases.append(("the ref a revert names is the one created",
+                  gc.ref_names_created({"feature"}, "revert", ["--mainline", "1", "feature"])
+                  and not gc.ref_names_created({"1"}, "revert", ["--mainline", "1", "feature"])))
+    # round 8 F8: the invocation's third item is the prefix assignments with git's own flags on top, each built once
+    cases.append(("git's repository flags and -c ride the invocation's environment",
+                  gc.git_invocation("A=1 git -c a.b=c --git-dir d --work-tree w status")[2]
+                  == {"A": "1", "GIT_CONFIG_PARAMETERS": "'a.b=c'", "GIT_DIR": "d", "GIT_WORK_TREE": "w"}))
+    cases.append(("a plain call sets nothing", gc.git_invocation("git -C x status")[2] == {}))
 
     # --- bypass_declared ----------------------------------------------------------------
     os.environ.pop("HARNESS_X_TEST", None)
@@ -567,6 +603,51 @@ def _run():
                   gc.staged_paths(["-m", "x", "--", ".claude/commands/x.md"], unborn) == ({".claude/commands/x.md"}, None)))
     cases.append(("an index commit in a repo with no HEAD reads its staged path",
                   gc.staged_paths(["-m", "x"], unborn) == ({".claude/commands/x.md"}, None)))
+
+    # VC1: an `env -C`/`--chdir` operand and a launcher argv word read as the one word bash passes, or not at all.
+    spaced = tempfile.mkdtemp(prefix="gcseam split ")
+    _REPOS_TO_CLEAN.append(spaced)
+    found = gc.commit_invocations('X="%s"; env -C $X bash -c "git commit -m x"' % spaced, cwd)
+    cases.append(("an env -C operand bash splits leaves the launched body's directory unknown",
+                  len(found) == 1 and found[0].cwd is None))
+    found = gc.commit_invocations('X="%s"; env --chdir="$X" bash -c "git commit -m x"' % spaced, cwd)
+    cases.append(("a quoted env --chdir operand names the launched body's directory",
+                  len(found) == 1 and found[0].cwd is not None
+                  and os.path.normcase(os.path.abspath(found[0].cwd)) == os.path.normcase(os.path.abspath(spaced))))
+    found = gc.commit_invocations('C="git -C /peer commit -m x"; bash -c $C', cwd)
+    cases.append(("a launcher body word bash splits is no body the seam reads as one",
+                  all(call.cwd is None for call in found)))
+    found = gc.commit_invocations("bash -c 'git -C /peer commit -m $X'", cwd)
+    cases.append(("a single-quoted launcher body stays literal text",
+                  len(found) == 1 and found[0].read_rest == ['-m', None]
+                  and found[0].raw_rest == ['-m', '$X']))
+
+    # VC16: a body the seam walks reads the names its parent redefines, as the top level does.
+    shadowed = tempfile.mkdtemp(prefix="gcseam_vc16_")
+    _REPOS_TO_CLEAN.append(shadowed)
+    found = gc.commit_invocations('cd() { builtin cd /; }; X=$(cd "%s" && git commit -m m)' % shadowed, cwd)
+    cases.append(("a substitution body's commit reads the parent's redefined cd as unread",
+                  len(found) == 1 and found[0].cwd is None))
+
+    # F5: a body the seam resolves from a variable is walked under the parent's meaning plus its own redefinitions.
+    body = 'alias cd=:; cd /tmp; git commit -m m'
+    found = gc.commit_invocations('B=%s; bash -c "$B"' % shlex.quote(body), cwd)
+    cases.append(("a resolved launcher body reads the name its own text redefines",
+                  len(found) == 1 and found[0].cwd is None))
+    body = 'cd /tmp; git commit -m m'
+    found = gc.commit_invocations('B=%s; bash -c "$B"' % shlex.quote(body), cwd)
+    cases.append(("the plain resolved launcher body control still reads its directory",
+                  len(found) == 1 and found[0].cwd is not None))
+
+    # F6: `$(pwd)` runs the program `pwd`; a function, alias or PATH write in the call can make it run other code.
+    found = gc.commit_invocations('pwd() { echo /peer; }; git -C "$(pwd)" commit -m x', cwd)
+    cases.append(("a $(pwd) the call can redefine names no repository",
+                  len(found) == 1 and found[0].cwd is None))
+    found = gc.commit_invocations('PATH=/x; git -C "$(pwd)" commit -m x', cwd)
+    cases.append(("a PATH the call writes leaves $(pwd) unread", len(found) == 1 and found[0].cwd is None))
+    found = gc.commit_invocations('git -C "$(pwd)" commit -m x', cwd)
+    cases.append(("the plain $(pwd) control still reads the shell's directory",
+                  len(found) == 1 and found[0].cwd is not None))
 
     failures = [label for label, ok in cases if not ok]
     for label, ok in cases:

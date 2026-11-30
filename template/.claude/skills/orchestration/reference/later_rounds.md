@@ -1,6 +1,11 @@
+---
+decision: What a later review round re-reviews after a revision, and when rounds stop
+reach:
+  - read: job-output
+---
 # Later review rounds
 
-Read before seating a review of a subject an earlier round reviewed (`orchestration` §2 *Later rounds* points here).
+Injected when a job's output is read; applies before seating a review of a subject an earlier round reviewed (`orchestration` §2 *Later rounds* indexes it).
 
 Rigor sets which findings owe a round: a unit that answers only a finding below the run's bar owes no re-check ([`rigor.md`](rigor.md)); the other triggers in this file stand, and every later-round seat is told the same bar.
 

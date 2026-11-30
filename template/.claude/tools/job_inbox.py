@@ -40,8 +40,8 @@ def label_key(label):
 
 
 def _native_agent(label, session_id, roots):
-    import model_registry
-    transcript = model_registry.find_session_transcript(session_id, roots=roots, allow_dir=True)
+    import _logins
+    transcript = _logins.find_session_transcript(session_id, roots=roots, allow_dir=True)
     if not transcript:
         return None
     newest, agent = -1.0, None

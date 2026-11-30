@@ -375,8 +375,8 @@ def main():
             code, out, err = pd.dispatch(payload_for("norm0001"), chain=(
                 ("pd_text", 5), ("pd_json", 5), ("pd_empty", 5), ("pd_noctx", 5), ("pd_silent", 5)),
                 timing_path=os.path.join(root, "norm.jsonl"))
-            case("case 3: plain text and a reaper-style JSON context join with newline, never JSON",
-                 code == 0 and out == "plain text line\nreaper ctx")
+            case("case 3: plain text and a reaper-style JSON context join with a blank line, never JSON",
+                 code == 0 and out == "plain text line\n\nreaper ctx")
             code, out, err = pd.dispatch(payload_for("norm0002"), chain=(
                 ("pd_empty", 5), ("pd_noctx", 5), ("pd_silent", 5)),
                 timing_path=os.path.join(root, "norm.jsonl"))
@@ -389,7 +389,7 @@ def main():
         code, out, err = pd.dispatch(payload_for("flt00001"), chain=fault_chain, timing_path=fault_timing)
         record = (read_records(fault_timing) or [None])[-1]
         case("case 4: exit code 0 and every healthy member's output is intact",
-             code == 0 and out == "exit-zero-text\nexit-none-text\ngood-output")
+             code == 0 and out == "exit-zero-text\n\nexit-none-text\n\ngood-output")
         case("case 4: a faulting member's partial output is discarded", "leaked-partial" not in out)
         case("case 4: import fault, main fault and exit 2 are named on stderr",
              all(token in err for token in ("pd_import_fault", "boom-import", "pd_main_fault", "boom-main",
@@ -408,7 +408,7 @@ def main():
                 pd._SWALLOWS = saved_swallow
         record = (read_records(fault_timing) or [None])[-1]
         case("case 4: a swallowing member keeps its printed output and is still recorded as a fault",
-             out == "kept-partial\ngood-output" and statuses(record).get("pd_swallow") == "fault")
+             out == "kept-partial\n\ngood-output" and statuses(record).get("pd_swallow") == "fault")
         case("case 4: the real swallowing members are the ones whose __main__ block swallows", saved_swallow == frozenset({"budget_posture"}))
         case("case 4: streams are restored after a faulting chain",
              (sys.stdin, sys.stdout, sys.stderr, list(sys.argv)) == real_streams)
@@ -440,7 +440,7 @@ def main():
         code, out, err, elapsed = run_runner(env5, [("pd_slow", 5), ("pd_fast", 5)], payload_for("slw00002"),
                                              extra_env={"PD_MARKER": marker, "PD_SLOW_SLEEP": "0.1"}, cwd=plain)
         case("case 5: control: a member finishing inside its budget delivers and writes its marker",
-             out.decode("utf-8", "replace") == "slow-partial\nfast-output" and os.path.exists(marker))
+             out.decode("utf-8", "replace") == "slow-partial\n\nfast-output" and os.path.exists(marker))
 
         # ---- 6. no cross-talk ----------------------------------------------------------------
         errors_before = getattr(sys.stdout, "errors", None)
@@ -448,8 +448,8 @@ def main():
                                      timing_path=os.path.join(root, "xt.jsonl"))
         lines = out.split("\n")
         case("case 6: two concurrent large outputs do not interleave and each read its own stdin",
-             len(lines) == 600 and lines[:300] == ["A-%d-xt000001" % i for i in range(300)]
-             and lines[300:] == ["B-%d-xt000001" % i for i in range(300)])
+             len(lines) == 601 and lines[:300] == ["A-%d-xt000001" % i for i in range(300)] and lines[300] == ""
+             and lines[301:] == ["B-%d-xt000001" % i for i in range(300)])
         code, out, err = pd.dispatch(payload_for("xt000002"), chain=(("pd_stderr", 5), ("pd_argv", 5)),
                                      timing_path=os.path.join(root, "xt.jsonl"))
         case("case 6: a member's stderr lands in the returned stderr, never stdout",
@@ -502,7 +502,7 @@ def main():
         code, out, err = pd.dispatch(payload_for("tim00006"), chain=chain7,
                                      timing_path=os.path.join(blocked, "sub", "log.jsonl"))
         case("case 7: an unwritable timing log never changes the output (fail-open)",
-             code == 0 and out == "plain text line\ngood-output")
+             code == 0 and out == "plain text line\n\ngood-output")
 
         report_log = os.path.join(root, "report.jsonl")
         planted = []
@@ -643,7 +643,7 @@ def main():
         render_b.out.write(STUBS_JSON_NOCONTEXT)
         parts, notes = pd._render([render_a, render_b])
         case("hardening: _render is pure: text kept, a JSON object with no additionalContext dropped and named",
-             parts == ["plain text line"] and any("pd_json_nocontext" in n and "dropped" in n for n in notes))
+             parts == [("pd_text", "plain text line")] and any("pd_json_nocontext" in n and "dropped" in n for n in notes))
         timed_out = pd._Member("pd_sleepy", 7, "")
         timed_out.status, timed_out.ms = "timeout", 7000
         case("hardening: _render drops a timed-out member's output and names its budget",
@@ -803,7 +803,7 @@ def main():
 
         out, ran = audience_run("a typed request")
         case("audience: a typed prompt runs the owner-facing and the any member",
-             out == "good-output\nfast-output" and set(ran) == {"pd_good", "pd_fast"})
+             out == "good-output\n\nfast-output" and set(ran) == {"pd_good", "pd_fast"})
         for label, kwargs in (
                 ("a launcher child (CLAUDE_CODE_SIDECAR)", {"environ": {"CLAUDE_CODE_SIDECAR": "1"}}),
                 ("a claude -p child (entrypoint sdk-cli)", {"environ": {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}}),
@@ -817,14 +817,14 @@ def main():
         out, ran = audience_run('Another Claude session sent a message: <cross-session-message from="x">hi</cross-session-message>')
         case("audience: a relayed peer message is not typed", out == "good-output")
         out, ran = audience_run("fix the gate", environ={"CLAUDE_CODE_ENTRYPOINT": "cli"})
-        case("audience: the interactive entrypoint (cli) is typed", out == "good-output\nfast-output")
+        case("audience: the interactive entrypoint (cli) is typed", out == "good-output\n\nfast-output")
         undeclared = (("pd_text", 5),)
         with env_set(CLAUDE_CODE_SIDECAR="1"):
             _c, out, _e = pd.dispatch(payload_for("aud00002", "brief"), chain=undeclared, timing_path=aud_timing)
         case("audience: a member with no AUDIENCE row runs for every prompt", out == "plain text line")
         with env_set(CLAUDE_CODE_SIDECAR=None, CLAUDE_CODE_ENTRYPOINT=None):
             _c, out, _e = pd.dispatch("not json", chain=audience_chain, timing_path=aud_timing)
-        case("audience: an unreadable payload fails open to every member", out == "good-output\nfast-output")
+        case("audience: an unreadable payload fails open to every member", out == "good-output\n\nfast-output")
         declared = real_audience
         case("audience: every CHAIN member has exactly one AUDIENCE row, owner or any",
              isinstance(declared, dict) and set(declared) == {n for n, _b in EXPECTED_CHAIN}

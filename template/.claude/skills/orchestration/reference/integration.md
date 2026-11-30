@@ -1,3 +1,9 @@
+---
+decision: Consuming a job's return, and amending or editing beside a running job
+reach:
+  - read: job-output
+  - read: workflow-result
+---
 # Integration: a running or returned dispatch
 
 ## While a job runs
@@ -8,7 +14,7 @@ A run that has spent tokens stops only on an observed fact of waste: a finished 
 
 ## When it returns
 
-A dispatch that returns findings, claims or verdicts arrives verified and folds the findings it can act on: the run checks them, and the result carries the verdicts. Only a VERIFIED claim is accepted unread; read the source of every UNVERIFIED or UNCHECKED claim before acting on it (`commands/agents/orchestrator_action_protocol.md` Step 1.5), and rule only `held` ids and failed checks.
+A dispatch that returns findings, claims or verdicts arrives verified and folds the findings it can act on: the run checks them, and the result carries the verdicts. Only a VERIFIED claim is accepted unread; read the source of every UNVERIFIED or UNCHECKED claim before acting on it (`commands/agents/orchestrator_action_protocol.md` Step 1.5), and rule only `held` ids and failed checks. Failed, null or malformed output is uncovered, never "zero findings". For any other deliverable, read it, verify its decisive claims and original-source coverage, then run the applicable checks. Resolve every cited symbol and path in an architecting or planning deliverable before consuming it. Reconcile conflicting evidence directly.
 
 **Reading a design or answer.** Before a design or answer goes to the owner or to an author, whether a job wrote it or a drive stage you ran did, read it with what you know and answer four questions. 1. Does it hold to the owner's words on the subject, for every case their reason covers and not only their examples, and to the standing design it changes (the owner's recorded intent, the plan, the text it rewrites)? Judge its scope against the owner's principle, never against the brief that asked for it: the brief may be where the scope narrowed. 2. Does it hold where it runs: under the load, timing, concurrency, input size and state it will meet, not only in the case in front of you? 3. Is its owner-facing text plain? 4. For a writer's change (`CLAUDE.core.md` §Core Principles judges it as a review): does its whole diff, tests included, hold against each `rules/*.md` whose `paths:` match its changed files, read now because a diff read through Bash loads none of them, and against the class its fix must cover (every caller and route its rule reaches), and against the obvious design the owner's note asks for? The report's account of its own runs is a claim: restate a RED, a pass or a cost only from the run line it cites. Agreement is not a read.
 

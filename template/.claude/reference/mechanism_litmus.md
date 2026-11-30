@@ -48,7 +48,7 @@ skipped or thinned for being reversible.
 > change. Two cases land first and their redesign plan follows: a fix that
 > restores a broken floor (a red main, a guard denying every call), and a fix to a guard that wrongly denies justified
 > work. A fix to a file whose redesign a roadmap Part plan already owns joins that plan. The commit that lands a
-> redesign carries the trailers `Redesigns: <path>` and `Plan: .claude/plans/<file>.md`; the census restarts the
+> redesign carries the trailers `Redesigns: <path>` and `Plan: <path of the plan file>`; the census restarts the
 > path's fix count at that commit only when the plan file exists there. Plan check reads the counts in `FIX_HISTORY`.
 
 > **Holds where it runs.** A mechanism, new or fixed, names the values its author's runs held fixed that vary in use,

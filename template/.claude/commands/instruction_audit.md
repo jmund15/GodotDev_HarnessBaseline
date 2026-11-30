@@ -11,7 +11,7 @@ Static structural review.
 - A skill file: `.claude/skills/<name>/SKILL.md` (or just `<name>` — auto-resolves)
 - A command file: `.claude/commands/<name>.md` (or just `<name>` — auto-resolves)
 - A hook file: `.claude/hooks/<name>.py` (or just `<name>` — auto-resolves)
-- The CLAUDE.md file: `.claude/CLAUDE.md` (whole-file audit; each line meets the every-agent test in `skills/instruction_quality/reference/principles.md` §Layers)
+- The CLAUDE.md file: `.claude/CLAUDE.md` (whole-file audit; each line meets the every-agent test in `skills/instruction_quality/reference/layers.md` §Layers)
 
 **No argument:** Print usage and suggest the most recently modified skill/command files as targets.
 

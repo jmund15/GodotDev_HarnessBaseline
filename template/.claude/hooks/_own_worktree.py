@@ -18,13 +18,12 @@ from pathlib import Path
 
 import _git_commit
 import _git_run
-from _delete_rule import project_data
-from _shell_lex import (lex, parse, Simple, CommandList, AndOr, Pipeline, Group, If, Loop, simples)
+from _delete_rule import _UNSAFE_PATH_CHARS, project_data
+from _shell_lex import (lex, parse, Simple, CommandList, AndOr, Pipeline, simples)
 from _git_commit import git_invocation
-from _shell_walk import resolve_cd, literal_values, _head
+from _shell_walk import resolve_cd, resolve_path, literal_values, literal_word, _UNPROVABLE
 from _transcript_calls import Call, Result, session_events
 
-_UNSAFE_PATH_CHARS = re.compile(r"[*?\[\]{}$~%]")
 _EXPANSION_REF = re.compile(r'\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)')
 # A value carrying a quote or backslash would reach the recognizers through different quoting than the shell
 # applied to it, so it stays written and the `$` it leaves behind fails closed.
@@ -102,151 +101,6 @@ _FAILURE_LINE = re.compile(r'(?m)^\s*(?:fatal|error):')
 _BACKGROUND_NOTICE = re.compile(r'Command running in background with ID: (\w+)\. Output is being written to: '
                                 r'(.+?\.output)')
 _EXIT_CODE = re.compile(r'\(exit code (\d+)\)')
-# A command that ends the shell: no later command of the call runs on that path.
-_SHELL_ENDS = frozenset(("exit", "return", "exec"))
-
-
-def _program(simple) -> str:
-    """The word the shell runs as `simple`'s program, read where `_head` finds it."""
-    words = simple.segment.words[simple.at:]
-    at = _head(words)
-    return words[at].value if at < len(words) else ""
-
-
-def _errexit(args) -> bool | None:
-    """The errexit state a `set` command leaves: True for `-e`/`-o errexit`, False for `+e`/`+o errexit`, None when it
-    names neither."""
-    state, pending = None, None
-    for value in args:
-        if pending is None and value in ("-o", "+o"):
-            pending = value == "-o"
-            continue
-        if pending is not None:
-            if value == "errexit":
-                state = pending
-            pending = None
-            continue
-        if value[:1] in ("-", "+") and not value.startswith(("--", "++")) and "e" in value[1:]:
-            state = value[0] == "-"
-    return state
-
-
-def _errexit_before(walked, add) -> bool:
-    """True when a `set` before `add` turns errexit on: a failing earlier command then ends the shell before the add,
-    so no failing path is certain to run it."""
-    errexit = False
-    for simple in walked:
-        if simple.segment.start >= add.segment.start:
-            break
-        if _program(simple) != "set":
-            continue
-        words = simple.segment.words[simple.at:]
-        at = _head(words)
-        state = _errexit([word.value for word in words[at + 1:]])
-        if state is not None:
-            errexit = state
-    return errexit
-
-
-def _contains(node, add) -> bool:
-    return any(simple is add for simple in simples(node))
-
-
-def _outcomes(node, certain) -> tuple:
-    """(a success outcome is reachable from `node`, a failure outcome is), from the value engine's own reading of
-    each simple command: `true`/`:` never fail, `false` never succeeds, and a `cd` to an existing directory cannot
-    fail, so a `&&` or `||` behind one has no path on the other side."""
-    if isinstance(node, Simple):
-        return certain(node.segment.start)
-    if isinstance(node, CommandList):
-        outcomes = (True, False)  # an empty list succeeds
-        for item, _terminator in node.items:
-            outcomes = _outcomes(item, certain)
-        return outcomes
-    if isinstance(node, AndOr):
-        ok, failed = _outcomes(node.first, certain)
-        for op, pipeline in node.rest:
-            then_ok, then_failed = _outcomes(pipeline, certain)
-            if op == "&&":
-                ok, failed = ok and then_ok, failed or then_failed
-            else:
-                ok, failed = ok or then_ok, then_failed
-        return ok, failed
-    if isinstance(node, Pipeline):
-        ok, failed = _outcomes(node.commands[-1], certain)
-        return (failed, ok) if node.negated else (ok, failed)
-    if isinstance(node, Group):
-        return _outcomes(node.body, certain)
-    if isinstance(node, If):
-        ok = failed = False
-        for _condition, body in node.branches:
-            body_ok, body_failed = _outcomes(body, certain)
-            ok, failed = ok or body_ok, failed or body_failed
-        if node.orelse is None:
-            ok = True  # no branch matched: the shell falls through
-        else:
-            orelse_ok, orelse_failed = _outcomes(node.orelse, certain)
-            ok, failed = ok or orelse_ok, failed or orelse_failed
-        return ok, failed
-    return True, True
-
-
-def _runs(node, add, certain) -> tuple:
-    """(every success path through `node` runs `add`, every failure path does); an outcome the node cannot reach
-    is no path, so its flag is False."""
-    ok, failed = _outcomes(node, certain)
-    if isinstance(node, Simple):
-        return (ok, failed) if node is add else (False, False)
-    if isinstance(node, CommandList):
-        for index, (item, _terminator) in enumerate(node.items):
-            if not _contains(item, add):
-                continue
-            if any(any(_program(simple) in _SHELL_ENDS for simple in simples(earlier))
-                   for earlier, _term in node.items[:index]):
-                return False, False  # a path can end the shell before the add
-            s, f = _runs(item, add, certain) if index == len(node.items) - 1 else (True, True)
-            return s and ok, f and failed
-        return False, False
-    if isinstance(node, AndOr):
-        if _contains(node.first, add):
-            s, f = _runs(node.first, add, certain)
-            return s and ok, f and failed
-        ok_before, failed_before = _outcomes(node.first, certain)
-        for position, (op, pipeline) in enumerate(node.rest):
-            pipeline_ok, pipeline_failed = _outcomes(pipeline, certain)
-            if _contains(pipeline, add):
-                s, f = _runs(pipeline, add, certain)
-                if op == "&&":
-                    # A failure before the add skips it; a success before it flows through it on `&&`, unless a later
-                    # `||` turns that failure into a success without running the add.
-                    later_or = any(later == "||" for later, _pipeline in node.rest[position + 1:])
-                    return s and ok and not later_or, f and failed and not failed_before
-                return False, f and failed
-            if op == "&&":
-                ok_before, failed_before = ok_before and pipeline_ok, failed_before or pipeline_failed
-            else:
-                ok_before, failed_before = ok_before or pipeline_ok, pipeline_failed
-        return False, False
-    if isinstance(node, Pipeline):
-        if not _contains(node, add):
-            return False, False
-        s, f = _runs(node.commands[0], add, certain) if len(node.commands) == 1 else (True, True)
-        return s and ok, f and failed
-    if isinstance(node, Group):
-        s, f = _runs(node.body, add, certain) if _contains(node.body, add) else (False, False)
-        return s and ok, f and failed
-    if isinstance(node, If):
-        if node.branches and _contains(node.branches[0][0], add):
-            s, f = _runs(node.branches[0][0], add, certain)
-            return s and ok, f and failed
-        return False, False
-    if (isinstance(node, Loop) and node.kind in ("while", "until") and node.head is not None
-            and _contains(node.head, add)):
-        s, f = _runs(node.head, add, certain)
-        return s and ok, f and failed
-    return False, False
-
-
 def _flat(node) -> bool:
     """True when the call is only simple commands and `;`/`&&` chains: no `||`, pipeline, `&`, group, branch, loop,
     case, function or negation. A zero exit then means every command in the final chain succeeded."""
@@ -286,12 +140,15 @@ def _at_end(tree, add) -> bool:
     return False
 
 
-def _output_visible(command, simple, pipeline, position) -> bool:
-    """The add's own error lines reach the call's output: no expansion, comment or escape in its words, no redirect
-    but `2>&1`, and only `_VISIBLE_FILTER` stages after it."""
+def _output_visible(command, simple, pipeline, position, state) -> bool:
+    """The add's own error lines reach the call's output: no comment or escape in its words, no word the walk cannot
+    read (an expansion the walk reads is one argument and hides nothing), no redirect but `2>&1`, and only
+    `_VISIBLE_FILTER` stages after it."""
     segment = simple.segment
     for word in segment.words:
-        if any(char in word.raw for char in "$`\\#"):
+        if any(char in word.raw for char in "\\#"):
+            return False
+        if any(char in word.raw for char in "$`") and literal_word(word, state) is None:
             return False
     for redirect in segment.redirects:
         merged = re.fullmatch(r"(\d?)>&(\d+)", command[redirect.start:redirect.end])
@@ -306,12 +163,17 @@ def _output_visible(command, simple, pipeline, position) -> bool:
     return True
 
 
-def _add_target(args: list[str], chdir: str | None, cwd: str) -> list[Path]:
-    """The resolved path a parsed `worktree add` creates, or nothing when it is not a literal."""
-    base = chdir if chdir else cwd
+def _add_target(args: list[str], chdirs, state: dict) -> list[Path]:
+    """The resolved path a parsed `worktree add` creates, or nothing when it is not a literal. `args` are the call's
+    argument words as the shell passes them (`_shell_walk.arguments`), and `chdirs` its `-C` operands with their
+    readings, so an ordinary add reads its directory and target at their parsed points (F7)."""
+    base = state.get("PWD")
+    for arg in chdirs or ():
+        if base is None or arg.value is None:
+            return []
+        base = resolve_path(base, arg.value)
     if base is None:
         return []
-    base = resolve_cd(cwd, base) if chdir else base
     pos = 2
     while pos < len(args) and args[pos].startswith('-'):
         if args[pos] in ('-b', '-B', '--orphan'):
@@ -325,20 +187,23 @@ def _add_target(args: list[str], chdir: str | None, cwd: str) -> list[Path]:
             break
     if pos < len(args) and not args[pos].startswith('-'):
         value = args[pos]
-        if not _UNSAFE_PATH_CHARS.search(value):
-            return [Path(resolve_cd(base, value)).resolve()]
+        if value != _UNPROVABLE and not _UNSAFE_PATH_CHARS.search(value):
+            return [Path(resolve_path(base, value)).resolve()]
     return []
 
 
-def _create_name(head: str) -> str | None:
+def _create_name(words, state) -> str | None:
     """The `<name>` of `python <tool> create <name> ...` for a tool the project lists in `adaptation.json`
-    `worktree_create_tools`, else None. Such a tool prints `error:` on every failure, as `git worktree add` does."""
-    words = head.split()
+    `worktree_create_tools`, else None. The words are read as the shell passes them (F7), so a quoted tool path or
+    name is the one word bash passes rather than its spelling. Such a tool prints `error:` on every failure, as
+    `git worktree add` does."""
+    readings = [literal_word(word, state) for word in words]
     tools = project_data('worktree_create_tools')
-    if (len(words) < 4 or words[0] not in ('python', 'python3', 'py') or words[2] != 'create'
-            or not isinstance(tools, list) or re.split(r'[/\\]', words[1])[-1] not in tools):
+    if (len(readings) < 4 or None in readings[:4] or readings[0] not in ('python', 'python3', 'py')
+            or readings[2] != 'create' or not isinstance(tools, list)
+            or re.split(r'[/\\]', readings[1])[-1] not in tools):
         return None
-    return words[3] if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', words[3]) else None
+    return readings[3] if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', readings[3]) else None
 
 
 Add = namedtuple("Add", "targets at_end every_success every_failure visible")
@@ -355,35 +220,42 @@ def _worktree_adds(command: str, cwd: str, lane_root: Path | None = None) -> lis
     tree = parsed.tree
     values = literal_values(command, cwd, inherit_environment=False)
     commands = list(simples(tree))
-    exits = {simple.segment.start for simple in commands if _program(simple) in _SHELL_ENDS}
     found = []
     for simple in commands:
         segment = simple.segment
         if simple.at >= len(segment.words):
             continue
         text = command[segment.words[simple.at].start:segment.end]
-        name = _create_name(text)
+        state = values.at(segment.start)
+        name = _create_name(segment.words[simple.at:], state)
         if name:
             targets = [lane_root / name] if lane_root else []
         else:
-            call = git_invocation(text)
-            here = values.at(segment.start).get("PWD")
+            call = git_invocation(text, state)  # the ordinary add reads its own words, with no text rewrite (F7)
+            here = state.get("PWD")
             if (call is None or call[0][:2] != ["worktree", "add"] or call[2] or "$(" in text or "`" in text
                     or not here):
                 continue
-            targets = _add_target(call[0], call[1], here)
+            targets = _add_target(call[0], call[1], state)
         if not targets:
             continue
-        every_success, every_failure = _runs(tree, simple, values.certain)
-        if _errexit_before(commands, simple):
-            every_failure = False  # a failing earlier command ends the shell before this add
-        if any(start < segment.start for start in exits):  # a path can end the shell before this add
-            every_success = every_failure = False
+        found.append((simple, targets, name))
+    if not found:
+        return []
+    # Whether every run of each outcome crossed each add, from the walk's own scopes and exit statuses (F4): the walk
+    # keeps that history only for the offsets asked about, so it is asked for the adds the first walk found.
+    crossed = literal_values(command, cwd, inherit_environment=False,
+                             crossing={simple.segment.start for simple, _targets, _name in found})
+    adds = []
+    for simple, targets, name in found:
+        segment = simple.segment
+        every_success, every_failure = crossed.crosses(segment.start)
         pipeline, position = _pipeline_of(tree, simple)
-        found.append(Add(targets, bool(not name and _flat(tree) and _at_end(tree, simple)),
-                         every_success, every_failure,
-                         pipeline is not None and _output_visible(command, simple, pipeline, position)))
-    return found
+        adds.append(Add(targets, bool(not name and _flat(tree) and _at_end(tree, simple)),
+                        every_success, every_failure,
+                        pipeline is not None and _output_visible(command, simple, pipeline, position,
+                                                                 values.at(segment.start))))
+    return adds
 
 
 def _visible_adds(command: str, cwd: str, lane_root: Path | None = None) -> list:
@@ -492,15 +364,16 @@ def session_created_worktree(path: str, transcript_path: str | None) -> bool:
             if isinstance(event, Call):
                 command, cwd, stamp = event.command, event.cwd, event.stamp
                 if stamp is not None and cwd and ('worktree' in command or ' create ' in command):
-                    command = _literalized(command, cwd)
-                    unrolled = _unrolled_loops(command)
+                    # The loop adapter alone rewrites text, which it needs to unroll a literal loop; every ordinary
+                    # add is read at its parsed points through the word and Git seams (F7).
+                    unrolled = _unrolled_loops(_literalized(command, cwd))
                     # Each reading proves the add on its own, so either one owns it: the exit code (every later list
                     # joins by `&&`) or the add's own visible output. When the add is the call's last command, its
                     # exit status is the call's, and that status decides.
                     adds = _worktree_adds(command, cwd, lane_root)
                     by_exit = unrolled is None and any(add.at_end and _same_path(p, target)
                                                        for add in adds for p in add.targets)
-                    shown = _worktree_adds(command if unrolled is None else unrolled, cwd, lane_root)
+                    shown = _worktree_adds(unrolled, cwd, lane_root) if unrolled is not None else adds
                     ours = [add for add in shown if any(_same_path(p, target) for p in add.targets)]
                     visible_ok = any(add.visible and add.every_success for add in ours)
                     visible_failed = any(add.visible and add.every_failure for add in ours)

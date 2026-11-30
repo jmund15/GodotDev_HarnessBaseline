@@ -10,17 +10,19 @@ What it does:
   client re-attached the skill whole and that copy's body still matches the skill's `SKILL.md`
   (`_hook_state.skill_in_context` reads both). A subagent
   (payload `agent_id`) needs its own load: the parent's does not put the skill in the subagent's context.
-  An injection cannot carry the skill: the client saves a hook value over 10,000 characters to a file and
+  An injection cannot carry the skill: the client saves a hook value over `HOOK_TEXT_CAP` characters to a file and
   shows a 2,000-character preview, and the skill is larger. Only the Skill tool delivers it whole.
-- The deny embeds the full text of the one `reference/` file the path's class matches (`REFERENCE_FILES`,
-  `reference_for`): SKILL.md carries only a pointer per section, and a Skill call delivers no reference.
-  An unmapped class names all four.
+- The deny embeds the full text of the one class reference the path's class matches (`reference_for`): SKILL.md
+  carries only a pointer per section, and a Skill call delivers no reference. The class map is the class references'
+  own declarations (`class: edit`, `sections:`, `decision:` and `path:` globs, read through `_reach`), the same keys
+  that inject each reference at a Read of a file of its class. An unmapped class names all four.
 - `advance_notice` is the earlier surface (instruction_quality §3): `post_read_dispatch` emits one line at the
-  first Read of a governed file in a window where the skill is absent, so the deny rarely fires.
+  first Read of a governed file in a window where the skill is absent, so the deny rarely fires. When that Read
+  already delivered the class reference, the line drops its read-this-reference clause.
 - Once loaded: emits the gates-summary reminder as `hookSpecificOutput.additionalContext`, once per compaction.
 - Adds a maintained artifact's editing note on the first edit of that path in a context window; a compaction
   re-arms it. An OWNED_NOTES note is its owner's `## ` section, read when the edit fires: a maintaining
-  command's, or for an always-loaded layer file `principles.md` §Layers.
+  command's, or for an always-loaded layer file `layers.md` §Layers.
 - A fault in this hook reaches the dispatcher, which allows the edit and reports the lost check.
 
 PATH RULES (in .claude/ only): an allow-list, `is_harness_file`, shared by this gate, `harness_shell_write_guard`
@@ -39,16 +41,16 @@ import os
 import sys
 
 from _claude_scope import harness_tail
-from _hook_state import fire_once_since_compaction, skill_in_context, spent_mark, unspend
+from _hook_state import doc_in_context, fire_once_since_compaction, skill_in_context, spent_mark, unspend
 from amend_delivery import HOOK_TEXT_CAP
 
 # Key in the per-session routing state file that the other routing hooks share.
 STATE_KEY = "harness_edit_reminder"
 # Exact harness-tail paths; each note fires on the first edit of its path in a context window. An owner's rule does
 # not load on a direct edit, so OWNED_NOTES reads the owner's `## ` section when the edit fires (/codify Step 4):
-# one home, nothing to drift. The owner is a maintaining command, or for an always-loaded layer file `principles.md`
+# one home, nothing to drift. The owner is a maintaining command, or for an always-loaded layer file `layers.md`
 # §Layers. EDIT_NOTES holds rules whose only home is the note.
-LAYERS = ("Layer file edit", "skills/instruction_quality/reference/principles.md", "Layers")
+LAYERS = ("Layer file edit", "skills/instruction_quality/reference/layers.md", "Layers")
 OWNED_NOTES = {
     "reference/model_ladder_evidence.md": ("Ladder edit", "commands/ladder_ingest.md", "What lands on the ladder"),
     "reference/external_models.json": ("Registry edit", "commands/ladder_ingest.md", "What lands on the ladder"),
@@ -100,19 +102,9 @@ def is_harness_file(file_path: str) -> bool:
 is_doctrine_path = is_harness_file
 
 
+# Sections 7-18 live in the class references so the skill fits the client's re-attach cap; the deny embeds them and
+# the notices name them from this directory.
 REFERENCE_DIR = "skills/instruction_quality/reference"
-# Sections 7-18 live in reference files so the skill fits the client's re-attach cap. One map for both surfaces:
-# the deny embeds the matching file, and the Read-time notice names it. Which apply within an unmapped class is
-# judgment by the edit's content (instruction_quality §3), so the read-when lines state that.
-REFERENCE_FILES = (
-    ("skills_and_commands.md", "§7-§11", "it changes a skill or a command"),
-    ("orchestration.md", "§12",
-     "it changes dispatch, workflow, fan-out or review-lens text, or text that could name a model or an effort"),
-    ("hooks.md", "§13-§16",
-     "it changes a hook, a guard, a hook's registration or a model-facing hook string"),
-    ("claims_and_wording.md", "§17-§18",
-     "it changes `.claude/reference/` prose, asserts a fact about a tool, file or schema, or introduces a new term"),
-)
 PRINCIPLES_REL = "skills/instruction_quality/reference/principles.md"
 
 
@@ -135,47 +127,78 @@ def _checkout_path(file_path: str, rel: str) -> str:
     return os.path.join(root, ".claude", *rel.split("/")).replace("\\", "/")
 
 
-def read_class_files(file_path: str) -> str:
-    """The instruction to read each `reference/` file the edit's class matches, named in the edited file's
-    checkout."""
-    ref_dir = _checkout_path(file_path, REFERENCE_DIR)
-    return (f"Read in full each `{ref_dir}/` file your edit's content matches: "
-            + "; ".join(f"`{name}` ({sections}) when {when}" for name, sections, when in REFERENCE_FILES))
+def _section_order(decl):
+    digits = "".join(ch if ch.isdigit() else " " for ch in decl.sections).split()
+    return (int(digits[0]) if digits else 10**6, decl.path)
 
 
-def principles_line(file_path: str) -> str:
-    """The standing instruction to read `principles.md`, named in the edited file's checkout."""
-    return (f"Before changing agent-facing text, read `{_checkout_path(file_path, PRINCIPLES_REL)}` "
-            "(H1–H15, the layer table) and the project's harness goal file when it has one.")
+def class_references(file_path: str = "") -> list:
+    """The class references (`_reach` declarations of `class: edit`) that govern `file_path`, in section order: its
+    governing checkout's, or this hook's own checkout's when that checkout declares none (a checkout from before the
+    declarations) or none is known. Empty when the declarations cannot be read: the deny then names the reference
+    directory and still denies."""
+    try:
+        import _reach
+        for root in (governing_root(file_path) if file_path else None, os.path.join(CLAUDE_DIR, "..")):
+            if root:
+                found = [decl for decl in _reach.declared(root) if decl.cls == "edit"]
+                if found:
+                    return sorted(found, key=_section_order)
+    except Exception:  # noqa: BLE001 - the deny must survive a broken class map
+        pass
+    return []
 
 
-def reference_for(file_path: str) -> str | None:
-    """The `reference/` file whose sections govern this path's class, or None when the class is unmapped (the
-    caller then names all four). The orchestration check runs before the wider `skills/` one."""
+def class_reference(file_path: str):
+    """The class reference governing this path's class, or None when the path is not governed or its class is
+    unmapped (the caller then names all four). Only paths `is_harness_file` admits map, so a class reference keyed
+    on harness code (`hooks.md` on `hooks/*.py`) never widens the deny."""
     tail = harness_tail(file_path)
     if tail is None or not is_harness_file(file_path):
         return None
-    parts = tail.split("/")
-    if parts[0] == "workflows" or parts[:2] == ["skills", "orchestration"]:
-        return "orchestration.md"
-    if parts[0] in ("commands", "skills"):
-        return "skills_and_commands.md"
-    if parts[0] == "reference":
-        return "claims_and_wording.md"
-    return None
+    import _reach
+    return _reach.class_reference(class_references(file_path), ".claude/" + tail)
+
+
+def read_class_files(file_path: str) -> str:
+    """The instruction to read each class reference the edit's content matches, named in the edited file's checkout.
+    Which apply within an unmapped class is judgment by the edit's content (instruction_quality §3), so each is named
+    with its read-when line, its declaration's `decision:`."""
+    ref_dir = _checkout_path(file_path, REFERENCE_DIR)
+    named = "; ".join(f"`{os.path.basename(d.path)}` ({d.sections}) when {d.decision}"
+                      for d in class_references(file_path))
+    return f"Read in full each `{ref_dir}/` file your edit's content matches" + (f": {named}" if named else "")
+
+
+def principles_line(file_path: str, session_id: str = "", agent_id: str = "", load_pending: bool = False) -> str:
+    """The standing instruction to read `principles.md` (the H principles), named in the edited file's checkout, and
+    the project's harness goal file. The `principles.md` read is named only while no load is pending
+    (`load_pending`: the surface asks for the skill's load, which delivers it as a companion unit) and the delivery
+    record shows this window (this agent's own) holds no copy of its current bytes. The layer table, the move at the
+    cap and a reference's delivery arrive at the Read that precedes each decision (their `reach:` keys)."""
+    goal = "the project's harness goal file when it has one"
+    root = governing_root(file_path) if file_path else None
+    if load_pending or (session_id and doc_in_context(session_id, ".claude/" + PRINCIPLES_REL, agent_id or "", root)):
+        return f"Before changing agent-facing text, read {goal}."
+    return f"Before changing agent-facing text, read `{_checkout_path(file_path, PRINCIPLES_REL)}` (H1–H15) and {goal}."
+
+
+def reference_for(file_path: str) -> str | None:
+    """The file name of the class reference governing this path's class (`class_reference`), or None."""
+    decl = class_reference(file_path)
+    return os.path.basename(decl.path) if decl else None
 
 
 def reference_text(name: str, file_path: str = "") -> str:
-    """A reference file's full text from the checkout that governs `file_path` (this hook's own checkout when
-    the file has none), or "" when it cannot be read: the deny then still names its path."""
+    """A reference file's text below its frontmatter (the declaration is routing data, as in its injected unit), from
+    the checkout that governs `file_path` (this hook's own checkout when the file has none), or "" when it cannot be
+    read: the deny then still names its path."""
     root = governing_root(file_path) if file_path else None
     base = root or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
     path = os.path.join(base, ".claude", "skills", "instruction_quality", "reference", name)
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return fh.read().strip()
-    except OSError:
-        return ""
+    import _reach
+    text = _reach.read_text(path, newline="")
+    return "" if text is None else _reach.body_of(text).strip()
 
 
 def governing_root(file_path: str) -> str | None:
@@ -204,47 +227,56 @@ def load_step(file_path: str) -> str:
     return f"Read `{skill}` whole (no offset or limit), the copy this file's checkout holds"
 
 
-def advance_notice(file_path: str) -> str:
+def advance_notice(file_path: str, reference_delivered: bool = False, session_id: str = "", agent_id: str = "") -> str:
     """The Read-time line: the edit gate's requirement and the reference file this path's class matches, so the
-    agent loads both before its first edit instead of meeting them in a deny."""
+    agent loads both before its first edit instead of meeting them in a deny. `reference_delivered` (the same Read
+    injected the class reference) drops the read-this-reference clause."""
     name = harness_tail(file_path) or file_path
     target = reference_for(file_path)
     ref_dir = _checkout_path(file_path, REFERENCE_DIR)
     files = (f"`{ref_dir}/{target}`" if target
-             else f"`{ref_dir}/` ({', '.join(f for f, _, _ in REFERENCE_FILES)})")
+             else f"`{ref_dir}/` ({', '.join(os.path.basename(d.path) for d in class_references(file_path))})")
+    read = "" if reference_delivered else f"; read {files}"
     return (f"Harness file `.claude/{name}`: the harness denies any edit of it until `instruction_quality` is "
-            f"loaded: {load_step(file_path)}; read {files}. {principles_line(file_path)}")
+            f"loaded: {load_step(file_path)}{read}. {principles_line(file_path, session_id, agent_id, True)}")
 
 
-def deny_text(file_path: str) -> str:
+def deny_text(file_path: str, session_id: str = "", agent_id: str = "") -> str:
     """The deny: the unmet load, then the one reference file this path's class matches, in full. An unmapped
     class names all four instead. The requirement and the next step are the same for both."""
     name = harness_tail(file_path) or file_path
-    target = reference_for(file_path)
+    try:
+        decl = class_reference(file_path)
+    except Exception:  # noqa: BLE001 - a broken class map names all four; the deny stands
+        decl = None
+    target = os.path.basename(decl.path) if decl else None
     ref_dir = _checkout_path(file_path, REFERENCE_DIR)
     head = (f"Harness edit to `.claude/{name}` DENIED: `instruction_quality` is not in context: "
             f"{load_step(file_path)}")
     if not target:
         return (f"{head}, then {read_class_files(file_path)}, then check this edit against the sections you "
-                f"read and re-issue it with any change they call for. {principles_line(file_path)}")
-    sections = next(s for f, s, _ in REFERENCE_FILES if f == target)
+                f"read and re-issue it with any change they call for. "
+                f"{principles_line(file_path, session_id, agent_id, True)}")
+    sections = decl.sections
     body = reference_text(target, file_path)
     cited = f"`{ref_dir}/{target}` ({sections})" + (", included in full below" if body else "")
     deny = (f"{head}, then read {cited}, then check this edit against the sections you read and re-issue it "
-            f"with any change they call for. {principles_line(file_path)}")
+            f"with any change they call for. {principles_line(file_path, session_id, agent_id, True)}")
     return deny + (f"\n\n--- {ref_dir}/{target} ---\n{body}" if body else "")
 
 
-def build_reminder(file_path: str) -> str:
+def build_reminder(file_path: str, session_id: str = "", agent_id: str = "") -> str:
     name = harness_tail(file_path) or file_path
     contract = _checkout_path(file_path, "reference/evidence_contract.md")
+    layers = _checkout_path(file_path, "skills/instruction_quality/reference/layers.md")
     return (
         f"Harness edit `.claude/{name}`: apply `instruction_quality`. Most-missed gates: "
         "§3 SSOT (link, don't restate), §4 verify every cited path resolves, "
         "§6 cut non-decision rationale, §7 skill triggers, §13-16 for hooks."
-        + f" {read_class_files(file_path)}: they hold sections 7-18. {principles_line(file_path)} Whoever "
+        + f" {read_class_files(file_path)}: they hold sections 7-18. {principles_line(file_path, session_id, agent_id)} Whoever "
         f"commits this edit writes the `premises` block its cause, count or ruling needs into the message "
-        f"(`{contract}`)."
+        f"(`{contract}`). A rule marked `basis: thin` or `basis: reasoned` binds like any other "
+        f"(`{layers}` §Doctrine commits): record what contradicts it, and never cite it as settled."
     )
 
 
@@ -310,8 +342,9 @@ def process(input_data):
     root = governing_root(file_path) or (str(found) if found is not None else None)
     if not skill_in_context(session_id, "instruction_quality", input_data.get("agent_id"),
                             transcript_path=input_data.get("transcript_path"), root=root):
-        return {"deny": deny_text(file_path)}
-    general = build_reminder(file_path) if fire_once_since_compaction(session_id, STATE_KEY) else ""
+        return {"deny": deny_text(file_path, session_id, input_data.get("agent_id") or "")}
+    general = (build_reminder(file_path, session_id, input_data.get("agent_id") or "")
+               if fire_once_since_compaction(session_id, STATE_KEY) else "")
     note = _note_once(session_id, note_key, HOOK_TEXT_CAP - len(general) - 1)
     context = "\n".join(part for part in (general, note) if part)
     return {"context": context} if context else None

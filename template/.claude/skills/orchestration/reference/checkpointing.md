@@ -1,6 +1,11 @@
+---
+decision: Resuming a drive's task state after a compaction: goal tracking, the task record, job brief recovery
+reach:
+  - event: compact-with-record
+---
 # Context checkpointing (long-horizon drives)
 
-Read when a drive keeps task state across phases, interruptions or compactions (`orchestration` §10 points here).
+Read when a drive keeps task state across phases, interruptions or compactions (`orchestration` §10 points here); after a compaction with a task record active, it arrives with the re-injected skills.
 
 ## Goal tracking
 

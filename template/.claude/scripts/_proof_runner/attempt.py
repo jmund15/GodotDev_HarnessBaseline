@@ -114,7 +114,11 @@ _CALLER_IDENTITY_ENV = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SIDECAR", "CLAUDE
                         "CLAUDE_CODE_SIDECAR_LABEL", "SIDECAR_PARENT_SESSION_ID")
 _CALLER_RUN_ENV = ("HARNESS_DEADLINE", "HARNESS_NO_PASS_CACHE", "HARNESS_REUSE_PASSES", "HARNESS_TEST_JOBS",
                    "HARNESS_MAIN_CHECK", "HARNESS_MAIN_CHECK_RUN", "MAIN_CHECK_REUSE_VERIFY",
-                   "HARNESS_MACHINE_SLOTS", "HARNESS_CALLER_HOME", "HARNESS_PROOF_SHARD", "HARNESS_PROOF_SHARDS")
+                   "HARNESS_MACHINE_SLOTS", "HARNESS_CALLER_HOME", "HARNESS_PROOF_SHARD", "HARNESS_PROOF_SHARDS",
+                   "PYTEST_CURRENT_TEST")
+# The namespaces a CI runner reserves for its job and run (GitHub Actions: `GITHUB_`, `RUNNER_`, `ACTIONS_`). They name
+# who launched the proof, never its launch world, and several change every run, so a proof never inherits them.
+_CALLER_JOB_PREFIXES = ("GITHUB_", "RUNNER_", "ACTIONS_")
 # Every run, local or main check, gives each proof what a clean runner has and a session does not, so a proof that
 # reads the ambient environment undeclared goes red at its writer's run, and a local pass answers the main check's
 # run of the same inputs. `_RUNNER_CLAUDE_DECLARED` is every `CLAUDE_*` name a proof may rely on, beside
@@ -503,6 +507,8 @@ def proof_env(temp_root, timeout, root=None, reuse_cases=None, *, pytest_lane=Fa
         env.pop(name, None)
     for name in _CALLER_IDENTITY_ENV:
         env.pop(name, None)
+    for name in [k for k in env if k.upper().startswith(_CALLER_JOB_PREFIXES)]:
+        del env[name]
     if root:
         env["CLAUDE_PROJECT_DIR"] = root
     # The reaper's cache falls back to `CLAUDE_PROJECT_DIR`, which names the live checkout: a proof that runs a real

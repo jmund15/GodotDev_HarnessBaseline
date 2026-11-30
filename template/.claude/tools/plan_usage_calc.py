@@ -309,9 +309,9 @@ class Context:
         return self._scan[1]
 
     def plan_projects(self):
-        import model_registry
+        import _logins
         login = ((self.data.get("transports") or {}).get(PROVIDER) or {}).get("configDir")
-        return model_registry.projects_dir(login)
+        return _logins.projects_dir(login)
 
 
 def _window_periods(ctx, window_key, days):

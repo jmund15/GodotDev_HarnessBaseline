@@ -71,7 +71,7 @@ Place the rule first by the layer model (`instruction_quality` §5): the narrowe
 
 Work top-down — the order is reach-reliability ÷ passive cost — over the rows that fire at or before the stage Step 0 named. A row that fires at a later stage (a file-path rule for a choice a plan made) is a backstop: it lands only beside a fix at that stage, never as the fix. It routes a new rule and re-routes an existing one from Step 0's reachability row.
 
-Read [`codify_route.md`](reference/codify_route.md) for the rows: when each fires, its surface, owning home, passive cost and firing proof, and where a `paths:` rule leads.
+Read [`codify_route.md`](reference/codify_route.md) for the rows: when each fires, its surface, owning home, passive cost and firing proof, where a `paths:` rule leads, and the moment rule for a `reach:` reference.
 
 **Done: the chosen row is named with the stage it fires at, and every row above it has a stated reason it was rejected. A rule no row fits lands nothing: record the pass, and a repeat looks for the trigger it missed.**
 

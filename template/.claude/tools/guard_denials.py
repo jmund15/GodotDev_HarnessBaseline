@@ -19,10 +19,10 @@ import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks"))
 from _hook_state import replace_path, stat_present  # noqa: E402
-
-import model_registry
+import _logins  # noqa: E402
 
 # Longest text before a signature in the captured fixture is 146 chars; 700 keeps quoted text further in from matching.
 SIGNATURE_WINDOW = 700
@@ -59,11 +59,7 @@ OPENING_LITERAL = 30  # literal characters an opening keeps at most, past the de
 
 
 def default_roots():
-    try:
-        logins = model_registry.login_dirs()
-    except model_registry.RegistryError:
-        logins = [os.path.expanduser('~/.claude'), os.path.expanduser('~/.claude-secondary')]
-    return [model_registry.projects_dir(login) for login in logins]
+    return _logins.login_roots()
 
 
 def project_roots(root):

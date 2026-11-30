@@ -24,6 +24,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _git_options import leading
 from _shell_walk import resolve_cd
 from _shell_writes import deleted_targets, segment_states, written_targets
 from _win_path import drive_path
@@ -51,17 +52,13 @@ def inside(path, root):
 
 
 def _git_target(words):
+    """The repository (the last `-C` value) of a git write over `words`, else None: the subcommand is read past every
+    global option by `_git_options.leading`, the one reader of where a git call's subcommand starts."""
     if not words or posixpath.basename(words[0]) != "git":
         return None
-    i, where = 1, None
-    while i < len(words):
-        if words[i] == "-C" and i + 1 < len(words):
-            where, i = words[i + 1], i + 2
-        elif words[i].startswith("-"):
-            i += 1
-        else:
-            break
-    return where if where is not None and i < len(words) and words[i] in GIT_WRITES else None
+    found, at = leading(words[1:])
+    where = next((g.value for g in reversed(found) if g.name == "-C" and g.value is not None), None)
+    return where if where is not None and 1 + at < len(words) and words[1 + at] in GIT_WRITES else None
 
 
 def declared_roots(brief, work):

@@ -1,3 +1,10 @@
+---
+decision: it changes `.claude/reference/` prose, asserts a fact about a tool, file or schema, or introduces a new term
+class: edit
+sections: §17-§18
+reach:
+  - path: .claude/reference/**/*.md
+---
 # Reference content and word choice — §17–§18
 
 Read in full when the edit changes `.claude/reference/` prose, asserts a fact about a tool, file or schema, or introduces a new term. `SKILL.md` §1–§6b apply to it too.

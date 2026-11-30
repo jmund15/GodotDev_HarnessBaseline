@@ -37,6 +37,7 @@ LIB = CLAUDE / "scripts" / "lib" / "sidecar_common.sh"
 
 fail = 0
 ran = 0
+HANG_S = 120
 
 
 def ok(label):
@@ -592,7 +593,7 @@ set -uo pipefail
 echo() {
   builtin echo "$@"
   if [[ "$*" == "DETACHED pid="* ]] && [ -n "${PROOF_PIPE_CLOSED:-}" ]; then
-    for ((i=0; i<200; i++)); do
+    for ((i=0; i<${PROOF_HANG_S:-10}*20; i++)); do
       [ -f "$PROOF_PIPE_CLOSED" ] && break
       sleep 0.05
     done
@@ -603,7 +604,7 @@ sc_parse_flags "$@"
 stub_child() {
   printf 'CHILD-STARTED\\n' >> "$MARK"
   if [ -n "${PROOF_JOB_RELEASE:-}" ]; then
-    for ((i=0; i<200; i++)); do
+    for ((i=0; i<${PROOF_HANG_S:-10}*20; i++)); do
       [ -f "$PROOF_JOB_RELEASE" ] && break
       sleep 0.05
     done
@@ -617,14 +618,16 @@ exit "$rc"
 ''', encoding="utf-8", newline="\n")
     fixture_env = codex_env(tmp)
     fixture_env.update({"LIB": posix(LIB), "MARK": posix(tmp / "child.txt")})
-    # The receipt barrier makes closing after line one deterministic, not a scheduler race.
+    # The receipt barrier makes closing after line one deterministic, not a scheduler race. Every wait in this
+    # case is for an event the case itself causes; HANG_S only bounds a hang, since a starved machine can start
+    # the detached job long after the pipe closes.
     piped = tmp / 'closed-pipe.record.json'
     pipe_closed = tmp / 'pipe-closed'
     job_release = tmp / 'job-release'
     pipe_mark = tmp / 'pipe-child.txt'
     pipe_env = dict(fixture_env, LAUNCH_MIN_COMMIT_GIB='0', LAUNCH_MIN_PHYSICAL_GIB='0',
                     PROOF_PIPE_CLOSED=posix(pipe_closed), PROOF_JOB_RELEASE=posix(job_release),
-                    MARK=posix(pipe_mark))
+                    MARK=posix(pipe_mark), PROOF_HANG_S=str(HANG_S))
     pipe_exit = Path(str(piped) + '.exit')
     with tempfile.TemporaryFile(mode='w+t', encoding='utf-8') as parent_err:
         parent = subprocess.Popen([BASH, posix(launcher), '-l', 'closed-pipe', '-X', '-R', posix(piped)],
@@ -633,8 +636,8 @@ exit "$rc"
         parent.stdout.close()
         pipe_closed.touch()
         try:
-            parent.wait(timeout=30)
-            deadline = time.monotonic() + 10
+            parent.wait(timeout=HANG_S)
+            deadline = time.monotonic() + HANG_S
             while not pipe_mark.exists() and time.monotonic() < deadline:
                 time.sleep(0.05)
             if first.startswith('DETACHED pid=') and pipe_mark.exists() and not piped.exists():
@@ -648,7 +651,7 @@ exit "$rc"
                 bad('closed receipt pipe publishes no premature exit', pipe_exit.read_text())
         finally:
             job_release.touch()
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + HANG_S
         while time.monotonic() < deadline:
             if pipe_exit.exists() and piped.exists():
                 break

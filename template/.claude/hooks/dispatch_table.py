@@ -2131,23 +2131,24 @@ def _projects_root(plan=None):
     if not plan and override:
         return override
     try:
-        mr = _mr()
-        config_dir = ((mr.transport_meta(plan) or {}).get("configDir") if plan
+        import _logins
+        config_dir = ((_mr().transport_meta(plan) or {}).get("configDir") if plan
                       else os.environ.get("CLAUDE_CONFIG_DIR"))
-        if config_dir and not mr.is_default_login(config_dir):
-            return mr.projects_dir(config_dir)
+        if config_dir and not _logins.is_default_login(config_dir):
+            return _logins.projects_dir(config_dir)
     except Exception:
         pass
     return override or os.path.expanduser("~/.claude/projects")
 
 
 def _transcript(session_id, plan=None):
-    """A session's transcript path through `model_registry.find_session_transcript`, current login first. An
+    """A session's transcript path through `_logins.find_session_transcript`, current login first. An
     explicit paying plan or root stays scoped to that root."""
     if not session_id:
         return None
+    import _logins
     scoped = [_projects_root(plan)] if plan or os.environ.get("CLAUDE_PROJECTS_ROOT") else None
-    found = _mr().find_session_transcript(session_id, scoped)
+    found = _logins.find_session_transcript(session_id, scoped)
     return str(found) if found else None
 
 

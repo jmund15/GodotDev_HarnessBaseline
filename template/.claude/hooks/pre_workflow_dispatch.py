@@ -23,6 +23,7 @@ Members, in order (each keeps its own `main()` and CLI contract, so its own proo
                                its routes (D27: the owner approved both halves).
   4. workflow_provider_guard   tool profile, vocabulary, provider capacity, tier, five-hour width; its
                                `updatedInput` injects `args.__transport` and the rails.
+  5. reach_observer            logs a Workflow launch the members above admitted (silent; skipped once any denied).
 
 Merge:
   deny            every member's reason, each once, in member order. One reason is emitted verbatim; several
@@ -134,7 +135,8 @@ def expand_args_file(payload, root=None):
     if not isinstance(expanded, dict):
         return _args_deny(f"argsFile {given!r} holds a {type(expanded).__name__}, not a JSON object. "
                           f"{_ARGS_FILE_NEXT}")
-    return {"updatedInput": {"args": expanded}}
+    # `__argsFile` keeps the path the args came from, so a launch reader after the expansion still names the file
+    return {"updatedInput": {"args": dict(expanded, __argsFile=given)}}
 
 
 class _ExpandArgsFile:
@@ -249,6 +251,7 @@ subagent_dispatch_guard = _load("subagent_dispatch_guard")
 workflow_script_lf_guard = _load("workflow_script_lf_guard")
 dispatch_mechanism_guard = _load("dispatch_mechanism_guard")
 workflow_provider_guard = _load("workflow_provider_guard")
+reach_observer = _load("reach_observer")
 
 HOOKS = (
     (EXPAND_ARGS_MEMBER, ()),
@@ -257,7 +260,11 @@ HOOKS = (
     (workflow_script_lf_guard, ()),
     (dispatch_mechanism_guard, ()),
     (workflow_provider_guard, ()),
+    (reach_observer, ()),
 )
+# The observer logs a launch the chain admitted. This dispatcher collects every deny before it decides, so the member
+# is skipped once any member denied: a denied call never committed.
+_OBSERVER = "reach_observer"
 
 
 def _once(items):
@@ -315,7 +322,7 @@ def _jobs_file(payload):
 def dispatch(raw_payload, hooks=HOOKS):
     """Run the chain and return (exit_code, stdout_text, stderr_text) for the dispatcher process."""
     payload = json.loads(raw_payload)
-    reasons, contexts, user_stderr = [], [], []
+    reasons, contexts, user_stderr, lost = [], [], [], []
     decision, rewritten = None, None
     if payload.get("tool_name") == "Workflow":
         refusal, expanded = _jobs_file(payload)
@@ -329,7 +336,13 @@ def dispatch(raw_payload, hooks=HOOKS):
             raw_payload = json.dumps(payload)
     for module, argv_tail in hooks:
         name = module.__name__
-        code, out, err = run_hook(module, argv_tail, raw_payload)
+        if name == _OBSERVER and reasons:
+            continue
+        member_payload = raw_payload
+        if name == _OBSERVER:  # it delivers reference units behind the notes held so far
+            from _hook_parts import with_held
+            member_payload = json.dumps(with_held(payload, [text for _, text in contexts]))
+        code, out, err = run_hook(module, argv_tail, member_payload)
         before = len(reasons)
         if code == 2:
             reasons.append(err.strip() or "%s blocked the call." % name)
@@ -338,13 +351,17 @@ def dispatch(raw_payload, hooks=HOOKS):
             if name in _FAIL_CLOSED_ON_WORKFLOW and payload.get("tool_name") == "Workflow":
                 reasons.append(_fail_closed_reason(name, code, err))
             else:
-                contexts.append("[pre_workflow_dispatch] %s exited %s: %s; its checks did not run. "
-                                "Repair .claude/hooks/%s.py." % (name, code, _fault(err), name))
+                contexts.append((name, "[pre_workflow_dispatch] %s exited %s: %s; its checks did not run. "
+                                       "Repair .claude/hooks/%s.py." % (name, code, _fault(err), name)))
         else:
             hso = hook_output(out)
             note = hso.get("additionalContext")
             if isinstance(note, str) and note.strip():
-                contexts.append(note)
+                contexts.append((name, note))
+            from _hook_parts import FAULT_FIELD  # a member's lost delivery goes to the join, never to the client
+            lost_line = hso.get(FAULT_FIELD)
+            if isinstance(lost_line, str) and lost_line.strip():
+                lost.append(lost_line)
             verdict = hso.get("permissionDecision")
             if verdict == "deny":
                 reasons.append(hso.get("permissionDecisionReason") or "%s denied the call." % name)
@@ -367,9 +384,11 @@ def dispatch(raw_payload, hooks=HOOKS):
             result["permissionDecision"] = decision
         if rewritten is not None:
             result["updatedInput"] = rewritten
-    contexts = _once(contexts)
-    if contexts:
-        result["additionalContext"] = "\n\n".join(contexts)
+    from _hook_parts import join_contexts  # one bounded join: a context that does not fit drops whole, never a unit
+    text, faults = join_contexts(_once(contexts), faults=lost, payload=payload)
+    user_stderr.extend(fault.rstrip("\n") for fault in faults)
+    if text:
+        result["additionalContext"] = text
     stdout_text = json.dumps({"hookSpecificOutput": result}) if len(result) > 1 else ""
     return 0, stdout_text, "\n".join(user_stderr)
 

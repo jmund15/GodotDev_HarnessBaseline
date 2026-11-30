@@ -217,14 +217,12 @@ else
   fail "4 unwritable snapshot dir" "rc=$rc4 (want 1)" "stderr=$err4"
 fi
 
-# --- 5. -A -X -R <rec> -P <prog> -l <label>: returns fast, prints paths, fields match ---------
+# --- 5. -A -X -R <rec> -P <prog> -l <label>: prints paths, fields match ----------------------
+# Whether the launch waits on its child is case 14's decision (a 12 s job still running at return).
 REC5="$WORK/case5.record.json"
 PROG5="$WORK/case5.progress"
-T0=$(date +%s)
 run_launcher out5 err5 rc5 -A -X -R "$REC5" -P "$PROG5" -l case5label
-T1=$(date +%s)
-ELAPSED5=$((T1 - T0))
-if [ "$rc5" = "0" ] && [ "$ELAPSED5" -lt 30 ] \
+if [ "$rc5" = "0" ] \
    && [[ "$out5" == *"DETACHED pid="* ]] && [[ "$out5" == *"OUT=${REC5}.out"* ]] \
    && [[ "$out5" == *"ERR=${REC5}.err"* ]] && [[ "$out5" == *"EXIT=${REC5}.exit"* ]] \
    && [[ "$out5" == *"WAIT="* ]]; then
@@ -232,7 +230,7 @@ if [ "$rc5" = "0" ] && [ "$ELAPSED5" -lt 30 ] \
     child_out5="$(cat "${REC5}.out" 2>/dev/null)"
     if [[ "$child_out5" == *"PARSED_AUTHORIZED=1"* ]] && [[ "$child_out5" == *"PARSED_LABEL=case5label"* ]] \
        && [[ "$child_out5" == *"PARSED_RECORD=$REC5"* ]] && [[ "$child_out5" == *"PARSED_PROGRESS=$PROG5"* ]]; then
-      pass "5 detach returns without waiting on the child, prints the 4 paths, child's echoed fields match every flag"
+      pass "5 detach prints the 4 paths, child's echoed fields match every flag"
     else
       fail "5 detach child fields" "out=$child_out5"
     fi
@@ -240,7 +238,7 @@ if [ "$rc5" = "0" ] && [ "$ELAPSED5" -lt 30 ] \
     fail "5 detach child never wrote ${REC5}.exit"
   fi
 else
-  fail "5 -A -X -R <rec> -P <prog> -l <label>" "rc=$rc5 elapsed=${ELAPSED5}s" "stdout=$out5"
+  fail "5 -A -X -R <rec> -P <prog> -l <label>" "rc=$rc5" "stdout=$out5"
 fi
 
 # --- 6/7. sleeping child: exit code + JSON captured, and the live snapshot pid is real --------
