@@ -1,3 +1,9 @@
+---
+decision: it saves an idea-bank doc and routes its clusters (Step 5)
+reach:
+  - companion: idea_brainstorm
+---
+
 # Step 5: Save the idea-bank doc
 
 **[Shared]** Path tiebreaker, folder-per-topic, frontmatter — [`common.md §5`](../../_brainstorm_shared/common.md); spawn-placement for arch sessions — §5.1.

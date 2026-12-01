@@ -2,7 +2,8 @@
 """
 Hook: PreToolUse on Bash|PowerShell -- a wide test run starts only in a `gate` job.
 
-Class: process guard, blocking from its first commit (the plan's A1/A2). The instruction it backs is
+Class: process guard, blocking from its first commit because the owner asked for a blocking guard after two
+text fixes failed. The instruction it backs is
 `orchestration` §4 and `guards/author.md`: a job runs the checks its rails name, and a wider run is
 the gate kind's. Weakness compensated: writer jobs looping the whole regression gate or an entire
 spec suite for a one-line fix, which text fixes for the same choice did not stop.

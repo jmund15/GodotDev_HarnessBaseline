@@ -103,9 +103,11 @@ TOP_SHARE = 0.05
 MIN_REPEAT_FIXES = 2  # counted fixes that make a file a repeat: the floor for listing it and for the edit notice
 DEFAULT_WINDOW_DAYS = 30  # the fix window the census, the edit notice and the lens briefs count over
 HARNESS_ROOTS = (".claude", "template/.claude")
+# The GitHub workflows are runtime, and the set is the tracked files under this directory, never a hand list:
+# a workflow added after the list was written (main_check_full) would otherwise lose its fixes.
+RUNTIME_WORKFLOW_DIR = ".github/workflows"
 RUNTIME_OUTSIDE_HARNESS_ROOTS = frozenset({
     ".github/ruleset-main.json",
-    *(f".github/workflows/{name}.yml" for name in ("baseline", "census", "land", "land-retry", "main_check")),
     "bootstrap.sh", "publish.sh", "baseline.manifest.json", "tools/audit_baseline.py", "tools/gen_manifest.py",
     "tools/identity_digests.json", "tools/layer_entries.json",
 })
@@ -117,12 +119,14 @@ NON_RUNTIME_DIRS = frozenset({"logs", "plans", "records", "scratch", "sessions",
 RUNTIME_ROOT_FILE = re.compile(r"(?:CLAUDE(?:\.[^/]+)?\.md|settings(?:\.[^/]+)?\.json|"
                                r"cloud-setup\.sh|gitignore\.harness|searchignore\.harness|prototype_registry\.md|"
                                r"harness-goal\.md|baseline\.lock\.json|index_composition_baseline\.json)")
-HISTORY_PATHS = (*HARNESS_ROOTS, *sorted(RUNTIME_OUTSIDE_HARNESS_ROOTS))
+HISTORY_PATHS = (*HARNESS_ROOTS, RUNTIME_WORKFLOW_DIR, *sorted(RUNTIME_OUTSIDE_HARNESS_ROOTS))
 
 
 def runtime_harness_path(path: str) -> bool:
     """Whether this repo-relative path belongs to the authored runtime, not its records or proofs."""
     if path in RUNTIME_OUTSIDE_HARNESS_ROOTS:
+        return True
+    if path.startswith(RUNTIME_WORKFLOW_DIR + "/") and path.endswith(".yml"):
         return True
     for root in HARNESS_ROOTS:
         if path.startswith(root + "/"):

@@ -134,6 +134,8 @@ def cut_commit(repo, transcript, relpath, date=INSIDE, trailer=None):
 
 def _seed_session(repo):
     git(repo, "init", "-q")
+    write(Path(repo) / ".gitignore", "logs/\n")
+    git(repo, "add", "--", ".gitignore", date=OUTSIDE)
     commit(repo, "README.md", date=OUTSIDE)
     lines = [json.dumps({"type": "user", "timestamp": WINDOW[0], "message": {"content": "go"}}),
              json.dumps({"type": "assistant", "timestamp": WINDOW[1], "message": {"content": []}})]
@@ -386,13 +388,24 @@ class PredicateTests(unittest.TestCase):
         digest(self.repo, files_modified_counts={str(self.repo / "Wizard" / "A.cs"): 2})
         self.assertIs(run("regression_gate", self.repo, tr)["value"], True)
         digest(self.repo, files_modified_counts={str(self.repo / "Wizard" / "a.tscn"): 2})
-        self.assertIs(run("regression_gate", self.repo, tr)["value"], False)
+        self.assertIs(run("regression_gate", self.repo, tr)["value"], True)
         digest(self.repo, files_modified_counts={str(self.repo / "src" / "App.tsx"): 1})
         self.assertIs(run("regression_gate", self.repo, tr)["value"], True)
         digest(self.repo, files_modified_counts={str(self.repo / ".claude" / "tools" / "t.py"): 1})
         self.assertIs(run("regression_gate", self.repo, tr)["value"], False)
         (self.repo / "logs" / f"session_digest_{SID[:8]}.json").unlink()
         self.assertIsNone(run("regression_gate", self.repo, tr)["value"])
+
+    def test_regression_gate_owes_every_path_the_main_check_gates(self):
+        """`main_check.paths_owe_gate` owns the set: a data file, a project file and a root script owe the gate,
+        and the harness, Markdown and `.github/` stay outside it."""
+        tr = session_repo(self.repo)
+        for rel, owed in (("Wizard/a.tres", True), ("Game.csproj", True), ("tools/build.ps1", True),
+                          ("data/levels.json", True), ("notes.md", False), (".github/workflows/x.yml", False),
+                          (".claude/plans/p.md", False)):
+            with self.subTest(rel=rel):
+                digest(self.repo, files_modified_counts={str(self.repo / rel): 1})
+                self.assertIs(run("regression_gate", self.repo, tr)["value"], owed)
 
     def test_roadmap_predicates_true_false_null(self):
         plans = self.repo / ".claude" / "plans"
@@ -537,6 +550,7 @@ class SessionChangeTests(unittest.TestCase):
         repo = self.repo
         init_repo(repo)
         tr = transcript(repo, {"command": "ls"})
+        write(repo / ".gitignore", "logs/\ntranscript/\n")
         write(repo / "Wizard" / "First.cs", "x")
         git(repo, "add", "-A")
         printed = git_out(repo, "commit", "-m", "first")
@@ -561,7 +575,7 @@ class SessionChangeTests(unittest.TestCase):
         append_shell_result(tr, "[main 0123456789abcdef0123456789abcdef01234567] gone\n")
         row = run("regression_gate", self.repo, tr)
         self.assertIs(row["value"], False)
-        self.assertEqual(row["basis"], {"code_files": 0, "sample": [], "identity": "transcript", "commits": 0,
+        self.assertEqual(row["basis"], {"owing_files": 0, "sample": [], "identity": "transcript", "commits": 0,
                                         "missing_commits": 1, "commit_invocations": 1, "unmatched_invocations": 0,
                                         "uncommitted_named": 0})
 

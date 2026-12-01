@@ -1,7 +1,7 @@
 """Proof for the reach observer (`hooks/reach_observer.py`): one silent PreToolUse member per committing-call family
 logs which declared units were in context, and never adds text or a deny.
 
-The Edit-first case drives the real entries by subprocess against a planted checkout: a skill load, the
+The Edit-first case spawns the real entries against a planted checkout: a skill load, the
 SessionStart(compact) rail, a transcript the way the client writes it after a compaction, then a harness `Edit`
 through `pre_edit_dispatch.py`. The client is the stubbed boundary; its first live crossing is the class-reference
 slice's run.
@@ -10,41 +10,34 @@ slice's run.
 """
 import json
 import os
-import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _reach_plant import HOOKS, IQ_UNIT, Plant  # noqa: E402
+from _reach_plant import IQ_UNIT, RULE, Plant, post_launch_workflow, rule_edit  # noqa: E402
 
 ORCH_ROWS = ".claude/skills/orchestration/reference/rows.md"
 
 IQ_HOOKS = ".claude/skills/instruction_quality/reference/hooks.md"
-RULE = ".claude/rules/planted_rule.md"
 START = "SessionStart"
 
 
-def _edit(plant, **extra):
-    return plant.payload("Edit", {"file_path": plant.path(RULE), "old_string": "Text.", "new_string": "More."}, **extra)
-
-
-def _compact(plant):
+def _compact(plant, spawn=False):
     start = {"hook_event_name": START, "source": "compact", "session_id": plant.sid, "cwd": plant.root}
-    done = subprocess.run([sys.executable, os.path.join(HOOKS, "subagent_compaction_rail.py")], env=plant.env(),
-                          input=json.dumps(start), capture_output=True, text=True, timeout=60, encoding="utf-8")
-    assert done.returncode == 0, done.stderr
-    return done.stdout
+    code, stdout, err = plant.run_hook_text("subagent_compaction_rail.py", start, spawn)
+    assert code == 0, err
+    return stdout
 
 
-def _loaded(plant):
+def _loaded(plant, spawn=False):
     """A window holding the instruction_quality skill (the edit gate's requirement) and its delivered companion."""
-    code, out, err = plant.run_hook("skill_load_marker.py", plant.skill_call("instruction_quality"))
+    code, out, err = plant.run_hook("skill_load_marker.py", plant.skill_call("instruction_quality"), spawn)
     assert code == 0 and IQ_UNIT in out.get("additionalContext", ""), (out, err)
 
 
 def test_an_edit_after_the_delivery_logs_in_context_true_and_adds_no_text():
     plant = Plant()
     _loaded(plant)
-    code, out, err = plant.run_hook("pre_edit_dispatch.py", _edit(plant))
+    code, out, err = plant.run_hook("pre_edit_dispatch.py", rule_edit(plant))
     assert code == 0, err
     assert "permissionDecision" not in out, "the observer never denies"
     assert IQ_UNIT not in json.dumps(out), "and never re-delivers"
@@ -62,7 +55,7 @@ def test_an_edit_with_the_skill_in_context_and_no_delivery_logs_false_and_still_
     import _compaction_record
     _hook_state.mark_skill_in_context(plant.sid, "instruction_quality", "",
                                       digest=_compaction_record.skill_file_digest("instruction_quality", plant.root))
-    code, out, err = plant.run_hook("pre_edit_dispatch.py", _edit(plant))
+    code, out, err = plant.run_hook("pre_edit_dispatch.py", rule_edit(plant))
     assert code == 0 and "permissionDecision" not in out, (out, err)
     rows = plant.log_rows()
     assert [u["in_context"] for u in rows[0]["units"]] == [False], rows
@@ -76,16 +69,16 @@ def test_a_delivery_written_after_the_edit_leaves_that_edits_row_false():
     import _compaction_record
     _hook_state.mark_skill_in_context(plant.sid, "instruction_quality", "",
                                       digest=_compaction_record.skill_file_digest("instruction_quality", plant.root))
-    plant.run_hook("pre_edit_dispatch.py", _edit(plant))
+    plant.run_hook("pre_edit_dispatch.py", rule_edit(plant))
     plant.run_hook("skill_load_marker.py", plant.skill_call("instruction_quality"))
-    plant.run_hook("pre_edit_dispatch.py", _edit(plant))
+    plant.run_hook("pre_edit_dispatch.py", rule_edit(plant))
     rows = plant.log_rows()
     assert [r["units"][0]["in_context"] for r in rows] == [False, True], "a late delivery is a miss for the call it trailed"
 
 
 def test_a_denied_edit_is_not_logged_as_committing():
     plant = Plant()
-    code, out, err = plant.run_hook("pre_edit_dispatch.py", _edit(plant))
+    code, out, err = plant.run_hook("pre_edit_dispatch.py", rule_edit(plant))
     assert code == 0 and out.get("permissionDecision") == "deny", (out, err)
     assert plant.log_rows() == [], "the gate denied: the call never committed"
 
@@ -101,11 +94,11 @@ def test_an_edit_outside_the_harness_logs_nothing():
 
 def test_the_first_edit_after_a_compaction_finds_the_companion_re_injected_before_it():
     plant = Plant()
-    _loaded(plant)
-    emitted = _compact(plant)
+    _loaded(plant, spawn=True)
+    emitted = _compact(plant, spawn=True)
     assert IQ_UNIT in emitted, "the rail re-injects before any tool call of the new window"
     transcript = plant.transcript_after_compaction(["instruction_quality"])
-    code, out, err = plant.run_hook("pre_edit_dispatch.py", _edit(plant, transcript_path=transcript))
+    code, out, err = plant.run_hook("pre_edit_dispatch.py", rule_edit(plant, transcript_path=transcript), spawn=True)
     assert code == 0 and out.get("permissionDecision") != "deny", (out, err)
     rows = plant.log_rows()
     assert len(rows) == 1 and [(u["path"], u["in_context"]) for u in rows[0]["units"]] == [(IQ_HOOKS, True)], rows
@@ -118,7 +111,7 @@ def test_without_the_rail_the_first_edit_after_a_compaction_is_a_miss():
     import _hook_state
     _hook_state.clear_compaction_keys(plant.sid)  # a compaction no rail re-injected for
     transcript = plant.transcript_after_compaction(["instruction_quality"])
-    code, out, err = plant.run_hook("pre_edit_dispatch.py", _edit(plant, transcript_path=transcript))
+    code, out, err = plant.run_hook("pre_edit_dispatch.py", rule_edit(plant, transcript_path=transcript))
     assert code == 0 and out.get("permissionDecision") != "deny", (out, err)
     assert [u["in_context"] for u in plant.log_rows()[0]["units"]] == [False]
 
@@ -126,9 +119,9 @@ def test_without_the_rail_the_first_edit_after_a_compaction_is_a_miss():
 def test_the_window_id_is_the_compaction_stamp_no_second_marker():
     plant = Plant()
     _loaded(plant)
-    plant.run_hook("pre_edit_dispatch.py", _edit(plant))
+    plant.run_hook("pre_edit_dispatch.py", rule_edit(plant))
     _compact(plant)
-    plant.run_hook("pre_edit_dispatch.py", _edit(plant, transcript_path=plant.transcript_after_compaction(["instruction_quality"])))
+    plant.run_hook("pre_edit_dispatch.py", rule_edit(plant, transcript_path=plant.transcript_after_compaction(["instruction_quality"])))
     first, second = plant.log_rows()
     assert first["window"] != second["window"], (first["window"], second["window"])
     plant.use()
@@ -195,7 +188,7 @@ def test_a_launch_row_lists_the_artifact_keys_its_named_files_carry_and_their_un
     assert not any(u["in_context"] for u in row["units"]), row
     plain = _reach.observe("launch", plant.payload("Workflow", {"script": "x", "args": {"jobsFile": ".claude/scratch/plain.json"}}))
     assert plain["keys"] == [["companion", "orchestration"]] and [u["path"] for u in plain["units"]] == [ORCH_ROWS], plain
-    edit = _reach.observe("harness-edit", _edit(plant))
+    edit = _reach.observe("harness-edit", rule_edit(plant))
     assert ["artifact", "rows"] not in edit["keys"], "only a launch names artifacts"
 
 
@@ -260,39 +253,6 @@ def test_the_workflow_dispatcher_runs_the_observer_only_when_no_member_denied():
     assert code == 0 and out == "" and [r["family"] for r in plant.log_rows()] == ["launch"], (out, plant.log_rows())
 
 
-def _marker_files(plant):
-    found = []
-    for base, _dirs, names in os.walk(plant.root):
-        found += [os.path.join(base, n) for n in names if n == "workflow.results.json"]
-    return found
-
-
-def _launch(plant, args, deny=False, **extra):
-    """One Workflow launch through the real dispatcher with the observer as its last member."""
-    import pre_workflow_dispatch as pwd
-    import reach_observer
-
-    class Deny:
-        __name__, __file__ = "deny_stub", "deny_stub.py"
-
-        def main(self):
-            sys.stdin.read()
-            sys.stdout.write(json.dumps({"hookSpecificOutput": {
-                "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "no"}}))
-            return 0
-
-    members = ((Deny(), ()), (reach_observer, ())) if deny else ((reach_observer, ()),)
-    return pwd.dispatch(json.dumps(plant.payload("Workflow", {"scriptPath": ".claude/workflows/dispatch.js",
-                                                              "args": args}, **extra)), members)
-
-
-def _post_launch(plant, args, **extra):
-    """One Workflow PostToolUse through the real post dispatcher, whose artifact reader writes the results marker."""
-    import post_edit_dispatch
-    payload = plant.payload("Workflow", {"scriptPath": ".claude/workflows/dispatch.js", "args": args}, **extra)
-    return post_edit_dispatch.dispatch(payload, chain=(("task_brief_facts", "emitter"),))
-
-
 def test_a_workflow_launch_marks_the_deliverables_its_run_will_spill():
     plant = Plant()
     plant.use()
@@ -303,7 +263,7 @@ def test_a_workflow_launch_marks_the_deliverables_its_run_will_spill():
         {"label": "scout one", "kind": "scout"}, {"label": "author", "kind": "author"}], "spillDir": spill}))
     os.makedirs(spill)
     plant.write(".claude/scratch/run1/out/context.md", "a brief")
-    code, _out, _err = _post_launch(plant, {"jobsFile": ".claude/scratch/run1/native.args.json"})
+    code, _out, _err = post_launch_workflow(plant, {"jobsFile": ".claude/scratch/run1/native.args.json"})
     assert code == 0
     kind = lambda name: " ".join(_reach.read_artifact_kinds(spill + "/" + name))  # noqa: E731
     assert kind("scout_one.md") == "workflow-result" and kind("author.md") == "workflow-result"
@@ -315,11 +275,11 @@ def test_a_launch_with_inline_args_and_a_relative_spill_dir_marks_the_run_under_
     plant = Plant()
     plant.use()
     import _reach
-    _post_launch(plant, {"jobs": [{"label": "solo", "kind": "scout"}], "spillDir": ".claude/scratch/run2/spill",
+    post_launch_workflow(plant, {"jobs": [{"label": "solo", "kind": "scout"}], "spillDir": ".claude/scratch/run2/spill",
                     "__repoRoot": plant.root})
     assert " ".join(_reach.read_artifact_kinds(plant.path(".claude/scratch/run2/spill/solo.md"))) == "workflow-result"
     assert " ".join(_reach.read_artifact_kinds(plant.path(".claude/scratch/run2/spill/other.md"))) == ""
-    _post_launch(plant, {"jobs": [{"label": "second", "kind": "scout"}], "spillDir": ".claude/scratch/run2/spill",
+    post_launch_workflow(plant, {"jobs": [{"label": "second", "kind": "scout"}], "spillDir": ".claude/scratch/run2/spill",
                     "__repoRoot": plant.root})
     assert " ".join(_reach.read_artifact_kinds(plant.path(".claude/scratch/run2/spill/solo.md"))) == "workflow-result",         "a second launch into the folder adds its labels and keeps the first's"
     assert " ".join(_reach.read_artifact_kinds(plant.path(".claude/scratch/run2/spill/second.md"))) == "workflow-result"
@@ -338,9 +298,9 @@ def test_a_fault_in_observe_is_returned_as_data_and_the_dispatchers_join_tells_i
 
     _reach.observe = broken
     try:
-        first = reach_observer.process(_edit(plant))
+        first = reach_observer.process(rule_edit(plant))
         assert "planted observer fault" in first["fault"] and "deny" not in first and "context" not in first, first
-        told = [pre_edit_dispatch.dispatch(_edit(plant), chain=(("reach_observer", "advisory"),))[1] for _ in range(2)]
+        told = [pre_edit_dispatch.dispatch(rule_edit(plant), chain=(("reach_observer", "advisory"),))[1] for _ in range(2)]
     finally:
         _reach.observe = saved
     assert "planted observer fault" in told[0] and told[1] == "", "one note per window, told by the join"
@@ -348,9 +308,10 @@ def test_a_fault_in_observe_is_returned_as_data_and_the_dispatchers_join_tells_i
 
 def test_the_observer_entry_runs_standalone_and_prints_nothing_for_an_unwatched_call():
     plant = Plant()
-    code, out, err = plant.run_hook("reach_observer.py", plant.payload("Read", {"file_path": plant.path(RULE)}))
+    code, out, err = plant.run_hook("reach_observer.py", plant.payload("Read", {"file_path": plant.path(RULE)}),
+                                    spawn=True)
     assert code == 0 and out == {} and err == "", (out, err)
-    code, out, err = plant.run_hook("reach_observer.py", _edit(plant))
+    code, out, err = plant.run_hook("reach_observer.py", rule_edit(plant))
     assert code == 0 and out == {} and [r["family"] for r in plant.log_rows()] == ["harness-edit"], (out, err)
 
 

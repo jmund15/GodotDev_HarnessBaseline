@@ -16,6 +16,11 @@ try {
 } catch (e) {
   return { error: 'dispatch: args must be JSON-serializable {jobs: [{label, promptPath, model, effort}, ...]}. Received a non-JSON string. ' + ((e && e.message) || '') }
 }
+// ENGINE-BLOCK-BEGIN findingsPathOf
+function findingsPathOf(promptPath) {
+  return String(promptPath).replace(/\.[^./\\]+$/, '.findings.jsonl')
+}
+// ENGINE-BLOCK-END findingsPathOf
 // EVIDENCE-SSOT-BEGIN
 const EVIDENCE_SCHEMA = {
   "description": "The evidence contract's machine twin (reference/evidence_contract.md owns the semantics; tools/verify_claims.py is the one executable implementation). A claim's `evidence` is a list of items, each exactly one of four kinds, one item per source: never several sources joined in one string, never a re-rendered structure, never a `memory:` prefix. Every key here is a standard JSON Schema keyword, so the CLI's strict validator accepts it.",
@@ -134,7 +139,7 @@ const EFF = (e) => e
 const VALID_MODELS = transport.ids
 // Undefined when the transport declares no effort vocabulary: effort is then not a required pin.
 const VALID_EFFORTS = transport.efforts
-// KIND PROFILES. Each job names a `kind` (scout|reviewer|author|judge|gate); hooks/workflow_provider_guard.py
+// KIND PROFILES. Each job names a `kind`; hooks/workflow_provider_guard.py
 // resolves that row of guards/tool_profiles.json into args.__toolProfiles[label]: agentType, tier, guard,
 // built-ins. A Workflow script cannot read the table, and no tool set is inferred from a brief or a type name.
 // A native child INHERITS the session's MCP set, so the recorded entry says `effectiveMcp` from the agent file.
@@ -176,7 +181,7 @@ if (retired.length > 0) {
 const bad = jobs.filter(j => !j || !j.label || !j.promptPath || !kindOk(j))
 if (jobs.length === 0 || bad.length > 0) {
   return {
-    error: 'Every job needs {label, promptPath, model, effort, kind} with ' + pinVocab + ' and kind in [scout|reviewer|author|judge|gate], resolved by the guard into args.__toolProfiles. State kind, never omit it: a job that writes is an author, and no tool set is inferred. Write each prompt to a scratchpad file and pass its path — never inline large prompts into args (gotcha_workflow_args_generation_fidelity).',
+    error: 'Every job needs {label, promptPath, model, effort, kind} with ' + pinVocab + ' and kind naming a row of guards/tool_profiles.json, resolved by the guard into args.__toolProfiles. State kind, never omit it: a job that writes is an author, and no tool set is inferred. Write each prompt to a scratchpad file and pass its path — never inline large prompts into args (gotcha_workflow_args_generation_fidelity).',
     badJobs: bad.map(j => (j && j.label) || '(unlabeled)'),
   }
 }
@@ -443,7 +448,7 @@ let noReturn = null
 if (NO_RETURN.length > 0) {
   // A review seat records each finding beside its brief (tools/seat_findings.py), so a failed return keeps them.
   const route = NO_RETURN_JOBS.map(j => j.label + ' -> ' + (spills(j) ? spillPath(j.label) + ' else ' : '')
-    + (j.schema && j.promptPath ? String(j.promptPath).replace(/\.[^./\\]+$/, '.findings.jsonl') + ' (its recorded findings; `--review-close` reads them) else ' : '')
+    + (j.schema && j.promptPath ? findingsPathOf(j.promptPath) + ' (its recorded findings; `--review-close` reads them) else ' : '')
     + '/salvage_fanout <transcriptDir> ' + j.label).join('; ')
   log('NO-RETURN ' + NO_RETURN.join(', ') + ' — recover before re-dispatching: ' + route)
   noReturn = { labels: NO_RETURN, recover: route }

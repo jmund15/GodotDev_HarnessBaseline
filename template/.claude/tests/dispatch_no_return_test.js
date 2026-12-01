@@ -7,7 +7,11 @@ const SRC = path.join(__dirname, '..', 'workflows', 'dispatch.js')
 const src = fs.readFileSync(SRC, 'utf8')
 const a = src.indexOf('const out = Object.fromEntries(results.filter(Boolean))')
 if (a < 0) { console.error('CANNOT RUN: the return-assembly block was not found in dispatch.js'); process.exit(2) }
-const block = src.slice(a)
+// The recovery route calls the shared findingsPathOf helper, declared above the slice; take its real fenced text.
+const helperBegin = src.indexOf('// ENGINE-BLOCK-BEGIN findingsPathOf')
+const helperEnd = src.indexOf('// ENGINE-BLOCK-END findingsPathOf')
+const helper = helperBegin >= 0 && helperEnd > helperBegin ? src.slice(helperBegin, helperEnd) + '\n' : ''
+const block = helper + src.slice(a)
 
 let pass = 0, fail = 0
 const ck = (n, c, d) => { if (c) { console.log('  PASS  ' + n); pass++ } else { console.log('  FAIL  ' + n + (d ? '\n        ' + d : '')); fail++ } }

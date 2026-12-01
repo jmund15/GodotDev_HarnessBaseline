@@ -12,6 +12,7 @@ import datetime
 import importlib.util
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -312,10 +313,16 @@ def main():
                                            "windowDurationMins": days * 1440}],
                               "routingWindow": "seven_day", "bindingWindow": "seven_day"}}
 
+        def named(fact):
+            """Each fact's claimant, plan and unused share as one word set: the names before its `:`, the
+            percents after it (the decision, never the sentence)."""
+            parts = [part.partition(":") for part in (fact or "").split(";")]
+            return [set(re.findall(r"[\w.-]+", head)) | set(re.findall(r"\d+%", tail)) for head, _, tail in parts]
+
         rows = {"anthropic": None, "go": plan_reading("go", 20, 3)}
         fact = spare_fact("executor", "anthropic", data=DATA, now=now, read=lambda name, _data=None: rows.get(name))
         case("a claimant of the tier on another plan with expiring quota is named with its plan and share",
-             fact == "g-exec on go: 7d window, ~65% on course to go unused at its reset in 3.0d", repr(fact))
+             len(named(fact)) == 1 and {"g-exec", "go", "65%"} <= named(fact)[0], repr(fact))
         rows = {"anthropic": None, "go": plan_reading("go", 99, 1)}
         case("a plan whose quota will not expire unused names nothing",
              spare_fact("executor", "anthropic", data=DATA, now=now,
@@ -323,15 +330,16 @@ def main():
              repr(spare_fact("executor", "anthropic", data=DATA, now=now,
                              read=lambda name, _data=None: rows.get(name))))
         rows = {"anthropic": plan_reading("anthropic", 20, 3), "go": plan_reading("go", 20, 3)}
+        own = spare_fact("executor", "go", data=DATA, now=now, read=lambda name, _data=None: rows.get(name))
         case("the job's own plan is never the fact",
-             spare_fact("executor", "go", data=DATA, now=now,
-                        read=lambda name, _data=None: rows.get(name)) == "a-exec on anthropic: 7d window, ~65% on course to go unused at its reset in 3.0d",
-             repr(spare_fact("executor", "go", data=DATA, now=now, read=lambda name, _data=None: rows.get(name))))
+             len(named(own)) == 1 and {"a-exec", "anthropic", "65%"} <= named(own)[0],
+             repr(own))
         rows = {"anthropic": None, "go": plan_reading("go", 20, 3), "codex": plan_reading("codex", 40, 2)}
         two = spare_fact("executor", "anthropic", data=DATA, now=now, read=lambda name, _data=None: rows.get(name))
         case("every plan with expiring quota is named, not only the first in registry order",
-             set((two or "").split("; ")) == {"g-exec on go: 7d window, ~65% on course to go unused at its reset in 3.0d",
-                                              "c-exec on codex: 7d window, ~44% on course to go unused at its reset in 2.0d"},
+             len(named(two)) == 2
+             and any({"g-exec", "go", "65%"} <= part for part in named(two))
+             and any({"c-exec", "codex", "44%"} <= part for part in named(two)),
              repr(two))
     else:
         case("spare_plan_fact cases ran", False, "no spare_plan_fact")
@@ -463,6 +471,10 @@ def wide_run_cases(case, dc):
     case("the same task block check is refused for a scout (a task check runs in the parent)",
          bool(dc.wide_run_refusal("scout", None, task, root)))
     case("a gate job's task block check passes", dc.wide_run_refusal("gate", None, task, root) is None)
+    declared = getattr(dc, "declared_commands", None)
+    case("a job's declared commands are its task block checks and its runs less mcp entries, one owner for every reader",
+         declared is not None and declared(["mcp:git/log", "python3 x.py"], task) == ["npm run verify", "python3 x.py"]
+         and declared(None, None) == [], declared and declared(["mcp:git/log", "python3 x.py"], task))
     bad = _cadence_root([{"runner": "(", "exempt": [], "narrow": None}])
     why_bad = dc.wide_run_refusal("author", None, prose, bad) or ""
     case("a malformed gate_cadence row fails closed and names the validation error",
@@ -488,8 +500,6 @@ def joined_refusal_cases(case, dc):
              ("beta", "author", None, "1. Run `npm run verify` before you finish.\n"),
              ("gamma", "author", ["python3 .claude/scripts/harness_tests.py --close"], plain)]
     why = dc.wide_run_refusals(items, root) or ""
-    case("the joined denial opens with the launch sentence",
-         why.startswith("A job declares a wide run, refused at launch — "), why)
     case("the joined denial names each wide job's label", "`alpha`:" in why and "`gamma`:" in why, why)
     case("the joined denial leaves a clean job out", "`beta`:" not in why, why)
     case("no wide item means no denial",

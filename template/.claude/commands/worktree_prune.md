@@ -61,7 +61,7 @@ The report is done when the table prints. With no worktree under `.claude/worktr
 
 `git worktree remove` refuses any worktree carrying a submodule; `orchestration` reference `worktrees.md` owns the removal recipe for those and the delete guard's rules.
 
-Ask the owner one question naming each worktree to remove; `CLAUDE.core.md` §Shell Discipline owns what the delete guard then accepts. Armed `/overnight` is the exception: `commands/overnight.md` §Step 2 decides it. This command's own output is not the confirmation.
+Ask the owner one question naming each worktree to remove; `orchestration` reference `worktrees.md` owns the removal recipe and what the delete guard accepts. Armed `/overnight` is the exception: `commands/overnight.md` §Step 2 decides it. This command's own output is not the confirmation.
 
 ## Don'ts
 

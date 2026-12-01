@@ -27,8 +27,6 @@ ALLOWED: dict[str, str] = {
     "merge_build_check": "splits the configured build command into argv to run it; it judges no tool call",
     "model_ladder_gate": "splits a Bash call at operators to find a dispatch launch (the sidecar dispatch gate)",
     "running_script_edit_guard": "splits process-table rows and their command lines; v2 migrated it (0c57747)",
-    "unbounded_scan_guard": "its volume and scope advisories read scan paths with shlex; its recursive-grep deny "
-                            "reads through the lexer",
 }
 OPERATORS = ("&&", "|", ";")
 

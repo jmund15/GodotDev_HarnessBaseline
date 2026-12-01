@@ -661,11 +661,12 @@ def test_a_prepare_run_after_a_cd_resolves_its_spec_from_that_directory(tmp_path
         assert denied and "DOCTRINE-UNMET" in denied, (launch, denied)
 
 
-def test_a_call_that_launches_nothing_loads_no_launcher_parser(tmp_path, monkeypatch):
-    """Every Bash call runs this hook, so a command naming no launch must not import the launcher parser that
-    resolves a `cd` before a launch (`orchestration_metrics`, about 85 ms): only a launch needs it."""
-    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
-    monkeypatch.setenv("HARNESS_HOOK_STATE_DIR", str(tmp_path / "state"))
+def test_a_launch_resolves_its_directory_without_the_metrics_tool(tmp_path, monkeypatch):
+    """Where a launch runs is read by the shell walk the floors read (`_shell_walk`), never by a second walker in
+    `orchestration_metrics`, so this hook and the floors cannot read two directories for one command."""
+    _doctrine_planted(monkeypatch, tmp_path)
+    seat = tmp_path / "seat"
+    seat.mkdir()
     popped = sys.modules.pop("orchestration_metrics", None)
     attempted = []
 
@@ -678,8 +679,10 @@ def test_a_call_that_launches_nothing_loads_no_launcher_parser(tmp_path, monkeyp
     finder = Finder()
     sys.meta_path.insert(0, finder)
     try:
-        assert _deny_reason({"tool_name": "Bash", "session_id": "noimport1", "cwd": str(tmp_path),
-                             "tool_input": {"command": "echo hi"}}) is None
+        for n, command in enumerate(("echo hi", "cd %s && python3 .claude/tools/sidecar_fanout.py jobs.json --detach"
+                                     % seat.as_posix())):
+            _deny_reason({"tool_name": "Bash", "session_id": "noimport%d" % n, "cwd": str(tmp_path),
+                          "tool_input": {"command": command}})
     finally:
         sys.meta_path.remove(finder)
         if popped is not None:
@@ -687,23 +690,36 @@ def test_a_call_that_launches_nothing_loads_no_launcher_parser(tmp_path, monkeyp
     assert attempted == []
 
 
+def test_a_fanout_in_a_branch_after_a_cd_reads_its_jobs_file_from_that_directory(tmp_path, monkeypatch):
+    """`if cd <dir>; then <launch>; fi` runs the launch in `<dir>` when the `cd` succeeds, so the jobs file the
+    check reads is that directory's; read from the call's cwd it is missing and the launch passes unchecked."""
+    _doctrine_planted(monkeypatch, tmp_path)
+    seat = tmp_path / "seat"
+    seat.mkdir()
+    (seat / "jobs.json").write_text('{"jobs": []}', encoding="utf-8")
+    command = "if cd %s; then python3 .claude/tools/sidecar_fanout.py jobs.json --detach; fi" % seat.as_posix()
+    denied = _deny_reason({"tool_name": "Bash", "session_id": "ifcd0001", "cwd": str(tmp_path),
+                           "tool_input": {"command": command}})
+    assert denied and "DOCTRINE-UNMET" in denied, denied
+
+
 def test_a_launch_whose_directory_cannot_be_resolved_is_denied(tmp_path, monkeypatch):
-    """A launcher parser that cannot load must not read as `nothing to check`: with no cwd, a relative `--spec`
+    """A shell walk that cannot load must not read as `nothing to check`: with no cwd, a relative `--spec`
     misses its jobs and the launch goes ungated. The launch is denied, naming the module to repair."""
     _doctrine_planted(monkeypatch, tmp_path)
     (tmp_path / "spec.json").write_text('{"mode": "plan-check", "prefix": "pc"}', encoding="utf-8")
-    kept = sys.modules.get("orchestration_metrics", "absent")
-    sys.modules["orchestration_metrics"] = None
+    kept = sys.modules.get("_shell_walk", "absent")
+    sys.modules["_shell_walk"] = None
     try:
         reason = _deny_reason({
             "tool_name": "Bash", "session_id": "broken01", "cwd": str(tmp_path),
             "tool_input": {"command": "python3 .claude/tools/lens_briefs.py prepare --spec spec.json --out out"}})
     finally:
         if kept == "absent":
-            sys.modules.pop("orchestration_metrics", None)
+            sys.modules.pop("_shell_walk", None)
         else:
-            sys.modules["orchestration_metrics"] = kept
-    assert reason and "orchestration_metrics" in reason, reason
+            sys.modules["_shell_walk"] = kept
+    assert reason and "_shell_walk" in reason, reason
 
 
 def test_a_fanout_drivers_child_launch_skips_the_doctrine_only_for_a_recorded_admission(tmp_path, monkeypatch, capsys):

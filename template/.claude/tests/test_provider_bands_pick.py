@@ -399,7 +399,7 @@ def main():
          and round(sec.get("room") or 0, 2) == 1.13, repr(got))
     case("the weekly room stays the plan's room, so the ahead-of-pace share still reads the weekly window",
          round(sec.get("room") or 0, 2) == 1.13, repr(sec))
-    case("the pick's reason names the binding window",
+    case("the pick's reason still shows the 5-hour window's figures, though it no longer binds",
          "5h 17% left, 46% to go" in (got.get("reason") or ""), got.get("reason"))
     full = {"secondary": with_short(reading("secondary", 32, 0.6), 100, 0.3),
             "codex": reading("codex", 90, 0.59)}

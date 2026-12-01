@@ -161,16 +161,20 @@ check, as above.
   over the range's proofs (`pytest -n` at the width `main_check.close_workers` sets, then the selected `proof_serial`
   proofs alone; no retry, no bisect, so a red row names no culprit commit). `harness_tests.range_selection` picks them:
   the proofs `--proofs-for` binds to the changed paths, every proof with no recorded read when a code module changed,
-  and each proof with an open row. It runs `.claude/tests` whole instead when a changed path is a hub (a `RUNNER_PATHS`
-  entry, or reached by `RANGE_HUB_SHARE` of the battery through the binding or a recorded read), when a changed code
+  and each proof with an open row. It runs `.claude/tests` whole instead when a changed path is a hub (a module the
+  controller imports, derived from its import closure, or reached by `RANGE_HUB_SHARE` of the battery through the
+  binding or a recorded read), when a changed code
   module binds no proof, when the pass store holds no recorded read, or on a dispatched run, because a selection that
   cannot name a path's readers must widen rather than skip them. The range also owes the gate that `adaptation.json`
   `gate_cadence.main` declares (`tools/gate_cadence.py` owns its shape: exit 0 passes, exit 1 names each failed test as
   a `FAILED_TEST=<id>` line) when it changes a non-harness path; a project that declares none runs the close alone.
-- **A nightly full pass proves what no range selects.** `main_check_full.yml` (`main_check.py close --full`) runs
-  `.claude/tests` whole at the tip each night, runs no gate and never moves `checkedTo`, so a red that crosses two
-  ranges surfaces within a day rather than at its land. It skips a tip already proved in full, and `--status` names a
-  full pass that is missing, stopped or stale with commits past it.
+- **A nightly full pass proves what no range selects, and the range a replaced land run would have.** `main_check_full.yml`
+  (`main_check.py close --full`, then `gate`, then `finalize`) runs `.claude/tests` whole at the tip each night, so a red
+  that crosses two ranges surfaces within a day rather than at its land. Because a full pass selects every proof a range
+  pass would, a finished nightly moves `checkedTo` by a land's rule, running the range's owed gate first: the nightly
+  and a land share one concurrency group, and a land run the nightly replaced from the queue leaves nothing unproved.
+  It skips a tip already proved in full, and `--status` names a full pass that is missing, stopped or stale with
+  commits past it.
 - **A red is a row, never a failed land.** Each red is a row on the `main-check-state` branch (`main_check.py --rows`),
   naming the `range` or `full` pass that found it: it blocks no push, and later checks read it as pre-existing.
   `change_control` §A red on main owns who fixes it.

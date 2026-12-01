@@ -51,19 +51,23 @@ def ck(name, ok, detail=''):
         FAILS.append(name)
 
 
-def run(workdir, main, spill, tool, path, cwd=None, field='file_path', prompt=None):
+def run(workdir, main, spill, tool, path, cwd=None, field='file_path', prompt=None, writes=None):
     stdin = json.dumps({'cwd': str(cwd or workdir), 'hook_event_name': 'PreToolUse', 'tool_name': tool,
                         'tool_input': {field: str(path), 'content': 'x'}})
-    extra = [str(prompt)] if prompt else []
+    extra = [str(prompt) if prompt else ''] if prompt or writes else []
+    if writes:
+        extra.append(json.dumps(writes))
     r = subprocess.run([sys.executable, str(GUARD), str(workdir), str(main), str(spill)] + extra, input=stdin,
                        capture_output=True, text=True, encoding='utf-8', timeout=60)
     return r.returncode, r.stderr
 
 
-def run_bash(workdir, main, spill, command, cwd=None, prompt=None):
+def run_bash(workdir, main, spill, command, cwd=None, prompt=None, writes=None):
     stdin = json.dumps({'cwd': str(cwd or workdir), 'hook_event_name': 'PreToolUse', 'tool_name': 'Bash',
                         'tool_input': {'command': command}})
-    extra = [str(prompt)] if prompt else []
+    extra = [str(prompt) if prompt else ''] if prompt or writes else []
+    if writes:
+        extra.append(json.dumps(writes))
     r = subprocess.run([sys.executable, str(GUARD), str(workdir), str(main), str(spill)] + extra, input=stdin,
                        capture_output=True, text=True, encoding='utf-8', timeout=60)
     return r.returncode, r.stderr
@@ -253,6 +257,19 @@ def main():
         declared('deny the brief named by a path that climbs out of its folder', 2, 'Write',
                  spill / 'sub' / '..' / 'job_prompt.md', prompt=in_spill)
 
+        # A job's declared return path (its jobs-file `outFile`, handed on argv) is writable by that job.
+        returns = main_root / 'returns'
+        returns.mkdir()
+        ret = returns / 'job.return.md'
+        rc, err = run(work, main_root, spill, 'Write', ret, prompt=bare, writes=[ret.as_posix()])
+        ck('allow a Write to a job-declared return path', rc == 0, (rc, err))
+        rc, err = run(work, main_root, spill, 'Write', ret, prompt=bare)
+        ck('deny the same return path when the job declares none', rc == 2, (rc, err))
+        rc, err = run_bash(*a, 'echo x > %s' % ret.as_posix(), prompt=bare, writes=[ret.as_posix()])
+        ck('allow a Bash write to a job-declared return path', rc == 0, (rc, err))
+        rc, err = run(work, main_root, spill, 'Write', returns / 'other.md', prompt=bare, writes=[ret.as_posix()])
+        ck('deny a main path beside the declared return path', rc == 2, (rc, err))
+
     with tempfile.TemporaryDirectory() as tmp:
         repo, linked = Path(tmp, 'repo'), Path(tmp, 'linked')
         git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@t']
@@ -283,7 +300,8 @@ def main():
         brief = Path(tmp, 'the brief.md')
         brief.write_text('# b\n', encoding='utf-8')
         env = dict(os.environ, CLAUDE_DIR=CLAUDE.as_posix(), SC_WORKDIR=str(linked), SC_RECORD='', SC_PROGRESS='',
-                   PLANT_ROOT=bare_root(tmp), PLANT_PROMPT=str(brief))
+                   PLANT_ROOT=bare_root(tmp), PLANT_PROMPT=str(brief),
+                   SC_JOB_WRITES=json.dumps([str(Path(tmp, 'returns', 'job.return.md'))]))
         r = subprocess.run([bash_exe(), '-c', MERGE], capture_output=True, text=True, encoding='utf-8', env=env, timeout=60, cwd=str(linked))
     try:
         commands =[h['command'] for e in json.loads(r.stdout)['hooks']['PreToolUse'] for h in e['hooks']
@@ -295,6 +313,8 @@ def main():
        len(commands) == 1 and repo.as_posix() in commands[0].replace(chr(92), '/'), (commands, r.stderr[:200]))
     ck('merge hands the guard the job brief, whose writeSet it allows',
        len(commands) == 1 and brief.as_posix() in commands[0].replace(chr(92), '/'), (commands, r.stderr[:200]))
+    ck("merge hands the guard the job's declared writes",
+       len(commands) == 1 and 'job.return.md' in commands[0], (commands, r.stderr[:200]))
 
 
 main()

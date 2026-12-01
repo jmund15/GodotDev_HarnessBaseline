@@ -387,6 +387,12 @@ def _run(root):
                   om._launcher_calls(
                       "python3 .claude/tools/sidecar_fanout.py j.json 2>&1 --out-dir r")
                   == [("fanout", ["j.json", "--out-dir", "r"])]))
+    substitution_cwd = om._resolved_launcher_calls(
+        "cd night && P=$(cd repo && pwd) && python3 .claude/tools/sidecar_fanout.py jobs.json --detach",
+        "/start")[0]
+    cases.append(("a cd inside a command substitution stays out of the launch's directory",
+                  os.path.normcase(os.path.abspath(str(substitution_cwd)))
+                  == os.path.normcase(os.path.abspath("/start/night"))))
     cases.append(("direct launcher record is included", "direct" in labels))
     cases.append(("a -R path built from a leading cd and a shell variable resolves", "varpath" in labels))
     cases.append(("a glued -R<path> is read the way getopts reads it", "glued" in labels))

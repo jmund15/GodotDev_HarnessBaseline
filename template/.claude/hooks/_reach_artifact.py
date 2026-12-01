@@ -3,7 +3,7 @@
 `fields(path, text)` returns the set of fields a written file carries, `shell_writes(command, cwd)` the artifact paths a
 shell command writes (the loss floor's write grammar), and `launch_artifacts(payload)` the `(path, text)` pairs a launch
 call names, so a launch whose artifact an earlier window wrote is judged on the file as it stands. A field comes from a value the launch path's own readers parse, never from words in prose
-(`reference-reach.md` K5, design F15):
+(`plans/archive/reference-reach.md` K5, design F15):
 
 - a jobs or args file under `.claude/scratch/` (`.json`): `sidecar_fanout.parse_jobs` and `normalize_job` give the jobs;
   `tool_profiles` gives a job's kind row and its declared `runs`; `_wide_runs.classify` over those and each job's brief
@@ -149,24 +149,15 @@ def prompt_file(root, job):
 
 def _orders_a_runner(root, job, reads):
     """True when the job declares a runner `gate_cadence.wide` names: an entry of its `runs`
-    (`tool_profiles.declared_operations`) or a `check` of its brief's `task` block. The brief's prose is never read.
+    or a `check` of its brief's `task` block (`_dispatch_checks.declared_commands`). The brief's prose is never read.
     The brief and each script the classifier looked in are appended to `reads`."""
+    import _dispatch_checks
     import _wide_runs
-    import tool_profiles
-    import dispatch_result
-    try:
-        declared = tool_profiles.declared_operations(job)
-    except ValueError:
-        declared = None
-    commands = [run for run in (declared[0] if declared else []) if not run.startswith(tool_profiles.MCP_PREFIX)]
     prompt = prompt_file(root, job)
     if prompt:
         reads.append(prompt)
     text = _read(prompt, [""]) if prompt else None
-    try:
-        commands += [c for c in (dispatch_result.task_block(text or "") or {}).get("check") or [] if isinstance(c, str)]
-    except ValueError:
-        pass
+    commands = _dispatch_checks.declared_commands(_dispatch_checks.declared_runs(job), text)
     return any(run["runner"] != "<gate_cadence>"
                for command in commands for run in _wide_runs.classify(command, root, root, reads))
 

@@ -31,6 +31,11 @@ try {
   return { error: 'review-fanout: args must be JSON-serializable {agents: [{label, prompt, model, effort}, ...], context}. Received a non-JSON string. ' + ((e && e.message) || '') }
 }
 const agents = Array.isArray(A.agents) ? A.agents : []
+// ENGINE-BLOCK-BEGIN findingsPathOf
+function findingsPathOf(promptPath) {
+  return String(promptPath).replace(/\.[^./\\]+$/, '.findings.jsonl')
+}
+// ENGINE-BLOCK-END findingsPathOf
 // EVIDENCE-SSOT-BEGIN
 const EVIDENCE_SCHEMA = {
   "description": "The evidence contract's machine twin (reference/evidence_contract.md owns the semantics; tools/verify_claims.py is the one executable implementation). A claim's `evidence` is a list of items, each exactly one of four kinds, one item per source: never several sources joined in one string, never a re-rendered structure, never a `memory:` prefix. Every key here is a standard JSON Schema keyword, so the CLI's strict validator accepts it.",
@@ -559,7 +564,7 @@ if (retiredAgents.length) {
 }
 const kindless = agents.filter(a => !kindOk(a))
 if (kindless.length) {
-  return { error: 'review-fanout: every agent needs a kind in [scout|reviewer|author|judge|gate], resolved by the guard into args.__toolProfiles. Missing or unresolved: ' + kindless.map(a => a.key).join(', ') + '.' }
+  return { error: 'review-fanout: every agent needs a kind naming a row of guards/tool_profiles.json, resolved by the guard into args.__toolProfiles. Missing or unresolved: ' + kindless.map(a => a.key).join(', ') + '.' }
 }
 if (!TOOLP['review:merge'] || (A.fold && !TOOLP['review:fold'])) {
   return { error: 'review-fanout: args.__toolProfiles lacks the engine own review:merge' + (A.fold ? ' or review:fold' : '') + ' row; hooks/workflow_provider_guard.py injects it, and a call it did not rewrite fails closed.' }
@@ -1010,7 +1015,7 @@ for (let i = 0; i < resolved.length; i++) {
     const recovery = agent && spills(agent)
       ? 'Recover the paid-for review from ' + spillPath('review:' + lens) + ' before re-dispatching.'
       : 'Recover BEFORE re-dispatching: '
-        + (agent && agent.promptPath ? 'the findings the seat recorded at ' + String(agent.promptPath).replace(/\.[^./\\]+$/, '.findings.jsonl') + ' (`--review-close` reads them), else ' : '')
+        + (agent && agent.promptPath ? 'the findings the seat recorded at ' + findingsPathOf(agent.promptPath) + ' (`--review-close` reads them), else ' : '')
         + '/salvage_fanout <transcriptDir> ' + lens + '.'
     flags.push({ kind: 'lens-no-return', lens, detail: 'agent returned no schema object after retries — its review axis is UNCOVERED, not clean. ' + recovery })
     perAgent.push({ key: lens, count: null, status: 'failed', capabilityPartial: false, mandates: seatMandates(lens, 'failed', 0, null, null, false), checkedTargets: [] })

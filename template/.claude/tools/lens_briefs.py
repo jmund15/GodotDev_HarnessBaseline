@@ -1186,7 +1186,7 @@ def _write_briefs(root: Path, spec: dict, out: Path, prefix: str, registry: list
             branch=str(spec["branch"]) if spec.get("branch") else None,
             subject_plan=[str(plan_arg) for plan_arg in spec.get("subjectPlans") or []],
             sub=[str(sub) for sub in spec.get("subs") or []], kfm_root=str(out / "kfm"), kind=kind,
-            task=task_id or False)
+            task=task_id or False, route="spec")
         for seat in registry:
             key = seat["key"]
             if key in lists:
@@ -1600,7 +1600,8 @@ class ArgumentRefused(Exception):
 
 class BriefParams:
     """`build_briefs`' inputs; each attribute is the CLI flag of the same name (see `main`'s parser for the meaning).
-    `kfm_root` replaces the shared `.claude/scratch/kfm` as the parent of the known-failure-modes snapshot."""
+    `kfm_root` replaces the shared `.claude/scratch/kfm` as the parent of the known-failure-modes snapshot.
+    `route` is the calling command (`cli` or `spec`): a refusal names the fix that route has."""
 
     def __init__(self, *, out: str, prefix: str, context_path: str, model: str, keys: list[str] | None = None,
                  plan: str | None = None, pr_num: str | None = None, branch: str | None = None,
@@ -1610,7 +1611,7 @@ class BriefParams:
                  effort_for: list[str] | None = None, must_read: str | None = None,
                  must_read_for: list[str] | None = None, must_read_from: str | None = None,
                  subject_plan: list[str] | None = None, vault: str | None = None, task: str | None = None,
-                 kfm_root: str | None = None, kind: str = REVIEW_KIND):
+                 kfm_root: str | None = None, kind: str = REVIEW_KIND, route: str = "cli"):
         self.out, self.prefix, self.context_path, self.model = out, prefix, context_path, model
         self.keys, self.plan, self.pr_num, self.branch, self.target = keys, plan, pr_num, branch, target
         self.sub, self.model_for, self.tier, self.tier_for = list(sub or []), list(model_for or []), tier, list(tier_for or [])
@@ -1620,6 +1621,19 @@ class BriefParams:
         self.subject_plan, self.vault, self.task, self.kfm_root = list(subject_plan or []), vault, task, kfm_root
         # The kind every job of this panel runs as; `prepare` picks it per mode, the CLI defaults to reviewer.
         self.kind = kind
+        self.route = route
+
+
+def overage_refusal(route, refused):
+    """The deny for an oversize seat, naming the split route the caller has: `prepare` (route `spec`) takes the
+    seat's `mustRead` list or its `seatFiles[KEY]` list file, and has no `--must-read-for` flag; the brief command
+    takes `--must-read-for`."""
+    if route == "spec":
+        fix = ("give each named seat a smaller `mustRead` list or its own `seatFiles[KEY]` list file in the spec")
+    else:
+        fix = "split each named seat's must-read list across seats with --must-read-for KEY=<list file>"
+    return ("refused before launch: " + fix + ", or pin a row with a larger window; never truncate a list.\n"
+            + "\n".join(refused))
 
 
 def build_briefs(a: BriefParams) -> list[dict]:
@@ -1949,9 +1963,7 @@ def build_briefs(a: BriefParams) -> list[dict]:
         print(seat_size_line(key, reading, brief_bytes))
     refused = [line for line in over if line]
     if refused:
-        sys.exit("refused before launch: split each named seat's must-read list across seats with "
-                 "--must-read-for KEY=<list file>, or pin a row with a larger window; never truncate a list.\n"
-                 + "\n".join(refused))
+        sys.exit(overage_refusal(a.route, refused))
     problems = record_problems(jobs, kind=a.kind)
     if problems:
         sys.exit("refused before any file is written: the prepared job record does not hold its contract.\n"

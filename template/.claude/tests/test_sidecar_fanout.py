@@ -196,6 +196,33 @@ def relative_paths_reach_argv_absolute():
             and flag(argv, "-d") == sf._posix(os.path.join(caller, "wd")))
 
 
+def a_jobs_declared_return_path_reaches_the_launcher_guard():
+    """A jobs-file `outFile` and `writes` ride to the child's workdir guard as `SC_JOB_WRITES`, so a declared return
+    path in the main checkout is writable by a job whose workdir is a linked worktree."""
+    ret = os.path.join(TMP, "returns", "lens-a.return.md")
+    wild = os.path.join(TMP, "returns", "**")
+    plan(dict(JOB, label="lens-ret", kind="author", outFile=ret, writes=[wild]))
+    return sf.LAUNCH_WRITES.get("lens-ret") == [ret, wild]
+
+
+def a_retired_kind_names_its_replacement():
+    """A jobs-file `kind: lens` is refused, and the refusal names the kind that replaced it (`scout`)."""
+    try:
+        plan(dict(JOB, label="lens-old", kind="lens"))
+    except sf.JobError as err:
+        return "use 'scout'" in str(err)
+    return False
+
+
+def a_read_only_kind_cannot_declare_an_outFile():
+    """`outFile` widens the guard's allowance, so it is a declared write: a kind without one is refused."""
+    try:
+        plan(dict(JOB, label="lens-ro", outFile=os.path.join(TMP, "returns", "ro.md")))
+    except sf.JobError as err:
+        return "author" in str(err)
+    return False
+
+
 def no_billed_retry():
     from unittest.mock import patch
     import _supervised_launch as supervisor
@@ -218,6 +245,13 @@ def no_billed_retry():
 
 CASES = [
     # ---- the argv is the deliverable ---------------------------------------
+    ("a job's declared outFile and writes reach the launcher's write-guard env",
+     a_jobs_declared_return_path_reaches_the_launcher_guard),
+    ("a read-only kind cannot declare an outFile: it is a write",
+     a_read_only_kind_cannot_declare_an_outFile),
+    ("a retired job kind is refused and names its replacement",
+     a_retired_kind_names_its_replacement),
+
     ("the launcher comes from the registry row, not from a hardcoded name",
      lambda: ARGV[1].endswith("opencode_sidecar.sh")),
 
@@ -471,7 +505,7 @@ CASES = [
 
     # ---- every job declares one `kind`; the kind alone sets -G, -D, tools and the schema -------
     ("a job with no kind is refused, naming `kind` and the public kinds",
-     lambda: refuses(KJOB, "needs a kind (scout|reviewer|author|judge|gate)")),
+     lambda: all(refuses(KJOB, word) for word in ("kind", *sf.tool_profiles.public_kinds()))),
     ("`kind author` plans -G author and no -D",
      lambda: (flag(plan(dict(KJOB, kind="author"))[1], "-G"), flag(plan(dict(KJOB, kind="author"))[1], "-D"))
      == ("author", None)),
@@ -485,9 +519,6 @@ CASES = [
      lambda: refuses(dict(KJOB, kind="scout", agentType="retired-seat"), "use kind")),
     ("the internal kind bench-score is refused on the fanout route, naming the public kinds",
      lambda: refuses(dict(KJOB, kind="bench-score"), "scout, reviewer, author, judge")),
-    ("`kind scout` plans -G scout and no -D",
-     lambda: (flag(plan(dict(KJOB, kind="scout"))[1], "-G"), flag(plan(dict(KJOB, kind="scout"))[1], "-D"))
-     == ("scout", None)),
     ("`kind scout` plans -G scout and no -D",
      lambda: (flag(plan(dict(KJOB, kind="scout"))[1], "-G"), flag(plan(dict(KJOB, kind="scout"))[1], "-D"))
      == ("scout", None)),

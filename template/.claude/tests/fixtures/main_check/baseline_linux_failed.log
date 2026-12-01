@@ -1,4 +1,4 @@
-# source: gh run view --log-failed for PR #128's run 43975263475 on jmund15/GodotDev_HarnessBaseline,
+# source: gh run view --log-failed for PR #128's run 43975263475 on the shared baseline repo (owner login scrubbed),
 # captured live to .claude/scratch/f5/failed.log; lines 246-272 (the `template` job) only, verbatim.
 template	UNKNOWN STEP	2026-11-16T23:13:04.2889443Z FAIL 1.3s /home/runner/work/GodotDev_HarnessBaseline/GodotDev_HarnessBaseline/template/.claude/tests/test_baseline_linux_preview.py
 template	UNKNOWN STEP	2026-11-16T23:13:04.2890878Z     | FAIL the snapshot lives under $HOME, never /tmp (delete guards admit temp paths)

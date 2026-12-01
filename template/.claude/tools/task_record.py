@@ -951,6 +951,16 @@ def _msys_restored(quote):
     return quote
 
 
+def _condition_holders(turns, kind, quote):
+    """The owner turns that hold `quote`. A `spend` quote is the literal `--<mode>` token, verified by the same
+    word-bounded, pasted-block-excluding rule `spend_mode` reads (`_owner_text.holds_token`), so a turn that only
+    pastes the token never binds the condition. Any other quote is the owner's words, matched in their turn."""
+    if kind == "spend" and quote.startswith("--"):
+        import _owner_text
+        return [uuid for uuid, text in turns if _owner_text.holds_token(text, quote[2:])]
+    return [uuid for uuid, text in turns if quote in text]
+
+
 def record_condition(task_id, kind, quote, effect, session_id=None, transcript=None, until=None):
     """Store a run condition against the owner turn that holds `quote`. Refuses an unknown kind, an empty
     quote, an unreadable transcript, or a quote no owner turn of the session holds. A delegate
@@ -979,7 +989,7 @@ def record_condition(task_id, kind, quote, effect, session_id=None, transcript=N
     turns = _owner_turns(transcript)
     if turns is None:
         raise ConditionRefused("cannot read the session transcript %s" % transcript)
-    holders = [uuid for uuid, text in turns if quote in text]
+    holders = _condition_holders(turns, kind, quote)
     if not holders:
         raise ConditionRefused("no owner turn in this session holds the quote")
 

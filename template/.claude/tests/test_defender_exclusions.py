@@ -13,6 +13,8 @@ import subprocess
 import sys
 import tempfile
 
+from _platform_skip import skip_proof
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.normpath(os.path.join(HERE, "..", "scripts", "defender_exclusions.ps1"))
 POWERSHELL = shutil.which("powershell")
@@ -83,8 +85,7 @@ CASES = [v for k, v in sorted(globals().items()) if k.startswith("case_") and ca
 
 def main():
     if not POWERSHELL:
-        print("SKIP: powershell is not on PATH (this proof covers Windows only)")
-        return 0
+        skip_proof(os.path.basename(__file__), "powershell is not on PATH (this proof covers Windows only)")
     failed = 0
     for fn in CASES:
         try:

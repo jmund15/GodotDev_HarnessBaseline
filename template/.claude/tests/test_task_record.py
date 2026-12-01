@@ -122,6 +122,27 @@ def test_condition_command_args_refuses_non_owner(tmp_path, monkeypatch):
     assert not tr.load("refuse").get("conditions")
 
 
+def test_spend_condition_binds_the_verified_turn_not_a_later_paste(tmp_path, monkeypatch):
+    """A `spend` quote is the literal `--<mode>` token verified by the word-bounded, pasted-block-excluding
+    rule `spend_mode` uses: a later turn that only pastes the token must not take the binding (the owner turn
+    that spoke it does)."""
+    tr = load()
+    monkeypatch.setenv("HARNESS_TASK_RECORD_DIR", str(tmp_path / "records"))
+    monkeypatch.delenv("CLAUDE_CODE_SIDECAR", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
+    tr.open_record("spend-bind", "owner-session", "Spend bind")
+    owner = {"uuid": "11111111-1111-4111-8111-111111111111", "type": "user",
+             "message": {"role": "user", "content": "go --lean now for the plan"}}
+    pasted = {"uuid": "22222222-2222-4222-8222-222222222222", "type": "user",
+              "message": {"role": "user",
+                          "content": 'see <pasted_content id="x1">run it with --lean</pasted_content>'}}
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(json.dumps(owner) + "\n" + json.dumps(pasted) + "\n", encoding="utf-8")
+    condition = tr.record_condition("spend-bind", "spend", "--lean", "lean", session_id="owner-session",
+                                    transcript=transcript, until="2031-01-01T00:00:00Z")
+    assert condition["message_id"] == owner["uuid"], condition
+
+
 def test_rigor_cli(tmp_path, monkeypatch):
     monkeypatch.setenv("HARNESS_TASK_RECORD_DIR", str(tmp_path / "records"))
     env = dict(os.environ, CLAUDE_PROJECT_DIR=str(tmp_path))
@@ -379,6 +400,7 @@ def main():
     for case in (test_optional_kind_cli, test_migrate_retriage_moves_legacy_rows_to_history, test_rigor_cli, test_mode_cli, test_condition_command_args,
                  test_condition_quote_restores_git_bash_path_rewrite,
                  test_condition_command_args_refuses_non_owner,
+                 test_spend_condition_binds_the_verified_turn_not_a_later_paste,
                  test_nested_root_worktree_reads_the_main_nested_store):
         with tempfile.TemporaryDirectory() as fixture, patch.dict(os.environ):
             try:

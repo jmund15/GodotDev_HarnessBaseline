@@ -10,6 +10,7 @@ HOOKS = Path(__file__).resolve().parents[1] / 'hooks'
 sys.path.insert(0, str(HOOKS))
 import _hook_state as state
 import bash_backslash_fidelity as fidelity
+import foreground_wait_guard
 import run_call_router as router
 import skill_load_marker as marker
 
@@ -50,7 +51,7 @@ def test_delegate_foreground_run_advice_once_per_compaction(tmp_path, monkeypatc
                'tool_input': {'command': 'dotnet build'}}
     assert router.route(payload)[1]
     updated, notes = router.route(payload)
-    assert not updated.get('run_in_background') and updated['timeout'] == 270000 and notes == []
+    assert not updated.get('run_in_background') and updated['timeout'] == foreground_wait_guard.SUBAGENT_WAIT_MS and notes == []
     state.clear_compaction_keys('router')
     assert router.route(payload)[1]
 

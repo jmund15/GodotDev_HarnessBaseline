@@ -1,8 +1,9 @@
-"""A planted `.claude` tree for the reference-reach proofs (`test_reach_injection.py`, `test_reach_observer.py`).
+"""A planted `.claude` tree and the shared fixture helpers of the reference-reach proofs (`test_reach_*.py`).
 
 `Plant` builds a git repository holding two gated skills, a skill with a declaring reference, one reference that
 declares nothing, and a harness file to edit, beside a private hook-state directory. `run_hook` drives a real hook
-entry by subprocess with that environment. Not named `test_*.py`: the runner discovers proofs by that pattern.
+entry with that environment, in process unless a case asks for a spawn. Not named `test_*.py`: the runner discovers
+proofs by that pattern.
 """
 import json
 import os
@@ -69,26 +70,39 @@ class Plant:
         return env
 
     def use(self):
-        """Point this process at the plant (state directory and project), for a proof that calls the units in process."""
+        """Point this process at the plant (state directory and project) as a main session, as `env` does a child, for a
+        proof that calls the units in process."""
         os.environ["HARNESS_HOOK_STATE_DIR"] = self.hook_state
         os.environ["CLAUDE_PROJECT_DIR"] = self.root
+        os.environ.pop("CLAUDE_CODE_SIDECAR_PROMPT_FILE", None)
 
     def payload(self, tool, tool_input, **extra):
         return dict({"session_id": self.sid, "cwd": self.root, "tool_name": tool, "tool_input": tool_input}, **extra)
 
-    def run_hook(self, script, payload, **env_extra):
-        """`(exit code, parsed hookSpecificOutput, stderr)` of `python3 hooks/<script>` on `payload`."""
-        done = subprocess.run([sys.executable, os.path.join(HOOKS, script)], env=self.env(**env_extra),
-                              input=json.dumps(payload), capture_output=True, text=True, timeout=60,
-                              encoding="utf-8")
+    def run_hook_text(self, script, payload, spawn=False, **env_extra):
+        """`(exit code, stdout, stderr)` of `hooks/<script>` on `payload` in this plant's environment: its `main()` in
+        this process (`_hook_call.call`, which imports it fresh), or with `spawn` a `python3 hooks/<script>` process,
+        for the one case per hook whose subject is that the entry imports and runs from its registered command."""
+        path = os.path.join(HOOKS, script)
+        if spawn:
+            done = subprocess.run([sys.executable, path], env=self.env(**env_extra), input=json.dumps(payload),
+                                  capture_output=True, text=True, timeout=60, encoding="utf-8")
+            return done.returncode, done.stdout, done.stderr
+        from _hook_call import call
+        code, stdout, stderr, _output = call(path, payload, env=self.env(**env_extra))
+        return code, stdout, stderr
+
+    def run_hook(self, script, payload, spawn=False, **env_extra):
+        """`(exit code, parsed hookSpecificOutput, stderr)` of `run_hook_text`."""
+        code, stdout, stderr = self.run_hook_text(script, payload, spawn, **env_extra)
         out = {}
-        if done.stdout.strip():
+        if stdout.strip():
             try:
-                parsed = json.loads(done.stdout)
+                parsed = json.loads(stdout)
                 out = parsed.get("hookSpecificOutput", {}) if isinstance(parsed, dict) else {}
             except ValueError:
-                out = {"raw": done.stdout}
-        return done.returncode, out, done.stderr
+                out = {"raw": stdout}
+        return code, out, stderr
 
     def skill_call(self, name, **extra):
         return self.payload("Skill", {"skill": name}, **extra)
@@ -126,3 +140,198 @@ class Plant:
             for item in sequence:
                 fh.write(json.dumps(item, separators=(",", ":")) + "\n")
         return path.replace("\\", "/")
+
+
+# --- the carry plant: orchestration references keyed to a written jobs file --------------------------------------
+
+REFS = ".claude/skills/orchestration/reference/"
+JOBS = ".claude/scratch/x/jobs.json"
+JOBS_TEXT = json.dumps([{"label": "a", "kind": "scout", "rows": {"m1": "high"}}])
+BODY = 4000
+
+
+def unit_names(count):
+    return ["car_%s" % chr(ord("a") + i) for i in range(count)]
+
+
+def carry_plant(count=3, body=BODY, key=("artifact", "rows")):
+    """A planted checkout with `count` references keyed `key`, each unit about `body` characters, tokened `TOKEN-<name>`."""
+    plant = Plant()
+    for name in unit_names(count):
+        text = "TOKEN-%s " % name + "x" * body
+        plant.write(REFS + name + ".md", reference("Decision of " + name, [key], name, text))
+    plant.write(JOBS, JOBS_TEXT)
+    plant.use()
+    return plant
+
+
+def reach_modules():
+    import _hook_state
+    import _reach
+    import post_edit_dispatch
+    import reach_carry
+    return _hook_state, _reach, post_edit_dispatch, reach_carry
+
+
+def jobs_write(plant, sid=None, agent=""):
+    return plant.payload("Write", {"file_path": plant.path(JOBS), "content": JOBS_TEXT}, **(
+        {"session_id": sid} if sid else {}), **({"agent_id": agent} if agent else {}))
+
+
+CHAIN = (("reach_carry", "emitter"), ("task_brief_facts", "emitter"))
+
+
+def post_edit_context(plant, payload=None):
+    """The additionalContext value one PostToolUse write event delivers."""
+    _, _, post_edit_dispatch, _ = reach_modules()
+    code, out, _err = post_edit_dispatch.dispatch(payload or jobs_write(plant), chain=CHAIN)
+    assert code == 0
+    return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
+
+
+def read_event_context(plant, **extra):
+    """The additionalContext value one PostToolUse Read of an unrelated file delivers, through the real entry."""
+    code, out, err = plant.run_hook("post_read_dispatch.py", plant.payload(
+        "Read", {"file_path": plant.path(".claude/rules/planted_rule.md")}, **extra))
+    assert code == 0, err
+    return out.get("additionalContext", "")
+
+
+def unit_tokens(text):
+    return [name for name in unit_names(8) if "TOKEN-%s " % name in text]
+
+
+def pending_units(plant, agent=""):
+    hs, _, _, _ = reach_modules()
+    return [entry["path"].rsplit("/", 1)[-1][:-3] for entry in hs.read_pending(plant.sid, agent)]
+
+
+def added_context(out):
+    return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
+
+
+def tight_plant(count=3):
+    """A planted checkout whose first two units fill a value to within 20 characters, so any extra text overflows it."""
+    from _hook_parts import CONTEXT_SEP, HOOK_TEXT_CAP
+    plant = carry_plant(count, body=0)
+    _, reach, _, _ = reach_modules()
+    each = len(reach._unit(plant.root, reach.declared(plant.root)[0]).text)
+    body = (HOOK_TEXT_CAP - 20 - len(CONTEXT_SEP)) // 2 - each
+    for name in unit_names(count):
+        plant.write(REFS + name + ".md", reference("Decision of " + name, [("artifact", "rows")], name,
+                                                   "TOKEN-%s " % name + "x" * body))
+    return plant
+
+
+def fake_hook(name, output):
+    import types
+    module = types.ModuleType(name)
+    module.__file__ = name + ".py"
+
+    def main():
+        sys.stdin.read()
+        sys.stdout.write(json.dumps({"hookSpecificOutput": dict(output, hookEventName="PreToolUse")}))
+        return 0
+    module.main = main
+    return module
+
+
+class PendingWritesFail:
+    """Makes `add_pending`'s locked update fail, as a lock timeout does, and nothing else."""
+
+    def __enter__(self):
+        import _hook_state
+        self.module, self.real = _hook_state, _hook_state.update_json_locked
+
+        def flaky(path, updater, *args, **kwargs):
+            if "add_pending" in getattr(updater, "__qualname__", ""):
+                return False, None
+            return self.real(path, updater, *args, **kwargs)
+        _hook_state.update_json_locked = flaky
+        return self
+
+    def __exit__(self, *exc):
+        self.module.update_json_locked = self.real
+
+
+class Counted:
+    """Counts calls of `module.name` while it stays in place."""
+
+    def __init__(self, module, name):
+        self.module, self.name, self.real, self.calls = module, name, getattr(module, name), 0
+
+    def __enter__(self):
+        def spy(*args, **kwargs):
+            self.calls += 1
+            return self.real(*args, **kwargs)
+        setattr(self.module, self.name, spy)
+        return self
+
+    def __exit__(self, *exc):
+        setattr(self.module, self.name, self.real)
+
+
+# --- planted faults -------------------------------------------------------------------------------------------------
+
+class Broken:
+    """`module.name` raises `OSError("planted fault")` while the context stays open."""
+
+    def __init__(self, module, name):
+        self.module, self.name, self.real = module, name, getattr(module, name)
+
+    def __enter__(self):
+        def broken(*args, **kwargs):
+            raise OSError("planted fault")
+        setattr(self.module, self.name, broken)
+        return self
+
+    def __exit__(self, *exc):
+        setattr(self.module, self.name, self.real)
+
+
+def fault_unspent(plant, agent=""):
+    """True when the window's `reach_fault` mark was never spent (asking spends it, so ask last)."""
+    import _hook_state
+    return _hook_state.fire_once_since_compaction(plant.sid, "reach_fault" + _hook_state._agent_suffix(agent))
+
+
+# --- calls through the real dispatchers -----------------------------------------------------------------------------
+
+RULE = ".claude/rules/planted_rule.md"
+
+
+def rule_edit(plant, **extra):
+    return plant.payload("Edit", {"file_path": plant.path(RULE), "old_string": "Text.", "new_string": "More."}, **extra)
+
+
+def marker_files(plant):
+    found = []
+    for base, _dirs, names in os.walk(plant.root):
+        found += [os.path.join(base, n) for n in names if n == "workflow.results.json"]
+    return found
+
+
+def launch_workflow(plant, args, deny=False, **extra):
+    """One Workflow launch through the real dispatcher with the observer as its last member."""
+    import pre_workflow_dispatch as pwd
+    import reach_observer
+
+    class Deny:
+        __name__, __file__ = "deny_stub", "deny_stub.py"
+
+        def main(self):
+            sys.stdin.read()
+            sys.stdout.write(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "no"}}))
+            return 0
+
+    members = ((Deny(), ()), (reach_observer, ())) if deny else ((reach_observer, ()),)
+    return pwd.dispatch(json.dumps(plant.payload("Workflow", {"scriptPath": ".claude/workflows/dispatch.js",
+                                                              "args": args}, **extra)), members)
+
+
+def post_launch_workflow(plant, args, **extra):
+    """One Workflow PostToolUse through the real post dispatcher, whose artifact reader writes the results marker."""
+    import post_edit_dispatch
+    payload = plant.payload("Workflow", {"scriptPath": ".claude/workflows/dispatch.js", "args": args}, **extra)
+    return post_edit_dispatch.dispatch(payload, chain=(("task_brief_facts", "emitter"),))

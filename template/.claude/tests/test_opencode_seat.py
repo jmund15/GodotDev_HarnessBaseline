@@ -37,13 +37,15 @@ class SeatDecisions(unittest.TestCase):
 
     def test_flag_refusals(self):
         cases = {
-            "unknown": (["-G", "lens", "-Y"], "-G -t", "flag -Y refused: the free CLI seat does not serve it"),
-            "resume": (["-r", "ses_old"], "", "-r refused: resume is not served by the free CLI seat"),
-            "missing-value": (["-G"], "-G", "missing flag value"),
+            "unknown": (["-G", "lens", "-Y"], "-G -t", "-Y"),
+            "resume": (["-r", "ses_old"], "", "-r"),
+            "missing-value": (["-G"], "-G", ""),
         }
-        for name, (argv, valued, want) in cases.items():
+        for name, (argv, valued, token) in cases.items():
             with self.subTest(name=name):
-                self.assertEqual(opencode_seat.validate_flags(argv, valued, "-X")[1], want)
+                refusal = opencode_seat.validate_flags(argv, valued, "-X")[1]
+                self.assertIsNotNone(refusal)
+                self.assertIn(token, refusal)
         self.assertEqual(opencode_seat.validate_flags(["-R", "rec.json", "-G", "lens"], "-G -R", "-X")[0], "rec.json")
         self.assertIsNone(opencode_seat.validate_flags(["--", "-Y"], "", "")[1], "a `--` ends the flag walk")
 

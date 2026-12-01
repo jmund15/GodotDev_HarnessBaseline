@@ -1,6 +1,6 @@
 """Branch force-delete and path discards judged on observed loss, never on an owner answer: the rows of v1's
 `test_git_guardrails_owner_branch_delete.py`, `test_git_guardrails_owner_discard.py` and
-`test_git_guardrails_scratch_branch_delete.py` (both repos; MaddManager's copies hold a subset). Each file's
+`test_git_guardrails_scratch_branch_delete.py` (both repos; the second consumer's copies hold a subset). Each file's
 spawned case is the one spawned Bash case in `test_floor_entry.py`.
 
 Each repository is built once per module and copied per row, so no row's ref or object write reaches another.
@@ -285,7 +285,7 @@ def test_preserve_ref_lets_the_same_quiet_delete_pass(scratch_repo):
     assert run(scratch_repo, "git branch -q -D %s" % FEATURE).kind == "allow"
 
 
-# --- MaddManager main's owner_discard rows (a file deleted from the worktree) ------------------------------------
+# --- The second consumer's owner_discard rows (a file deleted from the worktree) ------------------------------------
 def test_restore_of_a_file_deleted_from_the_worktree_allows(dirty):
     (dirty / A).unlink()
     assert run(dirty, "git restore -- %s" % A).kind == "allow"

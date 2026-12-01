@@ -1,6 +1,6 @@
 """Git discards and history rewrites: the loss cases of v1's `test_git_guardrails_advice.py` as rows.
 
-The game project's origin/main sections 0-3, plus MaddManager main's stash-drop rows (its guard admits a drop whose
+The game project's origin/main sections 0-3, plus the second consumer's main stash-drop rows (its guard admits a drop whose
 changes a ref tip already holds, `82413b2c`). Sections 4-5 of the game project's file assert advisories and the
 proof-required block, which V1's Lost column retires; `test_floor_ported.md` lists them.
 
@@ -15,8 +15,9 @@ from _hook_call import copy_repo
 from case import bash, same_state
 from conftest import git, write
 
-CITE = "the owner's explicit go-ahead first"
+CITE = "a loss the guard cannot read goes to the runtime's check"
 LOSS_CITE = "an unsaved edit would be lost"
+STASH_CITE = "a stash no ref holds would be lost"
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -399,17 +400,40 @@ def test_discard(fixtures, fixture, command, kind, token):
 
 
 @pytest.mark.parametrize("command,token", [
-    ("git checkout -- f.txt", LOSS_CITE), ("git restore f.txt", LOSS_CITE), ("git reset --hard", CITE),
-    ("git push --force", CITE), ("git clean -f", CITE), ("git stash drop", CITE), ("git gc --prune=now", CITE),
+    ("git checkout -- f.txt", LOSS_CITE), ("git restore f.txt", LOSS_CITE), ("git reset --hard", LOSS_CITE),
+    ("git push --force", CITE), ("git clean -f", CITE), ("git stash drop", STASH_CITE), ("git gc --prune=now", CITE),
 ])
 def test_discard_cites_its_rule(fixtures, command, token):
     got = bash(command, fixtures["repo"])
     assert got.denied and token in got.reason
 
 
+@pytest.mark.parametrize("command", [
+    "git checkout -- f.txt", "git restore f.txt", "git switch -f main", "git reset --hard", "git push --force",
+    "git push origin --delete old", "git clean -f", "git stash drop", "git stash clear", "git gc --prune=now",
+    "git reflog expire --expire=now --all", "git reflog delete HEAD@{0}", "git filter-branch -- --all",
+])
+def test_a_discard_deny_never_hands_the_owner_a_command(fixtures, command):
+    """The floor reads no reply, so no deny sends the agent to the owner for a typed `!` line: each names a step the
+    agent takes itself (save, preserve, delete by name, report to the dispatcher), whatever loss it observes."""
+    got = bash(command, fixtures["repo"])
+    assert got.denied
+    assert "! <command>" not in got.reason
+
+
+@pytest.mark.parametrize("command,step", [
+    ("git stash clear", "refs/preserve"), ("git stash drop", "refs/preserve"), ("git clean -f", "rm <file>"),
+    ("git push --force", "Rebase"), ("git push origin --delete old", "dispatcher"),
+    ("git filter-branch -- --all", "dispatcher"), ("git gc --prune=now", "git gc"),
+])
+def test_a_discard_deny_names_the_step_that_removes_the_loss(fixtures, command, step):
+    got = bash(command, fixtures["repo"])
+    assert got.denied and step in got.reason
+
+
 @pytest.mark.parametrize("command", ["git checkout -- f.txt", "git restore f.txt", "git reset --hard"])
 def test_discard_recommends_no_stash_and_no_show_overwrite(fixtures, command):
-    """MaddManager's rows: the stash list and a `git show > path` overwrite are shared-checkout hazards."""
+    """The second consumer's rows: the stash list and a `git show > path` overwrite are shared-checkout hazards."""
     got = bash(command, fixtures["repo"])
     assert got.denied and "git stash" not in got.reason and "git show" not in got.reason
 
@@ -503,7 +527,7 @@ def test_branch_delete_holders(tmp_path, sq):
     assert bash("git branch -D -r origin/main", held).denied
 
 
-# --- MaddManager: a stash drop whose every change a ref tip already holds -------------------------------------
+# --- Second consumer: a stash drop whose every change a ref tip already holds -------------------------------------
 STASHED_WORK = {"a.txt": "a-new\n", "b.txt": "b-new\n", "gone.txt": None}
 
 
@@ -622,7 +646,7 @@ def test_a_crafted_git_discard_is_one_row(plant, monkeypatch):
 @pytest.mark.parametrize("command", ["cd no_such_dir; git restore README.md",
                                      "cd no_such_dir || true; git restore README.md"])
 def test_a_restore_after_a_cd_that_fails_is_judged_where_it_runs(plant, command):
-    """MaddManager aaa816fc (a3 U7): the absent-file pass of a restore read its paths under a cwd that is no directory,
+    """Second consumer aaa816fc (a3 U7): the absent-file pass of a restore read its paths under a cwd that is no directory,
     where every path is absent; the shell's failed `cd` leaves git in the checkout, so the restore discards there."""
     write(plant, "README.md", "unsaved edit\n")
     assert bash(command, plant).denied

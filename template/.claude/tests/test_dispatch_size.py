@@ -91,11 +91,22 @@ class SizeTests(Plant):
         self.assertIn("gone.md", dispatch_size.format_line(size))
 
     def test_the_line_names_jobs_models_reading_and_duplication(self):
+        """The line's decisions: how many jobs, the pin each runs at, each job's reading, the shared read, and the
+        heaviest reader's label."""
         shared = self.file("findings.md", 150)
         jobs = [self.job("j%d" % i, "p%d.md" % i, must=[shared]) for i in range(4)]
-        self.assertEqual(dispatch_size.format_line(dispatch_size.dispatch_size(jobs)),
-                         "dispatch size: 4 jobs (opus·high ×4); reading 151/151/151/151 KB; "
-                         "150 KB read by all 4 (600 KB total); heaviest reading 6% of its compaction point, 967000 tokens (j0)")
+        size = dispatch_size.dispatch_size(jobs)
+        line = dispatch_size.format_line(size)
+        heaviest = max(size["perJob"], key=lambda job: (job["tokens"] + job["load"]) / job["usable"])
+        self.assertEqual((size["jobs"], [job["kb"] for job in size["perJob"]],
+                          [(item["kb"], item["readBy"]) for item in size["duplicated"]]),
+                         (4, [151] * 4, [(150, 4)]))
+        self.assertIn("%d jobs" % size["jobs"], line)
+        self.assertIn("/".join(str(job["kb"]) for job in size["perJob"]), line)
+        self.assertIn("%d KB read by all %d" % (size["duplicated"][0]["kb"], size["duplicated"][0]["readBy"]), line)
+        self.assertIn("opus", line)
+        self.assertIn("high", line)
+        self.assertIn("(%s)" % heaviest["label"], line)
 
     def test_native_args_shapes_read_chains_agents_and_the_shared_context(self):
         ctx, shared = self.file("ctx.md", 20), self.file("s.md", 3)
@@ -114,8 +125,9 @@ class SizeTests(Plant):
     def test_cli_prints_one_line_for_a_jobs_file(self):
         shared = self.file("findings.md", 150)
         spec = os.path.join(self.root, "jobs.json")
+        jobs = {"jobs": [self.job("j%d" % i, "p%d.md" % i, must=[shared]) for i in range(2)]}
         with open(spec, "w", encoding="utf-8") as fh:
-            json.dump({"jobs": [self.job("j%d" % i, "p%d.md" % i, must=[shared]) for i in range(2)]}, fh)
+            json.dump(jobs, fh)
         env = dict(os.environ)
         env.pop("CLAUDE_CODE_SESSION_ID", None)
         env["HARNESS_HOOK_STATE_DIR"] = os.path.join(self.root, "state")
@@ -123,16 +135,15 @@ class SizeTests(Plant):
                                 capture_output=True, text=True, encoding="utf-8", env=env,
                                 stdin=subprocess.DEVNULL)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines()[0],
-                         "dispatch size: 2 jobs (opus·high ×2); reading 151/151 KB; 150 KB read by all 2 (300 KB total); "
-                         "heaviest reading 6% of its compaction point, 967000 tokens (j0)")
-        self.assertEqual(result.stdout.splitlines()[1:], [
-            "cheaper claimants: `j0` (opus) not compared: neither its kind row nor its own tier names one",
-            "cheaper claimants: `j1` (opus) not compared: neither its kind row nor its own tier names one",
-            "preflight: not checked: each kind and wide run against its job's operations (`j0`, `j1`): no `runs` or "
-            "`writes` "
-            "declared (reference/sidecar_dispatch.md §Job kind)",
-            "preflight: not checked: ladder and skill credit (CLAUDE_CODE_SESSION_ID is unset)"])
+        lines = result.stdout.splitlines()
+        self.assertEqual(lines[0], dispatch_size.format_line(dispatch_size.dispatch_size(jobs)), lines)
+        for label in ("`j0`", "`j1`"):
+            self.assertEqual(len([line for line in lines if line.startswith("cheaper claimants:") and label in line
+                                  and "not compared" in line]), 1, lines)
+        unchecked = [line for line in lines if line.startswith("preflight: not checked:")]
+        self.assertTrue(any("`j0`" in line and "`j1`" in line for line in unchecked), lines)
+        self.assertTrue(any("CLAUDE_CODE_SESSION_ID" in line for line in unchecked), lines)
+        self.assertFalse(any(line.startswith("preflight: clean") for line in lines), lines)
 
 
 class NamedFileTests(Plant):

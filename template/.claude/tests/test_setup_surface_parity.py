@@ -22,6 +22,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from _platform_skip import skip_proof
+
 HERE = Path(__file__).resolve().parent
 CLAUDE = HERE.parent
 REPO = CLAUDE.parent
@@ -224,9 +226,8 @@ DRIFT = {
 
 def main():
     if "PROJECT-OWNED SEED" in (REPO / COPIES["project_stack.md"]).read_text(encoding="utf-8"):
-        print("SKIP this checkout's project_stack.md is the unfilled adoption seed (never synced), so it "
-              "carries no pins for a setup surface to agree with")
-        return
+        skip_proof(Path(__file__).name, "this checkout's project_stack.md is the unfilled adoption seed (never "
+                   "synced), so it carries no pins for a setup surface to agree with")
     tmp = Path(tempfile.mkdtemp(prefix="parity_"))
 
     # An unplanted copy and a planted one run through the SAME function: green on the first, red on

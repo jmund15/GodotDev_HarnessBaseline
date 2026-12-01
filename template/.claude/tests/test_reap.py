@@ -95,7 +95,7 @@ SEAT_TAG = b"SIDECAR_SEAT_LAUNCH_ID=planted-seat\0"
 def plant_host(pid, session):
     """A client registry row `<pid>.json`, cut from a captured live interactive row and trimmed."""
     return {"pid": pid, "sessionId": session, "startedAt": 1795302573945, "procStart": "134397761731500993",
-            "version": "2.1.330", "kind": "interactive", "entrypoint": "cli", "pidDomain": "win32:jmo"}
+            "version": "2.1.330", "kind": "interactive", "entrypoint": "cli", "pidDomain": "win32:planted"}
 
 
 def plant_registry(sessions=None):

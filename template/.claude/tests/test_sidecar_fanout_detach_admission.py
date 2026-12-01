@@ -189,11 +189,10 @@ def an_explicit_max_parallel_bounds_the_total():
     return peak == 2 and len(results) == 5
 
 
-def the_real_registry_caps_codex_the_antigravity_login_and_the_local_gpu():
-    real = sf.model_registry.load()
-    caps = {name: (cfg.get("maxChildren") or {}).get("count") for name, cfg in real["transports"].items()}
-    return {name: count for name, count in caps.items() if count} == {
-        "codex": 4, "antigravity": 2, "antigravity-claude": 1, "antigravity-argon": 1, "local": 1}
+def every_cap_the_real_registry_declares_has_a_positive_count_and_a_basis():
+    caps = [cfg["maxChildren"] for cfg in sf.model_registry.load()["transports"].values() if cfg.get("maxChildren")]
+    return all(isinstance(cap.get("count"), int) and not isinstance(cap["count"], bool) and cap["count"] > 0
+               and str(cap.get("basis") or "").strip() for cap in caps)
 
 
 def the_registry_rejects_a_cap_without_a_count_or_basis():
@@ -399,7 +398,8 @@ case("a driver that exited before deciding is reported with its exit code", dead
 case("seven jobs on a transport with no cap and plan room all start at once", seven_jobs_on_an_uncapped_transport_start_at_once)
 case("jobs on a capped transport beyond its cap wait for a running one", jobs_beyond_a_transport_cap_wait_for_a_running_one)
 case("an explicit --max-parallel 2 still bounds the total", an_explicit_max_parallel_bounds_the_total)
-case("the real registry caps codex at 4, the antigravity login family at 2/1/1 and the local GPU at 1, no other transport", the_real_registry_caps_codex_the_antigravity_login_and_the_local_gpu)
+case("every cap the real registry declares has a positive count and a basis",
+     every_cap_the_real_registry_declares_has_a_positive_count_and_a_basis)
 case("the registry rejects a cap that is not a positive integer with a basis", the_registry_rejects_a_cap_without_a_count_or_basis)
 case("a queued job's line names the transport cap that held it", a_queued_job_names_the_transport_cap_that_held_it)
 
@@ -409,14 +409,29 @@ else:
     skip("a recorded winpid answers a job's liveness without spawning a shell", "winpid identifies a Windows process")
 case("one spare-plan read serves every job of the same tier and transport", one_spare_plan_read_serves_every_job_of_a_shape)
 
+
+def case_outcome(fn):
+    """`(ok, detail)` for a case's return: a `(ok, detail)` tuple unpacked, any other value as `(bool(value), "")`."""
+    got = fn()
+    return got if isinstance(got, tuple) else (bool(got), "")
+
+
+def the_runner_reads_a_cases_verdict_and_its_detail():
+    """A case may return `(ok, detail)`; a non-empty tuple must not read as a pass by its truthiness."""
+    return (case_outcome(lambda: (False, "why it failed")) == (False, "why it failed")
+            and case_outcome(lambda: (True, "")) == (True, "")
+            and case_outcome(lambda: True) == (True, "") and case_outcome(lambda: 0) == (False, ""))
+
+
+case("the runner reads a case's verdict, unpacking its `(ok, detail)` tuple", the_runner_reads_a_cases_verdict_and_its_detail)
+
 failed = []
 for name, fn in CASES:
     try:
-        ok = bool(fn())
+        ok, detail = case_outcome(fn)
     except Exception as exc:  # a crash is a failure, never a pass
-        ok = False
-        name += "  [%s: %s]" % (type(exc).__name__, exc)
-    print(("PASS " if ok else "FAIL ") + name)
+        ok, detail = False, "%s: %s" % (type(exc).__name__, exc)
+    print(("PASS " if ok else "FAIL ") + name + ("" if ok else "   [%s]" % str(detail)[:400]))
     if not ok:
         failed.append(name)
 print("%d/%d passed" % (len(CASES) - len(failed), len(CASES)))

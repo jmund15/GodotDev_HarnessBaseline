@@ -77,7 +77,7 @@ jobs:
       - run: python3 .claude/scripts/main_check.py close
 """ % JOB_MINUTES
 
-BASELINE_SLUG = 'jmund15/GodotDev_HarnessBaseline'
+BASELINE_SLUG = 'example-org/BaselineRepo'
 BASELINE_SHA = '2caaab4e5d6c80520127847e0aab8e8b6661a1ce'
 
 GATE_STUB = r'''[CmdletBinding()]
@@ -1393,7 +1393,7 @@ class CloseStage(MainCheckCase):
         self.assertEqual(seen.read_text(), str(priority_of(None)))
 
     def test_each_pass_holds_its_machine_lanes_and_loans_them_to_its_proofs(self):
-        # MaddManager's e2e under an exclusive hold went red beside a 12-worker close that held no lane.
+        # A consumer's e2e test under an exclusive hold went red beside a 12-worker close that held no lane.
         import machine_slots
         self.write(ADAPTATION, json.dumps({'proof_serial': {'test_alone.py': 'alone'}}))
         self.commit_as('serial')
@@ -2043,6 +2043,8 @@ CATALOG = {
     '.claude/tests/test_alpha.py': 'import alpha\nDATA = ".claude/data/alpha.json"\n',
     '.claude/tests/test_beta.py': 'import beta\n',
     '.claude/tests/test_gamma.py': 'print("gamma")\n',
+    '.claude/scripts/harness_tests.py': 'import machine_slots as _slot_pool\n',
+    '.claude/scripts/machine_slots.py': 'X = 1\n',
 }
 # What each proof's recorded pass read: its own module, and `shared.py` for two of the four (half the battery, a hub).
 CATALOG_READS = {
@@ -2127,12 +2129,23 @@ class RangeSelection(StageCase, CatalogCase):
         self.assertEqual(sel['pass'], 'full', sel)
         self.why_names(sel, '.claude/tools/shared.py')
 
-    def test_a_runner_path_selects_full_whatever_its_recorded_readers(self):
+    def test_a_controller_entry_selects_full_whatever_its_recorded_readers(self):
         self.plant_reads()
         self.land('bridge', **{'.claude__tests__conftest.py': 'PLANTED = 1\n'})
         sel = self.select()
         self.assertEqual(sel['pass'], 'full', sel)
         self.why_names(sel, '.claude/tests/conftest.py')
+
+    def test_a_controller_import_is_a_hub_even_when_few_recorded_reads_reach_it(self):
+        """The hub set is the controller's import closure, not a hand list: a module `harness_tests` imports is
+        a hub though only one proof's recorded read names it."""
+        reads = dict(CATALOG_READS)
+        reads['.claude/tests/test_alpha.py'] = reads['.claude/tests/test_alpha.py'] + ['.claude/scripts/machine_slots.py']
+        self.plant_reads(reads)
+        self.land('slots', **{'.claude__scripts__machine_slots.py': 'X = 2\n'})
+        sel = self.select()
+        self.assertEqual(sel['pass'], 'full', sel)
+        self.why_names(sel, '.claude/scripts/machine_slots.py')
 
     def test_a_pass_store_with_no_recorded_reads_widens_to_full(self):
         self.land('alpha', **ALPHA_EDIT)
@@ -2141,7 +2154,7 @@ class RangeSelection(StageCase, CatalogCase):
 
 class RangeClose(CatalogCase):
     """The close over a real remote runs the land's selection, and its record, rows and `--rows` name the pass; the
-    nightly full pass (`close --full`) proves the whole tree without moving `checkedTo`."""
+    nightly full pass (`close --full`) proves the whole tree and the pending range with its owed gate."""
 
     def ran(self):
         """The targets of the close's parallel pass: its args file's lines, or the folder it names."""
@@ -2183,18 +2196,38 @@ class RangeClose(CatalogCase):
         self.whole_run('r1', '--dispatched', stages=('close',))
         self.assertEqual(self.ran(), [main_check.CLOSE_TESTS], self.last_out)
 
-    def test_the_nightly_full_pass_proves_the_tip_without_moving_checkedTo(self):
+    def test_the_nightly_full_pass_proves_the_pending_range_and_moves_checkedTo_when_its_gate_passes(self):
+        """A full pass proves every proof a land range would, so with the range's owed gate green the nightly
+        advances `checkedTo` too: a land run it replaced from the queue leaves nothing unproved."""
         self.plant_reads()
-        self.land('alpha', **ALPHA_EDIT)
+        self.land('game', **{'Scripts__Game.cs': 'class G {}\n'})
         self.plan_close(self.red_record(self.red('test_gamma.py')))
-        rc, out = self.whole_run('n1', '--full', stages=('close', 'finalize'))
+        self.plan_gate(self.gate_step('PASS'))
+        rc, out = self.whole_run('n1', '--full')
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.ran(), [main_check.CLOSE_TESTS], out)
         state = self.remote_state()
-        self.assertEqual(state['checkedTo'], self.base, 'the land range stays the land pass\'s: ' + out)
+        self.assertEqual(state['checkedTo'], self.tips[-1], 'the nightly proved the pending range: ' + out)
         self.assertEqual((state['full']['checkedTo'], state['full']['run']['id']), (self.tips[-1], 'n1'), out)
         self.assertEqual([(r['name'], r['pass']) for r in self.open_rows()], [('test_gamma.py', 'full')], out)
         self.assertIn('pass=full', self.printed_rows())
+
+    def test_a_nightly_range_that_owes_no_gate_advances_without_a_gate_run(self):
+        self.plant_reads()
+        self.land('harness', **{'.claude__data__x.json': '{}\n'})
+        self.plan_close('green')
+        rc, out = self.whole_run('n1', '--full')
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.remote_state()['checkedTo'], self.tips[-1], out)
+
+    def test_a_nightly_range_whose_owed_gate_has_no_record_leaves_checkedTo(self):
+        self.plant_reads()
+        self.land('game', **{'Scripts__Game.cs': 'class G {}\n'})
+        self.plan_close('green')
+        rc, out = self.whole_run('n1', '--full', stages=('close', 'finalize'))
+        self.assertEqual(rc, 1, out)
+        state = self.remote_state()
+        self.assertEqual((state['checkedTo'], state['full']['checkedTo']), (self.base, self.base), out)
 
     def test_a_nightly_pass_at_a_tip_already_proved_in_full_runs_nothing_and_writes_nothing(self):
         before = self.remote_ref('main-check-state')
@@ -2255,8 +2288,8 @@ def committed_workflow(name):
 
 
 class FullWorkflowFile(unittest.TestCase):
-    """The nightly full pass's own workflow: scheduled and by hand, the whole tree's close then finalize, no gate, and
-    one main-check job at a time with the land's."""
+    """The nightly full pass's own workflow: scheduled and by hand, the whole tree's close, the range's gate and
+    finalize, and one main-check job at a time with the land's."""
     text = committed_workflow('main_check_full.yml')
 
     def setUp(self):
@@ -2268,11 +2301,11 @@ class FullWorkflowFile(unittest.TestCase):
         self.assertIn('workflow_dispatch:', self.text)
         self.assertNotRegex(self.text, r'(?m)^\s+push:')
 
-    def test_it_closes_the_whole_tree_then_always_finalizes_and_runs_no_gate(self):
+    def test_it_closes_the_whole_tree_then_gates_and_finalizes(self):
         self.assertEqual(re.findall(r'run: python3 \.claude/scripts/main_check\.py (close|gate|finalize)( --full)? ', self.text),
-                         [('close', ' --full'), ('finalize', '')])
+                         [('close', ' --full'), ('gate', ''), ('finalize', '')])
         steps = re.split(r'\n      - name: ', self.text)[2:]
-        self.assertEqual([('if: always()' in step) for step in steps], [False, True])
+        self.assertEqual([('if: always()' in step) for step in steps], [False, True, True])
 
     def test_it_shares_the_land_checks_concurrency_group_and_exports_no_environment(self):
         self.assertIn('group: main-check\n', self.text)
@@ -2281,7 +2314,7 @@ class FullWorkflowFile(unittest.TestCase):
 
     def test_its_job_timeout_covers_every_step(self):
         steps = [int(m) for m in re.findall(r'^        timeout-minutes: (\d+)$', self.text, re.M)]
-        self.assertEqual(len(steps), 2)
+        self.assertEqual(len(steps), 3)
         self.assertGreaterEqual(main_check.parse_job_minutes(self.text), sum(steps))
 
 

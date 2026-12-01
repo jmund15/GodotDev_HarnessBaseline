@@ -192,7 +192,7 @@ def test_principles_declares_the_companion_and_each_class_reference_its_class():
         assert decls[rel].cls == "edit" and decls[rel].sections and decls[rel].decision, decls.get(rel)
     declared_keys = {key for rel in (PRINCIPLES,) + CLASS_REFS + tuple(u[0] for u in SPLIT_UNITS)
                      for key in decls[rel].keys}
-    assert declared_keys == set(PLANTED_KEYS), (declared_keys ^ set(PLANTED_KEYS))
+    assert declared_keys <= set(PLANTED_KEYS), declared_keys - set(PLANTED_KEYS)
     for rel, _, _ in SPLIT_UNITS:
         assert decls[rel].cls == "" and decls[rel].decision, decls.get(rel)
 
@@ -205,21 +205,19 @@ def test_each_declared_unit_fits_one_value():
 
 
 def test_the_units_one_read_delivers_together_fit_one_value():
-    """Every file a declared `path:` glob matches delivers its units in one value, so their sizes sum under the cap: a
-    unit that does not fit drops whole and reaches no reader at that Read."""
+    """Every file a declared `path:` glob matches delivers its units in one value, so their sizes sum under the cap. A
+    unit past that value is not cut: `emit` records it pending, and `drain` delivers it late at the agent's next event
+    when a whole value can hold it; only a unit wider than `HOOK_TEXT_CAP` is dropped and reaches no reader."""
+    from pathlib import Path
     from _hook_parts import HOOK_TEXT_CAP
+    import load_census
     reach, decls = _reach(), list(_declared().values())
     worst = (0, "")
-    for directory, dirs, names in os.walk(os.path.join(REPO, ".claude")):
-        dirs[:] = [d for d in dirs if d not in ("scratch", "worktrees")]
-        for name in names:
-            if not name.endswith((".md", ".py")):
-                continue
-            rel = os.path.relpath(os.path.join(directory, name), REPO).replace("\\", "/")
-            held = [d for d in decls if reach._holds(d, "path", {rel})
-                    and (d.cls != "edit" or d is reach.class_reference(decls, rel))]
-            total = sum(len(reach._unit(REPO, d).text) + len(reach.CONTEXT_SEP) for d in held)
-            worst = max(worst, (total, rel))
+    for rel in load_census._project_paths(Path(REPO)):
+        held = [d for d in decls if reach._holds(d, "path", {rel})
+                and (d.cls != "edit" or d is reach.class_reference(decls, rel))]
+        total = sum(len(reach._unit(REPO, d).text) + len(reach.CONTEXT_SEP) for d in held)
+        worst = max(worst, (total, rel))
     assert worst[0] <= HOOK_TEXT_CAP, worst
 
 

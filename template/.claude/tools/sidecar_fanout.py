@@ -120,7 +120,7 @@ carries; a file naming none carries none (`false` states it). Per job:
     promptFile  required  path to the prompt; NEVER argv (Windows caps argv near 8K)
     effort                vendor rung -> `-e`; refused unless the transport's vocabulary serves it. Also refused
                           when the row's registry `effort.avoid` lists it, unless this run is --compare (SC_COMPARISON)
-    kind        required  scout|reviewer|author|judge|gate (`guards/tool_profiles.json` `kinds`): sets the
+    kind        required  one of `guards/tool_profiles.json` `kinds`: sets the
                           tools, `-D`, `-G` and agent type. A job carrying `shape`, `disclosure` or
                           `agentType` refuses. The internal `arm` kind (the /pin_ab benchmark arms) and
                           `bench-review` (the offkey review benchmark seat) are the other fan-out kinds
@@ -136,6 +136,9 @@ carries; a file naming none carries none (`false` states it). Per job:
     runs / writes         lists: the shell commands (or `mcp:<server>[/<tool>]`) the job runs and the paths it
                           writes. Refused when the kind's tools on a listed row lack one (`check_job_operations`);
                           omitted, the launch proceeds and the preflight names the job unchecked
+    outFile               the job's return path. The launcher hands it, with `writes`, to the child's workdir
+                          guard (`SC_JOB_WRITES`), so a declared return path in the main checkout is writable by a
+                          worktree job; the guard's brief `writeSet` stays the alternative
     toolsCsv              kind `arm` only: its task row as an unsigned `-t`; cannot be combined with `tools`
     baseBuiltins          the `arm` kind's task row -> `-B`; required when an arm job carries a
                           `tools` delta, which cannot share that arm's unsigned `-t` CSV
@@ -715,7 +718,7 @@ def _posix(p):
     """argv for a BASH child, so every path is POSIX -- always, not only when it looks wrong.
 
     `str(Path)` on Windows yields backslashes, and bash reads a backslash as an escape: the launcher
-    path collapsed to `C:UsersjmundGame_Dev...` and every job died exit 127 before the launcher ran.
+    path collapsed to `C:Users<user>Game_Dev...` and every job died exit 127 before the launcher ran.
     The registry stores `launcher` repo-relative already, and cwd is the repo, so nothing here needs
     an absolute path.
     """
@@ -760,6 +763,22 @@ PAID_BY = {}
 EFFORT_FACTS = {}
 _EFFORT_RECORD_FIELDS = ("requestedEffort", "effort", "effortCase", "justification", "pick")
 CACHE_TTL = {}  # label -> the job's written `cacheTtl`, which the launcher reads as SIDECAR_CACHE_TTL
+# label -> the paths the job's entry declares it writes (`outFile` plus `writes`), which the launcher reads as
+# SC_JOB_WRITES and the child's workdir guard admits.
+LAUNCH_WRITES = {}
+
+
+def declared_writes(job):
+    """The paths a job declares it writes: its `outFile` (the return path its brief names) and its `writes`. The
+    launcher hands them to the child's workdir guard, so a declared return path is writable by that job."""
+    entries = [job.get("outFile")]
+    if isinstance(job.get("writes"), list):
+        entries += job["writes"]
+    out = []
+    for path in entries:
+        if isinstance(path, str) and path.strip() and path not in out:
+            out.append(path)
+    return out
 _LIVE = {}  # {"load": plan -> live launchers}: read once per process, so a 13-job pass costs one table read
 # label -> the `Slot` `plan_job` placed the job in; `main` clears it with FALLBACKS and hands the planned jobs' slots to `Waves`.
 SLOTS = {}
@@ -1367,23 +1386,31 @@ def _held_profile(job, transport, data):
 
 
 def check_job_operations(job, label, data=None):
-    """Whether the job declares what it runs and writes (`runs`, `writes`; `tool_profiles.declared_operations`),
-    refusing one whose kind lacks a tool they need on any row it lists (`tool_profiles.operations_refusal`). False
-    when it declares neither: the launch proceeds and the preflight names the job unchecked. `plan_job` and
-    `dispatch_size`'s preflight both call it, so the preflight states the refusal the launch makes."""
+    """Whether the job declares what it runs and writes (`runs`, `writes` and `outFile`;
+    `tool_profiles.declared_operations`), refusing one whose kind lacks a tool they need on any row it lists
+    (`tool_profiles.operations_refusal`). False when it declares none: the launch proceeds and the preflight names
+    the job unchecked. `plan_job` and `dispatch_size`'s preflight both call it, so the preflight states the refusal
+    the launch makes."""
     try:
         declared = tool_profiles.declared_operations(job)
     except ValueError as err:
         raise JobError(f"job {label}: {err}") from None
-    if declared is None:
+    out_file = job.get("outFile")
+    if out_file is not None and not (isinstance(out_file, str) and out_file.strip()):
+        raise JobError(f"job {label}: `outFile` must be a path")
+    if declared is None and not out_file:
         return False
     if not job.get("kind"):
-        raise JobError(f"job {label}: needs a kind: its declared `runs`/`writes` are checked against the kind's tools")
+        raise JobError(f"job {label}: needs a kind: its declared `runs`/`writes`/`outFile` are checked against the "
+                       f"kind's tools")
+    runs, writes = declared or ([], [])
+    if out_file:
+        writes = list(writes) + [out_file.strip()]
     data = data if data is not None else model_registry.load()
     for alias, _effort in listed_rows(job):
         transport = _row_transport(job, alias, data)
         try:
-            why = tool_profiles.operations_refusal(_held_profile(job, transport, data), *declared,
+            why = tool_profiles.operations_refusal(_held_profile(job, transport, data), runs, writes,
                                                   root=job.get("workdir") or None)
         except ValueError as err:
             raise JobError(f"job {label}: {err}") from None
@@ -1877,8 +1904,13 @@ def plan_job(job, data, out_dir, authorize, stage=None, prefer=None):
     for row_alias, row_effort in listed_rows(job):
         transport = check_row(job, label, row_alias, row_effort, data)
     check_job_fields(job, label)
+    if job.get("outFile") is not None and not (isinstance(job["outFile"], str) and job["outFile"].strip()):
+        raise JobError(f"job {label}: `outFile` must be a path")
     if job.get("cacheTtl") is not None:
         CACHE_TTL[label] = job["cacheTtl"]
+    writes = declared_writes(job)
+    if writes:
+        LAUNCH_WRITES[label] = writes
     if job.get("contextFiles"):
         job["contextFiles"] = [os.path.abspath(str(c)) for c in job["contextFiles"]]
     for key in ("schemaFile", "workdir"):
@@ -2702,6 +2734,12 @@ def run_jobs(planned, max_parallel, out_dir, fallbacks=None, lanes=None, after_s
         child_env.pop("HARNESS_SLOT_BUDGET", None)
         if label in CACHE_TTL:
             child_env["SIDECAR_CACHE_TTL"] = CACHE_TTL[label]
+        # The child's workdir guard admits the path this job declared it writes; a job declaring none inherits no
+        # earlier job's declaration.
+        if label in LAUNCH_WRITES:
+            child_env["SC_JOB_WRITES"] = json.dumps(LAUNCH_WRITES[label])
+        else:
+            child_env.pop("SC_JOB_WRITES", None)
         since = job_began.setdefault(label, time.time())
         if True:
             print(f"[dispatch] {label}: {' '.join(argv[:6])} ...", flush=True)
@@ -4834,6 +4872,7 @@ def _main(argv):
         PAID_BY.clear()
         EFFORT_FACTS.clear()
         CACHE_TTL.clear()
+        LAUNCH_WRITES.clear()
         SLOTS.clear()
         _LIVE.clear()
         _REPORTED_UNREADABLE.clear()

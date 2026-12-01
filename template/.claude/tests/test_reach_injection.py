@@ -11,16 +11,15 @@ one spawned case driving its real entry.
 import importlib
 import json
 import os
-import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _hook_call import run_main  # noqa: E402
-from _reach_plant import HOOKS, IQ_UNIT, ORCH_UNIT, Plant, reference  # noqa: E402
+from _reach_plant import IQ_UNIT, ORCH_UNIT, Plant, reference  # noqa: E402
 
 RULE_GLOB = ".claude/rules/*.md"
 PLANTED_KEYS = (("companion", "instruction_quality"), ("companion", "architecture_philosophy"),
-                ("path", RULE_GLOB), ("read", "job-output"),
+                ("companion", "idea_brainstorm"), ("path", RULE_GLOB), ("read", "job-output"),
                 ("read", "workflow-result"), ("read", "main-check-report"), ("event", "compact-with-record"))
 
 IQ_HOOKS = ".claude/skills/instruction_quality/reference/hooks.md"
@@ -28,6 +27,8 @@ IQ_PRINCIPLES = ".claude/skills/instruction_quality/reference/principles.md"
 ORCH_ROWS = ".claude/skills/orchestration/reference/rows.md"
 ARCH_REF = ".claude/skills/architecture_philosophy/reference/behaviour_per_situation.md"
 ARCH_UNIT = "UNITBODY-ARCH-BEHAVIOUR"
+IDEA_REF = ".claude/skills/idea_brainstorm/reference/idea_bank_doc.md"
+IDEA_UNIT = "UNITBODY-IDEA-BANK-DOC"
 
 
 def _modules():
@@ -43,7 +44,7 @@ def _context(out):
 
 def test_a_skill_call_injects_its_companion_and_records_the_digest():
     plant = Plant()
-    code, out, err = plant.run_hook("skill_load_marker.py", plant.skill_call("instruction_quality"))
+    code, out, err = plant.run_hook("skill_load_marker.py", plant.skill_call("instruction_quality"), spawn=True)
     assert code == 0, err
     assert IQ_UNIT in _context(out) and "What a hook edit must hold" in _context(out) and IQ_HOOKS in _context(out), out
     assert "NO-REACH-BODY" not in _context(out) and "decision:" not in _context(out), out  # the declaration is routing data
@@ -66,6 +67,20 @@ def test_architecture_philosophys_companion_unit_rides_its_skill_load():
     plant.use()
     hs, _, _ = _modules()
     assert hs.doc_in_context(plant.sid, ARCH_REF, "", plant.root)
+
+
+def test_idea_brainstorms_step5_unit_rides_its_skill_load():
+    plant = Plant()
+    plant.write(".claude/skills/idea_brainstorm/SKILL.md",
+                "---\nname: idea_brainstorm\ndescription: planted\n---\n\n# idea_brainstorm\n\nBody.\n")
+    plant.write(IDEA_REF, reference("It saves an idea-bank doc", [("companion", "idea_brainstorm")],
+                                    "Step 5: Save the idea-bank doc", IDEA_UNIT))
+    code, out, err = plant.run_hook("skill_load_marker.py", plant.skill_call("idea_brainstorm"))
+    assert code == 0, err
+    assert IDEA_UNIT in _context(out) and IDEA_REF in _context(out), out
+    plant.use()
+    hs, _, _ = _modules()
+    assert hs.doc_in_context(plant.sid, IDEA_REF, "", plant.root)
 
 
 def test_another_skills_load_and_an_undeclaring_reference_inject_nothing():
@@ -107,7 +122,7 @@ def test_a_whole_skill_read_injects_through_the_read_dispatcher():
     skill = plant.path(".claude/skills/instruction_quality/SKILL.md")
     whole = {"file": {"startLine": 1, "numLines": 9, "totalLines": 9}}
     code, out, err = plant.run_hook("post_read_dispatch.py", plant.payload(
-        "Read", {"file_path": skill}, tool_response=whole))
+        "Read", {"file_path": skill}, tool_response=whole), spawn=True)
     assert code == 0 and IQ_UNIT in _context(out), (out, err)
     partial = plant.payload("Read", {"file_path": plant.path(".claude/skills/orchestration/SKILL.md"), "limit": 3},
                             tool_response={"file": {"startLine": 1, "numLines": 3, "totalLines": 9}})
@@ -335,11 +350,9 @@ def test_a_compaction_re_injects_the_companions_of_loaded_skills_with_fresh_reco
     plant = Plant()
     plant.run_hook("skill_load_marker.py", plant.skill_call("instruction_quality"))
     start = {"hook_event_name": "SessionStart", "source": "compact", "session_id": plant.sid, "cwd": plant.root}
-    done = subprocess.run([sys.executable, os.path.join(HOOKS, "subagent_compaction_rail.py")],
-                          env=plant.env(), input=json.dumps(start), capture_output=True, text=True, timeout=60,
-                          encoding="utf-8")
-    assert done.returncode == 0, done.stderr
-    assert IQ_UNIT in done.stdout and ORCH_UNIT not in done.stdout, done.stdout
+    code, stdout, err = plant.run_hook_text("subagent_compaction_rail.py", start, spawn=True)
+    assert code == 0, err
+    assert IQ_UNIT in stdout and ORCH_UNIT not in stdout, stdout
     plant.use()
     hs, _, _ = _modules()
     assert hs.doc_in_context(plant.sid, IQ_HOOKS, "", plant.root), "the fresh record is written with the emission"
@@ -347,11 +360,9 @@ def test_a_compaction_re_injects_the_companions_of_loaded_skills_with_fresh_reco
 
 
 def _rail(plant, payload, **env_extra):
-    done = subprocess.run([sys.executable, os.path.join(HOOKS, "subagent_compaction_rail.py")],
-                          env=plant.env(**env_extra), input=json.dumps(payload), capture_output=True, text=True,
-                          timeout=60, encoding="utf-8")
-    assert done.returncode == 0, done.stderr
-    return done.stdout
+    code, stdout, err = plant.run_hook_text("subagent_compaction_rail.py", payload, **env_extra)
+    assert code == 0, err
+    return stdout
 
 
 def test_a_compaction_with_no_loaded_skill_a_sidecar_and_a_subagent_inject_no_companion():

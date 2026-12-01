@@ -158,7 +158,7 @@ def session_checkout(payload):
 def call_root(payload):
     """The harness root a hook payload's call runs in: the root its `cwd` lies in (`harness_root`), when that
     directory holds `.claude/`; None when the payload carries no usable `cwd` or the cwd lies in no harness root,
-    so a caller keeps its own fallback. A session started in one checkout and run from another (a worktree)
+    so a caller keeps its own fallback; `call_root_or_env` is the fallback that takes `CLAUDE_PROJECT_DIR` next. A session started in one checkout and run from another (a worktree)
     carries the first in `CLAUDE_PROJECT_DIR`, so a hook that judges or reads the call's own files reads through
     this, never the environment."""
     cwd = payload.get("cwd") if isinstance(payload, dict) else None
@@ -169,6 +169,14 @@ def call_root(payload):
     except (OSError, ValueError):
         return None
     return found if (found / ".claude").is_dir() else None
+
+
+def call_root_or_env(payload):
+    """`call_root` as a string, else `CLAUDE_PROJECT_DIR`, else None: the root a hook reads the call's files in when it
+    falls back to the session's checkout once the call's cwd names no harness root. A caller that needs an answer
+    supplies its own last resort for None."""
+    found = call_root(payload)
+    return str(found) if found is not None else (os.environ.get("CLAUDE_PROJECT_DIR") or None)
 
 
 def nearest_checkout(path):

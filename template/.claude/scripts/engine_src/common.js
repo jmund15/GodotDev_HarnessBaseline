@@ -3,6 +3,12 @@
 // ENGINE-BLOCK-BEGIN A
 let A
 // ENGINE-BLOCK-END A
+// ENGINE-BLOCK-BEGIN KP
+const KP = (A.__kindProfile && typeof A.__kindProfile === 'object') ? A.__kindProfile : null
+// ENGINE-BLOCK-END KP
+// ENGINE-BLOCK-BEGIN KP_RECORD
+const KP_RECORD = Object.assign({}, KP, { enforcement: 'agent-type', effectiveMcp: (KP.mcpServers || []).join(', ') })
+// ENGINE-BLOCK-END KP_RECORD
 // ENGINE-BLOCK-BEGIN PIN
 const PIN = (m) => m
 // ENGINE-BLOCK-END PIN
@@ -81,6 +87,11 @@ function rootedPath(a, p) {
   return root && typeof p === 'string' && !/^([A-Za-z]:)?[\\/]/.test(p) ? root + '/' + p.replace(/^\.\//, '') : p
 }
 // ENGINE-BLOCK-END rootedPath
+// ENGINE-BLOCK-BEGIN findingsPathOf
+function findingsPathOf(promptPath) {
+  return String(promptPath).replace(/\.[^./\\]+$/, '.findings.jsonl')
+}
+// ENGINE-BLOCK-END findingsPathOf
 // ENGINE-BLOCK-BEGIN cdRootPrefix
 function cdRootPrefix(a) {
   const root = repoRootOf(a)

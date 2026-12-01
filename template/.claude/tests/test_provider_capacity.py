@@ -413,9 +413,6 @@ def main():
                   and rows[0].get("httpStatus") == 429 and rows[0].get("retryAfter") == "0"
                   and rows[0].get("checkout")))
 
-    # A rate-limited usage endpoint (HTTP 429) answers 429 for minutes, so a second probe during
-    # that window only extends it: the transport is put in cooldown and the reading falls back to
-    # a cache entry older than the fresh-cache TTL.
     cases.append(("a cache fallback may carry a rate-limit liveFailure",
                   pc.validate_reading(dict(aged(700), sourceKind="cache", liveFailure={
                       "kind": "rate-limit", "message": "rate limited"}),

@@ -682,6 +682,35 @@ class ReviewIngestionTests(unittest.TestCase):
             with self.subTest(name), tempfile.TemporaryDirectory() as directory:
                 self.assertEqual(self._stream_review(Path(directory), reads)["status"], status)
 
+    def test_prepare_review_credits_a_must_read_a_shell_call_shows_whole(self):
+        """A loop the parser cannot follow, whose result shows a must-read file whole, engages the seat and covers
+        its entry in the fan-out's ingress, as the ledger's transcript reading judges it."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            context = ROOT / ".claude/CLAUDE.md"
+            target = ROOT / ".claude/CLAUDE.core.md"
+            loop = 'for i in 0 1; do cat "%s"; done' % target.as_posix()
+            rows = captured_events("Read", {"file_path": str(context)}) + [
+                {"message": {"content": [
+                    {"type": "tool_use", "id": "s1", "name": "Bash", "input": {"command": loop}}]}},
+                {"message": {"content": [
+                    {"type": "tool_result", "tool_use_id": "s1",
+                     "content": target.read_text(encoding="utf-8")}]}}]
+            stream = root / "one.stream"
+            stream.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            output = root / "one.out.json"
+            output.write_text(json.dumps({"type": "result", "is_error": False,
+                                          "structured_output": reply(finding())["structured_output"]}) + "\n",
+                              encoding="utf-8")
+            record = root / "one.record.json"
+            record.write_text(json.dumps({"exitCode": 0, "schemaValid": True}), encoding="utf-8")
+            jobs = [{"label": "one", "kind": "reviewer", "mandates": ["plc-instruction-quality"],
+                     "contextFiles": [str(context)],
+                     "mustRead": [{"path": ".claude/CLAUDE.core.md", "lines": 1}]}]
+            results = {"one": {"exit": 0, "stdout": str(output), "record": str(record), "stream": str(stream)}}
+            entry = review_result.prepare_review(jobs, results)["coverage"][0]
+            self.assertEqual((entry["status"], entry["unread"]), ("completed", []))
+
     def test_review_jobs_refuse_a_malformed_must_read_list(self):
         job = {"label": "one", "kind": "reviewer", "mandates": ["plc-instruction-quality"],
                "contextFiles": [str(Path(__file__))]}

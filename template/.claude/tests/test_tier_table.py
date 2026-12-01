@@ -282,13 +282,15 @@ class RowTests(unittest.TestCase):
             self.assertNotIn(banned, text)
 
     def test_the_session_plan_is_marked_and_its_rows_sit_under_its_route(self):
-        _got, text = self.table({"anthropic": reading("anthropic"),
-                                 "anthropic-console": reading("anthropic-console", used=10),
-                                 "go": reading("go"), "ds": None})
-        self.assertIn("route anthropic", text)
-        self.assertIn("plan anthropic-console (this session)", text)
-        anthropic_part = text.split("route anthropic", 1)[1].split("route go", 1)[0]
-        self.assertIn("big", anthropic_part)
+        got, text = self.table({"anthropic": reading("anthropic"),
+                                "anthropic-console": reading("anthropic-console", used=10),
+                                "go": reading("go"), "ds": None})
+        group = next(group for group in got["groups"] if group["route"] == "anthropic")
+        marked = [plan["plan"] for group_ in got["groups"] for plan in group_["plans"]
+                  if "session" in (plan.get("entry") or "")]
+        self.assertEqual(marked, ["anthropic-console"], text)
+        self.assertIn("anthropic-console", [plan["plan"] for plan in group["plans"]], text)
+        self.assertIn("big", [row["alias"] for row in group["rows"]], text)
 
     def test_multi_tier_standing_rides_one_row(self):
         got, text = self.table({"anthropic": reading("anthropic"),

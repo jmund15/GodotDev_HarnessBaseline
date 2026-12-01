@@ -235,11 +235,12 @@ def grep_lines(repo, needles):
 LINK_RE = re.compile(r"\]\(([^)\s#]+)(?:#[^)]*)?\)")
 SPAN_RE = re.compile(r"`([^`\n]+)`")
 EDGE = "\"'()[]<>,;:*|!?"
+LINE_SUFFIX = re.compile(r":\d+(?:-\d+)?$")
 
 
 def token_matches(token, source_dir, target, base_unique):
     """True when `token`, cited from a file in `source_dir`, names the repo-relative `target`."""
-    token = token.strip(EDGE).rstrip(".")
+    token = LINE_SUFFIX.sub("", token.strip(EDGE).rstrip("."))
     if not token:
         return False
     cands, _ = layer_closure._doc_candidates(token, source_dir)

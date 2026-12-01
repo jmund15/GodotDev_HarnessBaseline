@@ -2330,12 +2330,6 @@ def fanout_spec_jobs(spec, where):
     return jobs if all(isinstance(job, dict) for job in jobs) else None
 
 
-def _command_cwd(command, cwd):
-    """(cwd, variables, loops) a command's first launcher runs with (see `_launcher_states`)."""
-    states, end = _launcher_states(command, cwd)
-    return states[0] if states else end
-
-
 def _only_known_loops(value, loops):
     """True when every `$` or backtick in `value` is a `$NAME` / `${NAME}` for an open loop with
     known literal words, so loop expansion resolves `value` cleanly while runtime substitutions and
@@ -2399,6 +2393,24 @@ def _launcher_states(command, cwd):
     return states, (cwd, env, loops)
 
 
+def _walk_launch_cwd(command, cwd, fallback):
+    """The directory the shell holds where `command`'s first launcher runs, read by the shell walk the floors use
+    (`hooks/_shell_walk`): a `cd` inside a command substitution or subshell stays there and never moves the
+    launch's directory. `fallback` (the `_launcher_states` reading) when the walk cannot name it — an unmodeled
+    command before the launch may have moved the shell, or a loop's `cd` uses words only the loop enumerates."""
+    try:
+        import _shell_walk
+        from _shell_lex import lex
+        values = _shell_walk.literal_values(command, cwd, inherit_environment=False)
+        launcher = next((seg.start for seg in lex(command) if sidecar_argv.names_launcher(seg)), None)
+        if launcher is None:
+            return fallback
+        pwd = values.at(launcher).get('PWD')
+        return pwd if isinstance(pwd, str) else fallback
+    except Exception:
+        return fallback
+
+
 def _resolved_launcher_calls(command, cwd):
     """(run cwd, [(kind, script, args)]) for a command's launcher calls, with the leading `cd` and
     `NAME=value` segments applied, and one call per value of each open `for` loop the arguments
@@ -2406,7 +2418,9 @@ def _resolved_launcher_calls(command, cwd):
     path uses. Each call takes its own segment's variables and loops when calls and launcher
     segments pair one to one, else the first launcher's."""
     states, end = _launcher_states(command, cwd)
-    run_cwd = (states[0] if states else end)[0]
+    # The launch's directory is read by the shell walk (subshell-safe), not by the linear `_launcher_states`,
+    # which applies a `cd` inside a command substitution to the outer shell and so misreads a launch after it.
+    run_cwd = _walk_launch_cwd(command, cwd, (states[0] if states else end)[0])
     named = _launcher_calls_named(command, run_cwd)
     calls = []
     for index, (kind, script, args) in enumerate(named):

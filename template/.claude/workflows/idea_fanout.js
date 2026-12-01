@@ -23,15 +23,19 @@ try {
 } catch (e) {
   return { error: 'idea-fanout: args must be JSON-serializable {generators: [{key, instr, model, effort}, ...], contextPrefix}. Received a non-JSON string. ' + ((e && e.message) || '') }
 }
-// KIND PROFILE. The call names one `kind` (scout|reviewer|author|judge|gate) for every child it spawns;
+// KIND PROFILE. The call names one `kind` for every child it spawns;
 // hooks/workflow_provider_guard.py resolves that row of guards/tool_profiles.json into args.__kindProfile. Each
 // child runs as the row's generated agent type, whose `tools` frontmatter is the whole inventory, so a recorded
 // entry is `agent-type`; the runtime restricts no per-child MCP server, so effectiveMcp is the row's list.
+// ENGINE-BLOCK-BEGIN KP
 const KP = (A.__kindProfile && typeof A.__kindProfile === 'object') ? A.__kindProfile : null
+// ENGINE-BLOCK-END KP
 if (typeof A.kind !== 'string' || !A.kind.trim() || !KP || KP.kind !== A.kind || !KP.agentType) {
-  return { error: 'idea-fanout: args.kind is required (scout|reviewer|author|judge|gate), resolved by hooks/workflow_provider_guard.py into args.__kindProfile. Every generator and critic runs as that kind; ideation returns structured data and writes nothing.' }
+  return { error: 'idea-fanout: args.kind is required (a kind row of guards/tool_profiles.json), resolved by hooks/workflow_provider_guard.py into args.__kindProfile. Every generator and critic runs as that kind; ideation returns structured data and writes nothing.' }
 }
+// ENGINE-BLOCK-BEGIN KP_RECORD
 const KP_RECORD = Object.assign({}, KP, { enforcement: 'agent-type', effectiveMcp: (KP.mcpServers || []).join(', ') })
+// ENGINE-BLOCK-END KP_RECORD
 const generators = Array.isArray(A.generators) ? A.generators : []
 const contextPrefix = A.contextPrefix || '' // the pushed cluster CONTEXT, prepended to every agent prompt
 const genCount = A.genCount || '15-20'      // raw candidates each generator returns

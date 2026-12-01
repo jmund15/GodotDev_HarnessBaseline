@@ -43,9 +43,7 @@ DESIGN_ROOTS = tuple(
 def _project_root(payload) -> str:
     """The checkout the call runs in (`_checkout_root.call_root`), so a relative `searchDir` resolves where
     the tool will resolve it; the environment's checkout only when the payload carries no usable cwd."""
-    found = _checkout_root.call_root(payload)
-    return str(found) if found is not None else (
-        os.environ.get("CLAUDE_PROJECT_DIR") or str(payload.get("cwd") or "."))
+    return _checkout_root.call_root_or_env(payload) or str(payload.get("cwd") or ".")
 
 
 def _resolve(raw: str, root: str) -> str:

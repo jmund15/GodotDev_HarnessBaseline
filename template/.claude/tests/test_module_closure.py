@@ -56,6 +56,18 @@ def test_omit_drops_a_sibling_and_everything_only_it_brought(tmp_path):
     assert "hooks/_leaf.py" not in found and "hooks/_lock.py" not in found and "hooks/_mid.py" in found
 
 
+def test_skip_unreadable_walks_past_a_missing_entry_and_the_default_raises(tmp_path):
+    src = plant(tmp_path)
+    found = mc.closure(["hooks/absent.py", "hooks/entry.py"], src, skip_unreadable=True)
+    assert "hooks/absent.py" not in found and "hooks/_leaf.py" in found
+    try:
+        mc.closure(["hooks/absent.py"], src)
+    except OSError:
+        pass
+    else:
+        raise AssertionError("a missing entry must raise without skip_unreadable")
+
+
 def test_copy_lands_each_file_at_its_relative_path_and_returns_what_it_copied(tmp_path):
     src, dest = plant(tmp_path), tmp_path / "dest" / ".claude"
     copied = mc.copy_closure(dest, "hooks/entry.py", src=src)

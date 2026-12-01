@@ -42,7 +42,9 @@ is a regenerable entry, and every repository nested in its job scratch is a clea
 (`_found_store`); a `.gitignore` the removal took is read from that store's HEAD. Ownership never applies to one,
 since the proof reads the admin directory git pruned.
 
-Anything else is the owner's call. A read that fails is a reason, so missing evidence denies.
+A folder no store holds most of (`Unheld`) shows no repository's work to lose and no checkout to judge: the rule
+cannot call it removable, and `dangerous_shell_guard` passes it to the runtime's consent check. A read that fails is a
+reason, so missing evidence denies.
 """
 from __future__ import annotations
 
@@ -1361,10 +1363,16 @@ def _link_step(target: Path) -> str:
             % (target.name, target.as_posix()))
 
 
-def _no_store(target: Path, why: str) -> str:
-    return ("no repository the floor can find holds most of its files (it reads the one its .git link names, this "
-            "project's, and those beside it or around its .claude/worktrees; %s), so it is no leftover checkout the "
-            "floor can judge: %s; otherwise deleting it is the owner's call" % (why, _link_step(target)))
+class Unheld(str):
+    """A reason: no repository the floor can find holds most of the target's files. The type is the fact (a caller reads
+    `isinstance`, never the words), so a guard separates a folder with nothing of git's to lose from one that loses
+    work."""
+
+
+def _no_store(target: Path, why: str) -> Unheld:
+    return Unheld("no repository the floor can find holds most of its files (it reads the one its .git link names, "
+                  "this project's, and those beside it or around its .claude/worktrees; %s), so it is no leftover "
+                  "checkout the floor can judge: %s" % (why, _link_step(target)))
 
 
 def _orphan_verdict(target: Path, root: Path, reasons: list[str]) -> bool | None:

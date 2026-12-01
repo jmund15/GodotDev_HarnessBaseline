@@ -51,6 +51,13 @@ def _load_tool(name):
     return importlib.import_module(name)
 
 
+def _load_script(name):
+    scripts = TOOLS_DIR.parent / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    return importlib.import_module(name)
+
+
 if str(HOOKS_DIR) not in sys.path:
     sys.path.insert(0, str(HOOKS_DIR))
 from _git_run import root_relative, run as _run_git  # noqa: E402
@@ -445,17 +452,17 @@ def predicate_sync_subsystems(ctx):
                                     **ctx.git_basis}
 
 
-_CODE_SUFFIXES = frozenset({"cs", "gd", "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "py", "go",
-                            "rs", "java", "kt", "swift", "c", "cc", "cpp", "h", "hpp"})
-
-
 def predicate_regression_gate(ctx):
+    """Whether the session changed a path the main check's gate covers (`main_check.paths_owe_gate` owns that
+    decision, so a project data or build file the gate covers owes it too). A `.gitattributes` edit is not read for the
+    attribute-line exception, so one that changes only `.claude/` patterns still owes the gate."""
     files, reason = ctx.changed_files()
     if files is None:
         return None, {"error": reason, **ctx.git_basis}
-    changed = sorted(f for f in files if not f.startswith(".claude/")
-                     and Path(f).suffix.lower().lstrip(".") in _CODE_SUFFIXES)
-    return bool(changed), {"code_files": len(changed), "sample": changed[:5], **ctx.git_basis}
+    main_check = _load_script("main_check")
+    outputs = main_check.gate_outputs(ctx.repo)
+    owing = sorted(f for f in files if not main_check.HARNESS_PATH.search(f) and f.lower() not in outputs)
+    return bool(owing), {"owing_files": len(owing), "sample": owing[:5], **ctx.git_basis}
 
 
 _REINDEX_SUFFIXES = frozenset({"md", "markdown", "rst", "txt", "tscn", "scn", "tres", "res",

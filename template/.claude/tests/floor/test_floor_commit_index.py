@@ -689,7 +689,7 @@ def test_must_allow_a_bare_am_of_a_missing_patch(tmp_path):
 
 
 def test_a_commit_in_an_unresolvable_repository_denies(tmp_path):
-    """MaddManager's row: `git -C $UNSET commit` cannot be judged (v1 denied it at the scope check; v2 at the
+    """The second consumer's row: `git -C $UNSET commit` cannot be judged (v1 denied it at the scope check; v2 at the
     unproved-target check, the same deny)."""
     assert bash("git -C $UNSET commit -F msg", make_repo(tmp_path)).denied
 

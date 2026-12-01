@@ -169,6 +169,9 @@ check("a reviewer declaring a write is refused before launch, naming kind author
       "kind author" in (guard.declared_operations_refusal(workflow([dict(REVIEW_JOB, writes=["out.md"])])) or ""))
 check("...naming the job", True,
       "k1" in (guard.declared_operations_refusal(workflow([dict(REVIEW_JOB, writes=["out.md"])])) or ""))
+_two = guard.declared_operations_refusal(workflow([dict(REVIEW_JOB, writes=["out.md"]),
+                                                   dict(REVIEW_JOB, label="k2", writes=["two.md"])])) or ""
+check("every misdeclared job is named in the one deny", True, "'k1'" in _two and "'k2'" in _two)
 check("an author declaring a write passes", None, guard.declared_operations_refusal(
     workflow([dict(REVIEW_JOB, kind="author", writes=["out.md"], runs=["python3 x.py"])])))
 check("a reviewer declaring only reads passes", None,

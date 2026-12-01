@@ -104,9 +104,11 @@ def merge(base_json, root, shape="", prompt_file="", workdir="", record="", prog
                                 "then relaunch." % (name, plugin.error, shape, plugin.root or "its root", name))
         else:
             warnings.append("plugin %s unreadable (%s): its hook rows are not merged." % (name, plugin.error))
-    # The launcher's own row: a child in a linked worktree may write only its workdir, spill dir and brief's writeSet.
+    # The launcher's own row: a child in a linked worktree may write only its workdir, spill dir, brief's writeSet
+    # and the paths its jobs file declares (`{env:SC_JOB_WRITES}`, set by the fan-out for that job).
     builtin = {"matcher": "Write|Edit|NotebookEdit|Bash", "when": {"SC_MAIN_ROOT": None},
-               "command": "python3 {root}/hooks/sidecar_workdir_guard.py {workdir} {main_root} {spill_dir} {prompt}"}
+               "command": "python3 {root}/hooks/sidecar_workdir_guard.py {workdir} {main_root} {spill_dir} "
+                          "{prompt} {env:SC_JOB_WRITES}"}
     rows = [builtin] + [row for row in (rows if isinstance(rows, list) else [])
                         if not (isinstance(row, dict) and "sidecar_workdir_guard.py" in str(row.get("command", "")))]
     env = dict(os.environ, SC_SHAPE=shape, SC_PROMPT_FILE=prompt_file)
