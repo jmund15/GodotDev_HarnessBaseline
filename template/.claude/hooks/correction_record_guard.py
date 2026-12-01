@@ -11,9 +11,9 @@ this context since the last compaction (`OWNERS`: `/codify` and `/autolearn` wri
 holds no Skill tool, so its row is admitted on the pass its dispatch names instead: the parent's brief, read from
 the job's own first prompt record or the brief its launcher exported (`_job_prompt.first_prompt`). Both facts are
 the dispatch's, never a field the job writes. A correction whose cause is the work writes no row. A record to a
-scratch ledger (`--file`) is not the ledger Step 0 reads and passes.
-Residual: a command the owner types is not a Skill call, so it counts only once re-attached whole after a compaction;
-its one next step is a Skill load, and a delegate whose dispatch names no pass returns the row to its dispatcher.
+scratch ledger (`--file`) is not the ledger Step 0 reads: that segment passes, and every other segment that runs
+`record` is judged on its own.
+Residual: a delegate whose dispatch names no pass returns the row to its dispatcher.
 Channel: hookSpecificOutput.permissionDecision. Proof: tests/test_correction_record_guard.py.
 """
 import json
@@ -22,7 +22,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _command_text import runs_script  # noqa: E402
+from _command_text import executable_spans, runs_script  # noqa: E402
 from _hook_state import skill_in_context  # noqa: E402
 from _job_prompt import first_prompt  # noqa: E402
 from _prompt_provenance import in_delegate  # noqa: E402
@@ -51,8 +51,9 @@ def main():
         payload = json.load(sys.stdin)
         command = (payload.get("tool_input") or {}).get("command")
         if (payload.get("tool_name") not in ("Bash", "PowerShell") or not isinstance(command, str)
-                or not runs_script(command, "autolearn_outcomes.py", flag="record")
-                or runs_script(command, "autolearn_outcomes.py", flag="--file")):
+                or not any(runs_script(segment, "autolearn_outcomes.py", flag="record")
+                           and not runs_script(segment, "autolearn_outcomes.py", flag="--file")
+                           for _left, _right, segment in executable_spans(command))):
             return 0
         session, agent = payload.get("session_id") or "", payload.get("agent_id") or ""
         import _checkout_root

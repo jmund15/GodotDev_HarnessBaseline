@@ -28,8 +28,8 @@ delivered as pending (`_reach.defer`, one write, no claim), and the agent's next
 `reach_carry`, whatever that event is. Measured on the real tree, the slowest emitter run (35 briefs) takes 0.08 s; the
 budget bounds the only slow case, a locked state file that makes each of an event's locked writes wait its 2 s. Each sub-hook self-gates on tool_name and
 file suffix, so the union matcher is safe (a Bash call whose command, cwd and project dir name no artifact folder
-returns before any member imports: `may_write_artifact`), and each keeps its own main()/hook() for
-standalone runs.
+returns before any member imports: `may_write_artifact`). `process(payload)` is the dispatcher entry for every
+member; only a sub-hook also registered or invoked directly keeps its own main()/hook() for a standalone run.
 
 Output contract:
   - The merged advisories are one value, which `_hook_parts.join_contexts` bounds at `HOOK_TEXT_CAP`: a context that

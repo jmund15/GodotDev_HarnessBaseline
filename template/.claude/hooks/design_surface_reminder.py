@@ -12,8 +12,9 @@ already owns the concern; a seam needs a second implementation. This hook reads 
 
 States read:
 - after: the file on disk (PostToolUse runs once the write has landed).
-- before: `tool_response.originalFile` (null for a create); an Edit without it is undone from
-  `tool_input` (`new_string` back to `old_string`); a Write without it is unknown, so the hook is silent.
+- before: `_hook_parts.pre_edit_text`, the one reconstructor (the client's `originalFile`, a create's empty file,
+  the `structuredPatch` hunks, then the `tool_input` pair). A payload that cannot be recovered exactly (a Write
+  with no preimage, an ambiguous Edit) is unknown, so the hook is silent.
 - the repo: one `git grep --recurse-submodules` over the `.cs` files, run only for an edit that introduced a bool
   (bounded by _SEARCH_SECONDS).A file outside a repository, a missing git or
   a timeout reads as no family. A declaration whose base list wraps onto a later line counts fewer implementations.
@@ -29,6 +30,9 @@ import os
 import re
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _hook_parts import pre_edit_text  # noqa: E402
 
 # [Export] / [Export(...)] / [Export, RequiredExport], more attribute lists, modifiers, type, name.
 _EXPORTED_MEMBER = re.compile(
@@ -84,15 +88,6 @@ def _family_evidence(path, types):
     return evidence
 
 
-def _text_before(input_data, tool_input, after):
-    response = input_data.get("tool_response")
-    if isinstance(response, dict) and "originalFile" in response:
-        return response["originalFile"] or ""
-    if input_data.get("tool_name") == "Edit" and "new_string" in tool_input:
-        return after.replace(str(tool_input["new_string"]), str(tool_input.get("old_string", "")), 1)
-    return None
-
-
 def process(input_data):
     """Dispatcher entry: `{"context": reminder}` when the edit introduced an exported bool beside a family slot, else None."""
     if input_data.get("tool_name") not in ("Write", "Edit"):
@@ -108,7 +103,7 @@ def process(input_data):
             after = fh.read()
     except OSError:
         return None
-    before = _text_before(input_data, tool_input, after)
+    before = pre_edit_text(input_data, after)
     if before is None:
         return None
 

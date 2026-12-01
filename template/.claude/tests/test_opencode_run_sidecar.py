@@ -522,6 +522,43 @@ class StubSeat(StubFixture):
         self.assertEqual(call["files"], [schema.read_text(encoding="utf-8")] + self.claude_chain()
                          + ["context-marker\n", "relative-marker\n"])
 
+    def test_a_failed_attestation_exits_1_with_the_error_envelope(self):
+        """The served model is not the requested one: the launcher exits 1 after the spend and the durable
+        envelope is an error that names the attestation. The attest decisions are `test_opencode_seat.py`'s."""
+        path = self.record("attest-fail")
+        result = self.run_sidecar("-G", "judge", "-f", native(self.brief), "-R", path,
+                                  env=dict(self.env, TEST_CLI_WRONG_MODEL="1"))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(self.calls(), "the attestation runs after the CLI answered")
+        envelope = self.assert_durable(path, 1)
+        self.assertTrue(envelope["is_error"])
+        self.assertIn("attestation failed", envelope["result"])
+
+    def test_a_crlf_brief_reaches_the_cli_stdin_verbatim_after_the_preamble(self):
+        """Bytes the launcher pipes: the brief's CRLF survives to stdin, and a non-arm kind's stdin carries
+        the seat preamble file ahead of it."""
+        self.brief.write_bytes(b"Read first: .claude/CLAUDE.md\r\nline two\r\n")
+        path = self.record("crlf")
+        result = self.run_sidecar("-G", "scout", "-f", native(self.brief), "-R", path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.assert_durable(path, 0)["is_error"])
+        stdin = self.calls()[0]["stdin"]
+        heading = (ROOT / ".claude/reference/opencode_run_preamble.md").read_text(encoding="utf-8").splitlines()[0]
+        self.assertIn("CLAUDE.md\r\nline two", stdin)
+        self.assertLess(stdin.index(heading), stdin.index("line two"))
+
+    def test_a_schema_invalid_answer_exits_1_with_no_structured_output(self):
+        """The launcher's exit for a schema failure (the in-process table decides which answers fail)."""
+        schema = ROOT / ".claude/schemas/review_findings.json"
+        path = self.record("invalid")
+        result = self.run_sidecar("-G", "reviewer", "-S", native(schema), "-f", native(self.brief), "-R", path,
+                                  env=dict(self.env, TEST_CLI_ANSWER='{"findings": "nope"}'))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        envelope = self.assert_durable(path, 1)
+        self.assertTrue(envelope["is_error"])
+        self.assertIsNone(envelope["structured_output"])
+        self.assertFalse(json.loads(Path(path).read_text(encoding="utf-8"))["schemaValid"])
+
     def test_a_failing_cli_writes_the_durable_error_envelope(self):
         path = self.record("api-error")
         result = self.run_sidecar("-G", "scout", "-f", native(self.brief), "-R", path,

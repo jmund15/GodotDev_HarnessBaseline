@@ -5,10 +5,9 @@ The rewrite reaches the call as pre_bash_dispatch's updatedInput, with an additi
 - A linked worktree's run_test_suite, verify, regression_gate or run_integration_batched invocation runs main's copy
   of the script with `-Repo <worktree>`: current locks, slots, reaping and verdict logic, the target's data. The
   exception is a branch that changed the gate machinery: the set `_gate_code.dependencies` derives at route time —
-  the routed entrypoints, every code file their own `Join-Path` lines and `*.pin.ps1` folder filters load, a
-  `.claude/tools/` file's checkout-local imports transitively, the static guards `StaticGuards.ps1` runs from its
-  table and the owner module itself, all read from main, plus the guards the worktree's own `gate_guards` table
-  names. When one of those files
+  the routed entrypoints, every code file their own `Join-Path` lines and `*.pin.ps1` folder filters load, every
+  gate Python file's checkout-local imports transitively, the static guards `StaticGuards.ps1` runs from its table
+  and the owner module itself, all read from main, plus the guards the worktree's own `gate_guards` table names. When one of those files
   differs from its merge-base with `origin/main` (else `main`, else `origin/HEAD`), or is uncommitted or untracked,
   the worktree runs its own copy of the script with the same `-Repo`, because that copy is the code under test. A
   `regression_gate` call routed that way also gets `-NoReuse`: the ledger's tree digest excludes `.claude/`, so a

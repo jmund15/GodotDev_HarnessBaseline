@@ -669,6 +669,42 @@ def test_materialize_writes_source_bytes_unsubstituted() -> None:
         assert (worktree / "template" / rel).read_bytes() == local_content
 
 
+def test_materialize_renders_the_template_composed_output_after_its_input() -> None:
+    """A publish that changes a composition input ships the rendered output too: the materialized
+    baseline's own `compose --template` runs there, so a stale committed output is fixed before the
+    PR instead of failing the baseline's root proof. The stub reads and writes from its cwd, so a
+    wrong working directory leaves the output absent."""
+    base_rel = ".claude/reference/memory_domains.base.md"
+    composed_rel = ".claude/reference/memory_domains.md"
+    stub = (
+        b"from pathlib import Path\n"
+        b"base = Path('.claude/reference/memory_domains.base.md').read_text()\n"
+        b"Path('.claude/reference/memory_domains.md').write_text('RENDERED\\n' + base)\n"
+    )
+    with _fixture() as path:
+        cache = path / "cache"
+        _init_repo(cache)
+        _write(cache / "template" / ".claude" / "tools" / "baseline_sync.py", stub)
+        _write(cache / "template" / composed_rel, b"stale\n")
+        baseline_sha = _commit(cache, "seed")
+        root = path / "consumer"
+        _init_repo(root)
+        _write(root / base_rel, b"new base\n")
+        commit = _commit(root, "consumer")
+        publish = _load_publish()
+        worktree = path / "publish-worktree"
+        record = {"relpath": base_rel, "source_path": base_rel, "dest_path": "template/" + base_rel,
+                  "kind": "lock", "op": "M"}
+        publish._materialize(
+            root, {"kind": "commit", "repo": str(root), "commit": commit}, [record],
+            {"substitutions": {}, "files": {base_rel: {"layer": "pure"}}}, cache, baseline_sha, worktree, "publish/x",
+        )
+        rendered = worktree / "template" / composed_rel
+        assert rendered.read_text() == "RENDERED\nnew base\n", rendered.read_text()
+        staged = _git(worktree, "ls-files", "--", "template/" + composed_rel).decode().strip()
+        assert staged == "template/" + composed_rel, staged
+
+
 def test_scrub_honors_the_hits_a_judge_accepted_on_each_row() -> None:
     publish = _load_publish()
     rel = ".claude/tests/test_tag.py"
@@ -2911,6 +2947,7 @@ def main() -> int:
         test_materialize_writes_removes_and_stages_every_row_in_one_call_and_returns_its_head,
         test_materialize_stages_a_judged_row_the_baseline_gitignore_matches,
         test_materialize_writes_source_bytes_unsubstituted,
+        test_materialize_renders_the_template_composed_output_after_its_input,
         test_materialize_records_new_row_layers_and_regenerates_manifest,
         test_materialize_records_a_layer_move_for_an_existing_row,
         test_materialize_records_no_entry_for_an_unmoved_existing_row,

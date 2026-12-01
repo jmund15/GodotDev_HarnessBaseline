@@ -81,3 +81,44 @@ def test_the_runner_closure_is_what_the_runner_loads_at_import():
     found = mc.closure(["scripts/harness_tests.py"])
     assert "scripts/harness_tests.py" in found and "hooks/_hook_state.py" in found and "tools/machine_slots.py" in found
     assert all((mc.CLAUDE / rel).is_file() for rel in found)
+
+
+def _gate_tree(tmp_path):
+    """A checkout whose gate loads a hook file by `Join-Path`, a static guard by its table, and each of those
+    imports a private helper: the modules `dependencies()` must follow to name the code the gate runs."""
+    import _gate_code
+
+    root = tmp_path / "gate"
+    # Entry names come from the module, so this pure-layer proof names no stack-layer script.
+    first, *rest = _gate_code.ENTRYPOINTS
+    files = {_gate_code.SCRIPTS + stem + ".ps1": "# planted: names no script\n" for stem in rest}
+    files.update({
+        _gate_code.SCRIPTS + first + ".ps1": ". (Join-Path $PSScriptRoot 'planted_guards.ps1')\n"
+                                             ". (Join-Path $PSScriptRoot '../hooks/hook_entry.py')\n",
+        ".claude/scripts/planted_guards.ps1": "$guards = [ordered]@{\n    planted = 'guard_entry.py'\n}\n",
+        ".claude/hooks/guard_entry.py": "import _guard_helper\n",
+        ".claude/hooks/_guard_helper.py": "x = 1\n",
+        ".claude/hooks/hook_entry.py": "from _hook_helper import thing\n",
+        ".claude/hooks/_hook_helper.py": "thing = 1\n",
+    })
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return root
+
+
+def test_the_gate_code_set_follows_a_gate_hooks_module_level_imports(tmp_path):
+    import _gate_code
+
+    deps = _gate_code.dependencies(_gate_tree(tmp_path))
+    assert deps is not None
+    assert ".claude/hooks/hook_entry.py" in deps and ".claude/hooks/_hook_helper.py" in deps
+
+
+def test_the_gate_code_set_follows_a_static_guards_module_level_imports(tmp_path):
+    import _gate_code
+
+    deps = _gate_code.dependencies(_gate_tree(tmp_path))
+    assert deps is not None
+    assert ".claude/hooks/guard_entry.py" in deps and ".claude/hooks/_guard_helper.py" in deps

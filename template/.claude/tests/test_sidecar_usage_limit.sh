@@ -197,10 +197,13 @@ sc_write_record "$OUTPUT" "$rc" 2>/dev/null
   || bad "B5 the usage-limit hit writes a journal row" "rows=$(usage_rows) transport=$(usage_field transport) resetsAt=$(usage_field resetsAt) want=$RESET"
 
 # --- F: the FIRST retry writes the usage-limit row while the run keeps going; later retries leave it
+# The child holds after its first retry until the test has seen the row (or 60 s pass), so "while live" never
+# rests on how fast a loaded machine runs the watcher.
 slow_retries() {
   init_line S-F; work_line S-F
-  retry_line 1 429 S-F; sleep 3
-  retry_line 2 429 S-F; sleep 3
+  retry_line 1 429 S-F
+  _held=0; while [ ! -f "$TMPD/ul-f.go" ] && [ "$_held" -lt 240 ]; do sleep 0.25; _held=$((_held + 1)); done
+  retry_line 2 429 S-F; sleep 1
   work_line S-F
   printf '{"type":"result","subtype":"success","is_error":false,"session_id":"S-F","result":"the deliverable"}\n'
 }
@@ -209,12 +212,13 @@ printf '{"event": "usage-limit", "transport": "stale", "retries": 9}\n' > "${SC_
 ( sc_run_watched slow_retries "$P" 2>/dev/null; printf '%s' "$rc" > "$TMPD/ul-f.rc" ) &
 bg=$!
 first=""; waited=0
-while kill -0 "$bg" 2>/dev/null && [ "$waited" -lt 80 ]; do
+while kill -0 "$bg" 2>/dev/null && [ "$waited" -lt 240 ]; do
   # The launch appends this run's row after the stale one; the reader takes the last row in the run.
   if [ "$(usage_rows)" -ge 2 ]; then first="$(usage_field ts)"; break; fi
   sleep 0.25; waited=$((waited + 1))
 done
 alive=no; kill -0 "$bg" 2>/dev/null && alive=yes
+: > "$TMPD/ul-f.go"
 wait "$bg"; rc="$(cat "$TMPD/ul-f.rc" 2>/dev/null)"
 [ -n "$first" ] && [ "$alive" = yes ] && [ "$(usage_field retries)" = 1 ] && [ -z "$(usage_field resetsAt)" ] \
   && ok "F1 the first 429 retry writes a usage-limit row (retries=1, reset unknown) while the run is live" \

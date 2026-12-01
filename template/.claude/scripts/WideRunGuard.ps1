@@ -26,7 +26,11 @@ function Assert-WideRunAllowed {
     foreach ($flag in $Flags) { $command += " -$flag" }
     if ($Filter) { $command += " -Filter `"$Filter`"" }
     if ($Scope.Count -gt 0) { $command += " -Scope `"$(($Scope -join ','))`"" }
-    $said = & $python $guard '--command' $command 2>&1
+    # The guard reads a declared test class from the checkout the command runs in (`-Repo`), not from this process's
+    # cwd: a sidecar author may run a worktree's suite from another checkout.
+    $guardArgs = @($guard, '--command', $command)
+    if ($Repo) { $guardArgs += @('--cwd', $Repo) }
+    $said = & $python @guardArgs 2>&1
     if ($LASTEXITCODE -eq 2) {
         Write-Host ($said -join "`n")
         exit 2

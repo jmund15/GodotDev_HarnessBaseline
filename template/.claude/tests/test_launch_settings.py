@@ -40,7 +40,7 @@ class SettingsProof(unittest.TestCase):
         base = {"hooks": {"PreToolUse": [{"matcher": "Read", "hooks": []}]}, "model": "planted"}
         env = dict(os.environ, BENCH_ARM="", BENCH_RULER_SCOPE="", **extra)
         # Sourcing sets SC_WORKDIR to the cwd; a linked-worktree cwd would add the launcher's workdir guard.
-        return subprocess.run([git_bash(), "-c", 'source "$1"; SC_ROOT="$6"; SC_WORKDIR=""; unset BENCH_ARM BENCH_RULER_SCOPE; BENCH_ARM="$5"; BENCH_RULER_SCOPE="$5"; SC_SHAPE="$2" SC_PROMPT_FILE="$3" sc_settings_with_bench_guard "$4"',
+        return subprocess.run([git_bash(), "-c", 'source "$1"; SC_ROOT="$6"; SC_WORKDIR=""; export BENCH_ARM="$5" BENCH_RULER_SCOPE="$5"; SC_SHAPE="$2" SC_PROMPT_FILE="$3" sc_settings_with_bench_guard "$4"',
                                "_", lib.as_posix(), shape, prompt, json.dumps(base), armed, root.as_posix()],
                               env=env, capture_output=True, text=True), base
 
@@ -50,7 +50,7 @@ class SettingsProof(unittest.TestCase):
             rows = [{"matcher": "Workflow", "command": "printf '%s' {prompt}",
                      "when": {"SC_SHAPE": "planted", "SC_PROMPT_FILE": None}},
                     {"matcher": "*", "command": "printf '%s' {plugin_root}", "when": {"BENCH_ARM": "1"}},
-                    {"matcher": "Read", "command": "printf '%s' {ruler_scope}", "when": {"BENCH_RULER_SCOPE": None}}]
+                    {"matcher": "Read", "command": "printf '%s' {env:BENCH_RULER_SCOPE}", "when": {"BENCH_RULER_SCOPE": None}}]
             registration = {"schema": 1, "core_root": ".", "entry": ".claude/stub_entry.py", "sidecar_hooks": rows}
             self.assertIsNotNone(git_bash())
 
@@ -72,6 +72,9 @@ class SettingsProof(unittest.TestCase):
             self.assertEqual((ran.returncode, ran.stdout), (0, Path("a brief's path").resolve().as_posix()))
             plugin_root = subprocess.run([git_bash(), "-c", groups[2]["hooks"][0]["command"]], capture_output=True, text=True)
             self.assertEqual(Path(plugin_root.stdout).resolve(), root.parent.resolve())
+            # A plugin's own value reaches its row through the environment, so the pure module names no plugin.
+            env_value = subprocess.run([git_bash(), "-c", groups[3]["hooks"][0]["command"]], capture_output=True, text=True)
+            self.assertEqual(env_value.stdout, "1")
             starts = result["hooks"]["SessionStart"]
             self.assertEqual(len(starts), 1)
             self.assertEqual(starts[0]["matcher"], "compact")
