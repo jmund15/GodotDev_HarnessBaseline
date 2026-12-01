@@ -332,6 +332,7 @@ def run_add(p, *args, skill=None, session=None):
     skill = str(p / "SKILL.md") if skill is None else skill
     cmd = [sys.executable, str(TOOL), "add", *args,
            "--skill", skill,
+           "--subsystems", str(p / "subsystems.md"),
            "--worklog", str(p / "Worklog.md"),
            "--archive", str(p / "Worklog-Archive.md"),
            "--mirror", str(p / "worklog-titles.md"),
@@ -604,6 +605,23 @@ check("add short domain: no short-form heading written", "### beta" not in wl)
 mi = read(p, "worklog-titles.md")
 check("add short domain: mirror category uses the long form",
       "### Beta / Gamma\n- chore · 1 · " + T7 + "\n" in mi, mi[:900])
+
+# --- a registered subsystem is a domain, its id both forms; a name the registry lacks stays refused ---
+T8 = "Probe a subsystem domain"
+T8_BLOCK = ("- [ ] **%s** — `chore` · scope `1` · added %s\n"
+            "  - Context: probe context\n" % (T8, TODAY))
+p = stage(tempfile.mkdtemp(prefix="wl_add_subsystem_"), worklog=W4, mirror=M4)
+(p / "subsystems.md").write_bytes(b"```yaml\r\nsubsystems:\r\n  - id: probe-sub\r\n    paths: [probe/]\r\n```\r\n")
+r = add(p, T8, "chore", 1, "probe-sub", "probe context")
+check("add subsystem domain: rc=0", r.returncode == 0, r.stderr[-400:])
+wl = read(p, "Worklog.md")
+check("add subsystem domain: the id heads its section",
+      "### probe-sub\n" + T8_BLOCK + "\n## Ledger" in wl, wl[:1200])
+before = snapshot(p)
+r = add(p, "Probe an unregistered domain", "chore", 1, "probe-other", "probe context")
+check("add unregistered domain: exit 2", r.returncode == 2, (r.returncode, r.stderr[-300:]))
+check("add unregistered domain: names the subsystem among the allowed values", "probe-sub" in r.stderr, r.stderr[-400:])
+check("add unregistered domain: no write", snapshot(p) == before)
 
 # --- exact duplicate: case-insensitive, exit 2, nothing written ---
 p = stage(tempfile.mkdtemp(prefix="wl_add_dup_"), worklog=W4, mirror=M4)

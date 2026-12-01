@@ -34,6 +34,17 @@ TABLE = {
 }
 
 
+READER_TABLE = {
+    "reach": [
+        {"name": "app", "paths": ["src/**"], "cmd": "python3 rec.py app {paths}",
+         "readers": ["probe/**/*.test.ts"]},
+        {"name": "plain", "paths": ["src/**"], "cmd": "python3 rec.py plain {paths}"},
+    ],
+    "reach_exempt": TABLE["reach_exempt"],
+    "reach_fallback": "python3 rec.py fallback",
+}
+
+
 WIDE_TABLE = {
     "reach": TABLE["reach"] + [{"name": "second project", "paths": ["review/**"], "cmd": "python3 rec.py wide {paths}"}],
     "reach_exempt": TABLE["reach_exempt"],
@@ -85,6 +96,19 @@ def case_matched_entries():
     check("an entry without {paths} runs as written", ["types"] in calls, str(calls))
     check("a line per command", "reach: app 3 path(s) -> exit 0 in " in out and "reach: types " in out, out)
     check("the verdict line", out.strip().splitlines()[-1] == "reach: pass", out)
+
+
+def case_long_path_list_splits():
+    root = plant("long", TABLE)
+    paths = ["src/feature_%03d/some_rather_long_component_name_%03d.tsx" % (i, i) for i in range(400)]
+    code, out, calls = run(root, "--paths", *paths)
+    app = [c for c in calls if c[0] == "app"]
+    check("a path list past one command line passes", code == 0, out[-400:])
+    check("it runs as several commands", len(app) > 1, str(len(app)))
+    check("every path runs exactly once", sorted(p for c in app for p in c[1:]) == sorted(paths), str(len(app)))
+    lengths = [len("python3 rec.py app ") + sum(len(p) + 3 for p in c[1:]) for c in app]
+    # subprocess's shell=True runs `cmd.exe /c <command>`: a .cmd shim (npx) fails above ~8000 characters, not 8191 (measured: 7990 ran, 8090 failed).
+    check("each command fits what cmd.exe runs through a .cmd shim", max(lengths or [0]) <= 7600, str(lengths))
 
 
 def case_fallback_and_exempt():
@@ -203,10 +227,51 @@ def case_git_collection():
           not any(c[0] == "app" for c in calls) and "skipped (all deleted)" in out, "%s %s" % (calls, out))
 
 
+def case_readers():
+    root = plant("readers", READER_TABLE)
+    git(root, "init", "-q", "-b", "main")
+    target = "src/features/cards/Card.module.css"
+    put(root, "probe/same.test.ts",
+        'readFileSync(new URL("../%s", import.meta.url), "utf8");\n' % target)
+    put(root, "probe/root.test.ts", 'readFileSync("%s", "utf8");\n' % target)
+    put(root, "probe/other.test.ts",
+        'readFileSync(new URL("../src/ui/Card.module.css", import.meta.url), "utf8");\n')
+    put(root, "probe/bare.test.ts", 'readFileSync("Card.module.css", "utf8");\n')
+    put(root, "src/direct.test.ts",
+        'readFileSync(new URL("./features/cards/Card.module.css", import.meta.url), "utf8");\n')
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "readers")
+    code, out, calls = run(root, "--paths", target)
+    app = next((c for c in calls if c[0] == "app"), [])
+    plain = next((c for c in calls if c[0] == "plain"), [])
+    check("a reader naming the changed file is added", app[1:] == [target, "probe/root.test.ts", "probe/same.test.ts"],
+          "%s %s" % (app, out))
+    check("an entry without readers gets only the changed paths", plain[1:] == [target], "%s %s" % (plain, out))
+    check("a reader naming a same-named file elsewhere is not added",
+          "probe/other.test.ts" not in app[1:], str(app))
+    check("a bare base name in a reader names no changed file", "probe/bare.test.ts" not in app[1:], str(app))
+    check("a file outside the readers globs is not added", "src/direct.test.ts" not in app[1:], str(app))
+    check("the run still passes", code == 0, out)
+
+
+def case_readers_validation():
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools"))
+    import gate_cadence
+    good = {"reach": [{"name": "a", "paths": ["x/**"], "cmd": "c", "readers": ["t/**/*.test.ts"]}]}
+    check("the cadence table accepts a reach entry with readers", gate_cadence.errors(good) == [],
+          str(gate_cadence.errors(good)))
+    for label, bad in (
+            ("an empty readers list", {"reach": [{"name": "a", "paths": ["x/**"], "cmd": "c", "readers": []}]}),
+            ("a non-list readers", {"reach": [{"name": "a", "paths": ["x/**"], "cmd": "c", "readers": "t/**"}]})):
+        errors = gate_cadence.errors(bad)
+        check("the cadence table names " + label, any("reach[0].readers" in e for e in errors), str(errors))
+
+
 if __name__ == "__main__":
     try:
-        for fn in (case_matched_entries, case_fallback_and_exempt, case_wide_entries_in_a_dispatched_job, case_failure, case_dry_run,
-                   case_no_config, case_refusal, case_git_collection):
+        for fn in (case_matched_entries, case_long_path_list_splits, case_fallback_and_exempt, case_wide_entries_in_a_dispatched_job, case_failure, case_dry_run,
+                   case_no_config, case_refusal, case_git_collection,
+                   case_readers, case_readers_validation):
             try:
                 fn()
             except Exception as exc:  # noqa: BLE001 - a crash is a failure

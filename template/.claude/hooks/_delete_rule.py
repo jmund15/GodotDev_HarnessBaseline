@@ -190,6 +190,20 @@ def _listed(entry: str, patterns: tuple[str, ...]) -> bool:
     return any(fnmatchcase("/".join(parts[:n]), pattern) for n in range(1, len(parts) + 1) for pattern in patterns)
 
 
+def holds_only_listed_output(root: Path, parts: list[str], patterns: tuple[str, ...]) -> bool:
+    """True when `parts` (below checkout `root`) is, or lies in, an entry `patterns` (`project_patterns`) lists that
+    git observes as ignored, and git sees no work under it: no tracked file and no untracked unignored file. Patterns
+    compare without case where the file system does; git failing denies."""
+    fold = lambda text: os.path.normcase(text).replace("\\", "/")
+    folded = tuple(fold(p) for p in patterns)
+    listed = next((n for n in range(1, len(parts) + 1)
+                   if any(fnmatchcase(fold("/".join(parts[:n])), p) for p in folded)), None)
+    if listed is None or _git(["check-ignore", "-q", "--", "/".join(parts[:listed])], root) is None:
+        return False
+    return _git(["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
+                 "/".join(parts)], root) == ""
+
+
 def _only_listed_files(path: Path, entry: str, patterns: tuple[str, ...]) -> bool:
     """True when every file under the ignored directory `path` (`entry` from the checkout root) is listed; git
     reports an ignored directory as one line. A link inside it is a loss: it is not followed."""

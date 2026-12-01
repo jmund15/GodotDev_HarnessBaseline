@@ -133,6 +133,30 @@ def rows_land_on_the_surplus_plan_with_that_rows_alias_and_effort():
             and argv_plan(argv) == os.path.basename(launcher_of("codex"))), str(argv)[:300] + err[-300:]
 
 
+def without_launcher(data, plan_name):
+    """`data` with `plan_name`'s launcher pointing at a file that does not exist."""
+    data = copy.deepcopy(data)
+    data["transports"][plan_name]["launcher"] = ".claude/scripts/absent_planted_sidecar.sh"
+    return data
+
+
+@case
+def a_plan_whose_launcher_file_is_absent_is_not_picked():
+    # Live shape (one observed build): antigravity ranked first for rows {sonnet, neon} while its launcher was not on
+    # disk; four jobs died at once with "No such file or directory".
+    argv, err = plan({"anthropic": reading("anthropic", 0.8), "codex": reading("codex", 1.1, "Surplus")},
+                     job(rows={"sonnet": "medium", "sol": "medium"}), without_launcher(live("anthropic"), "codex"))
+    return (flag(argv, "-m") == "sonnet"
+            and argv_plan(argv) == os.path.basename(launcher_of("anthropic"))), str(argv)[:300] + err[-300:]
+
+
+@case
+def a_job_whose_every_plan_lacks_its_launcher_is_refused_naming_it():
+    argv, err = plan({"codex": reading("codex", 1.1, "Surplus")}, job(rows={"sol": "medium"}),
+                     without_launcher(live("anthropic"), "codex"))
+    return isinstance(argv, str) and "absent_planted_sidecar.sh" in argv, str(argv)[:300] + err[-300:]
+
+
 @case
 def rows_over_three_routes_land_on_go_when_go_ranks_first():
     readings = {"anthropic": reading("anthropic", 0.87), "anthropic-secondary": None,
@@ -476,6 +500,11 @@ def free_route(data=None, **cap):
                            "effort": {"evidence": "see-ladder"}, "input": ["text"]})
     return data
 
+
+# The planted route's launcher is not on disk, and model_registry.missing_launcher drops such a plan.
+_missing_launcher = sf.model_registry.missing_launcher
+patch.object(sf.model_registry, "missing_launcher",
+             lambda name, data=None: None if name == "box" else _missing_launcher(name, data)).start()
 
 MIXED = {"sonnet": "medium", "box-m": "high"}
 

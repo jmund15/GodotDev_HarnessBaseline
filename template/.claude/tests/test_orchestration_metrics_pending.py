@@ -704,6 +704,17 @@ def main():
         finally:
             om.collect_session_sidecar = real_collect_sc
 
+        probe_inventory = os.path.join(sc_root, "fanout-probe.inventory.json")
+        with open(probe_inventory, "w", encoding="utf-8") as handle:
+            json.dump({"parentSessionId": "session", "probe": True,
+                       "jobs": [{"label": "done", "recordPath": sc_records["done"]}]}, handle)
+        probe_rows = om.collect_session_sidecar(sc_session)
+        cases.append(("a sidecar run whose fan-out declared probe is an instrument row and not rating debt",
+                      any(r.get("label") == "done" and r.get("instrument") for r in probe_rows)
+                      and "done" not in {lab for _, lab in om.pending_labels(sc_session)}
+                      and "rated" in {lab for _, lab in om.pending_labels(sc_session)}))
+        os.remove(probe_inventory)
+
         sidecar_only = os.path.join(sc_root, "bare", "session")
         os.makedirs(sidecar_only)
         cases.append(("a session with only sidecar dispatches still counts them",

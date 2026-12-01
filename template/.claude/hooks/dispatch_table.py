@@ -1275,7 +1275,7 @@ def _adopt_native(pending):
 
 
 def _handoff_line(entry):
-    return "↪ %s: native, not a sidecar. Issue the Workflow call with args.jobsFile %s" % (
+    return "↪ %s: native, not a sidecar. Issue the NATIVE line's Workflow call as printed, args.jobsFile %s" % (
         ", ".join(entry["labels"]), str(entry["jobs_file"]).replace("\\", "/"))
 
 

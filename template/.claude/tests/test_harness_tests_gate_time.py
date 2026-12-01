@@ -80,6 +80,9 @@ def run_stubbed(repo, paths, outcomes, options=None, serial=(), peer=False, on_l
         return real_take(exclusive, count, split=split)
 
     statuses, details, buf = {}, {}, io.StringIO()
+    options = options or harness_tests.RunOptions()
+    if options.root is None:
+        options = options._replace(root=repo)
     with patch.dict(os.environ, HARNESS_SLOT_DIR=slots, HARNESS_MACHINE_SLOTS="2"), \
             patch.multiple(harness_tests, run_proof=stub, _take_slots=take, _run_context=make,
                            SERIAL=dict.fromkeys(serial),
@@ -92,7 +95,7 @@ def run_stubbed(repo, paths, outcomes, options=None, serial=(), peer=False, on_l
             if peer:
                 assert len(held) == 1, "the planted peer must hold one lane"
                 os.environ["HARNESS_DEADLINE"] = str(time.time() + 5)
-            harness_tests._run_selected(paths, False, statuses, details, options or harness_tests.RunOptions())
+            harness_tests._run_selected(paths, False, statuses, details, options)
         finally:
             harness_tests._slot_pool.release_all(held)
     names = {os.path.basename(p): s for p, s in statuses.items()}

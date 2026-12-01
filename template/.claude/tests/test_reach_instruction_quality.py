@@ -210,11 +210,12 @@ def test_the_units_one_read_delivers_together_fit_one_value():
     from _hook_parts import HOOK_TEXT_CAP
     reach, decls = _reach(), list(_declared().values())
     worst = (0, "")
-    for directory, _, names in os.walk(os.path.join(REPO, ".claude")):
+    for directory, dirs, names in os.walk(os.path.join(REPO, ".claude")):
+        dirs[:] = [d for d in dirs if d not in ("scratch", "worktrees")]
         for name in names:
-            rel = os.path.relpath(os.path.join(directory, name), REPO).replace("\\", "/")
-            if not name.endswith((".md", ".py")) or "/scratch/" in rel or "/worktrees/" in rel:
+            if not name.endswith((".md", ".py")):
                 continue
+            rel = os.path.relpath(os.path.join(directory, name), REPO).replace("\\", "/")
             held = [d for d in decls if reach._holds(d, "path", {rel})
                     and (d.cls != "edit" or d is reach.class_reference(decls, rel))]
             total = sum(len(reach._unit(REPO, d).text) + len(reach.CONTEXT_SEP) for d in held)

@@ -16,7 +16,8 @@ Formats are the ones commands/reference/worklog_formats.md defines. Each item `a
 runtime session (`CLAUDE_CODE_SESSION_ID`): a `Session:` sub-bullet on a BLOCK, a ` · session <id>` tag on
 an FSLINE, and no BLOCK line when `--source` already is that session. `session_additions` reads them back. Class and domain are validated
 against the canonical tables in skills/worklog_reference/SKILL.md, read at run time (`--skill`
-names a different copy); a missing, unreadable or table-less owner is a refusal that names it, never
+names a different copy), and each subsystem id in skills/project_subsystems/SKILL.md's registry is a
+domain whose long and short forms are that id (`--subsystems` names a different copy); a missing, unreadable or table-less owner is a refusal that names it, never
 an empty list. A domain is accepted in the table's long or short form, and the long form is what a
 section heading carries. Scope is 1-4; a scope-4 item needs a plan doc, which Future Scope does not
 carry. A duplicate (case-insensitive title anywhere, or a same-domain near-duplicate by token
@@ -51,6 +52,7 @@ sys.path.insert(0, str(REPO / ".claude" / "hooks"))
 from _hook_state import replace_path  # noqa: E402
 LOCK = Path(".claude/baseline.lock.json")
 SKILL = Path(".claude/skills/worklog_reference/SKILL.md")
+SUBSYSTEMS = Path(".claude/skills/project_subsystems/SKILL.md")
 WORKLOG_NAME = "Worklog.md"
 ARCHIVE_NAME = "Worklog-Archive.md"
 MIRROR = Path(".claude/worklog-titles.md")
@@ -168,6 +170,19 @@ def read_canonical(path):
     if not domains:
         raise ValueError("%s: no domain rows under %r" % (path, DOMAIN_SECTION))
     return classes, tuple(domains)
+
+
+def subsystem_domains(path, domains):
+    """`domains` plus each subsystem `path`'s registry lists, its id both forms; an absent registry adds none."""
+    try:
+        text = read_text(path)
+    except (OSError, ValueError):
+        return domains
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from baseline_identity import parse_subsystems_yaml
+    known = {short for _, short in domains}
+    rows = parse_subsystems_yaml(text.replace("\r\n", "\n"))
+    return domains + tuple((row["id"], row["id"]) for row in rows if row["id"] not in known)
 
 
 def resolve_domain(domains, value):
@@ -955,6 +970,7 @@ def add_paths(args):
     """apply an `add` invocation; returns the exit code."""
     try:
         classes, domains = read_canonical(Path(args.skill) if args.skill else REPO / SKILL)
+        domains = subsystem_domains(Path(args.subsystems) if args.subsystems else REPO / SUBSYSTEMS, domains)
         paths = resolve_paths(args)
     except ValueError as exc:
         print("invalid: %s" % exc, file=sys.stderr)
@@ -1010,6 +1026,7 @@ def main(argv=None):
     add.add_argument("--from", dest="from_file", help="JSONL of item objects, one per line")
     add.add_argument("--dry-run", action="store_true", help="print the plan, write nothing")
     add.add_argument("--skill", help="SKILL.md holding the canonical class and domain tables")
+    add.add_argument("--subsystems", help="SKILL.md holding the subsystem registry; each id is a domain")
     add.add_argument("--worklog")
     add.add_argument("--archive")
     add.add_argument("--mirror")

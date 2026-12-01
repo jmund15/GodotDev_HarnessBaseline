@@ -10,6 +10,7 @@ or rewrite is emitted for a call that is denied.
 Order (the first block wins; advisories emit after all checks):
   1. pattern_enforcer.process            — .cs computed attributes; GD.Print in C# → block
      tres_format_guard.process           — scene and resource file normalization and unresolved-reference advice
+     edit_line_break.process             — an Edit deleting a line's tail keeps the line break (updatedInput)
   2. composed_output_guard.process       — direct edit of composed or generated text → exit 2 + stderr
   3. provenance_label_guard.process      — provenance label added to loaded guidance → exit 2
      model_name_guard.process            — registry model name added to a mechanism-layer file → deny;
@@ -32,6 +33,8 @@ Sub-hook contract: `process(payload)` returns one of
   {"updatedInput": ...} corrected tool input, forwarded to later hooks and the client
   None                   nothing to say
 Only one content writer matches a call: pattern_enforcer for .cs; tres_format_guard for .tres.
+edit_line_break rewrites only an Edit's old/new pair, from the input the writers before it left;
+it has no standalone main().
 Each sub-hook self-gates on tool_name, so the union matcher is safe, and each keeps its
 own main() for standalone runs and for pre_bash_dispatch.py's in-process use.
 
@@ -59,6 +62,7 @@ from _hook_parts import join_contexts, with_held  # noqa: E402
 CHAIN = (
     ("pattern_enforcer", "enforcement"),
     ("tres_format_guard", "advisory"),
+    ("edit_line_break", "advisory"),
     ("composed_output_guard", "enforcement"),
     ("provenance_label_guard", "enforcement"),
     ("model_name_guard", "advisory"),

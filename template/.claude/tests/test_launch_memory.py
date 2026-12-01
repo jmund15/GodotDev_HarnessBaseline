@@ -776,6 +776,14 @@ if os.environ.get('PROOF_MEMORY_FILE'):
         ok("detached job launches on recovery, clears its wait row, and exits 0")
     else:
         bad("detached recovery", recovered_err[-600:])
+    rows = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines() if line.strip()]
+    last_wait = max((i for i, row in enumerate(rows) if row.get("event") == "waiting-memory"), default=None)
+    after = [row.get("event") for row in rows[last_wait + 1:]] if last_wait is not None else []
+    # While the admitted child runs, `memory_wait` reads the current run; only a `started` row after the wait ends it.
+    if after[:1] == ["started"]:
+        ok("an admitted job journals started after its wait, so status stops reading it as waiting")
+    else:
+        bad("admitted job started row", "events after the wait row: %r" % after)
     before = len(reads_log.read_text().splitlines()) if reads_log.exists() else 0
     healthy = tmp / "mem-healthy.record.json"
     proc = subprocess.run([BASH, posix(launcher), "-l", "mem-healthy", "-X", "-R", posix(healthy)],

@@ -3070,6 +3070,12 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
         elif any(r.get('status') != 'pass' for r in receipts + obligations):
             behavior_acceptance = 'uncovered'
             indeterminate.append('<behavior claims>')
+            open_rows = [r for r in receipts + obligations if r.get('status') != 'pass']
+            print("harness_tests: <behavior claims> cannot-run: %s" % "; ".join(
+                "%s %s %s (%s)" % (os.path.basename(str(r.get('proof') or r.get('path') or '')),
+                                   r.get('caseId') or r.get('claimId') or '', r.get('status'),
+                                   ", ".join(r['evidence']) if isinstance(r.get('evidence'), list)
+                                   else r.get('reason') or '') for r in open_rows), flush=True)
     wall = time.time() - start
     if mode is not None:
         record = options.row if options.row is not None else {}
@@ -3955,7 +3961,8 @@ def run_scoped(repo_root, touched, verbose=False, mode="for", base=None, behavio
         print("harness_tests: HARNESS_DEADLINE passed before %d proof(s) ran; their inputs stay unstamped. "
               "Passes so far are cached, so a rerun starts where this one stopped" % len(skipped))
     if len(indeterminate) > len(skipped):
-        print("harness_tests: INCOMPLETE; inputs bound to a cannot-run proof stay unstamped")
+        print("harness_tests: INCOMPLETE; inputs bound to a cannot-run proof stay unstamped: %s"
+              % ", ".join(os.path.basename(p) for p in indeterminate if p not in skipped))
     current_entries = tree_entries(repo_root)
     _overlay_digests(current_entries, repo_root, in_scope)
     moved = [t for t in in_scope if t not in blocked and tested_entries.get(t) != current_entries.get(t)]

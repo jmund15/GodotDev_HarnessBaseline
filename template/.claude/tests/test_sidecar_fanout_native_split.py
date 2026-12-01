@@ -145,6 +145,16 @@ case("the one printed call names the plan, the count and the args file",
 case("the printed call resolves from any cwd: both paths are absolute and exist",
      lambda: os.path.isabs(printed_call(text)["scriptPath"]) and os.path.isfile(printed_call(text)["scriptPath"])
      and os.path.isabs(printed_call(text)["args"]["jobsFile"]) and os.path.isfile(printed_call(text)["args"]["jobsFile"]))
+case("a plain jobs file's printed call carries only the args file",
+     lambda: set(printed_call(text)["args"]) == {"jobsFile"})
+_, probe_text, _, _ = run({"jobs": [job("prb1")], "probe": True, "measurement": "old vs new rule text"})
+case("a jobs file's run-level probe and measurement ride in the printed call's args, which the metrics collector reads",
+     lambda: printed_call(probe_text)["args"].get("probe") is True
+     and printed_call(probe_text)["args"].get("measurement") == "old vs new rule text")
+_, _, probe_out, _ = run({"jobs": [job("prb2"), job("prb3", plan=OTHER)], "probe": True, "measurement": "m"})
+case("the sidecar remainder the driver runs keeps the run-level probe and measurement",
+     lambda: read(probe_out, "sidecar.jobs.json").get("probe") is True
+     and read(probe_out, "sidecar.jobs.json").get("measurement") == "m")
 case("native.jobs.json holds the same job in fan-out names with the session plan excluded",
      lambda: read(out, "native.jobs.json")["jobs"][0]["excludePlans"] == [SESSION]
      and read(out, "native.jobs.json")["jobs"][0]["alias"] == "haiku")

@@ -4,7 +4,7 @@ disable-model-invocation: true
 
 # `/codify` — landing details
 
-Read at `/codify` §Step 6 to place and word a retirement trigger, queue a CLAUDE.md edit, and state the baseline status of a touched path. Entrypoint: [`../codify.md`](../codify.md).
+Read at `/codify` §Step 6 to place and word a retirement trigger, amend running jobs the rule rules wrong, queue a CLAUDE.md edit, and state the baseline status of a touched path. Entrypoint: [`../codify.md`](../codify.md).
 
 ## Retirement trigger
 
@@ -20,6 +20,10 @@ A trigger goes in `retire_when:` in the memory file's frontmatter, or a `<!-- re
 `tools/rule_retirement.py` evaluates them, `/autolearn` proposes the retirement once one fires, and a trigger no kind matches is reported as malformed — it retires nothing.
 
 CLAUDE.md and a `rules/` file may carry one file-level `review-by` comment covering every rule in the file; the always-loaded bundle is paid every session, so per-rule comments would grow it. An evidence marker is per rule.
+
+## Running jobs
+
+A landed rule reaches only jobs launched after it: a running job still works from the brief it launched with. After the landing, check each of this session's running jobs against the rule, and amend each one whose brief the rule rules wrong now (`orchestration` reference `integration.md` §While a job runs). The amendment quotes the rule and names what it changes in that job's work, because a job that finishes on the old brief returns work the rule already rejects. A job whose brief the rule does not touch gets nothing.
 
 ## Queued edits
 

@@ -5,9 +5,12 @@
 
 The table is `gate_cadence` in the adaptation files (`tools/gate_cadence.py` owns its shape, and a table it rejects
 is refused):
-  - `reach`: [{"name", "paths": [glob...], "cmd"}]. Each entry whose globs match a changed path runs
+  - `reach`: [{"name", "paths": [glob...], "readers": [glob...], "cmd"}]. Each entry whose globs match a changed path runs
     once; `{paths}` in `cmd` becomes its matched paths, double-quoted and space-joined, and a `cmd`
-    without it runs once as written. Collected paths that no longer exist are not passed; an entry whose matched
+    without it runs once as written. `readers` is optional: for each changed path the entry matches, every tracked file
+    matching those globs whose text names that path joins the entry's matched paths. A file names a path when a quoted
+    string literal in it is that path (repo-relative) or resolves to it from the reader's own folder, so a same-named
+    file in another folder does not match. Collected paths that no longer exist are not passed; an entry whose matched
     paths were all deleted prints `skipped` rather than run a path-less form.
   - `reach_exempt`: globs for paths that owe no check.
   - `reach_fallback`: the project's full form. A changed path no entry matches and no exempt glob
@@ -25,6 +28,7 @@ run, and the verdict line names it: the wide guard reads the Bash command, never
 so the tool applies the same classifier itself (`orchestration` reference `brief_checks.md`).
 """
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -96,13 +100,76 @@ def quote(path):
     return '"%s"' % path.replace('"', '\\"')
 
 
+# Commands run with shell=True, which on Windows is `cmd.exe /c <command>`: cmd.exe's line is 8191 characters, and a .cmd shim
+# (npx) fails a little under 8100 (measured: 7990 ran, 8090 failed with "syntax of the command is incorrect"). A chunk past it
+# fails and its paths never run.
+CMD_LIMIT = 7500
+
+
+def commands(cmd, paths):
+    """`cmd` with `{paths}` filled, split into as many commands as keep each line within CMD_LIMIT."""
+    if "{paths}" not in cmd:
+        return [cmd]
+    room = CMD_LIMIT - len(cmd.replace("{paths}", ""))
+    out, part, used = [], [], 0
+    for p in (quote(p) for p in paths):
+        if part and used + len(p) + 1 > room:
+            out.append(cmd.replace("{paths}", " ".join(part)))
+            part, used = [], 0
+        part.append(p)
+        used += len(p) + 1
+    out.append(cmd.replace("{paths}", " ".join(part)))
+    return out
+
+
+QUOTED = [re.compile(p, re.S) for p in (
+    r'"((?:\\.|[^"\\])*)"',
+    r"'((?:\\.|[^'\\])*)'",
+    r"`((?:\\[\s\S]|[^`\\])*)`",
+)]
+
+
+def literals(text):
+    """The body of every quoted string literal in `text`."""
+    return [m.group(1) for pattern in QUOTED for m in pattern.finditer(text)]
+
+
+def names(reader, text, target):
+    """True when a string literal in `text` is `target`: repo-relative, or resolved from `reader`'s folder."""
+    here = posixpath.dirname(reader)
+    for raw in literals(text):
+        if "${" in raw:
+            continue
+        lit = raw.split("?")[0].split("#")[0].replace("\\", "/").strip()
+        if not lit or "://" in lit:
+            continue
+        if target in (posixpath.normpath(lit), posixpath.normpath(posixpath.join(here, lit))):
+            return True
+    return False
+
+
+def readers_for(globs, targets):
+    """Tracked files matching `globs` whose text names one of `targets`."""
+    found = []
+    for reader in (p for p in git_lines("ls-files") if matches(p, globs)):
+        try:
+            with open(os.path.join(ROOT, reader), encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        if any(names(reader, text, target) for target in targets):
+            found.append(reader)
+    return sorted(found)
+
+
 def plan(table, paths):
     """Entries that run (name, cmd template, matched paths), and the paths no entry or exemption covers."""
     steps, covered = [], set()
     for entry in table["reach"]:
         hit = [p for p in paths if matches(p, entry["paths"])]
         if hit:
-            steps.append((entry["name"], entry["cmd"], hit))
+            extra = readers_for(entry["readers"], hit) if entry.get("readers") else []
+            steps.append((entry["name"], entry["cmd"], hit + [p for p in extra if p not in hit]))
             covered.update(hit)
     exempt = table.get("reach_exempt") or []
     loose = [p for p in paths if p not in covered and not matches(p, exempt)]
@@ -160,13 +227,14 @@ def main(argv):
         if "{paths}" in cmd and not live:
             print("reach: %s %d path(s) -> skipped (all deleted)" % (name, len(hit)))
             continue
-        run_cmd = cmd.replace("{paths}", " ".join(quote(p) for p in live))
-        if owed(run_cmd):
+        run_cmds = commands(cmd, live)
+        if owed(run_cmds[0]):
             print("reach: %s %d path(s) -> owed to the gate (a wide run; this job is not a gate)" % (name, len(hit)))
             left.append(name)
         elif args.dry_run:
-            print("reach: plan %s %d path(s): %s" % (name, len(hit), run_cmd))
-        elif execute(name, run_cmd, len(hit)) != 0:
+            for run_cmd in run_cmds:
+                print("reach: plan %s %d path(s): %s" % (name, len(hit), run_cmd))
+        elif any([execute(name, run_cmd, len(hit)) != 0 for run_cmd in run_cmds]):
             failed.append(name)
     if loose:
         print("reach: %d path(s) match no entry: %s -> fallback" % (len(loose), ", ".join(loose)))

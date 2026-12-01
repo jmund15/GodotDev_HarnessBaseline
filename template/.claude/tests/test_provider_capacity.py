@@ -682,6 +682,13 @@ def main():
                   and timeout_of({"timeoutSeconds": 20, "refresh": {"timeoutSeconds": 15}}) == 35
                   and timeout_of({"timeoutSeconds": 30, "refresh": {"timeoutSeconds": 15}}) == 35))
 
+    saved_cache = os.environ.pop("PROVIDER_CAPACITY_CACHE", None)
+    default_cache = Path(pc._cache_path())
+    if saved_cache is not None:
+        os.environ["PROVIDER_CAPACITY_CACHE"] = saved_cache
+    cases.append(("with no override, every checkout reads one cache in the user's home, since the usage endpoint "
+                  "limits the account",
+                  Path.home() in default_cache.parents and Path(pc.ROOT) not in default_cache.parents))
     # ---- the launcher's gate fields ---------------------------------------
     # host_band_fields reduces a reading to the band the launcher's floor gate decides on: the
     # routing window's band and pressure, a spent allowance read as Hot, and the floor comparison

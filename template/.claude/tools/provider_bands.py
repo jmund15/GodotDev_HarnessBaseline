@@ -138,8 +138,8 @@ def reading(transport, ttl=DEFAULT_TTL_S, data=None):
 
 
 def plan_quota_transports(data=None):
-    """Plans that spend a plan allowance, whose route has at least one selectable model and whose
-    own status is not unavailable.
+    """Plans that spend a plan allowance, whose route has at least one selectable model, whose
+    own status is not unavailable and whose launcher is on disk.
 
     A plan with no available model is out of consideration entirely -- advising a route
     to it would name a launcher that refuses at its own availability gate.
@@ -150,7 +150,7 @@ def plan_quota_transports(data=None):
     for name, cfg in (data.get("transports") or {}).items():
         if model_registry.route_of(name, data) not in live:
             continue
-        if ((cfg or {}).get("status") or {}).get("state") == "unavailable":
+        if ((cfg or {}).get("status") or {}).get("state") == "unavailable" or model_registry.missing_launcher(name, data):
             continue
         try:
             if model_registry.cost_model_for(name, data) == "plan-quota":
@@ -1078,7 +1078,8 @@ def tier_table(tier, session_plan, data=None, read=None, now=None, ladder=None, 
         route = info["row"]["transport"]
         if route not in route_plans:
             route_plans[route] = [name for name in model_registry.plans_of(route, data)
-                                  if (transports.get(name) or {}).get("costModel") in PLACED_COST_MODELS]
+                                  if (transports.get(name) or {}).get("costModel") in PLACED_COST_MODELS
+                                  and not model_registry.missing_launcher(name, data)]
     names = []
     for info in rows.values():
         for name in route_plans[info["row"]["transport"]]:

@@ -48,16 +48,18 @@ def reading(transport, status="available", used=40, left_days=3.0, cost="plan-qu
     return value
 
 
+# Any launcher on disk: a plan whose launcher is absent is not listed (model_registry.missing_launcher).
+LAUNCHER = ".claude/scripts/anthropic_sidecar.sh"
 PLAN_LIMITS = {"contextTokens": 1000000, "maxOutputTokens": 128000}
 
 
 def registry():
     """anthropic (with its sibling plan anthropic-console), go, and a pay-per-token route."""
     transports = {
-        "anthropic": {"costModel": "plan-quota", "launcher": "a.sh", "capacityProbe": {"timeoutSeconds": 1}},
-        "anthropic-console": {"costModel": "plan-quota", "planOf": "anthropic", "launcher": "c.sh"},
-        "go": {"costModel": "plan-quota", "launcher": "g.sh", "capacityProbe": {"timeoutSeconds": 1}},
-        "ds": {"costModel": "marginal-usd", "launcher": "d.sh"},
+        "anthropic": {"costModel": "plan-quota", "launcher": LAUNCHER, "capacityProbe": {"timeoutSeconds": 1}},
+        "anthropic-console": {"costModel": "plan-quota", "planOf": "anthropic", "launcher": LAUNCHER},
+        "go": {"costModel": "plan-quota", "launcher": LAUNCHER, "capacityProbe": {"timeoutSeconds": 1}},
+        "ds": {"costModel": "marginal-usd", "launcher": LAUNCHER},
     }
     models = [
         {"transport": "anthropic", "id": "big-x", "alias": "big", "roles": ["architect", "executor"],
@@ -139,9 +141,19 @@ class PlanFilterTests(unittest.TestCase):
         self.assertIn("anthropic-console warming", text)
         self.assertNotIn("  plan anthropic-console", text)
 
+    def test_a_plan_whose_launcher_is_not_on_disk_is_not_listed(self):
+        data = registry()
+        data["transports"]["go"]["launcher"] = ".claude/scripts/absent_planted_sidecar.sh"
+        readings = {"anthropic": reading("anthropic"), "anthropic-console": reading("anthropic-console"),
+                    "go": reading("go")}
+        got = pb.tier_table(["executor"], "anthropic-console", data=data, read=reader(readings), now=NOW, draw=draw)
+        listed = [plan["plan"] for group in got["groups"] for plan in group["plans"]]
+        self.assertNotIn("go", listed)
+        self.assertIn("anthropic", listed)
+
     def test_an_unmetered_plan_survives_with_its_rows_and_an_unmetered_plan_line(self):
         data = registry()
-        data["transports"]["agy"] = {"costModel": "plan-quota", "launcher": "y.sh",
+        data["transports"]["agy"] = {"costModel": "plan-quota", "launcher": LAUNCHER,
                                      "capacityUnsupported": {"reason": "no quota reader"}}
         data["models"].append({"transport": "agy", "id": "agy-exec", "alias": "agy-exec", "roles": ["executor"],
                                "limits": PLAN_LIMITS})
@@ -158,7 +170,7 @@ class PlanFilterTests(unittest.TestCase):
 
     def free_table(self, readings, cap=True, **kw):
         data = registry()
-        data["transports"]["box"] = {"costModel": "free", "launcher": "b.sh",
+        data["transports"]["box"] = {"costModel": "free", "launcher": LAUNCHER,
                                      "capacityUnsupported": {"reason": "A box has no account."}}
         if cap:
             data["transports"]["box"]["maxChildren"] = {"count": 1, "basis": self.FREE_WHY}
@@ -200,7 +212,7 @@ class PlanFilterTests(unittest.TestCase):
         import free_pool
         from unittest.mock import patch
         data = registry()
-        data["transports"]["cli"] = {"costModel": "free", "launcher": "c.sh",
+        data["transports"]["cli"] = {"costModel": "free", "launcher": LAUNCHER,
                                      "capacityUnsupported": {"reason": "no amount endpoint"}}
         data["models"] += [{"transport": "cli", "id": "cli/%s" % n, "alias": n, "roles": ["executor"], "pool": "free",
                             "limits": PLAN_LIMITS} for n in ("warm", "cold")]

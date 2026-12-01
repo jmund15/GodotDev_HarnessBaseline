@@ -613,7 +613,8 @@ class Catalog:
 
 
 def build_parser(repo_root):
-    parser = argparse.ArgumentParser(description="Run harness proofs and stamp unchanged passing inputs.")
+    parser = argparse.ArgumentParser(description="Run harness proofs and stamp unchanged passing inputs.",
+                                     fromfile_prefix_chars="@")
     parser.add_argument("--repo", default=repo_root, help="repository containing the proofs")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--all", action="store_true", help="include normally excluded proofs")

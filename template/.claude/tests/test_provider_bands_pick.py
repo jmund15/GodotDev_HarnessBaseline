@@ -89,6 +89,11 @@ def main():
              "go": reading("go", 30, 6.3 / 7),
              "codex": reading("codex", 77, 5.1 / 7)}
     data = registry(["anthropic", "go", "codex"], pay=("deepseek",))
+    absent = registry(["anthropic", "go", "codex"], pay=())
+    absent["transports"]["anthropic"]["launcher"] = ".claude/scripts/anthropic_sidecar.sh"
+    absent["transports"]["go"]["launcher"] = ".claude/scripts/absent_planted_sidecar.sh"
+    case("a plan whose launcher file is absent is not a live plan; a present or unregistered one is",
+         pb.plan_quota_transports(absent) == ["anthropic", "codex"], repr(pb.plan_quota_transports(absent)))
     got = pb.pick("executor", "anthropic", data=data, read=reader(today), now=NOW)
     rooms = {r["transport"]: r.get("room") for r in got.get("ranked") or []}
     case("today's readings pick anthropic at room 0.90",
