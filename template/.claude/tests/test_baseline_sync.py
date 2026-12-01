@@ -4625,24 +4625,24 @@ def test_the_shipped_set_is_built_outside_the_system_temp_folder() -> None:
 def test_a_shipped_set_proof_that_outlives_its_timeout_ends_with_every_process_it_started() -> None:
     """A proof the judge times out can leave a child holding its output pipe (a case pool's workers): a piped run
     then waits for that child, and a 226-row judge hung 40 minutes on three such workers."""
-    import time
     engine = _load_engine()
     with tempfile.TemporaryDirectory() as tree:
         proof = Path(tree) / ".claude" / "tests" / "test_holds.py"
         proof.parent.mkdir(parents=True)
+        ended = Path(tree) / "child.ended"
+        child = "import time; time.sleep(60); open(%r, 'w').close()" % ended.as_posix()
         proof.write_text("import subprocess, sys, time\n"
-                         "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-                         "time.sleep(60)\n", encoding="utf-8")
+                         "subprocess.Popen([sys.executable, '-c', %r])\n"
+                         "time.sleep(60)\n" % child, encoding="utf-8")
         real = engine._proof_timeout
         engine._proof_timeout = lambda _path, _timed_out=False: 3
         try:
-            started = time.monotonic()
             result = engine._judge_proof(".claude/tests/test_holds.py", Path(tree))
-            took = time.monotonic() - started
         finally:
             engine._proof_timeout = real
+        waited = ended.exists()
     assert result.timeout and result.status == "fail", result
-    assert took < 30, took
+    assert not waited, "the judge waited for the proof's child to end on its own"
 
 
 def test_the_shipped_set_is_a_committed_checkout_like_a_consumers() -> None:

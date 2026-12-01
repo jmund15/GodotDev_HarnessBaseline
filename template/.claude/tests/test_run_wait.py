@@ -8,8 +8,6 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -128,27 +126,34 @@ class Verdicts(Base):
     def test_the_run_ends_as_soon_as_its_terminal_line_lands_with_every_inner_block(self):
         path = self.log(VERIFY_RUNNING)
 
-        def finish():
-            time.sleep(0.15)
-            with open(path, 'a', encoding='utf-8', newline='\n') as fh:
-                fh.write('STATUS=DONE\n\nVERIFY=FAIL scope=Visual tiers=2\nA verify result does not back a commit.\n')
-        threading.Thread(target=finish).start()
-        began = time.monotonic()
-        code, out = self.wait(path, writer=lambda p: True, max_s=5)
+        # The terminal line lands at the wait's first look, while the writer still holds the log: code 0, not the
+        # RUNNING code 3 the clamp answers, is the wait ending at the line.
+        landed = []
+
+        def finish_at_first_look(log):
+            if not landed:
+                landed.append(True)
+                with open(log, 'a', encoding='utf-8', newline='\n') as fh:
+                    fh.write('STATUS=DONE\n\nVERIFY=FAIL scope=Visual tiers=2\nA verify result does not back a commit.\n')
+            return True
+        code, out = self.wait(path, writer=finish_at_first_look, max_s=5)
         self.assertEqual(code, 0, out)
-        self.assertLess(time.monotonic() - began, 2)
         for line in ('VERIFY=FAIL scope=Visual', 'FAILED_TEST=Tests.Logic.Visual.C', 'STATUS=DONE  label=verify-Visual'):
             self.assertIn(line, out)
 
     def test_a_held_log_waits_for_the_lines_written_after_the_terminal_line(self):
         path = self.log(SUITE_DONE.split('Failed!')[0])
 
-        def tail():
-            time.sleep(0.1)
-            with open(path, 'a', encoding='utf-8', newline='\n') as fh:
-                fh.write('Failed!  - Failed:     1\nFAILED_TEST=Tests.Logic.A.B\n')
-        threading.Thread(target=tail).start()
-        code, out = self.wait(path, writer=lambda p: True, max_s=5, settle_s=0.4)
+        # The tail lands at the wait's first look, after it read the terminal line, while the writer holds the log.
+        landed = []
+
+        def tail_at_first_look(log):
+            if not landed:
+                landed.append(True)
+                with open(log, 'a', encoding='utf-8', newline='\n') as fh:
+                    fh.write('Failed!  - Failed:     1\nFAILED_TEST=Tests.Logic.A.B\n')
+            return True
+        code, out = self.wait(path, writer=tail_at_first_look, max_s=5, settle_s=0.4)
         self.assertEqual(code, 0, out)
         self.assertIn('FAILED_TEST=Tests.Logic.A.B', out)
 

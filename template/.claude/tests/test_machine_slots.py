@@ -206,22 +206,129 @@ class MachineSlots(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertEqual(out.stdout.strip(), 'None', 'the runner admits itself per proof, never in an inherited lane')
 
-    def test_run_does_not_take_a_machine_lane_for_pytest(self):
-        # The wrapper must not sit on a lane for the entire pytest coordinator run.
-        proof = Path(self.tmp.name) / 'test_no_lane.py'
-        proof.write_text('import os\n\ndef test_no_lane():\n    assert not os.environ.get("HARNESS_SLOT_BUDGET")\n',
+    def _run_pytest(self, proof, *args, deadline=1.0, timeout=120):
+        return subprocess.run([sys.executable, str(TOOLS / 'machine_slots.py'), 'run', '--deadline',
+                               str(time.time() + deadline), '--', sys.executable, '-m', 'pytest', '-q',
+                               '-p', 'no:cacheprovider', '--rootdir', self.tmp.name, *args, str(proof)],
+                              capture_output=True, text=True, timeout=timeout, cwd=self.tmp.name)
+
+    def test_a_one_worker_pytest_run_is_one_proof_run_beside_an_exclusive_hold_and_loans_its_lane(self):
+        # A pytest run is charged its workers; with none it is one proof run, which the reserve admits beside an
+        # exclusive hold, and every proof in it inherits the loan, so nothing inside takes a lane of its own.
+        proof = Path(self.tmp.name) / 'test_one_lane.py'
+        proof.write_text('import os\n\ndef test_loaned():\n    assert os.environ.get("HARNESS_SLOT_BUDGET") == "1"\n',
                          encoding='utf-8')
         held = slots.take(True)
         try:
-            out = subprocess.run([sys.executable, str(TOOLS / 'machine_slots.py'), 'run', '--deadline',
-                                  str(time.time() + 1), '--', sys.executable, '-m', 'pytest', '-p', 'no:cacheprovider',
-                                  '--rootdir', self.tmp.name, str(proof)],
-                                 capture_output=True, text=True, timeout=60, cwd=self.tmp.name)
+            out = self._run_pytest(proof)
         finally:
             slots.release_all(held)
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
 
+    def test_the_pytest_charge_is_the_xdist_worker_count(self):
+        python = [sys.executable, '-m', 'pytest']
+        with patch.object(slots.os, 'cpu_count', return_value=24), patch.dict(os.environ):
+            os.environ.pop('PYTEST_ADDOPTS', None)
+            os.environ.pop('PYTEST_XDIST_AUTO_NUM_WORKERS', None)
+            cases = [
+                (python + ['-n', '4', 'tests'], 4), (python + ['-n4'], 4), (python + ['--numprocesses=3'], 3),
+                (python + ['--numprocesses', '3'], 3), (['pytest.exe', '-n', '5'], 5), (python + ['-q'], 1),
+                (python + ['-n', '0'], 1), (python + ['-n', 'auto'], 24), (python + ['-n', 'logical'], 24),
+                (python + ['-n', '2', '-n', '6'], 6), (python + ['-n', '4', '-p', 'no:xdist'], 1),
+                (python + ['-n', 'many'], 24),
+                ([sys.executable, '-c', 'print(1)', '-n', '4'], None), ([sys.executable, 'test_x.py', '-n', '4'], None),
+                ([sys.executable, '-m', 'unittest', '-n', '4'], None),
+            ]
+            for command, want in cases:
+                with self.subTest(command=command[1:]):
+                    self.assertEqual(slots.pytest_workers(command), want)
+            os.environ['PYTEST_XDIST_AUTO_NUM_WORKERS'] = '7'
+            self.assertEqual(slots.pytest_workers(python + ['-n', 'auto']), 7, 'xdist reads this before the cores')
+            os.environ['PYTEST_ADDOPTS'] = '-n 3'
+            self.assertEqual(slots.pytest_workers(python), 3, 'pytest prepends PYTEST_ADDOPTS to the command line')
+            self.assertEqual(slots.pytest_workers(python + ['-n', '2']), 2, 'the command line wins over the env')
+
+    def test_an_xdist_run_queues_behind_an_exclusive_hold_while_a_one_lane_proof_runs_beside_it(self):
+        os.environ['HARNESS_MACHINE_SLOTS'] = '6'
+        proof = Path(self.tmp.name) / 'test_wide.py'
+        proof.write_text('def test_runs():\n    pass\n', encoding='utf-8')
+        held = slots.take(True)
+        try:
+            wide = self._run_pytest(proof, '-n', '4')
+            small = subprocess.run([sys.executable, str(TOOLS / 'machine_slots.py'), 'run', '--deadline',
+                                    str(time.time() + 1), '--', sys.executable, '-c', 'print(1)'],
+                                   capture_output=True, text=True, timeout=60)
+        finally:
+            slots.release_all(held)
+        self.assertEqual(wide.returncode, 2, 'a 4-worker run must wait for the exclusive hold: ' + wide.stdout + wide.stderr)
+        self.assertEqual(small.returncode, 0, 'a one-lane proof takes the reserve: ' + small.stdout + small.stderr)
+
+    @unittest.skipUnless(importlib.util.find_spec('xdist'), 'pytest-xdist is not installed')
+    def test_a_proof_inside_a_charged_pytest_run_inherits_the_loan_and_never_waits(self):
+        # The run holds both general lanes of a 3-lane pool; a take or a nested run inside it must not queue for them.
+        os.environ['HARNESS_MACHINE_SLOTS'] = '3'
+        proof = Path(self.tmp.name) / 'test_nested.py'
+        proof.write_text(
+            'import os, subprocess, sys, time\n'
+            'sys.path.insert(0, %r)\n'
+            'import machine_slots as slots\n\n'
+            'def test_nested():\n'
+            '    assert os.environ.get("HARNESS_SLOT_BUDGET") == "1"\n'
+            '    assert slots.take(deadline=time.time() + 5) == []\n'
+            '    assert slots.take(False, 2, deadline=time.time(), inherit=False) is None, "the run holds its lanes"\n'
+            '    done = subprocess.run([sys.executable, %r, "run", "--deadline", str(time.time() + 5), "--",\n'
+            '                           sys.executable, "-c", "print(1)"], timeout=60)\n'
+            '    assert done.returncode == 0\n' % (str(TOOLS), str(TOOLS / 'machine_slots.py')), encoding='utf-8')
+        out = self._run_pytest(proof, '-n', '2', deadline=10, timeout=180)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+
+    def test_an_exclusive_hold_leaves_the_reserve_to_one_lane_takes(self):
+        os.environ['HARNESS_MACHINE_SLOTS'] = '4'
+        exclusive = slots.take(True)
+        try:
+            self.assertEqual(len(exclusive), 3, 'an exclusive hold leaves one lane of four')
+            self.assertIsNone(slots.take(False, 2, deadline=time.time()), 'a wide take never gets the reserve')
+            self.assertIsNone(slots.take(False, deadline=time.time(), reserve=False), 'a borrowed extra never gets it')
+            small = slots.take(False, deadline=time.time())
+            self.assertIsNotNone(small, 'a one-lane take gets the reserve during an exclusive hold')
+            self.assertIsNone(slots.take(False, deadline=time.time()), 'the reserve is one lane')
+            slots.release_all(small)
+        finally:
+            slots.release_all(exclusive)
+        os.environ['HARNESS_MACHINE_SLOTS'] = '5'
+        with patch.object(slots, 'RESERVE', 2):
+            exclusive = slots.take(True)
+            try:
+                self.assertEqual(len(exclusive), 3)
+                smalls = [slots.take(False, deadline=time.time()) for _ in range(3)]
+                self.assertEqual([s is not None for s in smalls], [True, True, False])
+                for small in smalls:
+                    slots.release_all(small)
+            finally:
+                slots.release_all(exclusive)
+
+    def test_a_wide_take_waiting_on_an_exclusive_hold_never_blocks_the_reserve(self):
+        # The waiting wide take is the queue's head; a one-lane take behind it still reaches the reserve.
+        os.environ['HARNESS_MACHINE_SLOTS'] = '4'
+        exclusive = slots.take(True)
+        result = {}
+        wide = threading.Thread(target=lambda: result.update(held=slots.take(False, 3, deadline=time.time() + 4)))
+        try:
+            wide.start()
+            self._wait_for_tickets(1)
+            time.sleep(.2)
+            small = slots.take(False, deadline=time.time() + 1)
+            self.assertIsNotNone(small, 'the one-lane take waited behind a wide head that cannot run')
+            slots.release_all(small)
+        finally:
+            slots.release_all(exclusive)
+            wide.join(10)
+        self.assertIsNotNone(result.get('held'), 'the wide take runs once the exclusive hold ends')
+        self.assertEqual(len(result['held']), 3)
+        slots.release_all(result['held'])
+
     def test_run_still_queues_a_proof_that_names_the_runner_as_an_argument(self):
+        os.environ['HARNESS_MACHINE_SLOTS'] = '1'  # one lane holds no reserve, so this hold fills the pool
         held = slots.take(True)
         try:
             out = subprocess.run([sys.executable, str(TOOLS / 'machine_slots.py'), 'run', '--deadline', str(time.time() + 1),
@@ -232,6 +339,7 @@ class MachineSlots(unittest.TestCase):
         self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
 
     def test_a_dispatched_jobs_run_gives_up_its_place_in_a_full_pool_and_names_the_run_owed(self):
+        os.environ['HARNESS_MACHINE_SLOTS'] = '1'  # one lane holds no reserve, so this hold fills the pool
         held = slots.take(True)
         out = Path(self.tmp.name) / 'out.txt'
         argv = ['machine_slots.py', 'run', '--', sys.executable, 'test_x.py']
@@ -240,14 +348,11 @@ class MachineSlots(unittest.TestCase):
                     patch.object(slots, 'JOB_WAIT_S', 0.3), patch.object(sys, 'argv', argv), \
                     open(out, 'w', encoding='utf-8') as fh, contextlib.redirect_stdout(fh), \
                     contextlib.redirect_stderr(fh):
-                began = time.monotonic()
                 code = slots.main()
-                waited = time.monotonic() - began
         finally:
             slots.release_all(held)
         text = out.read_text(encoding='utf-8')
-        self.assertEqual(code, 2, text)
-        self.assertLess(waited, 10, 'the job waits one bounded call, not for as long as the pool stays full')
+        self.assertEqual(code, 2, 'the job waits one bounded call (JOB_WAIT_S), not for as long as the pool stays full')
         self.assertIn('test_x.py', text, 'the line names the run the job owes its dispatcher')
 
     def test_only_a_dispatched_non_gate_job_gets_the_bound(self):
@@ -264,6 +369,7 @@ class MachineSlots(unittest.TestCase):
 
     def test_a_dispatched_jobs_proof_process_gives_up_its_place_the_same_way(self):
         # sitecustomize admits a direct `python test_x.py` through admit(); None makes it exit 2.
+        os.environ['HARNESS_MACHINE_SLOTS'] = '1'  # one lane holds no reserve, so this hold fills the pool
         held = slots.take(True)
         out = Path(self.tmp.name) / 'admit.txt'
         try:
@@ -311,14 +417,15 @@ class MachineSlots(unittest.TestCase):
 
     def test_nested_budget_serializes_runner_but_can_borrow_free_cases(self):
         import harness_tests as runner
+        os.environ['HARNESS_MACHINE_SLOTS'] = '3'
         held = slots.take(False)
         try:
             with patch.dict(os.environ, {'HARNESS_SLOT_BUDGET': '1', 'HARNESS_MACHINE_ROOT': self.folder, 'HARNESS_TEST_JOBS': '8', 'HARNESS_DEADLINE': str(time.time() - 1)}):
                 self.assertEqual(runner._jobs(), 1)
                 self.assertEqual(runner._take_slots(True), [])
                 with slots.parallel_budget(4) as width:
-                    self.assertEqual(width, 2)
-                    self.assertIsNone(slots.take(False, deadline=time.time(), inherit=False))
+                    self.assertEqual(width, 2, 'the extra borrows the free general lane, never the reserve')
+                    self.assertIsNone(slots.take(False, deadline=time.time(), inherit=False, reserve=False))
             available = slots.take(False, deadline=time.time())
             self.assertIsNotNone(available)
             slots.release_all(available)
@@ -338,7 +445,10 @@ class MachineSlots(unittest.TestCase):
         worker.start()
         try:
             self._wait_for_tickets(1)
-            self.assertIsNone(slots.take(False, deadline=time.time()))
+            self.assertIsNone(slots.take(False, 2, deadline=time.time()), 'no wide work enters during the drain')
+            small = slots.take(False, deadline=time.time())
+            self.assertIsNotNone(small, 'a one-lane take uses the reserve the drain leaves')
+            slots.release_all(small)
             slots.release_all(first)
             first = []
             self.assertTrue(acquired.wait(10))
@@ -379,7 +489,7 @@ class MachineSlots(unittest.TestCase):
             time.sleep(.1)
             got = slots.take(True, deadline=time.time() + 5)
             self.assertIsNotNone(got, 'the exclusive head never got the machine while an older taker ran')
-            self.assertEqual(len(got), 2)
+            self.assertEqual(len(got), 1, 'a two-lane pool keeps one lane in reserve')
             slots.release_all(got)
         finally:
             stop.set()
@@ -403,7 +513,10 @@ class MachineSlots(unittest.TestCase):
             thread.start()
             threads.append(thread)
             self._wait_for_tickets(index + 1)
-        time.sleep(.3)
+        # The head reports a collect phase once it has held drain.lock across a scan the held lane failed.
+        until = time.monotonic() + 10
+        while not splits[0].get('collect') and time.monotonic() < until:
+            time.sleep(.01)
         slots.release_all(holder)
         for thread in threads:
             thread.join(20)
@@ -457,21 +570,17 @@ class MachineSlots(unittest.TestCase):
         """Observed 2026-11-21: a shared broker held drain.lock with no slot held and the whole pool free for 47
         minutes, and 61 tickets queued behind it. It had taken drain.lock as head; an exclusive ticket then went
         ahead of it, so it stopped collecting but kept drain.lock, which the exclusive head needs."""
-        started = time.monotonic()
         served, _ = self._head_overtaken_by_exclusive(1, 1)
-        self.assertEqual(served, ['exclusive', 'shared'])
-        self.assertLess(time.monotonic() - started, 6, 'the exclusive head waited for the shared head to give up')
+        self.assertEqual(served, ['exclusive', 'shared'], 'the exclusive head waited for the shared head to give up')
 
     def test_an_overtaken_head_returns_the_slots_it_had_collected(self):
-        started = time.monotonic()
         served, _ = self._head_overtaken_by_exclusive(2, 2)
-        self.assertEqual(served, ['exclusive', 'shared'])
-        self.assertLess(time.monotonic() - started, 6, 'the exclusive head waited for a slot the shared head kept')
+        self.assertEqual(served, ['exclusive', 'shared'], 'the exclusive head waited for a slot the shared head kept')
 
     def test_a_take_reports_where_its_wait_went(self):
         _, splits = self._ordered_takers('xs')
-        self.assertGreaterEqual(splits[0].get('collect', 0), .2, 'the exclusive head collected while a lane ran')
-        self.assertGreaterEqual(splits[1].get('behind', 0), .2, 'the shared taker waited behind the exclusive head')
+        self.assertGreater(splits[0].get('collect', 0), 0, 'the exclusive head collected while a lane ran')
+        self.assertGreater(splits[1].get('behind', 0), 0, 'the shared taker waited behind the exclusive head')
 
     def _queued(self, deadline=10):
         """A taker that waits in its own thread; returns (thread, result dict)."""

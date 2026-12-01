@@ -143,6 +143,18 @@ def seat_policy(shape, resolved, disallowed, profile, profiles):
             "toolProfile": record_seat_drops(profile, allowed, drops_bash)}
 
 
+# The launcher whose seat this module configures; a registry transport whose `launcher` names it runs here.
+LAUNCHER = "opencode_run_sidecar.sh"
+
+
+def seat_profile(profile, kind_row):
+    """The tools a job of `kind_row` holds on this seat: `profile` as `seat_policy` records it, without a read-only
+    kind's Bash and with no MCP server. A planner checks a job's declared operations against it before launch."""
+    resolved = ",".join(n for n in profile.get("builtins") or [] if n.lower() in TOOL_TABLE)
+    drops_bash = seat_drops_bash(kind_row)
+    return record_seat_drops(profile, allowed_tools(resolved, "", drops_bash), drops_bash)
+
+
 # ---------------------------------------------------------------- the CLI permission config
 
 def _forward(path):

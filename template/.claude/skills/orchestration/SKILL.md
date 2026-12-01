@@ -42,7 +42,7 @@ Workflow stays on the current endpoint with its actual model IDs; never accept a
 A `reference/` path below without "read" arrives on its own, when its artifact is written or a job's output is read.
 
 - Each job lists every row that meets its bar, each with its effort (the jobs file's `rows`), by the ladder's selection line; the fan-out applies that line across them (§5b). Availability is checked.
-- The job declares one `kind` (`reference/sidecar_dispatch.md` §Job kind), the lowest one whose tools and guard text the work needs.
+- The job declares one `kind` (`reference/sidecar_dispatch.md` §Job kind), the lowest one whose tools and guard text the work needs, and the commands (a slash command as `/<name>`) and paths its brief orders (`runs`, `writes`), so the fan-out checks that kind against them.
 - The brief's premises, paths, done-condition and the change's runs, a judged job's launch check and the return checklist: `reference/brief_checks.md`.
 - Read the preflight (`tools/dispatch_size.py`): its fit line gives each job's reading against its compaction point with room for work, and it lists every unmet launch precondition; a clean preflight is the launch's go. Check required reading outside its scan, including standing doctrine. If the set does not fit, hand paths and search targets for on-demand reads. Pin a larger window (`-M`) only when the work needs everything resident at once; it can bill at a long-context rate (`reference/dispatch_rows.md` §A larger window).
 - A multi-job run is marked concurrent, and `guards/single_flight.json` owns what its rail bars. A job needing a machine-wide single-flight tool gets its own dispatch; runtime-test jobs use a solo dispatch or a chain lane within the runtime-slot rule (§2).

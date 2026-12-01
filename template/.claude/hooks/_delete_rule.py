@@ -35,9 +35,12 @@ are gone before the delete, so its files are all it can lose: each must be a blo
 `.git/modules/<path>` store, a regenerable ignored entry (any ignored file when `own`), or held by a tar under the
 project's `.claude/scratch` named for the worktree (`_submodule_files_saved`).
 
-An orphan (git pruned its admin directory, or its `.git` file is gone) has no status to read: it goes when every file
-in it is a blob in the repository's object store or a regenerable ignored entry (`_orphan_verdict`). Ownership never
-applies to one, since the proof reads the admin directory git pruned.
+A leftover checkout of any repository (git pruned its admin directory, or its `.git` file is gone;
+`_leftover_checkout`) has no status to read: it goes when one object store holds every file in it, every ignored file
+is a regenerable entry, and every repository nested in its job scratch is a clean clone whose commits a remote holds
+(`_orphan_verdict`). The store is the one its `.git` link names, else the one the floor finds around or beside it
+(`_found_store`); a `.gitignore` the removal took is read from that store's HEAD. Ownership never applies to one,
+since the proof reads the admin directory git pruned.
 
 Anything else is the owner's call. A read that fails is a reason, so missing evidence denies.
 """
@@ -50,6 +53,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import tempfile
 from collections import Counter
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -71,8 +75,9 @@ def _git(args: list[str], cwd: Path, stdin: str | None = None, env: dict | None 
     """stdout of a read-only `git <args>` in `cwd`, or None on any failure; one answer per floor decision.
 
     `--no-optional-locks` keeps `status` from taking the index lock (a killed git would leave it behind), and
-    `GIT_CEILING_DIRECTORIES` stops git climbing into an enclosing repository when the target's `.git` is gone."""
-    env = dict(env or {}, GIT_CEILING_DIRECTORIES=str(cwd.parent))
+    `GIT_CEILING_DIRECTORIES` stops git climbing into an enclosing repository when the target's `.git` is gone.
+    `GIT_NO_LAZY_FETCH` keeps a read of a partial clone's store local: a missing object is missing, never fetched."""
+    env = dict(env or {}, GIT_CEILING_DIRECTORIES=str(cwd.parent), GIT_NO_LAZY_FETCH="1")
     key = ("delete_rule", tuple(args), os.path.normcase(str(cwd)), stdin, tuple(sorted(env.items())))
     return _git_commit.cached(key, lambda: _git_run.soft_text(
         args, cwd=str(cwd), env=env, optional_locks=False, timeout=timeout,
@@ -604,7 +609,8 @@ def clone_reasons(target: Path, project_root: Path | None = None, deleting: Path
     """Why deleting the standalone clone at `target` loses work, or [] when it loses nothing: a saved copy under the
     project's `.claude/scratch` holds everything it would lose (`_saved_copy_holds`; `deleting` is the whole delete,
     default `target`), or it is its own top level with one worktree, a remote unless it has no commit, a status
-    listing only regenerable entries, no stash, and no branch or tag commit off every remote-tracking ref."""
+    listing only regenerable entries, no stash, and no commit any ref or HEAD reaches that is off every
+    remote-tracking ref and absent from the store of every remote on this machine (`_held_by_local_remote`)."""
     if project_root is not None and _saved_copy_holds(target, project_root, deleting):
         return []
     if not (target / ".git").is_dir():
@@ -629,9 +635,32 @@ def clone_reasons(target: Path, project_root: Path | None = None, deleting: Path
         return ["clone has local files or changes: " + found[0]]
     if _git(["stash", "list"], target) != "":
         return ["clone has a stash"]
-    if _git(["rev-list", "--branches", "--tags", "--not", "--remotes"], target) != "":
+    off_remote = _git(["rev-list", "--all", "--not", "--remotes"], target)  # `--all` holds a detached HEAD
+    if off_remote is None or (off_remote.strip() and not _held_by_local_remote(target, off_remote.split(),
+                                                                             deleting or target)):
         return ["clone has commits on no remote branch"]
     return []
+
+
+def _held_by_local_remote(repo: Path, commits: list[str], deleting: Path) -> bool:
+    """True when the store of one of `repo`'s remotes that is a folder on this machine, outside `deleting` and not
+    `_disposable`, holds every commit in `commits`: a tag or branch copied from a local repository is still there."""
+    names = (_git(["remote"], repo) or "").split()
+    for name in names:
+        url = (_git(["remote", "get-url", name], repo) or "").strip()
+        if url.startswith("file://"):
+            url = url[len("file://"):]
+            url = url[1:] if re.match(r"/[A-Za-z]:", url) else url
+        if not url or not os.path.isdir(url):
+            continue
+        store = _usable_store(_git_dir_on_disk(Path(url)), deleting, None)
+        if store is None:
+            continue
+        held = _git(["cat-file", "--batch-check"], repo, "\n".join(commits) + "\n", env={"GIT_DIR": str(store)})
+        rows = (held or "").splitlines()
+        if held is not None and len(rows) == len(commits) and not any(row.endswith(" missing") for row in rows):
+            return True
+    return False
 
 
 def _literal(token: str) -> str | None:
@@ -838,12 +867,10 @@ def _saved_copy_holds(target: Path, project_root: Path, deleting: Path | None = 
         linked = [Path(line[9:]) for line in listing.splitlines() if line.startswith("worktree ")][1:]
         if any(not any(_same_path(parent, deleting) for parent in (spot, *spot.parents)) for spot in linked):
             return False  # a linked worktree outside the delete keeps its own state
-        required = (_git(["rev-list", "--branches", "--tags", "--not", "--remotes"], target) or "").split()
+        # `--all` holds a detached HEAD and the stash beside every branch and tag
+        required = (_git(["rev-list", "--all", "--not", "--remotes"], target) or "").split()
         for spot in linked:
             required += (_git(["rev-list", "HEAD", "--not", "--remotes"], spot) or "").split()
-        stash = (_git(["rev-parse", "--verify", "-q", "refs/stash"], target) or "").strip()
-        if stash:
-            required.append(stash)
     if required and not any(_bundle_covers(target, bundle, required) for bundle in bundles):
         return False  # a commit no remote holds dies with the target; only a bundle saves it
     wanted: dict[str, str] = {}
@@ -992,11 +1019,57 @@ def unstored_losses(status: str, root: Path) -> list[str]:
     return [line for line, entry in out if entry is None or unstored is None or entry in unstored]
 
 
+def _rooted_patterns(text: str, folder: str) -> list[str]:
+    """The patterns of the `.gitignore` in `folder` (from the top, "" for the top itself), each rewritten to match
+    from the top as it matched from `folder`: one with a slash before its end is anchored there, any other matches at
+    any depth below it."""
+    out: list[str] = []
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        if not line or line.startswith("#"):
+            continue
+        neg = "!" if line.startswith("!") else ""
+        body = line[len(neg):]
+        if folder:
+            body = (folder + "/" + body.lstrip("/")) if "/" in body.rstrip("/") else folder + "/**/" + body
+        out.append(neg + body)
+    return out
+
+
+def _lost_ignore_rules(run, work_tree: Path) -> list[str]:
+    """`--exclude` arguments for the ignore rules a half-removed checkout lost: each `.gitignore` the store's HEAD
+    tracks whose folder is still in `work_tree` but whose file is gone (a removal that fails partway has deleted
+    entries in name order, so `.git` and `.gitignore` go first). A store with no HEAD tree adds none: fewer ignored
+    files only narrows what may go."""
+    listed = run(["ls-tree", "-r", "-z", "--name-only", "HEAD"])
+    args: list[str] = []
+    for path in filter(None, (listed or "").split("\0")):
+        folder, _, name = path.rpartition("/")
+        if name != ".gitignore" or (work_tree / path).exists() or not (work_tree / folder).is_dir():
+            continue
+        text = run(["cat-file", "blob", "HEAD:" + path])
+        args += ["--exclude=" + pattern for pattern in _rooted_patterns(text or "", folder)]
+    return args
+
+
+def _nested_loss(entry: str, work_tree: Path, root: Path) -> str | None:
+    """Why the repository git lists as `entry` (a folder holding a `.git`) inside a checkout judged by its files loses
+    work, or None: one in a job's scratch output goes when it is a clean pushed clone or a saved copy holds it
+    (`scratch_problem`); any other is the owner's."""
+    rel = entry.rstrip("/")
+    if _scratch_start(rel.split("/")) is None:
+        return entry + " (a nested repository)"
+    problem = scratch_problem(rel, work_tree, root)
+    return None if problem is None else entry + " (" + problem + ")"
+
+
 def _unheld_files(git_dir: Path, work_tree: Path, root: Path, absent_index: Path,
                   patterns: tuple[str, ...] = (), own: bool = False) -> list[str]:
     """Every file under `work_tree` whose deletion loses content: a non-ignored file `git_dir`'s object store lacks,
-    and an ignored file that is no regenerable entry. `absent_index` names no file, so git reads an empty index and
-    writes nothing. A populated submodule is judged against `root`'s `.git/modules/<path>` store."""
+    an ignored file that is no regenerable entry, and a nested repository that holds work (`_nested_loss`, ignored or
+    not). `absent_index` names no file, so git reads an empty index and writes nothing. A `.gitignore` the checkout
+    lost is read from the store's HEAD (`_lost_ignore_rules`). A populated submodule is judged against `root`'s
+    `.git/modules/<path>` store."""
     env = {"GIT_DIR": str(git_dir), "GIT_WORK_TREE": str(work_tree), "GIT_INDEX_FILE": str(absent_index)}
 
     def run(args, stdin=None):
@@ -1015,22 +1088,26 @@ def _unheld_files(git_dir: Path, work_tree: Path, root: Path, absent_index: Path
             continue
         found.extend(sub + "/" + loss for loss in _unheld_files(store, work_tree / sub, root, absent_index, patterns,
                                                                  own))
-    ignored = run(["ls-files", "--others", "--ignored", "--exclude-standard", "-z"])
+    lost_rules = _lost_ignore_rules(run, work_tree)
+    ignored = run(["ls-files", "--others", "--ignored", "--exclude-standard", *lost_rules, "-z"])
     if ignored is None:
         return found + ["(cannot list ignored files)"]
     for entry in filter(None, ignored.split("\0")):
         if any(entry == sub or entry.startswith(sub + "/") for sub in subs):
             continue
-        if not (own or regenerable_when_ignored(entry.split("/")) or _listed(entry, patterns)
-                or _GODOT_IMPORT_TEMP.search(entry)
-                or (_scratch_start(entry.split("/")) is not None and scratch_problem(entry) is None)):
+        if entry.endswith("/"):
+            found.extend(loss for loss in [_nested_loss(entry, work_tree, root)] if loss)
+        elif not (own or regenerable_when_ignored(entry.split("/")) or _listed(entry, patterns)
+                  or _GODOT_IMPORT_TEMP.search(entry)
+                  or (_scratch_start(entry.split("/")) is not None and scratch_problem(entry) is None)):
             found.append(entry + _IGNORED_LOSS)
-    listed = run(["ls-files", "--others", "--exclude-standard", "-z"])
+    listed = run(["ls-files", "--others", "--exclude-standard", *lost_rules, "-z"])
     if listed is None:
         return found + ["(cannot list files)"]
     files = [entry for entry in filter(None, listed.split("\0"))
              if not any(entry == sub or entry.startswith(sub + "/") for sub in subs)]
-    found.extend(entry + " (a nested repository)" for entry in files if entry.endswith("/"))
+    found.extend(loss for loss in (_nested_loss(entry, work_tree, root) for entry in files if entry.endswith("/"))
+                 if loss)
     files = [entry for entry in files if not entry.endswith("/") and not _regenerated_untracked(entry)]
     if not files:
         return found
@@ -1041,8 +1118,8 @@ def _unheld_files(git_dir: Path, work_tree: Path, root: Path, absent_index: Path
 _IGNORED_LOSS = " (ignored, and not a regenerable cache)"
 ORPHAN_OWNERSHIP = ("an orphan's ignored files count even for the session that created it: ownership is proven from "
                     "the admin directory git pruned")
-_NOT_A_WORKTREE = ("target is not a linked worktree directly under .claude/worktrees, nor an orphaned worktree "
-                   "of this repository")
+_NOT_A_WORKTREE = ("target is not a linked worktree directly under .claude/worktrees, nor a leftover checkout (a "
+                   "folder with no live .git link, directly under a .claude/worktrees or outside every checkout)")
 
 
 def _common_git_dir(root: Path) -> Path | None:
@@ -1060,9 +1137,29 @@ def _orphan_of_repo(target: Path, root: Path) -> bool:
     return common is not None and _same_path(admin.parent.resolve(), (common / "worktrees").resolve())
 
 
+def _leftover_checkout(target: Path, root: Path) -> bool:
+    """`target` is a leftover checkout the rule judges by its files: no live `.git` link (none at all, or one naming a
+    pruned admin directory), holding no part of the project, and an orphan of this repository wherever it sits, a
+    folder directly under some checkout's `.claude/worktrees`, or one outside every checkout. Any other folder inside
+    a checkout is that checkout's content, not a leftover, and the OS temp dir or a folder holding it is none."""
+    try:
+        temp = Path(tempfile.gettempdir()).resolve()
+    except OSError:
+        return False
+    if any(_same_path(parent, target) for parent in (root, *root.parents, temp, *temp.parents)):
+        return False
+    if _orphan_of_repo(target, root):
+        return True
+    if (target / ".git").exists() and _orphan_admin(target) is None:
+        return False  # a live link, or a repository's own `.git` directory
+    if target.parent.name == "worktrees" and target.parent.parent.name == ".claude":
+        return True
+    return not any((parent / ".git").exists() for parent in target.parents)
+
+
 def _worktree_target(token: str, cwd: str, project_root: str, reasons: list[str]) -> tuple[Path, Path] | None:
     """`(target, project root)` when `token` is a literal path to a directory directly under
-    `<project>/.claude/worktrees/` or to an orphaned worktree of the project's repository."""
+    `<project>/.claude/worktrees/` or to a leftover checkout (`_leftover_checkout`)."""
     why = _literal(token)
     if why:
         reasons.append(why)
@@ -1074,30 +1171,221 @@ def _worktree_target(token: str, cwd: str, project_root: str, reasons: list[str]
     except OSError:
         reasons.append("target or worktree home cannot be resolved")
         return None
-    if not _same_path(target.parent, home) and not _orphan_of_repo(target, root):
+    if not _same_path(target.parent, home) and not _leftover_checkout(target, root):
         reasons.append(_NOT_A_WORKTREE)
         return None
     return target, root
 
 
+# --- Where a leftover's files must be held -------------------------------------------------------------------------
+# A leftover goes when one repository's object store holds every file it would lose. The floor finds that store from
+# what it observes, never from a name the agent supplies: the repository the leftover's `.git` link names, else the
+# best of the checkout around its `.claude/worktrees`, this project's and the repositories beside it. Discovery only
+# decides coverage: a store that lacks a file denies, so a wrong candidate never allows.
+_SIBLING_CAP = 1000  # entries of the leftover's parent read for a repository beside it
+_SAMPLE_FILES = 64
+_SAMPLE_MAX_BYTES = 1 << 20  # a larger file costs its whole read to hash and picks no store a small one cannot
+_SAMPLE_ENTRIES = 4000  # entries the sample walk reads at most, so an unrelated tree denies fast
+
+
+def _git_dir_on_disk(path: Path) -> Path | None:
+    """The common git dir of the repository checked out or stored at `path`, read from disk without spawning git: its
+    `.git` directory, the `commondir` of the admin directory its `.git` file names, or `path` itself when bare."""
+    dot = path / ".git"
+    try:
+        if dot.is_dir():
+            return dot
+        if dot.is_file():
+            text = dot.read_text(encoding="utf-8").strip()
+            if not text.startswith("gitdir:"):
+                return None
+            admin = Path(text[len("gitdir:"):].strip())
+            admin = admin if admin.is_absolute() else path / admin
+            common = Path((admin / "commondir").read_text(encoding="utf-8").strip())
+            return common if common.is_absolute() else admin / common
+        if (path / "HEAD").is_file() and (path / "objects").is_dir():
+            return path
+    except (OSError, UnicodeDecodeError):
+        return None
+    return None
+
+
+def _disposable(path: Path) -> bool:
+    """`path` lies where the floor lets a repository go without reading its objects: under the OS temp dir, or in a
+    `.claude/scratch` or `.claude/tmp`. A store there may be gone before anyone restores from it."""
+    try:
+        temp = Path(tempfile.gettempdir()).resolve()
+    except OSError:
+        return True
+    return _scratch_start(list(path.parts)) is not None or any(_same_path(parent, temp) for parent in path.parents)
+
+
+def _usable_store(git_dir: Path | None, target: Path, project_store: Path | None) -> Path | None:
+    """`git_dir` resolved when it is a store that outlives the delete (the project's own, or an object store neither
+    inside `target` nor `_disposable`), else None."""
+    if git_dir is None:
+        return None
+    try:
+        resolved = git_dir.resolve()
+    except OSError:
+        return None
+    if project_store is not None and _same_path(resolved, project_store):
+        return project_store
+    if not ((resolved / "objects").is_dir() and (resolved / "HEAD").is_file()):
+        return None
+    if any(_same_path(spot, target) for spot in (resolved, *resolved.parents)) or _disposable(resolved):
+        return None
+    return resolved
+
+
+def _store_candidates(target: Path, root: Path, project_store: Path) -> list[Path]:
+    """The stores a leftover with no usable link may be held by, in order: the checkout whose `.claude/worktrees`
+    holds it, this project's, then each repository directly beside it."""
+    found: list[Path] = []
+
+    def add(git_dir: Path | None) -> None:
+        usable = _usable_store(git_dir, target, project_store)
+        if usable is not None and not any(_same_path(usable, have) for have in found):
+            found.append(usable)
+
+    home = target.parent
+    if home.name == "worktrees" and home.parent.name == ".claude":
+        add(_git_dir_on_disk(home.parent.parent))
+    add(project_store)
+    try:
+        beside = sorted(os.scandir(home), key=lambda entry: entry.name)[:_SIBLING_CAP]
+    except OSError:
+        beside = []
+    for entry in beside:
+        try:
+            if entry.is_dir(follow_symlinks=False) and not _same_path(Path(entry.path), target):
+                add(_git_dir_on_disk(Path(entry.path)))
+        except OSError:
+            continue
+    return found
+
+
+def _sample_files(target: Path) -> tuple[list[str], int]:
+    """`(files, skipped)`: up to `_SAMPLE_FILES` files of at most `_SAMPLE_MAX_BYTES` under `target`, shallowest first
+    (source sits above job output), outside nested repositories and regenerable caches, and the count of larger files
+    passed over; the walk reads at most `_SAMPLE_ENTRIES` entries."""
+    out: list[str] = []
+    level, read, skipped = [target], 0, 0
+    while level and len(out) < _SAMPLE_FILES:
+        nxt: list[Path] = []
+        for here in level:
+            try:
+                entries = sorted(os.scandir(here), key=lambda entry: entry.name)
+            except OSError:
+                continue
+            if here != target and any(entry.name == ".git" for entry in entries):
+                continue
+            for entry in entries:
+                read += 1
+                if read > _SAMPLE_ENTRIES:
+                    return out, skipped
+                try:
+                    if entry.name == ".git" or entry.is_symlink():
+                        continue
+                    if entry.is_dir():
+                        if not regenerable_segments([entry.name]):
+                            nxt.append(Path(entry.path))
+                    elif entry.is_file() and len(out) < _SAMPLE_FILES:
+                        if entry.stat().st_size <= _SAMPLE_MAX_BYTES:
+                            out.append(entry.path)
+                        else:
+                            skipped += 1
+                except OSError:
+                    continue
+        level = nxt
+    return out, skipped
+
+
+def _found_store(target: Path, root: Path, project_store: Path) -> tuple[Path | None, str]:
+    """`(store, "")`: the candidate store (`_store_candidates`) holding the most of a sample of `target`'s files, the
+    earliest on a tie, when it holds more than half of it; a folder directly under a `.claude/worktrees` that holds no
+    file to sample is judged against the first candidate (a removal there leaves the folder's shape). Otherwise
+    `(None, why)`: a folder whose files no store mostly holds shows nothing of a checkout, and the full walk of it is
+    the slow read."""
+    candidates = _store_candidates(target, root, project_store)
+    if not candidates:
+        return None, "no repository was found"
+    sample, skipped = _sample_files(target)
+    if not sample:
+        if skipped:
+            return None, "%d files, each too large to sample" % skipped
+        if target.parent.name == "worktrees" and target.parent.parent.name == ".claude":
+            return candidates[0], ""
+        return None, ("it holds no file, so `rmdir` removes it (only an empty folder)" if empty_leftover(str(target))
+                      else "no file to sample")
+    best, most = candidates[0], 0
+    for store in candidates:
+        env = {"GIT_DIR": str(store), "GIT_WORK_TREE": str(target),
+               "GIT_INDEX_FILE": str(target / ".git-absent" / "index")}
+        missing = unstored_files(sample, lambda args, stdin, env=env: _git(args, target, stdin, env=env,
+                                                                         timeout=_ORPHAN_HASH_TIMEOUT_S))
+        count = 0 if missing is None else len(sample) - len(missing)
+        if count > most:
+            best, most = store, count
+    if 2 * most > len(sample):
+        return best, ""
+    return None, "the closest, %s, holds %d of %d sampled files" % (best.as_posix(), most, len(sample))
+
+
+def _store_patterns(store: Path, root: Path, project_store: Path) -> tuple[str, ...]:
+    """The `regenerable_ignored` patterns of the checkout that owns `store`: this project's for its own store, the
+    other checkout's for a `.git` directory, none for a bare store."""
+    if _same_path(store, project_store):
+        return project_patterns(root)
+    return project_patterns(store.parent) if store.name == ".git" else ()
+
+
+def _link_step(target: Path) -> str:
+    """The next step when the floor judged `target` against a store it found rather than one a link named."""
+    return ("if it is a checkout of another repository, write `gitdir: <that repository's git dir>/worktrees/%s` to "
+            "\"%s/.git\" and retry, and the floor checks every file against that repository"
+            % (target.name, target.as_posix()))
+
+
+def _no_store(target: Path, why: str) -> str:
+    return ("no repository the floor can find holds most of its files (it reads the one its .git link names, this "
+            "project's, and those beside it or around its .claude/worktrees; %s), so it is no leftover checkout the "
+            "floor can judge: %s; otherwise deleting it is the owner's call" % (why, _link_step(target)))
+
+
 def _orphan_verdict(target: Path, root: Path, reasons: list[str]) -> bool | None:
-    """None when `target` has a live `.git` link (judge it by status). For an orphan (git pruned the admin directory,
-    or no `.git` link remains) True when nothing is lost, else False after naming every loss, and that ownership
-    cannot clear an ignored one."""
+    """None when `target` has a live `.git` link (judge it by status). For a leftover (git pruned the admin directory,
+    or no `.git` link remains) True when one store holds everything (`_unheld_files`): the store its link names, else
+    the one `_found_store` picks, whose checkout's listed outputs apply only when no link named another. Otherwise
+    False after naming every loss, and that ownership cannot clear an ignored one."""
     if not (target / ".git").exists() and target.is_dir():
-        admin = target / ".git-absent"
+        admin, named = target / ".git-absent", None
     elif (target / ".git").is_file():
         admin = _orphan_admin(target)
         if admin is None:
             return None
+        named = admin.parent.parent if admin.parent.name == "worktrees" else admin
     else:
         reasons.append(_NOT_A_WORKTREE)
         return False
-    found = _unheld_files(_common_git_dir(root) or root / ".git", target, root, admin / "index", project_patterns(root))
+    project_store = (_common_git_dir(root) or root / ".git").resolve()
+    store = _usable_store(named, target, project_store)
+    found_by_search = store is None
+    if store is not None:
+        patterns = _store_patterns(store, root, project_store)
+    else:
+        store, why = _found_store(target, root, project_store)
+        if store is None:
+            reasons.append(_no_store(target, why))
+            return False
+        patterns = () if named is not None else _store_patterns(store, root, project_store)
+    found = _unheld_files(store, target, root, admin / "index", patterns)
     if not found:
         return True
     reasons.append("orphaned worktree holds content git does not have: " + _format_losses(found)
-                   + " (save those files elsewhere or delete them, then retry)")
+                   + " (save those files elsewhere or delete them, then retry"
+                   + ("; it was judged against %s, the store found for it: %s" % (store.as_posix(), _link_step(target))
+                      if found_by_search else "") + ")")
     if any(loss.endswith(_IGNORED_LOSS) for loss in found):
         reasons.append(ORPHAN_OWNERSHIP)
     return False
@@ -1212,8 +1500,8 @@ OWNERSHIP_UNPROVEN = ("this session's transcript shows no literal, visible creat
 def is_retired_worktree(token: str, cwd: str, project_root: str, reasons: list[str] | None = None,
                         own: bool = False) -> bool:
     """True only when `token` names a checkout of `project_root` whose deletion loses nothing (the module rule): a
-    standalone clone under scratch (`clone_reasons`), an orphan anywhere its `.git` file names a pruned admin directory
-    of this repository (`_orphan_verdict`), or a registered, unlocked linked worktree directly under
+    standalone clone under scratch (`clone_reasons`), a leftover checkout of any repository (`_leftover_checkout`,
+    judged by `_orphan_verdict`), or a registered, unlocked linked worktree directly under
     `<project>/.claude/worktrees/` whose branch heads no open PR, whose status and every submodule's lists only
     regenerable entries, and whose HEAD and every submodule HEAD is pushed or landed. `git worktree remove` refuses a
     worktree carrying a submodule, so a retired one goes by a recursive delete and `git worktree prune`. `own` (this

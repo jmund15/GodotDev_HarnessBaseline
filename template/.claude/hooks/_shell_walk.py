@@ -16,6 +16,8 @@ The command walk: the literal values a shell certainly holds at each point of a 
                                           the exports, and an inherited name the shell changed (the one owner, with
                                           the table of the names git reads or runs)
     meaning(command)                   -> Meaning  the names the call redefines, and whether it may set PATH
+    may_set(command, name)             -> bool  whether a resolved word of the call may set the variable `name`
+    bare_uses(command, name)           -> [str | None]  each bare mention of `name`, an assignment's source value or None
     classify(node, state, meaning, text) -> Effect  what one simple or opaque command does to the shell
 
 The loss floor (`dangerous_shell_guard`, `_delete_rule`) reads the values the shell holds at a point (`at`); the commit
@@ -436,8 +438,6 @@ _BARE_NAMES = re.compile(r"(?<![A-Za-z0-9_$])(?<!\$\{)(" + _NAME + r")(?![A-Za-z
 _DEFAULT_ASSIGN = re.compile(r"\$\{(" + _NAME + r"):?=")  # `${NAME:=value}` and `${NAME=value}` assign NAME
 _ASSIGNMENT_WORD = re.compile(r"(" + _NAME + r")(\[[^\]]*\])?\+?=")
 _VARIABLE_REDIRECT = re.compile(r"\{(" + _NAME + r")\}")
-_PATH_WRITE = re.compile(r"PATH\+?=|.*\$\{PATH:?=")
-_MAY_REDEFINE = re.compile(r"\(|function|alias|hash|PATH")
 # A value the state holds: readers take a held value as text (`resolve_cd` reads a `~` as HOME, `expand_literal`
 # expands a `$` again), so a value holding any of these stays unknown.
 _NON_LITERAL = re.compile(r"[$`()*?\[\]{}~]")
@@ -464,13 +464,57 @@ def _bare_names(text):
     return set(_BARE_NAMES.findall(text)) | set(_DEFAULT_ASSIGN.findall(text))
 
 
+def _may_set(words, name):
+    """Whether a word of one segment may set `name`: the bare name (`read`, `export`, `unset`), an assignment to it
+    (`NAME=`, `NAME+=`, a declaration builtin's or `env`'s operand) or a `${NAME:=v}` default. The builtin or program
+    receives the word after quote removal, so the resolved word decides (`export N""AME=v` sets NAME)."""
+    write = re.compile(re.escape(name) + r"\+?=|.*\$\{" + re.escape(name) + r":?=")
+    return any(word.value == name or write.match(word.value) for word in words)
+
+
+def may_set(command, name):
+    """Whether `command`, or any body it runs (`walk`), may set the shell variable `name` (`_may_set`)."""
+    if walk is None:
+        return True
+    return any(_may_set(segment.words, name) for _kind, _text, segments, _depth in walk(command)
+               for segment in segments)
+
+
+_DECLARATIONS = frozenset(("export", "declare", "typeset", "local", "readonly"))
+
+
+def bare_uses(command, name):
+    """One entry per bare mention of the shell variable `name` (never a `$NAME` or `${NAME}` use, never right after a
+    `-`) in `command`'s resolved words, every body it runs (`walk`) and every heredoc body, or None without the parser.
+    A mention is an assignment only where bash assigns: a word of a segment that is all assignments, or a declaration
+    builtin's operand, whose name is unquoted (bash reads no quoted name as an assignment). An assignment's entry is
+    its source text after `NAME=`; any other mention's is None. A quoted spelling (`read N""AME`) is the name bash
+    reads."""
+    if walk is None:
+        return None
+    bare = re.compile(r"(?<![A-Za-z0-9_$-])(?<!\$\{)" + re.escape(name) + r"(?![A-Za-z0-9_])")
+    prefix, uses = name + "=", []
+    for _kind, _text, segments, _depth in walk(command):
+        for segment in segments:
+            words = segment.words
+            at = _head(words)
+            declares = at < len(words) and words[at].value in _DECLARATIONS
+            for k, word in enumerate(words):
+                count = len(bare.findall(word.value))
+                if count and word.raw.startswith(prefix) and (at == len(words) or (declares and k > at)):
+                    uses.append(word.raw[len(prefix):])
+                    count -= 1
+                uses.extend([None] * count)
+            for heredoc in segment.heredocs:
+                uses.extend([None] * len(bare.findall(heredoc.body)))
+    return uses
+
+
 def meaning(command):
     """What a name means across `command` and every body it runs (`walk`): bodies run in no fixed order, so a name
     a function, `alias NAME=` or `hash -p PATH NAME` redefines anywhere runs other code wherever it is called."""
     if walk is None:
         return Meaning(every=True)
-    if not _MAY_REDEFINE.search(command):  # each redefinition and PATH write needs one of these in its text
-        return Meaning()
     names, every, path = set(), False, False
     for kind, text, segments, _depth in walk(command):
         tree = parse(text).tree if kind == "sh" else None
@@ -480,7 +524,7 @@ def meaning(command):
                 every |= node.name == "command_not_found_handle"
         for segment in segments:
             words = segment.words
-            path |= "PATH" in text and any(word.value == "PATH" or _PATH_WRITE.match(word.raw) for word in words)
+            path |= _may_set(words, "PATH")
             at = _head(words)
             if at < len(words) and words[at].value in ("alias", "hash"):
                 found = _redefined_by(words[at].value, words[at + 1:])

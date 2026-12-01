@@ -54,16 +54,16 @@ if _HOOKS_DIR not in sys.path:
     sys.path.insert(0, _HOOKS_DIR)
 from _shell_lex import (OPAQUE_WRAPPERS, POWERSHELLS, SHELLS, PowerShellText, base, cmd_switches, command_index,  # noqa: E402
                         command_words, executable_spans, executable_text, lex, options, ps_param, simples, walk)
-from _delete_rule import (ANY_SESSION_ID, _UNSAFE_PATH_CHARS, empty_leftover, holds_only_ignored_output,  # noqa: E402
-                          is_regenerable_clone, is_plant_exhaust, is_proof_plant, is_retired_worktree,
+from _delete_rule import (ANY_SESSION_ID, _NOT_A_WORKTREE, _UNSAFE_PATH_CHARS, empty_leftover,  # noqa: E402
+                          holds_only_ignored_output, is_regenerable_clone, is_plant_exhaust, is_proof_plant, is_retired_worktree,
                           names_ignored_output, project_data, regenerable_segments, worktree_unstored)
 from _own_worktree import session_created_worktree  # noqa: E402
 import _git_commit  # noqa: E402
 if _git_commit.lex is None:
     raise ImportError("_shell_lex failed to import: %s" % _git_commit.LEXER_ERROR)
-from _shell_walk import (GLOB, expand_literal, literal_values, literal_word, resolve_cd, resolve_path,  # noqa: E402
-                         _git_env_at, _head, _UNPROVABLE, changed_environment, command_environment,
-                         moves_configuration)
+from _shell_walk import (GLOB, bare_uses, expand_literal, literal_values, literal_word,  # noqa: E402
+                         resolve_cd, resolve_path, _git_env_at, _head, _UNPROVABLE, changed_environment,
+                         command_environment, moves_configuration)
 from _git_commit import (common_dir, git_invocations, run_git, resolve_index, in_project, parse_commit_args,
                          _pathspec_file, commit_options, canonical_path)
 from _git_options import GIT_OPTIONS, leading  # noqa: E402
@@ -384,9 +384,9 @@ def _under_a_scratch_folder(path: str) -> bool:
 
 def _is_regenerable_target(token: str, cwd: str | None, transcript_path: str | None = None,
                            reasons: list[str] | None = None) -> bool:
-    """A pushed clone, a lossless orphaned worktree directory of this repository wherever it sits (needs
-    no approval: nothing in it is unheld by git or a non-regenerable ignored file), an empty leftover directory under
-    scratch (no file, no `.git`), a scratch entry holding no git repository or worktree, or a retired worktree
+    """A pushed clone, a lossless leftover checkout of any repository (`_delete_rule._leftover_checkout`; needs
+    no approval: one repository's store holds every file, and none is a non-regenerable ignored file), an empty
+    leftover directory under scratch (no file, no `.git`), a scratch entry holding no git repository or worktree, or a retired worktree
     (`_delete_rule`: nothing outside the regenerable entries, every commit pushed or landed; a worktree this session
     created also lets its ignored files and its stored edits go); optionally explain failure."""
     root = _project_root()
@@ -517,18 +517,13 @@ _MKTEMP_ASSIGN_VALUE_RE = re.compile(r'\$\(\s*mktemp\s+-d(?:\s+-t\s+[^\s)/]+)?\s
 
 
 def _is_mktemp_owned(name: str, raw: str) -> bool:
-    """True when `name` is assigned exactly once anywhere in `raw`, and that one assignment's
-    value starts `$(mktemp -d)` or `$(mktemp -d -t <template>)` with no `/` in the template. A
+    """True when `name` is named bare exactly once in `raw`, read resolved (`_shell_walk.bare_uses`), and that one
+    mention is a shell assignment whose value is `$(mktemp -d)` or `$(mktemp -d -t <template>)` with no `/` in the
+    template. `read NAME`, `for NAME in`, `export NAME` and `printf -v NAME` reassign it too, by any spelling. A
     literal directory name, however mktemp-shaped, is never ownership evidence."""
-    # Every bare occurrence of the name (not a `$NAME` / `${NAME}` expansion) must be that one
-    # assignment: `read NAME`, `for NAME in`, `export NAME` and `printf -v NAME` reassign it too.
-    # A name right after `-` is a flag (`mktemp -d`), never an assignment.
-    bare_re = re.compile(r'(?<![A-Za-z0-9_$-])(?<!\$\{)' + re.escape(name) + r'(?![A-Za-z0-9_])')
-    matches = list(bare_re.finditer(raw))
-    if len(matches) != 1 or raw[matches[0].end():matches[0].end() + 1] != '=':
-        return False
-    tail = raw[matches[0].end() + 1:]
-    return _MKTEMP_ASSIGN_VALUE_RE.match(tail) is not None
+    uses = bare_uses(raw, name)
+    return (uses is not None and len(uses) == 1 and uses[0] is not None
+            and _MKTEMP_ASSIGN_VALUE_RE.match(uses[0]) is not None)
 
 
 # Resolved-target allow: each delete segment's targets resolve through literal paths, variables the
@@ -763,8 +758,8 @@ def _deletable(raw: str, cwd: str | None, transcript_path: str | None) -> bool:
 
 
 def _delete_reason(raw: str, cwd: str | None, transcript_path: str | None) -> str:
-    """Why the first worktree, scratch or worktree-shaped (a `.git` file) target this delete names is not
-    removable, or ''."""
+    """Why the first worktree, scratch, worktree-shaped (a `.git` file) or leftover (a folder with no `.git` that the
+    rule judges by its files) target this delete names is not removable, or ''."""
     home = _norm(os.path.join(_project_root(), '.claude', 'worktrees'))
     scratch = _norm(os.path.join(_project_root(), '.claude', 'scratch'))
     for _token, value, here in _delete_targets(raw, cwd) or ():
@@ -782,6 +777,10 @@ def _delete_reason(raw: str, cwd: str | None, transcript_path: str | None) -> st
                 return ' %s is not removable: %s; %s.' % (value, clone_reasons[0], reasons[0])
         elif os.path.isfile(os.path.join(target, '.git')) \
                 and not _is_regenerable_target(value, here, transcript_path, reasons):
+            return ' %s is not removable: %s.' % (value, '; '.join(dict.fromkeys(reasons)))
+        elif os.path.isdir(target) and not os.path.lexists(os.path.join(target, '.git')) \
+                and not _is_regenerable_target(value, here, transcript_path, reasons) \
+                and reasons and reasons != [_NOT_A_WORKTREE]:
             return ' %s is not removable: %s.' % (value, '; '.join(dict.fromkeys(reasons)))
     return _unproved_reason(raw, cwd, transcript_path)
 

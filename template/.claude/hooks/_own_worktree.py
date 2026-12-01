@@ -21,7 +21,7 @@ import _git_run
 from _delete_rule import _UNSAFE_PATH_CHARS, project_data
 from _shell_lex import (lex, parse, Simple, CommandList, AndOr, Pipeline, simples)
 from _git_commit import git_invocation
-from _shell_walk import resolve_cd, resolve_path, literal_values, literal_word, _UNPROVABLE
+from _shell_walk import resolve_cd, resolve_path, literal_values, literal_word, may_set, _UNPROVABLE
 from _transcript_calls import Call, Result, session_events
 
 _EXPANSION_REF = re.compile(r'\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)')
@@ -284,7 +284,7 @@ def _unrolled_loops(command: str) -> str | None:
     the finished loop, since that could hide an earlier iteration's error. The caller then treats
     each unrolled add as a literal one."""
     text, out, cursor = command.strip(), [], 0
-    if re.search(r'\bIFS\s*=', text):
+    if may_set(text, 'IFS'):
         return None
     for match in _LOOP.finditer(text):
         words = [w.value for seg in lex(match['words']) for w in seg.words]

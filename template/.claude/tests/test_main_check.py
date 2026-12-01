@@ -253,19 +253,26 @@ class MainCheckCase(RepoCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.decode().strip()
 
-    def state_doc(self, checked_to, rows=(), run=None):
-        return {'version': 1, 'checkedTo': checked_to, 'run': run,
-                'sources': {'baselineLinux': {'readAt': None, 'status': 'pending', 'reason': 'planted', 'pendingSha': None}},
-                'rows': list(rows)}
+    def state_doc(self, checked_to, rows=(), run=None, full='fresh'):
+        """A state document; `full` is the last full pass's record, by default one that proved `checked_to` just now,
+        and None plants a state no full pass has written."""
+        doc = {'version': 1, 'checkedTo': checked_to, 'run': run,
+               'sources': {'baselineLinux': {'readAt': None, 'status': 'pending', 'reason': 'planted', 'pendingSha': None}},
+               'rows': list(rows)}
+        if full == 'fresh':
+            full = {'checkedTo': checked_to, 'at': iso(), 'run': None}
+        if full is not None:
+            doc['full'] = full
+        return doc
 
     def state_commit(self, doc):
         blob = self.plumb(['hash-object', '-w', '--stdin'], json.dumps(doc, indent=1) + '\n')
         tree = self.plumb(['mktree'], '100644 blob %s\tmain_check.json\n' % blob)
         return self.plumb(['commit-tree', tree, '-m', 'planted state'])
 
-    def seed_state(self, checked_to, rows=(), run=None):
+    def seed_state(self, checked_to, rows=(), run=None, full='fresh'):
         """The state branch of the remote reset to a root commit holding the state document: one `fast-import`."""
-        text = json.dumps(self.state_doc(checked_to, rows, run), indent=1) + '\n'
+        text = json.dumps(self.state_doc(checked_to, rows, run, full), indent=1) + '\n'
         _git_fixture.history(self.remote, ({'main_check.json': text}, 'planted state', 0),
                              ref='refs/heads/main-check-state', root=True, force=True)
 
@@ -321,6 +328,8 @@ class MainCheckCase(RepoCase):
         """`main_check.run_logged` for a stage's child: a planted plan answers unless the case names the child `live`."""
         kind = 'close' if echo is main_check.CLOSE_ECHO else 'gate'
         self.caps.append((kind, cap_seconds, options))
+        if kind == 'close':
+            self.__dict__.setdefault('close_cmds', []).append(list(cmd))
         if kind in self.live:
             return REAL_RUN_LOGGED(cmd, cwd=cwd, env=env, log_path=log_path, echo=echo, cap_seconds=cap_seconds, **options)
         scratch = Path(cwd) / '.claude' / 'scratch'
@@ -420,8 +429,8 @@ class StageCase(MainCheckCase):
         self.state = mutate(copy.deepcopy(self.state))
         return self.state
 
-    def seed_state(self, checked_to, rows=(), run=None):
-        self.state = self.state_doc(checked_to, rows, run)
+    def seed_state(self, checked_to, rows=(), run=None, full='fresh'):
+        self.state = self.state_doc(checked_to, rows, run, full)
 
     def remote_state(self):
         return self.state
@@ -742,6 +751,17 @@ class Rows(StageCase):
         self.assertEqual([n for n in ('test_a.py', 'test_b.py', 'test_c.py') if n in out], ['test_a.py', 'test_b.py'])
         rc, out = self.call(main_check.print_rows, str(self.repo), 's1')
         self.assertEqual([n for n in ('test_a.py', 'test_b.py', 'test_c.py') if n in out], ['test_a.py'])
+
+    def test_rows_heads_open_rows_with_the_runner_rerun_and_no_open_row_prints_none(self):
+        self.seed_state(self.base, rows=[self.row('test_a.py', session='s1'),
+                                          self.row('test_c.py', session='s2', cleared_at=iso(60), cleared_by='y')])
+        self.publish_state()
+        rc, out = self.call(main_check.print_rows, str(self.repo), None)
+        self.assertEqual(rc, 0, out)
+        self.assertLess(out.index('harness_tests.py --proofs-for'), out.index('test_a.py'), out)
+        rc, out = self.call(main_check.print_rows, str(self.repo), 's2')
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('--proofs-for', out)
 
     def test_rows_with_no_state_ref_fails_without_printing_a_row(self):
         rc, out = self.call(main_check.print_rows, str(self.repo), None)
@@ -1238,11 +1258,9 @@ class RunLogged(unittest.TestCase):
         # The killed child's log can stay locked a moment after it ends on Windows; the folder's removal decides nothing.
         with tempfile.TemporaryDirectory(prefix='run_logged_', ignore_cleanup_errors=True) as tmp, \
                 contextlib.redirect_stdout(shown):
-            began = time.monotonic()
             code, out = REAL_RUN_LOGGED(child, cwd=tmp, env=dict(os.environ), log_path=os.path.join(tmp, 'log', 'x.log'),
                                         echo=main_check.CLOSE_ECHO, cap_seconds=3)
-        self.assertIsNone(code)
-        self.assertLess(time.monotonic() - began, 30, 'the cap ended the sleeping child')
+        self.assertIsNone(code, 'the cap ended the sleeping child: a child that ran out its sleep answers 0')
         self.assertIn('FAILED planted::proof - fail', out)
         self.assertEqual(shown.getvalue().splitlines(), ['  FAILED planted::proof - fail'])
 
@@ -1367,12 +1385,46 @@ class CloseStage(MainCheckCase):
         self.live = ('close',)
         seen = Path(self.aux.name) / 'child_priority.txt'
 
-        def passes(folder, serial, workers):
+        def passes(folder, serial, workers, proofs=None):
             return [([sys.executable, '-c', CHILD_PRIORITY, str(seen)], os.path.join(folder, 'close_probe.xml'))]
 
         with patch.object(main_check, 'pytest_passes', passes):
             self.mc('close', '--repo', str(self.repo), '--run-id', 'r1', '--cap-minutes', '10')
         self.assertEqual(seen.read_text(), str(priority_of(None)))
+
+    def test_each_pass_holds_its_machine_lanes_and_loans_them_to_its_proofs(self):
+        # MaddManager's e2e under an exclusive hold went red beside a 12-worker close that held no lane.
+        import machine_slots
+        self.write(ADAPTATION, json.dumps({'proof_serial': {'test_alone.py': 'alone'}}))
+        self.commit_as('serial')
+        self.push()
+        self.plan_close({'proofs': ['test_alone.py'], 'red': []})
+        pool = str(Path(self.aux.name) / 'slots')
+        seen = []
+
+        def charged(cmd, *, env, **kwargs):
+            seen.append((machine_slots.busy_lanes(pool, 6, []), env.get('HARNESS_SLOT_BUDGET')))
+            return self.run_child(cmd, env=env, **kwargs)
+        with patch.dict(os.environ, {'HARNESS_SLOT_DIR': pool, 'HARNESS_MACHINE_ROOT': pool, 'HARNESS_MACHINE_SLOTS': '6',
+                                     'MAIN_CHECK_WORKERS': '4'}), patch.object(main_check, 'run_logged', charged):
+            os.environ.pop('HARNESS_SLOT_BUDGET', None)
+            self.stage('close', 'r1')
+        self.assertEqual(seen, [(4, '1'), (5, '1')], 'the 4-worker pass holds 4 lanes, the serial pass all but the reserve')
+        self.assertEqual(machine_slots.busy_lanes(pool, 6, []), 0, 'the close returns its lanes')
+
+    def test_a_pass_whose_lanes_never_came_does_not_run_and_the_close_has_no_verdict(self):
+        self.write(ADAPTATION, json.dumps({}))
+        self.commit_as('seed')
+        self.push()
+        self.plan_close()
+        ran = []
+        with patch.object(main_check.machine_slots, 'take', lambda *a, **k: None), \
+                patch.object(main_check, 'run_logged', lambda cmd, **kwargs: ran.append(cmd)):
+            self.stage('close', 'r1')
+        doc = self.record('r1', 'close')
+        self.assertEqual(ran, [], 'a pass runs only inside its lanes')
+        self.assertIsNone(doc['record'])
+        self.assertIn('lanes', doc['cause'])
 
     def test_the_close_record_carries_each_passs_starvation_summary(self):
         self.write(ADAPTATION, json.dumps({'proof_serial': {'test_alone.py': 'alone'}}))
@@ -1427,7 +1479,7 @@ class CloseStage(MainCheckCase):
                  'open(sys.argv[1], "w"))', str(seen)]
         asked = []
 
-        def passes(folder, serial, workers):
+        def passes(folder, serial, workers, proofs=None):
             asked.append((serial, workers))
             return [(probe, os.path.join(folder, 'close_probe.xml'))]
 
@@ -1849,7 +1901,7 @@ class CheckoutReuse(MainCheckCase):
             os.environ.pop('HARNESS_NO_PASS_CACHE', None)
             with patch.object(main_check, 'checkout_reuse', return_value='planted dirt'), \
                     patch.object(main_check, 'run_logged', run_logged):
-                rc, out = self.stage('close', 'r1')
+                rc, out = self.stage('close', 'r1', '--dispatched')  # an empty range runs no pass; dispatched runs the tree
         self.assertEqual(seen.get('HARNESS_NO_PASS_CACHE'), '1', 'the bridge is told not to reuse')
         self.assertEqual(seen.get('HARNESS_MAIN_CHECK'), self.head(), 'the bridge is told the tip it proves')
         self.assertIn('reuse disabled: planted dirt', out)
@@ -1982,6 +2034,272 @@ class LiveReuse(unittest.TestCase):
         rc, _cases = self.pytest_once('.claude/tests/test_sharded.py')
         self.assertEqual(rc, 0, self.last)
         self.assertEqual(self.shards_run(), ['0', '1'], 'a second clean run reuses every shard: ' + self.last)
+
+CATALOG = {
+    '.claude/tools/alpha.py': 'def a():\n    return 1\n',
+    '.claude/tools/beta.py': 'def b():\n    return 2\n',
+    '.claude/tools/shared.py': 'def s():\n    return 3\n',
+    '.claude/data/alpha.json': '{}\n',
+    '.claude/tests/test_alpha.py': 'import alpha\nDATA = ".claude/data/alpha.json"\n',
+    '.claude/tests/test_beta.py': 'import beta\n',
+    '.claude/tests/test_gamma.py': 'print("gamma")\n',
+}
+# What each proof's recorded pass read: its own module, and `shared.py` for two of the four (half the battery, a hub).
+CATALOG_READS = {
+    '.claude/tests/test_alpha.py': ['.claude/tests/test_alpha.py', '.claude/tools/alpha.py', '.claude/tools/shared.py'],
+    '.claude/tests/test_beta.py': ['.claude/tests/test_beta.py', '.claude/tools/beta.py', '.claude/tools/shared.py'],
+    '.claude/tests/test_gamma.py': ['.claude/tests/test_gamma.py'],
+    '.claude/tests/test_main_check_planted.py': ['.claude/tests/test_main_check_planted.py'],
+}
+ALPHA_EDIT = {'.claude__tools__alpha.py': 'def a():\n    return 10\n'}
+
+
+class CatalogCase(MainCheckCase):
+    """A battery of four proofs over planted modules (`CATALOG`), and the pass store's observed rows `plant_reads` writes
+    (`CATALOG_READS`, as `evidence.stored_reads` reads them): the facts the land's range selection decides on."""
+
+    def seed_repo(self):
+        super().seed_repo()
+        for rel, text in CATALOG.items():
+            self.write(rel, text)
+        self.commit('planted catalog')
+        self.base = self.head()
+        self.git('push', '-q', 'origin', 'HEAD:refs/heads/main')
+        self.git('update-ref', main_check.ORIGIN_MAIN, self.base)
+        MainCheckCase.seed_state(self, self.base)
+
+    def plant_reads(self, reads=None):
+        store = Path(harness_tests.pass_store_dir(str(self.repo)))
+        store.mkdir(parents=True, exist_ok=True)
+        for rel, files in (CATALOG_READS if reads is None else reads).items():
+            row = {'okey': 'k', 'zm': evidence.pack_manifest({'files': list(files)})}
+            (store / (rel.replace('/', '~') + '.json')).write_text(json.dumps({rel: [row]}), encoding='utf-8')
+
+    @staticmethod
+    def names(paths):
+        return sorted(os.path.basename(p) for p in paths)
+
+    def why_names(self, selection, path):
+        self.assertTrue(any(path in why for why in selection['why']), 'no reason names %s: %r' % (path, selection))
+
+
+class RangeSelection(StageCase, CatalogCase):
+    """The land's selection over its range (`harness_tests.range_selection`): the binding `--proofs-for` uses, widened to
+    the whole battery when a changed path is a hub or a module no proof is known to run."""
+
+    def select(self, *also):
+        return harness_tests.range_selection(str(self.repo), self.base, self.head(), also=also)
+
+    def test_a_range_with_one_changed_module_selects_only_its_bound_proofs(self):
+        self.plant_reads()
+        self.land('alpha', **ALPHA_EDIT)
+        sel = self.select()
+        self.assertEqual((sel['pass'], self.names(sel['proofs'])), ('range', ['test_alpha.py']), sel)
+        self.assertEqual(sel['battery'], 4, sel)
+
+    def test_an_unobserved_proof_joins_a_range_that_changes_a_code_module_and_no_other(self):
+        self.plant_reads({rel: reads for rel, reads in CATALOG_READS.items() if 'gamma' not in rel})
+        self.land('data', **{'.claude__data__alpha.json': '{"a": 1}\n'})
+        self.assertEqual(self.names(self.select()['proofs']), ['test_alpha.py'])
+        self.land('alpha', **ALPHA_EDIT)
+        self.assertEqual(self.names(self.select()['proofs']), ['test_alpha.py', 'test_gamma.py'])
+
+    def test_a_proof_with_an_open_row_joins_the_range_and_one_the_tip_lacks_does_not(self):
+        self.plant_reads()
+        self.land('alpha', **ALPHA_EDIT)
+        self.assertEqual(self.names(self.select('test_beta.py', 'test_gone.py')['proofs']), ['test_alpha.py', 'test_beta.py'])
+
+    def test_an_unbound_module_widens_to_full_and_a_record_doc_or_project_path_does_not(self):
+        self.plant_reads()
+        self.land('record, doc and project', **{'.claude__outcomes.jsonl': '{}\n', '.claude__readme.md': 'x\n',
+                                                'Scripts__Game.cs': 'class G {}\n'})
+        sel = self.select()
+        self.assertEqual((sel['pass'], sel['proofs']), ('range', []), sel)
+        self.land('orphan', **{'.claude__tools__orphan.py': 'def o():\n    return 0\n'})
+        sel = self.select()
+        self.assertEqual(sel['pass'], 'full', sel)
+        self.why_names(sel, '.claude/tools/orphan.py')
+
+    def test_a_hub_change_selects_full(self):
+        self.plant_reads()
+        self.land('shared', **{'.claude__tools__shared.py': 'def s():\n    return 30\n'})
+        sel = self.select()
+        self.assertEqual(sel['pass'], 'full', sel)
+        self.why_names(sel, '.claude/tools/shared.py')
+
+    def test_a_runner_path_selects_full_whatever_its_recorded_readers(self):
+        self.plant_reads()
+        self.land('bridge', **{'.claude__tests__conftest.py': 'PLANTED = 1\n'})
+        sel = self.select()
+        self.assertEqual(sel['pass'], 'full', sel)
+        self.why_names(sel, '.claude/tests/conftest.py')
+
+    def test_a_pass_store_with_no_recorded_reads_widens_to_full(self):
+        self.land('alpha', **ALPHA_EDIT)
+        self.assertEqual(self.select()['pass'], 'full')
+
+
+class RangeClose(CatalogCase):
+    """The close over a real remote runs the land's selection, and its record, rows and `--rows` name the pass; the
+    nightly full pass (`close --full`) proves the whole tree without moving `checkedTo`."""
+
+    def ran(self):
+        """The targets of the close's parallel pass: its args file's lines, or the folder it names."""
+        target = self.close_cmds[0][-1]
+        return Path(target[1:]).read_text(encoding='utf-8').splitlines() if target.startswith('@') else [target]
+
+    def printed_rows(self):
+        self.git('fetch', '-q', 'origin', '+refs/heads/main-check-state:' + main_check.STATE_REF)
+        return self.mc('--rows', '--repo', str(self.repo))[1]
+
+    def test_a_range_pass_runs_its_selection_and_its_record_row_and_rows_line_say_range(self):
+        self.plant_reads()
+        self.land('alpha', **ALPHA_EDIT)
+        self.plan_close(self.red_record(self.red('test_alpha.py')))
+        rc, out = self.whole_run('r1')
+        self.assertEqual(self.ran(), ['.claude/tests/test_alpha.py'], out)
+        self.assertEqual(self.record('r1', 'close')['pass'], 'range', out)
+        state = self.remote_state()
+        self.assertEqual((state['checkedTo'], state['run']['pass']), (self.tips[-1], 'range'), out)
+        self.assertEqual([(r['name'], r['pass']) for r in self.open_rows()], [('test_alpha.py', 'range')], out)
+        self.assertIn('pass=range', self.printed_rows())
+
+    def test_a_hub_change_runs_the_whole_tree_and_records_the_tip_as_fully_proved(self):
+        self.plant_reads()
+        self.land('shared', **{'.claude__tools__shared.py': 'def s():\n    return 30\n'})
+        self.plan_close(self.red_record(self.red('test_beta.py')))
+        rc, out = self.whole_run('r1')
+        self.assertEqual(self.ran(), [main_check.CLOSE_TESTS], out)
+        close = self.record('r1', 'close')
+        self.assertEqual(close['pass'], 'full', out)
+        self.assertTrue(any('.claude/tools/shared.py' in why for why in close['selection']['why']), close['selection'])
+        state = self.remote_state()
+        self.assertEqual((state['checkedTo'], state['full']['checkedTo']), (self.tips[-1], self.tips[-1]), out)
+        self.assertEqual([(r['name'], r['pass']) for r in self.open_rows()], [('test_beta.py', 'full')], out)
+
+    def test_a_dispatched_run_proves_the_whole_tree(self):
+        self.plant_reads()
+        self.plan_close('green')
+        self.whole_run('r1', '--dispatched', stages=('close',))
+        self.assertEqual(self.ran(), [main_check.CLOSE_TESTS], self.last_out)
+
+    def test_the_nightly_full_pass_proves_the_tip_without_moving_checkedTo(self):
+        self.plant_reads()
+        self.land('alpha', **ALPHA_EDIT)
+        self.plan_close(self.red_record(self.red('test_gamma.py')))
+        rc, out = self.whole_run('n1', '--full', stages=('close', 'finalize'))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.ran(), [main_check.CLOSE_TESTS], out)
+        state = self.remote_state()
+        self.assertEqual(state['checkedTo'], self.base, 'the land range stays the land pass\'s: ' + out)
+        self.assertEqual((state['full']['checkedTo'], state['full']['run']['id']), (self.tips[-1], 'n1'), out)
+        self.assertEqual([(r['name'], r['pass']) for r in self.open_rows()], [('test_gamma.py', 'full')], out)
+        self.assertIn('pass=full', self.printed_rows())
+
+    def test_a_nightly_pass_at_a_tip_already_proved_in_full_runs_nothing_and_writes_nothing(self):
+        before = self.remote_ref('main-check-state')
+        rc, out = self.whole_run('n1', '--full', stages=('close', 'finalize'))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.__dict__.get('close_cmds', []), [], out)
+        self.assertEqual(self.remote_ref('main-check-state'), before, out)
+
+
+class FullStatus(StageCase):
+    """`status()` on the full pass: a state no full pass wrote, a full pass stale with commits past it, a stopped one."""
+
+    def health(self, now=None):
+        self.publish_state()
+        return main_check.status(str(self.repo), now=now)
+
+    def run_rec(self, ago, end=True, stage='finalize'):
+        return {'id': 'r0', 'start': iso(ago), 'liveUntil': iso(ago - 3600), 'end': iso(ago - 1) if end else None,
+                'stage': stage, 'outcome': 'green', 'detail': None, 'wall': None}
+
+    def test_a_state_no_full_pass_wrote_gives_a_line(self):
+        self.seed_state(self.tips[-1], run=self.run_rec(60), full=None)
+        self.assertIsNotNone(self.health())
+
+    def test_a_stale_full_pass_with_commits_past_it_names_the_last_tip_it_proved(self):
+        self.land('later', **{'.claude__later.md': 'x\n'})
+        self.seed_state(self.tips[-1], run=self.run_rec(60),
+                        full={'checkedTo': self.base, 'at': iso(main_check.FULL_STALE_S + 60), 'run': None})
+        line = self.health()
+        self.assertIsNotNone(line)
+        self.assertIn(self.base[:8], line)
+
+    def test_a_stale_full_pass_at_the_tip_and_a_recent_one_behind_it_give_nothing(self):
+        self.seed_state(self.tips[-1], run=self.run_rec(60),
+                        full={'checkedTo': self.tips[-1], 'at': iso(main_check.FULL_STALE_S + 60), 'run': None})
+        self.assertIsNone(self.health())
+        self.land('later', **{'.claude__later.md': 'x\n'})
+        self.seed_state(self.tips[-1], run=self.run_rec(60), full={'checkedTo': self.base, 'at': iso(3600), 'run': None})
+        self.assertIsNone(self.health())
+
+    def test_an_unended_full_run_past_its_live_until_names_its_stage(self):
+        self.seed_state(self.tips[-1], run=self.run_rec(60),
+                        full={'checkedTo': self.base, 'at': iso(60), 'run': self.run_rec(7200, end=False, stage='close')})
+        line = self.health()
+        self.assertIsNotNone(line)
+        self.assertIn('close', line)
+
+
+def committed_workflow(name):
+    """The committed (else staged) text of a workflow, the project's copy first, else the template it installs from."""
+    for rev in ('HEAD:./', ':./'):
+        for folder in ('.github/workflows/', '.claude/templates/workflows/'):
+            if subprocess.run(['git', '-C', str(ROOT), 'cat-file', '-e', rev + folder + name],
+                              capture_output=True).returncode == 0:
+                return subprocess.run(['git', '-C', str(ROOT), 'show', rev + folder + name], capture_output=True,
+                                      text=True, encoding='utf-8', check=True).stdout
+    return None
+
+
+class FullWorkflowFile(unittest.TestCase):
+    """The nightly full pass's own workflow: scheduled and by hand, the whole tree's close then finalize, no gate, and
+    one main-check job at a time with the land's."""
+    text = committed_workflow('main_check_full.yml')
+
+    def setUp(self):
+        if self.text is None:
+            self.fail('no main_check_full.yml is committed or staged')
+
+    def test_it_runs_on_a_schedule_and_by_hand_never_on_a_push(self):
+        self.assertRegex(self.text, r"(?m)^\s+- cron: '[^']+'\s*$")
+        self.assertIn('workflow_dispatch:', self.text)
+        self.assertNotRegex(self.text, r'(?m)^\s+push:')
+
+    def test_it_closes_the_whole_tree_then_always_finalizes_and_runs_no_gate(self):
+        self.assertEqual(re.findall(r'run: python3 \.claude/scripts/main_check\.py (close|gate|finalize)( --full)? ', self.text),
+                         [('close', ' --full'), ('finalize', '')])
+        steps = re.split(r'\n      - name: ', self.text)[2:]
+        self.assertEqual([('if: always()' in step) for step in steps], [False, True])
+
+    def test_it_shares_the_land_checks_concurrency_group_and_exports_no_environment(self):
+        self.assertIn('group: main-check\n', self.text)
+        self.assertIn('cancel-in-progress: false', self.text)
+        self.assertNotRegex(self.text, r'(?m)^\s*env:')
+
+    def test_its_job_timeout_covers_every_step(self):
+        steps = [int(m) for m in re.findall(r'^        timeout-minutes: (\d+)$', self.text, re.M)]
+        self.assertEqual(len(steps), 2)
+        self.assertGreaterEqual(main_check.parse_job_minutes(self.text), sum(steps))
+
+
+class SelectedPasses(unittest.TestCase):
+    """A range pass's pytest commands: its selection goes through an args file, its serial proofs run alone only when
+    it selected one, and an empty selection runs no pass."""
+
+    def test_a_selection_runs_through_an_args_file_and_its_serial_proofs_alone(self):
+        (command, _), (serial, _) = main_check.pytest_passes(
+            'folder', {'test_b.py': 'alone'}, '3', ['.claude/tests/test_a.py', '.claude/tests/test_b.py'])
+        targets = '@' + main_check.targets_path('folder')
+        self.assertEqual((command[-1], serial[-1]), (targets, targets))
+        self.assertIn('--harness-serial', serial)
+
+    def test_no_selected_serial_proof_means_no_serial_pass_and_no_selection_means_no_pass(self):
+        self.assertEqual(len(main_check.pytest_passes('folder', {'test_b.py': 'alone'}, '3', ['.claude/tests/test_a.py'])), 1)
+        self.assertEqual(main_check.pytest_passes('folder', {'test_b.py': 'alone'}, '3', []), [])
+
 
 if __name__ == '__main__':
     from _case_pool import run_sharded

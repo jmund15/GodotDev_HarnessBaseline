@@ -126,8 +126,10 @@ def wait_run_lock_on(tmp, backend):
         holders.append(hold(tmp, names[0], backend, own=False))  # a waiter's open handle: it keeps the object alive past its owner
         rc, out, _ = drive(body % 700, tmp, env)
         got = kv(out)
+        # The floor shows the wait ran its -TimeoutMs (an ignored one falls to 0); load only lengthens the wait, so
+        # no ceiling is asserted, and an unbounded wait fails as the drive's hang.
         check(f"Wait-RunLock returns -1 after the timeout when every handle is held [{backend}]",
-              rc == 0 and got.get("IDX") == "-1" and 600 <= int(got.get("MS", "0")) < 3000, f"rc={rc} {out!r}")
+              rc == 0 and got.get("IDX") == "-1" and int(got.get("MS", "0")) >= 600, f"rc={rc} {out!r}")
         held_ck = ("$script:LockWaitNoticeMs = 100; $l = Enter-RunLocks -Repo '%s' -CheckoutLockName $env:NAME_C "
                    "-RecordDir '%s' -TimeoutMs 500; ('R=' + $l.Acquired + ':' + $l.Blocker); Exit-RunLocks $l"
                    % (REPO, os.path.join(tmp, "records-ck-" + backend)))

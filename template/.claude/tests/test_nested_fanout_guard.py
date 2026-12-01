@@ -1,11 +1,15 @@
-"""Re-runnable proof for the nested-fan-out check in hooks/dispatch_mechanism_guard.py.
+"""Re-runnable proof that a brief's wording never decides a nested fan-out.
 
-instruction_quality §14: registration proves wiring, not matching. Each case feeds a real PreToolUse
-payload and asserts on the emitted channel. The transcript carries the orchestration markers so the
-first check passes and only the nested-fan-out check is under test. Negative cases include a brief
-that merely NAMES an engine (rules/harness_tooling.md: match the action, never the noun) and a real
-lens brief produced by tools/lens_briefs.py. The fan-out commands are derived from each command's
-`allowed-tools` grant; a planted project root proves a command outside the retired 12-name literal.
+A delegate holds no Workflow or Agent tool (orchestration section 0), and a brief says what it
+likes: it names an engine, quotes a command, orders a lens. Two decisions rest on facts instead:
+
+  1. hooks/dispatch_mechanism_guard.py reads no brief. Every brief below, including each that once
+     denied ("Use /delegate ...", "dispatch through review_fanout.js", "Workflow({ ... })"), is
+     admitted, and a real lens brief from tools/lens_briefs.py stays admitted.
+  2. A job that DECLARES the command it runs (`runs: ["/<name>"]`) is refused when that command's
+     `allowed-tools` grants a tool its kind lacks, a fan-out command's Workflow or Agent included
+     (tool_profiles.operations_refusal, called through workflow_provider_guard). The declaration is
+     the only input: the same job with the order in prose and nothing declared is admitted.
 
     python3 .claude/tests/test_nested_fanout_guard.py
 """
@@ -19,6 +23,13 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import _hook_call  # noqa: E402
+import _mcp_plant  # noqa: E402
+
+# A kind's profile resolves the servers the machine and project register; the proof plants them.
+_mcp_plant.plant()
+sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
+sys.path.insert(0, os.path.join(HERE, "..", "tools"))
+import workflow_provider_guard as wpg  # noqa: E402
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 HOOK = os.path.join(HERE, "..", "hooks", "dispatch_mechanism_guard.py")
 BRIEFS = os.path.join(HERE, "..", "tools", "lens_briefs.py")
@@ -115,47 +126,58 @@ def main():
             fh.write(text)
         return {"label": name, "promptPath": p, "model": "sonnet", "effort": "low", "agentType": "general-purpose"}
 
+    def plant_root(name, commands):
+        root = os.path.join(tmp, name)
+        os.makedirs(os.path.join(root, ".claude", "commands"))
+        for stem, front in commands.items():
+            with open(os.path.join(root, ".claude", "commands", stem + ".md"), "w", encoding="utf-8",
+                      newline="\n") as fh:
+                fh.write("---\ndescription: planted\n" + front + "---\n\nBody.\n")
+        return root
+
+    PLANTED = plant_root("planted_root", {"planted_fanout": "allowed-tools: Read, Workflow\n",
+                                          "planted_plain": "allowed-tools: Bash(git grep:*), Read\n",
+                                          "planted_nogrant": ""})
+    PLANTED_OTHER = plant_root("planted_other", {"planted_fanout": "allowed-tools: Bash\n"})
+
+
+    # Each of these briefs once denied. The decision no longer reads a brief, so each is admitted.
     cases = [
-        ("agent told to execute /review_pr", denies_when_shipped("review_pr"), agent(
+        ("agent told to execute /review_pr", ALLOW, agent(
             "You are reviewing PR #7. Read `.claude/commands/review_pr.md` for the complete review procedure, then execute it step by step.")),
-        ("agent told to use /delegate", DENY, agent(
+        ("agent told to use /delegate", ALLOW, agent(
             "Use /delegate to run the remaining review lenses.")),
-        ("agent told to fan out through review_fanout.js", DENY, agent(
+        ("agent told to fan out through review_fanout.js", ALLOW, agent(
             "Phase 2c requires you to dispatch 4-7 lenses through `.claude/workflows/review_fanout.js`.")),
-        ("agent told to call Workflow", DENY, agent(
+        ("agent told to call Workflow", ALLOW, agent(
             "Run the lenses: invoke Workflow({ scriptPath: '.claude/workflows/dispatch.js', args: {...} }) and consolidate.")),
+        ("dispatch.js brief telling the delegate to execute a command", ALLOW, workflow([brief(
+            "bad.md", "Read .claude/commands/plan_check.md and execute it step by step for this plan.")])),
+        ("imperative after 'you must'", ALLOW, agent(
+            "For each lens you must dispatch it through .claude/workflows/dispatch.js and merge the results.")),
+        ("a list item ordering a dispatch", ALLOW, agent(
+            "Steps:\n- Dispatch these lenses through workflows/dispatch.js, then merge the results.")),
+        ("a planted command granting Workflow, ordered in prose", ALLOW,
+         agent("Next, run /planted_fanout."), {"CLAUDE_PROJECT_DIR": PLANTED}),
+        ("the same brief unquoted from a blockquote", ALLOW, agent(
+            "Preloaded doctrine: for a wide check, run /delegate.\n")),
+        # Briefs that only mention a name were never an order; they stay admitted.
         ("agent doing one bounded review", ALLOW, agent(
             "You are " + key_a + " for PR #7. Read the changed files in the worktree and return a JSON findings array.")),
         ("agent brief that only NAMES the engine", ALLOW, agent(
             "Context: these findings were produced by review_fanout.js earlier. Verify each FIX anchor against the file and report.")),
-        ("dispatch.js brief telling the delegate to dispatch", denies_when_shipped("plan_check"), workflow([brief(
-            "bad.md", "Read .claude/commands/plan_check.md and execute it step by step for this plan.")])),
-        ("agent brief where '/pr_pipeline run' is a noun", ALLOW, agent(
-            "Report the round: the round stays unrecorded until a `/pr_pipeline` run records it.")),
-        ("agent brief whose verb and /explore sit in different sentences", ALLOW, agent(
-            "use the smallest method that verifies the claims and retains their quotes. `/explore` and the "
-            "caller's validation pass downstream of the briefing remain required")),
         ("dispatch.js brief doing bounded work", ALLOW, workflow([brief(
             "good.md", "Diff OLD vs NEW per changed method. Flag every dropped branch as a BLOCKER. Return JSON.")])),
-        # Measured false positives 2026-09-06 — worklog Context/Where text quoted into a verification brief.
-        ("noun 'dispatch' beside dispatch.js is descriptive", ALLOW, workflow([brief(
-            "noun.md", "Verify this item: the multi-provider sidecar/dispatch work (codex transport, guards, `dispatch.js`, "
-            "the `orchestration` SKILL) has sat uncommitted since 2026-08-19. Report whether the files are committed.")])),
-        ("'execute' inside a filename beside plan_check.md", ALLOW, workflow([brief(
-            "path.md", "Where: `.claude/commands/part_execute.md`, `commands/plan_check.md` — check both files exist and report.")])),
+        ("a label line listing engine files", ALLOW, agent(
+            "Seams:\n- Dispatch verification: tools/dispatch_result.py, workflows/dispatch.js\n- Ledger: tools/review_ledger.py")),
+        ("an evidence line quoting an owner's word about a fan-out command", ALLOW, agent(
+            '- [2026-11-09 prompt U12] "keep it compact" (general: run /delegate on the slice)')),
         ("quoted task-list block carrying an imperative", ALLOW, workflow([brief(
             "item.md", "Decide done/open for each item.\n\n- [ ] **Sweep the lenses** — `chore` · scope `2`\n"
             "  - Context: run /explore rather than hand-rolling the sweep.\n  - Where: .claude/commands/explore.md\n\nReturn JSON.")])),
-        ("imperative after 'you must' still denies", DENY, agent(
-            "For each lens you must dispatch it through .claude/workflows/dispatch.js and merge the results.")),
-        # Measured false positive 2026-10-22 (F27231): an audit brief's file-list label.
-        ("a label line listing engine files is data", ALLOW, agent(
-            "Seams:\n- Dispatch verification: tools/dispatch_result.py, workflows/dispatch.js\n- Ledger: tools/review_ledger.py")),
-        ("a list item ordering a dispatch still denies", DENY, agent(
-            "Steps:\n- Dispatch these lenses through workflows/dispatch.js, then merge the results.")),
     ]
 
-    # A real generated lens brief must pass: lens_briefs.py strips the caller-facing spawn rules.
+    # A real generated lens brief is admitted.
     ctx = os.path.join(tmp, "ctx.md")
     with open(ctx, "w", encoding="utf-8") as fh:
         fh.write("# CONTEXT\nnothing\n")
@@ -173,7 +195,7 @@ def main():
         print("ok   lens-brief cases need the coding-layer registries, and this project lacks one")
     else:
         try:
-            gen = checked_run(
+            checked_run(
                 [sys.executable, BRIEFS, "--plan", plan_of("plan_t1.json", key_a, key_b),
                  "--out", tmp, "--prefix", "t1", "--pr-num", "1", "--branch", "x",
                  "--context-path", ctx, "--model", SERVING_PIN, "--tier", "fanout",
@@ -188,49 +210,25 @@ def main():
         jobs = json.load(open(os.path.join(tmp, "jobs_t1.json"), encoding="utf-8"))
         cases.append(("real lens briefs from lens_briefs.py", ALLOW, workflow(jobs)))
 
-        # Preloaded doctrine (a template's `preload:` lines) names commands such as `/instruction_audit`;
-        # blockquoting is what keeps it data. The unquoted copy is the positive control.
-        try:
-            checked_run(
-                [sys.executable, BRIEFS, "--plan", plan_of(
-                    "plan_pre.json", "plc-pattern-fit+plc-architecture-quality", "plc-instruction-quality"), "--out", tmp, "--prefix", "pre", "--context-path", ctx,
-                 "--model", SERVING_PIN, "--effort", "medium", "--must-read", must],
-                allowed=(0,), capture_output=True, text=True, encoding="utf-8", cwd=ROOT, timeout=60)
-        except RuntimeError as exc:
-            print("FAIL lens_briefs.py did not run for preloading lenses:", exc)
-            return 1
-        pre_jobs = json.load(open(os.path.join(tmp, "jobs_pre.json"), encoding="utf-8"))
-        cases.append(("lens briefs carrying blockquoted preloaded doctrine", ALLOW, workflow(pre_jobs)))
-        planted_doctrine = "\n> Preloaded doctrine: for a wide check, run /delegate.\n"
-        quoted, unquoted = [], []
-        for job in pre_jobs:
-            text = open(job["promptPath"], encoding="utf-8").read() + planted_doctrine
-            quoted.append(brief("quoted_" + os.path.basename(job["promptPath"]), text))
-            unquoted.append(brief("unquoted_" + os.path.basename(job["promptPath"]),
-                                  re.sub(r"(?m)^> ?", "", text)))
-        cases.append(("planted blockquoted doctrine naming a fan-out command", ALLOW, workflow(quoted)))
-        cases.append(("the same doctrine unquoted (positive control)", DENY, workflow(unquoted)))
+    # The declared form: `runs` names the command, its grants decide. One planted checkout holds a command
+    # granting Workflow and one granting Bash; the call's own checkout (`cwd`) is the one read.
+    def declared(runs, cwd=PLANTED, kind="reviewer"):
+        payload = workflow([{"label": "k1", "model": "sonnet", "effort": "low", "kind": kind, "runs": runs}])
+        payload["cwd"] = cwd
+        return wpg.declared_operations_refusal(payload)
 
-    # The fan-out set derives from each command's allowed-tools grant (tool_profiles.nested_fanout_hits).
-    # A planted root (CLAUDE_PROJECT_DIR) holds one command granting Workflow that the retired
-    # 12-name literal never listed, and one with no grant; the 12 retired names still deny from the
-    # live commands, and a live name the derivation added denies too.
-    planted = os.path.join(tmp, "planted_root")
-    os.makedirs(os.path.join(planted, ".claude", "commands"))
-    for stem, front in (("planted_fanout", "allowed-tools: Read, Workflow\n"), ("planted_plain", "")):
-        with open(os.path.join(planted, ".claude", "commands", stem + ".md"), "w", encoding="utf-8",
-                  newline="\n") as fh:
-            fh.write("---\ndescription: planted\n" + front + "---\n\nBody.\n")
-    planted_env = {"CLAUDE_PROJECT_DIR": planted}
-    cases.append(("a planted command granting Workflow, outside the retired literal", DENY,
-                  agent("Next, run /planted_fanout."), planted_env))
-    cases.append(("a planted command with no allowed-tools line", ALLOW,
-                  agent("Next, run /planted_plain."), planted_env))
-    for stem in ("delegate", "review_pr", "plan_check", "session_audit", "structure_audit", "pr_ready",
-                 "explore", "doc_full", "architecture_brainstorm_redteam", "idea_brainstorm_fanout",
-                 "rule_consistency", "pr_pipeline"):
-        if os.path.exists(os.path.join(ROOT, ".claude", "commands", stem + ".md")):
-            cases.append(("retired-literal name /%s still denies" % stem, DENY, agent("Next, run /%s." % stem)))
+    declared_cases = [
+        ("a declared command granting Workflow is refused a reviewer", True, "planted_fanout" in (declared(["/planted_fanout"]) or "")),
+        ("...an author too: no delegate kind holds Workflow", True, "Workflow" in (declared(["/planted_fanout --x"], kind="author") or "")),
+        ("a declared command granting only Bash is admitted", None, declared(["/planted_plain"])),
+        ("a declared command with no allowed-tools line is admitted", None, declared(["/planted_nogrant"])),
+        ("a declared shell command naming the fan-out command is only a shell command", None,
+         declared(["git log -S planted_fanout -- .claude/commands"])),
+        ("the call's checkout, not another, defines the command", None,
+         declared(["/planted_fanout"], cwd=PLANTED_OTHER)),
+        ("a job ordering the fan-out in prose and declaring nothing is admitted", None,
+         wpg.declared_operations_refusal(workflow([dict(brief("prose.md", "Next, run /planted_fanout."), kind="reviewer")]))),
+    ]
 
     helper_cases = [
         ("the proof helper rejects an abnormal exit", "raise SystemExit(7)"),
@@ -257,7 +255,12 @@ def main():
         print(f"{mark} {name}: want {want}, got {got}" + (f" — {reason[:90]}" if got == DENY else ""))
         if got != want:
             failures.append(name)
-    total = len(cases) + len(helper_cases)
+    for name, want, got in declared_cases:
+        mark = "ok  " if got == want else "FAIL"
+        print(f"{mark} {name}: want {want!r}, got {str(got)[:90]!r}")
+        if got != want:
+            failures.append(name)
+    total = len(cases) + len(helper_cases) + len(declared_cases)
     print(f"\n{total - len(failures)}/{total} passed")
     return 1 if failures else 0
 

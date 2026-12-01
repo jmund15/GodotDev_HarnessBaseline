@@ -299,7 +299,11 @@ def test_tuple_loop_ambiguous_creation_stays_denied(own):
         for command in (base.replace("set -- $spec", "set -- $OTHER"), base.replace("feat/alpha", "feat/*"),
                         base.replace("set -- $spec;", "set -- $spec; continue;"),
                         base.replace("set -- $spec;", "set -- $spec; shift;"), base.replace("$2 main", "$3 main"),
-                        base.replace("for spec", "IFS=/; for spec"), base.replace("done", "done || true")):
+                        base.replace("for spec", "IFS=/; for spec"), base.replace("done", "done || true"),
+                        # An IFS the call writes by any spelling splits the tuple its own way.
+                        base.replace("for spec", 'export I""FS=/; for spec'),
+                        base.replace("for spec", "IFS+=/; for spec"),
+                        base.replace("for spec", "read -r IFS <<< /; for spec")):
             assert own.code(target, _tuple_loop_rows(own, command)) == 2, command
     rows = _tuple_loop_rows(own)
     rows[1]["message"]["content"][0]["content"] = "fatal: add failed"

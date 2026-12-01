@@ -1,5 +1,7 @@
-# Proves each range landed on main, after the land: the project's pytest close over the tree at the tip, the
-# regression gate when the range owes it, then the verdict as rows on the main-check-state branch (main_check.py).
+# Proves each range landed on main, after the land: the project's pytest close over the range's proofs at the tip (the
+# whole tree when the range changes a hub, a module no proof binds, or the run was dispatched), the regression gate when
+# the range owes it, then the verdict as rows on the main-check-state branch (main_check.py). The nightly full pass is
+# main_check_full.yml, so a range pass never claims full coverage.
 # One run goes at a time and only the newest pending one waits: a range always runs from checkedTo to the tip, so a
 # dropped run's commits are proved at the newer tip. The job timeout is the stage caps plus finalize;
 # main_check.py reads it to set the run's liveUntil. The runner and the main-check worktree come from the repository

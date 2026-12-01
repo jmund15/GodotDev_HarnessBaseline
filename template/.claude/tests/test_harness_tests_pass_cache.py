@@ -324,14 +324,14 @@ def case_slots():
     serial = add_proof(repo, "test_serial.py", serial_counter)
     harness_tests.SERIAL = {"test_serial.py": "owns the machine"}
     write(repo, "slots/width.json", '{"width": 2}')
-    held = _file_lock.acquire(os.path.join(slots, "slot-1.lock"), 5)
+    held = _file_lock.acquire(os.path.join(slots, "slot-0.lock"), 5)
     try:
         statuses = run(repo, [serial], {"HARNESS_SLOT_DIR": slots, "HARNESS_MACHINE_SLOTS": "2",
                                         "HARNESS_DEADLINE": str(time.time() + 0.5)})
     finally:
         _file_lock.release(held)
         harness_tests.SERIAL = {}
-    check("a serial proof waits for every machine slot", runs(serial_counter) == 0 and statuses.get(serial) == "skipped",
+    check("a serial proof waits for every general machine slot (the reserve lane is not one)", runs(serial_counter) == 0 and statuses.get(serial) == "skipped",
           "runs=%d status=%s" % (runs(serial_counter), statuses))
 
 
@@ -759,6 +759,36 @@ def case_a_node_recorder_in_a_spaced_path_still_records():
     check("a JS proof passes with the recorder in a spaced path", status == "pass", status)
     check("the node child's read is still recorded",
           isinstance(manifest, dict) and ".claude/tools/data.txt" in manifest.get("files", []), str(manifest))
+
+
+def case_a_node_recorder_keeps_promisified_child_process():
+    """A recorded program that promisifies `execFile` or `exec` gets node's own promise shape: `{stdout, stderr}` on
+    success, and a rejection carrying `stderr` and `code`. The recorder's wrapper must keep the
+    `util.promisify.custom` the originals carry, and the promisified spawn is still recorded."""
+    repo, _proof, _counter = make_repo()
+    js = write(repo, ".claude/tests/promisify_test.js",
+               "const cp = require('child_process'), util = require('util'), assert = require('assert');\n"
+               "const node = JSON.stringify(process.execPath);\n"
+               "(async () => {\n"
+               "  const run = util.promisify(cp.execFile);\n"
+               "  const ok = await run(process.execPath, ['-e', 'process.stdout.write(\"promisified-out\")'], { encoding: 'utf8' });\n"
+               "  assert.strictEqual(ok.stdout, 'promisified-out');\n"
+               "  assert.strictEqual(ok.stderr, '');\n"
+               "  const err = await run(process.execPath, ['-e', 'process.stderr.write(\"promisified-err\"); process.exit(3)'],\n"
+               "    { encoding: 'utf8' }).then(() => null, (e) => e);\n"
+               "  assert.ok(err, 'a failing child rejects');\n"
+               "  assert.strictEqual(err.stderr, 'promisified-err');\n"
+               "  assert.strictEqual(err.code, 3);\n"
+               "  const shell = await util.promisify(cp.exec)(node + ' -e \"process.stdout.write(1+1+\\'\\')\"', { encoding: 'utf8' });\n"
+               "  assert.strictEqual(shell.stdout, '2');\n"
+               "})().catch((e) => { console.error(e); process.exit(1); });\n")
+    sink = {}
+    status, _elapsed, detail = harness_tests.run_proof(js, root=repo, reads_sink=sink)
+    check("a recorded program's promisified execFile and exec keep node's promise shape", status == "pass",
+          detail[-600:])
+    spawns = [e[1] for e in sink.get("events", []) if e[0] == "s" and isinstance(e[1], dict)]
+    check("the promisified spawn is still recorded",
+          any("process.stdout.write(\"promisified-out\")" in e.get("argv", []) for e in spawns), str(spawns)[-600:])
 
 
 def nested_runner_proof(repo, counter, inner_body):

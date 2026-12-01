@@ -117,7 +117,10 @@ class Admission(unittest.TestCase):
 
         thread = threading.Thread(target=run_proofs)
         thread.start()
-        time.sleep(0.2)
+        # The publish checks start once a proof holds a slot, so the two runs always overlap whatever the load.
+        until = time.monotonic() + 60
+        while not events(self.log) and thread.is_alive() and time.monotonic() < until:
+            time.sleep(0.02)
         header = publish._validate(worktree, [], False)
         thread.join()
         self.assertFalse(failures, failures)

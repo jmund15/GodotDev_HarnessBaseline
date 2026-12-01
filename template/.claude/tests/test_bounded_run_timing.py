@@ -1,56 +1,86 @@
 #!/usr/bin/env python3
-"""The wall-clock cases of the `hooks/_bounded_run.py` proof: a 2-3 s deadline holds within a bound
-and nothing outlives it. Each bound keeps 7x headroom over the deadline it asserts, so the file runs in
-the pool; the rest of the proof is `test_bounded_run.py`.
+"""The deadline cases of the `hooks/_bounded_run.py` proof: a deadline the case sets ends the whole tree.
+Each case asserts the timeout decision and orders events by a marker a planted child writes at its own
+end, never by a measured elapsed time; the rest of the proof is `test_bounded_run.py`.
 
     python3 .claude/tests/test_bounded_run_timing.py
 """
 import os
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
-from test_bounded_run import HOLDER, _alive, _bounded_run, _reap
+from test_bounded_run import _alive, _bounded_run, _reap
+
+
+def _holder(ended):
+    """A child that starts a grandchild, prints its pid and holds. The grandchild writes `ended` only if it
+    reaches its own end, so the marker's absence orders the deadline before that end."""
+    grand = "import time; time.sleep(60); open(%r, 'w').close()" % ended.as_posix()
+    return ("import subprocess, sys, time\n"
+            "child = subprocess.Popen([sys.executable, '-c', %r])\n"
+            "print('started', child.pid, flush=True)\ntime.sleep(60)\n" % grand)
+
+
+def _wait_dead(pid):
+    for _ in range(100):
+        if not _alive(pid):
+            return True
+        time.sleep(0.1)
+    return False
 
 
 class BoundedRunTimingTests(unittest.TestCase):
     def test_deadline_holds_when_a_grandchild_holds_the_output(self):
-        started = time.monotonic()
-        result = _bounded_run.run_bounded([sys.executable, "-c", HOLDER], timeout=3)
-        elapsed = time.monotonic() - started
-        self.assertIsNone(result.returncode)
-        self.assertIn("started", result.stdout)
-        self.assertLess(elapsed, 20, "the run outlived its 3 s deadline by %.1f s" % (elapsed - 3))
-        grandchild = int(result.stdout.split()[1])
-        try:
-            for _ in range(50):
-                if not _alive(grandchild):
-                    break
-                time.sleep(0.1)
-            self.assertFalse(_alive(grandchild), "the deadline left the grandchild running")
-        finally:
-            _reap(grandchild)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            ended = Path(tmp) / "grandchild.ended"
+            result = _bounded_run.run_bounded([sys.executable, "-c", _holder(ended)], timeout=3)
+            self.assertIsNone(result.returncode, "the timeout path did not run")
+            self.assertIn("started", result.stdout)
+            self.assertFalse(ended.exists(), "the run waited for the grandchild's own end")
+            grandchild = int(result.stdout.split()[1])
+            try:
+                self.assertTrue(_wait_dead(grandchild), "the deadline left the grandchild running")
+            finally:
+                _reap(grandchild)
 
-    def test_a_git_bash_grandchild_does_not_outlive_the_deadline(self):
+    def test_a_git_bash_grandchild_does_not_outlive_the_trees_end(self):
         # A check run through Git Bash: its grandchild escapes the Job Object unless the tree is taskkill'd first.
+        # The spawner prints only once its grandchild wrote its pid, so the end always finds the grandchild running.
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
         import sidecar_launch
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            marker = Path(tmp) / "grandchild.marker"
+            ended = Path(tmp) / "grandchild.ended"
+            pid_file = Path(tmp) / "grandchild.pid"
             grand = Path(tmp) / "grand.py"
-            grand.write_text("import time\ntime.sleep(4)\nopen(%r, 'w').write('x')\n" % marker.as_posix(),
-                             encoding="utf-8")
+            grand.write_text("import os, time\nopen(%r, 'w').write(str(os.getpid()))\nos.replace(%r, %r)\n"
+                             "time.sleep(60)\nopen(%r, 'w').close()\n"
+                             % (pid_file.as_posix() + ".tmp", pid_file.as_posix() + ".tmp", pid_file.as_posix(),
+                                ended.as_posix()), encoding="utf-8")
             spawner = Path(tmp) / "spawn.py"
-            spawner.write_text("import subprocess, sys, time\n"
+            spawner.write_text("import os, subprocess, sys, time\n"
                                "subprocess.Popen([sys.executable, %r])\n"
-                               "time.sleep(30)\n" % grand.as_posix(), encoding="utf-8")
-            result = _bounded_run.run_bounded(
-                [sidecar_launch.git_bash(), "-c", 'python3 "%s"' % spawner.as_posix()], timeout=2)
-            time.sleep(5)
-            self.assertIsNone(result.returncode)
-            self.assertFalse(marker.exists(), "a Git Bash grandchild wrote after the deadline")
+                               "while not os.path.exists(%r):\n    time.sleep(0.05)\n"
+                               "print('held', flush=True)\ntime.sleep(60)\n"
+                               % (grand.as_posix(), pid_file.as_posix()), encoding="utf-8")
+            proc = subprocess.Popen([sidecar_launch.git_bash(), "-c", 'python3 "%s"' % spawner.as_posix()],
+                                    stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True)
+            tree = _bounded_run.ProcessTree(proc)
+            try:
+                held = proc.stdout.readline().strip()
+            finally:
+                tree.end()
+                proc.stdout.close()
+            self.assertEqual("held", held, "the spawner never saw its grandchild start")
+            grandchild = int(pid_file.read_text())
+            try:
+                self.assertTrue(_wait_dead(grandchild), "a Git Bash grandchild outlived the tree's end")
+                self.assertFalse(ended.exists(), "a Git Bash grandchild reached its own end")
+            finally:
+                _reap(grandchild)
 
     def test_the_dispatch_preflight_refuses_at_its_deadline(self):
         # sidecar_dispatch_context runs `<launcher> --check` inside the PreToolUse dispatcher, whose own
@@ -59,23 +89,21 @@ class BoundedRunTimingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             scripts = Path(tmp) / ".claude" / "scripts"
             scripts.mkdir(parents=True)
+            ended = Path(tmp) / "grandchild.ended"
             holder = Path(tmp) / "holder.py"
-            holder.write_text("import subprocess, sys, time\n"
-                              "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-                              "print('probing', flush=True)\ntime.sleep(60)\n", encoding="utf-8")
+            holder.write_text(_holder(ended), encoding="utf-8")
             (scripts / "hung_sidecar.sh").write_text(
                 '"%s" "%s"\n' % (Path(sys.executable).as_posix(), holder.as_posix()), encoding="utf-8")
             real = sdc.PREFLIGHT_TIMEOUT
             sdc.PREFLIGHT_TIMEOUT = 3
-            started = time.monotonic()
             try:
                 state, refusal = sdc.run_preflight("bash .claude/scripts/hung_sidecar.sh -m x", tmp)
             finally:
                 sdc.PREFLIGHT_TIMEOUT = real
-            elapsed = time.monotonic() - started
+            waited_out = ended.exists()
         self.assertEqual("refused", state, refusal)
         self.assertIn("timed out", refusal or "")
-        self.assertLess(elapsed, 20, "the preflight outlived its 3 s deadline by %.1f s" % (elapsed - 3))
+        self.assertFalse(waited_out, "the preflight waited for its check's grandchild to end on its own")
 
     def test_a_launch_preflight_waits_past_the_hook_deadline(self):
         # A launcher's own launch (a fan-out job, a study ruler) runs its --check outside any PreToolUse budget: a
@@ -97,7 +125,6 @@ class BoundedRunTimingTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "the taskkill fallback is Windows-only")
     def test_a_stalled_fallback_cleanup_stays_bounded(self):
-        import subprocess
         from unittest import mock
         k32 = mock.MagicMock()
         k32.CreateJobObjectW.return_value = 4242
@@ -107,8 +134,7 @@ class BoundedRunTimingTests(unittest.TestCase):
 
         def stalled_taskkill(*args, timeout=None, **kwargs):
             stalled.append(timeout)
-            time.sleep(timeout if timeout is not None else 20)
-            raise subprocess.TimeoutExpired(args[0], timeout or 20)
+            raise subprocess.TimeoutExpired(args[0], timeout)
 
         proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         try:
@@ -116,14 +142,13 @@ class BoundedRunTimingTests(unittest.TestCase):
                 tree = _bounded_run.ProcessTree(proc)
             with mock.patch.object(_bounded_run, "CLEANUP_SECONDS", 1), \
                     mock.patch.object(_bounded_run.subprocess, "run", stalled_taskkill):
-                started = time.monotonic()
                 tree.end()
-                elapsed = time.monotonic() - started
+            ended = proc.poll()
         finally:
             proc.kill()
             proc.wait()
         self.assertEqual([1], stalled, "taskkill ran once, under the cleanup bound")
-        self.assertLess(elapsed, 10, "the fallback cleanup ran %.1f s past its bound" % elapsed)
+        self.assertIsNotNone(ended, "a stalled taskkill left the child running past the tree's end")
 
 
 if __name__ == "__main__":

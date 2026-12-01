@@ -18,7 +18,7 @@ Members, in order (each keeps its own `main()` and CLI contract, so its own proo
   1. subagent_dispatch_guard   a delegate or sidecar child may not dispatch. A deny here ends the chain: the
                                orchestrator's preconditions below are not the delegate's to meet.
   2. workflow_script_lf_guard  rewrites a harness script's CRLF to LF before the permission handler reads it.
-  3. dispatch_mechanism_guard  nested fan-out in a brief; a script typing its own `evidence`; the dispatch doctrine
+  3. dispatch_mechanism_guard  a script typing its own `evidence`; the dispatch doctrine
                                (orchestration skill and ladder) not in context, each unmet load named with both
                                its routes (D27: the owner approved both halves).
   4. workflow_provider_guard   tool profile, vocabulary, provider capacity, tier, five-hour width; its

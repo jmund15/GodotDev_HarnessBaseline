@@ -9,10 +9,12 @@ carries the whole `for-role` text for every tier the registry claims and records
 names each missing tier with its dispatch consumer. A slice credits when the run's own stdout appears whole
 inside the delivered output: the Bash PostToolUse entry (`--bash-credit`) compares against the text the run
 staged, so a command joined with `&&` earns credit and one cut by a pipe, filter or redirect earns none.
-Each recorded load is keyed by the digest of the text it delivered (the body of the SKILL.md read or invoked, the
-ladder file read, the ladder a `for-role` run or an embedded deny cut from), so a session holding a copy the file
-has since left behind is denied until it reloads, and one that loaded two checkouts' differing copies is current
-against each (`ladder_credit`, `_hook_state.skill_in_context`). The checkout judged, named by the deny and cut into
+Each recorded load is keyed by the digest of the text it delivered (the body of the SKILL.md read, or for a Skill
+call the session project's copy, which the client delivers; the ladder file read; the ladder a `for-role` run or an
+embedded deny cut from), and a checkout is credited by any load whose digest equals its own copy's, whichever
+checkout or route delivered it. So a session moving between checkouts whose copies match loads the doctrine once, one
+holding a copy the file has since left behind is denied until it reloads, and one that loaded two checkouts'
+differing copies is current against each (`ladder_credit`, `_hook_state.skill_in_context`). The checkout judged, named by the deny and cut into
 its embedded slice is the one the call runs in (`_root`), never the one the session started in. A deny names only
 the load that can credit the checkout it gates: only a Skill delivery known to match that checkout's copy earns a
 Skill route, so an unknown or differing delivery names the full Read of it (`skill_step`).

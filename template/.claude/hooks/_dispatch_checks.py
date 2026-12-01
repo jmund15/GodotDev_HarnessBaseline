@@ -34,11 +34,11 @@ the reading is past its long-context point. These are facts for the reader: no c
 quota unused at its reset: `<alias> on <plan>: <window> window, ~N% on course to go unused at its reset
 in Dd`, from the one `provider_bands.unused_text` clause, read from the capacity cache only.
 
-`wide_run_refusal(kind, brief_text, root)` is the deny for a job whose brief orders a wide test run: `gate`
-is the one kind that may, and every other kind's `task` block `check` entries are classified, plus the
-brief's commands (every kind holds Bash). `wide_run_refusals(items, root)` is the one
-joined launch denial both dispatch hooks print, over `(label, kind, brief_text)` items; each caller
-reads its own job's brief and hands the items here. `hooks/_wide_runs.py` owns the match.
+`wide_run_refusal(kind, runs, brief_text, root)` is the deny for a job whose declared operations hold a wide
+test run: `gate` is the one kind that may, and every other kind's declared `runs` entries (`declared_runs(job)`) and
+its brief's `task` block `check` entries are classified. The brief's prose is never read for orders.
+`wide_run_refusals(items, root)` is the one joined launch denial every dispatch route prints, over
+`(label, kind, runs, brief_text)` items. `hooks/_wide_runs.py` owns the match.
 
 `kind_tiers()` reads each kind row's tier from `guards/tool_profiles.json`, for a job's `kind`.
 `job_tier(kind, written)` is the sidecar route's one resolution: the job's written `tier`, else its kind row's.
@@ -583,26 +583,31 @@ def _task_checks(brief_text):
         return []
 
 
-def _brief_commands(brief_text):
-    """The commands the brief orders (`tool_profiles.brief_commands`): every kind holds Bash, so every kind's are read."""
+def declared_runs(job):
+    """The `runs` a jobs-file job declares (`tool_profiles.declared_operations`), or None when it declares neither
+    `runs` nor `writes`, or declares them malformed (the operations check refuses that shape)."""
     try:
-        return [command for _line, command in _tp().brief_commands(brief_text)]
+        declared = _tp().declared_operations(job)
     except Exception:
-        return []
+        return None
+    return declared[0] if declared is not None else None
 
 
-def wide_run_refusal(kind, brief_text, root):
-    """The denial when a `kind` job's brief orders a wide test run, else None.
+def wide_run_refusal(kind, runs, brief_text, root):
+    """The denial when a `kind` job's declared operations hold a wide test run, else None.
 
-    `gate` is the one kind that may run one. Every other kind's `task` block `check` entries are classified
-    (a check runs in the dispatcher's process, where no Bash guard sees it), and so is each command the brief
-    orders. The denial names the runner, its reason from the cadence row,
-    and the next step (`orchestration` §4; `guards/author.md` `Your checks`)."""
+    `gate` is the one kind that may run one. For every other kind each declared `runs` entry is classified as
+    written (`_wide_runs.classify`: a bare program such as `python3` names no runner; `pytest` alone is one), and so is
+    each `check` entry of the brief's `task` block, which runs in the dispatcher's process where no Bash guard sees it.
+    The brief's prose is never read: `runs` None (nothing declared) checks only the task block, and the Bash-time
+    wide-run guard judges the child's own calls. The denial names the runner, its reason from the cadence row, and
+    the next step (`orchestration` §4; `guards/author.md` `Your checks`)."""
     if str(kind or "").strip().lower() == _wide_runs.GATE_KIND:
         return None
-    # An empty command still validates the cadence table, so a malformed row fails closed on a brief
-    # that orders nothing.
-    for command in _task_checks(brief_text) + _brief_commands(brief_text) or [""]:
+    commands = [entry for entry in runs or [] if not entry.startswith("mcp:")]
+    # An empty command still validates the cadence table, so a malformed row fails closed on a job
+    # that declares nothing.
+    for command in _task_checks(brief_text) + commands or [""]:
         wide = _wide_runs.classify(command, str(root), root)
         if wide:
             return ("`%s` is a wide test run (%s). A job's checks come from its kind and the project's "
@@ -613,19 +618,19 @@ def wide_run_refusal(kind, brief_text, root):
 
 
 def wide_run_refusals(items, root):
-    """The one joined launch denial over `(label, kind, brief_text)` items, or None when none is wide.
+    """The one joined launch denial over `(label, kind, runs, brief_text)` items, or None when none is wide.
 
-    Each dispatch route reads its own job's brief and hands the items here, so both hooks print the same
-    sentence: the first eight wide jobs are named, with a count of the rest."""
+    Each dispatch route reads its own job's declared `runs` (`declared_runs`) and brief and hands the items here, so
+    every route prints the same sentence: the first eight wide jobs are named, with a count of the rest."""
     lines = []
-    for label, kind, brief_text in items:
-        why = wide_run_refusal(kind, brief_text, root)
+    for label, kind, runs, brief_text in items:
+        why = wide_run_refusal(kind, runs, brief_text, root)
         if why:
             lines.append("`%s`: %s" % (label, why))
     if not lines:
         return None
     more = " (%d more)" % (len(lines) - 8) if len(lines) > 8 else ""
-    return "A brief orders a wide run, refused at launch — " + "; ".join(lines[:8]) + more
+    return "A job declares a wide run, refused at launch — " + "; ".join(lines[:8]) + more
 
 
 def claimant_text(c, reading_tokens, upper_tokens=None):

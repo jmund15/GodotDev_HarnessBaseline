@@ -291,16 +291,17 @@ class HarnessIntegrityTests(unittest.TestCase):
     def test_timeout_returns_even_when_a_grandchild_holds_the_pipe(self):
         with tempfile.TemporaryDirectory(prefix='harness-timeout-') as tmp:
             proof = Path(tmp) / 'test_orphan.py'
+            ended = Path(tmp) / 'grandchild.ended'
+            child = 'import time; time.sleep(40); open(%r, "w").close()' % ended.as_posix()
             proof.write_text(
                 'import subprocess, sys, time\n'
-                'subprocess.Popen([sys.executable, "-c", "import time; time.sleep(40)"])\n'
-                'time.sleep(40)\n', encoding='utf-8')
-            started = time.time()
+                'subprocess.Popen([sys.executable, "-c", %r])\n'
+                'time.sleep(40)\n' % child, encoding='utf-8')
             status, _, detail = runner.run_proof(str(proof), timeout=2)
-            took = time.time() - started
+            waited = ended.exists()
         self.assertEqual(status, 'fail')
         self.assertIn('TIMEOUT', detail)
-        self.assertLess(took, 15)
+        self.assertFalse(waited, "the run waited for the grandchild holding its pipe to end on its own")
 
     def test_a_child_left_running_after_a_green_exit_is_ended(self):
         with tempfile.TemporaryDirectory(prefix='harness-leftover-') as tmp:

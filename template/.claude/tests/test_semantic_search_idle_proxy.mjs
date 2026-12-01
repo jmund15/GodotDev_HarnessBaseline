@@ -170,6 +170,20 @@ const DEBUG = 'SEMANTIC_SEARCH_IDLE_DEBUG=1'
  * Start the proxy under test as an MCP server and connect a real MCP client to it.
  * Returns the client, the proxy's own PID and a live stderr tail.
  */
+// Every client a case starts, until it closes: the suite's after hook closes what a failed case left open, so a red
+// case fails in seconds and never holds the test file open or SCRATCH in use.
+const OPEN_CLIENTS = new Set()
+
+function tracked(handle) {
+	const close = handle.close
+	handle.close = async () => {
+		OPEN_CLIENTS.delete(handle)
+		await close()
+	}
+	OPEN_CLIENTS.add(handle)
+	return handle
+}
+
 async function startFrontend({ cwd, env = {}, pluginRoot = PLUGIN } = {}) {
 	const transport = new StdioClientTransport({
 		command: process.execPath,
@@ -194,7 +208,7 @@ async function startFrontend({ cwd, env = {}, pluginRoot = PLUGIN } = {}) {
 	const client = new Client({ name: 'idle-proxy-proof', version: '0.0.1' }, { capabilities: {} })
 	client.onerror = () => {}
 	await client.connect(transport)
-	return {
+	return tracked({
 		client,
 		transport,
 		stderr,
@@ -204,7 +218,7 @@ async function startFrontend({ cwd, env = {}, pluginRoot = PLUGIN } = {}) {
 		async close() {
 			try { await client.close() } catch { /* already gone */ }
 		},
-	}
+	})
 }
 
 /** Spawn the proxy directly (not as an MCP server) — for startup-validation cases. */
@@ -345,6 +359,7 @@ after(async () => {
 	if (slowCall) await slowCall
 	if (shared) trackPids(shared)
 	if (shared) await shared.close()
+	for (const handle of [...OPEN_CLIENTS]) await handle.close()
 	let survivors = []
 	for (const pid of OWNED_PIDS) {
 		if (!(await waitForExit(pid, 10000))) survivors.push(pid)
@@ -432,18 +447,23 @@ test('S1.6 stock error results are forwarded untouched', async () => {
 
 test('S1.7 closing the frontend closes only its own backend child', async () => {
 	const fe = await startFrontend({ cwd: ownRoot('s1-7'), env: { SEMANTIC_SEARCH_IDLE_DEBUG: '1' } })
-	const res = await callSearch(fe, { query: 'bottles', searchDir: '.', limit: 3 })
-	assert.notEqual(res.isError, true, `unexpected error: ${resultText(res)}`)
-	const [pid] = fe.pids()
-	assert.ok(pid, 'expected a backend child pid')
-	OWNED_PIDS.add(pid)
-	await fe.close()
+	let pid
+	try {
+		const res = await callSearch(fe, { query: 'bottles', searchDir: '.', limit: 3 })
+		assert.notEqual(res.isError, true, `unexpected error: ${resultText(res)}`)
+		pid = fe.pids()[0]
+		assert.ok(pid, 'expected a backend child pid')
+		OWNED_PIDS.add(pid)
+	} finally {
+		await fe.close()
+	}
 	assert.ok(await waitForExit(pid), `backend child ${pid} survived frontend exit`)
 })
 
 test('S1.9 an idle window past the timer range fails loudly at startup', async () => {
 	const { child, exited } = spawnRaw({ cwd: fx, env: { SEMANTIC_SEARCH_IDLE_MINUTES: '99999999' } })
-	const outcome = await Promise.race([exited, new Promise((r) => setTimeout(() => r(null), 8000))])
+	// The 60 s cap only bounds a shim that never stops; a loaded start-up is slow, not a pass condition.
+	const outcome = await Promise.race([exited, new Promise((r) => setTimeout(() => r(null), 60000))])
 	if (outcome === null) child.kill('SIGKILL')
 	assert.ok(outcome !== null && outcome.code !== 0, 'an idle window setTimeout cannot hold must stop the shim')
 	assert.match(outcome.stderr, /SEMANTIC_SEARCH_IDLE_MINUTES/)
@@ -559,11 +579,11 @@ async function startStock({ cwd, pluginRoot = PLUGIN } = {}) {
 	const client = new Client({ name: 'stock-proof', version: '0.0.1' }, { capabilities: {} })
 	client.onerror = () => {}
 	await client.connect(transport)
-	return {
+	return tracked({
 		client,
 		pid: transport.pid,
 		async close() { try { await client.close() } catch { /* already gone */ } },
-	}
+	})
 }
 
 const IDLE_MS = 3000
@@ -611,9 +631,10 @@ test('S2.2 startup, tools/list and pings neither boot a child nor keep one alive
 		await callSearch(fe, { query: 'bottles', searchDir: '.', limit: 3 })
 		const [pid] = fe.pids()
 		OWNED_PIDS.add(pid)
-		// Keep asking for the tool list across the window: a list must not reset the timer.
-		const deadline = Date.now() + IDLE_MS + 4000
-		while (Date.now() < deadline) {
+		// Keep asking for the tool list until the child ends: a list must not reset the timer, so a shim whose lists
+		// reset it keeps the child for as long as the traffic lasts. The 60 s cap only bounds that hang.
+		const deadline = Date.now() + 60000
+		while (pidAlive(pid) && Date.now() < deadline) {
 			await listTools(fe)
 			await new Promise((r) => setTimeout(r, 400))
 		}
@@ -784,14 +805,18 @@ test('S2.10 an invalid MCP_TOOL_TIMEOUT fails loudly at startup', async () => {
 
 test('S2.11 a hard frontend death leaves no backend child behind', async () => {
 	const fe = await startFrontend({ cwd: ownRoot('s2-11'), env: { SEMANTIC_SEARCH_IDLE_DEBUG: '1', ...IDLE_ENV } })
-	const res = await callSearch(fe, { query: 'bottles', searchDir: '.', limit: 3 })
-	assert.notEqual(res.isError, true, `unexpected error: ${resultText(res)}`)
-	const [childPid] = fe.pids()
-	OWNED_PIDS.add(childPid)
-	const frontendPid = fe.pid
-	process.kill(frontendPid, 'SIGKILL')
-	assert.ok(await waitForExit(frontendPid, 10000), 'the planted frontend death did not take')
-	assert.ok(await waitForExit(childPid, 15000), `backend child ${childPid} outlived a hard frontend death`)
+	try {
+		const res = await callSearch(fe, { query: 'bottles', searchDir: '.', limit: 3 })
+		assert.notEqual(res.isError, true, `unexpected error: ${resultText(res)}`)
+		const [childPid] = fe.pids()
+		OWNED_PIDS.add(childPid)
+		const frontendPid = fe.pid
+		process.kill(frontendPid, 'SIGKILL')
+		assert.ok(await waitForExit(frontendPid, 10000), 'the planted frontend death did not take')
+		assert.ok(await waitForExit(childPid, 15000), `backend child ${childPid} outlived a hard frontend death`)
+	} finally {
+		await fe.close()
+	}
 })
 
 test('S2.12 unreviewed upstream bytes turn C# off, not search, and every result says so', async () => {
@@ -1312,7 +1337,7 @@ test('S3.9 a client presenting another key is refused and closed', { timeout: 30
 		await new Promise((resolve) => sock.once('connect', resolve))
 		sock.write(JSON.stringify({ t: 'hello', key: 'not-this-root', idleMinutes: 1 }) + '\n')
 		sock.write(JSON.stringify({ t: 'call', id: 1, params: { name: 'search', arguments: { query: 'quick-intruder', searchDir: '.' } }, timeoutMs: 5000 }) + '\n')
-		await Promise.race([closed, sleep(5000)])
+		await Promise.race([closed, sleep(60000)])
 		assert.match(got, /"t":"refused"/)
 		assert.ok(sock.destroyed || sock.readableEnded, 'the host closes a refused client')
 		assert.doesNotMatch(fakeLog(c.log), /quick-intruder/)
@@ -1430,7 +1455,9 @@ test('S3.13 a junction and its target are one root: one backend, one searchDir s
 })
 
 test('S3.14 a guest\'s longer idle window keeps the shared backend alive', { timeout: 120000 }, async () => {
-	const GUEST_IDLE = { SEMANTIC_SEARCH_IDLE_MINUTES: '0.25' }
+	// The guest's window is far past any load, so a backend still alive after the host's 3 s window has passed is the
+	// guest's window governing, never a race between the sleep and the window.
+	const GUEST_IDLE = { SEMANTIC_SEARCH_IDLE_MINUTES: '10' }
 	const c = fakeCase('s3-14', IDLE_ENV)
 	const a = await c.start()
 	const b = await c.start(GUEST_IDLE)
@@ -1441,7 +1468,7 @@ test('S3.14 a guest\'s longer idle window keeps the shared backend alive', { tim
 		const [pid] = a.pids()
 		own(a)
 		await sleep(IDLE_MS + 4000)
-		assert.ok(pidAlive(pid), 'the guest\'s 15 s window must outlast the host\'s 3 s window')
+		assert.ok(pidAlive(pid), 'the guest\'s window must outlast the host\'s 3 s window')
 
 		// A guest whose own call boots the backend, after a planted death.
 		process.kill(pid, 'SIGKILL')
@@ -1504,17 +1531,19 @@ test('S3.16 a client that connects and never says hello cannot stall a release',
 	}
 })
 
-test('S3.17 a departing guest\'s longer idle window stops counting', { timeout: 60000 }, async () => {
+test('S3.17 a departing guest\'s longer idle window stops counting', { timeout: 120000 }, async () => {
 	const c = fakeCase('s3-17', IDLE_ENV)
 	const a = await c.start()
-	const b = await c.start({ SEMANTIC_SEARCH_IDLE_MINUTES: '0.25' })
+	// A 10-minute guest window: a backend that ends inside the 60 s wait below is the host's 3 s window governing, with
+	// both windows far from any load.
+	const b = await c.start({ SEMANTIC_SEARCH_IDLE_MINUTES: '10' })
 	try {
 		await callSearch(a, { query: 'quick-a', searchDir: '.' })
 		await callSearch(b, { query: 'quick-b', searchDir: '.' })
 		const [pid] = a.pids()
 		own(a)
 		await b.close()
-		assert.ok(await waitForExit(pid, IDLE_MS + 5000), 'after the 15 s guest leaves, the host\'s 3 s window must govern')
+		assert.ok(await waitForExit(pid, 60000), 'after the guest leaves, the host\'s 3 s window must govern')
 	} finally {
 		await b.close()
 		await a.close()

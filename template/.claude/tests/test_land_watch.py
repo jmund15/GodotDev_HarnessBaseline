@@ -608,6 +608,12 @@ def mc_red_naming_this_session_exits_1_with_its_rows():
     return code == 1 and 'test_a.py' in line and 'test_b.py' not in line and 'test_c.py' not in line
 
 
+def mc_red_names_the_rerun_and_green_does_not():
+    red, _ = mc_verdict(mc_doc(rows=[mc_row('test_a.py')]))
+    green, _ = mc_verdict(mc_doc(outcome='green'))
+    return 'harness_tests.py --proofs-for' in red and 'harness_tests.py --proofs-for' not in green
+
+
 def mc_red_naming_only_other_sessions_exits_0():
     return mc_verdict(mc_doc(rows=[mc_row('test_b.py', session='other')]))[1] == 0
 
@@ -620,6 +626,8 @@ CASES = [
     ('main-check: a red check naming this session exits 1 and names only its open rows',
      mc_red_naming_this_session_exits_1_with_its_rows),
     ('main-check: a red check naming only other sessions exits 0', mc_red_naming_only_other_sessions_exits_0),
+    ('main-check: a red line names the runner rerun of each red proof; a green line does not',
+     mc_red_names_the_rerun_and_green_does_not),
     ('main-check: a live later run keeps the finished verdict for the covered sha',
      mc_a_live_later_run_keeps_the_finished_verdict),
     ('behind with no local commits: fast-forwards and keeps an unrelated dirty file', moves_behind_keeping_dirty),

@@ -724,6 +724,86 @@ def resolve_kind(kind, add=(), remove=(), *, route, table=None, base_builtins=No
     return profile, tool_spec(profile, keys), keys
 
 
+OPERATION_KEYS = ("runs", "writes")
+
+
+def declared_operations(job):
+    """`(runs, writes)` a jobs-file entry declares, or None when it carries neither key. One key alone declares the
+    other empty. Raises ValueError when a present key is not a list of non-empty strings."""
+    if not isinstance(job, dict) or not any(key in job for key in OPERATION_KEYS):
+        return None
+    out = []
+    for key in OPERATION_KEYS:
+        value = job.get(key, [])
+        if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
+            raise ValueError("`%s` must be a list of non-empty strings (%s), got %r"
+                             % (key, "a shell command, or mcp:<server>[/<tool>]" if key == "runs"
+                                else "the paths the job writes", value))
+        out.append([item.strip() for item in value])
+    return tuple(out)
+
+
+# A `runs` entry of the form `/<name> [args]` is a slash command the job runs, never a shell command.
+_SLASH_RUN = re.compile(r"^/(?P<name>[A-Za-z0-9_]+)(?:\s|$)")
+
+
+def operations_refusal(profile, runs, writes, root=None):
+    """Why a job whose tools are `profile` (a resolved kind: `kind`, `builtins`, `mcpServers`, `denyTools`) cannot do
+    what it declares, else None. A `writes` path needs Edit or Write. A `runs` entry `mcp:<server>` needs that server
+    and `mcp:<server>/<tool>` also needs the tool outside `denyTools`; `/<name>` is a slash command and needs every
+    built-in its `allowed-tools` line grants (`command_grants`), which no kind holds when the grant is Workflow or
+    Agent, so a delegate never runs a fan-out command; any other `runs` entry is a shell command and needs Bash.
+    `root` is the checkout whose `.claude/commands` define a `/<name>`, else this checkout's. The entries are matched
+    by those forms only: a command's text is never read for its meaning."""
+    builtins = set(profile.get("builtins") or [])
+    servers = set(profile.get("mcpServers") or [])
+    denied = set(profile.get("denyTools") or [])
+    gaps, fixes = [], []
+    if writes and not builtins & {"Edit", "Write"}:
+        gaps.append("it writes %s, which needs Edit or Write" % ", ".join(writes[:3]))
+        fixes.append("a job that writes is kind author")
+    slash = {}
+    commands = []
+    for entry in runs:
+        found = _SLASH_RUN.match(entry)
+        if found:
+            slash.setdefault(found.group("name"), entry)
+        elif not entry.startswith(MCP_PREFIX):
+            commands.append(entry)
+    if commands and "Bash" not in builtins:
+        gaps.append("it runs `%s`, which needs Bash" % commands[0])
+        fixes.append("pick a kind and row that hold Bash")
+    for name in slash:
+        if not os.path.isfile(os.path.join(_commands_dir(root), name + ".md")):
+            gaps.append("it runs /%s, which no command file defines" % name)
+            fixes.append("name an existing command in `runs`")
+            continue
+        carried = _profile_builtins()
+        lacking = [g for g in command_grants(name, root) if g in carried and g not in builtins]
+        if not lacking:
+            continue
+        gaps.append("it runs /%s, whose allowed-tools grant %s" % (name, ", ".join(lacking)))
+        if any(g in RESERVED_BUILTINS for g in lacking):
+            fixes.append("a delegate holds no Workflow or Agent, so the orchestrator runs /%s itself and dispatches "
+                         "its lenses (orchestration §0)" % name)
+        else:
+            fixes.append("pick a kind that holds %s" % ", ".join(lacking))
+    for entry in runs:
+        if not entry.startswith(MCP_PREFIX):
+            continue
+        server, _sep, tool = entry[len(MCP_PREFIX):].partition("/")
+        if server not in servers:
+            gaps.append("it runs %s, which needs the `%s` MCP server" % (entry, server))
+            fixes.append("add `+mcp:%s` to `tools` or pick a kind that holds it" % server)
+        elif tool and "%s%s__%s" % (LEGACY_MCP_PREFIX, server, tool) in denied:
+            gaps.append("it runs %s, which kind %r denies" % (entry, profile.get("kind")))
+            fixes.append("pick a kind that holds it")
+    if not gaps:
+        return None
+    return ("kind %r lacks a tool the job declares: %s. Fix: %s (reference/sidecar_dispatch.md §Job kind)."
+            % (profile.get("kind"), "; ".join(gaps), "; ".join(dict.fromkeys(fixes))))
+
+
 def native_agent_type(profile, table=None):
     """The generated agent type a native job runs as: its kind row's `agentType` when it carries no
     delta, else the `variants` entry (`{"kind", "add", "remove", "agentType"}`) naming exactly its delta.
@@ -776,16 +856,14 @@ def tool_spec(profile, keys):
     return ",".join(list(profile["builtins"]) + [LEGACY_MCP_PREFIX + norm(k) for k in keys])
 
 
-# ------------------------------------------------------------------- brief coverage
-# A profile must cover every command and file write its brief tells the child to perform: a review
-# lens told to run `git diff` on Read/Glob/Grep spends its whole run and returns blocked coverage.
-# Only caller-authored text is scanned (the brief, its context files and the repository files it
-# points to, one hop); engine and rail text is not.
+# ------------------------------------------------------------------- command-body scan
+# `_scan` reads a slash command's body for the tools it invokes, for the `command_coverage` audit. No
+# launch or dispatch check reads it: a job's tools are checked against its declared `runs`/`writes`
+# (`operations_refusal`), never against what its brief's prose seems to order.
 #
-# Two regions of a brief are DATA the child judges, never an instruction to it, and are dropped
-# before the scan: a quoted line (`without_quoted_data`) and a `Workflow({...})`/`args: {...}`
-# object (`_drop_data_regions`). The scan keeps its own fence rule — a bare fence is still
-# instructions, only a ```json fence is data.
+# Two regions of a body are DATA, never an instruction, and are dropped before the scan: a quoted
+# line (`without_quoted_data`) and a `Workflow({...})`/`args: {...}` object (`_drop_data_regions`).
+# The scan keeps its own fence rule — a bare fence is still instructions, only a ```json fence is data.
 
 _COMMAND = (r"(?:git(?:\s+-C\s+\S+)?\s+(?:diff|show|log|blame|grep|status|ls-files|rev-parse)"
             r"|gh|npm|npx|python3?|node|pytest|dotnet|bash|pwsh|powershell)(?=\s|$)")
@@ -845,9 +923,8 @@ def _brace_delta(fragment):
 
 
 # Quoted DATA the child judges, never an instruction to it: a blockquote, a task-list item
-# (`- [ ] …`) and that item's indented sub-bullets — every worklog item quoted into a brief. The
-# mechanism guard's nested-fan-out check reads the same rule, which lives here because a tool never
-# imports a hook.
+# (`- [ ] …`) and that item's indented sub-bullets. The command-body audit (`command_coverage`) and
+# `nested_fanout_hits` read it; no launch check does.
 QUOTED_DATA_RE = re.compile(
     r"^(?P<indent>[ \t]*)(?:>|[-*+]\s+\[[ xX]\]|\d+[.)]\s+\[[ xX]\])"
 )
@@ -911,11 +988,12 @@ def _drop_data_regions(text):
 
 # ------------------------------------------------------------------- slash commands and fan-out
 # A command's `allowed-tools` frontmatter line is the one home of what running it needs, and the
-# fan-out set derives from it. A brief that tells its child to run `/<name>` needs that command's
-# grants; a grant of Workflow or Agent (`Task` is Agent's older name) makes it a nested fan-out,
-# which no delegate profile carries (orchestration §0). `command_coverage` and the native route's
-# `hooks/dispatch_mechanism_guard.py` read the grammar below; the hook imports it because a tool
-# never imports a hook.
+# fan-out set derives from it: a grant of Workflow or Agent (`Task` is Agent's older name) makes a
+# command a fan-out, which no delegate profile carries (orchestration §0). Two readers use it. A
+# job's declared `runs` entry `/<name>` is checked against `command_grants` (`operations_refusal`):
+# the launch decision, which reads no prose. `command_coverage` audits a command body with the
+# grammar below, which reads prose for the places a body tells its reader to run a command; its
+# output is a report a judge reads (`/instruction_audit`), never a launch check.
 _GRANT_ALIASES = {"Task": "Agent"}
 
 
@@ -1142,12 +1220,6 @@ def nested_fanout_hits(text, root=None, fanout=True):
     return hits
 
 
-def nested_fanout_hit(text, root=None):
-    """The first nested fan-out instruction's snippet in `text`, or None."""
-    hits = nested_fanout_hits(text, root)
-    return hits[0]["snippet"] if hits else None
-
-
 def _scan(source, text, out, commands=None):
     """Append one match per tool per line of `text` to `out`. With `commands`, also append
     `(line, command text)` for each Bash hit, so a grant's prefix can be checked against it."""
@@ -1189,17 +1261,6 @@ def _scan(source, text, out, commands=None):
             seen.add(tool)
             out.append({"tool": tool, "source": source, "line": number, "text": line.strip(),
                         "negated": _negated(line, start)})
-
-
-def brief_commands(text):
-    """[(line, command)] every Bash command `text` (a brief) instructs: the `commands` list `_scan` fills,
-    read over the instruction half (`without_quoted_data`, `_drop_data_regions`). A negated clause, a
-    ```json fence, a checklist item quoted into the brief and a past-tense report of a run add none; a
-    bare fence is an instruction.
-    The wide-run dispatch check reads this (harness plan `verify-cadence-harness.md` S3, R7)."""
-    commands = []
-    _scan("brief", _drop_data_regions(without_quoted_data(text or "")), [], commands)
-    return list(dict.fromkeys(commands))
 
 
 def _command_matches(source, text, root, out):

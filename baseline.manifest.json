@@ -2338,7 +2338,7 @@
     },
     {
       "path": ".claude/hooks/wide_test_guard.py",
-      "layer": "godot",
+      "layer": "pure",
       "sync": "auto"
     },
     {
@@ -3663,6 +3663,11 @@
     },
     {
       "path": ".claude/templates/workflows/main_check.yml",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/templates/workflows/main_check_full.yml",
       "layer": "pure",
       "sync": "auto"
     },
@@ -7997,8 +8002,13 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_wide_test_guard.py",
+      "path": ".claude/tests/test_wide_runs_godot_rows.py",
       "layer": "godot",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_wide_test_guard.py",
+      "layer": "pure",
       "sync": "auto"
     },
     {

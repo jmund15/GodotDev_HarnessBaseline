@@ -102,6 +102,27 @@ def case_launch_test_reports_live_change_per_launch():
     assert rates == {"D2d ": 2.0, "File": 2.0, "Toke": 0.0}, "rates: %r" % rates
 
 
+def case_launch_test_subtracts_idle_growth_over_the_same_time():
+    """A tag that grows with time, not launches, reads 0 per launch: the test idles as long as the launches took
+    and subtracts that window's growth (a just-loaded driver grew D2d +50/s either way and read +11 per launch)."""
+    mod = _module()
+    mod.subprocess = types.SimpleNamespace(run=lambda *a, **k: types.SimpleNamespace(returncode=0), CREATE_NO_WINDOW=0)
+    clock = iter([0.0, 90.0])
+    slept = []
+    mod.time = types.SimpleNamespace(monotonic=lambda: next(clock), sleep=slept.append)
+    start = {"D2d ": (0, 1000, 0, 0), "File": (0, 50, 0, 0), "Toke": (0, 0, 0, 0)}
+    launched = {"D2d ": (0, 1400, 0, 0), "File": (0, 60, 0, 0), "Toke": (0, 0, 0, 0)}
+    idled = {"D2d ": (0, 1800, 0, 0), "File": (0, 60, 0, 0), "Toke": (0, 0, 0, 0)}
+    tables = [start, launched, idled]
+    mod.pool_tags = lambda: tables.pop(0)
+    rc, lines = _run(mod, ["--launch-test", "10"])
+    assert rc == 0, "exit code %r" % rc
+    assert slept == [90.0], "idle window %r" % slept
+    rates = {tag: float(next(ln for ln in lines if ln.startswith(repr(tag))).split("per launch")[0].rsplit(None, 1)[-1])
+             for tag in mod.LAUNCH_TAGS}
+    assert rates == {"D2d ": 0.0, "File": 1.0, "Toke": 0.0}, "rates: %r" % rates
+
+
 CASES = [v for k, v in sorted(globals().items()) if k.startswith("case_") and callable(v)]
 
 

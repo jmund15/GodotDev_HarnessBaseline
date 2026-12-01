@@ -161,16 +161,16 @@ class HealthTests(unittest.TestCase):
         script = self.root / ".claude" / "scripts" / "hung_sidecar.sh"
         script.parent.mkdir(parents=True)
         holder = self.root / "holder.py"
+        ended = self.root / "grandchild.ended"
+        grand = "import time; time.sleep(60); open(%r, 'w').close()" % ended.as_posix()
         holder.write_text("import subprocess, sys, time\n"
-                          "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-                          "print('probing', flush=True)\ntime.sleep(60)\n", encoding="utf-8")
+                          "subprocess.Popen([sys.executable, '-c', %r])\n"
+                          "print('probing', flush=True)\ntime.sleep(60)\n" % grand, encoding="utf-8")
         script.write_text('"%s" "%s"\n' % (Path(sys.executable).as_posix(), holder.as_posix()), encoding="utf-8")
-        started = time.monotonic()
         with patch.object(scl, "CHECK_SECONDS", 1):
             result = scl.verify_sidecar(self.root, "hung_sidecar.sh")
-        elapsed = time.monotonic() - started
         self.assertEqual("UNKNOWN (--check timed out)", result)
-        self.assertLess(elapsed, 20, "the check outlived its 1 s deadline by %.1f s" % (elapsed - 1))
+        self.assertFalse(ended.exists(), "the check waited for its grandchild to end on its own")
 
     def test_sidecar_health_checks_every_launcher_at_once(self):
         # Every check waits at a barrier that opens only when all four are in flight, so a serial

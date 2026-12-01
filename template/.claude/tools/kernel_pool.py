@@ -9,15 +9,17 @@ Each row: tag, paged MB and live objects, nonpaged MB and live objects. A tag's 
 allocations minus frees. A large stock may still be held by a user-mode process: the session-start
 `Env:` line's `handles:` entry names any process holding more than 200k handles.
 
-`--launch-test N` launches N console-less `cmd /c exit` children and prints each watched tag's live
-change per launch. A driver that leaks per process exit reads about +1.0 on its tag (`D2d ` for the
-AMD iGPU driver); background churn makes `File` and `Toke` noisy, so read them over a large N.
+`--launch-test N` launches N console-less `cmd /c exit` children, then idles as long as they took, and
+prints each watched tag's live change per launch less its idle change. A driver that leaks per process
+exit reads about +1.0 on its tag (`D2d ` for the AMD iGPU driver); background churn makes `File` and
+`Toke` noisy, so read them over a large N.
 """
 import argparse
 import ctypes
 import os
 import subprocess
 import sys
+import time
 
 LAUNCH_TAGS = ("D2d ", "File", "Toke")
 
@@ -62,14 +64,24 @@ def main(argv=None):
         print("UNKNOWN: pool tags unreadable (Windows only)")
         return 1
     if args.launch_test:
+        started = time.monotonic()
         for _ in range(args.launch_test):
             subprocess.run(["cmd", "/c", "exit"], creationflags=subprocess.CREATE_NO_WINDOW)
+        took = time.monotonic() - started
         after = pool_tags()
+        time.sleep(took)
+        idled = pool_tags()
+
+        def live(table, tag):
+            row = table.get(tag, (0, 0, 0, 0))
+            return row[1] + row[3]
+
         for tag in LAUNCH_TAGS:
-            before_live = tags.get(tag, (0, 0, 0, 0))
-            after_live = after.get(tag, (0, 0, 0, 0))
-            delta = (after_live[1] + after_live[3]) - (before_live[1] + before_live[3])
-            print(f"{tag!r:8} {delta / args.launch_test:+.2f} per launch ({delta:+,} over {args.launch_test})")
+            launched = live(after, tag) - live(tags, tag)
+            idle = live(idled, tag) - live(after, tag)
+            delta = launched - idle
+            print(f"{tag!r:8} {delta / args.launch_test:+.2f} per launch ({launched:+,} over {args.launch_test} "
+                  f"launches, {idle:+,} idle over the same {took:.0f} s)")
         return 0
     mb = 1 << 20
     for tag, (paged, paged_live, nonpaged, nonpaged_live) in sorted(

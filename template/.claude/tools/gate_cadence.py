@@ -17,7 +17,7 @@
 
 `errors(value)` returns the shape errors of a merged table, [] when it is valid; an unknown key is one. `load()`
 stays lenient, so this is the per-value check for this key: `adaptation.py get gate_cadence` exits 1 on an error,
-and `hooks/_wide_runs.py` and `scripts/main_check.py` refuse a table it rejects. A new key is a `KEYS` entry plus its check and a case in
+`scripts/main_check.py` refuses a table it rejects, and `hooks/_wide_runs.py` one whose `wide` rows it rejects. A new key is a `KEYS` entry plus its check and a case in
 `tests/test_gate_cadence.py`.
 """
 import re

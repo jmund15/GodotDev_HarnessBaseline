@@ -367,6 +367,20 @@ def test_each_mapped_deny_names_its_file_and_section_range_and_embeds_the_unit_b
         assert "read `skills/instruction_quality/reference/%s`" % expected in notice, notice
 
 
+def test_a_deny_embeds_no_class_reference_this_window_already_holds():
+    import _hook_state
+    hook = _hook()
+    sid = "reach-iq-held-" + uuid.uuid4().hex[:8]
+    rel = ".claude/commands/codify.md"
+    _hook_state.claim_docs(sid, "", [(SKILLS_AND_COMMANDS, _hook_state.doc_digest(os.path.join(REPO,
+                                                                                               SKILLS_AND_COMMANDS)))])
+    deny = hook.deny_text("C:/repo/" + rel, sid)
+    assert "DENIED" in deny and "instruction_quality" in deny, deny[:300]
+    assert "skills/instruction_quality/reference/skills_and_commands.md` (§7-§11)" in deny, deny[:400]
+    assert "\n\n--- " not in deny, "the window holds the reference, so the deny carries no second copy"
+    assert "\n\n--- " in hook.deny_text("C:/repo/" + rel, sid, "other-agent"), "another agent holds no copy"
+
+
 def test_the_deny_still_denies_and_names_the_reference_directory_when_the_declarations_fault():
     hook, reach = _hook(), _reach()
     real = reach.declared

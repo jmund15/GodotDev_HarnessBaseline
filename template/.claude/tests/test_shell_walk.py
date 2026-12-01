@@ -546,6 +546,27 @@ def test_meaning_names_every_name_the_call_redefines():
         assert walk.meaning(command).every, command
     assert walk.meaning("PATH=/x").path_written and walk.meaning(": ${PATH:=/x}").path_written
     assert not walk.meaning('echo "the PATH is long"').path_written
+    # A quoted program word runs the same builtin, so no spelling of the raw text decides whether the walk reads it.
+    for command, name in (('ha""sh -p /bin/true cat', "cat"), ("ali''as ll=x", "ll"), ("h\\ash -p /x git", "git")):
+        assert name in walk.meaning(command).redefined, command
+
+
+@pytest.mark.parametrize("command, written", [
+    ("export PATH=./x", True), ("export P\"\"ATH=./x", True), ("export 'PATH'=./x", True),
+    ("export \"PATH=./x\"", True), ("export P\\ATH=./x", True), ("declare -x P''ATH=./x", True),
+    ("env P\"\"ATH=./x ls", True), ("read P\"\"ATH", True), ("PATH+=:/x", True),
+    ("export PATHX=1", False), ("MYPATH=1", False), ("export MY_PATH=1", False),
+])
+def test_a_quoted_path_write_is_a_path_write(command, written):
+    """The builtin or program receives the word after quote removal: the resolved word decides, never its spelling."""
+    assert walk.meaning(command).path_written is written, command
+
+
+def test_may_set_reads_every_body_the_call_runs():
+    for command in ('bash -c "export I\\"\\"FS=,"', "echo $(read I''FS)", "IFS+=,", ": ${IFS:=,}"):
+        assert walk.may_set(command, "IFS"), command
+    for command in ("MYIFS=1", "echo $IFS", "export IFSX=1"):
+        assert not walk.may_set(command, "IFS"), command
 
 
 def test_a_call_of_a_name_the_call_defines_later_is_unread():

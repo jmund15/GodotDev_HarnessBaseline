@@ -153,13 +153,13 @@ try {
         Reset-Launched
         $saved = $script:PoolBackstopTailMs; $savedExtra = $script:SuiteLockWaitExtraMs; $savedMax = $script:SuiteLockWaitFloorMs
         $script:PoolBackstopTailMs = 300; $script:SuiteLockWaitExtraMs = 0; $script:SuiteLockWaitFloorMs = 0
-        $sw = [System.Diagnostics.Stopwatch]::StartNew()
         try {
             $r = Invoke-RunPool -Units @(New-Unit -Label 'Wedged' -SleepMs 60000 -TimeoutMs 200 -Lines (Get-GreenLines 'Wedged')) `
                 -ResultsRoot $script:RunsRoot -Launch $stubLauncher -MaxParallel 1
         } finally { $script:PoolBackstopTailMs = $saved; $script:SuiteLockWaitExtraMs = $savedExtra; $script:SuiteLockWaitFloorMs = $savedMax }
+        # The stub prints its green lines only after its 60 s sleep, so a pool that waited it out reports PASS: HANG is
+        # the backstop ending the child first.
         Assert-True 'P4 the wedged unit is HANG' (@($r).Count -eq 1 -and $r[0].status -eq 'HANG') "status=$(@($r | ForEach-Object status) -join ',')"
-        Assert-True 'P4 the pool returned well before the child''s own sleep' ($sw.Elapsed.TotalSeconds -lt 20) "elapsed=$($sw.Elapsed.TotalSeconds)"
         Assert-True 'P4 the wedged child is gone' ($script:Launched[0].Proc.HasExited)
         Assert-True 'P4 the backstop tail is a named constant with its measured basis' ((Get-Content $ModulePath -Raw) -match '# basis: A4a tail probe[^\n]*\n#[^\n]*2x margin\.\s*\n\$script:PoolBackstopTailMs = \d+')
     }

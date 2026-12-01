@@ -795,25 +795,34 @@ def denied_lines(size: dict) -> list:
 def _kind_refusals(jobs: list) -> list:
     """Each job the fan-out would refuse by its `kind` or any other field-only refusal (`normalize_job`,
     `check_job_fields`), in the fan-out's own refusal text. The check runs the same predicates
-    `sidecar_fanout.plan_job` runs, on a copy."""
+    `sidecar_fanout.plan_job` runs, on a copy. Every job, a dispatch.js-shaped one (`promptPath`) included, is checked
+    against the operations it declares (`sidecar_fanout.check_job_operations`); one that declares none is named
+    not checked, since its kind was picked by hand, and that one line covers the wide-run check too (`wide_run_lines`)."""
     try:
         import sidecar_fanout
     except Exception as exc:
         return ["preflight: not checked: job kind (the fan-out reader did not import: %s)" % exc]
-    refusals = []
+    refusals, undeclared = [], []
     for index, job in enumerate(jobs):
-        if not isinstance(job.get("promptFile"), str):
+        if not isinstance(job, dict):
             continue
         label = job.get("label") or "job%d" % (index + 1)
         probe = copy.deepcopy(job)
         try:
             probe = sidecar_fanout.normalize_job(probe)
-            sidecar_fanout.check_job_kind(probe, label)
-            sidecar_fanout.job_builtins(probe)
-            sidecar_fanout.check_job_fields(probe, label)
+            if isinstance(job.get("promptFile"), str):
+                sidecar_fanout.check_job_kind(probe, label)
+                sidecar_fanout.job_builtins(probe)
+                sidecar_fanout.check_job_fields(probe, label)
+            if not sidecar_fanout.check_job_operations(probe, label):
+                undeclared.append(label)
         except Exception as exc:
             text = str(exc)
             refusals.append("preflight: unmet: " + (text if text.startswith("job ") else "job %s: %s" % (label, text)))
+    if undeclared:
+        refusals.append("preflight: not checked: each kind and wide run against its job's operations (%s): no `runs` "
+                        "or `writes` declared (reference/sidecar_dispatch.md §Job kind)"
+                        % ", ".join("`%s`" % label for label in undeclared))
     return refusals
 
 
@@ -933,10 +942,11 @@ def codify_prompt_lines(spec) -> list:
 
 
 def wide_run_lines(spec, root: Path) -> list:
-    """One `preflight: unmet:` line per job whose brief orders a wide test run, else [].
+    """One `preflight: unmet:` line per job whose declared `runs` (or brief `task` checks) hold a wide test run, else [].
 
-    Both dispatch hooks refuse such a launch, so the preflight shows it before the call
-    (`instruction_quality` §3); `_dispatch_checks.wide_run_refusal` owns the match, and a `gate` job passes."""
+    Every dispatch route refuses such a launch, so the preflight shows it before the call
+    (`instruction_quality` §3); `_dispatch_checks.wide_run_refusal` owns the match, and a `gate` job passes. A job
+    declaring no `runs` or `writes` is named once by the kind check's `not checked` line (`_kind_refusals`)."""
     if _dispatch_checks is None:
         return ["preflight: not checked: wide runs (the dispatch check did not import)"]
     try:
@@ -945,8 +955,9 @@ def wide_run_lines(spec, root: Path) -> list:
         return []
     out = []
     for job in jobs:
-        for text in _brief_texts(job, root):
-            why = _dispatch_checks.wide_run_refusal(job.get("kind"), text, root)
+        runs = _dispatch_checks.declared_runs(job)
+        for text in _brief_texts(job, root) or [None]:
+            why = _dispatch_checks.wide_run_refusal(job.get("kind"), runs, text, root)
             if why:
                 out.append("preflight: unmet: job %s: %s" % (job.get("label") or "?", why))
                 break
@@ -970,8 +981,8 @@ def ui_round_lines(jobs, root: Path) -> list:
 
 def preflight_lines(spec, root=None, session_id=None, transcript_path=None) -> list:
     """Every unmet launch precondition, as facts, in the output `/delegate` already reads before a launch: each
-    job the fan-out would refuse by `kind` or by a `pick`/`spec` outside its enum, each brief that orders a wide
-    test run, each job whose `codify_*` prompt differs from its render, each UI-round job `ui_round.jobs_refusal`
+    job the fan-out would refuse by `kind` or by a `pick`/`spec` outside its enum, each job whose declared `runs`
+    (or brief `task` checks) hold a wide test run, each job whose `codify_*` prompt differs from its render, each UI-round job `ui_round.jobs_refusal`
     refuses, each job whose reading passes its window, each pinned tier its ladder credit does not cover (none loaded, or the ladder file changed since), and
     the orchestration skill when it is not in context. One `preflight: clean: ...` line means every check
     ran and passed, so a clean preflight is the launch's go. A check that cannot run prints `preflight: not

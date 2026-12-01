@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""RED-first proof: `tools/sidecar_fanout.py` refuses, in the caller's own call, a job whose brief orders a wide
-test run, so a jobs file the same Bash call writes (which the PreToolUse hook cannot read) still meets the deny.
+"""RED-first proof: `tools/sidecar_fanout.py` refuses, in the caller's own call, a non-gate job whose declared `runs`
+hold a wide test run, so a jobs file the same Bash call writes (which the PreToolUse hook cannot read) still meets the
+deny. The brief's prose is never read for what it orders: a brief that names a wide runner in evidence passes.
 
 Fakes only: `detach_driver`, `run_jobs`, the duplicate-launch scan, the capacity read and the doctrine check are
 replaced, so no process is spawned and nothing is billed. The fit pin is read from the live registry.
@@ -33,7 +34,7 @@ TMP = tempfile.mkdtemp(prefix="sfanout_wide_")
 DATA = model_registry.load()
 TIER = dc.kind_tiers()["reviewer"]
 CALLS = {"detach": 0, "run": 0}
-HEAD = "A brief orders a wide run, refused at launch"
+HEAD = "A job declares a wide run, refused at launch"
 
 
 class Launched(Exception):
@@ -72,10 +73,18 @@ def brief(name, text):
 
 WIDE = brief("wide.md", "Review the change, then run:\n\n```bash\npytest\n```\n")
 PLAIN = brief("plain.md", "Read README and say what it is.\n")
+# The onr-idle brief's evidence bullet (12-01): a run the dispatcher already made, which the prose reader took as an order.
+IDLE = brief("idle.md", "## Evidence (observed 12-01 on this machine)\n"
+             "- `node --test .claude/tests/test_semantic_search_idle_proxy.mjs` from the repo root: 50 tests, 50 pass.\n"
+             "- `python3 .claude/scripts/harness_tests.py --proofs-for .claude/tests/test_semantic_search_idle_proxy.mjs`"
+             ": FAIL, TIMEOUT after 601s. Fast failures listed: S4.8, S3.1-S3.3.\n")
 
 
-def job(label, prompt, kind="reviewer"):
-    return {"label": label, "alias": FIT[0], "effort": "high", "kind": kind, "promptFile": prompt, "plan": "anthropic"}
+def job(label, prompt, kind="reviewer", runs=None):
+    out = {"label": label, "alias": FIT[0], "effort": "high", "kind": kind, "promptFile": prompt, "plan": "anthropic"}
+    if runs is not None:
+        out["runs"] = runs
+    return out
 
 
 def run(jobs, *flags):
@@ -106,23 +115,46 @@ def case(name, fn):
 
 
 def wide_refused():
-    code, text, detached, ran = run([job("wide-a", WIDE), job("plain-b", PLAIN)], "--detach")
-    return code == 2 and detached == 0 and ran == 0 and HEAD in text and "wide-a" in text and "`plain-b`" not in text
+    code, text, detached, ran = run([job("wide-a", PLAIN, runs=["python3 .claude/scripts/harness_tests.py --close"]),
+                                     job("plain-b", PLAIN, runs=["git log -5"])], "--detach")
+    return (code == 2 and detached == 0 and ran == 0 and HEAD in text and "wide-a" in text and "`plain-b`" not in text
+            and "harness_tests.py" in text)
+
+
+def bare_pytest_refused():
+    code, text, detached, ran = run([job("bare-pytest", PLAIN, runs=["pytest"])], "--detach")
+    return code == 2 and detached == 0 and HEAD in text and "bare-pytest" in text
 
 
 def plain_admitted():
-    code, text, detached, ran = run([job("plain-only", PLAIN)], "--detach")
+    code, text, detached, ran = run([job("plain-only", PLAIN, runs=["python3", "git"])], "--detach")
+    return code == 0 and detached == 1 and HEAD not in text
+
+
+def evidence_line_admitted():
+    code, text, detached, ran = run([job("onr-idle", IDLE, runs=["python3", "git", "node"])], "--detach")
+    return code == 0 and detached == 1 and HEAD not in text
+
+
+def prose_order_undeclared_admitted():
+    code, text, detached, ran = run([job("prose-only", WIDE)], "--detach")
     return code == 0 and detached == 1 and HEAD not in text
 
 
 def gate_kind_admitted():
-    code, text, detached, ran = run([job("gate-a", WIDE, kind="gate")], "--dry-run")
+    code, text, detached, ran = run([job("gate-a", PLAIN, kind="gate", runs=["pytest"])], "--dry-run")
     return HEAD not in text
 
 
-case("a job whose brief orders a wide run is refused before detach, named alone", wide_refused)
-case("a job set with no wide run is admitted (must-allow)", plain_admitted)
-case("a gate job may order a wide run (must-allow)", gate_kind_admitted)
+case("a non-gate job whose `runs` declare a wide run is refused before detach, named alone", wide_refused)
+case("a bare program name is classified as written: `pytest` alone is the wide runner", bare_pytest_refused)
+case("a job set whose `runs` declare no wide runner is admitted; bare `python3`/`git` name no runner (must-allow)",
+     plain_admitted)
+case("a brief whose evidence bullet names a wide runner, with `runs` naming none, is admitted (onr-idle, must-allow)",
+     evidence_line_admitted)
+case("a job declaring no `runs` is not judged on its brief's prose: the Bash-time guard owns its calls (must-allow)",
+     prose_order_undeclared_admitted)
+case("a gate job may declare a wide run (must-allow)", gate_kind_admitted)
 
 failed = 0
 for name, fn in CASES:

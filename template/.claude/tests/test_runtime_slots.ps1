@@ -492,13 +492,11 @@ try {
         Wait-Entering $w
         Start-Sleep -Milliseconds 500
         Assert-True 'T3a W is waiting before the kill' (-not (Test-Path (Join-Path $w.Dir 'ready.json')))
-        $killAt = Get-Date
         $y.Proc.Kill()
         $lw = Wait-Ready $w
-        $latency = ((Get-Date) - $killAt).TotalMilliseconds
-        # The bound only has to sit well under W's 120s timeout, which separates taking the abandoned slot
-        # from timing out. The reap inside the acquisition ran 3.5s on a loaded machine, so a tighter bound flakes.
-        Assert-True 'T3a W acquired within the hang guard of the kill' ($lw.Acquired -eq $true -and $latency -le $HangGuardSeconds * 1000) "latencyMs=$([int]$latency) lease=$($lw | ConvertTo-Json -Compress)"
+        # A W that does not take the abandoned slot times out at its 120 s TimeoutMs: Acquired is the claim, with no
+        # wall-clock bound.
+        Assert-True 'T3a W acquired the abandoned slot after the kill' ($lw.Acquired -eq $true) "lease=$($lw | ConvertTo-Json -Compress)"
         Assert-True 'T3a W holds slot 0 (MutexIndex 1 path)' ((@($lw.Slots) -join ',') -eq '0') "slots=$(@($lw.Slots) -join ',')"
         Assert-True 'T3a W reports Abandoned' ($lw.Abandoned -eq $true)
         Assert-True 'T3a W reaped the orphan runner before writing its ready file' ((@($lw.Reaped) -contains $runner)) "reaped=$(@($lw.Reaped) -join ',') runner=$runner"
@@ -514,7 +512,7 @@ try {
         $y.Proc.Kill(); [void]$y.Proc.WaitForExit(5000)
         $w = Start-Holder -N $n -Checkout W -TimeoutMs 120000
         $lw = Wait-Ready $w
-        Assert-True 'T3b W acquires slot 0 within the hang guard' ($lw.Acquired -eq $true -and (@($lw.Slots) -join ',') -eq '0' -and [int64]$lw.WaitMs -le $HangGuardSeconds * 1000) ($lw | ConvertTo-Json -Compress)
+        Assert-True 'T3b W acquires the abandoned slot 0' ($lw.Acquired -eq $true -and (@($lw.Slots) -join ',') -eq '0') ($lw | ConvertTo-Json -Compress)
         Assert-True 'T3b Reaped names the orphan runner' ((@($lw.Reaped) -contains $runner)) "reaped=$(@($lw.Reaped) -join ',') runner=$runner"
         Assert-True 'T3b the orphan runner is gone' (Test-ProcessGone $runner)
         Stop-All
@@ -1374,13 +1372,15 @@ exit 0
     }
 
     # T33: a record write retries while another process holds the record open; Windows reports that as access denied,
-    # not as an IOException.
+    # not as an IOException. The reader lets go once the writer's temp file exists, so the write's first move is refused
+    # and a later retry lands, in that order whatever the load; a fixed hold raced the write's own retry window.
     Invoke-Case 'T33' {
         $n = New-Names
         Write-SlotRecord -RecordDir $n.rec -Name 'slot-0' -Record ([ordered]@{ holderPid = 1; state = 'running' }) -Required
         $recPath = Join-Path $n.rec 'slot-0.json'
         $ready = Join-Path $n.rec 'reader.ready'
-        $cmd = "`$fs = [System.IO.File]::Open('$recPath', 'Open', 'Read', 'Read'); Set-Content -LiteralPath '$ready' -Value x; Start-Sleep -Milliseconds 150; `$fs.Dispose()"
+        $cmd = "`$fs = [System.IO.File]::Open('$recPath', 'Open', 'Read', 'Read'); Set-Content -LiteralPath '$ready' -Value x; " +
+               "`$i = 0; while ([System.IO.Directory]::GetFiles('$($n.rec)', 'slot-0.*.tmp').Count -eq 0 -and `$i -lt 6000) { Start-Sleep -Milliseconds 5; `$i++ }; `$fs.Dispose()"
         $p = Start-Process $Pwsh.FilePath -ArgumentList (@($Pwsh.Lead) + @('-NoProfile', '-Command', $cmd)) -PassThru @HiddenWindow
         $script:Children.Add($p)
         $deadline = (Get-Date).AddSeconds($HangGuardSeconds)

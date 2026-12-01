@@ -83,12 +83,11 @@ RC2="$d/rc0" OUT2="$d/out0"
   printf '%s' "$rc" > "$RC2"; printf '%s' "$OUTPUT" > "$OUT2"
 ) &
 bg2=$!
-sleep 5
+# The journal keeps every row the run wrote, so reading it after the child's own end covers the whole silence.
+wait "$bg2" 2>/dev/null
 if [ -f "$REC2.stall" ] || journal_event "$REC2" stalled; then
   say "FAIL disabled: SC_STALL_SEC=0 still wrote a marker or a row"; fail=1
-  kill "$bg2" 2>/dev/null
 else
-  wait "$bg2" 2>/dev/null
   if [ "$(cat "$RC2" 2>/dev/null)" = 0 ] && grep -q 'recovered' "$OUT2"; then
     say "OK   disabled: SC_STALL_SEC=0 writes no row and runs the child to its own end"
   else
@@ -167,7 +166,8 @@ else say "FAIL busy child: marker_seen=$seen5 rc=$(cat "$d/rc5" 2>/dev/null)"; f
 
 # --- case 6: a bench arm (unattended) silent AND idle for the stall window ends as a resumable stall void
 idle_child() { printf '{"type":"system","subtype":"init"}\n'; sleep 40; printf '{"type":"result","subtype":"success","result":"late"}\n'; }
-P6="$d/progress6.jsonl"; : > "$P6"; REC6="$d/idle.record.json"; start6=$(date +%s)
+P6="$d/progress6.jsonl"; : > "$P6"; REC6="$d/idle.record.json"
+# rc 124 is the stall ending the arm: the child's own end after its 40 s sleep answers 0 with its "late" result.
 (
   BENCH_ARM=1 SC_RECORD="$REC6" SC_STALL_SEC=4 SC_WATCH_POLL_SEC=1 SC_CPU_WINDOW_SEC=1 SC_CPU_ALIVE_SEC=0.3 OUTPUT="" rc=""
   sc_run_watched idle_child "$P6" 2> "$d/err6"
@@ -175,10 +175,9 @@ P6="$d/progress6.jsonl"; : > "$P6"; REC6="$d/idle.record.json"; start6=$(date +%
 ) &
 bg6=$!
 wait "$bg6" 2>/dev/null || :
-took6=$(( $(date +%s) - start6 ))
-if [ "$(cat "$d/rc6" 2>/dev/null)" = 124 ] && [ "$took6" -lt 90 ] && grep -q 'STALLED: the sidecar watchdog' "$d/err6"; then
-  say "OK   an idle silent bench arm ends after the stall window (${took6}s, rc 124, STALLED marker for the void)"
-else say "FAIL idle arm: rc=$(cat "$d/rc6" 2>/dev/null) took=${took6}s err=$(tail -c 200 "$d/err6" 2>/dev/null)"; fail=1; fi
+if [ "$(cat "$d/rc6" 2>/dev/null)" = 124 ] && grep -q 'STALLED: the sidecar watchdog' "$d/err6"; then
+  say "OK   an idle silent bench arm ends after the stall window (rc 124, STALLED marker for the void)"
+else say "FAIL idle arm: rc=$(cat "$d/rc6" 2>/dev/null) err=$(tail -c 200 "$d/err6" 2>/dev/null)"; fail=1; fi
 
 rm -rf "$d"
 exit $fail

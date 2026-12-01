@@ -49,6 +49,7 @@ import _git_run  # noqa: E402
 import _msys  # noqa: E402
 import _session_lineage  # noqa: E402
 import _shell_lex  # noqa: E402
+import _shell_walk  # noqa: E402
 from _win_path import native_path  # noqa: E402
 
 # Killing any of these takes down work that cannot be resumed from where it stopped: a billed sidecar arm, a
@@ -592,18 +593,18 @@ def _name_selectors(cmd):
     None marks a form whose target set cannot be resolved."""
     readers = READ_ONLY_VERBS | NAME_EXTRA_READERS
     stages = []
-    for _kind, text, segments, _depth in _shell_lex.walk(cmd):
+    for _kind, _text, segments, _depth in _shell_lex.walk(cmd):
         for n, seg in enumerate(segments):
             words = [w.value for w in seg.words]
             verb = _segment_verb(words)
             if not words or verb in readers or (verb in ("python", "python3", "py")
                                                 and any(_shell_lex.base(w) == "reap.py" for w in words)):
                 continue
-            stages.append((n, segments, words, _verbs(words), text[seg.start:seg.end]))
+            stages.append((n, segments, words, _verbs(words)))
     verbs = [v for stage in stages for v, _args in stage[3]]
     kills = any(v in ("kill", "taskkill", "stop-process", "spps") for v in verbs)
     out = []
-    for n, segments, words, chain, _raw in stages:
+    for n, segments, words, chain in stages:
         piped = n > 0 and segments[n - 1].op == "|"
         for k, (verb, args) in enumerate(chain):
             if verb in ("pkill", "pgrep"):
@@ -628,10 +629,10 @@ def _name_selectors(cmd):
             elif verb == "xargs" and k + 1 < len(chain) and chain[k + 1][0] in ("kill", "taskkill") \
                     and not any(v in ("pkill", "pgrep") for v in verbs):
                 out.append(("xargs kill fed by a pipeline", None))
-    joined = " ".join(raw for *_rest, raw in stages)
+    joined = " ".join(word for _n, _s, words, _c in stages for word in words)
     if re.search(r"win32_process", joined, re.I) and re.search(
             r"\bTerminate\b|Remove-(?:Cim|Wmi)(?:Instance|Object)", joined, re.I):
-        filters = [words[k + 1] for _n, _s, words, _c, _r in stages for k in range(len(words) - 1)
+        filters = [words[k + 1] for _n, _s, words, _c in stages for k in range(len(words) - 1)
                    if _shell_lex.ps_param(words[k], "filter", 2) or _shell_lex.ps_param(words[k], "query", 2)]
         piped_where = any(v in ("where-object", "where", "?") for v in verbs)
         if filters and not piped_where:
@@ -671,13 +672,13 @@ _VARIABLE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
 
 
 def _job_pid_aliases(cmd):
-    """Names `cmd` uses only as a literal alias of `$!`: every bare occurrence is an assignment `NAME=$!` ending at a
-    separator. A `read`, a `for`, an `export` or any other assignment of the name makes it no alias."""
-    names = set(m.group(1) for m in _VARIABLE.finditer(cmd))
+    """Names `cmd` uses only as a literal alias of `$!`: every bare mention, read resolved (`_shell_walk.bare_uses`), is
+    a shell assignment `NAME=$!`. A `read`, a `for`, an `export` or any other assignment of the name, by any spelling,
+    makes it no alias."""
     out = set()
-    for name in names:
-        bare = list(re.finditer(r"(?<![A-Za-z0-9_$-])(?<!\$\{)" + re.escape(name) + r"(?![A-Za-z0-9_])", cmd))
-        if bare and all(re.match(r"=\$!(?:[\s;&|)]|$)", cmd[m.end():]) for m in bare):
+    for name in set(m.group(1) for m in _VARIABLE.finditer(cmd)):
+        uses = _shell_walk.bare_uses(cmd, name)
+        if uses and all(use == "$!" for use in uses):
             out.add(name)
     return out
 

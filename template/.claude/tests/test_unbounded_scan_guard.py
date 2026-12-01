@@ -293,8 +293,15 @@ def main():
             ("ls -a -R", "ls -a -R .claude"),
             ("ls --recursive", "ls --recursive .claude"),
             ("rg behind time", "time rg -n foo src/"),
-            ("find behind xargs", "ls | xargs find . -name x")):
+            ("find behind xargs", "ls | xargs find . -name x"),
+            # A quoted spelling runs the same walk (rules/harness_tooling.md: a guard matches the ACTION).
+            ("find, respelled", 'f""ind . -name x'),
+            ("rg, respelled", "r''g -n foo src/"),
+            ("ls -R, respelled", 'ls -""R .claude'),
+            ("rg inside an eval body", "eval 'rg -n foo src/'")):
         cases.append(("volume axis advises: " + label, UNB in scan(command, env, session=SID + "-p-" + label[:12])))
+    cases.append(("a respelled find still warns on the scope axis",
+                  "GITIGNORE-BLIND SCAN" in scan('f""ind . -name "*.md"', env, session=SID + "-respelled")))
 
     cases += deny_cases(env)
     cases += tracked_ignored_deny_cases(env)

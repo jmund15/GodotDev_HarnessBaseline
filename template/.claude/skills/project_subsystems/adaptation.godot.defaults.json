@@ -9,5 +9,80 @@
   },
   "proof_shards": {
     "test_harness_tests_runner.py": 5
+  },
+  "gate_cadence": {
+    "wide": [
+      {
+        "runner": "(?i)(?:(?:pwsh|powershell)(?:\\.exe)?\\s+(?:\\S+\\s+)*?)?(?:&\\s*)?(?:\\S*[/\\\\])?run_test_suite\\.ps1\\b",
+        "exempt": [
+          "(?i)^-(?:reapreport|routeonly)$"
+        ],
+        "narrow": {
+          "declared": {
+            "arg": "Filter",
+            "glob": "Tests/**/*.cs",
+            "decl": [
+              "class\\s+(\\w+)",
+              "(?:void|Task)\\s+(\\w+)\\s*\\("
+            ],
+            "admit": [
+              "(?:^|\\.)Tests\\.Logic\\.Lint\\.?$"
+            ]
+          }
+        },
+        "hint": "run_test_suite.ps1 -Filter \"FullyQualifiedName~<Namespace>.<Class>\""
+      },
+      {
+        "runner": "(?i)(?:(?:pwsh|powershell)(?:\\.exe)?\\s+(?:\\S+\\s+)*?)?(?:&\\s*)?(?:\\S*[/\\\\])?verify\\.ps1\\b",
+        "exempt": [
+          "(?i)^-(?:selftest|routeonly)$"
+        ],
+        "narrow": {
+          "declared": {
+            "arg": "Filter",
+            "glob": "Tests/**/*.cs",
+            "decl": [
+              "class\\s+(\\w+)",
+              "(?:void|Task)\\s+(\\w+)\\s*\\("
+            ],
+            "admit": [
+              "(?:^|\\.)Tests\\.Logic\\.Lint\\.?$"
+            ]
+          }
+        },
+        "hint": "verify.ps1 -Filter \"FullyQualifiedName~<Namespace>.<Class>\"; a -Scope run is the gate's"
+      },
+      {
+        "runner": "(?i)(?:(?:pwsh|powershell)(?:\\.exe)?\\s+(?:\\S+\\s+)*?)?(?:&\\s*)?(?:\\S*[/\\\\])?regression_gate\\.ps1\\b",
+        "exempt": [
+          "(?i)^-(?:staticonly|routeonly|help)$"
+        ],
+        "narrow": null
+      },
+      {
+        "runner": "(?i)(?:(?:pwsh|powershell)(?:\\.exe)?\\s+(?:\\S+\\s+)*?)?(?:&\\s*)?(?:\\S*[/\\\\])?run_integration_batched\\.ps1\\b",
+        "exempt": [
+          "(?i)^-(?:dryrun|bootstrapfromtrx|routeonly)$"
+        ],
+        "narrow": null
+      },
+      {
+        "runner": "(?i)dotnet(?:\\.exe)?\\s+test\\b",
+        "exempt": [],
+        "narrow": {
+          "declared": {
+            "arg": "filter",
+            "glob": "Tests/**/*.cs",
+            "decl": [
+              "class\\s+(\\w+)",
+              "(?:void|Task)\\s+(\\w+)\\s*\\("
+            ],
+            "admit": [
+              "(?:^|\\.)Tests\\.Logic\\.Lint\\.?$"
+            ]
+          }
+        }
+      }
+    ]
   }
 }

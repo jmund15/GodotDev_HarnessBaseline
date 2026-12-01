@@ -11,14 +11,24 @@ D="$(mktemp -d)"
 trap 'rm -rf "$D"' EXIT
 fail=0
 eval "$(sed -n '/^OC_LITELLM_MIN_VERSION=/p;/^oc_litellm_bin() {/,/^}/p;/^oc_litellm_version() {/,/^}/p;/^oc_litellm_version_ok() {/,/^}/p;/^oc_proxy_start() {/,/^}/p' "$R/scripts/opencode_sidecar.sh")"
-OC_PROBE="$R/scripts/lib/oc_proxy_probe.py"
+# The probe runs through a shim that logs each call (its start second and argv) and then runs the real probe, so a
+# case reads which chunks the wait loop asked for and when its last chunk began.
+winpath() { (cd "$1" && { pwd -W 2>/dev/null || pwd; }); }
+export REAL_PROBE="$(winpath "$R/scripts/lib")/oc_proxy_probe.py" PROBE_LOG="$(winpath "$D")/probe.log"
+cat > "$D/probe_shim.py" <<'PY'
+import os, runpy, sys, time
+with open(os.environ["PROBE_LOG"], "a", encoding="utf-8") as fh:
+    fh.write("%d %s\n" % (int(time.time()), " ".join(sys.argv[1:])))
+sys.argv = [os.environ["REAL_PROBE"]] + sys.argv[1:]
+runpy.run_path(os.environ["REAL_PROBE"], run_name="__main__")
+PY
+OC_PROBE="$D/probe_shim.py"
 OC_USER_HOME="$D"
 SC_MODEL="probe"; OC_UPSTREAM_MODEL="probe-model"; SC_API_MODE="chat"; ZEN_BASE_URL="http://127.0.0.1:9"
 SC_CREDENTIAL="stub"; SC_TRANSPORT="go"; OC_SESSION_ID="0123"
 
 cat > "$D/litellm-dies" <<'SH'
 #!/usr/bin/env bash
-date +%s > "$DIES_STAMP"
 echo "boom: this launch's own failure"
 exit 1
 SH
@@ -41,21 +51,19 @@ mkdir -p "$OC_USER_HOME/.local/state/litellm-opencode"
 OC_LOG="$D/serve.log"
 echo "OLD-LINE from an earlier launch" > "$OC_LOG"
 OC_LITELLM_BIN="$D/litellm-dies"
-export DIES_STAMP="$D/dies-started"
-start=$(date +%s)
+: > "$D/probe.log"
 out="$( (oc_proxy_start) 2>&1 )"; rc=$?
-# Timed from the proxy process's own start: the launcher's setup before it is a few process spawns whose cost
-# follows machine load, and the bound below is on the wait loop.
-secs=$(( $(date +%s) - $(cat "$DIES_STAMP" 2>/dev/null || echo "$start") ))
-if [ "$rc" = 4 ] && [ "$secs" -lt 30 ] && [[ "$out" == *boom* ]] && [[ "$out" != *OLD-LINE* ]]; then
-  echo "OK   a proxy that exits is refused at once, naming this launch's own log lines (${secs}s)"
+if [ "$rc" = 4 ] && [[ "$out" == *"exited before it became healthy"* ]] && [[ "$out" == *boom* ]] && [[ "$out" != *OLD-LINE* ]]; then
+  echo "OK   a proxy that exits is refused as exited, naming this launch's own log lines"
 else
-  echo "FAIL dead proxy: rc=$rc ${secs}s out=${out: -300}"; fail=1
+  echo "FAIL dead proxy: rc=$rc out=${out: -300}"; fail=1
 fi
-if [ "$secs" -lt 8 ]; then
-  echo "OK   a dead proxy is refused within one 2 s probe chunk, not a 10 s one (${secs}s)"
+# The loop re-checks the proxy between probe chunks, so the chunk it asks for is how long a dead proxy can go unseen.
+chunks="$(awk '$2 == "wait" {print $4}' "$D/probe.log" | sort -u | tr '\n' ' ')"
+if [ -z "$chunks" ] || [ "$chunks" = "2 " ]; then
+  echo "OK   a dead proxy is re-checked after each 2 s probe chunk, not a 10 s one"
 else
-  echo "FAIL dead proxy refusal took ${secs}s; one probe chunk is 2 s plus the probe's two refused connects (4.5 s), a 10 s chunk costs 15 s"; fail=1
+  echo "FAIL the wait loop asked for probe chunks of '${chunks}'s; a dead proxy goes unseen for a whole chunk"; fail=1
 fi
 
 OC_LITELLM_BIN="$D/litellm-slow"
@@ -77,19 +85,19 @@ chmod +x "$D/litellm-hang"
 OC_LITELLM_BIN="$D/litellm-hang"
 OC_PROXY_WAIT_MAX=5
 export HANG_STAMP="$D/hang-started"
-start=$(date +%s)
-# Time the call where it returns: on Git Bash the killed stub's sleep keeps the substitution open until it ends.
-out="$( (oc_proxy_start; r=$?; echo "RETURNED_AT=$(date +%s)"; kill "$OC_PID" 2>/dev/null; exit "$r") 2>&1 )"; rc=$?
-returned="$(printf '%s' "$out" | sed -n 's/^RETURNED_AT=//p' | head -n 1)"
-# The wait loop starts when the proxy process does: the launcher's setup before it (version probe, free port, key)
-# is a few process spawns whose cost follows machine load, and it is not what the message counts.
+: > "$D/probe.log"
+out="$( (oc_proxy_start; r=$?; kill "$OC_PID" 2>/dev/null; exit "$r") 2>&1 )"; rc=$?
+# The message's count is read after the last probe chunk began, so a wall count is at least the span from the proxy's
+# start to that chunk's start; a nominal 2 s per chunk falls short of it when chunks run long. Both ends are read
+# before the message is taken, so the load on the message's own printing does not enter the comparison.
 loop_start="$(cat "$HANG_STAMP" 2>/dev/null)"
-secs=$(( ${returned:-$(date +%s)} - ${loop_start:-$start} ))
+last_chunk="$(awk '$2 == "wait" {t = $1} END {print t}' "$D/probe.log")"
+secs=$(( ${last_chunk:-0} - ${loop_start:-0} ))
 reported="$(printf '%s' "$out" | sed -n 's/.*not healthy on :[0-9]* after \([0-9]*\)s.*/\1/p' | head -n 1)"
-if [ "$rc" = 4 ] && [ -n "$reported" ] && [ "$reported" -ge $((secs - 1)) ]; then
-  echo "OK   the wait cap and its message count wall time, not a nominal 2 s per probe chunk (${reported}s of ${secs}s)"
+if [ "$rc" = 4 ] && [ -n "$reported" ] && [ -n "$last_chunk" ] && [ "$reported" -ge $((secs - 1)) ]; then
+  echo "OK   the wait cap and its message count wall time, not a nominal 2 s per probe chunk (${reported}s, last chunk at ${secs}s)"
 else
-  echo "FAIL hung proxy: rc=$rc reported=${reported:-none} real=${secs}s out=${out: -200}"; fail=1
+  echo "FAIL hung proxy: rc=$rc reported=${reported:-none} last chunk at ${secs}s out=${out: -200}"; fail=1
 fi
 OC_PROXY_WAIT_MAX=120
 

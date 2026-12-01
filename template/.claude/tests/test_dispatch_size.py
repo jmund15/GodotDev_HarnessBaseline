@@ -129,6 +129,9 @@ class SizeTests(Plant):
         self.assertEqual(result.stdout.splitlines()[1:], [
             "cheaper claimants: `j0` (opus) not compared: neither its kind row nor its own tier names one",
             "cheaper claimants: `j1` (opus) not compared: neither its kind row nor its own tier names one",
+            "preflight: not checked: each kind and wide run against its job's operations (`j0`, `j1`): no `runs` or "
+            "`writes` "
+            "declared (reference/sidecar_dispatch.md §Job kind)",
             "preflight: not checked: ladder and skill credit (CLAUDE_CODE_SESSION_ID is unset)"])
 
 
@@ -970,7 +973,7 @@ class PreflightTests(Plant):
 
     def workflow_job(self, body):
         return {"label": "j1", "promptPath": self.text("p.md", body), "model": "opus", "effort": "high",
-                "tier": "executor", "kind": "author"}
+                "tier": "executor", "kind": "author", "runs": []}
 
     def test_a_job_the_fan_out_refuses_by_kind_is_named_in_its_own_text(self):
         brief = self.text("brief.md", "Write the report to `reports/out.md`.\n")
@@ -979,6 +982,40 @@ class PreflightTests(Plant):
         lines = self.lines([job])
         self.assertTrue(any("job codify-derive: Write on kind 'scout': a job that writes is an author: "
                             "use kind author" in line for line in lines), lines)
+
+    def test_a_declared_operation_the_kind_lacks_is_unmet_in_the_fan_outs_text(self):
+        """`runs`/`writes` are checked against the kind's resolved tools by the fan-out's own predicate, on a
+        sidecar job (`promptFile`) and a dispatch.js-shaped one (`promptPath`) alike."""
+        import _hook_state
+        _hook_state.mark_ladder_slice(self.sid, ["executor"])
+        _hook_state.mark_skill_in_context(self.sid, "orchestration")
+        brief = self.text("ops.md", "Review the diff.\n")
+        base = {"label": "j1", "promptFile": brief, "kind": "reviewer", "model": "opus", "effort": "high",
+                "tier": "executor"}
+        native = {k: v for k, v in base.items() if k != "promptFile"}
+        native["promptPath"] = brief
+        for job, token in ((dict(base, writes=["reports/out.md"]), "reports/out.md"),
+                           (dict(native, writes=["reports/out.md"]), "reports/out.md"),
+                           (dict(base, tools="-Bash", runs=["git log -S x"]), "needs Bash")):
+            lines = self.lines([job])
+            unmet = [line for line in lines if line.startswith("preflight: unmet:") and token in line]
+            self.assertEqual(len(unmet), 1, (job, lines))
+            self.assertIn("job j1", unmet[0], unmet[0])
+        clean = ["preflight: clean: every launch precondition is met"]
+        self.assertEqual(self.lines([dict(base, kind="author", writes=["reports/out.md"])]), clean)
+        self.assertEqual(self.lines([dict(base, runs=[])]), clean)
+        self.assertEqual(self.lines([dict(base, runs=["git log -S x"])]), clean)
+
+    def test_a_job_that_declares_no_operations_is_not_checked_never_clean(self):
+        import _hook_state
+        _hook_state.mark_ladder_slice(self.sid, ["executor"])
+        _hook_state.mark_skill_in_context(self.sid, "orchestration")
+        brief = self.text("ops2.md", "Review the diff.\n")
+        lines = self.lines([{"label": "j1", "promptFile": brief, "kind": "reviewer", "model": "opus",
+                             "effort": "high", "tier": "executor"}])
+        unchecked = [line for line in lines if line.startswith("preflight: not checked:") and "`j1`" in line]
+        self.assertEqual(len(unchecked), 1, lines)
+        self.assertFalse(any("preflight: clean" in line for line in lines), lines)
 
     def test_a_job_field_the_fan_out_refuses_is_unmet_never_clean(self):
         """`plan_job` refuses a retired `window`, a bad `cacheTtl`, a string where a list is due and a conflicting
@@ -989,7 +1026,7 @@ class PreflightTests(Plant):
         _hook_state.mark_skill_in_context(self.sid, "orchestration")
         brief = self.text("brief2.md", "Do the work.\n")
         base = {"label": "j1", "promptFile": brief, "kind": "author", "model": "opus", "effort": "high",
-                "tier": "executor"}
+                "tier": "executor", "runs": []}
         for extra, token in (({"window": "full"}, "`window` is retired"),
                              ({"cacheTtl": "forever"}, "`cacheTtl` must be"),
                              ({"contextFiles": "a.md"}, "`contextFiles` must be a list"),
@@ -1094,16 +1131,40 @@ class PreflightTests(Plant):
         self.assertEqual(self.lines([self.workflow_job("Follow `.claude/skills/product_ui/SKILL.md`.")]),
                          ["preflight: clean: every launch precondition is met"])
 
-    def test_a_brief_ordering_a_wide_run_is_a_preflight_unmet_line(self):
+    def _wide_verify_row(self):
         os.makedirs(os.path.join(self.root, ".claude", "skills", "project_subsystems"))
         self.text(".claude/skills/project_subsystems/adaptation.json", json.dumps(
             {"gate_cadence": {"wide": [{"runner": r"npm\s+run\s+verify\b", "exempt": [], "narrow": None}]}}))
-        lines = self.lines([self.workflow_job("Run `npm run verify` before you finish.\n")])
+
+    def test_a_declared_wide_run_is_a_preflight_unmet_line(self):
+        self._wide_verify_row()
+        job = dict(self.workflow_job("Do the work.\n"), runs=["npm run verify"])
+        lines = self.lines([job])
         unmet = [line for line in lines if line.startswith("preflight: unmet:") and "npm run verify" in line]
         self.assertEqual(len(unmet), 1, lines)
         self.assertIn("gate", unmet[0])
-        gate = dict(self.workflow_job("Run `npm run verify` before you finish.\n"), kind="gate")
-        self.assertFalse(any("npm run verify" in line for line in self.lines([gate])))
+        self.assertFalse(any("npm run verify" in line for line in self.lines([dict(job, kind="gate")])))
+
+    def test_a_brief_naming_a_wide_run_its_runs_do_not_declare_adds_no_line(self):
+        """onr-idle (12-01): an evidence bullet reporting the dispatcher's own run of the wide runner was read as an
+        order. The declared `runs` are the fact; `python3`, a bare program, names no runner."""
+        import _hook_state
+        _hook_state.mark_ladder_slice(self.sid, ["executor"])
+        _hook_state.mark_skill_in_context(self.sid, "orchestration")
+        self._wide_verify_row()
+        job = dict(self.workflow_job("## Evidence\n- `npm run verify -- --only idle`: FAIL, TIMEOUT after 601s.\n"),
+                   runs=["python3", "git", "node"])
+        self.assertEqual(self.lines([job]), ["preflight: clean: every launch precondition is met"])
+
+    def test_a_job_declaring_no_operations_is_named_not_checked_for_wide_runs_never_unmet(self):
+        self._wide_verify_row()
+        job = self.workflow_job("Run `npm run verify` before you finish.\n")
+        del job["runs"]
+        lines = self.lines([job])
+        self.assertFalse(any(line.startswith("preflight: unmet:") and "npm run verify" in line for line in lines),
+                         lines)
+        self.assertTrue(any(line.startswith("preflight: not checked: each kind and wide run") and "`j1`" in line
+                            for line in lines), lines)
 
     def cli(self, spec):
         path = os.path.join(self.root, "jobs.json")
@@ -1124,7 +1185,7 @@ class PreflightTests(Plant):
         import _hook_state
         _hook_state.mark_ladder_slice(self.sid, ["executor"])
         _hook_state.mark_skill_in_context(self.sid, "orchestration")
-        result = self.cli({"jobs": [self.workflow_job("Run `npm run verify` before you finish.\n")]})
+        result = self.cli({"jobs": [dict(self.workflow_job("Do the work.\n"), runs=["npm run verify"])]})
         self.assertIn("preflight: unmet:", result.stdout)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 

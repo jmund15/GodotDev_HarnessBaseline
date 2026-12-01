@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse(Workflow): deny until the dispatch doctrine is in context; deny a nested fan-out.
+"""PreToolUse(Workflow): deny until the dispatch doctrine is in context; deny an inline script that types its own evidence.
 
 model_ladder_gate.doctrine_check names each unmet doctrine (the orchestration skill, the ladder: read
 in full, or printed as the slice of each tier the call pins) with its load route; both are observed
@@ -8,11 +8,11 @@ compaction clears them. The route and pin those documents inform stay the agent'
 The Agent tool is denied in settings.base.json, so no Agent call reaches this hook.
 The size line is a step before the call: `/delegate` runs `tools/dispatch_size.py`.
 
-A brief instruction to fan out through an engine or a command granting Workflow
-still denies: a delegate lacks those tools (orchestration §0). The instruction grammar and
-quoted-data exclusions belong to tools/tool_profiles.py. Brief files use the inherited
-512 KiB scan cap; an oversized file names its unscanned tail rather than denying on size.
-A nested fan-out in its scanned prefix still denies.
+This hook reads no brief. A delegate holds no Workflow or Agent tool (orchestration §0), so a brief that orders
+a fan-out cannot run one, and the child's missing tool is the floor. What a launch can check from facts is the
+job's declared `runs`: `/<name>` for a slash command, whose `allowed-tools` grants the job's kind must hold, and
+no kind holds Workflow or Agent. `tools/tool_profiles.operations_refusal` decides it for the Workflow hook
+(`workflow_provider_guard.declared_operations_refusal`) and the sidecar fan-out alike; this hook has no part in it.
 
 An inline or uncommitted script whose schema types its own `evidence` property denies: the claims
 verifier reads `evidence` as the evidence contract (workflow_authoring.md: a findings script embeds
@@ -20,8 +20,8 @@ EVIDENCE-SSOT), so every such claim returns UNCHECKED after the run has spent it
 script under `.claude/workflows/` or `.claude/scripts/` is outside this check; its contract is
 test_native_caller_contracts.py's census, and graders there use a free-text `evidence` field.
 
-CHANNEL: hookSpecificOutput.permissionDecision=deny naming every unmet precondition (nested
-fan-out, own evidence schema, doctrine) in one reason; additionalContext for notes; exit 0.
+CHANNEL: hookSpecificOutput.permissionDecision=deny naming every unmet precondition (own evidence schema,
+doctrine) in one reason; additionalContext for notes; exit 0.
 """
 import json
 import os
@@ -32,8 +32,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _checkout_root  # noqa: E402
 import model_ladder_gate  # noqa: E402
 from _dispatch_pins import script_blobs  # noqa: E402
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
-import tool_profiles  # noqa: E402  (the dispatch grammar and quoted-data rule; a tool never imports a hook)
 
 UNVERIFIABLE_REASON = (
     "Dispatch check could not read its input; the call is allowed without that check. "
@@ -41,101 +39,13 @@ UNVERIFIABLE_REASON = (
 )
 
 
-# ---------------------------------------------------------------------------------------------
-# Second check — a NESTED fan-out: a brief that tells its delegate to dispatch lenses through an
-# engine, or to run a command whose `allowed-tools` grant Workflow or Agent. A delegate cannot run
-# that fan-out (orchestration §0 states which tools each kind of delegate holds), so those lenses
-# would run unpinned or not at all; the orchestrator materializes them (tools/lens_briefs.py) and
-# dispatches them itself.
-#
-# The grammar and the fan-out set live in tools/tool_profiles.py (`nested_fanout_hit`,
-# `nested_fanout_hits`), which this hook alone reads. Matched on the ACTION,
-# not the noun (rules/harness_tooling.md): a dispatch verb within the same line span of the target
-# denies; a descriptive mention, a negated clause, quoted data and a fenced block never do. The generated lens briefs
-# strip the caller-facing spawn rules for this reason (lens_briefs.lens_facing).
-MAX_BRIEF_BYTES = 512 * 1024
-BRIEF_SCAN_NOTE = "Brief {path}: scanned the first 512 KiB (inherited scan cap); unscanned tail was not checked for nested fan-out."
-
-NESTED_REASON = (
-    "Dispatch denied: this brief tells its delegate to dispatch a fan-out ({hit}). Delegates have "
-    "no Workflow tool, so those lenses would run unpinned or not at all (orchestration §0). "
-    "Materialize them with tools/lens_briefs.py and dispatch them from this session through "
-    "dispatch.js, plus a consolidator job."
-)
-
-
-def _read_capped(path: str, notes=None):
-    try:
-        with open(path, "rb") as fh:
-            content = fh.read(MAX_BRIEF_BYTES + 1)
-        if len(content) > MAX_BRIEF_BYTES and notes is not None:
-            notes.append(BRIEF_SCAN_NOTE.format(path=path))
-        return content[:MAX_BRIEF_BYTES].decode("utf-8", errors="replace")
-    except OSError:
-        return ""  # unreadable brief: dispatch.js itself will fail loudly on it — nothing to judge here
-
-
-def _entries(value):
-    return value if isinstance(value, list) else []
-
-
-def brief_texts(payload: dict, notes=None) -> list:
-    """Every text a delegate will receive as instructions, from the tool input."""
-    tool = payload.get("tool_name")
-    ti = payload.get("tool_input")
-    if not isinstance(ti, dict):
-        return []
-    args = ti.get("args")
-    if isinstance(args, str):
-        try:
-            args = json.loads(args)
-        except Exception:
-            return [args]
-    if not isinstance(args, dict):
-        return []
-    texts = []
-    jobs = list(_entries(args.get("jobs")))
-    for chain in _entries(args.get("chains")):
-        if isinstance(chain, dict):
-            jobs.extend(_entries(chain.get("jobs")))
-    for j in jobs:
-        if not isinstance(j, dict):
-            continue
-        p = j.get("promptPath")
-        if p:
-            texts.append(_read_capped(str(p), notes))
-    for key in ("agents", "lenses"):
-        for entry in _entries(args.get(key)):
-            if not isinstance(entry, dict):
-                continue
-            if entry.get("prompt"):
-                texts.append(str(entry["prompt"]))
-            if entry.get("promptPath"):
-                texts.append(_read_capped(str(entry["promptPath"]), notes))
-    return texts
-
-
 def _call_root(payload):
     """The checkout this call runs in: the harness root its `cwd` lies in, else `CLAUDE_PROJECT_DIR`, else None
     (this checkout's). A session started in one checkout and run from another (a worktree) carries the first in
-    `CLAUDE_PROJECT_DIR`, so the commands it may run and the scripts it ships are the call's checkout's."""
+    `CLAUDE_PROJECT_DIR`, so the scripts it ships are the call's checkout's."""
     found = _checkout_root.call_root(payload)
     root = str(found) if found is not None else os.environ.get("CLAUDE_PROJECT_DIR")
     return os.path.realpath(root) if root else None
-
-
-def nested_fanout_hit(payload: dict, notes=None):
-    """The first nested fan-out instruction across the payload's briefs, or None.
-
-    Commands resolve against the call checkout's `.claude/commands`, else this checkout's
-    (tool_profiles._commands_dir), so a call run from a worktree reads that worktree's grants.
-    """
-    root = _call_root(payload)
-    for text in brief_texts(payload, notes):
-        hit = tool_profiles.nested_fanout_hit(text, root)
-        if hit:
-            return hit
-    return None
 
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -205,8 +115,7 @@ def main() -> int:
     if payload.get("tool_name") != "Workflow":
         return 0
     notes = []
-    hit = nested_fanout_hit(payload, notes)
-    reasons = [NESTED_REASON.format(hit=hit)] if hit else []
+    reasons = []
     own = own_evidence_hit(payload)
     if own:
         reasons.append(OWN_EVIDENCE_REASON.format(label=own))

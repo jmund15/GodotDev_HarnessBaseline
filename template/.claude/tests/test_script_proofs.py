@@ -231,17 +231,16 @@ def test_the_conftest_appends_to_the_callers_git_config(tmp_path):
 def test_a_native_case_that_hangs_ends_the_run_at_its_files_cap(tmp_path):
     """A pytest file ran under `run_proof`'s timeout; collected in process, a hang has no one to end it. The case gets
     its file's `proof_timeouts` cap (default 120 s) and a hang names the case and ends the process, which under xdist is
-    one worker that the controller reports as crashed. The wall bound is what shows the file's 2 s cap ended it rather
-    than the 120 s default. The hang report carries what the case printed before it hung."""
-    hang = "import time\n\n\ndef test_hangs():\n    print('reached the planted step')\n    time.sleep(30)\n"
+    one worker that the controller reports as crashed. The hang line's `its bound 2s` shows the file's 2 s cap ended it
+    rather than the 120 s default. The hang report carries what the case printed before it hung."""
+    hang = "import time\n\n\ndef test_hangs():\n    print('reached the planted step')\n    time.sleep(600)\n"
     tests = plant(tmp_path, {"test_hang.py": hang}, {"proof_timeouts": {"test_hang.py": 2}})
     for args, named in ((("-p", "no:xdist"), "HANG: test_hang.py::test_hangs"),
                         (("-n", "2"), "crashed while running 'test_hang.py::test_hangs'")):
-        started = time.monotonic()
         code, out = run_pytest(tests, *args)
         assert code != 0 and named in out, out
+        assert "its bound 2s" in out, (args, out)
         assert "reached the planted step" in out, (args, out)
-        assert time.monotonic() - started < 25, out
 
 
 def test_xdist_workers_share_one_pace_file(tmp_path):
@@ -303,16 +302,14 @@ def test_a_script_proof_that_outruns_its_bound_is_a_named_red(tmp_path):
     """The bound is the file's `proof_timeouts` entry, else 120 s; the red names the proof and the expiry, and carries
     what the proof printed before it was ended, unflushed lines included, so the red names where it stopped. The
     expiry line survives an output longer than the excerpt's tail."""
+    # The planted proof passes if it reaches its own end at 60 s, which the 120 s default would let it do: a red is
+    # the 2 s entry, however far the run's pace stretched it, ending it first.
     slow = ("import time\n\nif __name__ == '__main__':\n    for n in range(80):\n        print('line %d' % n)\n"
-            "    print('reached the planted step')\n    time.sleep(30)\n")
+            "    print('reached the planted step')\n    time.sleep(60)\n")
     tests = plant(tmp_path, {"test_slow.py": slow}, {"proof_timeouts": {"test_slow.py": 2}})
-    started = time.monotonic()
     code, out = run_pytest(tests, "-p", "no:xdist")
-    expiry = re.search(r"TIMEOUT after (\d+)s", out)
-    # The bound, 2 s, against the 120 s default; the printed seconds include ending the child, which load stretches.
-    assert code == 1 and "test_slow.py: fail" in out and expiry and int(expiry.group(1)) < 20, out
+    assert code == 1 and "test_slow.py: fail" in out and re.search(r"TIMEOUT after \d+s", out), out
     assert "reached the planted step" in out, out
-    assert time.monotonic() - started < 25, out
 
 
 def test_a_run_without_workers_never_reads_a_parent_runs_pace(tmp_path):
@@ -486,7 +483,7 @@ import os
 from _case_pool import _budget
 
 def check():
-    # A pytest run holds no lane and the code a proof exercises must take none (RuntimeSlots.ps1 queues for one when the
+    # A pytest run's lanes are its launcher's and the code a proof exercises must take none (RuntimeSlots.ps1 queues for one when the
     # budget is not '1'), so the proof's environment says a lane is loaned, whatever the caller held.
     assert os.environ['HARNESS_SLOT_BUDGET'] == '1'
     assert 'HARNESS_LANE_CORES' not in os.environ

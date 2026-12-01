@@ -23,11 +23,11 @@ recognizer: a gate keyed on the narrow recognizer fails open for every shape it 
    availability gate. A fan-out job's `plan` must be a live plan of its row's route (of at least one listed row's, for `rows`) for the approval in step 3.
    A fan-out whose jobs file the same call writes is checked by `sidecar_fanout.py` itself, through
    `fanout_fit_refusal`, once it can read the file and before it spawns or detaches.
-0b. WIDE RUN AT LAUNCH (deny path). A job whose brief orders a wide test run is refused before the
-   preflight: each `task` block `check` entry and each command
-   `tools/tool_profiles.brief_commands` finds in the brief. A direct launch's brief is its `-f`; a
-   fan-out job's is its `promptFile`; `gate` is the one kind that may run one. `_dispatch_checks`
-   `wide_run_refusal` owns the match.
+0b. WIDE RUN AT LAUNCH (deny path). A job whose declared operations hold a wide test run is refused
+   before the preflight: each entry of a fan-out job's `runs` and each `task` block `check` entry of its
+   brief. A direct launch declares no `runs`, so only its `-f` brief's `task` block is read; the brief's
+   prose never is. `gate` is the one kind that may run one. `_dispatch_checks` `wide_run_refusal` owns
+   the match.
 1. PREFLIGHT (deny path). Direct launchers run `<launcher> --check [-m <alias>] [-A] [-U] [-W]`
    synchronously. A fan-out call has no launcher to check, so the hook uses
    `sidecar_fanout.admission_refusal` (`fanout_capacity_refusal`), confirming cached blocking readings
@@ -49,7 +49,7 @@ recognizer: a gate keyed on the narrow recognizer fails open for every shape it 
    children off a checked call. Direct receipts remain one-use. Runtime capacity checks still run for each
    fan-out launch. An unplanned child runs the current doctrine check. A fan-out whose jobs file the same call
    writes has no readable contract here: `sidecar_fanout.py --detach` runs `fanout_doctrine_refusal` in the
-   foreground over the file it can then read, refuses a brief that orders a wide run there too, and each
+   foreground over the file it can then read, refuses a job that declares a wide run there too, and each
    launcher checks at runtime. `--status`, `--dry-run` and `--help` fan-out calls
    dispatch nothing and get no output.
 3. APPROVAL. A validated fan-out or canonical direct launch gets `permissionDecision: allow`. A direct
@@ -121,9 +121,6 @@ REQUIRED_JOB_FIELDS = frozenset({"label", "promptFile", "kind"})  # and `alias` 
 # Auto-approval rungs. `ultra` stays out on purpose: a job at it falls to owner approval.
 SAFE_EFFORTS = frozenset(model_registry.EFFORT_ORDER) - {"ultra"} if model_registry else frozenset()  # no registry: none auto-approves
 LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-# A prepare call may launch; its jobs file needs the call's cwd to find. A superset of the parser's matches, so
-# a mention costs an import and never hides a launch.
-_MAY_PREPARE = re.compile(r"lens_briefs\.py['\"]?\s+prepare\b")
 NON_DISPATCHING_FANOUT_ARGS = frozenset({"--status", "--dry-run", "--help", "-h"})
 # The whole budget stays below pre_bash_dispatch.py's 75 s settings timeout;
 # tests/test_sidecar_dispatch_context.py proves the bound.
@@ -684,31 +681,26 @@ def _brief_text(path, roots):
 
 
 def wide_run_refusal(direct, fanout, root, call_root=None):
-    """The denial when a launched job's brief orders a wide test run, else None.
+    """The denial when a launched job's declared operations hold a wide test run, else None.
 
-    A direct launch's brief is its `-f`, resolved from the call's cwd then the project root; a fan-out
-    job's is its `promptFile`. `_dispatch_checks.wide_run_refusals` owns the match and the joined
-    denial, and a `gate` job passes."""
+    A fan-out job hands its declared `runs` and its `promptFile` brief; a direct launch declares no `runs` and
+    hands its `-f` brief, resolved from the call's cwd then the project root. Only a brief's `task` block is
+    read. `_dispatch_checks.wide_run_refusals` owns the match and the joined denial, and a `gate` job passes."""
     if _dispatch_checks is None:
         return None
-    pairs = []
+    launched = []
     try:
         if direct is not None:
             flags = sidecar_argv.sidecar_flags(direct.args)
-            pairs.append((str(flags.get("l") or flags.get("m") or "job"), flags.get("G"), flags.get("f")))
+            launched.append((str(flags.get("l") or flags.get("m") or "job"), flags.get("G"), None, flags.get("f")))
         elif fanout is not None:
             _args, _path, _data, jobs, _spill = _read_fanout(fanout, root)
-            pairs = [(str(job.get("label") or "job"), job.get("kind"), job.get("promptFile"))
-                     for job in jobs if isinstance(job, dict)]
+            launched = [(str(job.get("label") or "job"), job.get("kind"), _dispatch_checks.declared_runs(job),
+                         job.get("promptFile")) for job in jobs if isinstance(job, dict)]
     except (Exception, SystemExit):
         return None
     roots = [base for base in (call_root, root) if base]
-    items = []
-    for label, kind, path in pairs:
-        text = _brief_text(path, roots)
-        if text is None:
-            continue
-        items.append((label, kind, text))
+    items = [(label, kind, runs, _brief_text(path, roots)) for label, kind, runs, path in launched]
     return _dispatch_checks.wide_run_refusals(items, root)
 
 
@@ -1006,9 +998,9 @@ def main():
     direct = sidecar_launch(cmd)
     fanout = fanout_launch(cmd, call_root)
     # A prepare call's jobs file is found only through the cwd its `cd` sets, so a missing spec there reads as no
-    # launch; the text pre-filter pays the cwd resolution's import for such a call and for nothing else, since
-    # every Bash call runs this hook. It may over-match a quoted mention, which costs the import and no decision.
-    may_prepare = bool(_MAY_PREPARE.search(cmd))
+    # launch; only a call the launch reader sees run `prepare` pays the cwd resolution's import, since every Bash
+    # call runs this hook.
+    may_prepare = sidecar_argv.runs_prepare(cmd)
     if not direct and not fanout and not may_prepare:
         return
     launch_root, cwd_fault = _launch_root(cmd, call_root) if (fanout or may_prepare) else (call_root, None)

@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
-"""The main check: proves each range landed on `main` and records the verdict as rows on the `main-check-state` branch.
+"""The main check: proves each range landed on `main`, and the whole tree nightly, and records the verdict as rows on the
+`main-check-state` branch.
 
-    python3 .claude/scripts/main_check.py close    [--run-id ID] [--dispatched] [--cap-minutes M]
+    python3 .claude/scripts/main_check.py close    [--run-id ID] [--dispatched | --full] [--cap-minutes M]
     python3 .claude/scripts/main_check.py gate     [--run-id ID] [--cap-minutes M]
     python3 .claude/scripts/main_check.py finalize [--run-id ID]
     python3 .claude/scripts/main_check.py --rows [--session ID] [--repo PATH]
     python3 .claude/scripts/main_check.py --status [--repo PATH]
 
 `.github/workflows/main_check.yml` runs the three stages as one job on the self-hosted runner, in the detached worktree
-`.claude/worktrees/main-check`. Each stage keeps its records under `.claude/scratch/main_check/<run-id>/`, so
+`.claude/worktrees/main-check`, after each land; `.github/workflows/main_check_full.yml` runs `close --full` and
+`finalize` there each night, in the same concurrency group. Each stage keeps its records under `.claude/scratch/main_check/<run-id>/`, so
 `finalize` reads only its own run's records. A stage ends 0 when it recorded what it found (a red is data); it ends
 nonzero when it could not do its job, and `finalize` ends nonzero when the run reached no verdict.
 
 close     Fetches `origin/main` and the state branch, resets the worktree to the tip, updates its submodules to the
-          tip's gitlinks, writes the run's start to the state, and runs the project's pytest over `.claude/tests`
-          (`pytest -n $MAIN_CHECK_WORKERS`, half the machine's logical cores when the env sets none (`close_workers`), then
-          the tip's `proof_serial` proofs alone) with a junit file, at the priority the close was started at and in the width
+          tip's gitlinks, writes the run's start to the state, and runs the project's pytest. A land's close runs the
+          range's proofs (`harness_tests.range_selection` from `checkedTo` to the tip, with each proof this platform's
+          open rows name), through an args file (`targets_path`); the selection widens to all of `.claude/tests` on a hub,
+          a code module that binds no proof, an empty pass store, a failed selection, or a dispatched run. `--full` is the
+          nightly pass: all of `.claude/tests`, from the last tip proved in full, and a tip already proved in full is
+          skipped with nothing written. The record's `pass` is `range` or `full`, and `selection` its counts and reasons.
+          Each pass runs (`pytest -n $MAIN_CHECK_WORKERS`, half the machine's logical cores when the env sets none (`close_workers`), then
+          the tip's `proof_serial` proofs alone; each pass first holds its machine lanes, `pass_lanes`) with a junit file, at the priority the close was started at and in the width
           that leaves the sessions sharing the machine the other half, printing each pass's command and its exit with its last line. Beside each pass a probe
           at the same priority records the seconds the probe was held off the CPU, by higher-priority work or equal-priority load (`starvation_probe`;
           the close record's `starved`, per pass): a wall-clock bound in any proof of that pass ran that much short. The junit file becomes the close
@@ -34,21 +41,23 @@ gate      Runs the project's `gate_cadence.main` command (`tools/adaptation.py`;
           range owes it (`gate_owed`) or the run was dispatched. Exit 0 passes; exit 1 fails and names each failed
           test as a `FAILED_TEST=<id>` stdout line, and a fail naming none is no verdict; an exit in `retry_exits`
           is rerun once before it is recorded; any other exit is no verdict. A fail is never rerun.
-finalize  Moves `checkedTo` to the tip on every close that finished, green or red, once the reds
+finalize  On a land's run, moves `checkedTo` to the tip on every close that finished, green or red, once the reds
           have their open rows, and when an owed gate passed or failed naming its failed tests. Only a
           close that did not finish (killed, superseded, a checkout or submodule fault) or an owed gate with no
-          verdict leaves it, and `run.outcome` says so. It also reads the baseline repo's Linux lanes for the
+          verdict leaves it, and `run.outcome` says so. A finished full pass also moves `full.checkedTo` and `full.at`;
+          the nightly run writes `full.run` and owes no gate, and never moves `checkedTo`. It also reads the baseline repo's Linux lanes for the
           commit `baseline.lock.json`'s `synced_commit` names, and records each red proof as a `platform: linux`
           row. It then writes rows and pushes `main_check.json` to `main-check-state` with `--force-with-lease`,
           rereading the remote state and reapplying the result once when the lease is lost.
 --rows    Prints the open rows of the local `origin/main-check-state` ref (fetch it first), no network, grouped by
-          `cause` (a row without one is unclassified).
---status  Prints the health line of that ref (`status()`), or nothing when it is clean and current.
+          `cause` (a row without one is unclassified), each with the `pass` that found it, under RED_NEXT when any row is open.
+--status  Prints the health line of that ref (`status()`), or nothing when it is clean and current: the land runs'
+          lag first, then the full pass's (`full_status`).
 
 State file `main_check.json` (version 1): `checkedTo`; `run` (id, start, liveUntil, end, stage, outcome, detail,
-wall); `sources.baselineLinux` (readAt, status ok, pending, unreadable or none, reason, pendingSha); `rows` (name,
+wall, pass); `full` (checkedTo, at, and the nightly's run); `sources.baselineLinux` (readAt, status ok, pending, unreadable or none, reason, pendingSha); `rows` (name,
 kind proof or gate, platform windows, linux or macos, commit, session, firstLine, firstSeen, clearedAt, clearedBy,
-cause). A linux row's `commit` is the baseline commit its run proved, and it clears only when a later baseline run
+cause, pass range or full; a row without one predates range passes and came from a full one). A linux row's `commit` is the baseline commit its run proved, and it clears only when a later baseline run
 lists that proof as passed, never by its absence from the red set. A `cause` proves only what it names: a
 `timeout` row is a proof with a case that outran its bound, a `crash` row one whose worker died; neither names a
 commit, and no row does (the close runs no bisect); a red row's `session` is the one session that landed the whole range, else null. A row with no cause is unclassified until the fixer classifies it. Times are UTC ISO-8601 seconds. `outcome` is green, red or
@@ -81,6 +90,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "tools"))
 sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "scripts"))
 import adaptation  # noqa: E402
 import gate_cadence  # noqa: E402
+import machine_slots  # noqa: E402
 from _proof_runner import deadline as _deadline  # noqa: E402
 
 REMOTE = "origin"
@@ -88,11 +98,17 @@ STATE_BRANCH = "main-check-state"
 STATE_FILE = "main_check.json"
 STATE_REF = "refs/remotes/%s/%s" % (REMOTE, STATE_BRANCH)
 ORIGIN_MAIN = "refs/remotes/%s/main" % REMOTE
+# The next step on a red, printed only with one (`--rows` and `tools/land_watch.py`'s red line).
+RED_NEXT = ("Rerun each red proof through `python3 .claude/scripts/harness_tests.py --proofs-for <proof>` and judge it "
+            "by `change_control` §A red on main; a red that clears later with no input change is flaky: fix it, "
+            "never wait it out.")
 WORKFLOW = ".github/workflows/main_check.yml"
+WORKFLOW_FULL = ".github/workflows/main_check_full.yml"
 DEFAULT_CAP_MINUTES = 360
 DEADLINE_SHARE, KILL_SHARE = 0.90, 0.97
 GATE_ATTEMPTS = 2
 ROW_KEEP_DAYS = 30
+FULL_STALE_S = 30 * 3600  # the nightly cadence plus a delayed or queued start
 RUN_DIR_KEEP_DAYS = 14
 RETRY_SLEEP_S = 3
 FIRST_LINE_MAX = 300
@@ -351,8 +367,8 @@ def parse_job_minutes(text):
     return int(found.group(1)) if found else DEFAULT_CAP_MINUTES
 
 
-def job_minutes(repo, tip):
-    return parse_job_minutes(git_try(repo, "show", "%s:%s" % (tip, WORKFLOW)).text)
+def job_minutes(repo, tip, workflow=WORKFLOW):
+    return parse_job_minutes(git_try(repo, "show", "%s:%s" % (tip, workflow)).text)
 
 
 # ---- the gate-owed predicate (ported from the old land runner's `LAND stage=gate` branch) --------------------------
@@ -627,19 +643,61 @@ def quarantine_lines(quarantine, record):
             for name, cause in sorted(quarantine.items())]
 
 
-def pytest_passes(run_folder, serial, workers):
-    """[(command, junit path)] for the close's pytest passes: the parallel pass over the tests folder at `workers` (a
-    count, or `auto`), then, when the tip's `serial` (`proof_serial`) names any proof, one pass that runs those alone:
-    the tests conftest's `--harness-serial` selects them, as it does for the baseline CI."""
+def targets_path(run_folder):
+    """The pytest args file a range pass names its proofs in, one repository path per line."""
+    return os.path.join(run_folder, "close_targets.txt")
+
+
+def pytest_passes(run_folder, serial, workers, proofs=None):
+    """[(command, junit path)] for the close's pytest passes: the parallel pass at `workers` (a count, or `auto`), then
+    one pass that runs the tip's `serial` (`proof_serial`) proofs alone: the tests conftest's `--harness-serial` selects
+    them, as it does for the baseline CI. `proofs` None is the full pass over the tests folder, with the serial pass when
+    `serial` names any proof; a list is a range pass over those proofs, read from `targets_path` (`@file`, so no
+    command line outgrows the OS limit), with the serial pass only when it holds a serial proof, and no pass when empty."""
+    if proofs is not None and not proofs:
+        return []
     base = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit1", "-rfE",
             "--continue-on-collection-errors", "--durations=20"]
+    targets = [CLOSE_TESTS] if proofs is None else ["@" + targets_path(run_folder)]
+    alone = bool(serial) if proofs is None else any(posixpath.basename(p) in serial for p in proofs)
 
-    def one(label, targets, *mode):
+    def one(label, *mode):
         junit = os.path.join(run_folder, "close_%s.xml" % label)
         return base + list(mode) + ["--junitxml=" + junit, *targets], junit
 
-    passes = [one("parallel", [CLOSE_TESTS], "-n", workers)]
-    return passes + [one("serial", [CLOSE_TESTS], "-p", "no:xdist", "--harness-serial")] * bool(serial)
+    passes = [one("parallel", "-n", workers)]
+    return passes + [one("serial", "-p", "no:xdist", "--harness-serial")] * alone
+
+
+def land_selection(repo, range_start, tip, rows, dispatched):
+    """What the land's close runs (`harness_tests.range_selection`'s shape): a dispatched run proves the whole tree, as
+    it owes the gate on any tree; else the range's selection, with each proof this platform's open rows name, so a fixed
+    row clears at the land that fixed it. A selection that fails proves the whole tree: it never skips."""
+    if dispatched:
+        return {"pass": "full", "proofs": None, "battery": None, "changed": None, "why": ["dispatched run"]}
+    names = sorted({r.get("name") for r in rows if open_row(r) and r.get("kind") == "proof"
+                    and r.get("platform") == platform_name() and r.get("name")})
+    try:
+        import harness_tests
+        return harness_tests.range_selection(repo, range_start, tip, also=names)
+    except Exception as exc:  # noqa: BLE001 - an unanswered selection widens to the whole tree, never to nothing
+        return {"pass": "full", "proofs": None, "battery": None, "changed": None,
+                "why": ["the range selection failed: %s" % " ".join(str(exc).split())[:300]]}
+
+
+@contextlib.contextmanager
+def pass_lanes(command, deadline):
+    """The machine lanes a pass holds while it runs (`machine_slots`, the pool every project on this machine shares):
+    the serial pass the whole machine, which leaves only the reserve; the parallel pass its worker count. Yields the
+    pass's own environment additions, which loan the lanes to its proofs so nothing inside it queues for one, or
+    None when the lanes did not come before `deadline`."""
+    exclusive = "--harness-serial" in command
+    count = 1 if exclusive else machine_slots.pytest_workers(command) or 1
+    held = machine_slots.take(exclusive, count, deadline=deadline, notice=True)
+    try:
+        yield None if held is None else {"HARNESS_SLOT_BUDGET": "1", "HARNESS_MACHINE_ROOT": machine_slots.machine_root()}
+    finally:
+        machine_slots.release_all(held)
 
 
 def pass_line(label, code, out):
@@ -649,7 +707,15 @@ def pass_line(label, code, out):
     return "pytest %s pass %s: %s" % (label, "killed at its cap" if code is None else "exit %s" % code, last)
 
 
-def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES):
+def with_full(doc, **fields):
+    """`doc` with its `full` record (the last full pass: `checkedTo`, `at`, and the nightly's `run`) updated."""
+    full = {"checkedTo": None, "at": None, "run": None}
+    full.update(doc.get("full") or {})
+    full.update(fields)
+    return dict(doc, full=full)
+
+
+def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES, full=False):
     began = time.time()
     sweep_run_dirs(repo, run_id)
     try:
@@ -660,14 +726,21 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES):
     except StateError as exc:
         say("state branch: %s" % exc)
         return 3
-    range_start = state["checkedTo"]
-    live_until = began + job_minutes(repo, tip) * 60
-    put_record(repo, run_id, "start", {"tip": tip, "rangeStart": range_start, "dispatched": dispatched, "startedAt": began,
-                                        "liveUntil": live_until})
+    kind = "nightly" if full else "land"
+    proved_full = (state.get("full") or {}).get("checkedTo")
+    if full and proved_full == tip:
+        skipped = "the tip %s is already proved in full" % tip[:12]
+        put_record(repo, run_id, "start", {"tip": tip, "kind": kind, "skipped": skipped, "startedAt": began})
+        say("full pass skipped: " + skipped)
+        return 0
+    range_start = (proved_full or state["checkedTo"]) if full else state["checkedTo"]
+    live_until = began + job_minutes(repo, tip, WORKFLOW_FULL if full else WORKFLOW) * 60
+    put_record(repo, run_id, "start", {"tip": tip, "rangeStart": range_start, "dispatched": dispatched, "kind": kind,
+                                        "startedAt": began, "liveUntil": live_until})
     run = {"id": run_id, "start": iso(began), "liveUntil": iso(live_until), "end": None, "stage": "close",
            "outcome": None, "detail": None, "wall": None}
     try:
-        update_state(repo, lambda doc: dict(doc, run=run), held=(state_sha, state))
+        update_state(repo, lambda doc: with_full(doc, run=run) if full else dict(doc, run=run), held=(state_sha, state))
     except (StateError, GitError) as exc:
         say("start write failed, the run goes on: %s" % exc)
 
@@ -678,7 +751,7 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES):
         result = remote_git(repo, "submodule", "update", "-q", "--init", "--recursive")
         if result.returncode != 0:
             problem = "submodule: git submodule update failed: " + (result.err_text or result.text).strip()
-        elif git_try(repo, "merge-base", "--is-ancestor", range_start, tip).returncode != 0:
+        elif not full and git_try(repo, "merge-base", "--is-ancestor", range_start, tip).returncode != 0:
             problem = "checkedTo %s is not an ancestor of origin/main %s" % (range_start[:12], tip[:12])
     except GitError as exc:
         problem = "checkout: %s" % exc
@@ -698,21 +771,40 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES):
     if reuse_disabled:
         env["HARNESS_NO_PASS_CACHE"] = "1"
         say("reuse disabled: " + reuse_disabled)
+    if full:
+        selection = {"pass": "full", "proofs": None, "battery": None, "changed": None, "why": ["nightly full pass"]}
+    else:
+        selection = land_selection(repo, range_start, tip, state["rows"], dispatched)
+    proofs = selection["proofs"] if selection["pass"] == "range" else None
     closed = time.time()
-    say("close %s..%s" % (range_start[:12], tip[:12]))
+    if proofs is None:
+        say("close full %s..%s: %s" % (range_start[:12], tip[:12], "; ".join(selection["why"])))
+    else:
+        say("close range %s..%s: %d of %d proofs for %d changed paths" % (
+            range_start[:12], tip[:12], len(proofs), selection["battery"], selection["changed"]))
+        os.makedirs(run_dir(repo, run_id), exist_ok=True)
+        with open(targets_path(run_dir(repo, run_id)), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("".join(p + "\n" for p in proofs))
     claude = os.path.join(repo, ".claude")
     quarantine = adaptation.get(claude, "proof_quarantine") or {}
     deadline = began + cap_minutes * 60 * DEADLINE_SHARE
     code, text, junits, starved = 0, "", [], {}
     for command, junit in pytest_passes(run_dir(repo, run_id), adaptation.get(claude, "proof_serial"),
-                                        close_workers(env)):
+                                        close_workers(env), proofs):
         label = os.path.basename(junit)[len("close_"):-len(".xml")]
-        say("pytest %s pass: %s" % (label, " ".join(command)))
+        say("pytest %s pass (%s): %s" % (label, selection["pass"], " ".join(command)))
         probe = junit.replace(".xml", ".starvation.txt")
-        cap = max(1, deadline - time.time())
-        with starvation_probe(probe, cap):
-            code, out = run_logged(command, cwd=repo, env=env, log_path=junit.replace(".xml", ".log"),
-                                   echo=CLOSE_ECHO, cap_seconds=cap)
+        queued = time.time()
+        with pass_lanes(command, deadline) as loan:
+            say("pytest %s pass lanes: %s after %ds" % (label, "none before the cap" if loan is None else "held",
+                                                         time.time() - queued))
+            if loan is None:
+                code, out = None, "pytest %s pass: no machine lanes before the cap\n" % label
+            else:
+                cap = max(1, deadline - time.time())
+                with starvation_probe(probe, cap):
+                    code, out = run_logged(command, cwd=repo, env=dict(env, **loan),
+                                           log_path=junit.replace(".xml", ".log"), echo=CLOSE_ECHO, cap_seconds=cap)
         say(pass_line(label, code, out or ""))
         starved[label] = starvation(probe)
         say("pytest %s pass starvation: %s" % (label, json.dumps(starved[label])))
@@ -729,6 +821,9 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES):
                     for item in doc["record"]["reused"])
         say(reuse_line(reuse, doc["record"], saved))
     doc["starved"] = starved
+    doc["pass"] = selection["pass"]
+    doc["selection"] = {"proofs": None if proofs is None else len(proofs), "battery": selection["battery"],
+                        "changed": selection["changed"], "why": selection["why"]}
     put_record(repo, run_id, "close", doc)
     return 0
 
@@ -975,13 +1070,18 @@ def first_failure_line(detail, cause=None):
     return line[:FIRST_LINE_MAX]
 
 
-def new_row(name, kind, commit, session, first_line, now, cause=None, platform=None):
+def new_row(name, kind, commit, session, first_line, now, cause=None, platform=None, proof_pass="full"):
+    """A fresh open row. `pass` names what found it: `range` (a land's selection) or `full` (the whole battery, the
+    whole gate, or a baseline lane)."""
     return {"name": name, "kind": kind, "platform": platform or platform_name(), "commit": commit, "session": session,
-            "firstLine": first_line, "firstSeen": now, "clearedAt": None, "clearedBy": None, "cause": cause}
+            "firstLine": first_line, "firstSeen": now, "clearedAt": None, "clearedBy": None, "cause": cause,
+            "pass": proof_pass}
 
 
 def apply_result(doc, res):
-    """The state after one run's result: this platform's rows clear or open, `checkedTo` and `run` update.
+    """The state after one run's result: this platform's rows clear or open, and the run's own record updates: a land
+    run's `checkedTo` and `run`, also `full.checkedTo` and `full.at` when its pass was full; a nightly run's `full.run`,
+    and `full.checkedTo` and `full.at`, never `checkedTo`, whose range the land run and its gate own.
     A fresh red whose first failing line differs from an open row's is a second row, so a new break never
     hides behind an old one. Off Linux, a Linux row is the baseline lane's and clears only when a later baseline run's
     log lists that proof as passed (`passed`): a lane that never ran its proofs lists nothing, and absence is not a
@@ -1011,9 +1111,16 @@ def apply_result(doc, res):
             rows.append(fresh)
     cutoff = parse_iso(now) - ROW_KEEP_DAYS * 86400
     doc["rows"] = [r for r in rows if open_row(r) or parse_iso(r["clearedAt"]) >= cutoff]
-    if res["advance"]:
-        doc["checkedTo"] = tip
-    doc["run"] = dict(res["run"], end=now, stage="finalize")
+    run = dict(res["run"], end=now, stage="finalize")
+    proved = {"checkedTo": tip, "at": now} if res["advance"] and res.get("pass", "full") == "full" else {}
+    if res.get("kind") == "nightly":
+        doc = with_full(doc, run=run, **proved)
+    else:
+        if res["advance"]:
+            doc["checkedTo"] = tip
+        doc["run"] = run
+        if proved:
+            doc = with_full(doc, **proved)
     doc.setdefault("sources", {"baselineLinux": {"readAt": None, "status": "pending", "reason": "not read yet", "pendingSha": None}})
     if linux:
         doc["sources"]["baselineLinux"] = {key: linux.get(key) for key in ("readAt", "status", "reason", "pendingSha")}
@@ -1026,9 +1133,13 @@ def run_finalize(repo, run_id):
     if not start:
         say("no start record for run %s: nothing to record" % run_id)
         return 1
-    tip, range_start = start["tip"], start["rangeStart"]
+    if start.get("skipped"):
+        say("run %s: nothing to record: %s" % (run_id, start["skipped"]))
+        return 0
+    tip, range_start, kind = start["tip"], start["rangeStart"], start.get("kind", "land")
     closed, gate = record(repo, run_id, "close"), record(repo, run_id, "gate")
-    owed = gate["owed"] if isinstance((gate or {}).get("owed"), bool) else gate_owed(
+    proof_pass = (closed or {}).get("pass") or "full"
+    owed = False if kind == "nightly" else gate["owed"] if isinstance((gate or {}).get("owed"), bool) else gate_owed(
         repo, range_start, tip, start.get("dispatched", False))[0]
     close_ok, close_why, rec = judge_close(start, closed)
     gate_ok, gate_why, failed, gate_pass = judge_gate(gate, owed)
@@ -1041,7 +1152,8 @@ def run_finalize(repo, run_id):
     for red in reds:
         name, detail = red.get("proof"), red.get("detail")
         cause = red.get("cause")  # `timeout` or `crash`: a case that outran its bound
-        rows.append(new_row(name, "proof", None, session, first_failure_line(detail, cause), now, cause=cause))
+        rows.append(new_row(name, "proof", None, session, first_failure_line(detail, cause), now, cause=cause,
+                            proof_pass=proof_pass))
         if cause is None:
             new_reds.add(name)
     if failed:
@@ -1054,17 +1166,20 @@ def run_finalize(repo, run_id):
     wall = {"close": (closed or {}).get("wall"), "gate": (gate or {}).get("wall"), "finalize": None}
     linux, linux_rows = read_baseline_source(repo, tip, present)
     res = {"now": now, "tip": tip, "advance": advance, "rows": rows, "passed": passed, "gate_pass": gate_pass,
-           "present": set(present), "new_reds": new_reds, "linux": linux, "linux_rows": linux_rows}
+           "present": set(present), "new_reds": new_reds, "linux": linux, "linux_rows": linux_rows, "kind": kind,
+           "pass": proof_pass}
     wall["finalize"] = time.time() - began
     res["run"] = {"id": run_id, "start": iso(start["startedAt"]), "liveUntil": iso(start["liveUntil"]), "outcome": outcome,
-                  "detail": "; ".join(reasons) or None, "wall": wall}
+                  "detail": "; ".join(reasons) or None, "wall": wall, "pass": proof_pass}
     try:
         update_state(repo, lambda doc: apply_result(doc, res))
     except (StateError, GitError) as exc:
         say("state not written: %s" % exc)
         return 1
-    say("run %s: %s%s; checkedTo %s" % (run_id, outcome, " (" + res["run"]["detail"] + ")" if res["run"]["detail"] else "",
-                                         "moved to " + tip[:12] if advance else "stays"))
+    moved = "moved to " + tip[:12] if advance else "stays"
+    say("run %s (%s %s pass): %s%s; %s %s" % (
+        run_id, kind, proof_pass, outcome, " (" + res["run"]["detail"] + ")" if res["run"]["detail"] else "",
+        "full.checkedTo" if kind == "nightly" else "checkedTo", moved))
     return 0 if advance else 1
 
 
@@ -1086,12 +1201,14 @@ def print_rows(repo, session):
     for row in doc["rows"]:
         if open_row(row) and (not session or row.get("session") == session):
             groups.setdefault(row.get("cause") or "unclassified", []).append(row)
+    if groups:
+        print(RED_NEXT)
     for cause in sorted(groups):
         print("cause=%s" % cause)
         for row in groups[cause]:
-            print("  %s %s kind=%s commit=%s session=%s %s" % (
-                row.get("name"), row.get("platform"), row.get("kind"), (row.get("commit") or "-")[:8],
-                row.get("session") or "-", row.get("firstLine") or ""))
+            print("  %s %s kind=%s pass=%s commit=%s session=%s %s" % (
+                row.get("name"), row.get("platform"), row.get("kind"), row.get("pass") or "full",
+                (row.get("commit") or "-")[:8], row.get("session") or "-", row.get("firstLine") or ""))
     return 0
 
 
@@ -1116,6 +1233,29 @@ def run_cap(run):
         return DEFAULT_CAP_MINUTES * 60
 
 
+def full_status(repo, full, now):
+    """The full pass's health line, or None: no full pass has proved any tip; the nightly run is unended past its
+    `liveUntil`; or the last tip proved in full is older than `FULL_STALE_S` with commits past it, since a range pass
+    never proves what crosses ranges."""
+    if not isinstance(full, dict) or not full.get("checkedTo"):
+        return "main: no full pass yet"
+    run = full.get("run") or {}
+    if run.get("end") is None and run.get("liveUntil") and now > parse_iso(run["liveUntil"]):
+        return "main: full check stopped at %s" % run.get("stage")
+    try:
+        age = now - parse_iso(full["at"])
+    except (KeyError, TypeError, ValueError):
+        age = None
+    if age is not None and age <= FULL_STALE_S:
+        return None
+    count, _oldest = _unchecked(repo, full["checkedTo"])
+    if count == 0:
+        return None
+    return "main: full pass last proved %s %s ago, %s behind origin/main" % (
+        full["checkedTo"][:8], "%dh" % (age // 3600) if age is not None else "unknown time",
+        "unknown" if count is None else str(count))
+
+
 def status(repo, now=None):
     """The one health line `/session_end` prints (plan §5), or None when the state is clean and current. Reads the
     local state ref only: the caller fetches the branch first."""
@@ -1137,6 +1277,9 @@ def status(repo, now=None):
     if not unended and count != 0 and (run.get("outcome") == "no-verdict" or overdue):
         behind = "unknown" if count is None else str(count)
         return "main: checked to %s, %s behind origin/main; last run %s" % (checked[:8], behind, run.get("outcome") or "none")
+    line = full_status(repo, doc.get("full"), now)
+    if line:
+        return line
     source = (doc.get("sources") or {}).get("baselineLinux") or {}
     if source.get("status") == "unreadable":
         return "main: linux lanes unreadable (%s)" % (source.get("reason") or "no reason")
@@ -1148,7 +1291,10 @@ def build_parser():
     parser.add_argument("stage", nargs="?", choices=("close", "gate", "finalize"))
     parser.add_argument("--repo", help="the main-check worktree (default: the current repository)")
     parser.add_argument("--run-id", help="keys this run's records (default: a timestamp)")
-    parser.add_argument("--dispatched", action="store_true", help="close: a manual run, which owes the gate on any tree")
+    parser.add_argument("--dispatched", action="store_true",
+                        help="close: a manual run, which proves the whole tree and owes the gate on any tree")
+    parser.add_argument("--full", action="store_true",
+                        help="close: the nightly full pass, which proves the whole tree and leaves checkedTo to the land runs")
     parser.add_argument("--cap-minutes", type=float, default=DEFAULT_CAP_MINUTES, help="the step's timeout-minutes")
     parser.add_argument("--rows", action="store_true", help="print the open rows of the local state ref")
     parser.add_argument("--session", help="with --rows, only this session's rows")
@@ -1164,6 +1310,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.session and not args.rows:
         parser.error("--session requires --rows")
+    if (args.full or args.dispatched) and args.stage != "close":
+        parser.error("--full and --dispatched are close flags")
+    if args.full and args.dispatched:
+        parser.error("--full is the nightly pass, which owes no gate: pass one of --full and --dispatched")
     if sum([bool(args.stage), args.rows, args.status]) != 1:
         parser.error("pass a stage (close, gate, finalize), --rows or --status")
     repo = repo_root(args.repo)
@@ -1176,7 +1326,7 @@ def main(argv=None):
         return print_rows(repo, args.session)
     run_id = args.run_id or time.strftime("%Y%m%d-%H%M%S")
     if args.stage == "close":
-        return run_close(repo, run_id, args.dispatched, args.cap_minutes)
+        return run_close(repo, run_id, args.dispatched, args.cap_minutes, full=args.full)
     if args.stage == "gate":
         return run_gate(repo, run_id, args.cap_minutes)
     return run_finalize(repo, run_id)

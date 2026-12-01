@@ -12,8 +12,9 @@ What it does:
   (payload `agent_id`) needs its own load: the parent's does not put the skill in the subagent's context.
   An injection cannot carry the skill: the client saves a hook value over `HOOK_TEXT_CAP` characters to a file and
   shows a 2,000-character preview, and the skill is larger. Only the Skill tool delivers it whole.
-- The deny embeds the full text of the one class reference the path's class matches (`reference_for`): SKILL.md
-  carries only a pointer per section, and a Skill call delivers no reference. The class map is the class references'
+- The deny embeds the full text of the one class reference the path's class matches (`reference_for`) unless the
+  window already holds it: SKILL.md carries only a pointer per section, a Skill call delivers no class reference,
+  and the `path:` key delivers one only at a Read of a file of its class (a Write of a new file has none). The class map is the class references'
   own declarations (`class: edit`, `sections:`, `decision:` and `path:` globs, read through `_reach`), the same keys
   that inject each reference at a Read of a file of its class. An unmapped class names all four.
 - `advance_notice` is the earlier surface (instruction_quality §3): `post_read_dispatch` emits one line at the
@@ -242,8 +243,10 @@ def advance_notice(file_path: str, reference_delivered: bool = False, session_id
 
 
 def deny_text(file_path: str, session_id: str = "", agent_id: str = "") -> str:
-    """The deny: the unmet load, then the one reference file this path's class matches, in full. An unmapped
-    class names all four instead. The requirement and the next step are the same for both."""
+    """The deny: the unmet load, then the one reference file this path's class matches, in full unless the delivery
+    record shows this window (this agent's own) holds its current bytes, as the `path:` key's injection at a Read
+    of a file of the class leaves it. An unmapped class names all four instead. The requirement and the next step
+    are the same for each."""
     name = harness_tail(file_path) or file_path
     try:
         decl = class_reference(file_path)
@@ -258,8 +261,11 @@ def deny_text(file_path: str, session_id: str = "", agent_id: str = "") -> str:
                 f"read and re-issue it with any change they call for. "
                 f"{principles_line(file_path, session_id, agent_id, True)}")
     sections = decl.sections
-    body = reference_text(target, file_path)
-    cited = f"`{ref_dir}/{target}` ({sections})" + (", included in full below" if body else "")
+    root = governing_root(file_path) or os.path.normpath(os.path.join(CLAUDE_DIR, ".."))
+    held = bool(session_id) and doc_in_context(session_id, decl.path, agent_id or "", root)
+    body = "" if held else reference_text(target, file_path)
+    cited = f"`{ref_dir}/{target}` ({sections})" + (", included in full below" if body
+                                                     else ", which this context already holds" if held else "")
     deny = (f"{head}, then read {cited}, then check this edit against the sections you read and re-issue it "
             f"with any change they call for. {principles_line(file_path, session_id, agent_id, True)}")
     return deny + (f"\n\n--- {ref_dir}/{target} ---\n{body}" if body else "")

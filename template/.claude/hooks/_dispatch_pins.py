@@ -242,7 +242,8 @@ RETIRED_JOB_KEYS = {
 def dispatch_jobs(payload):
     """[{label, model, effort, kind, ...}] per job this call's ARGS declare, with the caller's literal
     `model`/`effort` (None when omitted). No engine fills an omitted pin: each refuses the call. `retired`
-    lists the job keys a kind replaced (`RETIRED_JOB_KEYS`) that the entry still carries."""
+    lists the job keys a kind replaced (`RETIRED_JOB_KEYS`) that the entry still carries. `runs` and `writes` ride
+    as written, and only when the entry carries them (`tool_profiles.declared_operations`)."""
     tool = payload.get("tool_name")
     ti = payload.get("tool_input") or {}
     if tool == "Agent":
@@ -257,7 +258,8 @@ def dispatch_jobs(payload):
                 "kind": j.get("kind") or None, "retired": [k for k in RETIRED_JOB_KEYS if k in j],
                 "railTier": j.get("railTier") or None,
                 "tools": j.get("tools") or None, "promptPath": j.get("promptPath") or None,
-                "prompt": j.get("prompt") or None, "contextFiles": j.get("contextFiles") or None}
+                "prompt": j.get("prompt") or None, "contextFiles": j.get("contextFiles") or None,
+                **{key: j[key] for key in ("runs", "writes") if key in j}}
 
     for j in a.get("jobs") or []:
         out.append(job(j or {}, "label", "job"))

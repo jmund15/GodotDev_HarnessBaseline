@@ -164,6 +164,46 @@ check("a +Bash grant a kind's row already holds changes nothing, so it needs no 
 check("an unsigned Workflow tools string fails before launch", True,
       "signed" in (guard.tool_profile_refusal(workflow([
           {"label": "shell", "model": "sonnet", "kind": "reviewer", "tools": "Bash"}])) or ""))
+# ---- 4b. a job's declared operations (`runs`, `writes`) are checked against its kind's resolved tools
+check("a reviewer declaring a write is refused before launch, naming kind author", True,
+      "kind author" in (guard.declared_operations_refusal(workflow([dict(REVIEW_JOB, writes=["out.md"])])) or ""))
+check("...naming the job", True,
+      "k1" in (guard.declared_operations_refusal(workflow([dict(REVIEW_JOB, writes=["out.md"])])) or ""))
+check("an author declaring a write passes", None, guard.declared_operations_refusal(
+    workflow([dict(REVIEW_JOB, kind="author", writes=["out.md"], runs=["python3 x.py"])])))
+check("a reviewer declaring only reads passes", None,
+      guard.declared_operations_refusal(workflow([dict(REVIEW_JOB, runs=["git log -S x"], writes=[])])))
+check("a job declaring nothing is not refused: the preflight names it unchecked", None,
+      guard.declared_operations_refusal(workflow([REVIEW_JOB])))
+check("a review_fanout seat declaring a write is refused too", True, "kind author" in (
+    guard.declared_operations_refusal({"tool_name": "Workflow", "tool_input": {
+        "scriptPath": ".claude/workflows/review_fanout.js",
+        "args": json.dumps({"agents": [{"key": "a1", "model": "sonnet", "effort": "low", "kind": "reviewer",
+                                        "writes": ["out.md"]}]})}}) or ""))
+check("a string `runs` is refused naming the list shape", True, "must be a list" in (
+    guard.declared_operations_refusal(workflow([dict(REVIEW_JOB, runs="git log")])) or ""))
+
+# A declared `/<name>` resolves against the call's checkout (`cwd`), not the one the session started in.
+_ROOTS = {}
+for _name, _grants in (("fan", "Workflow"), ("plain", "Bash(git grep:*)")):
+    _ROOTS[_name] = os.path.join(tempfile.mkdtemp(prefix="wtp_call_"), _name)
+    os.makedirs(os.path.join(_ROOTS[_name], ".claude", "commands"))
+    with open(os.path.join(_ROOTS[_name], ".claude", "commands", "deploy.md"), "w", encoding="utf-8", newline="\n") as _fh:
+        _fh.write("---\nallowed-tools: %s\n---\nbody\n" % _grants)
+
+
+def _call_in(root, runs):
+    payload = workflow([dict(REVIEW_JOB, runs=runs)])
+    payload["cwd"] = root
+    return guard.declared_operations_refusal(payload)
+
+
+check("a declared command granting Workflow in the call checkout is refused naming it", True,
+      all(word in (_call_in(_ROOTS["fan"], ["/deploy"]) or "") for word in ("/deploy", "Workflow")))
+check("the same name granting only Bash in the call checkout is admitted", None, _call_in(_ROOTS["plain"], ["/deploy"]))
+check("a brief that merely orders a fan-out is no declaration: the call is admitted", None,
+      guard.declared_operations_refusal(workflow([dict(REVIEW_JOB, runs=["git log -S x"])])))
+
 injected = guard.transport_injection(workflow([REVIEW_JOB]), "anthropic")
 args = json.loads(injected["args"]) if isinstance(injected["args"], str) else injected["args"]
 check("the resolved profile rides in args.__toolProfiles", "lane-review",

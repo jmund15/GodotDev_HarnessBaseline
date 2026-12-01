@@ -14,7 +14,7 @@ CLAUDE = os.path.normpath(os.path.join(HERE, '..'))
 ROOT = os.path.dirname(CLAUDE)
 TEMPLATES = os.path.join(CLAUDE, 'templates', 'workflows')
 LIVE = os.path.join(ROOT, '.github', 'workflows')
-NAMES = ('land.yml', 'land-retry.yml', 'main_check.yml')
+NAMES = ('land.yml', 'land-retry.yml', 'main_check.yml', 'main_check_full.yml')
 sys.path.insert(0, os.path.join(CLAUDE, 'scripts'))
 import main_check
 

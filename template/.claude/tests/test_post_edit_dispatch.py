@@ -240,18 +240,20 @@ def main():
                   rc == 0 and "advisory-from-noisy" in context(out)
                   and "check_logger_tag_prefix" in err))
 
+    slept_out = []
+
     def slow(payload):
         time.sleep(2.0)
+        slept_out.append(True)
         return {"context": "too-late"}
 
     module.SUBHOOK_TIMEOUT = 0.05
-    started = time.monotonic()
     rc, out, err = module.dispatch(payload, chain=(noisy, ("slow_advisory", slow)))
-    elapsed = time.monotonic() - started
-    # The subhook sleeps 2 s; returning inside 1 s is the decision (the timeout, not the sleep, ended
-    # it). A tighter bound tested the host's scheduler, not the timeout.
+    # The subhook marks the end of its 2 s sleep: the dispatch returning before that mark is the decision
+    # (the timeout, not the sleep, ended it).
+    returned_first = not slept_out
     cases.append(("E8: a hung late check times out without losing prior warnings",
-                  elapsed < 1.0 and "advisory-from-noisy" in context(out)
+                  returned_first and "too-late" not in context(out) and "advisory-from-noisy" in context(out)
                   and "slow_advisory" in err and "timeout" in err))
 
     huge = ("huge_advisory", lambda payload: {"context": "x" * 1_000_000})

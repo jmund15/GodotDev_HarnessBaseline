@@ -570,10 +570,10 @@ def main():
         import orchestration_metrics
         real_pending = orchestration_metrics.pending_count
         try:
-            orchestration_metrics.pending_count = lambda **_: (time.sleep(6), 3)[1]
-            started = time.time()
+            counted = []
+            orchestration_metrics.pending_count = lambda **_: (time.sleep(6), counted.append(True), 3)[2]
             slow_line = compact.rating_debt_line("slow-session", 0.3)
-            slow_elapsed = time.time() - started
+            returned_first = not counted
             orchestration_metrics.pending_count = lambda **_: 3
             fast_line = compact.rating_debt_line("fast-session", 5)
             orchestration_metrics.pending_count = lambda **_: 3
@@ -581,7 +581,7 @@ def main():
         finally:
             orchestration_metrics.pending_count = real_pending
         cases.append(("a rating count slower than its budget prints no debt line and returns at the budget",
-                      slow_line == "" and slow_elapsed < 3))
+                      slow_line == "" and returned_first))
         cases.append(("a rating count inside its budget still prints the debt line",
                       "[rating-debt] 3 unrated" in fast_line))
         cases.append(("a spent budget skips the count",

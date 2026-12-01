@@ -45,14 +45,26 @@ if (LOG) {
   const O_WRITE = fs.constants.O_WRONLY | fs.constants.O_RDWR | fs.constants.O_APPEND | fs.constants.O_CREAT;
   const opens = (flags) => (typeof flags === 'string' ? WRITE_FLAGS.test(flags)
     : typeof flags === 'number' ? (flags & O_WRITE) !== 0 : false);
+  const { promisify } = require('util');
+  const recording = (fn, record) => function (...args) {
+    try { record(args); } catch (e) { /* see emit */ }
+    return fn.apply(this, args);
+  };
+  // A wrapper carries every own property of its original, non-enumerable ones included: `execFile` and `exec` keep
+  // their `util.promisify.custom`, without which `promisify` resolves a bare stdout and rejects without `stderr`.
+  // That custom function calls node's internal original, so it is wrapped too, or a promisified spawn goes unrecorded.
   const wrap = (target, name, record) => {
     const original = target[name];
     if (typeof original !== 'function') return;
-    const wrapper = function (...args) {
-      try { record(args); } catch (e) { /* see emit */ }
-      return original.apply(this, args);
-    };
-    Object.assign(wrapper, original);
+    const wrapper = recording(original, record);
+    for (const key of Reflect.ownKeys(original)) {
+      if (key === 'prototype') continue;
+      const descriptor = Object.getOwnPropertyDescriptor(original, key);
+      if (key === promisify.custom && typeof descriptor.value === 'function') {
+        descriptor.value = recording(descriptor.value, record);
+      }
+      try { Object.defineProperty(wrapper, key, descriptor); } catch (e) { /* see emit */ }
+    }
     target[name] = wrapper;
   };
   const READ = ['readFileSync', 'readFile', 'createReadStream'];

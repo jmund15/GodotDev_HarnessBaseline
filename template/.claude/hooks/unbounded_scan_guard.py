@@ -32,7 +32,8 @@ ADVISE — scope: `find` is blind to .gitignore and sweeps `.claude/worktrees/` 
 narrowing path operand scopes the walk, or when cwd is inside a nested checkout
 (`.claude/worktrees/<checkout>/` or `.claude/.cache/<name>-worktrees/<checkout>/`).
 
-Both advisory axes use `_command_text.executable_text`: heredoc data neither triggers advice nor bounds a real scan.
+Both advisory axes find the scan in the shell walk's resolved words (`_tree_scans`), so a quoted spelling (`f""ind`)
+runs the same walk; heredoc data neither triggers advice nor bounds a real scan.
 Advisories are full on the first fire per axis and one line afterwards, re-armed by a compaction
 (`_hook_state.fire_once_since_compaction`). The deny is emitted as `permissionDecision: deny`
 through `pre_bash_dispatch.py`. Any internal error exits 0 silent.
@@ -221,23 +222,32 @@ DENY_REASON = (
 # Advisories
 # ---------------------------------------------------------------------------------------------
 
-# The command word where a scan starts: the line start, or after a separator, subshell opener or
-# transparent wrapper. A flag spelling or a word in prose never starts one.
-_CMD_START = r"(?:^|[|;&(`{\n]\s*)(?:(?:time|nice|nohup|exec|sudo|xargs|env)\s+)*"
+def _scan_verb(tokens):
+    """The tree-walking scan one command's words run (`rg`, `find`, `ls -R`/`--recursive`, `dir /s`), through its
+    wrappers and `xargs`, or None. `ls` recurses on an uppercase R; `-r` reverses the sort."""
+    tokens = tokens[command_index(tokens, through=_THROUGH):]
+    while tokens and _image(tokens[0]).lower() == "time":
+        tokens = tokens[1 + command_index(tokens[1:], through=_THROUGH):]
+    if not tokens:
+        return None
+    image, rest = _image(tokens[0]).lower(), tokens[1:]
+    if image == "xargs":
+        return _scan_verb(_xargs_command(rest))
+    if image in ("rg", "find"):
+        return image
+    if image == "ls" and any(re.match(r"-[a-zA-Z]*R", w) or w == "--recursive" for w in rest):
+        return "ls"
+    if image == "dir" and any(w.lower() == "/s" for w in rest):
+        return "dir"
+    return None
 
-# A scan that walks a tree and prints matching LINES. Recursive grep is denied above. `ls` recurses on an
-# uppercase R or `--recursive`; `-r` reverses the sort.
-RECURSIVE_SCAN = re.compile(
-    _CMD_START + r"(?P<verb>rg|find|ls(?=\s+(?:-\S*\s+)*(?:-[a-zA-Z]*(?-i:R)|--recursive))|dir(?=\s+/s))(?:\s|$)",
-    re.IGNORECASE,
-)
 
-_QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
-
-
-def _scan_text(command: str) -> str:
-    """The text a command-word matcher judges: heredoc bodies removed, quoted strings emptied."""
-    return _QUOTED.sub('""', executable_text(command or ""))
+def _tree_scans(command):
+    """The scan verbs (`_scan_verb`) every executed segment of `command`, and every body it runs, starts: read from the
+    resolved words (`_shell_lex.walk`), so a quoted spelling (`f""ind`) runs the same walk and heredoc data or a quoted
+    argument starts none."""
+    return [verb for _kind, _body, segments, _depth in walk(command or "") for seg in segments
+            for verb in (_scan_verb([w.value for w in seg.words]),) if verb]
 
 # Any of these means the caller already bounded or reduced the output.
 BOUNDED = re.compile(
@@ -248,9 +258,6 @@ BOUNDED = re.compile(
     r"|(?:head_limit)",
     re.IGNORECASE,
 )
-
-# Walks a tree while blind to .gitignore. `rg` and `git grep` honour it.
-GITIGNORE_BLIND = re.compile(_CMD_START + r"find\s", re.IGNORECASE)
 
 # The caller already scoped the walk, or handed it to a gitignore-aware tool.
 SCOPED = re.compile(
@@ -338,10 +345,10 @@ def _is_file_operand(path: str, cwd: str = "") -> bool:
     return bool(FILE_GLOB_OPERAND.match(base))
 
 
-def rg_walks_no_tree(command: str, cwd: str = "") -> bool:
-    """True when every tree-scan match is an `rg`, and each `rg` either reads a pipe (no path
+def rg_walks_no_tree(command: str, cwd: str, scans) -> bool:
+    """True when every tree scan in `scans` (`_tree_scans`) is an `rg`, and each `rg` either reads a pipe (no path
     operand, fed by `|`) or names only files and one-level file globs."""
-    if any(match.group("verb").lower() != "rg" for match in RECURSIVE_SCAN.finditer(_scan_text(command))):
+    if any(verb != "rg" for verb in scans):
         return False
     try:
         tokens = shlex.split(command)
@@ -392,19 +399,18 @@ ADVICE_SHORT = (
 
 
 def needs_bound(command: str, cwd: str = "") -> bool:
-    command = executable_text(command or "")
-    if not command:
+    scans = _tree_scans(command)
+    if not scans:
         return False
-    return (bool(RECURSIVE_SCAN.search(_scan_text(command))) and not BOUNDED.search(command)
-            and not rg_walks_no_tree(command, cwd))
+    command = executable_text(command)
+    return not BOUNDED.search(command) and not rg_walks_no_tree(command, cwd, scans)
 
 
 def needs_scope(command: str, cwd: str = "") -> bool:
-    command = executable_text(command or "")
-    if not command:
+    """`find` walks a tree blind to .gitignore; `rg` and `git grep` honour it."""
+    if "find" not in _tree_scans(command):
         return False
-    if not GITIGNORE_BLIND.search(_scan_text(command)):
-        return False
+    command = executable_text(command)
     if SCOPED.search(command) or has_narrowing_path(command) or in_worktree(cwd):
         return False
     return True

@@ -69,6 +69,10 @@ def test_unresolvable_stop_selectors_deny(table, tmp_path, command):
     # A variable is the call's own job only when every assignment of it is `$!` (S-F7).
     "sleep 100 & PID=$!; read PID < pids.txt; kill $PID", "sleep 100 & PID=$!; PID=4242; kill $PID",
     "sleep 100 & PID=$!x; kill $PID", "for PID in 1 2; do kill $PID; done",
+    # The reassignment reads as the name bash sets, however it is quoted; a word that only spells `NAME=$!` sets
+    # nothing.
+    'sleep 100 & JOB=$!; read JO""B < pids.txt; kill $JOB', "sleep 100 & JOB=$!; declare J''OB=4242; kill $JOB",
+    "sleep 100 & echo JOB=$!; kill $JOB",
 ])
 def test_a_kill_of_pids_the_call_does_not_name_denies(table, tmp_path, command):
     assert bash(command, tmp_path).denied

@@ -374,6 +374,10 @@ if tool == "claude":
         sys.exit(0)
     if args[:2] in (["plugin", "update"], ["plugin", "install"]):
         plugin = args[2]
+        if plugin in script.get("keep_label", []):
+            # The real CLI's update of an unversioned plugin whose files did not change: done, label unmoved.
+            print("updated %s" % plugin)
+            sys.exit(0)
         if plugin in script.get("refuse", []):
             print("Plugin %s declares a marketplace command: npm run postinstall-hook" % plugin, file=sys.stderr)
             print("Review it, then re-run with --accept-command 3f2a9c", file=sys.stderr)
@@ -690,6 +694,55 @@ def scenario_missing_bench_root_defers(case):
              and installed(secondary)["version"] == "2.28.0", repr((code, out)))
 
 
+UNVERSIONED = "ctx@dreb"
+
+
+def plant_unversioned(cfg, label, body):
+    """`cfg` holds UNVERSIONED, which its dreb marketplace clone lists with no version, installed under the
+    snapshot label `label` with one file holding `body`."""
+    name, market = UNVERSIONED.split("@")
+    mkt = cfg / "plugins" / "marketplaces" / market
+    manifest = json.loads((mkt / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+    manifest["plugins"].append({"name": name, "source": "./external_plugins/" + name})
+    (mkt / ".claude-plugin" / "marketplace.json").write_text(json.dumps(manifest), encoding="utf-8")
+    d = cfg / "plugins" / "cache" / market / name / label
+    (d / ".in_use").mkdir(parents=True)
+    (d / ".in_use" / str(len(body))).write_text("", encoding="utf-8")
+    (d / ".mcp.json").write_text(body, encoding="utf-8")
+    reg = cfg / "plugins" / "installed_plugins.json"
+    data = json.loads(reg.read_text(encoding="utf-8"))
+    data["plugins"][UNVERSIONED] = [{"scope": "user", "installPath": str(d), "version": label}]
+    reg.write_text(json.dumps(data), encoding="utf-8")
+
+
+def scenario_unversioned_labels_judge_content(case):
+    for same in (True, False):
+        root, primary, secondary, registry = plant_plugins()
+        plant_login_plugins(secondary, TARGET)
+        settings = json.loads((primary / "settings.json").read_text(encoding="utf-8"))
+        settings["enabledPlugins"][UNVERSIONED] = True
+        (primary / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
+        plant_unversioned(primary, "d9e78ca5fbf5", '{"mcpServers": {"ctx": {}}}')
+        plant_unversioned(secondary, "0fbfda5a91f4", '{"mcpServers": {"ctx": {}}}' if same else '{"old": 1}')
+        script = json.loads((root / "script.json").read_text(encoding="utf-8"))
+        script["keep_label"] = [UNVERSIONED]
+        (root / "script.json").write_text(json.dumps(script), encoding="utf-8")
+        with faked(root):
+            code, out, _ = run(registry)
+            spread = "across the logins" in out
+            if same:
+                case("an unversioned plugin whose installs hold the same files under different snapshot labels "
+                     "is in step: exit 0, no spread line", code == 0 and not spread, repr((code, out)))
+                calls(root)
+                run(registry)
+                again = [c for c in calls(root) if c["argv"][:2] == ["plugin", "update"]]
+                case("inside the refresh window, a label-only difference starts no update",
+                     not again, repr(again))
+            else:
+                case("an unversioned plugin whose installs hold different files after updating each still "
+                     "fails: exit 3 with the spread line", code == 3 and spread, repr((code, out)))
+
+
 def plant_failing_refresh(aligned):
     """plant_plugins() whose marketplace update fails; `aligned` puts the secondary at TARGET as well."""
     root, primary, secondary, registry = plant_plugins()
@@ -716,13 +769,14 @@ def scenario_failed_refresh_exits_three(case):
 
 def scenario_deadline_holds_past_a_descendant_pipe(case):
     module = load_script()
+    ended = Path(tempfile.mkdtemp(prefix="plan_config_grandchild_")) / "grandchild.ended"
+    grand = "import time; time.sleep(60); open(%r, 'w').close()" % ended.as_posix()
     child = ("import subprocess, sys, time; time.sleep(1); "
-             "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); time.sleep(30)")
-    start = time.monotonic()
+             "subprocess.Popen([sys.executable, '-c', %r]); time.sleep(60)" % grand)
     proc = module._run([sys.executable, "-c", child], 2)
-    elapsed = time.monotonic() - start
-    case("a command whose grandchild holds its output past the deadline returns None within the deadline plus cleanup",
-         proc is None and elapsed < 15, repr((proc, round(elapsed, 1))))
+    waited = ended.exists()
+    case("a command whose grandchild holds its output past the deadline returns None before the grandchild ends",
+         proc is None and not waited, repr((proc, waited)))
 
 
 def scenario_missing_login_dir_blocks_only_that_plan(case):
@@ -773,7 +827,8 @@ def plugin_cases(case):
                  scenario_refused_update_blocks_on_user,
                  scenario_deferral_keeps_the_refresh_pending,
                  scenario_absent_benchmark_directory,
-                 scenario_missing_bench_root_defers)
+                 scenario_missing_bench_root_defers,
+                 scenario_unversioned_labels_judge_content)
     jobs = int(os.environ.get("HARNESS_CASE_JOBS") or 4)
     with ProcessPoolExecutor(max_workers=jobs) as pool:
         for found in pool.map(_scenario_cases, scenarios):

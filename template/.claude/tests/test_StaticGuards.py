@@ -76,13 +76,14 @@ def main(tmp):
         batch.add(body, verify, {"PROOF_TMP": repo, "PROOF_PY": sys.executable})
 
     # The eight guards are independent processes reading one tree, so the set costs its slowest guard: two guards that
-    # each wait for the other's marker both finish only when they run at once.
+    # each wait for the other's marker both finish only when they run at once. A runner that ran them in turn fails
+    # the first at its 60 s window whatever the load; the window only keeps that red from hanging.
     def rendezvous(mine, theirs):
         return ("import os, sys, time\n"
                 "def main():\n"
                 "    d = sys.argv[2]\n"
                 "    open(os.path.join(d, '%s'), 'w').close()\n"
-                "    end = time.time() + 6\n"
+                "    end = time.time() + 60\n"
                 "    while time.time() < end:\n"
                 "        if os.path.exists(os.path.join(d, '%s')):\n"
                 "            return 0\n"

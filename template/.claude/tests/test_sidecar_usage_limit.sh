@@ -64,19 +64,20 @@ ledger_rows() { [ -f "$1" ] && wc -l < "$1" | tr -d ' ' || echo 0; }
 echo "provider usage limit — firing proof"
 
 # --- A: a rejected allowance without a reset timestamp stops the still-retrying child
-# A1 and B1 decide that the watcher ends a child that would run 300 s; the 150 s bound catches only a child left to
-# run out, never a slow machine (a loaded main check took 26 s against an earlier 25 s bound).
+# A1 and B1 decide that the watcher ends a child that would run 300 s: each child writes `<case>.ran-out` only if it
+# reaches its own end, so the marker's absence orders the watcher's stop before it, whatever the machine's load.
 retry_forever() {
   init_line S-A; work_line S-A
   printf '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}\n'
   local i; for i in $(seq 1 600); do retry_line "$i" 429 S-A; sleep 0.5; done
+  : > "$TMPD/ul-a.ran-out"
   printf '{"type":"result","session_id":"S-A","is_error":false,"result":"never stopped"}\n'
 }
-reset_run ul-a; rm -rf "$SIDECAR_EXHAUSTED_DIR"; SC_STALL_SEC=900
-t0=$(date +%s); sc_run_watched retry_forever "$P" 2>"$TMPD/a.err"; t1=$(date +%s)
-[ "$rc" = 10 ] && [ "${SC_USAGE_LIMITED:-0}" = 1 ] && [ $((t1 - t0)) -lt 150 ] \
-  && ok "A1 a rejected allowance stops the child (rc=10 after $((t1 - t0))s)" \
-  || bad "A1 a rejected allowance stops the child" "rc=$rc limited=${SC_USAGE_LIMITED:-unset} elapsed=$((t1 - t0))s"
+reset_run ul-a; rm -rf "$SIDECAR_EXHAUSTED_DIR" "$TMPD/ul-a.ran-out"; SC_STALL_SEC=900
+sc_run_watched retry_forever "$P" 2>"$TMPD/a.err"
+[ "$rc" = 10 ] && [ "${SC_USAGE_LIMITED:-0}" = 1 ] && [ ! -e "$TMPD/ul-a.ran-out" ] \
+  && ok "A1 a rejected allowance stops the child (rc=10, before its own end)" \
+  || bad "A1 a rejected allowance stops the child" "rc=$rc limited=${SC_USAGE_LIMITED:-unset} ran_out=$([ -e "$TMPD/ul-a.ran-out" ] && echo yes || echo no)"
 grep -q '"terminal_reason":"provider-usage-limit"' "$P" && ok "A2 the stream ends on a provider-usage-limit event" \
   || bad "A2 the stream ends on a provider-usage-limit event" "tail: $(tail -c 160 "$P")"
 sc_resume_loop resume_stub "$P" 2>/dev/null
@@ -87,10 +88,10 @@ sc_write_record "$OUTPUT" "$rc" 2>/dev/null
   || bad "A4 the record carries stopReason provider-usage-limit and exitCode 10" "stopReason=$(rec_field "$SC_RECORD" stopReason) exit=$(rec_field "$SC_RECORD" exitCode)"
 [ "$(ledger_rows "$SC_LEDGER")" = 1 ] && ok "A5 the ledger row is appended once" || bad "A5 the ledger row is appended once" "rows=$(ledger_rows "$SC_LEDGER")"
 if [ -f "$MARKER" ]; then
-  _left=$(( $(marker_field expiresAt) - $(date +%s) ))
-  [ "$_left" -gt 1700 ] && [ "$_left" -le 1800 ] && [ -z "$(marker_field resetsAt)" ] \
+  _left=$(( $(marker_field expiresAt) - $(marker_field writtenAt) ))
+  [ "$_left" = 1800 ] && [ -z "$(marker_field resetsAt)" ] \
     && ok "A6 the marker is written with a 30-minute expiry when no reset time is known" \
-    || bad "A6 the marker is written with a 30-minute expiry when no reset time is known" "left=${_left}s resetsAt=$(marker_field resetsAt)"
+    || bad "A6 the marker is written with a 30-minute expiry when no reset time is known" "expiry-written=${_left}s resetsAt=$(marker_field resetsAt)"
 else
   bad "A6 the marker is written with a 30-minute expiry when no reset time is known" "no marker at $MARKER"
 fi
@@ -175,11 +176,12 @@ terminal_linger() {
   printf '{"type":"assistant","session_id":"S-B","message":{"model":"<synthetic>","content":[{"type":"text","text":"%s"}]}}\n' "You've hit your weekly limit · resets 1pm"
   printf '{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","api_error_status":429,"session_id":"S-B","num_turns":5,"usage":{"input_tokens":7,"output_tokens":3},"result":"%s"}\n' "You've hit your weekly limit · resets 1pm"
   sleep 300
+  : > "$TMPD/ul-b.ran-out"
 }
-reset_run ul-b; rm -rf "$SIDECAR_EXHAUSTED_DIR"
-t0=$(date +%s); sc_run_watched terminal_linger "$P" 2>/dev/null; t1=$(date +%s)
-[ "$rc" = 10 ] && [ $((t1 - t0)) -lt 150 ] && ok "B1 the terminal usage-limit result ends a lingering child (rc=10 after $((t1 - t0))s)" \
-  || bad "B1 the terminal usage-limit result ends a lingering child" "rc=$rc elapsed=$((t1 - t0))s"
+reset_run ul-b; rm -rf "$SIDECAR_EXHAUSTED_DIR" "$TMPD/ul-b.ran-out"
+sc_run_watched terminal_linger "$P" 2>/dev/null
+[ "$rc" = 10 ] && [ ! -e "$TMPD/ul-b.ran-out" ] && ok "B1 the terminal usage-limit result ends a lingering child (rc=10, before its own end)" \
+  || bad "B1 the terminal usage-limit result ends a lingering child" "rc=$rc ran_out=$([ -e "$TMPD/ul-b.ran-out" ] && echo yes || echo no)"
 _saved_limited="$SC_USAGE_LIMITED"
 SC_USAGE_LIMITED=0; sc_resume_loop resume_stub "$P" 2>/dev/null; SC_USAGE_LIMITED="$_saved_limited"
 [ "$(calls)" = 0 ] && ok "B2 the classifier alone does not resume a usage-limit result" || bad "B2 the classifier alone does not resume a usage-limit result" "calls=$(calls)"
