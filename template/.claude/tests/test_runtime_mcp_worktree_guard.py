@@ -48,9 +48,15 @@ class RuntimeMcpWorktreeGuardTests(unittest.TestCase):
         self.assertIn("rules/godot_files.md", reason)
         self.assertNotIn("whole session", reason)
 
-    def test_attach_on_main_checkout_is_denied(self):
-        decision, _ = self.decide("mcp__godot__attach_project", {"projectPath": str(self.main)})
+    def test_attach_mode_on_main_checkout_is_denied(self):
+        decision, _ = self.decide("mcp__godot__run_project", {"projectPath": str(self.main), "attach": True})
         self.assertEqual("deny", decision)
+
+    def test_render_movie_on_main_checkout_is_denied(self):
+        decision, _ = self.decide("mcp__godot__render_movie", {"projectPath": str(self.main)})
+        self.assertEqual("deny", decision)
+        decision, _ = self.decide("mcp__godot__render_movie", {"projectPath": str(self.linked)})
+        self.assertEqual("allow", decision)
 
     def test_linked_worktree_is_allowed(self):
         decision, _ = self.decide("mcp__godot__run_project", {"projectPath": str(self.linked)})

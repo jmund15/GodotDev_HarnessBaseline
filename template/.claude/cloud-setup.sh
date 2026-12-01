@@ -14,7 +14,7 @@ set -u
 GODOT_VERSION="4.7.1"
 GODOT_RELEASE="stable"
 DOTNET_CHANNEL="9.0"
-GODOT_MCP_VERSION="3.8.0"
+GODOT_MCP_VERSION="4.0.1"
 POWERSHELL_VERSION="7.5.12"
 
 # The digest of this file with this line's value blanked. Refresh it in the same change as any edit
@@ -22,7 +22,7 @@ POWERSHELL_VERSION="7.5.12"
 # The script writes the value to ${PREFIX}/.cloud-setup.fingerprint below, which is how
 # SessionStart tells a snapshot built from an older paste (paste this file again) from one built
 # from the repo's copy. `.claude/tests/test_workstation_profile_godot.py` proves the check that reports a stale stored value.
-SETUP_FINGERPRINT="ce99520bac904853b3957049a6c8141f01974eea65932736a6fb4ee94e2b9b20"
+SETUP_FINGERPRINT="71218b19a42f95a5848b839608999570a932638d18797e38acff96f43f941364"
 
 if [ "$(id -u)" = "0" ]; then SUDO=""; PREFIX="/opt"
 elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then SUDO="sudo"; PREFIX="/opt"

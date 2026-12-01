@@ -215,8 +215,8 @@ DRIFT = {
                                                    'GODOT_VERSION = "4.6.0-stable"')},
     "dotnet": {"cloud-setup.sh": ('DOTNET_CHANNEL="9.0"', 'DOTNET_CHANNEL="10.0"')},
     "pwsh_script": {"cloud-setup.sh": ('POWERSHELL_VERSION="7.5.12"', 'POWERSHELL_VERSION="7.4.0"')},
-    "mcp_script": {"cloud-setup.sh": ('GODOT_MCP_VERSION="3.8.0"', 'GODOT_MCP_VERSION="3.7.0"')},
-    "mcp_json": {".mcp.json": ('"godot-mcp-runtime@3.8.0"', '"godot-mcp-runtime@3.7.0"')},
+    "mcp_script": {"cloud-setup.sh": ('GODOT_MCP_VERSION="4.0.1"', 'GODOT_MCP_VERSION="3.7.0"')},
+    "mcp_json": {".mcp.json": ('"godot-mcp-runtime@4.0.1"', '"godot-mcp-runtime@3.7.0"')},
     "extra_server": {".mcp.json": ('"godot": {', '"godot": {}, "extraServer": {')},
     "unstored_fingerprint": {"cloud-setup.sh": ("set -u", "set -u\n# drifted\n")},
 }

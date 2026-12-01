@@ -2037,6 +2037,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/hooks/godot_run_script_guard.py",
+      "layer": "godot",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/hooks/harness_edit_skill_reminder.py",
       "layer": "pure",
       "sync": "auto"
@@ -4182,6 +4187,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/fixtures/godot_run_script_guard/recorded_payload.json",
+      "layer": "godot",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/fixtures/guard_denials/denials.jsonl",
       "layer": "pure",
       "sync": "auto"
@@ -5793,6 +5803,11 @@
     },
     {
       "path": ".claude/tests/test_godot_process_nested_worktree.ps1",
+      "layer": "godot",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_godot_run_script_guard.py",
       "layer": "godot",
       "sync": "auto"
     },
