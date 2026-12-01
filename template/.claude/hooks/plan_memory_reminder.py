@@ -9,10 +9,11 @@ gets no plan check (`drive_spine.md` §Sizing). The plan file is the one artifac
 write is the moment to say which domains the plan enters.
 
 Decision: the files the plan declares, never its words. The declared set is the write-set cells of the plan's
-`## Job map` table (`plan_file_format.md` requires it: one row per slice, its write set), read through `_job_map`;
-`.claude/` paths are not scope. `_memory_domains.by_paths` returns the `adaptation.json` `memory_domains` rows whose
-`paths` globs own a declared file. A plan that declares no owned file (a harness plan, a plan whose Job map has no
-write-set column, a path under `.claude/`, a row with no `paths`) is silent.
+`## Job map` table (`plan_file_format.md` requires it: one row per slice, its write set), read through `_job_map`.
+`_memory_domains.by_paths` returns the `adaptation.json` `memory_domains` rows whose `paths` globs own a declared
+file; a `.claude/` path is the harness's, owned only by a row whose glob names `.claude/` explicitly. A plan that
+declares no owned file (a harness plan, a plan whose Job map has no write-set column, a row with no `paths`) is
+silent.
 
 Output: one imperative context line naming the domains and the files that placed them, the skills not yet loaded in
 this session, the memory search terms and the rules to read. It fires once per session and domain set. The plan is
@@ -26,7 +27,6 @@ from pathlib import Path
 
 import _job_map
 import _memory_domains
-from _claude_scope import harness_tail
 from _hook_state import state_path, read_json_salvage, fire_once
 
 # A path in a write-set cell is a slashed token ending in a file extension or a slash, or a bare file with a lettered
@@ -46,10 +46,10 @@ def _is_plan(file_path):
 
 
 def declared_files(plan_text):
-    """The project paths in the plan's Job map write-set cells, in first-seen order. A path under `.claude/` is the
-    harness's, never a domain's, whatever a glob would match."""
+    """The project paths in the plan's Job map write-set cells, in first-seen order. `_memory_domains.owns` decides
+    that a `.claude/` path is the harness's unless the row's own glob names `.claude/`."""
     paths = [p for cell in _job_map.write_set_cells(plan_text) for p in _PATH_LIKE_RE.findall(cell.replace("\\", "/"))]
-    return [p for p in dict.fromkeys(paths) if harness_tail(p) is None]
+    return list(dict.fromkeys(paths))
 
 
 def _joined(values):

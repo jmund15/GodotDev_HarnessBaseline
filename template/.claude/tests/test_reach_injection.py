@@ -19,12 +19,15 @@ from _hook_call import run_main  # noqa: E402
 from _reach_plant import HOOKS, IQ_UNIT, ORCH_UNIT, Plant, reference  # noqa: E402
 
 RULE_GLOB = ".claude/rules/*.md"
-PLANTED_KEYS = (("companion", "instruction_quality"), ("path", RULE_GLOB), ("read", "job-output"),
+PLANTED_KEYS = (("companion", "instruction_quality"), ("companion", "architecture_philosophy"),
+                ("path", RULE_GLOB), ("read", "job-output"),
                 ("read", "workflow-result"), ("read", "main-check-report"), ("event", "compact-with-record"))
 
 IQ_HOOKS = ".claude/skills/instruction_quality/reference/hooks.md"
 IQ_PRINCIPLES = ".claude/skills/instruction_quality/reference/principles.md"
 ORCH_ROWS = ".claude/skills/orchestration/reference/rows.md"
+ARCH_REF = ".claude/skills/architecture_philosophy/reference/behaviour_per_situation.md"
+ARCH_UNIT = "UNITBODY-ARCH-BEHAVIOUR"
 
 
 def _modules():
@@ -49,6 +52,20 @@ def test_a_skill_call_injects_its_companion_and_records_the_digest():
     assert hs.doc_in_context(plant.sid, IQ_HOOKS, "", plant.root)
     record = hs.read_json_salvage(hs.state_path(plant.sid))
     assert hs.doc_digest(plant.path(IQ_HOOKS)) in json.dumps(record), "the record holds the delivered file's digest"
+
+
+def test_architecture_philosophys_companion_unit_rides_its_skill_load():
+    plant = Plant()
+    plant.write(".claude/skills/architecture_philosophy/SKILL.md",
+                "---\nname: architecture_philosophy\ndescription: planted\n---\n\n# architecture_philosophy\n\nBody.\n")
+    plant.write(ARCH_REF, reference("When a design derives a value", [("companion", "architecture_philosophy")],
+                                    "Behaviour per situation", ARCH_UNIT))
+    code, out, err = plant.run_hook("skill_load_marker.py", plant.skill_call("architecture_philosophy"))
+    assert code == 0, err
+    assert ARCH_UNIT in _context(out) and ARCH_REF in _context(out), out
+    plant.use()
+    hs, _, _ = _modules()
+    assert hs.doc_in_context(plant.sid, ARCH_REF, "", plant.root)
 
 
 def test_another_skills_load_and_an_undeclaring_reference_inject_nothing():

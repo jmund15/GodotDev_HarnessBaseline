@@ -1068,8 +1068,9 @@ sc_gate_availability() {
 # amendment and floor rules.
 sc_drift_guard_active() { [ "${SC_SHAPE:-}" = "bench-score" ] && [ -n "${SC_PROMPT_FILE:-}" ]; }
 sc_settings_with_bench_guard() { # <settings-json-or-empty> -> merged json on stdout ("" if nothing to pass)
+  # A plugin's own values reach its rows through the environment (`{env:VAR}`, `when`), so this launcher passes none.
   python3 "$SC_ROOT/scripts/lib/launch_settings.py" "$1" "$SC_ROOT" "${SC_SHAPE:-}" "${SC_PROMPT_FILE:-}" \
-    "${BENCH_ARM:-}" "${BENCH_RULER_SCOPE:-}" "${SC_WORKDIR:-}" "${SC_RECORD:-}" "${SC_PROGRESS:-}" \
+    "${SC_WORKDIR:-}" "${SC_RECORD:-}" "${SC_PROGRESS:-}" \
     "${AC_AUTO_COMPACT_WINDOW:+${SC_MODEL:-}}" "${SC_RESOLVED_BUILTINS:-}"
 }
 

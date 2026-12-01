@@ -143,6 +143,27 @@ def main():
                   "UseHardStop" in context(hook.process(edit(
                       "k.cs", cs(SLOT), cs(SLOT, '    [Export(PropertyHint.None, "x")] public bool UseHardStop { get; set; }\n'),
                       SLOT, SLOT + "x")))))
+    # The preimage is recovered exactly: an ambiguous `tool_input` pair is not applied to the wrong occurrence, and
+    # the client's `structuredPatch` is the exact source when `originalFile` is absent.
+    ALPHA = "    [Export] public bool Alpha = false;\n"
+    FLAG_LINE = "    [Export] public bool UseHardStop = false;\n"
+    both = cs(SLOT, ALPHA, FLAG_LINE)
+    marker = "    // marker\n"
+    replaced = cs(SLOT, marker + FLAG_LINE, marker + FLAG_LINE)
+    replace_all = {"tool_name": "Edit", "session_id": "probe0001",
+                   "tool_input": {"file_path": planted("ra.cs", replaced), "old_string": marker,
+                                  "new_string": marker + FLAG_LINE, "replace_all": True},
+                   "tool_response": {"filePath": os.path.join(TMP, "ra.cs")}}
+    cases.append(("an Edit with `replace_all` reverts every occurrence, so the bool is still seen as added",
+                  "UseHardStop" in context(hook.process(replace_all))))
+    patched = {"tool_name": "Edit", "session_id": "probe0001",
+               "tool_input": {"file_path": planted("patch.cs", both), "old_string": "int ", "new_string": "bool "},
+               "tool_response": {"filePath": os.path.join(TMP, "patch.cs"), "structuredPatch": [{
+                   "oldStart": 5, "oldLines": 0, "newStart": 5, "newLines": 1,
+                   "lines": ["+" + FLAG_LINE[:-1]]}]}}
+    patch_ctx = context(hook.process(patched))
+    cases.append(("an Edit with no `originalFile` recovers its preimage from `structuredPatch`",
+                  "UseHardStop" in patch_ctx and "Alpha" not in patch_ctx))
     # The family is a fact the repo shows, never a name.
     def fires(type_, tag):
         ctx = context(hook.process(edit(tag + ".cs", cs(slot(type_)), cs(slot(type_), FLAG), PLAIN, PLAIN + FLAG)))

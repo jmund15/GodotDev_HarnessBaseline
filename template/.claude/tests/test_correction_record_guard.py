@@ -148,6 +148,12 @@ def test_a_read_a_mention_and_a_scratch_ledger_pass_with_nothing_loaded(state, c
     assert verdict(command, state)[0] is None
 
 
+def test_a_scratch_ledger_segment_does_not_exempt_a_sibling_record(state):
+    """`record --file <tmp> && record` writes the canonical ledger on the second segment; the first exempts only itself."""
+    compound = RECORD + " --file /tmp/scratch_ledger.jsonl && " + RECORD
+    assert verdict(compound, state)[0] == "deny"
+
+
 def test_a_non_shell_tool_is_not_judged(state):
     assert verdict(RECORD, state, tool="Read")[0] is None
 

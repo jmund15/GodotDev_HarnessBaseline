@@ -395,6 +395,8 @@ def part_two(vc):
             {"type": "tool_result", "tool_use_id": "q1", "content": f'answered: "{ask}"="Use the sidecar route"'}]},
             "toolUseResult": {"questions": [{"question": ask}], "answers": {ask: "Use the sidecar route"}}}
         envelope = prompt("env1", "<task-notification>the owner said ship it at dawn</task-notification>")
+        tool = {"type": "user", "uuid": "tool1", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "build finished: 14 scenes imported"}]}}
         env = {"CLAUDE_CONFIG_DIR": str(cfg), "CLAUDE_PROJECT_DIR": str(project),
                "HARNESS_TASK_RECORD_DIR": str(root / "records")}
         delegate_markers = ["CLAUDE_CODE_SIDECAR", "CLAUDE_CODE_ENTRYPOINT"]
@@ -403,7 +405,7 @@ def part_two(vc):
         for key in delegate_markers + ["CLAUDE_CODE_SESSION_ID"]:
             os.environ.pop(key, None)
         try:
-            plant(sid, [prompt("p1", "Ship the owner leg by tonight, please."), answer, envelope])
+            plant(sid, [prompt("p1", "Ship the owner leg by tonight, please."), answer, envelope, tool])
             owner = lambda text, **extra: [dict({"owner": text}, **extra)]
             v = run(owner("Ship the owner leg by tonight"), root, session_id=sid)
             check("owner: a planted transcript owner turn is VERIFIED", v[0] == "VERIFIED", v[:3])
@@ -425,6 +427,21 @@ def part_two(vc):
             v = run(owner("ship it at dawn"), root, session_id=sid)
             check("owner: the same words only inside a <task-notification> envelope are not an owner turn",
                   v[0] == "UNVERIFIED", v[:3])
+            # the same transcript cited through the file leg: a picked label means what its question asked on
+            # either leg, while every other transcript row keeps the file leg's verdict.
+            transcript = str(tdir / (sid + ".jsonl"))
+            v = run([{"file": transcript, "quote": "Use the sidecar route"}], root, session_id=sid)
+            check("file: a transcript quote of only a picked label is UNVERIFIED, as the owner leg decides",
+                  v[0] == "UNVERIFIED" and v[2] == "answer-without-question", v[:3])
+            v = run([{"file": transcript, "quote": "Use the sidecar route", "question": ask}], root,
+                    session_id=sid)
+            check("file: the picked label named with the question it answered is VERIFIED", v[0] == "VERIFIED", v[:3])
+            v = run([{"file": transcript, "quote": "Ship the owner leg by tonight"}], root, session_id=sid)
+            check("file: a transcript quote of the owner's typed words stays VERIFIED", v[0] == "VERIFIED", v[:3])
+            v = run([{"file": transcript, "quote": "build finished: 14 scenes imported"}], root, session_id=sid)
+            check("file: a transcript quote of a tool-result line stays VERIFIED", v[0] == "VERIFIED", v[:3])
+            v = run([{"file": transcript, "quote": "Which route?"}], root, session_id=sid)
+            check("file: a transcript quote of the assistant's question stays VERIFIED", v[0] == "VERIFIED", v[:3])
             v = run(owner("a"), root, session_id=sid)
             check("owner: a one-letter quote inside a longer word is not an owner turn", v[0] == "UNVERIFIED", v[:3])
             check("owner: a one-letter quote matches only a body that is exactly that letter",
