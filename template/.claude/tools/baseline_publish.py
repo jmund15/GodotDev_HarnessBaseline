@@ -522,6 +522,21 @@ def _record_layers_and_regenerate_manifest(worktree: Path, layers: dict[str, str
         _run_python_args(worktree, ["tools/gen_manifest.py"], "gen_manifest.py")
 
 
+def _regenerate_composed_template(worktree: Path) -> None:
+    """Render the template's composed outputs from the inputs this publish just wrote, and stage them:
+    a row that composes one (`memory_domains.base.md`, a settings overlay) otherwise ships without the
+    output that must equal it, and the baseline's root proof fails on the drift. A baseline without
+    the template engine has nothing to render."""
+    template = worktree / "template"
+    if not (template / ".claude" / "tools" / "baseline_sync.py").is_file():
+        return
+    output = _run_python_args(
+        template, [".claude/tools/baseline_sync.py", "compose", "--template"], "compose --template")
+    written = [line.split(": ", 1)[1] for line in output.splitlines() if line.startswith("composed: ")]
+    for chunk in _argv_chunks(["template/" + rel for rel in written]):
+        _git(worktree, ["add", "-f", "--", *chunk])
+
+
 def _materialize(root: Path, source: dict, records: list[dict], lock: dict,
                   cache: Path, baseline_sha: str, worktree: Path, branch: str) -> str:
     layers = _new_row_layers(records, lock, cache, baseline_sha, _source_layers(source))
@@ -565,6 +580,7 @@ def _materialize(root: Path, source: dict, records: list[dict], lock: dict,
             _git(worktree, ["add", "-f", "--", *chunk])
             _git(worktree, ["update-index", "--chmod=+x" if mode == "100755" else "--chmod=-x", "--", *chunk])
     _record_layers_and_regenerate_manifest(worktree, layers)
+    _regenerate_composed_template(worktree)
     # A new branch starts at the pin and nothing above commits: its HEAD is the pin.
     return baseline_sha if not branch_exists else _git_text(worktree, ["rev-parse", "HEAD"])
 

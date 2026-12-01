@@ -183,7 +183,8 @@ class SeatDecisions(unittest.TestCase):
                 self.assertEqual(path_action(tool, target), want)
         commands = [
             ("ls src", "allow"), (f"ls {cell}/src", "allow"), (f'cd "{cell}" && python3 t.py', "allow"),
-            (f"cat {cell}0/raw.json", "deny"), ("cat C:/Users/someone/work/CellsRoot/t4-x-r2/raw.json", "deny"),
+            (f"cat {cell}0/raw.json", "deny"), (f"cat {cell}0 ", "deny"),
+            ("cat C:/Users/someone/work/CellsRoot/t4-x-r2/raw.json", "deny"),
             ("cat C:/Users/someone/SharedDrive/Documents/x.md", "deny"), ("cat /c/Users/someone/PrivateNotes/x.md", "deny"),
             ("cat C:/Users/someone/work/HoldoutKeys/keys.json", "deny"), (f"cp {cell}/a /x/PrivateNotes/a", "deny"),
             (f"sed -n 1,5p {vault}", "allow"),
@@ -289,6 +290,17 @@ class SeatDecisions(unittest.TestCase):
         items = ('{"type":"object","required":["items"],"additionalProperties":false,'
                  '"properties":{"items":{"type":"array","minItems":1,"items":{"type":"string"}}}}')
         self.assertTrue(verdict('{"items": []}', items)["failed"])
+        # The envelope a schema failure becomes: an error with no structured output, the verdict the launcher exits 1 on.
+        for name, answer in (("prose", 'Here it is: {"ok": true}'), ("invalid", '{"ok": "nope"}')):
+            with self.subTest(envelope=name):
+                stream = json.dumps({"type": "text", "part": {"type": "text", "text": answer}})
+                envelope = opencode_seat.parse_result(stream, 0, jwt)
+                self.assertTrue(envelope["is_error"])
+                self.assertIsNone(envelope["structured_output"])
+                self.assertTrue(envelope["schema_error"])
+        good = opencode_seat.parse_result(json.dumps({"type": "text", "part": {"type": "text", "text": '{"ok": true}'}}),
+                                          0, jwt)
+        self.assertEqual((good["is_error"], good["structured_output"], good["schema_error"]), (False, {"ok": True}, None))
         self.assertEqual(verdict('{"items": ["a"]}', items)["structured"], {"items": ["a"]})
 
     def test_parse_envelope(self):

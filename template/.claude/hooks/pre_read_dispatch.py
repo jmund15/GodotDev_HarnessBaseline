@@ -23,7 +23,8 @@ Output contract:
 
 Wired in: settings.json hooks.PreToolUse with matcher
 "Read|Grep|Glob|Write|WebFetch|WebSearch|mcp__plugin_semantic-search_semantic-search__search".
-The sub-hooks keep their own `main()` for standalone proofs.
+Each sub-hook exposes `process()`; one also registered or invoked directly keeps its own `main()` for a standalone
+proof.
 """
 
 import json

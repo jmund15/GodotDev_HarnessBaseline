@@ -5,8 +5,10 @@ The CLI keeps only the last --settings flag, so every launcher passes its child 
 
 Project rows come from each ready plugin's registration `sidecar_hooks` (tools/adaptation.py
 `plugins`): matcher, command and optional when. when maps environment names to exact values
-(null means nonempty); commands remain self-gated. {root}, {plugin_root}, {shape}, {prompt},
-{ruler_scope}, {workdir}, {main_root} and {spill_dir} expand to shell-quoted values.
+(null means nonempty); commands remain self-gated. This module names no plugin's values: a plugin
+supplies them through its own environment. {root}, {plugin_root}, {shape}, {prompt}, {workdir},
+{main_root} and {spill_dir} expand to shell-quoted values, and {env:VAR} expands the environment
+variable VAR, shell-quoted (a plugin's own value).
 
 An unreadable plugin stops (exit 2) a launch whose guards/tool_profiles.json kind row names it in
 `plugin`, because that launch would run without the plugin's guard; any other launch prints one
@@ -15,13 +17,10 @@ stderr line and proceeds. Each launcher stops on the exit.
 This merge adds no enabledPlugins switch. Every launcher passes --strict-mcp-config with the resolved
 profile's own config, which alone decides which servers a child loads, plugin servers included;
 a settings switch beside it would be a second, silently disagreeing answer.
-
-A bench-score child (the score daemon's driver) with a -f brief gets scoring/drift_guard.py on
-Workflow: the call's args are checked against that brief before the paid panel runs.
-BENCH_RULER_SCOPE adds the succession ruler's staged-file Read allowlist.
 """
 import json
 import os
+import re
 import shlex
 import sys
 from pathlib import Path
@@ -31,8 +30,16 @@ class SettingsError(Exception):
     """A launch whose kind needs a plugin that cannot be read; the launcher exits 2 on it."""
 
 
-def merge(base_json, root, shape="", prompt_file="", bench_arm="", ruler_scope="", workdir="",
-          record="", progress="", model="", builtins=""):
+_ENV_PLACEHOLDER = re.compile(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _expand_env(command, env):
+    """`{env:VAR}` -> the shell-quoted value of `env[VAR]` (empty when unset)."""
+    return _ENV_PLACEHOLDER.sub(lambda match: shlex.quote(env.get(match.group(1), "")), command)
+
+
+def merge(base_json, root, shape="", prompt_file="", workdir="", record="", progress="", model="",
+          builtins=""):
     """`(settings text, warning lines)`: the merged JSON ("" when nothing to pass) and one line per
     unreadable plugin that this launch does not need. Raises SettingsError for one it does need."""
     base = json.loads(base_json) if base_json.strip() else {}
@@ -102,8 +109,7 @@ def merge(base_json, root, shape="", prompt_file="", bench_arm="", ruler_scope="
                "command": "python3 {root}/hooks/sidecar_workdir_guard.py {workdir} {main_root} {spill_dir} {prompt}"}
     rows = [builtin] + [row for row in (rows if isinstance(rows, list) else [])
                         if not (isinstance(row, dict) and "sidecar_workdir_guard.py" in str(row.get("command", "")))]
-    env = dict(os.environ, SC_SHAPE=shape, SC_PROMPT_FILE=prompt_file,
-               BENCH_ARM=bench_arm, BENCH_RULER_SCOPE=ruler_scope)
+    env = dict(os.environ, SC_SHAPE=shape, SC_PROMPT_FILE=prompt_file)
     sys.path.insert(0, (root / "hooks").as_posix())
     from _checkout_root import linked_main_root
     workdir = os.path.abspath(workdir) if workdir else ""
@@ -113,8 +119,7 @@ def merge(base_json, root, shape="", prompt_file="", bench_arm="", ruler_scope="
     env["SC_MAIN_ROOT"] = main_root
     values = {"root": root.as_posix(), "shape": shape, "workdir": workdir.replace("\\", "/"),
               "main_root": main_root, "spill_dir": spill.replace("\\", "/"),
-              "prompt": os.path.abspath(prompt_file).replace("\\", "/") if prompt_file else "",
-              "ruler_scope": env.get("BENCH_RULER_SCOPE", "")}
+              "prompt": os.path.abspath(prompt_file).replace("\\", "/") if prompt_file else ""}
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict) or not all(isinstance(row.get(k), str) for k in ("matcher", "command")):
             continue
@@ -122,7 +127,7 @@ def merge(base_json, root, shape="", prompt_file="", bench_arm="", ruler_scope="
         if not isinstance(when, dict) or not all(bool(env.get(k)) if v is None else env.get(k, "") == v
                                                for k, v in when.items()):
             continue
-        command = row["command"]
+        command = _expand_env(row["command"], env)
         for key, value in dict(values, plugin_root=Path(row["_root"]).as_posix() if row.get("_root") else "").items():
             command = command.replace("{" + key + "}", shlex.quote(value))
         base.setdefault("hooks", {}).setdefault("PreToolUse", []).append({
@@ -148,8 +153,8 @@ def merge(base_json, root, shape="", prompt_file="", bench_arm="", ruler_scope="
 
 
 def main(argv):
-    if len(argv) != 11:
-        print("usage: launch_settings.py <base-json> <root> <shape> <prompt-file> <bench-arm> <ruler-scope> "
+    if len(argv) != 9:
+        print("usage: launch_settings.py <base-json> <root> <shape> <prompt-file> "
               "<workdir> <record> <progress> <model-or-empty> <builtins>", file=sys.stderr)
         return 2
     try:

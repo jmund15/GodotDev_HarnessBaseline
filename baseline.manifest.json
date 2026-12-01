@@ -1762,6 +1762,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/hooks/_import_closure.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/hooks/_inprocess_hook.py",
       "layer": "pure",
       "sync": "auto"

@@ -319,6 +319,32 @@ class PlanLaunch(PlanFixture):
         row = json.loads(record.read_text(encoding="utf-8"))
         self.assertEqual(row["contextWindow"], 150000)
         self.assertEqual(row["compactionRail"], 4)
+        self.assertEqual(row["contextWindowSource"], "anthropic-auto-compact")
+        self.assertNotIn("contextOverride", row, "a default launch records no override")
+        self.assertRegex(result.stderr, r"turn-1 context \d+ tokens \(\d+% of 150000\)")
+
+    def test_a_launch_with_an_unknown_window_says_so(self):
+        """A row whose window the client cannot be told records no window, source unknown, and the launch's
+        turn-1 disclosure names the window as unknown instead of a share of it."""
+        data = model_registry.load(self.registry)
+        base = next(r for r in data["models"] if r["id"] == self.model)
+        unknown = "claude-uncertain-test"
+        data["models"].append(dict(base, id=unknown, alias="uncertain-test", family="uncertain-test", version=unknown,
+                                   order=max(r["order"] for r in data["models"]) + 1,
+                                   limits={"contextTokens": 500000}, longContextTier=None))
+        Path(self.registry).write_text(json.dumps(data), encoding="utf-8")
+        write_stub(self.work / "bin" / "claude",
+                   'cat >/dev/null\n'
+                   'echo \'{"type":"result","subtype":"success","is_error":false,"result":"OK",'
+                   '"session_id":"stub-sid","usage":{"input_tokens":1,"output_tokens":1},'
+                   '"modelUsage":{"%s":{"inputTokens":1,"outputTokens":1}}}\'\n' % unknown)
+        record = self.work / "unknown.record.json"
+        result = self.run_launcher(BASE, ["-m", unknown, "-e", "medium", "-G", "bench-review", "-t", READ_ONLY,
+                                          "-f", str(self.prompt), "-R", str(record), "-d", str(ROOT)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        row = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual((row["contextWindow"], row["contextWindowSource"]), (None, "unknown"))
+        self.assertRegex(result.stderr, r"turn-1 context \d+ tokens \(window unknown\)")
 
     def test_a_compact_override_reaches_the_child_and_the_record(self):
         """`-K` (and the env input the registry's window CLI reads) replaces the compact point: the child's
@@ -435,6 +461,9 @@ class PlanConsole(PlanFixture):
             self.assertNotIn(FAKE_KEY_SECONDARY, surface)
             self.assertNotIn("ANTHROPIC_CONSOLE_", surface)
         self.assertFalse((self.work / "anthropic-console" / ".credentials.json").exists())
+        carried = [f for f in (self.work / "anthropic-console").rglob("*")
+                   if f.is_file() and b"planted-anthropic" in f.read_bytes()]
+        self.assertFalse(carried, "no login credential is copied into the Console config dir")
         self.assertEqual((self.work / "anthropic-console" / "ai_worker_model_guide.md").read_text(encoding="utf-8").strip(),
                          "planted primary instructions")
 

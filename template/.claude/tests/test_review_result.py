@@ -974,5 +974,50 @@ class ContentReadsTests(unittest.TestCase):
             self.assertEqual(review_result.called_reads(stream, root, must_read=must), [])
 
 
+class AntigravityStreamTests(unittest.TestCase):
+    """An Antigravity seat's stream (`agy_seat.py run`) records each call as `step_update` rows, ACTIVE then DONE or
+    ERROR. Rows cut from a captured review seat (2026-11-30), paths moved under the temp root."""
+
+    def _rows(self, root):
+        def step(index, state, tool, params, **extra):
+            info = {"name": tool, "parameters": params, **extra}
+            return {"event": "step_update", "step_update": {"conversation_id": "c0", "step_index": index,
+                    "state": state, "step_type": "tool", "tool_name": tool, "tool_info": info}}
+        whole = {"Path": (root / "context.md").as_posix()}
+        ranged = {"EndLine": 600, "Path": (root / "decisions.json").as_posix(), "StartLine": 1}
+        missing = {"Path": (root / "absent.md").as_posix()}
+        shell = {"CommandLine": "cat %s" % (root / "notes.md").as_posix()}
+        return [{"event": "init", "init": {"model": "m0"}},
+                step(3, "ACTIVE", "read_file", whole), step(3, "DONE", "read_file", whole, output="5 lines, 679 bytes"),
+                step(21, "ACTIVE", "read_file", ranged),
+                step(21, "DONE", "read_file", ranged, output="3199 lines, 152166 bytes"),
+                step(167, "ACTIVE", "read_file", missing),
+                step(167, "ERROR", "read_file", missing, error={"type": "TOOL_ERROR", "message": "file does not exist"}),
+                step(150, "ACTIVE", "run_command", shell), step(150, "DONE", "run_command", shell, output="x\n"),
+                step(269, "DONE", "manage_task", {"Action": "status"}, output="Status: DONE")]
+
+    def _stream(self, root, rows):
+        stream = root / "s.stream"
+        stream.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+        return stream
+
+    def test_a_finished_read_step_is_a_read_and_an_errored_or_unfinished_one_is_not(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reads = dict(review_result.called_reads(self._stream(root, self._rows(root)), root))
+            self.assertEqual(reads, {"context.md": [(1, review_result.READ_WINDOW)], "decisions.json": [(1, 600)],
+                                     "notes.md": reads.get("notes.md")})
+            self.assertTrue(reads["notes.md"])
+            active_only = [r for r in self._rows(root) if r["event"] != "step_update" or r["step_update"]["state"] == "ACTIVE"]
+            self.assertEqual(review_result.called_reads(self._stream(root, active_only), root), [])
+
+    def test_a_seat_whose_steps_read_its_must_read_entry_engaged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            job = {"mustRead": [{"path": (root / "decisions.json").as_posix(), "lines": 600}]}
+            self.assertTrue(review_result.engaged(job, self._stream(root, self._rows(root))))
+            self.assertFalse(review_result.engaged(job, self._stream(root, self._rows(root)[:2])))
+
+
 if __name__ == "__main__":
     unittest.main()

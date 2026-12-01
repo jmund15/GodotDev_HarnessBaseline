@@ -205,6 +205,7 @@
     ".claude/hooks/_git_options.py": "pure",
     ".claude/hooks/_git_run.py": "pure",
     ".claude/hooks/_hook_parts.py": "pure",
+    ".claude/hooks/_import_closure.py": "pure",
     ".claude/hooks/_inprocess_hook.py": "pure",
     ".claude/hooks/_job_map.py": "pure",
     ".claude/hooks/_job_prompt.py": "pure",

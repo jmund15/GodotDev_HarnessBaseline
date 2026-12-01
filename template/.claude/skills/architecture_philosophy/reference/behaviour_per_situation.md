@@ -1,8 +1,14 @@
+---
+decision: it writes a design that derives a value or the acceptance of one
+reach:
+  - companion: architecture_philosophy
+---
+
 # Behaviour per situation
 
 Read from SKILL.md §Behaviour per situation, when a design, plan or brief derives a value (a default, a suggestion, a count, a label, which view opens) or writes the acceptance for one.
 
-**Rule:** A design, plan or brief states each task as who + situation + goal, and states the behaviour in each situation the person meets over the object's life, not at first use only. The situations are open; common ones are the first time, again, partly done, after an edit, empty, large and a failure. A data size is one kind of situation, never the whole list.
+The situations are open; common ones are the first time, again, partly done, after an edit, empty, large and a failure. A data size is one kind of situation, never the whole list.
 
 - **Every derived value names its facts.** For each value the design derives (a default, a suggestion, a count, a label, which view opens), state the facts it reads and its value in each situation. A value that ignores a fact its own surface shows is a defect.
 - **A check asserts the value.** A test or acceptance row for a derived value asserts its value in each situation, never only that its control appears.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Re-runnable proof for hooks/repeat_fix_notice.py.
 
-The hook decides on a file's own counted fix history (`mechanism_census.fix_history`) at the first edit of
+The hook decides on a file's own counted fix history (`mechanism_census.counted_fixes`) at the first edit of
 it in a compaction window: two or more counted fixes in the window name the file, its latest fix
 subjects and the clause's pointer. Each case plants a real git repository and a payload for the file.
 
@@ -99,6 +99,14 @@ def main():
                   twice in context(hook.process(payload(path(twice), "s-write", tool="Write")))))
     cases.append(("a checkout root below the git root still reads its own history",
                   ".claude/hooks/nested.py" in context(hook.process(payload(path(nested), "s-nested")))))
+    # A non-Claude caller may hand a repo-relative `file_path`; it resolves against the cwd, not to an empty root.
+    cwd = os.getcwd()
+    try:
+        os.chdir(repo)
+        relative = context(hook.process(payload(twice, "s-relative")))
+    finally:
+        os.chdir(cwd)
+    cases.append(("a repo-relative file_path reads the history from the checkout it resolves in", twice in relative))
     cases.append(("one counted fix is silent", hook.process(payload(path(once), "s-once")) is None))
     cases.append(("fixes older than the window are not counted", hook.process(payload(path(old), "s-old")) is None))
     cases.append(("review, audit and fold fixes count like any other", scoped in context(hook.process(payload(path(scoped), "s-scoped")))))

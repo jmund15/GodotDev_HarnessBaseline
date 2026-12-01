@@ -44,6 +44,41 @@ def _chunks(lines, cap):
     return runs
 
 
+def pre_edit_text(data, text):
+    """Recover the immediate preimage from the client's result, not from HEAD.
+
+    One owner for every PostToolUse hook that compares an edit against what stood before it: the client's
+    `originalFile`, a create's empty file, the `structuredPatch` hunks (verified against `text`), and only then the
+    `tool_input` pair, which is applied when `new_string` is nonempty and unique (or `replace_all` names every
+    occurrence). An ambiguous payload returns None, so a caller stays silent rather than comparing against a
+    corrupted preimage."""
+    response = data.get("tool_response") or {}
+    original = response.get("originalFile")
+    if isinstance(original, str):
+        return original
+    if response.get("type") == "create":
+        return ""
+    hunks = response.get("structuredPatch")
+    if isinstance(hunks, list) and hunks:
+        lines = text.splitlines()
+        for hunk in reversed(hunks):
+            patch = hunk.get("lines") or []
+            new = [line[1:] for line in patch if line.startswith((" ", "+"))]
+            old = [line[1:] for line in patch if line.startswith((" ", "-"))]
+            start = max(0, hunk["newStart"] - 1)
+            if lines[start:start + len(new)] != new:
+                return None
+            lines[start:start + len(new)] = old
+        return "\n".join(lines) + ("\n" if text.endswith("\n") and lines else "")
+    if data.get("tool_name") == "Edit":
+        inp = data.get("tool_input") or {}
+        old, new = inp.get("old_string"), inp.get("new_string")
+        if isinstance(old, str) and isinstance(new, str) and new:
+            if inp.get("replace_all") or text.count(new) == 1:
+                return text.replace(new, old, -1 if inp.get("replace_all") else 1)
+    return None
+
+
 def part_of(text, n, parts, cap=HOOK_TEXT_CAP, overflow=None):
     """Part `n` (1-based) of `text` split across `parts` commands: whole lines, at most `cap` UTF-8 bytes.
 

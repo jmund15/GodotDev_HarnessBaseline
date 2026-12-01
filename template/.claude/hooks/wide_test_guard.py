@@ -21,8 +21,9 @@ Reach: `hooks/_wide_runs.py`'s -- shell segments, `bash -c`/`pwsh -Command` bodi
 `.py` literal process calls, and launched scripts to depth 2. Not seen from the hook: a command built
 at run time, and a script chain deeper than the scan.
 
-`--command "<invocation>"` asks the same question from a runner script's entry check, for runs that
-host no Claude hooks: exit 2 and the reason on stdout when refused, else 0.
+`--command "<invocation>" [--cwd <dir>]` asks the same question from a runner script's entry check, for runs
+that host no Claude hooks: exit 2 and the reason on stdout when refused, else 0. `--cwd` names the checkout the
+command runs in, so a declared-narrow filter reads its test class from `-Repo` rather than the guard's own cwd.
 
 Fail posture: a crash here reports the lost check through additionalContext and admits the call.
 Retirement: delegate transcripts show no non-gate wide-run attempt and no denial naming
@@ -93,10 +94,15 @@ def main(argv=None):
         # A runner script's entry check, for runs that host no Claude hooks: the same verdict,
         # as exit 2 with the reason on stdout. The caller obeys the exit code, so a call this mode
         # cannot read fails closed.
-        if len(argv) != 2:
-            print("wide_test_guard --command takes the whole command as one quoted argument")
+        args, cwd = argv[1:], os.getcwd()
+        if len(args) >= 2 and args[-2] == "--cwd":
+            cwd = args[-1]
+            args = args[:-2]
+        if len(args) != 1:
+            print('wide_test_guard --command takes the whole command as one quoted argument, '
+                  'with an optional --cwd <dir> for the checkout it runs in')
             return 2
-        reason = hook({"tool_name": "Bash", "tool_input": {"command": argv[1]}, "cwd": os.getcwd()})
+        reason = hook({"tool_name": "Bash", "tool_input": {"command": args[0]}, "cwd": cwd})
         if reason:
             print(reason)
             return 2
