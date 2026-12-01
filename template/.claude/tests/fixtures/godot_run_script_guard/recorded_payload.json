@@ -1,0 +1,12 @@
+{
+  "hook_event_name": "PreToolUse",
+  "session_id": "11111111-1111-4111-8111-111111111111",
+  "transcript_path": "C:/Users/example/.claude/projects/example-project/11111111-1111-4111-8111-111111111111.jsonl",
+  "cwd": "C:/Users/example/project",
+  "permission_mode": "auto",
+  "tool_name": "mcp__godot__run_script",
+  "tool_use_id": "toolu_01Pdmu5yRyekPAc4iJHsi8Dd",
+  "tool_input": {
+    "script": "extends RefCounted\nfunc execute(scene_tree: SceneTree) -> Variant:\n\tvar root = scene_tree.current_scene\n\tvar out = {\"root\": str(root.get_path())}\n\tvar p = root.find_child(\"Player\", true, false)\n\tout[\"player\"] = str(p.get_path()) if p else \"none\"\n\tif p: out[\"player_pos\"] = p.global_position\n\tfor n in [\"NpcA\", \"NpcB\"]:\n\t\tvar t = root.get_node_or_null(n)\n\t\tvar pr = t.get_node_or_null(\"Prompt\") if t else null\n\t\tout[n] = {\"pos\": t.global_position if t else null, \"prompt\": str(pr.get_path()) if pr else \"none\", \"shown\": pr.get(\"IsShown\") if pr else null, \"cls\": pr.get_class() if pr else null}\n\tvar cam = scene_tree.root.get_viewport().get_camera_3d()\n\tout[\"cam\"] = str(cam.get_path()) if cam else \"none\"\n\tif cam: out[\"cam_info\"] = {\"pos\": cam.global_position, \"rot\": cam.global_rotation_degrees, \"size\": cam.size, \"proj\": cam.projection}\n\tout[\"vp\"] = scene_tree.root.get_visible_rect().size\n\treturn out\n"
+  }
+}

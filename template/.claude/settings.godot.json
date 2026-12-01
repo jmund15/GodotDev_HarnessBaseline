@@ -12,7 +12,7 @@
             "type": "command"
           }
         ],
-        "matcher": "mcp__godot__run_project"
+        "matcher": "mcp__godot__run_project|mcp__godot__render_movie"
       },
       {
         "hooks": [
@@ -22,7 +22,17 @@
             "type": "command"
           }
         ],
-        "matcher": "mcp__godot__run_project|mcp__godot__attach_project"
+        "matcher": "mcp__godot__run_project|mcp__godot__render_movie"
+      },
+      {
+        "hooks": [
+          {
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/godot_run_script_guard.py\"",
+            "timeout": 30,
+            "type": "command"
+          }
+        ],
+        "matcher": "mcp__godot__run_script"
       }
     ],
     "SessionStart": [
@@ -87,7 +97,11 @@
       "mcp__godot__disconnect_signal",
       "mcp__godot__add_autoload",
       "mcp__godot__remove_autoload",
-      "mcp__godot__update_autoload"
+      "mcp__godot__update_autoload",
+      "mcp__godot__move_nodes",
+      "mcp__godot__create_resource",
+      "mcp__godot__set_resource_properties",
+      "mcp__godot__set_project_setting"
     ]
   }
 }
