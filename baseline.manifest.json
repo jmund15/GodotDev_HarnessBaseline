@@ -2017,6 +2017,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/hooks/edit_line_break.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/hooks/editor_live_build_guard.py",
       "layer": "godot",
       "sync": "auto"
@@ -5557,6 +5562,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_edit_line_break.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_editor_live_build_guard.py",
       "layer": "godot",
       "sync": "auto"
@@ -6703,6 +6713,11 @@
     },
     {
       "path": ".claude/tests/test_proof_deadline.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_proof_runner_case_receipts.py",
       "layer": "pure",
       "sync": "auto"
     },

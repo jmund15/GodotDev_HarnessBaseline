@@ -109,6 +109,29 @@ def test_errored_full_skill_read_marks_nothing():
     assert _read_marks({"file_path": SKILL_MD}, tool_response={"is_error": False}) == ["instruction_quality"]
 
 
+def test_skill_read_records_the_body_of_the_file_it_read():
+    """A Read of another checkout's SKILL.md (a worktree) delivered that file, so the load's digest is that
+    file's: the dispatch gate, rooted in that checkout, then counts it as loaded."""
+    import tempfile
+    sys.path.insert(0, HOOKS)
+    import _compaction_record
+    import _hook_state
+    other = tempfile.mkdtemp()
+    path = os.path.join(other, ".claude", "skills", "instruction_quality", "SKILL.md")
+    os.makedirs(os.path.dirname(path))
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("---\nname: instruction_quality\n---\n\nA worktree's edited copy.\n")
+    state = tempfile.mkdtemp()
+    sid = uuid.uuid4().hex
+    payload = {"tool_name": "Read", "session_id": sid, "tool_input": {"file_path": path}}
+    out = subprocess.run([sys.executable, MARKER], env=hook_env(HARNESS_HOOK_STATE_DIR=state),
+                         input=json.dumps(payload), capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    with open(os.path.join(state, sid[:8] + ".json"), encoding="utf-8") as handle:
+        held = json.load(handle)[_hook_state._COMPACTION_KEY][_hook_state._skill_keys("instruction_quality", "")[0]]
+    assert held == [_compaction_record.skill_file_digest("instruction_quality", other)], held
+
+
 def test_other_reads_mark_nothing():
     other = os.path.join(os.path.dirname(HOOKS), "skills", "instruction_quality", "reference", "x.md")
     assert _read_marks({"file_path": other}) == []

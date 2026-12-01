@@ -363,6 +363,33 @@ class FreshnessTest(unittest.TestCase):
         self.assertFalse(_hook_state.skill_in_context("fresh007", "orchestration", transcript_path=path, root=gone))
 
 
+class TwoCheckoutsTest(unittest.TestCase):
+    """A session can hold one skill's body from two checkouts: the project's through the Skill tool, a worktree's
+    through a Read. Each load keeps the body it delivered, so a check rooted in either checkout counts it, and a
+    body the session never loaded does not."""
+
+    def checkout(self, body):
+        root = tempfile.mkdtemp(prefix="checkout_")
+        self.addCleanup(shutil.rmtree, root, True)
+        path = os.path.join(root, ".claude", "skills", "orchestration", "SKILL.md")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("---\nname: orchestration\n---\n\n%s\n" % body)
+        return root
+
+    def test_each_loaded_body_counts_in_its_own_checkout(self):
+        import _compaction_record
+        sid = "twochk01"
+        _hook_state.clear_compaction_keys(sid)
+        project, worktree, unread = (self.checkout(body) for body in ("project copy", "worktree copy", "never read"))
+        for root in (project, worktree):
+            digest = _compaction_record.skill_file_digest("orchestration", root)
+            _hook_state.mark_skill_in_context(sid, "orchestration", digest=digest)
+        self.assertTrue(_hook_state.skill_in_context(sid, "orchestration", root=project))
+        self.assertTrue(_hook_state.skill_in_context(sid, "orchestration", root=worktree))
+        self.assertFalse(_hook_state.skill_in_context(sid, "orchestration", root=unread))
+
+
 class ReattachTest(unittest.TestCase):
     """A session whose compaction cleared every marker; the client re-attached `orchestration` whole after the
     clear when `whole`, else not at all. The ladder read is armed so only the skill decides."""

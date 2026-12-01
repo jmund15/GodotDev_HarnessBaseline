@@ -45,6 +45,12 @@ def launcher_of(argv):
 
 
 class PlanFallback(unittest.TestCase):
+    def setUp(self):
+        # Stubbed boundary: the fixture's launchers are synthetic, so none is on disk; every plan here counts as launchable.
+        stub = patch.object(sf.model_registry, 'missing_launcher', lambda name, data=None: None)
+        stub.start()
+        self.addCleanup(stub.stop)
+
     def plan(self, job):
         with contextlib.redirect_stderr(io.StringIO()):
             return sf.plan_job(dict(job), DATA, TMP, False)

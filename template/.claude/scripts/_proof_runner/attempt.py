@@ -336,6 +336,9 @@ def _case_receipts(path, descriptors, output, file_status):
         cid, selector = case["caseId"], case["selector"]
         selector = selector.get('type') if isinstance(selector, dict) else selector
         seen = []
+        # A case that prints puts its output between `name (id) ... ` and its verdict, which then lands on a later
+        # line of its own; `open_case` is the case whose verdict line is still to come.
+        open_case = None
         for line in (output or "").splitlines():
             stripped = line.strip()
             status = None
@@ -347,9 +350,17 @@ def _case_receipts(path, descriptors, output, file_status):
                 failed_case = re.fullmatch(r'(FAIL|ERROR): \w+ \(([^)]+)\)', stripped)
                 if failed_case and (failed_case[2] == cid or failed_case[2].endswith('.' + cid)):
                     status = 'fail'
-                match = re.fullmatch(r"\w+ \(([^)]+)\) \.\.\. (ok|FAIL|ERROR|skipped.*)", stripped)
-                if match and (match[1] == cid or match[1].endswith("." + cid)):
-                    status = "pass" if match[2] == "ok" else "uncovered" if match[2].startswith("skipped") else "fail"
+                verdict = re.compile(r"ok|FAIL|ERROR|skipped.*")
+                started = re.fullmatch(r"\w+ \(([^)]+)\) \.\.\. ?(.*)", stripped)
+                if started:
+                    name, rest = started[1], started[2]
+                    open_case = None if verdict.fullmatch(rest) else name
+                elif open_case and verdict.fullmatch(stripped):
+                    name, rest, open_case = open_case, stripped, None
+                else:
+                    name = rest = None
+                if name and verdict.fullmatch(rest) and (name == cid or name.endswith("." + cid)):
+                    status = "pass" if rest == "ok" else "uncovered" if rest.startswith("skipped") else "fail"
             elif selector == "case-result":
                 try:
                     record = json.loads(stripped)
@@ -474,8 +485,8 @@ def proof_env(temp_root, timeout, root=None, reuse_cases=None, *, pytest_lane=Fa
         env[_STAMP_INDEX_ENV] = os.environ["GIT_INDEX_FILE"]
     env.setdefault("HARNESS_PROVIDER_GUARD_LOG", os.path.join(temp_root, "workflow_provider_guard.jsonl"))
     env.setdefault("HARNESS_USAGE_SAMPLES", os.path.join(temp_root, "usage_samples.jsonl"))
-    live_capacity = os.environ.get("PROVIDER_CAPACITY_CACHE") or os.path.join(
-        root or REPO_ROOT, ".claude", ".cache", "provider_capacity.json")
+    live_capacity = os.environ.get("PROVIDER_CAPACITY_CACHE") or os.path.expanduser(
+        "~/.claude/.cache/provider_capacity.json")
     env["PROVIDER_CAPACITY_CACHE"] = os.path.join(temp_root, "provider_capacity.json")
     try:
         shutil.copyfile(live_capacity, env["PROVIDER_CAPACITY_CACHE"])

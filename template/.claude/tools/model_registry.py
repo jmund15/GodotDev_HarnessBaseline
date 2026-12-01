@@ -1622,6 +1622,15 @@ def route_of(name, data=None):
     return (cfg.get("planOf") if isinstance(cfg, dict) else None) or name
 
 
+def missing_launcher(name, data=None):
+    """Plan `name`'s registered launcher when that script is not on disk, else None. A plan whose launcher is
+    absent cannot run a job on this machine, whatever its quota reads."""
+    launcher = (transport_meta(name, data) or {}).get("launcher")
+    if launcher and not (_THIS_FILE.parents[2] / launcher).is_file():
+        return launcher
+    return None
+
+
 def _plan_live(name, data):
     cfg = (data.get("transports") or {}).get(name)
     return isinstance(cfg, dict) and (cfg.get("status") or {}).get("state") != "unavailable"

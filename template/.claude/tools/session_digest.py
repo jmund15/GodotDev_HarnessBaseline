@@ -319,15 +319,23 @@ def merge_recovered_prompts(user_messages: list[dict], recovered: list[dict]) ->
     merged = [dict(row) for row in user_messages]
     by_index = {row.get("index"): row for row in merged}
     seen = {(row.get("index"), row.get("content")) for row in merged}
-    typed = {(row.get("timestamp"), " ".join(str(row.get("content") or "").split())) for row in merged}
+
+    def after_label(text):
+        return text.split(" ", 1)[1].strip() if " " in text else ""
+
+    # A typed command and its expansion share one timestamp; arguments recovered from the expansion
+    # repeat the typed row and are not a second owner message.
+    typed_at = {}
+    for row in merged:
+        content = row.get("content") or ""
+        if not row.get("recovered") and row.get("timestamp") and content.startswith("/") and after_label(content):
+            typed_at.setdefault(row["timestamp"], set()).add(after_label(content))
     for row in recovered:
         key = (row["index"], row.get("content"))
         if key in seen:
             continue
-        if row.get("recovered") == "command_arguments" and row.get("timestamp") and \
-                (row.get("timestamp"), " ".join(str(row.get("content") or "").split())) in typed:
-            continue  # the expansion line of a command the builder already kept as typed
-
+        if row.get("recovered") == "command_arguments" and after_label(row.get("content") or "") in typed_at.get(row.get("timestamp"), ()):
+            continue
         existing = by_index.get(row["index"])
         if existing is None:
             added = dict(row)

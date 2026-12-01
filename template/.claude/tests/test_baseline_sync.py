@@ -3817,6 +3817,35 @@ def test_a_red_pull_names_each_red_proof_once_by_file_name() -> None:
         assert code == 1 and line.rsplit(": ", 1)[-1].split(", ") == ["test_alpha.py", "test_beta.py"], out.getvalue()
 
 
+def test_a_pull_too_wide_for_one_command_line_proves_every_path_in_one_run() -> None:
+    """Split runs would run a proof bound to paths in two runs twice; the paths go in one `@file` argument instead,
+    which the real runner's parser expands."""
+    engine = _load_engine()
+    with _fixture() as path:
+        scripts = path / ".claude" / "scripts"
+        _write(scripts / "harness_tests.py",
+               b"import json, pathlib, subprocess, sys\n"
+               b"line = subprocess.list2cmdline([sys.executable, __file__] + sys.argv[1:])\n"
+               b"args = sys.argv[2:]\n"
+               b"if len(args) == 1 and args[0].startswith('@'):\n"
+               b"    args = pathlib.Path(args[0][1:]).read_text(encoding='utf-8').splitlines()\n"
+               b"with open(pathlib.Path(__file__).with_name('calls.jsonl'), 'a') as fh:\n"
+               b"    fh.write(json.dumps({'paths': args, 'line': len(line)}) + '\\n')\n")
+        paths = [".claude/tools/%s/pulled_%04d.py" % ("deep" * 20, i) for i in range(800)]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = engine._prove_pulled(path, paths)
+        calls = [json.loads(l) for l in (scripts / "calls.jsonl").read_text().splitlines()]
+        assert code == 0 and "proofs: green for 800" in out.getvalue(), out.getvalue()
+        assert len(calls) == 1 and calls[0]["line"] < 32767, [c["line"] for c in calls]
+        assert calls[0]["paths"] == paths
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from _proof_runner import catalog
+    with tempfile.TemporaryDirectory() as tmp:
+        listed = Path(tmp) / "paths.txt"
+        listed.write_text("\n".join(paths[:3]) + "\n", encoding="utf-8")
+        assert catalog.build_parser(tmp).parse_args(["--for", "@" + str(listed)]).for_paths == paths[:3]
+
+
 HELPER = ".claude/hooks/_helper.py"
 USER = ".claude/tools/user.py"
 HELPER_OLD, HELPER_NEW = b"def old():\n    return 1\n", b"def old():\n    return 1\n\n\ndef newer():\n    return 2\n"
@@ -5876,6 +5905,7 @@ def main() -> int:
         test_an_upstream_tool_needing_a_name_only_a_conflicting_helper_defines_is_never_written_alone,
         test_merge_and_resolve_are_retired_and_name_the_pull_that_replaces_them,
         test_a_red_pull_names_each_red_proof_once_by_file_name,
+        test_a_pull_too_wide_for_one_command_line_proves_every_path_in_one_run,
         test_bare_pull_with_nothing_unsettled_writes_every_row_as_before,
         test_engine_phase_writes_nothing_while_a_row_cannot_settle_and_the_rerun_lands_it_all,
         test_pull_reports_a_local_caller_of_a_removed_module_attribute,

@@ -14,6 +14,7 @@ through all three consumers, so a projection change that is not written here fai
 | queued_prompt (mid-turn) | text | text | text |
 | meta | drop | drop | drop |
 | meta ARGUMENTS | label goal | drop | drop |
+| meta ARGUMENTS of a typed command | drop | drop | drop |
 | sidechain | drop | drop | drop |
 | injection-prefixed | drop | text | text |
 | envelope-only | drop | drop | drop |

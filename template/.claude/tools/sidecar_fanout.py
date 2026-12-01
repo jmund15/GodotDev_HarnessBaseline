@@ -513,6 +513,21 @@ def jobs_measurement(path):
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+def run_declarations(path):
+    """The run-level args a jobs file declares for the native Workflow call: `probe: true` and a `measurement`. The
+    metrics collector reads them from the call's own args, never from the jobs file it names."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            spec = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    declared = {"probe": True} if isinstance(spec, dict) and spec.get("probe") is True else {}
+    measurement = jobs_measurement(path)
+    if measurement:
+        declared["measurement"] = measurement
+    return declared
+
+
 def job_lanes(jobs):
     """[(name, [label, ...])] in lane order for jobs `parse_jobs` flattened from `chains`, else None."""
     lanes = {}
@@ -805,10 +820,16 @@ def job_on(job, plan, data):
 
 def job_routes(job, data):
     """(route text, plans): the transports of the rows a job lists, joined, and the union of their plans, deduped in
-    listed order, less the job's `excludePlans`. Raises where a listed row does not resolve or every plan is excluded."""
+    listed order, less the job's `excludePlans` and any plan whose registered launcher is not on disk. Raises where a
+    listed row does not resolve, no plan's launcher is on disk, or every plan is excluded."""
     transports = list(dict.fromkeys(model_registry.resolve(alias, data)["transport"]
                                     for alias, _effort in listed_rows(job)))
     plans = list(dict.fromkeys(plan for t in transports for plan in model_registry.plans_of(t, data)))
+    absent = {plan: launcher for plan in plans if (launcher := model_registry.missing_launcher(plan, data))}
+    if plans and len(absent) == len(plans):
+        raise JobError(f"job {job.get('label')}: no launcher for {', '.join(transports)} is on disk "
+                       f"({', '.join(sorted(set(absent.values())))}). List a row whose plan's launcher exists.")
+    plans = [plan for plan in plans if plan not in absent]
     excluded = job.get("excludePlans") or []
     kept = [plan for plan in plans if plan not in excluded]
     if plans and not kept:
@@ -2603,6 +2624,9 @@ def run_jobs(planned, max_parallel, out_dir, fallbacks=None, lanes=None, after_s
                  # The watcher times an attempt by this stamp, so it is set once here: `save_inventory`
                  # rewrites this same document, and the file's mtime moves with each rewrite.
                  "writtenAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                 # A probe's sidecar records are benchmark runs: the metrics collector reads this flag.
+                 **({"probe": True} if _LAUNCH.get("jobs") and run_declarations(_LAUNCH["jobs"]).get("probe")
+                    else {}),
                  # Absolute: the inventory's readers (the Stop hook, the watcher) run from other cwds.
                  # `workdir` lets the close tell a job writing in a worktree from one writing in its checkout;
                  # `startHead` is the commit it was cut from, the base of the changes the job made.
@@ -3632,7 +3656,7 @@ def clear_handoff(out_dir):
             pass
 
 
-def hand_off(routed, jobs, lanes, session, shared_context, out_dir, data, write):
+def hand_off(routed, jobs, lanes, session, shared_context, out_dir, data, write, declared=None):
     """Print each job's routing, and (when `write`) the three out-dir files for the native subset. Returns the
     native labels. The remainder file `sidecar.jobs.json` is written only while sidecar jobs remain; each of its
     jobs a placement moved off `session` carries `excludePlans: [session]`, so the driver's own planning cannot pick
@@ -3661,15 +3685,16 @@ def hand_off(routed, jobs, lanes, session, shared_context, out_dir, data, write)
             write_json(Path(out_dir) / NATIVE_JOBS,
                        fanout_document(native, spill, lambda j: {"excludePlans": [session]}))
         if rest:
-            write_json(Path(out_dir) / SIDECAR_JOBS, fanout_document(
-                rest, spill, lambda j: {"excludePlans": [session]} if j.get("label") in moved else {}))
+            write_json(Path(out_dir) / SIDECAR_JOBS, dict(fanout_document(
+                rest, spill, lambda j: {"excludePlans": [session]} if j.get("label") in moved else {}),
+                **(declared or {})))
         if waiting:
             write_json(Path(out_dir) / RESUME_FILE, fanout_document(waiting, spill))
     if native:
         script = "dispatch_chains.js" if any("_lane" in job for job in native) else "dispatch.js"
         # Absolute paths: the session pastes this call from wherever it runs, which is not this checkout's cwd.
         call = {"scriptPath": _posix((ROOT / "workflows" / script).resolve()),
-                "args": {"jobsFile": _posix((Path(out_dir) / NATIVE_ARGS).resolve())}}
+                "args": dict({"jobsFile": _posix((Path(out_dir) / NATIVE_ARGS).resolve())}, **(declared or {}))}
         print(f"NATIVE {len(native)} on {session}" + ("" if write else " (dry run: nothing written)")
               + f": Workflow({json.dumps(call)})", flush=True)
         print(WORKFLOW_ALONE, flush=True)
@@ -4340,11 +4365,23 @@ def detach_driver(argv, jobs, out_dir, claim=None, log_path=None, rest_file=None
         proc = subprocess.Popen(child, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
                                 cwd=os.getcwd(), close_fds=True, **detach_options(env))
     _LAUNCH["driver"] = (proc, began)
+    arm = (" A session watcher of yours is armed; it wakes you when each job ends." if _session_watcher_armed() else
+           f" Arm the session watcher {ARM_CALL}: {ARM_COMMAND}. Started any other way "
+           f"(foreground, &, nohup, disown) it never wakes you and blocks a correct arm.")
     print(f"fan-out detached: driver pid {proc.pid}; its summary goes to {_posix(log)}, and each job still "
-          f"writes {_posix(out_dir)}/<label>.md. Arm the session watcher {ARM_CALL}: "
-          f"{ARM_COMMAND}. Started any other way "
-          f"(foreground, &, nohup, disown) it never wakes you and blocks a correct arm.")
+          f"writes {_posix(out_dir)}/<label>.md.{arm}")
     return 0
+
+
+def _session_watcher_armed():
+    """True when the calling session (`CLAUDE_CODE_SESSION_ID`) has a live session watcher; an unreadable state is
+    False, so the caller is told to arm."""
+    import _hook_state
+    import watch_records
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not session:
+        return False
+    return watch_records.session_watcher_live(_hook_state.read_json_salvage(_hook_state.state_path(session)) or {})
 
 
 # Admission is a local check (gates, a capacity read), so the bound is seconds; a slow model cannot hold it.
@@ -4845,7 +4882,8 @@ def _main(argv):
             except JobError as err:
                 print(str(err), file=sys.stderr)
                 return 2
-            handed = set(hand_off(routed, jobs, lanes, session, shared_context, out_dir, data, not args.dry_run))
+            handed = set(hand_off(routed, jobs, lanes, session, shared_context, out_dir, data, not args.dry_run,
+                                  run_declarations(args.jobs)))
             if handed and args.review:
                 print("then, once the Workflow call and every sidecar seat have ended, consolidate the panel "
                       "(replace <transcriptDir> with the transcriptDir the Workflow result returned): "

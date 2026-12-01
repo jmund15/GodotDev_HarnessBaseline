@@ -1643,6 +1643,7 @@ sc_check_launch_memory() {
     mem_rc=${PIPESTATUS[0]}
     said="$(cat "$lastf" 2>/dev/null)"
     rm -f "$lastf"
+    [ -z "$said" ] || SC_ADMIT_WAITED=1
     case $mem_rc in
       0) return 0 ;;
       124) sc_die 12 "REFUSED memory headroom for ${SC_LABEL:-sidecar}: wait bound ${SC_TIMEOUT}s reached; ${said:-no reading emitted}" ;;
@@ -1692,7 +1693,7 @@ sc_check_quota_fit() {
     [ $fit_rc -eq 4 ] && sc_die 10 "[sidecar] REFUSING $SC_MODEL: $said"
     wait="${said%% *}"
     printf 'WAIT quota window: %s, resets in %ss\n' "${said#* }" "$wait" >&2
-    if [ "$_sc_fit_row" = 0 ]; then sc_journal waiting-quota "message=${said#* }"; _sc_fit_row=1; fi
+    if [ "$_sc_fit_row" = 0 ]; then sc_journal waiting-quota "message=${said#* }"; _sc_fit_row=1; SC_ADMIT_WAITED=1; fi
     if [ -n "${SC_TIMEOUT:-}" ] && [ $(( $(date +%s) - started + 1 )) -gt "$SC_TIMEOUT" ]; then
       sc_die 10 "[sidecar] REFUSING $SC_MODEL: wait bound ${SC_TIMEOUT}s reached; ${said#* }"
     fi
@@ -1701,10 +1702,12 @@ sc_check_quota_fit() {
   done
 }
 
-# Once per launch, before any process starts: memory admission, then the quota-window fit.
+# Once per launch, before any process starts: memory admission, then the quota-window fit. A launch that waited
+# journals `started` again once admitted, which ends its wait row's run for status and the watcher.
 sc_admit_launch() {
   sc_check_launch_memory
   sc_check_quota_fit
+  if [ "${SC_ADMIT_WAITED:-0}" = 1 ]; then sc_journal_started "$$"; fi
 }
 
 # ------------------------------------------------------- duplicate launch guard

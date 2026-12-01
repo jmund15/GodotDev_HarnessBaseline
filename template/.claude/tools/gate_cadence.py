@@ -8,8 +8,8 @@
     `requires` regexes or a `declared` {arg, glob, decl, admit} rule, optional `hint` the deny prints as the narrow
     form to write instead), read through `hooks/_wide_runs.py` by `hooks/_dispatch_checks.py` and
     `hooks/wide_test_guard.py`.
-  - `reach` ({name, paths: [glob], cmd}), `reach_exempt` (globs) and `reach_fallback` (the full form): the table
-    `tools/reach_run.py` runs a slice from.
+  - `reach` ({name, paths: [glob], cmd, optional readers: [glob] naming the tracked files that may read another by its
+    path}), `reach_exempt` (globs) and `reach_fallback` (the full form): the table `tools/reach_run.py` runs a slice from.
   - `main` ({command: argv list, retry_exits: [int], outputs: [path]}): the gate `scripts/main_check.py` runs on the
     default branch after a land (absent: the project runs none). Exit 0 passes, exit 1 fails and names each failed
     test as a `FAILED_TEST=<id>` stdout line, an exit in `retry_exits` is rerun once, any other exit is no verdict,
@@ -118,7 +118,7 @@ def _reach_errors(value) -> list:
         if not isinstance(row, dict):
             errors.append("%s is not an object" % where)
             continue
-        unknown = sorted(set(row) - {"name", "paths", "cmd"})
+        unknown = sorted(set(row) - {"name", "paths", "readers", "cmd"})
         if unknown:
             errors.append("%s has unknown keys %s" % (where, ", ".join(unknown)))
         for field in ("name", "cmd"):
@@ -127,6 +127,10 @@ def _reach_errors(value) -> list:
         paths = row.get("paths")
         if not isinstance(paths, list) or not paths or not all(isinstance(g, str) and g.strip() for g in paths):
             errors.append("%s.paths is not a non-empty list of globs" % where)
+        readers = row.get("readers")
+        if "readers" in row and (not isinstance(readers, list) or not readers
+                                 or not all(isinstance(g, str) and g.strip() for g in readers)):
+            errors.append("%s.readers is not a non-empty list of globs" % where)
     exempt = value.get("reach_exempt", [])
     if not isinstance(exempt, list) or not all(isinstance(g, str) and g.strip() for g in exempt):
         errors.append("reach_exempt is not a list of globs")

@@ -5,7 +5,8 @@
 Blocks, each judged on the resolved target and never on the command's wording:
 - Recursive/forced deletes and directory removal (rm -r/-rf, del /s, rd /s, rmdir /s, PowerShell Remove-Item
   -Recurse and its aliases) and drive format commands. Allowed: a target that is a regenerable cache inside the
-  project, a `.agents`, `bin` or `obj` folder of the project or a worktree where git sees no tracked or unignored
+  project, a `.agents`, `bin` or `obj` folder of the project or a worktree, or an `adaptation.json` `regenerable_ignored`
+  output of a linked worktree, where git sees no tracked or unignored
   file under the target (`_is_ignored_output`), a path below the system temp directory (any repository in it
   included, never the protected checkout or a worktree registered to it) or below `~/.claude/plugins/cache/` holding no git repository, this session's own
   `.claude/scratch/<session id>` output, a pushed regenerable clone, a scratch folder (the project's or a registered
@@ -55,8 +56,9 @@ if _HOOKS_DIR not in sys.path:
 from _shell_lex import (OPAQUE_WRAPPERS, POWERSHELLS, SHELLS, PowerShellText, base, cmd_switches, command_index,  # noqa: E402
                         command_words, executable_spans, executable_text, lex, options, ps_param, simples, walk)
 from _delete_rule import (ANY_SESSION_ID, _NOT_A_WORKTREE, _UNSAFE_PATH_CHARS, empty_leftover,  # noqa: E402
-                          holds_only_ignored_output, is_regenerable_clone, is_plant_exhaust, is_proof_plant, is_retired_worktree,
-                          names_ignored_output, project_data, regenerable_segments, worktree_unstored)
+                          holds_only_ignored_output, holds_only_listed_output, is_regenerable_clone,
+                          is_plant_exhaust, is_proof_plant, is_retired_worktree, names_ignored_output,
+                          project_data, project_patterns, regenerable_segments, worktree_unstored)
 from _own_worktree import session_created_worktree  # noqa: E402
 import _git_commit  # noqa: E402
 if _git_commit.lex is None:
@@ -561,13 +563,16 @@ def _checkout_rel_parts(path: str) -> list[str] | None:
 
 def _is_ignored_output(path: str, transcript_path: str | None) -> bool:
     """`path` (absolute, normalized) is, or lies in, a `bin`, `obj` or `.agents` folder of this project or one of its
-    worktrees that git observes as ignored output (`holds_only_ignored_output`), holding no repository and no live
-    peer's working directory, reached through no link."""
+    worktrees, or an output a linked worktree holds that `adaptation.json` `regenerable_ignored` lists, that git
+    observes as ignored output (`holds_only_ignored_output`, `holds_only_listed_output`), holding no repository and no
+    live peer's working directory, reached through no link. The list names what a retired worktree may discard; in the
+    main checkout the same names can be live state (a dev backend's data, a secrets file)."""
     split = _checkout_split(path)
     if split is None:
         return False
     root, parts = split
-    if not names_ignored_output(parts):
+    patterns = project_patterns(Path(_project_root())) if root != _norm(_project_root()) else ()
+    if not names_ignored_output(parts) and not patterns:
         return False
     real_root = os.path.realpath(root)
     if os.path.normcase(os.path.realpath(path)) != os.path.normcase(os.path.join(real_root, *parts)):
@@ -578,7 +583,8 @@ def _is_ignored_output(path: str, transcript_path: str | None) -> bool:
     for i in range(len(parts) - 1):  # a submodule or clone holds its own ignore rules and index: git in `root` is blind there
         if os.path.exists(os.path.join(root, *parts[:i + 1], ".git")):
             repo, inside = os.path.join(root, *parts[:i + 1]), parts[i + 1:]
-    return holds_only_ignored_output(Path(repo), inside)
+    return (holds_only_ignored_output(Path(repo), inside)
+            or (repo == root and holds_only_listed_output(Path(root), parts, patterns)))
 
 
 _GIT_WALK_CAP = 20000

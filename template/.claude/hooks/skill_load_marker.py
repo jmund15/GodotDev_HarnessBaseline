@@ -207,10 +207,17 @@ def read_skill_name(payload):
                             and start == 1 and total > 0 and count >= total)
     if bounded and not covered:
         return ""
-    parts = os.path.normpath(str(tool_input.get("file_path") or "")).replace("\\", "/").split("/")
+    parts = _skill_path_parts(payload)
+    return parts[-2] if parts else ""
+
+
+def _skill_path_parts(payload):
+    """The Read's path split on `/` when it is `<root>/.claude/skills/<name>/SKILL.md`, else None."""
+    path = str((payload.get("tool_input") or {}).get("file_path") or "")
+    parts = os.path.normpath(path).replace("\\", "/").split("/")
     if len(parts) >= 4 and parts[-4:-2] == [".claude", "skills"] and parts[-1] == "SKILL.md":
-        return parts[-2]
-    return ""
+        return parts
+    return None
 
 
 def ladder_note():

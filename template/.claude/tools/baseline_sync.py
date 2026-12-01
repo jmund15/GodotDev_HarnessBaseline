@@ -3636,6 +3636,27 @@ def _proof_results(paths: list[str], returncode: int, output: str) -> dict[str, 
     return {relpath: "red" if relpath in named else "green" for relpath in paths}
 
 
+# Windows' CreateProcess refuses a command line past 32767 characters; the headroom covers the quoting
+# `subprocess.list2cmdline` adds.
+_COMMAND_LINE_BUDGET = 30000
+
+
+def _run_for(runner: Path, root: Path, paths: list[str]) -> subprocess.CompletedProcess:
+    """`harness_tests.py --for` over `paths` in one run. Paths too long for one command line go in an `@file` the
+    runner's parser expands, because split runs would run a proof bound to paths in two of them twice."""
+    head = [sys.executable, str(runner), "--for"]
+    run = lambda args: subprocess.run(head + args, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                      text=True, errors="replace")
+    if len(subprocess.list2cmdline(head + paths)) <= _COMMAND_LINE_BUDGET:
+        return run(paths)
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8", newline="\n") as fh:
+        fh.write("\n".join(paths) + "\n")
+    try:
+        return run(["@" + fh.name])
+    finally:
+        os.unlink(fh.name)
+
+
 def _prove_pulled(root: Path, paths: list[str], pin: str | None = None) -> int:
     """Run the proofs bound to the paths a pull wrote or retired; name each red one and the command that reruns it.
     A retired path is absent, and the runner binds it to the proofs that import or run it. The pulled files stay
@@ -3646,8 +3667,7 @@ def _prove_pulled(root: Path, paths: list[str], pin: str | None = None) -> int:
         return 0
     if _pull_proof:
         _pull_proof.write(root, {relpath: "pending" for relpath in paths}, pin)
-    result = subprocess.run([sys.executable, str(runner), "--for", *paths], cwd=root,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    result = _run_for(runner, root, paths)
     if _pull_proof:
         _pull_proof.write(root, _proof_results(paths, result.returncode, result.stdout), pin)
     if result.returncode == 0:

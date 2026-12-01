@@ -843,6 +843,33 @@ def test_an_output_inside_a_linked_worktree_is_judged_by_that_checkouts_git(outp
     assert bash("rm -rf .claude/worktrees/w1/lib/bin", outputs_plant).denied
 
 
+def test_an_output_the_project_lists_goes_from_a_worktree_where_git_ignores_it(outputs_plant):
+    """`adaptation.json` `regenerable_ignored` names the outputs a retired worktree may discard; in a linked worktree,
+    one git ignores and holds no work under goes like a built-in cache. In the main checkout the same names can be
+    live state (a dev backend's data, a secrets file), so they stay denied there."""
+    write(outputs_plant, ".claude/skills/project_subsystems/adaptation.json",
+          json.dumps({"regenerable_ignored": ["test-results", "logs/*.jsonl"]}))
+    with open(outputs_plant / ".git" / "info" / "exclude", "a", encoding="utf-8", newline="\n") as fh:
+        fh.write("test-results/\n")
+    git(outputs_plant, "worktree", "add", "-q", "--detach", ".claude/worktrees/w2")
+    wt = outputs_plant / ".claude" / "worktrees" / "w2"
+    for checkout in (outputs_plant, wt):
+        write(checkout, "test-results/run-1/trace.zip", "x\n")
+        write(checkout, "test-results-old/keep.txt", "x\n")
+        write(checkout, "logs/keep.jsonl", "x\n")
+    for command in (".claude/worktrees/w2/test-results", ".claude/worktrees/w2/test-results/run-1"):
+        command = "rm -rf " + command
+        got = bash(command, outputs_plant)
+        assert got.kind == "allow", (command, got.reason)
+    for command in ("rm -rf test-results",           # listed, but in the main checkout
+                    "rm -rf test-results-old",       # not listed
+                    "rm -rf logs/keep.jsonl",        # listed, but git does not ignore it
+                    "rm -rf test-results/..",
+                    "rm -rf .claude/worktrees/w2/test-results-old",
+                    "rm -rf .claude/worktrees/w2/logs/keep.jsonl"):
+        assert bash(command, outputs_plant).denied, command
+
+
 @pytest.mark.parametrize("command", ["rm -rf ~/peer", "rm -rf $HOME/peer", "rm -rf %USERPROFILE%/peer",
                                      "rm -rf peer*/x"])
 def test_cache_expansion_token_under_a_temp_cwd(plant, command):

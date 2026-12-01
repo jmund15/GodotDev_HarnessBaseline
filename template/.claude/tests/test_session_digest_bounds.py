@@ -421,6 +421,41 @@ class CommandArgumentRecoveryTests(unittest.TestCase):
         merged = digest.merge_recovered_prompts(base, recovered)
         self.assertEqual(len(merged), 2)
 
+    def test_merge_drops_arguments_recovered_from_the_typed_commands_own_body(self):
+        # Live shape (session 9b57a299, 11-28 18:07): the typed command row and its isMeta expansion share
+        # one timestamp; the expansion's ARGUMENTS came back as a second, mislabeled owner message.
+        base = [{'index': 22, 'timestamp': '2026-11-28T18:07:26.878Z',
+                 'content': '/session_digest "All job ratings are done ... then surr fix them...."'}]
+        recovered = [{'index': 23, 'timestamp': '2026-11-28T18:07:26.878Z', 'recovered': 'command_arguments',
+                      'issuer': 'owner', 'content': '/clear "All job ratings are done ... then surr fix them...."'}]
+        merged = digest.merge_recovered_prompts(base, recovered)
+        self.assertEqual([m['index'] for m in merged], [22])
+
+    def test_merge_keeps_recovered_arguments_no_typed_row_at_that_time_holds(self):
+        base = [{'index': 22, 'timestamp': '2026-11-28T18:07:26.878Z', 'content': '/session_digest "first"'}]
+        recovered = [{'index': 23, 'timestamp': '2026-11-28T18:07:26.878Z', 'recovered': 'command_arguments',
+                      'content': '/clear "second"'},
+                     {'index': 40, 'timestamp': '2026-11-28T18:09:00.000Z', 'recovered': 'command_arguments',
+                      'content': '/clear "first"'}]
+        merged = digest.merge_recovered_prompts(base, recovered)
+        self.assertEqual([m['index'] for m in merged], [22, 23, 40])
+
+    def test_merge_keeps_recovered_arguments_when_the_typed_rows_at_that_time_carry_none(self):
+        # Plain typed text has no arguments; an empty match must not drop a recovered owner argument.
+        base = [{'index': 1, 'timestamp': '2026-09-14T13:01:00Z', 'content': 'Drive the directive to completion.'},
+                {'index': 5, 'timestamp': '2026-09-14T13:01:00Z', 'content': 'Continue'}]
+        recovered = [{'index': 3, 'timestamp': '2026-09-14T13:01:00Z', 'recovered': 'command_arguments',
+                      'content': '(command) ship the filter'}]
+        merged = digest.merge_recovered_prompts(base, recovered)
+        self.assertEqual(sorted(m['index'] for m in merged), [1, 3, 5])
+
+    def test_merge_drops_repeated_arguments_whatever_label_the_expansion_carried(self):
+        # meta_arguments labels an expansion with no command name `(command)`; its arguments still repeat the typed row.
+        base = [{'index': 22, 'timestamp': '2026-11-28T18:07:26.878Z', 'content': '/session_digest "first"'}]
+        recovered = [{'index': 23, 'timestamp': '2026-11-28T18:07:26.878Z', 'recovered': 'command_arguments',
+                      'content': '(command) "first"'}]
+        merged = digest.merge_recovered_prompts(base, recovered)
+        self.assertEqual([m['index'] for m in merged], [22])
     def test_merge_skips_the_expansion_copy_of_a_typed_command(self):
         """A typed `/cmd args` prompt and its expansion line carry the same text and timestamp on adjacent lines:
         the recovered copy is the same owner message, not a second one."""

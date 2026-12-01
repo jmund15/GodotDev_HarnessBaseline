@@ -101,7 +101,7 @@ FIXTURE = [
     (None, LIVE["ask_user_question_call"]),
     ("answer via toolUseResult", LIVE["answer_via_toolUseResult"]),
     ("command with args", LIVE["command_with_args"]),
-    ("meta ARGUMENTS", LIVE["meta_arguments_companion"]),
+    ("meta ARGUMENTS of a typed command", LIVE["meta_arguments_companion"]),
     ("compact summary", LIVE["compact_summary"]),
     ("compact summary", LIVE["compact_summary_session_id_variant"]),
     ("empty-args command", LIVE["empty_args_command"]),

@@ -1222,7 +1222,7 @@ def pending_detail(session_dir, with_sidecar=True, diagnostics=None, sidecar=Non
                            else collect_session_sidecar(session_dir, diagnostics, priced=False))
             archived, ignored = load_record_ledger(diagnostics)
             sidecar_debt = [r for r in sidecar_all
-                            if r.get('run') not in ignored
+                            if r.get('run') not in ignored and not r.get('instrument')
                             and (r.get('run'), r.get('label')) not in archived
                             and f"{r.get('run')}:{r.get('label')}" not in verdicts]
         except Exception as exc:
@@ -1291,7 +1291,8 @@ def _unarchived_sidecar_rows(session_dir, diagnostics=None, collected=None):
     archived, ignored = load_record_ledger(diagnostics)
     return [dict(r, effort=_norm_effort(r.get('effort') or '?'))
             for r in (collected if collected is not None else collect_session_sidecar(session_dir, diagnostics))
-            if r.get('run') not in ignored and (r.get('run'), r.get('label')) not in archived]
+            if r.get('run') not in ignored and not r.get('instrument')
+            and (r.get('run'), r.get('label')) not in archived]
 
 
 def _write_verdicts(entries):
@@ -2678,8 +2679,9 @@ def _sidecar_record_launches(session):
     return launches
 
 
-def _inventory_job(out_dir, parent, path):
-    """The `{label, launchId}` job a fan-out inventory of this parent session lists for `path`, else {}."""
+def _inventory_entry(out_dir, parent, path):
+    """(inventory, job): the fan-out inventory of this parent session that lists `path`, and its `{label,
+    launchId}` job; ({}, {}) when none does."""
     for inventory in sorted(glob.glob(os.path.join(glob.escape(out_dir), 'fanout-*.inventory.json'))):
         data = _read_json_object(inventory)
         if not data or data.get('parentSessionId') != parent:
@@ -2687,8 +2689,22 @@ def _inventory_job(out_dir, parent, path):
         for job in data.get('jobs') or []:
             if isinstance(job, dict) and isinstance(job.get('recordPath'), str) \
                     and _same_file(job['recordPath'], path):
-                return job
-    return {}
+                return data, job
+    return {}, {}
+
+
+def _inventory_job(out_dir, parent, path):
+    """The `{label, launchId}` job a fan-out inventory of this parent session lists for `path`, else {}."""
+    return _inventory_entry(out_dir, parent, path)[1]
+
+
+def _mark_probe(row, out_dir, parent, path):
+    """`row` marked `instrument` when the fan-out that launched it declared `probe` (its jobs file's run-level
+    flag, which `sidecar_fanout.py` writes on the inventory): a sidecar probe is a benchmark run, as a Workflow
+    call declaring `args.probe` is."""
+    if row is not None and _inventory_entry(out_dir, parent, path)[0].get('probe') is True:
+        row['instrument'] = True
+    return row
 
 
 def _pid_stamps(path):
@@ -2754,7 +2770,8 @@ def collect_session_sidecar(session, diagnostics=None, priced=True):
                                   f'exit {code}, record never written')
                 continue
             if present and state in ('DONE', 'DIED'):
-                row = _bodyless_sidecar_row(path, launched_at, expected_parent, claims)
+                row = _mark_probe(_bodyless_sidecar_row(path, launched_at, expected_parent, claims),
+                                  os.path.dirname(path), expected_parent, path)
                 if row:
                     rows.append(row)
                 continue
@@ -2768,6 +2785,7 @@ def collect_session_sidecar(session, diagnostics=None, priced=True):
             continue
         # The fan-out's inventory holds the effort fields its record lacks (`sidecar_fanout._inventory_job`).
         row.update(_effort_fields(_inventory_job(os.path.dirname(path), expected_parent, path)))
+        _mark_probe(row, os.path.dirname(path), expected_parent, path)
         recorded_at = _iso_instant(row.get('timestamp'))
         if launched_at and (
                 not recorded_at

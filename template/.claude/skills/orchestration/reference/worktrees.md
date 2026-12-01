@@ -6,11 +6,13 @@ reach:
 ---
 # Worktrees and runtime-test lanes
 
-Injected when a jobs file runs two or more runtime-test jobs or sets a `workdir`; applies before running runtime-test lanes concurrently, before a job runs in another checkout (`isolation: "worktree"` or a sidecar `workdir`), and before retiring a worktree (`orchestration` §2 and §7 index it).
+Injected when a jobs file runs two or more runtime-test jobs or sets a `workdir`. Read before dispatching a job whose runs take machine slots while other slot work runs, before a job runs in another checkout (`isolation: "worktree"` or a sidecar `workdir`), or before retiring a worktree (`orchestration` §2 and §7 point here).
 
 ## Runtime-slot rule
 
 Local work admission across these lanes follows `rules/harness_tooling.md` §Machine work slots.
+
+A job other than a `gate` job cannot wait out a pool another run holds, even its dispatcher's own whole-machine run. Its take waits one bounded call, then exits 2 naming the run it owes (`rules/harness_tooling.md` §Machine work slots). No wake reaches a sidecar or Workflow job to retry it (`guards/common.md`). While such a run holds the pool, dispatch a slot-bound job only for the work it can finish without a slot, or hold it until the pool frees.
 
 Concurrent runtime-test lanes never exceed the runtime slot count their test harness reports. Read that harness's reported count or configured default before dispatch, not another checkout's capacity. Serialize excess lanes, or bar runtime tests for the chain dispatch through `sharedSingleFlight`; queued lanes spend wall time without running tests.
 

@@ -55,7 +55,7 @@ Run independent work together when it cuts elapsed time without hiding integrati
 
 At every dispatch decision and after each measured run, map everything open in the session's work (plan slices, review findings, failing proofs, files to change, the session's own gates and renders, the drive's remaining items and owner rulings, and each requirement §10 judged unmet, which no step list schedules) to jobs by write set and dependency, and state the map. A priority order orders launches; it never by itself holds an independent item back. Items with disjoint write sets and no shared seam may run as concurrent jobs, up to the transport's concurrency limit (§5b's one-native-job rule; the fan-out's sidecar limits are `reference/sidecar_dispatch.md`'s), in worktrees (§7) when they share a checkout. Items sharing a file or a seam serialize, and coupled items merge into one job only within §11's context bound. Set the job count by §11's complete-task cost.
 
-Concurrent runtime-test lanes never exceed the runtime slot count their test harness reports (`reference/worktrees.md`).
+Before dispatching a job whose runs take machine slots (runtime tests, renders) while other slot work runs, read the runtime-slot rule in [`reference/worktrees.md`](reference/worktrees.md).
 
 ### Sizing the width
 
