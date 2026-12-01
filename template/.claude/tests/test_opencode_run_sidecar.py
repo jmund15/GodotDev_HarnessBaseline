@@ -10,6 +10,7 @@ Every spawned case spends nothing.
 `OPENCODE_CLI_LIVE=1` adds the live cases (`LiveSeat`), which call the genuine CLI against a Zen free model named
 by the registry alias in `OPENCODE_CLI_LIVE_MODEL`.
 """
+import inspect
 import json
 import os
 import re
@@ -45,13 +46,9 @@ GRID_DENY = ("Task,Agent,Workflow,mcp__ai-worker__read_files,mcp__obsidian,mcp__
 WRITE_TOOLS = f"Read,Glob,Grep,Edit,Write,Bash,TodoWrite,{SEARCH_TOOL}"
 DENY_ALL = {"*": "deny", "**": "deny"}
 
-STUB = r'''#!/usr/bin/env python3
-import json, os, pathlib, re, sys, time
-args = sys.argv[1:]
-state_path = pathlib.Path(os.environ["TEST_CLI_STATE"])
-log = pathlib.Path(os.environ["TEST_CLI_LOG"])
-
 def rules_from(config):
+    """The `debug agent` rules the CLI answers for a config. The spawned `STUB` runs this same source, so the
+    in-process gate cases and the stub answer one shape (the live launch proves the real answer against it)."""
     agents = config.get("agent") or {}
     permission = (next(iter(agents.values()), None) or {}).get("permission") or {}
     rules = [{"permission": "*", "action": "allow", "pattern": "*"}]
@@ -62,7 +59,9 @@ def rules_from(config):
             rules += [{"permission": name, "action": act, "pattern": pat} for pat, act in value.items()]
     return rules
 
-def offered(rules):
+
+def offered_tools(rules):
+    """The `tools` map the CLI answers beside `rules`: a tool is offered unless its last matching rule denies `*`."""
     tools = {}
     for tool in ("bash", "read", "glob", "grep", "task", "webfetch", "websearch", "todowrite", "skill", "apply_patch"):
         perm = "edit" if tool == "apply_patch" else tool
@@ -70,6 +69,14 @@ def offered(rules):
         tools[tool] = not (hit and hit[-1]["pattern"] == "*" and hit[-1]["action"] == "deny")
     return tools
 
+
+STUB = r'''#!/usr/bin/env python3
+import json, os, pathlib, re, sys, time
+args = sys.argv[1:]
+state_path = pathlib.Path(os.environ["TEST_CLI_STATE"])
+log = pathlib.Path(os.environ["TEST_CLI_LOG"])
+
+#GATE#
 config = json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT") or "{}")
 if args[:3] == ["models", "opencode", "--verbose"]:
     if os.environ.get("TEST_CLI_LOCK_CATALOG"):
@@ -92,7 +99,7 @@ if args[:2] == ["debug", "agent"]:
         print("Agent %s not found" % args[2])
         sys.exit(1)
     rules = rules_from(config)
-    tools = offered(rules)
+    tools = offered_tools(rules)
     if os.environ.get("TEST_CLI_DROP_TOOL"):
         tools["bash"] = False
     print(json.dumps({"name": args[2], "mode": "primary", "permission": rules, "tools": tools}))
@@ -184,6 +191,7 @@ if os.environ.get("TEST_CLI_OUTSIDE"):
     event({"type": "tool", "tool": "write", "state": {"status": "completed", "input": {"filePath": "inside.txt"}}})
 event({"type": "text", "messageID": "msg_1", "text": answer})
 '''
+STUB = STUB.replace("#GATE#\n", inspect.getsource(rules_from) + "\n" + inspect.getsource(offered_tools) + "\n")
 
 
 def native(path):
@@ -217,29 +225,6 @@ def resolve(kind, tools="", base=None):
 
 def profiles_table():
     return json.loads((ROOT / ".claude/guards/tool_profiles.json").read_text(encoding="utf-8"))["kinds"]
-
-
-def rules_from(config):
-    """The `debug agent` rules the CLI answers for a config: the stub's own inverse, so a planted probe
-    answer has the shape a live one does (the live launch proves the real answer against this gate)."""
-    agents = config.get("agent") or {}
-    permission = (next(iter(agents.values()), None) or {}).get("permission") or {}
-    rules = [{"permission": "*", "action": "allow", "pattern": "*"}]
-    for name, value in permission.items():
-        if isinstance(value, str):
-            rules.append({"permission": name, "action": value, "pattern": "*"})
-        else:
-            rules += [{"permission": name, "action": act, "pattern": pat} for pat, act in value.items()]
-    return rules
-
-
-def offered_tools(rules):
-    tools = {}
-    for tool in ("bash", "read", "glob", "grep", "task", "webfetch", "websearch", "todowrite", "skill", "apply_patch"):
-        perm = "edit" if tool == "apply_patch" else tool
-        hit = [r for r in rules if r["permission"] in ("*", perm)]
-        tools[tool] = not (hit and hit[-1]["pattern"] == "*" and hit[-1]["action"] == "deny")
-    return tools
 
 
 def export_for(message, files, *, model="test-free-cli", agent="sidecar-readonly", compaction=None, reminder=False):

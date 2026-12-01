@@ -61,9 +61,11 @@ STOPWORDS = {
 
 
 def file_line_pattern(source_ext):
-    """path/to/File.ext:123 for a doc extension or a configured code extension."""
+    """path/to/File.ext:123 for a doc extension or a configured code extension, with an optional
+    `<sha>:` pin naming the file at that commit. Groups: (sha or '', path, line)."""
     exts = sorted({e.lstrip('.') for e in DOC_EXT + tuple(source_ext)}, key=len, reverse=True)
-    return re.compile(r'`?([\w./\\-]+\.(?:' + '|'.join(re.escape(e) for e in exts) + r')):(\d+)`?')
+    return re.compile(r'`?(?:([0-9a-f]{7,40}):)?([\w./\\-]+\.(?:' + '|'.join(re.escape(e) for e in exts)
+                      + r')):(\d+)`?')
 
 
 def is_symbol_shaped(name: str, stopwords=STOPWORDS) -> bool:
@@ -78,6 +80,10 @@ def is_symbol_shaped(name: str, stopwords=STOPWORDS) -> bool:
 
 KINDS = ('symbol', 'fileline', 'path', 'command', 'flag')
 DEFAULT_KINDS = ('symbol', 'fileline')
+
+# `<sha>:<repo-relative path>` names the file as it stood at that commit (reference/evidence_contract.md).
+# It is not a working-tree path, so it resolves through git, never `os.path.exists`.
+COMMIT_PIN = re.compile(r'^([0-9a-f]{7,40}):(.+)$')
 STATUSES = ('found', 'missing', 'unparseable')
 PATH_EXT = DOC_EXT + ('.jsonl', '.sh', '.ps1', '.yaml', '.yml', '.txt')
 TOOL_EXT = ('.py', '.js', '.sh', '.ps1')
@@ -187,13 +193,36 @@ class Resolver:
         hits = self.by_base.get(norm.split('/')[-1], [])
         return hits[0] if hits else None
 
+    def commit_pin_status(self, sha: str, path: str) -> str:
+        """`found` when `path` exists at commit `sha` (`git cat-file -e <sha>:./<path>`), else `missing`. The
+        path is handed as `./` so git resolves it from the repo root even when the harness root sits below the
+        git toplevel (rules/harness_tooling.md nested-root rule)."""
+        return 'missing' if self.commit_pin_lines(sha, path) is None else 'found'
+
+    def commit_pin_lines(self, sha: str, path: str):
+        """The line count of `path` at commit `sha`, or None when git holds no such blob there."""
+        if path.startswith('/'):
+            return None
+        try:
+            done = subprocess.run(['git', '-C', self.repo, 'cat-file', '-p', '%s:./%s' % (sha, path)],
+                                  capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return done.stdout.count(b'\n') + (1 if done.stdout and not done.stdout.endswith(b'\n') else 0) \
+            if done.returncode == 0 else None
+
     def resolve_path(self, token: str, doc: str | None = None):
-        """Explicit relative paths use the citing doc; bare repo paths keep root resolution."""
+        """Explicit relative paths use the citing doc; bare repo paths keep root resolution. A commit-pinned
+        `<sha>:<path>` resolves at that commit through git."""
         norm = token.replace('\\', '/')
         relative = self.relative_target(norm, doc)
         if relative:
             status, _target = relative
             return status, 'path outside the repo' if status == 'unparseable' else ''
+        pin = COMMIT_PIN.match(norm)
+        if pin:
+            status = self.commit_pin_status(pin.group(1), pin.group(2))
+            return status, '' if status == 'found' else 'no such file at %s' % pin.group(1)
         if norm.startswith('~'):
             return 'unparseable', 'path outside the repo (~)'
         if os.path.isabs(norm) or re.match(r'^[A-Za-z]:/', norm):
@@ -301,10 +330,19 @@ def collect(text: str, kinds, rs: Resolver, doc: str | None = None):
 
     text = WIKILINK.sub('', text)
 
-    cited_files = {p.replace('\\', '/').split('/')[-1] for p, _ in rs.file_line.findall(text)}
-    for path, line in rs.file_line.findall(text):
-        cite = f'{path}:{line}'
+    cited_files = {p.replace('\\', '/').split('/')[-1] for _, p, _ in rs.file_line.findall(text)}
+    for sha, path, line in rs.file_line.findall(text):
+        cite = f'{sha}:{path}:{line}' if sha else f'{path}:{line}'
         if ('fileline', cite) in seen:
+            continue
+        if sha:
+            total = rs.commit_pin_lines(sha, path.replace('\\', '/'))
+            if total is None:
+                add('fileline', cite, 'missing', f'no such file at {sha}')
+            elif int(line) > total:
+                add('fileline', cite, 'missing', f'file has only {total} lines at {sha}')
+            else:
+                add('fileline', cite, 'found')
             continue
         relative = rs.relative_target(path.replace('\\', '/'), doc)
         if relative and relative[0] == 'unparseable':

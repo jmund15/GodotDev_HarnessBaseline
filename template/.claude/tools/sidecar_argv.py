@@ -272,6 +272,19 @@ def literal_launcher_body(tokens, index):
     return None
 
 
+_LAUNCHER_NAME = re.compile(r"(?:sidecar_fanout\.py|_sidecar\.sh|lens_briefs\.py)$", re.IGNORECASE)
+
+
+def names_launcher(segment):
+    """True when a shell-walk `segment`, or a body it runs (`bash -c`, `eval`, a substitution), has a word naming a
+    launcher. Callers hold a `_shell_lex` segment, so `_shell_lex` is already importable."""
+    from _shell_lex import bodies, walk
+    if any(_LAUNCHER_NAME.search(word.value) for word in segment.words):
+        return True
+    return any(_LAUNCHER_NAME.search(word.value) for kind, body in bodies(segment)
+               for _kind, _text, segments, _depth in walk(body, kind) for seg in segments for word in seg.words)
+
+
 def launcher_invocations(command, cwd=None):
     """[Invocation(kind, script, path, args)] for each executed segment that runs a launcher.
     kind is 'sidecar' or 'fanout', script the lowercase basename, path the invoked token as

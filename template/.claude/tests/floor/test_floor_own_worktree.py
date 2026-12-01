@@ -1,8 +1,8 @@
 """Ownership of a live worktree, proven from the transcript (`_own_worktree.session_created_worktree`): the
 discards and `reset --hard` a session may make in a worktree it created, and the recursive deletes of a worktree,
 where ownership lets a worktree's ignored files and stored edits go (v1's rule, kept by the port: b2 G5). Rows of
-the game project's `test_git_guardrails_checkout_own_worktree.py` (MaddManager's
-copy is a subset) and of `test_pattern_enforcer_own_worktree.py`, the delete half of the same ownership proof
+the game project's `test_git_guardrails_checkout_own_worktree.py` (the second
+consumer's copy is a subset) and of `test_pattern_enforcer_own_worktree.py`, the delete half of the same ownership proof
 (it imports `dangerous_shell_guard` as `pe`; it is not on T1's file list, but its cases are floor cases, R1).
 
 `ROW` below is that live transcript row, captured from a session that ran `git worktree add`, inline.
@@ -414,7 +414,7 @@ LAUNCHERS = ("bash -c", "bash -lc", "bash -o errexit -c", "bash -O extglob -c", 
 
 
 def test_shell_launcher_discards_cannot_borrow_ownership(own):
-    """MaddManager's deny rows: an owned-worktree discard inside a shell launcher does not borrow the worktree's
+    """The second consumer's deny rows: an owned-worktree discard inside a shell launcher does not borrow the worktree's
     ownership (the game project allowed the non-sudo forms; drop-list D-LB)."""
     own.dirty(own.wt)
     body = 'git -C "%s" checkout -- .gitignore' % own.wt.as_posix()
@@ -860,7 +860,7 @@ def test_creation_named_only_in_prose_stays_denied(own):
 
 
 def test_scratch_output_goes_with_any_pushed_worktree_but_not_a_loose_file_or_a_session_folder(own):
-    """MaddManager's form (`7b8e6e66`): a job's output folder goes; a loose file directly in scratch is evidence
+    """The second consumer's form (`7b8e6e66`): a job's output folder goes; a loose file directly in scratch is evidence
     (the game project allowed a loose file; drop-list D-LS, kept by the owner 2026-11-23)."""
     delete = "rm -rf .claude/worktrees/mine"
     (own.wt / "notes/evidence.txt").unlink()

@@ -21,9 +21,9 @@ def test_main_background_run_has_no_started_line(tmp_path, monkeypatch):
     monkeypatch.setenv('HARNESS_HOOK_STATE_DIR', str(tmp_path))
     monkeypatch.setenv('CLAUDE_CODE_ENTRYPOINT', 'cli')
     # main's own script, named absolutely: a run from a worktree is routed and carries its route line, which is
-    # not the started line this case is about. The name is the router's own entrypoint, and the path is assembled
+    # not the started line this case is about. The name is one of the router's own long entrypoints, and the path is assembled
     # as the router assembles it, so this pure proof cites no gate layer's script.
-    gate_name = 'regression_gate'
+    gate_name = min(router.ENTRYPOINTS & router.LONG_RUNS)
     gate = (Path(main_checkout_root(str(HOOKS.parents[1]))) / '.claude' / 'scripts' / (gate_name + '.ps1')).as_posix()
     payload = {'tool_name': 'Bash', 'session_id': 'main', 'tool_input': {'command': 'pwsh -File ' + gate}}
     changed, notes = router.route(payload)

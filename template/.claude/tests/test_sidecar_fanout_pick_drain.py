@@ -13,6 +13,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -134,6 +135,12 @@ def job(label="j", **extra):
     return dict({"label": label, "alias": ALIAS, "effort": "high", "kind": KIND, "promptFile": PROMPT}, **extra)
 
 
+def said(err, *tokens):
+    """Whether one stderr line carries every token (a plan, a window, a percent): the values the pick line
+    decides, never its sentence."""
+    return any(set(tokens) <= set(re.findall(r"[\w.-]+%?", line)) for line in err.splitlines())
+
+
 def run_pick(plans, readings, load=None, jobspec=None, rest=None):
     """(plan or the JobError text, stderr) of one `pick_plan` over planted readings."""
     err = io.StringIO()
@@ -198,20 +205,19 @@ def rest_lists_only_plans_that_hold_the_job():
 def the_pick_line_prints_the_jobs_draw_against_the_windows_room():
     plant(PA, PB)
     _, err = run_pick([PA, PB], {PA: reading(PA, 96), PB: reading(PB, 3)})
-    return ("[fanout] j: plan %s" % PB in err and "5h 97% left" in err
-            and "this job takes about %.0f%%" % DRAIN in err)
+    return said(err, PB, "5h", "97%", "%.0f%%" % DRAIN)
 
 
 def the_pick_line_says_when_the_draw_is_the_default():
     plant(PA, PB, history=False)
     _, err = run_pick([PA, PB], {PA: reading(PA, 20), PB: reading(PB, 30)})
-    return ("this job takes about %.0f%% (a default, not measured)" % pb.JOB_DRAIN_PCT in err)
+    return said(err, "%.0f%%" % pb.JOB_DRAIN_PCT, "default")
 
 
 def a_one_plan_route_with_room_launches_on_it():
     plant(PA)
     got, err = run_pick([PA], {PA: reading(PA, 20)})
-    return got == PA and "this job takes about" in err
+    return got == PA and said(err, PA, "%.0f%%" % DRAIN)
 
 
 def a_one_plan_route_with_an_unreadable_reading_keeps_the_launchers_gate():
@@ -851,7 +857,7 @@ def a_plan_does_not_hold_a_job_when_any_window_cannot_though_another_has_fewer_p
 def the_pick_line_names_the_window_whose_room_and_draw_it_prints():
     plant(PB)
     _, err = run_pick([PB], {PB: reading(PB, 4, seven=28)})
-    return "5h 96% left" in err and "this job takes about %.0f%%" % DRAIN in err
+    return said(err, PB, "5h", "96%", "%.0f%%" % DRAIN)
 
 
 def a_plan_whose_summed_forecast_fits_is_still_paced_and_the_observed_draw_holds_the_fifth_job():

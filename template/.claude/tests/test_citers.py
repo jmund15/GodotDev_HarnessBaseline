@@ -86,6 +86,9 @@ TRACER = {
     ".claude/rules/r.md": "# R\n\nThe step is owned by `commands/alpha.md` and nowhere else.\n",
     ".claude/rules/b.md": "# B\n\nThe file .claude/commands/alpha.md is the one owner of this rule.\n",
     ".claude/rules/unrelated.md": "# U\n\nNothing here cites that command by any path.\n",
+    ".claude/rules/line.md": "# L\n\nThe order is stated at `.claude/commands/alpha.md:3`.\n",
+    ".claude/rules/range.md": "# G\n\nThe gate rule sits at .claude/commands/alpha.md:3-4 today.\n",
+    ".claude/rules/other_line.md": "# O\n\nA different file, `.claude/commands/alphabet.md:3`, is not that command.\n",
 }
 
 
@@ -103,6 +106,10 @@ def tracer_checks():
           by_path.get(".claude/rules/r.md", {}).get("kind") == "backtick-path", citers)
     check("a bare path is a bare-path citer", by_path.get(".claude/rules/b.md", {}).get("kind") == "bare-path", citers)
     check("a file that never cites the surface is not a citer", ".claude/rules/unrelated.md" not in by_path, citers)
+    check("a `path:N` cite is a citer: a rename leaves it pointing nowhere",
+          by_path.get(".claude/rules/line.md", {}).get("kind") == "backtick-path"
+          and by_path.get(".claude/rules/range.md", {}).get("kind") == "bare-path", citers)
+    check("a `path:N` cite of a different file is not a citer", ".claude/rules/other_line.md" not in by_path, citers)
     check("the surface's own file is not its citer", ".claude/commands/alpha.md" not in by_path, citers)
     duties = [d["sentence"] for d in (data or {}).get("duties", [])]
     check("duties are the surface's normative sentences at HEAD",

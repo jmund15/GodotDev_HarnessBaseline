@@ -9,6 +9,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from _platform_skip import skip_proof
+
 HERE = Path(__file__).resolve().parent
 HOOKS = HERE.parent / "hooks"
 sys.path.insert(0, str(HOOKS))
@@ -37,8 +39,7 @@ def same(a, b):
 
 def main():
     if os.name != "nt":
-        print("SKIP: Windows-only spelling proof")
-        return 0
+        skip_proof(Path(__file__).name, "Windows-only spelling proof")
     results = []
     root = Path(tempfile.mkdtemp(prefix="x3s2_boundary_")).resolve()
     (root / "plans").mkdir()

@@ -53,13 +53,13 @@ import _git_run
 import _shell_lex
 import _shell_walk
 import foreground_wait_guard
-from _gate_code import dependencies as _gate_dependencies
+from _gate_code import ENTRYPOINTS as _GATE_ENTRYPOINTS, dependencies as _gate_dependencies
 from _hook_state import fire_once_since_compaction
 from _prompt_provenance import in_delegate
 
 MAIN = Path(__file__).resolve().parents[2]
 BACKGROUND_TIMEOUT_MS = 7200000  # the Bash tool's ceiling for a background call (the number watch_records.ARM_CALL tells callers)
-ENTRYPOINTS = frozenset(('run_test_suite', 'verify', 'regression_gate', 'run_integration_batched'))
+ENTRYPOINTS = frozenset(_GATE_ENTRYPOINTS)
 RUNNERS = ENTRYPOINTS | {'engine_run'}
 LONG_RUNS = frozenset(('verify', 'run_integration_batched', 'regression_gate'))
 SCRIPTS = '.claude/scripts/'  # the directory a routed entrypoint's script path lives in

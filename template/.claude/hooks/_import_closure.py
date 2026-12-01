@@ -38,8 +38,8 @@ def module_imports(source):
 
 
 def imports(source_file):
-    """`module_imports` of the file at `source_file`."""
-    return module_imports(Path(source_file).read_text(encoding="utf-8"))
+    """`module_imports` of the file at `source_file`; an undecodable byte reads as U+FFFD."""
+    return module_imports(Path(source_file).read_text(encoding="utf-8", errors="replace"))
 
 
 def module_file(claude, parts):
@@ -54,16 +54,24 @@ def module_file(claude, parts):
     return None
 
 
-def closure(entries, claude=CLAUDE, omit=()):
-    """The `.claude`-relative POSIX paths of `entries` and everything they import, sorted."""
+def closure(entries, claude=CLAUDE, omit=(), skip_unreadable=False):
+    """The `.claude`-relative POSIX paths of `entries` and everything they import, sorted. An entry that cannot be read
+    raises `OSError`, or with `skip_unreadable` is left out and the walk goes on; a file that does not parse raises
+    `SyntaxError`."""
     claude, found, todo = Path(claude), set(), [Path(claude) / entry for entry in entries]
     while todo:
         path = todo.pop()
         rel = path.relative_to(claude).as_posix()
         if rel in found:
             continue
+        try:
+            names = imports(path)
+        except OSError:
+            if not skip_unreadable:
+                raise
+            continue
         found.add(rel)
-        for name in imports(path):
+        for name in names:
             target = module_file(claude, name.split("."))
             if target and target.name not in omit:
                 todo.append(target)

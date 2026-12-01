@@ -32,8 +32,9 @@ ADVISE — scope: `find` is blind to .gitignore and sweeps `.claude/worktrees/` 
 narrowing path operand scopes the walk, or when cwd is inside a nested checkout
 (`.claude/worktrees/<checkout>/` or `.claude/.cache/<name>-worktrees/<checkout>/`).
 
-Both advisory axes find the scan in the shell walk's resolved words (`_tree_scans`), so a quoted spelling (`f""ind`)
-runs the same walk; heredoc data neither triggers advice nor bounds a real scan.
+Both advisory axes read each scan from the shell walk (`_tree_scans`): its verb, its own argument words and the
+commands its pipeline runs, so a quoted spelling (`f""ind`) runs the same walk, heredoc data neither triggers advice
+nor bounds a real scan, and a word in another command never bounds, scopes or narrows this one.
 Advisories are full on the first fire per axis and one line afterwards, re-armed by a compaction
 (`_hook_state.fire_once_since_compaction`). The deny is emitted as `permissionDecision: deny`
 through `pre_bash_dispatch.py`. Any internal error exits 0 silent.
@@ -42,12 +43,11 @@ through `pre_bash_dispatch.py`. Any internal error exits 0 silent.
 import json
 import os
 import re
-import shlex
 import sys
+from collections import namedtuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _claude_scope import in_nested_checkout
-from _command_text import executable_text
 from _shell_lex import OPAQUE_WRAPPERS, XARGS_VALUES, base, command_index, options, walk  # noqa: E402
 from _hook_state import fire_once_since_compaction
 
@@ -222,9 +222,16 @@ DENY_REASON = (
 # Advisories
 # ---------------------------------------------------------------------------------------------
 
+PIPES = ("|", "|&")
+# One scan the command runs: its verb, its own argument words, whether a pipe feeds it (never through `xargs`, which
+# appends operands), and the word lists of the commands its output is piped through, in order.
+Scan = namedtuple("Scan", "verb args piped_in downstream")
+
+
 def _scan_verb(tokens):
-    """The tree-walking scan one command's words run (`rg`, `find`, `ls -R`/`--recursive`, `dir /s`), through its
-    wrappers and `xargs`, or None. `ls` recurses on an uppercase R; `-r` reverses the sort."""
+    """(verb, argument words, through `xargs`) of the tree-walking scan one command's words run (`rg`, `find`,
+    `ls -R`/`--recursive`, `dir /s`), through its wrappers and `xargs`, or None. `ls` recurses on an uppercase R;
+    `-r` reverses the sort."""
     tokens = tokens[command_index(tokens, through=_THROUGH):]
     while tokens and _image(tokens[0]).lower() == "time":
         tokens = tokens[1 + command_index(tokens[1:], through=_THROUGH):]
@@ -232,101 +239,111 @@ def _scan_verb(tokens):
         return None
     image, rest = _image(tokens[0]).lower(), tokens[1:]
     if image == "xargs":
-        return _scan_verb(_xargs_command(rest))
+        inner = _scan_verb(_xargs_command(rest))
+        return (inner[0], inner[1], True) if inner else None
     if image in ("rg", "find"):
-        return image
+        return image, rest, False
     if image == "ls" and any(re.match(r"-[a-zA-Z]*R", w) or w == "--recursive" for w in rest):
-        return "ls"
+        return "ls", rest, False
     if image == "dir" and any(w.lower() == "/s" for w in rest):
-        return "dir"
+        return "dir", rest, False
     return None
 
 
 def _tree_scans(command):
-    """The scan verbs (`_scan_verb`) every executed segment of `command`, and every body it runs, starts: read from the
-    resolved words (`_shell_lex.walk`), so a quoted spelling (`f""ind`) runs the same walk and heredoc data or a quoted
-    argument starts none."""
-    return [verb for _kind, _body, segments, _depth in walk(command or "") for seg in segments
-            for verb in (_scan_verb([w.value for w in seg.words]),) if verb]
+    """Every scan (`Scan`) an executed segment of `command`, or a body it runs, starts: read from the resolved words
+    and the pipeline operators of the shell walk (`_shell_lex.walk`), so a quoted spelling (`f""ind`) runs the same
+    walk, and heredoc data or a quoted argument starts none and bounds none."""
+    scans = []
+    for _kind, _body, segments, _depth in walk(command or ""):
+        words = [[w.value for w in seg.words] for seg in segments]
+        for k, seg in enumerate(segments):
+            found = _scan_verb(words[k])
+            if not found:
+                continue
+            verb, args, through_xargs = found
+            downstream, j = [], k
+            while segments[j].op in PIPES and j + 1 < len(segments):
+                j += 1
+                downstream.append(words[j])
+            piped_in = k > 0 and segments[k - 1].op in PIPES and not through_xargs
+            scans.append(Scan(verb, args, piped_in, downstream))
+    return scans
 
-# Any of these means the caller already bounded or reduced the output.
-BOUNDED = re.compile(
-    r"(?:\|\s*(?:head|tail|wc|uniq|sort\s+-u|Select-Object|measure))"
-    r"|(?:\s-[a-zA-Z]*(?:l|c|q)\b)"
-    r"|(?:--files-with-matches|--count|--quiet|--max-count|-m\s*\d|-m\d)"
-    r"|(?:\s-print0)"
-    r"|(?:head_limit)",
-    re.IGNORECASE,
-)
 
-# The caller already scoped the walk, or handed it to a gitignore-aware tool.
-SCOPED = re.compile(
-    r"--exclude-dir|--exclude|-prune|\s-path\s|git\s+grep|git\s+ls-files",
-    re.IGNORECASE,
-)
+# A scan's own option that bounds or reduces its output: a short bundle ending in l, c or q (`-l`, `-nc`), a count or
+# quiet long form, a match cap (`-m 5`, `-m5`, `--max-count`), `-print0`, or the Grep tool's `head_limit`.
+BOUND_FLAG = re.compile(r"-[a-z]*[lcq]|--files-with-matches.*|--count.*|--quiet.*|--max-count.*|-m\d+|-print0",
+                        re.IGNORECASE)
+# A command that reduces what a pipeline lands in context.
+REDUCERS = ("head", "tail", "wc", "uniq", "select-object")
+
+
+def _reduces(words):
+    words = words[command_index(words, through=_THROUGH):]
+    if not words:
+        return False
+    image = _image(words[0]).lower()
+    return image in REDUCERS or image.startswith("measure") or (image == "sort" and "-u" in words[1:])
+
+
+def _bounded(scan):
+    """True when the scan's own options bound its output, or a command its output is piped through reduces it."""
+    args = scan.args
+    return (any(BOUND_FLAG.fullmatch(word) or "head_limit" in word for word in args)
+            or any(word.lower() == "-m" and nxt.isdigit() for word, nxt in zip(args, args[1:]))
+            or any(_reduces(words) for words in scan.downstream))
+
 
 # Operands that name the whole tree rather than narrowing it.
 BROAD_OPERANDS = {".", "./", "/", "~", "~/", "$HOME", "$PWD", "*"}
 
-# Flags whose VALUE is a separate token, so the value is not a path operand.
+# rg's options as ripgrep reads them (`_shell_lex.options`), so a `-g`/`--glob`/`-t`/`--type`/`-T` value is not
+# read as a path operand.
+_RG = dict(
+    short_values="ABCdefgjmMrtT",
+    long_values=("regexp", "file", "glob", "iglob", "type", "type-not", "type-add", "type-clear",
+                 "max-count", "max-depth", "after-context", "before-context", "context", "context-separator",
+                 "encoding", "engine", "threads", "max-columns", "max-filesize", "replace", "sort", "sortr",
+                 "path-separator", "pre", "pre-glob", "ignore-file", "color", "colors", "hyperlink-format",
+                 "regex-size-limit", "dfa-size-limit", "field-match-separator", "field-context-separator",
+                 "generate"),
+    aliases={"regexp": "e", "file": "f", "glob": "g", "type": "t", "type-not": "T", "max-count": "m",
+             "max-depth": "d", "after-context": "A", "before-context": "B", "context": "C", "threads": "j",
+             "max-columns": "M", "replace": "r", "encoding": "E"})
+
+
+def _rg_paths(args):
+    """rg's path operands: every operand, minus the leading pattern unless `-e`/`--regexp` or `-f`/`--file`
+    supplied it."""
+    parsed = options(list(args), **_RG)
+    return parsed.operands if ("e" in parsed.values or "f" in parsed.values) else parsed.operands[1:]
+
+
+# `find`, `ls` and `dir` options whose value is a separate word, so the value is not a path operand.
 VALUE_FLAGS = {
-    "-e", "-f", "-m", "-d", "-A", "-B", "-C", "--include", "--exclude",
-    "--exclude-dir", "--max-count", "-name", "-iname", "-type", "-path", "-regex",
+    "-name", "-iname", "-type", "-path", "-ipath", "-wholename", "-regex", "-iregex",
+    "-maxdepth", "-mindepth", "-newer", "-size", "-mtime", "-mmin", "-user", "-group", "-perm",
 }
 
-SCAN_VERBS = ("grep", "rg", "find", "ls", "dir")
-PATH_FIRST_VERBS = ("find", "ls", "dir")
 
-# Bare operator tokens end the scan's own operand list.
-PIPELINE_OPERATORS = {"|", "||", "&&", "&", ";"}
-
-
-def _scan_paths(command: str):
-    """(verb, path operands) of the command's first scan verb, or (None, []).
-
-    Tokenize before splitting on operators: a quoted `\\|` in a pattern is one token."""
-    try:
-        tokens = shlex.split(command)
-    except ValueError:
-        return None, []
-
-    verb_index = None
-    for index, token in enumerate(tokens):
-        if os.path.basename(token) in SCAN_VERBS:
-            verb_index = index
-            break
-    if verb_index is None:
-        return None, []
-
-    operands = _operands_after(tokens, verb_index)
-    verb = os.path.basename(tokens[verb_index])
-    return verb, (operands if verb in PATH_FIRST_VERBS else operands[1:])
-
-
-def _operands_after(tokens, verb_index):
-    """Non-flag operands of the command word at `verb_index`, up to the next pipeline operator."""
+def _operands(args):
+    """The scan's non-flag argument words, skipping the value of each VALUE_FLAGS option."""
     operands, skip_next = [], False
-    for token in tokens[verb_index + 1:]:
-        if token in PIPELINE_OPERATORS:
-            break
-        # shlex glues a separator to the previous word (`'pat';`): that word is the list's last operand.
-        ends_list = token.endswith((";", "&&", "||")) and token not in PIPELINE_OPERATORS
-        token = token.rstrip(";&|") if ends_list else token
+    for word in args:
         if skip_next:
             skip_next = False
-        elif token.startswith("-"):
-            skip_next = token in VALUE_FLAGS
-        elif token:
-            operands.append(token)
-        if ends_list:
-            break
+        elif word.startswith("-"):
+            skip_next = word in VALUE_FLAGS
+        elif word:
+            operands.append(word)
     return operands
 
 
-def has_narrowing_path(command: str) -> bool:
-    """True when the scan names a path operand that bounds the walk to a subtree or to explicit files."""
-    _verb, paths = _scan_paths(command)
-    return any(path not in BROAD_OPERANDS for path in paths)
+def _paths(scan):
+    """The scan's path operands: an `rg`'s operands after its pattern (`-g`/`--glob`/`-t`/`--type` values are
+    options, not paths); every other verb's operands with each value-taking option's value skipped."""
+    return _rg_paths(scan.args) if scan.verb == "rg" else _operands(scan.args)
 
 
 # A named file: a stem that does not start with a dot, then an extension; no glob characters.
@@ -345,29 +362,26 @@ def _is_file_operand(path: str, cwd: str = "") -> bool:
     return bool(FILE_GLOB_OPERAND.match(base))
 
 
-def rg_walks_no_tree(command: str, cwd: str, scans) -> bool:
-    """True when every tree scan in `scans` (`_tree_scans`) is an `rg`, and each `rg` either reads a pipe (no path
-    operand, fed by `|`) or names only files and one-level file globs."""
-    if any(verb != "rg" for verb in scans):
-        return False
-    try:
-        tokens = shlex.split(command)
-    except ValueError:
-        return False
-    found = False
-    for index, token in enumerate(tokens):
-        if os.path.basename(token) != "rg":
-            continue
-        paths = _operands_after(tokens, index)[1:]
-        if paths:
-            if not all(_is_file_operand(p, cwd) for p in paths):
-                return False
-        else:
-            previous = tokens[index - 1] if index else ""
-            if not previous.endswith("|") or previous.endswith("||"):
-                return False
-        found = True
-    return found
+def _walks_tree(scan, cwd):
+    """False for an `rg` that reads a pipe (no path operand, fed by `|`) or names only files and one-level file
+    globs; True for every other scan."""
+    if scan.verb != "rg":
+        return True
+    paths = _paths(scan)
+    if paths:
+        return not all(_is_file_operand(p, cwd) for p in paths)
+    return not scan.piped_in
+
+
+# A `find` option that scopes the walk away from ignored trees.
+SCOPE_FLAG = re.compile(r"--exclude.*|-prune|-i?path", re.IGNORECASE)
+
+
+def _hands_to_git(command):
+    """True when the command runs `git grep` or `git ls-files`, a gitignore-aware listing, in any segment."""
+    return any(words[:1] == ["git"] and words[1:2] in (["grep"], ["ls-files"])
+               for _kind, _body, segments, _depth in walk(command or "")
+               for words in ([w.value for w in seg.words] for seg in segments))
 
 
 def in_worktree(cwd: str) -> bool:
@@ -399,21 +413,18 @@ ADVICE_SHORT = (
 
 
 def needs_bound(command: str, cwd: str = "") -> bool:
-    scans = _tree_scans(command)
-    if not scans:
-        return False
-    command = executable_text(command)
-    return not BOUNDED.search(command) and not rg_walks_no_tree(command, cwd, scans)
+    """True when a scan walks a tree with neither its own bounding option nor a reducer on its own pipeline."""
+    return any(_walks_tree(scan, cwd) and not _bounded(scan) for scan in _tree_scans(command))
 
 
 def needs_scope(command: str, cwd: str = "") -> bool:
-    """`find` walks a tree blind to .gitignore; `rg` and `git grep` honour it."""
-    if "find" not in _tree_scans(command):
+    """True when a `find` walks the whole tree, unscoped: `find` is blind to .gitignore; `rg` and `git grep` honour
+    it."""
+    finds = [scan for scan in _tree_scans(command) if scan.verb == "find"]
+    if not finds or in_worktree(cwd) or _hands_to_git(command):
         return False
-    command = executable_text(command)
-    if SCOPED.search(command) or has_narrowing_path(command) or in_worktree(cwd):
-        return False
-    return True
+    return any(not any(SCOPE_FLAG.fullmatch(word) for word in scan.args)
+               and all(path in BROAD_OPERANDS for path in _paths(scan)) for scan in finds)
 
 
 def main() -> None:

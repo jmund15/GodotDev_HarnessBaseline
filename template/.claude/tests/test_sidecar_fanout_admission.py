@@ -321,10 +321,6 @@ class HookAdmission(unittest.TestCase):
         self.assertNotEqual(got.get('permissionDecision'), 'deny')
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class WinnerWithNoReadableRoom(unittest.TestCase):
     """A plan can win with no readable room reading (a reopening or headroom-only row), so `place_job` built no
     load; admission still charges the winner and admits the job."""
@@ -335,3 +331,7 @@ class WinnerWithNoReadableRoom(unittest.TestCase):
                 patch.object(sf, 'plan_load', lambda data: {}), \
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertIsNone(sf.admission_refusal([job(plan=PAID)], DATA))
+
+
+if __name__ == '__main__':
+    unittest.main()

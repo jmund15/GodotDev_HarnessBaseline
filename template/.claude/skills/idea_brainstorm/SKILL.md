@@ -120,7 +120,7 @@ After all clusters are processed, find cross-cluster hybrids — ideas whose pow
 
 ### Step 5: Save the idea-bank doc
 
-Read [`idea_bank_doc.md`](reference/idea_bank_doc.md) at this step: it holds the step's procedure.
+The step's procedure is [`idea_bank_doc.md`](reference/idea_bank_doc.md), and its handoff gate and routing tables are [`handoff_and_routing.md`](reference/handoff_and_routing.md); both arrive with this skill's load.
 
 ### Step 6: Invoke `/update_roadmap`
 

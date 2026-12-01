@@ -110,6 +110,18 @@ class CheckoutRootTests(unittest.TestCase):
         self.assertEqual(_checkout_root.repo_arg(argv), self.linked.resolve())
         self.assertEqual(argv, ["guard.py", "--quiet"])
 
+    def test_call_root_or_env_prefers_the_calls_root_then_the_environment(self):
+        import os
+        from unittest import mock
+        import _checkout_root
+        (self.main / ".claude").mkdir(exist_ok=True)
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.plain)}):
+            self.assertEqual(Path(_checkout_root.call_root_or_env({"cwd": str(self.main)})), self.main)
+            for payload in ({}, {"cwd": ""}, None):
+                self.assertEqual(_checkout_root.call_root_or_env(payload), str(self.plain), payload)
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": ""}):
+            self.assertIsNone(_checkout_root.call_root_or_env({}))
+
     def test_repo_arg_is_none_without_the_flag(self):
         import _checkout_root
         argv = ["guard.py", "--quiet"]

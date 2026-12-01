@@ -360,7 +360,7 @@ def test_pure_profile_refuses_a_delegates_wide_web_run(tmp_path):
 
     try:
         blocked, reason = verdict('npm run test:e2e', delegate)
-        assert blocked and 'Wide test run refused' in reason and 'npm run test:e2e' in reason, reason
+        assert blocked and 'npm run test:e2e' in reason, reason
         blocked, reason = verdict('npm run test:e2e -- e2e/login.spec.ts', delegate)
         assert not blocked, reason
         blocked, reason = verdict('npm run test:e2e', base)

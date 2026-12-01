@@ -631,6 +631,16 @@ def case_runtime_files_share_the_redesign_population_but_records_do_not():
     assert _most_fixed(repo) == dict.fromkeys(runtime[1:], 2), _most_fixed(repo)
 
 
+def case_a_workflow_added_after_the_old_list_is_counted_as_runtime():
+    """The runtime set derives from the tracked `.github/workflows/*.yml`, not a hand list: a workflow added
+    after the list was written (main_check_full) gets its fixes counted like any other runtime path."""
+    path = ".github/workflows/main_check_full.yml"
+    repo = _repo()
+    _fixed_history(repo, {path: 2})
+    got = _fix_hist(repo, [path])[path]
+    assert got["count"] == 2, got
+
+
 def case_single_fix_files_are_never_listed():
     repo = _repo()
     _fixed_history(repo, {".claude/hooks/f%02d.py" % i: 1 for i in range(40)})

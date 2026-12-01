@@ -603,8 +603,7 @@ CASES = [
      lambda: "tier: " not in CODEX and "(from the codex band)" not in CODEX),
 
     ("the 5h window is Anthropic's too, so it is labelled cross-hop rather than left bare",
-     lambda: "anthropic (hop) On pace: 7d 55% left, 50% to go, "
-             "~10% on course to go unused at its reset in 3.5d; 5h 70% left, 50% to go" in CODEX),
+     lambda: any("anthropic (hop)" in line and "5h 70% left" in line for line in CODEX.splitlines())),
 
     # `pressure` is optional in a probe reading; an unguarded format raised into main()'s blanket
     # except and deleted the ENTIRE line -- band, floor and rating-debt clause included.

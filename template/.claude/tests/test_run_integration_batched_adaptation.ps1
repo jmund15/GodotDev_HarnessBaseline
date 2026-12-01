@@ -457,7 +457,7 @@ Write-Output ('KEPT=' + (Save-BatchManifest -Path '$keptMan' -Plan `$plan -Count
     } finally { Remove-Item -Recurse -Force $keptDir -ErrorAction SilentlyContinue }
     $cases += @{ label = "A6 manifest: a green run whose TRX is missing still records its wall and names the missing TRX ($out)"
                  ok = ($out -match 'KEPT=MANIFEST_UPDATED measured=0 total=1 walls=1 partial=Integration_B1:trx-missing') }
-    # A manifest with no batch_wall key still returns the MANIFEST_KEPT reason.
+    # A manifest with no batch_wall key still records the green batch's wall.
     $noWallDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ribnowall_" + [System.Guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Force -Path $noWallDir | Out-Null
     try {
@@ -603,19 +603,11 @@ $sb = Join-Path ([System.IO.Path]::GetTempPath()) ("ribsb_" + [System.Guid]::New
 try {
     $sbScripts = Join-Path $sb 'repo\.claude\scripts'
     New-Item -ItemType Directory -Force -Path $sbScripts | Out-Null
-    # The batcher derives its gate execution identity from the harness root, so the sandbox plants the code the
-    # harness root names (TreeDigest.ps1's one inventory, never retyped): a run whose identity is unknown refuses its
-    # own -RetryOnly, and a real checkout always holds this code. The stub below then replaces run_test_suite.ps1.
-    . (Join-Path $here '..\scripts\TreeDigest.ps1')
-    $srcClaude = (Resolve-Path (Join-Path $here '..')).Path
-    foreach ($rel in @(Get-GateCodeSet -Root $srcClaude -Repo (Split-Path $srcClaude -Parent))) {
-        $from = Join-Path $here ('..\' + ($rel -replace '/', '\'))
-        $to = Join-Path (Join-Path $sb 'repo\.claude') ($rel -replace '/', '\')
-        if (Test-Path -LiteralPath $from) {
-            New-Item -ItemType Directory -Force -Path (Split-Path $to -Parent) | Out-Null
-            Copy-Item -LiteralPath $from -Destination $to
-        }
-    }
+    # The batcher derives its gate execution identity from the harness root, so the sandbox plants the gate's code
+    # inventory: a run whose identity is unknown refuses its own -RetryOnly, and a real checkout always holds this
+    # code. The stub below then replaces run_test_suite.ps1.
+    . (Join-Path $here '_gate_fixture.ps1')
+    Copy-GateCodeSet -From (Join-Path $here '..') -To (Join-Path $sb 'repo\.claude')
     foreach ($seg in 'Alpha', 'Beta', 'Gamma', 'Delta') { New-Item -ItemType Directory -Force -Path (Join-Path $sb "repo\Tests\Integration\$seg") | Out-Null }
     # Target 60 s: Alpha 50 -> B1, Beta 40 -> B2, Gamma 30 -> B3, Delta 20 joins B2 (60). Plan order B1, B2, B3 is not
     # longest-first (B2 is the longest), so a width-1 run in plan order shows the batcher kept its order.

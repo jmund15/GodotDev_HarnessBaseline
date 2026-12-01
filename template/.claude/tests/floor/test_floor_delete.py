@@ -1,7 +1,7 @@
 """Recursive delete and drive format: every case of v1's five `test_dangerous_shell_guard_*` proofs as a row.
 
-Ported from the game project's origin/main and MaddManager main (the five files are byte-identical but for
-`rm_scope`, whose MaddManager copy holds a subset of these rows). Each row runs through `pre_bash_dispatch.decide`; the
+Ported from the game project's origin/main and the second consumer's main (the five files are byte-identical but for
+`rm_scope`, whose second-consumer copy holds a subset of these rows). Each row runs through `pre_bash_dispatch.decide`; the
 v1 "channel" rows that spawned the hook are in-process rows here, and `test_floor_entry.py` holds the one spawned
 case per entry point (T6).
 
@@ -363,9 +363,10 @@ def test_rm_scope_dangerous_denies_with_citation(plant, command):
     assert got.denied and "Shell Discipline" in got.reason
 
 
-def test_rm_scope_deny_names_the_retired_worktree_recipe(plant):
+def test_rm_scope_deny_names_the_next_step_where_no_check_runs(plant):
+    """A delete the floor sees no loss in denies where no consent check runs, and its next step is the dispatcher."""
     got = bash("rm -rf /important", plant)
-    assert got.denied and "worktrees.md" in got.reason
+    assert got.denied and "dispatcher" in got.reason
 
 
 @pytest.mark.parametrize("command,blocked", [
@@ -678,7 +679,7 @@ def test_a_registered_worktrees_scratch_goes_from_any_cwd(linked, monkeypatch, c
     ("rm -rf $UNSET/x", "not a literal path"),
     ("rm -rf .claude/scratch/*/x", "not a literal path"),
     ("rm -rf .claude/scratch/live_probe*.py", "not a literal path"),
-    ("rm -rf /elsewhere/data", "outside every exemption"),
+    ("rm -rf /elsewhere/data", "no repository holds"),
     ('for w in a b; do rm -rf ".claude/worktrees/$w"; done', "not a literal path"),
     ("sudo rm -rf .claude/worktrees/x", "cannot read this delete"),
 ])

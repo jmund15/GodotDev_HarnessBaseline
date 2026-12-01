@@ -45,7 +45,10 @@ DISPATCH = os.path.join(ROOT, ".claude", "hooks", "pre_bash_dispatch.py")
 GATE = "regression_gate"
 GATE_SCRIPT = GATE + ".ps1"
 NAMES = ("run_test_suite", "verify", GATE, "run_integration_batched")
-CLAMP_MS = 270000  # foreground_wait_guard.wait_clamp_ms() with no 1-hour cache: the proof plants no TTL
+sys.path.insert(0, os.path.join(ROOT, ".claude", "hooks"))
+# The clamp is SUBAGENT_WAIT_MS because the proof plants no 1-hour cache TTL.
+from foreground_wait_guard import SUBAGENT_WAIT_MS as CLAMP_MS  # noqa: E402
+from run_call_router import BACKGROUND_TIMEOUT_MS  # noqa: E402
 EXIT = '\necho "EXIT $?"'
 
 WT = plant_checkout(TMP, "wt-pr101", MAIN + "/.git/worktrees/wt-pr101")
@@ -219,7 +222,7 @@ def main():
     out = call("dotnet build", agent="agent-tool", agent_type="general-purpose", background=True, state="agent-bg",
                transcript=plant_agent_tool(TMP, "rcr00001", "agent-tool"))
     check("an Agent-tool subagent's backgrounded dotnet build stays in the background under the ceiling",
-          backgrounded(out) and timeout_of(out) == 7200000, out)
+          backgrounded(out) and timeout_of(out) == BACKGROUND_TIMEOUT_MS, out)
     out = call("pwsh -NoProfile -File .claude/scripts/verify.ps1 -Scope AI", agent="agent-tool",
                agent_type="general-purpose", transcript=plant_agent_tool(TMP, "rcr00001", "agent-tool"))
     ctx = out.get("additionalContext") or ""
@@ -251,7 +254,7 @@ def main():
              {"timeout": 600000})):
         out = call(cmd, **kw)
         check("%s runs in the background under the tool's ceiling timeout" % label,
-              backgrounded(out) and timeout_of(out) == 7200000, out)
+              backgrounded(out) and timeout_of(out) == BACKGROUND_TIMEOUT_MS, out)
     for label, cmd, kw in (
             ("a delegate's quick verify -SelfTest", "pwsh -NoProfile -File .claude/scripts/verify.ps1 -SelfTest", {}),
             ("a delegate's dotnet --info", "dotnet --info", {}),

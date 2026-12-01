@@ -206,6 +206,15 @@ def main():
                   scan("rg -n foo .claude/scripts/codex_proxy_sidecar.sh", env, session=SID + "-file") == ""))
     cases.append(("a scan of a one-level file glob is silent",
                   scan("rg -n foo .claude/hooks/*.py", env, session=SID + "-glob") == ""))
+    # rg's value-taking options select the search, not a path: their values are not operands.
+    for index, (label, command) in enumerate((
+            ("-g", "rg -g '*.py' -n foo .claude/tools/guard_text.py"),
+            ("--glob", "rg --glob '!*.md' -n foo .claude/tools/guard_text.py"),
+            ("-t", "rg -t py -n foo .claude/tools/guard_text.py"),
+            ("--type", "rg --type py -n foo .claude/tools/guard_text.py"),
+            ("-T", "rg -T md -n foo .claude/tools/guard_text.py"))):
+        cases.append(("a named-file scan with rg %s is silent" % label,
+                      scan(command, env, session="%s-rgopt%d" % (SID, index)) == ""))
     # Live misfire 2026-09-14: `python3 proof.py | rg 'FAIL'` reads stdin and walks no tree.
     cases.append(("rg reading a pipe is silent",
                   scan("python3 t.py 2>&1 | rg 'FAIL|cases pass'", env, session=SID + "-pipe") == ""))
@@ -272,6 +281,8 @@ def main():
                   'GITIGNORE-BLIND' not in scan('echo "the find decision"', env, session=SID + '-noun')))
     cases.append(('a find after && still warns on the scope axis',
                   'GITIGNORE-BLIND SCAN' in scan('cd Jmodot && find . -name "*.md"', env, session=SID + '-and')))
+    cases.append(('a find with a value-less flag (-d) before -name still warns on the scope axis',
+                  'GITIGNORE-BLIND SCAN' in scan('find . -d -name "*.md"', env, session=SID + '-dflag')))
     cases.append(('a find behind xargs still warns on the scope axis',
                   'GITIGNORE-BLIND SCAN' in scan('ls | xargs find . -name "*.md"', env, session=SID + '-xargs')))
     cases.append(('a find inside a command substitution still warns on the scope axis',
@@ -300,6 +311,15 @@ def main():
             ("ls -R, respelled", 'ls -""R .claude'),
             ("rg inside an eval body", "eval 'rg -n foo src/'")):
         cases.append(("volume axis advises: " + label, UNB in scan(command, env, session=SID + "-p-" + label[:12])))
+    # Each scan is judged by its own words and its own pipeline, never by a word elsewhere in the command.
+    cases.append(("a find walking the whole tree warns on scope though an earlier ls names a subtree",
+                  "GITIGNORE-BLIND SCAN" in scan("ls src; find . -name x", env, session=SID + "-own-scope")))
+    cases.append(("an unbounded rg advises though an earlier rg carries -l",
+                  UNB in scan("rg -l foo src/; rg bar .", env, session=SID + "-own-flag")))
+    cases.append(("an unbounded rg advises though a later, separate pipeline ends in head",
+                  UNB in scan("rg -n foo src/ > out.txt; echo done | head -1", env, session=SID + "-own-pipe")))
+    cases.append(("a reducer at the end of the scan's own pipeline still bounds it",
+                  UNB not in scan("rg -n foo src/ | rg -v bar | head -5", env, session=SID + "-chain")))
     cases.append(("a respelled find still warns on the scope axis",
                   "GITIGNORE-BLIND SCAN" in scan('f""ind . -name "*.md"', env, session=SID + "-respelled")))
 

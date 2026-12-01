@@ -83,7 +83,7 @@ condition that fails to resolve or that a delegate recorded. Interpret decision 
 
 ### What each element weighs
 
-Each element's depth is the sizing's call (`drive_spine.md` §Sizing); each row below says what to weigh. The owner column names the command that runs it today.
+Each element's depth is the sizing's call (`drive_spine.md` §Sizing), except a row marked (floor): it runs whenever its condition holds, at every size and rigor (§Boundary). Each other row says what to weigh. The owner column names the command that runs it today.
 
 | Element | Weigh when | Owner |
 |---|---|---|
@@ -103,8 +103,8 @@ Each element's depth is the sizing's call (`drive_spine.md` §Sizing); each row 
 | Candidate review | read rigor through §Conditions Rigor, reach, change kind, size and gate result through §Candidate width; run only when width is not `none`, once the unit is stable at drive close or `/session_end` Phase 1. Skip mandates the review ledger covers | `/session_audit`, from `drive_close.md` §Close and `/session_end` Phase 1 |
 | Harness-quality review seat | `decision` only; read rigor through §Conditions Rigor. At `light`, only standing reach; at `normal`, standing reach and, for size ≥ milestones, reach ≥ shared; at `thorough`, every decision. Never for `mechanical` | `/session_audit` |
 | Later round after a fold | a revision that meets `later_rounds.md`'s blast-radius criterion | `orchestration` §2 *Later rounds* |
-| Premises block | the change rests on a claim (a cause, count or ruling); verified by `verify_claims.py` when a reviewer or command runs it | `reference/evidence_contract.md` §Load-bearing premises |
-| Instruction-quality load and focused audit | a `decision` edit to a rule, guard or model-facing string | `instruction_quality` §5 |
+| Premises block | the change rests on a claim (a cause, count or ruling); verified by `verify_claims.py` when a reviewer or command runs it (floor) | `reference/evidence_contract.md` §Load-bearing premises |
+| Instruction-quality load and focused audit | a `decision` edit to a rule, guard or model-facing string (floor) | `instruction_quality` §5 |
 | Owner acceptance | oracle = owner | the owner's playtest or review |
 | Owner approval | the action is of the none class, whether or not the triage record names reversibility (floor) | §Reversibility |
 

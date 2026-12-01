@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PreToolUse guard (class: floor) keeping a sidecar child that runs in a linked worktree out of the main checkout.
 
-Usage: sidecar_workdir_guard.py <workdir> <main-checkout> [<spill-dir>] [<brief>]
+Usage: sidecar_workdir_guard.py <workdir> <main-checkout> [<spill-dir>] [<brief>] [<declared-writes-json>]
 Denies Write, Edit and NotebookEdit whose resolved path is inside the main checkout and outside the child's
 workdir and the brief's declared writeSet, and a Bash command with a clear write there: any form `_shell_writes` extracts (a redirect, tee, a
 cp/mv/install destination, dd of=, a sed -i or perl -i file, an interpreter's inline write), a mutating
@@ -9,8 +9,11 @@ cp/mv/install destination, dd of=, a sed -i or perl -i file, an interpreter's in
 `deleted_targets`: os remove, unlink, rmdir, removedirs, a rename's or replace's source; shutil move's source and
 rmtree; Path unlink, rmdir, a rename's or replace's source).
 The spill dir (where the launcher's -R/-P files and the job's `<label>.md` report live), each path the
-brief's `task` block writeSet names (a glob allows the directory before its first wildcard segment), and any
-path outside the main checkout stay allowed. A brief that is absent, unreadable or declares no writeSet adds nothing. The brief itself is never writable,
+brief's `task` block writeSet names, each path the job itself declares it writes (its jobs-file `outFile` and
+`writes`, handed on argv 5 as a JSON list), and any path outside the main checkout stay allowed. A declared
+path resolves against the workdir and the main checkout, and a glob allows the directory before its first
+wildcard segment. A brief that is absent, unreadable or declares no writeSet, and a job that declares no
+writes, add nothing. The brief itself is never writable,
 wherever it sits (spill dir, workdir, a declared dir, outside the checkout): the guard re-reads its writeSet on
 every call, so a child that could edit it would widen its own allowance. A job whose workdir is the main checkout is unaffected.
 A payload it cannot parse is denied. A Bash target it cannot resolve statically (variable, substitution, glob) is allowed.
@@ -61,6 +64,21 @@ def _git_target(words):
     return where if where is not None and 1 + at < len(words) and words[1 + at] in GIT_WRITES else None
 
 
+def declared_paths(entries, bases):
+    """The path prefixes a list of declared paths names, each resolved against every base; a glob allows the
+    directory before its first wildcard segment."""
+    roots = []
+    for entry in entries:
+        if not isinstance(entry, str) or not entry.strip():
+            continue
+        for base in bases:
+            segs = parts(entry, base)
+            cut = next((i for i, seg in enumerate(segs) if re.search(r"[*?\[]", seg)), len(segs))
+            if cut:
+                roots.append(segs[:cut])
+    return tuple(roots)
+
+
 def declared_roots(brief, work):
     """The path prefixes the brief's `task` block writeSet names; () when it names none or cannot be read."""
     if not brief:
@@ -72,15 +90,18 @@ def declared_roots(brief, work):
             task = task_block(fh.read()) or {}
     except (OSError, ValueError, ImportError):
         return ()
-    roots = []
-    for entry in task.get("writeSet") or []:
-        if not isinstance(entry, str) or not entry.strip():
-            continue
-        segs = parts(entry, work)
-        cut = next((i for i, seg in enumerate(segs) if re.search(r"[*?\[]", seg)), len(segs))
-        if cut:
-            roots.append(segs[:cut])
-    return tuple(roots)
+    return declared_paths(task.get("writeSet") or [], (work,))
+
+
+def declared_writes(raw, work, main_root):
+    """The path prefixes the job's own declared writes name: its `outFile` and `writes`, handed on argv as JSON. A
+    relative path resolves against the workdir and the main checkout, either of which is the cwd the caller meant.
+    Returns () when the job declares none or the value cannot be parsed."""
+    try:
+        entries = json.loads(raw) if raw else []
+    except ValueError:
+        return ()
+    return declared_paths(entries, (work, main_root)) if isinstance(entries, list) else ()
 
 
 def allowed(path, work, spill, declared):
@@ -122,7 +143,8 @@ def main():
     if work == main_root:
         return 0
     brief_path = sys.argv[4] if len(sys.argv) > 4 else ""
-    declared = declared_roots(brief_path, sys.argv[1])
+    declared = declared_roots(brief_path, sys.argv[1]) + declared_writes(
+        sys.argv[5] if len(sys.argv) > 5 else "", sys.argv[1], sys.argv[2])
     brief = parts(brief_path, sys.argv[1]) if brief_path else ()
     try:
         data = json.loads(sys.stdin.read())

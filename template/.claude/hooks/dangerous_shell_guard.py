@@ -16,13 +16,22 @@ Blocks, each judged on the resolved target and never on the command's wording:
   repository. A chained second delete, a glob in a directory part, `~`, `%`, an unresolvable target, a target a
   live peer session works in, or another session's id folder disqualifies it. A forced `rm` whose every target is
   a literal path proven absent inside `.claude/scratch/` removes nothing and is rewritten to `true`.
-  `find <roots> -delete` is judged as `rm -rf <roots>`.
+  `find <roots> -delete` is judged as `rm -rf <roots>`. A target the floor sees no loss in, but no repository holds
+  (`_delete_rule.Unheld`: untracked files outside every checkout), passes to the runtime's consent check when the
+  payload's `permission_mode` is `auto` (the classifier) or `default` (the prompt), becomes an `ask` when a
+  `permissions.allow` rule for the delete program would skip that check (`_skips_runtime_check`), and denies with the
+  dispatcher as the next step in any other mode (`_consent_for`). A loss it observes always denies, whatever the mode,
+  with the agent's step: unsaved git work, a peer's folder or worktree, the project and every folder above it, a
+  repository outside scratch, a path it cannot read. A drive format denies in every mode.
 - Git discards (`verdict`): `reset --hard` outside a clean worktree this session created, `clean -f`, a checkout or
   restore that overwrites an edit git holds nowhere else (outside this session's own worktrees), force-push,
   `branch -D` of a branch no other ref holds (and `branch -M/-C/-f` onto such a branch), `switch -f`,
   `push --delete`/`:ref`/`--mirror`, `clean` without `-f` where `clean.requireForce=false`, `update-ref -d` of a
   ref no other ref holds, `stash drop` of an entry no ref holds, `stash clear`, `reflog expire`/`delete`,
-  `gc --prune` and `filter-*`. A call inside a shell launcher body borrows no worktree ownership.
+  `gc --prune` and `filter-*`. The sites whose loss the floor cannot read (`Case.unread`: force-push, `push --delete`,
+  `clean`, `stash clear`, `reflog`, `gc --prune`, `filter-*`) take the delete's consent route (`_consent_for`, keyed on
+  `git <subcommand>`); the sites that observe their loss deny in every mode. A call inside a shell launcher body
+  borrows no worktree ownership.
 - The harness push close (`harness_push_verdict`, v1's floor guard): where the project declares no
   `adaptation.json` `main_check`, an outgoing harness commit must be the one a green close proved, with its base and
   paths; a push to a `land_prefix` branch passes, and a push source the guard cannot resolve is denied.
@@ -48,6 +57,7 @@ import subprocess
 from collections import namedtuple
 import sys
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 _HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -55,7 +65,7 @@ if _HOOKS_DIR not in sys.path:
     sys.path.insert(0, _HOOKS_DIR)
 from _shell_lex import (OPAQUE_WRAPPERS, POWERSHELLS, SHELLS, PowerShellText, base, cmd_switches, command_index,  # noqa: E402
                         command_words, executable_spans, executable_text, lex, options, ps_param, simples, walk)
-from _delete_rule import (ANY_SESSION_ID, _NOT_A_WORKTREE, _UNSAFE_PATH_CHARS, empty_leftover,  # noqa: E402
+from _delete_rule import (ANY_SESSION_ID, _NOT_A_WORKTREE, _UNSAFE_PATH_CHARS, Unheld, empty_leftover,  # noqa: E402
                           holds_only_ignored_output, holds_only_listed_output, is_regenerable_clone,
                           is_plant_exhaust, is_proof_plant, is_retired_worktree, names_ignored_output,
                           project_data, project_patterns, regenerable_segments, worktree_unstored)
@@ -257,7 +267,6 @@ def _deletes(command, cwd=None):
 # `.claude/.cache/../..` (the repo root). Evidence folders (`.claude/scratch`) and checkouts
 # (`.claude/worktrees`) are gitignored but are NOT caches, so they stay blocked unless
 # `_delete_rule` proves the target loses nothing.
-_CACHE_HINT = " Allowed: caches, temp dirs, clean pushed scratch clones, retired worktrees (`orchestration` reference `worktrees.md`), scratch folders holding no git repository, folders this session made with a flagless mkdir."
 
 
 def _project_root() -> str:
@@ -763,62 +772,184 @@ def _deletable(raw: str, cwd: str | None, transcript_path: str | None) -> bool:
     return True
 
 
-def _delete_reason(raw: str, cwd: str | None, transcript_path: str | None) -> str:
-    """Why the first worktree, scratch, worktree-shaped (a `.git` file) or leftover (a folder with no `.git` that the
-    rule judges by its files) target this delete names is not removable, or ''."""
+LOSS, UNREAD, UNHELD = "loss", "unread", "unheld"
+
+# The delete floor's cite. A loss it observes names its agent step beside it; a folder no repository holds goes on to
+# the runtime's consent check (`_consent_for`).
+_CITE = " (CLAUDE.core.md §Shell Discipline: a guard denies a loss it observes and names the step that removes it)."
+_UNREAD_CALL = ("The guard cannot read this delete down to literal targets (it sits inside a loop, `$(...)`, a launcher "
+                "body or behind sudo/xargs): run each delete as its own plain command.")
+
+
+def _is_protected_root(target: str) -> bool:
+    """`target` (normalized) is the project, a folder above it, the user's home or a folder above that, or a drive root:
+    a delete there takes every checkout and every peer's work below it."""
+    root, home = _norm(_project_root()), _norm(os.path.expanduser("~"))
+    return (target in (root, home) or _strictly_under(root, target) or _strictly_under(home, target)
+            or os.path.dirname(target) == target)
+
+
+def _in_repository(target: str) -> bool:
+    """`target` is a git repository, lies in one, or holds one (a walk past its cap reads as holding one): git holds,
+    or may hold, work there that the floor does not judge outside a scratch clone or a worktree."""
+    path = target
+    while True:
+        if os.path.lexists(os.path.join(path, ".git")):
+            return True
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        path = parent
+    return _holds_git(target)
+
+
+def _target_problem(value: str, here: str, transcript_path: str | None) -> tuple[str, str]:
+    """`(LOSS, why and the agent's next step)` when deleting `value` loses git work or a peer's, else `(UNHELD, '')`:
+    nothing the floor observes is lost, and no repository holds the files to prove them regenerable. The first four
+    branches ask `_delete_rule` why a worktree, scratch entry, worktree-shaped or leftover folder is not removable."""
     home = _norm(os.path.join(_project_root(), '.claude', 'worktrees'))
     scratch = _norm(os.path.join(_project_root(), '.claude', 'scratch'))
-    for _token, value, here in _delete_targets(raw, cwd) or ():
-        if not value or _UNSAFE_PATH_CHARS.search(value):
-            continue
-        target = _norm(resolve_path(here, value))
-        reasons = []
-        if target == home or _strictly_under(target, home):
-            if not _is_regenerable_target(value, here, transcript_path, reasons):
-                return ' %s is not retired: %s.' % (value, '; '.join(reasons))
-        elif _strictly_under(target, scratch):
-            clone_reasons = []
-            if not (is_regenerable_clone(value, here, _project_root(), clone_reasons)
-                    or _is_regenerable_target(value, here, transcript_path, reasons)):
-                return ' %s is not removable: %s; %s.' % (value, clone_reasons[0], reasons[0])
-        elif os.path.isfile(os.path.join(target, '.git')) \
-                and not _is_regenerable_target(value, here, transcript_path, reasons):
-            return ' %s is not removable: %s.' % (value, '; '.join(dict.fromkeys(reasons)))
-        elif os.path.isdir(target) and not os.path.lexists(os.path.join(target, '.git')) \
-                and not _is_regenerable_target(value, here, transcript_path, reasons) \
-                and reasons and reasons != [_NOT_A_WORKTREE]:
-            return ' %s is not removable: %s.' % (value, '; '.join(dict.fromkeys(reasons)))
-    return _unproved_reason(raw, cwd, transcript_path)
+    target = _norm(resolve_path(here, value))
+    reasons: list[str] = []
+    if target == home or _strictly_under(target, home):
+        if not _is_regenerable_target(value, here, transcript_path, reasons):
+            return LOSS, ' %s is not retired: %s.' % (value, '; '.join(reasons))
+    elif _strictly_under(target, scratch):
+        clone_reasons: list[str] = []
+        if not (is_regenerable_clone(value, here, _project_root(), clone_reasons)
+                or _is_regenerable_target(value, here, transcript_path, reasons)):
+            return LOSS, ' %s is not removable: %s; %s.' % (value, clone_reasons[0], reasons[0])
+    elif os.path.isfile(os.path.join(target, '.git')):
+        if not _is_regenerable_target(value, here, transcript_path, reasons):
+            return LOSS, ' %s is not removable: %s.' % (value, '; '.join(dict.fromkeys(reasons)))
+    elif os.path.isdir(target) and not os.path.lexists(os.path.join(target, '.git')):
+        if (not _is_regenerable_target(value, here, transcript_path, reasons) and reasons
+                and reasons != [_NOT_A_WORKTREE] and not all(isinstance(why, Unheld) for why in reasons)):
+            return LOSS, ' %s is not removable: %s.' % (value, '; '.join(dict.fromkeys(reasons)))
+    if _is_protected_root(target):
+        return LOSS, (' %s is the project, a folder above it, or a home or drive root, and every checkout and peer '
+                      'below it goes with it: name the folder inside it to delete.' % value)
+    peer = _peer_working_in(target, transcript_path)
+    if peer:
+        return LOSS, (' live session %s works in %s, so deleting it breaks that session: remove it after that '
+                      'session ends.' % (peer, value))
+    if _in_repository(target):
+        return LOSS, (' %s is, holds or lies in a git repository whose work the floor cannot show saved: push its '
+                      'commits and move the whole clone under `.claude/scratch/`, where the floor judges it, or '
+                      'delete tracked files with `git rm`.' % value)
+    return UNHELD, ''
 
 
-def _unproved_reason(raw: str, cwd: str | None, transcript_path: str | None) -> str:
-    """The first delete target no exemption admits and no per-class reason above named, or '': an unresolvable
-    path, else one in no exemption. The last case names no exemption: the caller's `_CACHE_HINT` lists them."""
+def _delete_problem(raw: str, cwd: str | None, transcript_path: str | None) -> tuple[str, str] | None:
+    """`(kind, text)` for the first target of this delete the floor does not admit, or None when every one is admitted:
+    `UNREAD` (a path or a call the floor cannot read), `LOSS` (git work or a peer's would be lost; the text names the
+    agent's next step), or `UNHELD` (nothing observed is lost, but no repository holds the files, so the floor
+    cannot call them regenerable; the text names those targets). A loss or an unread target outranks an unheld one."""
     targets = _delete_targets(raw, cwd)
     if targets is None:
-        return (' The guard cannot read this delete down to literal targets (it sits inside a loop, `$(...)`, a '
-                'launcher body or behind sudo/xargs): run each delete as its own plain command.')
+        return UNREAD, ' ' + _UNREAD_CALL
+    unheld = []
     for token, value, here in targets:
         var = _VAR_TOKEN_RE.match(token)
         if var and _is_mktemp_owned(var.group(1), raw):
             continue
-        if value is None or _UNSAFE_PATH_CHARS.search(token):
-            return (' %s is not a literal path the guard can resolve (a variable, `~`, `%%` or a glob): '
-                    'spell the path out.' % token)
-        if not _deletable_by_fact(value, here, transcript_path):
-            return (' %s is outside every exemption the guard can prove.' % token)
-    return ''
+        if value is None or _UNSAFE_PATH_CHARS.search(token) or _UNSAFE_PATH_CHARS.search(value):
+            return UNREAD, (' %s is not a literal path the guard can resolve (a variable, `~`, `%%` or a glob): '
+                            'spell the path out.' % token)
+        if _deletable_by_fact(value, here, transcript_path):
+            continue
+        kind, text = _target_problem(value, here, transcript_path)
+        if kind != UNHELD:
+            return kind, text
+        unheld.append(token)
+    return (UNHELD, ' '.join(unheld)) if unheld else None
 
 
-def check_bash_command(command: str, cwd: str | None = None,
-                       transcript_path: str | None = None) -> tuple[bool, str]:
-    """Check bash command for dangerous patterns. Returns (blocked, message)."""
+# Permission modes in which the runtime judges a delete after this hook: `auto` (the classifier reads the owner's
+# words) and `default` (the owner's prompt; a headless run denies what would prompt). `acceptEdits` approves an
+# in-scope `rm`, `bypassPermissions` approves everything, `dontAsk` answers for no one, and `plan`, a missing or an
+# unknown mode proves no check, so none of them counts.
+_CONSENT_MODES = frozenset(("auto", "default"))
+_SETTINGS_RULE = re.compile(r"^(Bash|PowerShell)(?:\((.*)\))?$", re.S)
+
+
+def _allow_rules() -> tuple[list[str], bool]:
+    """`(rules, readable)`: every `permissions.allow` entry of the project's and the user's `settings.json` and
+    `settings.local.json`; `readable` is False when one that exists cannot be parsed. Settings a command-line flag or
+    a managed file adds are not on disk, so no rule here shows them."""
+    rules, readable = [], True
+    for folder in dict.fromkeys((_project_root(), os.path.expanduser("~"))):
+        for name in ("settings.json", "settings.local.json"):
+            try:
+                with open(os.path.join(folder, ".claude", name), encoding="utf-8") as fh:
+                    allow = (json.load(fh).get("permissions") or {}).get("allow") or []
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError, AttributeError):
+                readable = False
+                continue
+            if not isinstance(allow, list):
+                readable = False
+                continue
+            rules += [rule for rule in allow if isinstance(rule, str)]
+    return rules, readable
+
+
+def _rule_covers(rule_words: list[str], call_words: list[str]) -> bool:
+    """A rule's words and the call's agree as far as both go: the program, then its subcommand (`git push`). A rule
+    option word (`git -C * push *`) may stand where the call's subcommand does, so it counts as covering."""
+    for index, (want, got) in enumerate(zip(rule_words, call_words)):
+        if not (fnmatchcase(got, base(want) if index == 0 else want) or (index and want.startswith("-"))):
+            return False
+    return True
+
+
+def _skips_runtime_check(tool: str, names) -> bool:
+    """True when a `permissions.allow` rule approves a call before the runtime's consent check sees it (the client
+    resolves an allow rule first, and `rm` is no rule it drops in auto mode), or when the rules cannot be read. `names`
+    are the call's leading words (`rm`, `git push`). A rule covers the tool whole (`Bash`, `Bash(*)`), opens with a
+    wildcard, or names the program and, where the call has one, its subcommand (`Bash(rm *)`, `Bash(git push *)`)."""
+    rules, readable = _allow_rules()
+    if not readable:
+        return True
+    for rule in rules:
+        found = _SETTINGS_RULE.match(rule.strip())
+        if not found or found.group(1) != tool:
+            continue
+        words = [word for word in re.split(r"[\s:]+", (found.group(2) or "").strip()) if word]
+        if not words or words[0] == "*" or any(_rule_covers(words, name.split()) for name in names):
+            return True
+    return False
+
+
+def _consent_for(mode, tool: str, names) -> str:
+    """Who judges an action whose loss the floor cannot read (a delete of files no repository holds, a push that
+    rewrites a remote): "runtime" (the classifier in `auto`, the prompt in `default`), "ask" (an allow rule skips that
+    check, so this hook forces the owner's prompt), or "none" (no check runs after this hook). `names` are the call's
+    leading words, the part an allow rule matches."""
+    if mode not in _CONSENT_MODES:
+        return "none"
+    return "ask" if _skips_runtime_check(tool, names) else "runtime"
+
+
+def check_bash_command(command: str, cwd: str | None = None, transcript_path: str | None = None,
+                       mode: str | None = None, tool: str = "Bash") -> tuple[str | None, str]:
+    """Check bash command for dangerous patterns. Returns `(verdict, message)`: verdict None allows, "deny" blocks, "ask"
+    forces the owner's prompt. `mode` is the payload's `permission_mode`."""
     with _git_commit.memoized():
-        return _check_bash_command(command, cwd, transcript_path)
+        return _check_bash_command(command, cwd, transcript_path, mode, tool)
 
 
-def _check_bash_command(command: str, cwd: str | None, transcript_path: str | None) -> tuple[bool, str]:
+_NO_CHECK = "no permission check runs after this guard in this session (mode: %s)"
+
+
+def _mode_name(mode) -> str:
+    return mode or "none reported"
+
+
+def _check_bash_command(command, cwd, transcript_path, mode, tool):
     found = {row.key for row, *_ in _deletes(command, cwd)}
+    problem = None
     for row in DELETES:
         if row.key not in found:
             continue
@@ -826,11 +957,24 @@ def _check_bash_command(command: str, cwd: str | None, transcript_path: str | No
         # command owns, passes; a drive format never does.
         if row.tree and _deletable(command, cwd, transcript_path):
             continue
-        message = row.message + " (CLAUDE.core.md §Shell Discipline: the owner's explicit go-ahead first; this guard reads no reply, so on that go-ahead the owner runs it as a `! <command>` line written for the prompt's shell, PowerShell on Windows)."
-        if row.tree:
-            message += _CACHE_HINT + _delete_reason(command, cwd, transcript_path)
-        return True, message
-    return False, ""
+        if not row.tree:
+            return "deny", (row.message + " (CLAUDE.core.md §Shell Discipline: a format erases every file on the "
+                            "drive, so no agent runs it). Report the drive you meant to format to your dispatcher.")
+        problem = problem or _delete_problem(command, cwd, transcript_path) or (UNREAD, ' ' + _UNREAD_CALL)
+        kind, text = problem
+        if kind != UNHELD:
+            return "deny", row.message + _CITE + text
+        names = {name for each in DELETES if each.tree and each.key in found for name in each.names}
+        consent = _consent_for(mode, tool, names)
+        if consent == "runtime":
+            continue
+        if consent == "ask":
+            return "ask", ("Delete %s? No repository holds these files, so git cannot restore them. Your permission "
+                           "rules approve `%s` without a prompt, so this guard asks you to confirm."
+                           % (text, "`, `".join(sorted(names))))
+        return "deny", (row.message + _CITE + " %s holds files no repository holds, and " % text + _NO_CHECK % _mode_name(mode)
+                        + ": report the target to your dispatcher.")
+    return None, ""
 
 
 # --- Git losses ---------------------------------------------------------------------------------------------------
@@ -1528,7 +1672,7 @@ def _lost_path(d, cwd, git_env):
                 return True, path
             continue
         # A cwd that is no directory (a `cd` that will fail, an unresolved `-C "$VAR"`) holds no path, so its absent
-        # paths prove nothing (MaddManager aaa816fc).
+        # paths prove nothing (a second consumer's aaa816fc).
         if (d.action == "restore" and not path.startswith(":") and os.path.isdir(cwd)
                 and not os.path.lexists(os.path.join(cwd, path))):
             continue
@@ -1806,8 +1950,8 @@ def _checkout_denial(d, ev):
     else:
         retry = "then rerun this command in its own call: the guard reads the tree before any part of a call runs."
     return ("BLOCKED `git checkout` worktree discard (CLAUDE.core.md §Shell Discipline: an unsaved edit would be lost) — "
-            "overwrites uncommitted edits to those paths, which may be another session's; another session's "
-            "edit needs the owner's words first. To discard your own edit, " + _SAVE_FIRST + retry)
+            "overwrites uncommitted edits to those paths, which may be another session's; leave another session's "
+            "edit to that session. To discard your own edit, " + _SAVE_FIRST + retry)
 
 
 def _restore_denial(d, ev):
@@ -1820,14 +1964,14 @@ def _restore_denial(d, ev):
     else:
         retry = "then rerun this command in its own call: the guard reads the tree before any part of a call runs."
     return ("BLOCKED `git restore` without `--staged` (CLAUDE.core.md §Shell Discipline: an unsaved edit would be lost) — "
-            "discards uncommitted worktree edits, which may be another session's; another session's edit "
-            "needs the owner's words first. To discard your own edit, " + _SAVE_FIRST + retry)
+            "discards uncommitted worktree edits, which may be another session's; leave another session's edit "
+            "to that session. To discard your own edit, " + _SAVE_FIRST + retry)
 
 
 def _switch_denial(d, ev):
     return ("BLOCKED `git switch -f` (CLAUDE.core.md §Shell Discipline: an unsaved edit would be lost) — "
             "`-f`/`--discard-changes` throws away every uncommitted edit in this worktree, which may be another "
-            "session's; another session's edit needs the owner's words first. To discard your own, "
+            "session's; leave another session's edit to that session. To discard your own, "
             + _SAVE_FIRST + "then commit or save each edit and switch without `-f`.")
 
 
@@ -1851,12 +1995,16 @@ def _branch_denial(d, ev):
 
 def _stash_drop_denial(d, ev):
     target = d.targets[0] if d.targets else "stash@{0}"
-    return ("BLOCKED `git stash drop` (CLAUDE.core.md §Shell Discipline: the owner's explicit go-ahead first; this guard reads no reply, so on that go-ahead the owner runs it as a `! <command>` line written for the prompt's shell, PowerShell on Windows) — stashed work "
-            "is unreferenced once dropped. With the owner's go-ahead, keep it reachable and drop: "
+    return ("BLOCKED `git stash drop` (CLAUDE.core.md §Shell Discipline: a stash no ref holds would be lost) — stashed "
+            "work is unreferenced once dropped. Keep it reachable, then drop: "
             f"`git update-ref refs/preserve/<name> {target}`, then the same drop passes.")
 
 
-_GO_AHEAD = "(CLAUDE.core.md §Shell Discipline: the owner's explicit go-ahead first; this guard reads no reply, so on that go-ahead the owner runs it as a `! <command>` line written for the prompt's shell, PowerShell on Windows) — "
+# A loss the floor cannot read (a remote's refs, history rewritten in place, unreachable objects, files no repository
+# holds) denies with the step that removes the loss; no reply, owner's or agent's, changes that verdict.
+_UNREAD_LOSS = "(CLAUDE.core.md §Shell Discipline: a loss the guard cannot read goes to the runtime's check) — "
+_DELETE_BY_NAME = ("Run `git clean -n` to list the files, then delete the ones you made by name with `rm <file>`; a "
+                   "peer's untracked file is that peer's to remove.")
 
 
 def _clean_forced(parsed):
@@ -1895,13 +2043,13 @@ def _push_delete_denial(d, ev):
         what = "`--mirror` makes the remote's refs match this clone's, deleting every ref this clone lacks"
     else:
         what = "deletes %s on the remote" % (refs or "a ref")
-    return ("BLOCKED `git push` that deletes remote refs " + _GO_AHEAD + what + ", and the commits only that ref "
-            "held with it. Leave the remote's refs; ask the user before deleting one.")
+    return ("BLOCKED `git push` that deletes remote refs " + _UNREAD_LOSS + what + ", and the commits only that ref "
+            "held with it. Leave the remote's refs.")
 
 
 def _reflog_delete_denial(d, ev):
     names = ", ".join("`%s`" % t for t in d.targets) or "reflog entries"
-    return ("BLOCKED `git reflog delete` " + _GO_AHEAD + "deleting %s drops a recovery point, and the reflog is the "
+    return ("BLOCKED `git reflog delete` " + _UNREAD_LOSS + "deleting %s drops a recovery point, and the reflog is the "
             "last recovery path for lost commits. Leave it." % names)
 
 
@@ -1917,11 +2065,20 @@ class Case:
     """One git discard the floor judges. `parse(sub, rest, cwd)` returns the parsed call or None; `facts(d, cwd,
     git_env, transcript_path)` reads the evidence once (None reads none); `passes(ev)` is True when that evidence
     shows the discard loses nothing (None never passes); `denial` is the block text, or `denial(d, ev)` renders it
-    from the same request and evidence. A new loss case is one row and its table test."""
+    from the same request and evidence. `unread` marks a loss the floor cannot read (a remote's refs, history rewritten
+    in place, unreachable objects, files no repository holds): such a case goes to the runtime's consent check through
+    `_consent_for`, where a case that observes its loss denies in every mode. A new loss case is one row and its table
+    test."""
     parse: object
     denial: object
     facts: object = None
     passes: object = None
+    unread: bool = False
+
+
+class Ask(str):
+    """A git verdict that forces the owner's prompt: an allow rule would skip the runtime's check on a loss the floor
+    cannot read. A caller that only tests truth reads it as a block."""
 
 
 CASES = (
@@ -1931,30 +2088,30 @@ CASES = (
          _tree_facts, _tree_passes),
     Case(lambda sub, rest, cwd: Discard("reset --hard", flags=_flags(rest))
          if sub == "reset" and "hard" in _git_opts("reset", rest).flags else None,
-         "BLOCKED `git reset --hard` " + _GO_AHEAD + "discards every uncommitted change in the shared worktree with "
+         "BLOCKED `git reset --hard` (CLAUDE.core.md §Shell Discipline: an unsaved edit would be lost) — "
+         "discards every uncommitted change in the shared worktree with "
          "no undo. Use `git reset --keep` to move HEAD and keep local edits.",
          _reset_facts, lambda ev: ev.owned and ev.clean),
     Case(lambda sub, rest, cwd: Discard("clean") if sub == "clean" and _clean_forced(_git_opts("clean", rest))
          else None,
-         "BLOCKED `git clean -f` " + _GO_AHEAD + "deletes untracked files permanently (git has no copy). Run the "
-         "same command with `-n` first, then ask the user to confirm."),
+         "BLOCKED `git clean -f` " + _UNREAD_LOSS + "deletes untracked files permanently (git has no copy). "
+         + _DELETE_BY_NAME, unread=True),
     Case(lambda sub, rest, cwd: Discard("force-push") if sub == "push" and _push_forced(_git_opts("push", rest))
          else None,
-         "BLOCKED force-push " + _GO_AHEAD + "rewrites remote history and can erase commits other checkouts still "
-         "depend on. Rebase onto the remote and push normally."),
+         "BLOCKED force-push " + _UNREAD_LOSS + "rewrites remote history and can erase commits other checkouts still "
+         "depend on. Rebase onto the remote and push normally.", unread=True),
     Case(lambda sub, rest, cwd: Discard("switch", flags=_flags(rest))
          if sub == "switch" and _git_opts("switch", rest).flags & {"f", "force", "discard-changes"} else None,
          _switch_denial, _tree_facts, _tree_passes),
     Case(lambda sub, rest, cwd: Discard("push-delete", flags=_flags(rest),
                                         targets=tuple(_push_specs(_git_opts("push", rest))))
          if sub == "push" and _push_deletes(_git_opts("push", rest)) else None,
-         _push_delete_denial),
+         _push_delete_denial, unread=True),
     Case(lambda sub, rest, cwd: Discard("clean-config") if sub == "clean" and _clean_unforced(_git_opts("clean", rest))
          else None,
-         "BLOCKED `git clean` without `-f` " + _GO_AHEAD + "`clean.requireForce` is false here, so clean deletes "
-         "untracked files permanently (git has no copy) without `-f`. Run it with `-n` first, then ask the user to "
-         "confirm.",
-         _clean_config_facts, lambda ev: ev.lossless),
+         "BLOCKED `git clean` without `-f` " + _UNREAD_LOSS + "`clean.requireForce` is false here, so clean deletes "
+         "untracked files permanently (git has no copy) without `-f`. " + _DELETE_BY_NAME,
+         _clean_config_facts, lambda ev: ev.lossless, unread=True),
     Case(lambda sub, rest, cwd: _branch_overwrite(rest) if sub == "branch" else None,
          _branch_denial, _overwrite_facts, lambda ev: not ev.problems),
     Case(lambda sub, rest, cwd: _update_ref_delete(rest) if sub == "update-ref" else None,
@@ -1963,7 +2120,7 @@ CASES = (
          lambda ev: not ev.problems),
     Case(lambda sub, rest, cwd: Discard("reflog-delete", targets=_operands(rest[1:]))
          if sub == "reflog" and rest[:1] == ("delete",) else None,
-         _reflog_delete_denial),
+         _reflog_delete_denial, unread=True),
     Case(lambda sub, rest, cwd: _branch_delete(rest) if sub == "branch" else None,
          _branch_denial,
          lambda d, cwd, git_env, tp: Evidence(problems=tuple(_branch_deletion_problems(d.targets, d.flags, cwd,
@@ -1975,25 +2132,26 @@ CASES = (
          lambda d, cwd, git_env, tp: Evidence(preserved=_stash_preserved(d.flags, d.targets, cwd, git_env)),
          lambda ev: ev.preserved),
     Case(lambda sub, rest, cwd: Discard("stash clear") if sub == "stash" and rest[:1] == ("clear",) else None,
-         "BLOCKED `git stash clear` " + _GO_AHEAD + "stashed work is unreferenced once dropped. Leave it; ask the "
-         "user before discarding."),
+         "BLOCKED `git stash clear` " + _UNREAD_LOSS + "stashed work is unreferenced once cleared. Keep each entry "
+         "reachable with `git update-ref refs/preserve/<name> stash@{<n>}`, then drop it with `git stash drop`.",
+         unread=True),
     Case(lambda sub, rest, cwd: Discard("reflog-expire") if sub == "reflog" and "expire" in rest else None,
-         "BLOCKED `git reflog expire` " + _GO_AHEAD + "the reflog is the last recovery path for lost commits. Leave "
-         "expiry to git's own schedule."),
+         "BLOCKED `git reflog expire` " + _UNREAD_LOSS + "the reflog is the last recovery path for lost commits. Leave "
+         "expiry to git's own schedule.", unread=True),
     Case(lambda sub, rest, cwd: Discard("gc-prune") if sub == "gc" and "prune" in _git_opts("gc", rest).flags
          else None,
-         "BLOCKED `git gc --prune` " + _GO_AHEAD + "permanently removes unreachable objects that reflog recovery "
-         "depends on. Run `git gc` without `--prune`."),
+         "BLOCKED `git gc --prune` " + _UNREAD_LOSS + "permanently removes unreachable objects that reflog recovery "
+         "depends on. Run `git gc` without `--prune`.", unread=True),
     Case(lambda sub, rest, cwd: Discard(sub) if sub in ("filter-branch", "filter-repo") else None,
-         lambda d, ev: "BLOCKED `git %s` " % d.action + _GO_AHEAD + "rewrites every commit in place, invalidating "
-         "all existing clones and hashes. Ask the user for explicit go-ahead before rewriting history; never do it "
-         "in-session."),
+         lambda d, ev: "BLOCKED `git %s` " % d.action + _UNREAD_LOSS + "rewrites every commit in place, invalidating "
+         "all existing clones and hashes.", unread=True),
 )
 
 
-def verdict(args, cwd=None, git_env=None, transcript_path=None):
-    """A block message for one git invocation, or None. `cwd` is the repo the call targets; without it a
-    checkout/restore discard is judged unsafe."""
+def verdict(args, cwd=None, git_env=None, transcript_path=None, mode=None, tool="Bash"):
+    """A block message for one git invocation, or None; an `Ask` where the owner's prompt must answer. `cwd` is the
+    repo the call targets; without it a checkout/restore discard is judged unsafe. `mode` and `tool` are the payload's:
+    a discard whose loss the floor cannot read passes where the runtime judges consent (`_consent_for`)."""
     if not args:
         return None
     sub, rest = args[0], tuple(args[1:])
@@ -2004,7 +2162,17 @@ def verdict(args, cwd=None, git_env=None, transcript_path=None):
         ev = case.facts(d, cwd, git_env, transcript_path) if case.facts else Evidence()
         if case.passes and case.passes(ev):
             return None
-        return case.denial if isinstance(case.denial, str) else case.denial(d, ev)
+        text = case.denial if isinstance(case.denial, str) else case.denial(d, ev)
+        if not case.unread:
+            return text
+        consent = _consent_for(mode, tool, ("git " + sub,))
+        if consent == "runtime":
+            return None
+        if consent == "ask":
+            return Ask("Run `git %s` (%s)? The floor cannot read what this loses, and your permission rules approve "
+                       "`git %s` without a prompt, so this guard asks you to confirm." % (sub, d.action, sub))
+        return text + " If the owner asked for this, %s: report the call to your dispatcher." % (
+            _NO_CHECK % _mode_name(mode))
     return None
 
 
@@ -2728,9 +2896,10 @@ def _names_git(command, cwd=None):
                for segment in segments for word in _readings(segment, values))
 
 
-def git_verdict(command, cwd, transcript_path=None, session_id=None):
-    """The first git loss in `command`, or None. A call inside a shell launcher body (`bash -c`, `eval`, ...)
-    borrows no worktree ownership; its resolved repository facts still count."""
+def git_verdict(command, cwd, transcript_path=None, session_id=None, mode=None, tool="Bash"):
+    """The first git loss in `command`, or None; an `Ask` when only the owner's prompt is missing and no call in the
+    command denies. A call inside a shell launcher body (`bash -c`, `eval`, ...) borrows no worktree ownership; its
+    resolved repository facts still count."""
     if not _names_git(command, cwd):
         return None
     cwd = cwd or "."
@@ -2738,13 +2907,16 @@ def git_verdict(command, cwd, transcript_path=None, session_id=None):
     initialized = set()  # existing repos outside this project the command runs `git init` on
     project_root = _project_root()
     ref_makers = {}  # repo -> ref names an earlier invocation of this command creates there
+    asking = None  # the first `Ask` of a call; a later call's deny outranks it
     for call in git_invocations(command, cwd):
         args = [call.sub] + call.rest
         target, git_env = call.cwd, call.git_env
         launched = call.body_path is None or len(call.body_path) > 0
         owner_transcript = None if launched else transcript_path
         if target is None:
-            message = verdict(args, None, git_env, None)
+            message = verdict(args, None, git_env, None, mode, tool)
+            if isinstance(message, Ask):
+                asking, message = asking or message, None
             if not message and _unproved_publish(args) and not _keeps_local_changes(call.sub, call.rest):
                 cause, step = UNPROVED_TARGET[call.opaque or "wrapper"]
                 message = (_UNPROVED_PREFIX + cause + step) % {"sub": call.sub}
@@ -2763,7 +2935,9 @@ def git_verdict(command, cwd, transcript_path=None, session_id=None):
                 initialized.add(init[1])
             continue
         # One resolved view for every verdict, never the raw text for some subcommands and readings for others (F1).
-        message = verdict(read, target, git_env, owner_transcript)
+        message = verdict(read, target, git_env, owner_transcript, mode, tool)
+        if isinstance(message, Ask):
+            asking, message = asking or message, None
         if not message and args[0] == "push" and key not in born:
             # A repository this same command's `git init` creates holds only this command's commits: no harness
             # checkout exists yet for the close to prove, and its path is not on disk for the close to read.
@@ -2799,7 +2973,7 @@ def git_verdict(command, cwd, transcript_path=None, session_id=None):
             ref_makers.setdefault(key, set()).update(refs_created(args[0], args[1:]))
         if message:
             return message
-    return None
+    return asking
 
 
 # --- Entry points ---------------------------------------------------------------------------------------------------
@@ -2812,27 +2986,51 @@ def _output(decision=None, reason=None, updated=None):
     return {"hookSpecificOutput": hso}
 
 
+_AWAY = ("The owner is away (`/overnight` is armed), so no one answers this prompt: park it as a Q row in the Close "
+         "doc and continue the rest.")
+
+
+def _owner_away(session_id) -> bool:
+    """True while this session's `/overnight` run is armed: an owner prompt would stall the run until they return."""
+    if not session_id:
+        return False
+    try:
+        import overnight_ask_guard
+        return overnight_ask_guard.armed(sid=session_id)
+    except Exception:
+        return False
+
+
 def check(payload):
-    """The floor's verdict on one PreToolUse payload: None (allow), a deny, or a rewrite of an absent forced delete."""
+    """The floor's verdict on one PreToolUse payload: None (allow), a deny, an ask (the owner's prompt, for a delete the
+    runtime's own check would skip), or a rewrite of an absent forced delete."""
     tool_input = payload.get("tool_input")
     if payload.get("tool_name") not in ("Bash", "PowerShell") or not isinstance(tool_input, dict) \
             or not isinstance(tool_input.get("command"), str):
         return None
     command, cwd, transcript = tool_input["command"], payload.get("cwd"), payload.get("transcript_path")
-    if payload.get("tool_name") == "PowerShell":
+    tool, mode = payload["tool_name"], payload.get("permission_mode")
+    if tool == "PowerShell":
         command = PowerShellText(command)  # its here-strings are data unless a shell reads them
-    blocked, message = check_bash_command(command, cwd, transcript)
-    if blocked:
-        rewritten = None
-        if payload.get("tool_name") == "Bash":
-            rewritten = rewrite_absent_forced_deletes(command, cwd)
-        if rewritten is None or check_bash_command(rewritten, cwd, transcript)[0]:
-            return _output("deny", message)
-        command = rewritten
-    why = git_verdict(command, cwd, transcript, payload.get("session_id"))
-    if why:
+    verdict_, message = check_bash_command(command, cwd, transcript, mode, tool)
+    rewrote, asking = False, None
+    if verdict_:
+        rewritten = rewrite_absent_forced_deletes(command, cwd) if tool == "Bash" else None
+        if rewritten is None or check_bash_command(rewritten, cwd, transcript, mode, tool)[0]:
+            if verdict_ == "deny":
+                return _output("deny", message)
+            asking = message  # a git loss in the same call still denies
+        else:
+            command, rewrote = rewritten, True
+    why = git_verdict(command, cwd, transcript, payload.get("session_id"), mode, tool)
+    if why and not isinstance(why, Ask):
         return _output("deny", why)
-    return _output(updated=dict(tool_input, command=str(command))) if blocked else None
+    asking = asking or why
+    if asking and _owner_away(payload.get("session_id")):
+        return _output("deny", asking + " " + _AWAY)
+    if asking:
+        return _output("ask", asking)
+    return _output(updated=dict(tool_input, command=str(command))) if rewrote else None
 
 
 def main(argv=None):

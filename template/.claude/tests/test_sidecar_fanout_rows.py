@@ -362,8 +362,9 @@ def fact_lines_attach_the_spare_plan_fact_with_no_cheaper_same_transport_claiman
                                      read=lambda name, _d=None: {"go": go}.get(name))
     quiet = dispatch_size.fact_lines({"jobs": [one]}, TMP, data=data, ladder=ladder, now=now,
                                      read=lambda name, _d=None: None)
-    return (any("go-exec on go: 7d window, ~72% on course to go unused at its reset in 2.0d" in line
-                and "`exec`" in line for line in lines)
+    spare = dispatch_size._dispatch_checks.spare_plan_fact("executor", "anthropic", data, now,
+                                                           lambda name, _d=None: {"go": go}.get(name))
+    return (spare is not None and any(spare in line and "`exec`" in line for line in lines)
             and quiet == ["pin is the cheapest claimant: exec"]), repr((lines, quiet))
 
 
@@ -598,12 +599,29 @@ def a_free_placement_never_reads_a_meter_or_warns_that_capacity_is_unreadable():
 
 
 @case
-def the_live_registry_places_inkling_when_its_slot_is_open_and_a_plan_holds_the_job():
-    rows = {"sonnet": "high", "inkling-local": "high"}
-    got, err = pick({"anthropic": reading("anthropic", 1.6, "Surplus")}, rows, live("anthropic"))
-    busy, _ = pick({"anthropic": reading("anthropic", 1.6, "Surplus")}, rows, live("anthropic"),
-                   {"local": [("local/x", "high", "arm")]})
-    return got == "local" and busy == "anthropic", "%s %s %s" % (got, busy, err[-300:])
+def each_capped_free_route_in_the_live_registry_takes_a_job_while_a_slot_is_open():
+    """The live registry's own free rows, whichever they are: an open slot takes the job over a plan with room,
+    and a full one leaves it to the plan."""
+    data = live("anthropic")
+    transports = data["transports"]
+    rows = [model for model in data["models"] if model.get("lifecycle") == "current"
+            and transports[model["transport"]].get("costModel") == "free"
+            and transports[model["transport"]].get("maxChildren")
+            and (transports[model["transport"]].get("status") or {}).get("state") != "unavailable"]
+    if not rows:
+        return True, "the live registry declares no capped free route"
+    wrong = []
+    for model in rows:
+        transport = model["transport"]
+        efforts = transports[transport].get("effortValues") or ["high"]
+        offer = {"sonnet": "high", model["alias"]: "high" if "high" in efforts else efforts[0]}
+        full = {transport: [(transport + "/x", "high", "arm")] * transports[transport]["maxChildren"]["count"]}
+        room = {"anthropic": reading("anthropic", 1.6, "Surplus")}
+        got, err = pick(room, offer, data)
+        busy, _ = pick(room, offer, data, full)
+        if (got, busy) != (transport, "anthropic"):
+            wrong.append("%s: %s %s %s" % (model["alias"], got, busy, err[-200:]))
+    return not wrong, "; ".join(wrong)
 
 
 failed = []

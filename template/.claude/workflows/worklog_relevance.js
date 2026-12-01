@@ -23,15 +23,19 @@ try {
   A = { scope: args }
 }
 
-// KIND PROFILE. The call names one `kind` (scout|reviewer|author|judge|gate) for every child it spawns;
+// KIND PROFILE. The call names one `kind` for every child it spawns;
 // hooks/workflow_provider_guard.py resolves that row of guards/tool_profiles.json into args.__kindProfile. Each
 // child runs as the row's generated agent type, whose `tools` frontmatter is the whole inventory, so a recorded
 // entry is `agent-type`; the runtime restricts no per-child MCP server, so effectiveMcp is the row's list.
+// ENGINE-BLOCK-BEGIN KP
 const KP = (A.__kindProfile && typeof A.__kindProfile === 'object') ? A.__kindProfile : null
+// ENGINE-BLOCK-END KP
 if (typeof A.kind !== 'string' || !A.kind.trim() || !KP || KP.kind !== A.kind || !KP.agentType) {
-  return { error: 'worklog-relevance: args.kind is required (scout|reviewer|author|judge|gate), resolved by hooks/workflow_provider_guard.py into args.__kindProfile. The relevance delegate runs as that kind.' }
+  return { error: 'worklog-relevance: args.kind is required (a kind row of guards/tool_profiles.json), resolved by hooks/workflow_provider_guard.py into args.__kindProfile. The relevance delegate runs as that kind.' }
 }
+// ENGINE-BLOCK-BEGIN KP_RECORD
 const KP_RECORD = Object.assign({}, KP, { enforcement: 'agent-type', effectiveMcp: (KP.mcpServers || []).join(', ') })
+// ENGINE-BLOCK-END KP_RECORD
 // EVIDENCE-SSOT-BEGIN
 const EVIDENCE_SCHEMA = {
   "description": "The evidence contract's machine twin (reference/evidence_contract.md owns the semantics; tools/verify_claims.py is the one executable implementation). A claim's `evidence` is a list of items, each exactly one of four kinds, one item per source: never several sources joined in one string, never a re-rendered structure, never a `memory:` prefix. Every key here is a standard JSON Schema keyword, so the CLI's strict validator accepts it.",

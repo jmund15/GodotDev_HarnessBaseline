@@ -4,6 +4,7 @@ Real SessionStart payloads on stdin against a planted prompt file in a temp root
 
     python3 .claude/tests/test_sidecar_recompact_reprompt.py
 """
+import hashlib
 import json
 import os
 import subprocess
@@ -38,7 +39,11 @@ def check(label, ok, detail=""):
 
 rc, out, err = run({"source": "compact", "hook_event_name": "SessionStart"})
 check("a compacted sidecar child gets its brief re-injected verbatim",
-      rc == 0 and "ORIGINAL BRIEF" in out and MARK in out and "Write the report." in out, out + err)
+      rc == 0 and MARK in out and "Write the report." in out, out + err)
+with open(BRIEF, "rb") as fh:
+    BRIEF_SHA = hashlib.sha256(fh.read()).hexdigest()
+check("an unamended brief is restored in the effective-brief shape an amended one gets, naming its revision",
+      rc == 0 and BRIEF_SHA in out, out)
 
 rc, out, err = run({"source": "compact", "hook_event_name": "SessionStart"}, prompt_file=os.path.join(ROOT, "missing.md"))
 check("a compacted child whose brief is unreadable gets the re-read advisory",
@@ -61,6 +66,11 @@ def size(out):
     return len(out.encode("utf-8"))
 
 
+def named(path):
+    """A path as the recovery text names it: absolute, with forward slashes."""
+    return os.path.abspath(path).replace(os.sep, "/")
+
+
 RESUME = "[sidecar-recompact] Your context was just compacted"
 SESSION_START = {"source": "compact", "hook_event_name": "SessionStart"}
 big = planted("big.md", "".join("brief line %05d é\n" % i for i in range(6000)))
@@ -68,23 +78,26 @@ rc, out, err = run(SESSION_START, prompt_file=big)
 check("an oversize brief is delivered within the client's hook-text cap", rc == 0 and size(out) <= HOOK_TEXT_CAP,
       "%d bytes" % size(out))
 check("an oversize brief leads with the resume line and names its absolute path to Read before the next action",
-      out.startswith(RESUME) and big in out and "Read" in out.rstrip().splitlines()[-1], out[-400:])
-check("an oversize brief keeps whole lines from its head, never a cut line",
-      "brief line 00000 é\n" in out and all(l.endswith(" é") for l in out.splitlines() if l.startswith("brief line ")),
-      out[-400:])
+      out.startswith(RESUME) and named(big) in out and "Read" in out.rstrip().splitlines()[-1], out[-400:])
+check("an oversize brief is required as a full read, never printed as a partial preview",
+      "brief line 00000" not in out, out[-400:])
 
 wide = planted("wide.md", "# Task\n" + "x" * 30000 + "\nlast\n")
 rc, out, err = run(SESSION_START, prompt_file=wide)
 check("a brief with one line past the cap still ends within it and names its path",
-      rc == 0 and size(out) <= HOOK_TEXT_CAP and wide in out, "%d bytes" % size(out))
+      rc == 0 and size(out) <= HOOK_TEXT_CAP and named(wide) in out, "%d bytes" % size(out))
 
 rc, out, err = run(SESSION_START, prompt_file="big.md", cwd=ROOT)
-check("a relative prompt file path is named absolute", rc == 0 and big in out, out[-300:])
+check("a relative prompt file path is named absolute", rc == 0 and named(big) in out, out[-300:])
 
 rc, out, err = run(SESSION_START)
-check("a small brief still prints whole, with no Read-the-rest line",
-      rc == 0 and "Write the report." in out and out.rstrip().endswith("----- END BRIEF -----")
-      and BRIEF not in out, out)
+check("a small brief still prints whole, once",
+      rc == 0 and out.count(MARK) == 1 and "Write the report." in out and size(out) <= HOOK_TEXT_CAP, out)
+
+AMENDED = planted("amended.md", "# Task\n%s\n" % MARK)
+planted("amended.md.amend.md", "AMEND-LINE-5c2e\n")
+rc, out, err = run(SESSION_START, prompt_file=AMENDED)
+check("an amended brief is restored with its amendment", rc == 0 and MARK in out and "AMEND-LINE-5c2e" in out, out)
 
 rc, out, err = run({"hook_event_name": "PreCompact", "trigger": "manual"})
 check("the PreCompact rail stays within the cap", rc == 0 and 0 < size(out) <= HOOK_TEXT_CAP, out[:200])

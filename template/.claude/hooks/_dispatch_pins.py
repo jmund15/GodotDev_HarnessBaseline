@@ -139,10 +139,7 @@ def _project_dir(payload=None):
     """The checkout the call runs in (`_checkout_root.call_root`), so a relative `jobsFile`/`scriptPath` is
     read where the call resolves it; the environment's checkout only with no usable payload cwd."""
     import _checkout_root
-    found = _checkout_root.call_root(payload if isinstance(payload, dict) else {})
-    if found is not None:
-        return str(found)
-    return os.environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+    return _checkout_root.call_root_or_env(payload) or os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
 
 
 def _tools_on_path():
@@ -234,7 +231,7 @@ def writes(tool_name, tool_input, root=None):
 # names its replacement, and the engines and the hook refuse a job that still carries one.
 RETIRED_JOB_KEYS = {
     "agentType": "the `kind` row sets the agent type",
-    "shape": "use `kind` (scout|reviewer|author|judge|gate)",
+    "shape": "use `kind` (guards/tool_profiles.json `kinds`)",
     "readOnly": "a reviewer, scout, judge or gate job cannot write and an author job can: pick the kind",
 }
 

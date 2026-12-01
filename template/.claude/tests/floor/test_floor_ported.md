@@ -1,7 +1,7 @@
 # Loss-floor port record
 
 Where each v1 floor case went, and every v1 case not carried as written. The rows are v2's (S5, S5b; sources
-the game project's `origin/main` `37128158e` (G) and MaddManager `main` `abd59061` (MM)), carried onto the v1 harness
+the game project's `origin/main` `37128158e` (G) and the second consumer's `main` `abd59061` (MM)), carried onto the v1 harness
 (b2): `hooks/pre_bash.py` is the one fail-closed entry, it runs `hooks/pre_bash_dispatch.py`, and the floor members
 there are `dangerous_shell_guard.py` (every git and delete loss check, with `_delete_rule.py`, `_own_worktree.py`
 and `_session_lineage.py`) and `kill_guard.py`. Every shell call is read by `_shell_lex.py`. A row decides through

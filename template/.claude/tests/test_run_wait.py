@@ -204,7 +204,9 @@ class Bound(unittest.TestCase):
         finally:
             os.environ.clear()
             os.environ.update(env)
-        self.assertEqual((short, long), (270 - run_wait.MARGIN_S, 600 - run_wait.MARGIN_S))
+        import foreground_wait_guard
+        self.assertEqual((short, long), (foreground_wait_guard.SUBAGENT_WAIT_MS // 1000 - run_wait.MARGIN_S,
+                                         foreground_wait_guard.BASH_CEILING_MS // 1000 - run_wait.MARGIN_S))
 
     def test_the_clamped_calls_exit_row_comes_first(self):
         self.assertEqual(run_wait.RUNNERS[0], run_wait.EXIT_ROW)

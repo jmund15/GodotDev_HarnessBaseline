@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+import foreground_wait_guard
 import pre_bash_dispatch
 from case import bash, decide
 from conftest import CLAUDE, git, write
@@ -386,4 +387,4 @@ def test_a_native_delegates_long_foreground_wait_is_clamped_through_the_floor(tm
     payload = {"tool_name": "Bash", "tool_input": {"command": "make build", "timeout": 600000}, "cwd": str(tmp_path),
                "session_id": "floorh01", "agent_id": "agent-wf"}
     updated = decide(payload).updated
-    assert updated["timeout"] == 270000 and updated["command"].endswith('echo "EXIT $?"')
+    assert updated["timeout"] == foreground_wait_guard.SUBAGENT_WAIT_MS and updated["command"].endswith('echo "EXIT $?"')

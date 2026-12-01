@@ -127,19 +127,60 @@ NON_DISPATCHING_FANOUT_ARGS = frozenset({"--status", "--dry-run", "--help", "-h"
 HOOK_BUDGET_SECONDS = 70.0
 
 
+_REFERENCE = re.compile(r"\$(?:\{\w+\}|\w+)")
+
+
+def _launch_state(cmd, cwd):
+    """(directory, names) the shell holds where `cmd`'s first launcher runs, read by the shell walk the floors read
+    (`_shell_walk.literal_values`, at the first top-level segment that names a launcher, else the end of the call).
+    The directory is None where the walk cannot name it; `names` holds only the literal variables the call itself
+    set, so a value the shell would inherit stays as written."""
+    import _shell_walk
+    from _shell_lex import lex
+    values = _shell_walk.literal_values(cmd, cwd, inherit_environment=False)
+    state = values.at(next((seg.start for seg in lex(cmd) if sidecar_argv.names_launcher(seg)), len(cmd)))
+    initial = values.at(-1)
+    names = {name: value for name, value in state.items()
+             if isinstance(name, str) and name.isidentifier() and isinstance(value, str)
+             and name != "PWD" and initial.get(name) != value}
+    pwd = state.get("PWD")
+    return (pwd if isinstance(pwd, str) else None), names
+
+
+def _expanded(word, names):
+    """`word` with each `$NAME` the call set replaced (`_shell_walk.expand_literal`), or None when any reference
+    stays unknown."""
+    import _shell_walk
+    return _shell_walk.expand_literal(word, names)
+
+
+def _expand_words(words, names):
+    """`words` with the call's literal variables expanded; a word that is only a reference splits as the shell splits
+    it, and a word holding an unknown reference stays as written."""
+    out = []
+    for word in words:
+        value = _expanded(word, names)
+        if value is None:
+            out.append(word)
+        elif value != word and _REFERENCE.fullmatch(word):
+            out.extend(value.split())
+        else:
+            out.append(value)
+    return out
+
+
 def _variable_tracking_value(command, args, root):
     # Apply only shell assignments before the launch. Loop variables intentionally stay unresolved:
     # the sidecar table may enumerate them, but this gate requires a literal per-job tracking value.
-    import orchestration_metrics
-    command = sidecar_argv.strip_heredocs(command)
-    _cwd, assignments, _loops = orchestration_metrics._command_cwd(command, root)
+    _cwd, names = _launch_state(command, root)
     flags = sidecar_argv.sidecar_flags(args)
     if any(
         isinstance(flags.get(flag), str)
-        and sidecar_argv._SHELL_VAR.search(orchestration_metrics._expand_vars(flags[flag], assignments))
+        and (_expanded(flags[flag], names) is None or sidecar_argv._SHELL_VAR.search(_expanded(flags[flag], names)))
         for flag in ("R", "l")
     ):
         return True
+    command = sidecar_argv.strip_heredocs(command)
     # The launch reader removes $(...) bodies before constructing argv. Preserve this operand-only
     # check on the heredoc-stripped command so command substitutions cannot bypass the deny.
     operand = re.compile(r'(?<!\S)-(R|l)\s+(?:"([^"]*)"|\'([^\']*)\'|(\$\([^)]*\)[^\s;&|]*|[^\s;&|]+))')
@@ -170,29 +211,26 @@ def fanout_launch(cmd, cwd=None):
 def _launch_root(cmd, call_root):
     """(where the call's launchers run, the reason that could not be resolved). A `cd` or assignment before the
     launch moves a `prepare` call's relative `--spec`/`--out`, so the jobs file the checks read is that
-    directory's. Resolving it imports `orchestration_metrics`, so the caller asks only for a command that holds a
-    launch: every Bash call runs this hook."""
+    directory's (`_launch_state`); the caller asks only for a command that holds a launch."""
     try:
-        import orchestration_metrics
-        return orchestration_metrics._command_cwd(sidecar_argv.strip_heredocs(cmd), call_root)[0] or call_root, None
+        return _launch_state(cmd, call_root)[0] or call_root, None
     except Exception as exc:
         return call_root, ("the launcher could not resolve where this call runs (%s: %s), so its jobs file cannot be "
-                           "read; repair .claude/tools/orchestration_metrics.py and rerun the launch"
+                           "read; repair .claude/hooks/_shell_walk.py and rerun the launch"
                            % (type(exc).__name__, exc))
 
 
 def _assigned(inv, cmd):
     """`inv` with each `$NAME` the command assigned before it replaced by its literal value. Without it a jobs
     path held in a shell variable reads as a missing file and every per-job check passes silently; an
-    unassigned or substituted value stays as written (`orchestration_metrics._launcher_states`)."""
+    unassigned or substituted value stays as written (`_launch_state`)."""
     try:
-        import orchestration_metrics
-        _cwd, env, _loops = orchestration_metrics._command_cwd(sidecar_argv.strip_heredocs(cmd), os.getcwd())
+        _cwd, names = _launch_state(cmd, os.getcwd())
     except Exception:
         return inv
-    if not env:
+    if not names:
         return inv
-    return inv._replace(args=orchestration_metrics._expand_words(inv.args, env))
+    return inv._replace(args=_expand_words(inv.args, names))
 
 
 def launch_preflight(cmd, root):
@@ -575,8 +613,7 @@ def fanout_jobs_unwritten(fanout, cmd, root):
         return False
     cwd = root
     try:
-        import orchestration_metrics
-        cwd = orchestration_metrics._command_cwd(sidecar_argv.strip_heredocs(cmd), root)[0] or root
+        cwd = _launch_state(cmd, root)[0] or root
     except Exception:
         pass
     path = Path(parsed[0])

@@ -412,10 +412,30 @@ def channel_cases():
          run_channel(job_call([job("wide-op", "h-arch", kind="scout", promptPath=wide_brief, runs=wide_runs)]),
                      patches=at_wide),
          "deny", ("npm run verify", "gate"))
+    case("S3: an operations gap and a wide run in one call are named in one deny",
+         run_channel(job_call([job("ops-gap", "h-arch", kind="scout", writes=["out.md"]),
+                               job("wide-op", "h-arch", kind="author", promptPath=wide_brief, runs=wide_runs)]),
+                     patches=at_wide),
+         "deny", ("ops-gap", "wide-op", "npm run verify"))
     case("S3: a brief naming a wide run its declared runs do not hold passes (onr-idle; prose is never read)",
          run_channel(job_call([job("wide-op", "h-arch", kind="author", promptPath=wide_brief,
                                    runs=["python3", "git", "node"])]), patches=at_wide),
          "allow")
+
+    # -- U4: every unmet precondition the preflight reads is named in ONE deny (instruction_quality §3) ----------
+    case("U4: a bad kind and an operations gap in one call are both named",
+         run_channel(job_call([job("bad-kind", "h-arch", kind="nosuch"),
+                               job("ops-gap", "h-arch", kind="scout", writes=["out.md"])])),
+         "deny", ("bad-kind", "ops-gap"))
+    case("U4: two jobs with bad kinds are both named",
+         run_channel(job_call([job("bad-kind-a", "h-arch", kind="nosuch"),
+                               job("bad-kind-b", "h-arch", kind="alsonope")])),
+         "deny", ("bad-kind-a", "bad-kind-b"))
+    case("U4: a non-thinking review pin and a bad kind in one call are both named",
+         run_channel(job_call([job("bad-kind", "h-fan", kind="nosuch"),
+                               job("cool-pin", "h-fan", kind="reviewer", effort="low")],
+                              script="review_fanout.js")),
+         "deny", ("bad-kind", "cool-pin"))
 
     # -- tier declared and legal ------------------------------------------------------------------
     case("On pace: a pinned entry with no tier -> allow; a missing tier never denies",

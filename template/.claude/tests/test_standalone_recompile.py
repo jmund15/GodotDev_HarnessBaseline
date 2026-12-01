@@ -5,6 +5,8 @@ import subprocess
 import sys
 import tempfile
 
+from _platform_skip import skip_proof
+
 ROOT = Path(__file__).resolve().parents[2]
 LIB = ROOT / '.claude/scripts/RuntimeSlots.ps1'
 SUITE = ROOT / '.claude/scripts/run_test_suite.ps1'
@@ -27,9 +29,7 @@ FORK = fork_marker()
 if not FORK:
     # Every decision below turns on the project's skip-support pin, so without one this checkout carries
     # no subject for the proof.
-    print('SKIP standalone recompile proof: the project declares no gdUnit4 fork pin')
-    print('0 failure(s)')
-    sys.exit(0)
+    skip_proof(Path(__file__).name, 'the project declares no gdUnit4 fork pin')
 
 SCRIPT = r'''
 $ErrorActionPreference = 'Stop'

@@ -46,7 +46,7 @@ If that route is unavailable, choose another eligible route explicitly or report
 
 `explore_result.py` already does corroboration merge, cross-lens contradiction detection, and unbacked-confidence downgrade. That IS the trust machinery — a claim asserted by `res-field` alone and contradicted by `res-official` surfaces as a contradiction the orchestrator must settle, which is exactly what a tier hierarchy is for.
 
-The lenses are fan-out jobs, dispatched exactly as `/explore` Phase 2 does (`prepare`, `sidecar_fanout.py --detach`, then `explore_result.py`), with `"prefix": "research"` and each lens a manual seat:
+The lenses are fan-out jobs, dispatched exactly as `/explore` Phase 2 does (`prepare`, which launches them, then `explore_result.py` once every lens has ended), with `"prefix": "research"` and each lens a manual seat:
 
 ```json
 {"key": "<lens key>", "brief": "<scratchpad file of its mandate>", "kind": "author", "tier": "<tier>", "rows": {"<row>": "<rung>"}}

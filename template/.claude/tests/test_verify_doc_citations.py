@@ -95,6 +95,62 @@ class TestKinds(Base):
         p = self.run_tool(doc, "--repo", self.tmp.name, "--kinds", "no-such-kind")
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
 
+    def test_a_commit_pinned_path_resolves_at_its_commit(self):
+        """`<sha>:<path>` names the file at that commit (evidence_contract); an absent one at that commit is missing."""
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+
+        def git(cwd, *args):
+            done = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false",
+                                   *args], cwd=cwd, env=env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return done.stdout.strip()
+
+        with tempfile.TemporaryDirectory() as r:
+            plant_adaptation(r, source_extensions=[], symbol_stopwords=[])
+            git(r, "init", "-q")
+            plant(r, ".claude/plans/x.md", "plan\n")
+            git(r, "add", "-A")
+            git(r, "commit", "-qm", "base")
+            sha = git(r, "rev-parse", "HEAD")[:7]
+            doc = plant(r, "doc.md", "See `%s:.claude/plans/x.md` and `%s:.claude/plans/gone.md`.\n" % (sha, sha))
+            p = self.run_tool(doc, "--repo", r, "--kinds", "path", "--json")
+            self.assertIn(p.returncode, (0, 1), p.stderr)
+            data = json.loads(p.stdout)
+            rows = {(c["kind"], c["text"]): c["status"] for f in data["files"] for c in f["citations"]}
+            self.assertEqual(rows.get(("path", "%s:.claude/plans/x.md" % sha)), "found", rows)
+            self.assertEqual(rows.get(("path", "%s:.claude/plans/gone.md" % sha)), "missing", rows)
+
+    def test_a_commit_pinned_file_line_is_judged_at_its_commit(self):
+        """`<sha>:<path>:<line>` checks the line against the file at that commit, never the working tree."""
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+
+        def git(cwd, *args):
+            done = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false",
+                                   *args], cwd=cwd, env=env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return done.stdout.strip()
+
+        with tempfile.TemporaryDirectory() as r:
+            plant_adaptation(r, source_extensions=[], symbol_stopwords=[])
+            git(r, "init", "-q")
+            plant(r, ".claude/plans/x.md", "".join("line %d\n" % i for i in range(1, 11)))
+            plant(r, ".claude/plans/moved.md", "a\n")
+            git(r, "add", "-A")
+            git(r, "commit", "-qm", "base")
+            sha = git(r, "rev-parse", "HEAD")[:9]
+            plant(r, ".claude/plans/x.md", "short\n")
+            os.remove(os.path.join(r, ".claude/plans/moved.md"))
+            cites = ("%s:.claude/plans/x.md:8" % sha, "%s:.claude/plans/moved.md:1" % sha,
+                     "%s:.claude/plans/x.md:40" % sha)
+            doc = plant(r, "doc.md", "".join("See `%s`.\n" % c for c in cites))
+            p = self.run_tool(doc, "--repo", r, "--kinds", "fileline", "--json")
+            self.assertIn(p.returncode, (0, 1), p.stderr)
+            data = json.loads(p.stdout)
+            rows = {c["text"]: c["status"] for f in data["files"] for c in f["citations"] if c["kind"] == "fileline"}
+            self.assertEqual(rows.get(cites[0]), "found", rows)
+            self.assertEqual(rows.get(cites[1]), "found", rows)
+            self.assertEqual(rows.get(cites[2]), "missing", rows)
+
     def test_relative_links_use_the_citing_file_directory(self):
         with tempfile.TemporaryDirectory() as r:
             plant_adaptation(r, source_extensions=[], symbol_stopwords=[])

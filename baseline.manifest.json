@@ -3737,6 +3737,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/_gate_fixture.ps1",
+      "layer": "godot",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/_git_bash.js",
       "layer": "pure",
       "sync": "auto"
@@ -4748,6 +4753,11 @@
     },
     {
       "path": ".claude/tests/floor/test_floor_delete.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/floor/test_floor_delete_consent.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -6807,12 +6817,22 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_reach_artifact.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_reach_carry.py",
       "layer": "pure",
       "sync": "auto"
     },
     {
       "path": ".claude/tests/test_reach_census.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_reach_fault_owner.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -6833,6 +6853,11 @@
     },
     {
       "path": ".claude/tests/test_reach_run.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_reach_workflow_marker.py",
       "layer": "pure",
       "sync": "auto"
     },

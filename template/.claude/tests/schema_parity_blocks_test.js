@@ -73,7 +73,16 @@ try {
   assert.match(outsideDrift.stderr, /dispatch\.js/, 'the failure must name the outside file')
   assert.match(outsideDrift.stderr, /closeCheck/, 'the failure must name the block')
 
-  console.log('PASS schema parity blocks: fill is a no-op outside fences, hand-edited helper fails with its engine and block, comments are not drift')
+  // A project engine no list names joins by fencing a block: its hand-edited copy fails the check.
+  reset(); run('--write')
+  const own = path.join(root, '.claude/workflows/zz_project_engine.js')
+  fs.writeFileSync(own, filledDispatch.replace('const closeCheck = async (mode,', 'const closeCheck = async (mode, planted,'))
+  const ownDrift = run()
+  assert.equal(ownDrift.status, 1, "a fenced project engine's hand-edited block must fail the check")
+  assert.match(ownDrift.stderr, /zz_project_engine\.js/, 'the failure must name the project engine')
+  fs.rmSync(own)
+
+  console.log('PASS schema parity blocks: fill is a no-op outside fences, hand-edited helper fails with its engine and block, comments are not drift, a fenced project engine is checked')
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true })
 }

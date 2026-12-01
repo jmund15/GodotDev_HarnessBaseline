@@ -10,7 +10,7 @@ Two consumers read it, so the set is derived once, here, from the gate's own sou
 
 The set is every routed entrypoint, every code file their own `Join-Path` lines name (a dot-source or a launch,
 `../hooks` and `../tools` included), a `.pin.ps1` folder filter, the checkout-local imports of every Python file in
-the set (followed transitively through the one AST walk, `_import_closure.module_imports`, so a gate hook's helper
+the set (followed transitively through the one import walk, `_import_closure.closure`, so a gate hook's helper
 is code the gate runs too), the guards `StaticGuards.ps1` runs from its own table, the project's `gate_guards`
 guards, and this file, which the gate launches to compute the set. Nothing here is a list of another layer's files:
 the graph is read from the text at call time.
@@ -29,10 +29,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _import_closure import module_file as _module_file, module_imports  # noqa: E402
+from _import_closure import closure  # noqa: E402
 
-SCRIPTS = '.claude/scripts/'
-HOOKS = '.claude/hooks/'
+CLAUDE_DIR = '.claude/'
+SCRIPTS = CLAUDE_DIR + 'scripts/'
+HOOKS = CLAUDE_DIR + 'hooks/'
 SELF = HOOKS + '_gate_code.py'
 ENTRYPOINTS = ('run_test_suite', 'verify', 'regression_gate', 'run_integration_batched')
 CODE_SUFFIXES = ('.ps1', '.py', '.sh', '.js')
@@ -135,34 +136,11 @@ def dependencies(root, project_root=None):
     # Every Python file the set names contributes its checkout-local imports. A guard the reference tree lacks
     # stays in `seen` unread, so a branch that ADDS one still routes to its own copy; a guard that is present is
     # walked like any other gate module.
-    visited, pending = set(), [rel for rel in seen if rel.endswith('.py')]
-    while pending:
-        rel = pending.pop()
-        if rel in visited:
-            continue
-        visited.add(rel)
-        try:
-            text = (root / rel).read_text(encoding='utf-8', errors='replace')
-        except OSError:
-            continue
-        try:
-            names = module_imports(text)
-        except SyntaxError:
-            return None
-        for dotted in names:
-            target = _module_file(claude, dotted.split('.'))
-            if target is None:
-                continue
-            found = [target]
-            if target.name != '__init__.py' and (target.parent / '__init__.py').is_file() \
-                    and target.parent.parent.name in ('hooks', 'tools', 'scripts'):
-                found.append(target.parent / '__init__.py')
-            for module in found:
-                rel_name = '.claude/' + module.relative_to(claude).as_posix()
-                if rel_name not in seen:
-                    seen.add(rel_name)
-                    pending.append(rel_name)
-    return frozenset(seen)
+    try:
+        walked = closure([rel[len(CLAUDE_DIR):] for rel in seen if rel.endswith('.py')], claude, skip_unreadable=True)
+    except SyntaxError:
+        return None
+    return frozenset(seen | {CLAUDE_DIR + rel for rel in walked})
 
 
 def _main(argv):

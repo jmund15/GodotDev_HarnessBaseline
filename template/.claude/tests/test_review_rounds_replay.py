@@ -26,6 +26,8 @@ SUBJECT = "session:replay"
 @unittest.skipUnless(set(MANDATES) <= set(review_ledger.load_catalog()),
                      "the coding layer's review mandates are not installed")
 class Replay(unittest.TestCase):
+    spawn_cli = False
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -88,7 +90,7 @@ class Replay(unittest.TestCase):
         return done.stdout.strip()
 
     def cli(self, tool, *args, code=0):
-        if self._testMethodName == "test_mechanical_fold_inherits_coverage_and_the_parent_s_design_owes_the_game_round":
+        if self.spawn_cli:
             done = subprocess.run([sys.executable, str(TOOLS / (tool + ".py")), *args], cwd=self.root,
                                   capture_output=True, text=True, env=self.env)
         else:
@@ -170,6 +172,7 @@ class Replay(unittest.TestCase):
         self.git("add", "--", *self.files)
 
     def test_mechanical_fold_inherits_coverage_and_the_parent_s_design_owes_the_game_round(self):
+        self.spawn_cli = True  # the one scenario that runs both CLIs from their registered command
         self.fold()
         self.assertEqual(self.owed(*self.files), set(), "the fold's two transcriptions owe nothing")
         report = self.parent_applies("F2", CODE, "def choose():\n    return 1\n")

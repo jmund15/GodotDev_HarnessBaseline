@@ -30,7 +30,8 @@ refused before any agent starts: each entry of its `runs` and each `check` entry
 The brief's prose is never read for orders. `gate` is the one kind that may run one, and the deny names the
 runner and that next step;
 `_dispatch_checks.wide_run_refusal` owns the match. Retire it when delegate transcripts show no non-gate
-wide-run attempt since the rails' `Your checks` line shipped (harness plan R10).
+wide-run attempt since the rails' `Your checks` line shipped (harness plan R10). RULE -1b and RULE W issue one
+deny naming every job either refuses.
 
 RULE C -- CITER COVERAGE (process guard; denies while `citer_coverage.BLOCKING`). `citer_coverage`
 validates current meta subject sweeps at the shared native boundary. Phase 2 of plan_check.md owns
@@ -872,10 +873,8 @@ def _handoff_jobs_file(payload):
     if not isinstance(spill, str) or not spill.strip():
         return None
     import _checkout_root
-    found = _checkout_root.call_root(payload)
-    root = str(found) if found is not None else (
-        os.environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(os.path.dirname(os.path.dirname(
-            os.path.abspath(__file__)))))
+    root = _checkout_root.call_root_or_env(payload) or os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))))
     path = os.path.join(spill, "native.jobs.json")
     return path if os.path.isfile(os.path.join(root, path)) else None
 
@@ -1019,13 +1018,24 @@ def call_kind_profile(payload):
     return resolve_request({"kind": str(kind or "").strip() or None})
 
 
-def _tool_profiles(payload):
-    """{label: resolved profile} for every job this call declared one for.
+def _job_profile_request(job, engine):
+    """The profile request one declared job carries, or raises ValueError naming that job's own defect.
 
     A job of a job engine must name a kind, and no job may carry a retired key: a job that named
-    nothing has no profile anybody chose, and no tool set is inferred for it. Raises ValueError on a
-    job the resolver rejects.
-    """
+    nothing has no profile anybody chose, and no tool set is inferred for it."""
+    if engine and job["retired"]:
+        raise ValueError("job %r carries %s: %s" % (job["label"], ", ".join(job["retired"]),
+                         "; ".join("`%s`: %s" % (k, RETIRED_JOB_KEYS[k]) for k in job["retired"])))
+    request = profile_request(job)
+    if request is None and engine:
+        raise ValueError("job %r names no kind: a job names one of %s (guards/tool_profiles.json)"
+                         % (job["label"], ", ".join(_tp().public_kinds())))
+    return request
+
+
+def _tool_profiles(payload):
+    """{label: resolved profile} for every job this call declared one for. Raises ValueError on the first job
+    the resolver rejects (`_job_profile_request` and `resolve_request`)."""
     out = {}
     ti = payload.get("tool_input") or {}
     if payload.get("tool_name") == "Agent":
@@ -1035,31 +1045,56 @@ def _tool_profiles(payload):
         return out
     engine = _engine_of(ti)
     for job in dispatch_jobs(payload):
-        if engine and job["retired"]:
-            raise ValueError("job %r carries %s: %s" % (job["label"], ", ".join(job["retired"]),
-                             "; ".join("`%s`: %s" % (k, RETIRED_JOB_KEYS[k]) for k in job["retired"])))
-        request = profile_request(job)
-        if request is None and engine:
-            raise ValueError("job %r names no kind: a job names one of %s (guards/tool_profiles.json)"
-                             % (job["label"], ", ".join(_tp().public_kinds())))
+        request = _job_profile_request(job, engine)
         if request:
             out[job["label"]] = resolve_request(request)
     return out
 
 
 def tool_profile_refusal(payload):
-    """The deny reason for an unusable declared tool profile, or None when nothing is wrong."""
+    """The deny reason naming every job whose declared tool profile does not resolve, or None when all do.
+
+    One deny names every unmet job, never the first alone (`instruction_quality` §3)."""
+    errors = []
+    ti = payload.get("tool_input") or {}
+
+    def collect(label, request, route=None):
+        try:
+            if route:
+                resolve_request(request, route=route)
+            else:
+                resolve_request(request)
+        except ValueError as exc:
+            text = str(exc)
+            errors.append(text if text.startswith("job ") else "job %r: %s" % (label, text))
+
     try:
-        _tool_profiles(payload)
-        call_kind_profile(payload)
-    except ValueError as exc:
-        return ("invalid tool profile: %s. A declared profile must resolve before any agent "
-                "starts — guards/tool_profiles.json holds the kinds and the logical server "
-                "names, and a `tools.add`/`tools.remove` item is a built-in name or "
-                "`mcp:<server>`." % exc)
+        if payload.get("tool_name") == "Agent":
+            request = agent_profile_request(ti)
+            if request:
+                collect(str(ti.get("description") or "agent"), request, route="agent")
+        else:
+            engine = _engine_of(ti)
+            for job in dispatch_jobs(payload):
+                try:
+                    request = _job_profile_request(job, engine)
+                except ValueError as exc:
+                    errors.append(str(exc))
+                    continue
+                if request:
+                    collect(job["label"], request)
+            try:
+                call_kind_profile(payload)
+            except ValueError as exc:
+                errors.append(str(exc))
     except Exception as exc:
         return "could not resolve the declared tool profile (%s); refusing the dispatch" % exc
-    return None
+    if not errors:
+        return None
+    return ("invalid tool profile: %s. A declared profile must resolve before any agent "
+            "starts — guards/tool_profiles.json holds the kinds and the logical server "
+            "names, and a `tools.add`/`tools.remove` item is a built-in name or "
+            "`mcp:<server>`." % "; ".join(errors))
 
 
 def _call_commands_root(payload):
@@ -1067,32 +1102,33 @@ def _call_commands_root(payload):
     else `CLAUDE_PROJECT_DIR`, else None (this checkout's). A session started in one checkout and run from another
     (a worktree) carries the first in `CLAUDE_PROJECT_DIR`, so the commands a job runs are the call's checkout's."""
     import _checkout_root
-    found = _checkout_root.call_root(payload)
-    root = str(found) if found is not None else os.environ.get("CLAUDE_PROJECT_DIR")
+    root = _checkout_root.call_root_or_env(payload)
     return os.path.realpath(root) if root else None
 
 
 def declared_operations_refusal(payload):
-    """The deny when a job declares an operation (`runs`, `writes`) its kind's resolved tools lack, else None. One
-    predicate decides it for this hook and the fan-out (`tool_profiles.operations_refusal`), a declared fan-out
-    command (`/<name>` granting Workflow or Agent) included; a job that declares neither passes here, and the
+    """The deny naming every job that declares an operation (`runs`, `writes`) its kind's resolved tools lack, else
+    None. One predicate decides it for this hook and the fan-out (`tool_profiles.operations_refusal`), a declared
+    fan-out command (`/<name>` granting Workflow or Agent) included; a job that declares neither passes here, and the
     jobs-file preflight names it unchecked. The brief's prose is never read."""
     tp = _tp()
     root = _call_commands_root(payload)
+    lines = []
     for job in dispatch_jobs(payload):
         try:
             declared = tp.declared_operations(job)
             if declared is None:
                 continue
             request = profile_request(job)
-            if request is None:
-                return "job %r declares `runs`/`writes` and names no kind" % job["label"]
-            why = tp.operations_refusal(resolve_request(request), *declared, root=root)
+            why = ("it declares `runs`/`writes` and names no kind." if request is None
+                   else tp.operations_refusal(resolve_request(request), *declared, root=root))
         except ValueError as exc:
             why = str(exc)
         if why:
-            return ("job %r: %s Then re-issue the call (orchestration §Pre-Dispatch Checklist)." % (job["label"], why))
-    return None
+            lines.append("job %r: %s" % (job["label"], why))
+    if not lines:
+        return None
+    return " ".join(lines) + " Then re-issue the call (orchestration §Pre-Dispatch Checklist)."
 
 
 def _declared_efforts(transport, data):
@@ -1667,27 +1703,20 @@ def main():
 
 
 def check(payload):
-    """Every rule, in order, for one Workflow or Agent payload; emits exactly one verdict."""
+    """Every rule, in order, for one Workflow or Agent payload; emits exactly one verdict. The rules before the
+    first pin question each read the call's own declarations, so one deny names every unmet precondition, never
+    the first alone (`instruction_quality` §3)."""
     tool = payload.get("tool_name")
     tool_input = payload.get("tool_input") or {}
 
-    # RULE -1 — a declared tool profile that does not resolve. A property of the CALL, so first.
+    # RULE -1 — a declared tool profile that does not resolve; RULE -1b — a job's declared operations its kind
+    # lacks a tool for; RULE W — a job that declares a wide test run. All read the call's own declarations.
     profile_reason = tool_profile_refusal(payload)
     if profile_reason:
-        _deny(profile_reason + " (orchestration §Pre-Dispatch Checklist) Name the job's kind (a job that writes is an author), then re-issue.")
-        return
-
-    # RULE -1b — a job's declared operations its kind lacks a tool for.
-    operations_reason = declared_operations_refusal(payload)
-    if operations_reason:
-        _deny(operations_reason)
-        return
-
-    # RULE W — a job that declares a wide test run is refused before any agent starts.
-    wide_reason = wide_run_refusal(payload)
-    if wide_reason:
-        _deny(wide_reason)
-        return
+        profile_reason += (" (orchestration §Pre-Dispatch Checklist) Name the job's kind (a job that writes is "
+                           "an author), then re-issue.")
+    preflight = [reason for reason in (profile_reason, declared_operations_refusal(payload),
+                                       wide_run_refusal(payload)) if reason]
 
     guard_notes = []
     if citer_coverage.BLOCKING:
@@ -1696,8 +1725,7 @@ def check(payload):
         except Exception:
             citer_reason = "citer coverage could not be checked. " + citer_coverage.REMEDY
         if citer_reason:
-            _deny(citer_reason)
-            return
+            preflight.append(citer_reason)
 
     transport, source = (_session_transport.resolve() if _session_transport
                          else (None, "resolver-unavailable"))
@@ -1705,8 +1733,7 @@ def check(payload):
     data = _load_registry() if model_registry else None
     payload, alias_notes, alias_reason = tier_alias_fixes(payload, transport, data)
     if alias_reason:
-        _deny(alias_reason)
-        return
+        preflight.append(alias_reason)
     tool_input = payload.get("tool_input") or {}
     # An alias rewritten inside its implied tier is the tool's computed fix, and the dispatch table shows what runs: no note.
 
@@ -1715,11 +1742,14 @@ def check(payload):
     if tool == "Workflow":
         hits = non_thinking_review_pins(payload, transport, data)
         if hits:
-            _deny("(orchestration §5) Non-thinking review pin: " + "; ".join(
+            preflight.append("(orchestration §5) Non-thinking review pin: " + "; ".join(
                 f"{key}→{pin}·{effort} ({ref or 'registry effort.nonThinking'})" for key, pin, effort, ref in hits[:8])
                 + ". The registry row lists that rung in `effort.nonThinking`, and a review lens needs judgment. "
                 "Raise the effort to a rung the row thinks at, or pin another row of the declared tier.")
-            return
+
+    if preflight:
+        _deny(" ".join(preflight))
+        return
 
     # RULE 1 — vocabulary, before any other pin question.
     v_verdict, v_reason = decide_vocabulary(transport, source, payload)

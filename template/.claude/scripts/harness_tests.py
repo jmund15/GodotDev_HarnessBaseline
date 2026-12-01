@@ -74,6 +74,7 @@ from _hook_state import update_json_locked, read_json_salvage, replace_path, HAR
     is_harness_code as _is_code  # noqa: E402
 import _file_lock  # noqa: E402
 import _git_run  # noqa: E402
+import _import_closure  # noqa: E402
 import _push_range  # noqa: E402
 from _push_range import _default_ref, _is_empty_base, _outgoing  # noqa: E402  (the planted proofs read `_default_ref`)
 
@@ -502,24 +503,38 @@ def select_for(repo_root, touched, include_excluded=False, proofs=None, view=Non
     return _open_catalog(repo_root, proofs, view).full_selection(touched, include_excluded, behavior=_behavior_plan)
 
 
-# Every proof's verdict passes through these in the pytest controller (the bridge, the launcher, the read recorder, the
+# Every proof's verdict passes through the controller's own modules (the bridge, the launcher, the read recorder, the
 # pass cache and selection, the main check), where no proof's recorded reads see them: a change to one is a hub.
-RUNNER_PATHS = (".claude/tests/conftest.py", ".claude/scripts/_proof_runner/", ".claude/scripts/_read_recorder/",
-                ".claude/scripts/harness_tests.py", ".claude/scripts/main_check.py")
+# The module set is the controller's import closure, so a module it newly imports is covered without editing a list.
+HUB_ENTRIES = ("tests/conftest.py", "scripts/harness_tests.py", "scripts/main_check.py")
+# A directory whose files a pass spawns or loads rather than imports, so the import walk cannot follow it.
+HUB_DIRS = (".claude/scripts/_proof_runner/", ".claude/scripts/_read_recorder/")
 # A changed path that this share of the battery reaches, by binding or by a recorded read, is a hub.
 RANGE_HUB_SHARE = 0.5
 
 
-def _runner_path(rel):
-    return any(rel == entry or (entry.endswith("/") and rel.startswith(entry)) for entry in RUNNER_PATHS)
+def _hub_paths(claude_dir):
+    """The `.claude`-relative paths of the controller's modules and `HUB_DIRS`, or None when the import walk cannot
+    read them (the selection then widens, never skips)."""
+    entries = [entry for entry in HUB_ENTRIES if os.path.isfile(os.path.join(claude_dir, entry))]
+    try:
+        found = _import_closure.closure(entries, claude=claude_dir)
+    except (OSError, SyntaxError):
+        return None
+    return tuple(".claude/" + rel for rel in found) + HUB_DIRS
+
+
+def _runner_path(rel, hub_paths):
+    return any(rel == entry or (entry.endswith("/") and rel.startswith(entry)) for entry in hub_paths)
 
 
 def range_selection(repo_root, start, end, also=()):
     """The main check's land pass over the commits `start..end`, decided on the checkout of `end` at `repo_root`:
     `{pass, proofs, battery, changed, why}`. `battery` counts the proofs a whole-tree pass runs (excluded and heavy
     ones skip there too). `pass` is `full` (every battery proof, `why` naming each reason) when the pass store holds
-    no recorded read, or a changed path is a hub (a `RUNNER_PATHS` entry, or reached by `RANGE_HUB_SHARE` of the battery
-    through the binding or a recorded read), or a changed code module outside the records binds no proof at all.
+    no recorded read, or a changed path is a hub (a controller module from its import closure, a `HUB_DIRS` entry, or
+    reached by `RANGE_HUB_SHARE` of the battery through the binding or a recorded read), or a changed code module
+    outside the records binds no proof at all.
     Otherwise `pass` is `range` and `proofs` is the selection `--proofs-for` makes for the changed paths, plus every
     proof with no recorded read when a code module changed (the observed binding cannot see what such a proof runs),
     plus the proofs `also` names by file name that the battery holds (the main check's open rows). A changed path
@@ -533,7 +548,10 @@ def range_selection(repo_root, start, end, also=()):
         result = {"pass": "range", "proofs": [], "battery": len(battery), "changed": len(changed), "why": []}
         observed = catalog.observed
         selection = catalog.select(changed, behavior=_behavior_plan) if changed else None
+        hub_paths = _hub_paths(os.path.join(repo_root, ".claude"))
         why, code_changed, members = [], False, set(battery)
+        if hub_paths is None:
+            why.append("the controller's imports cannot be read, so no module's reach is known")
         if changed and not observed:
             why.append("the pass store holds no recorded read, so no module's readers are known")
         for rel in changed:
@@ -542,7 +560,7 @@ def range_selection(repo_root, start, end, also=()):
             reach = set(selection.obligations.get(rel, ())) | (
                 set() if _is_record(rel) else {proof for proof, reads in observed.items() if rel in reads})
             hub = len(reach & members)
-            if _runner_path(rel):
+            if hub_paths is not None and _runner_path(rel, hub_paths):
                 why.append("%s runs every proof" % rel)
             elif members and hub >= RANGE_HUB_SHARE * len(members):
                 why.append("hub %s: %d of %d proofs reach it" % (rel, hub, len(members)))

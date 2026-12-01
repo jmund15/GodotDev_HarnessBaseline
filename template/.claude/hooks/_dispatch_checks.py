@@ -7,7 +7,7 @@ on `bypassPermissions`, so this session's hooks never run inside it: the check r
 launch, or not at all.
 
 `tier_fit(model, tier, transport, data)` is the deny: a job whose tier its own call names (a written
-`tier`, a registry lens, a shape row) must pin a row serving that tier on the job's OWN transport (native:
+`tier`, a registry lens, a job's `kind`) must pin a row serving that tier on the job's OWN transport (native:
 the session's; sidecar: the alias's registry transport). None when it fits or no tier is implied.
 
 A job recorded `pick: owner` passes `tier_fit` and `seat_fit` without holding the tier: the pick is the only pass.
@@ -593,6 +593,13 @@ def declared_runs(job):
     return declared[0] if declared is not None else None
 
 
+def declared_commands(runs, brief_text):
+    """The shell commands a job declares: its brief's `task` block `check` entries, then its declared `runs`
+    (`declared_runs`) less MCP entries. Every reader of a job's commands takes them here, so the launch deny and the
+    reach fields judge one set."""
+    return _task_checks(brief_text) + [entry for entry in runs or [] if not entry.startswith(_tp().MCP_PREFIX)]
+
+
 def wide_run_refusal(kind, runs, brief_text, root):
     """The denial when a `kind` job's declared operations hold a wide test run, else None.
 
@@ -604,10 +611,9 @@ def wide_run_refusal(kind, runs, brief_text, root):
     the next step (`orchestration` §4; `guards/author.md` `Your checks`)."""
     if str(kind or "").strip().lower() == _wide_runs.GATE_KIND:
         return None
-    commands = [entry for entry in runs or [] if not entry.startswith("mcp:")]
     # An empty command still validates the cadence table, so a malformed row fails closed on a job
     # that declares nothing.
-    for command in _task_checks(brief_text) + commands or [""]:
+    for command in declared_commands(runs, brief_text) or [""]:
         wide = _wide_runs.classify(command, str(root), root)
         if wide:
             return ("`%s` is a wide test run (%s). A job's checks come from its kind and the project's "

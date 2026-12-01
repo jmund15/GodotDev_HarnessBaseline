@@ -314,7 +314,9 @@ def test_the_window_keeps_only_the_last_days():
 
 def test_a_captured_recursive_delete_deny_belongs_to_the_loss_floor_source():
     captured = ('PreToolUse:Bash hook error: [command hook 4]: BLOCKED: Dangerous recursive delete (rm -r / -R / -rf) '
-                "(CLAUDE.core.md §Shell Discipline: the owner's explicit go-ahead first). Allowed: caches, temp dirs.")
+                "(CLAUDE.core.md §Shell Discipline: a recursive delete passes when it loses no git work and no peer's "
+                "work). /elsewhere/data holds files no repository holds, and no permission check runs after this "
+                "guard in this session (mode: none reported): report the target to your dispatcher.")
     S.check(gd.attribute(captured, gd.emitted_signatures()) == 'dangerous_shell_guard',
             'test_a_captured_recursive_delete_deny_belongs_to_the_loss_floor_source')
 

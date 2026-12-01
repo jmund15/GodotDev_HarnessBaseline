@@ -87,11 +87,17 @@ if ((argPair.length !== 0 && argPair.length !== 2) || flags.some(f => f !== '--w
 }
 
 const ENGINE_DIR = path.join(ROOT, '.claude', 'workflows')
-// The engines carrying shared blocks differ per project: a project may omit one, and an absent
-// workflow has no blocks to check. A plugin's engines are checked through the directory arguments.
-const BLOCK_ENGINES = ['dispatch', 'dispatch_chains', 'review_fanout', 'idea_fanout',
+// The shared engines below carry the blocks, and `--write` fences their copies; a project's own engine joins
+// by fencing one block, so no list names a project's workflows. An absent engine has no blocks to check.
+// A plugin's engines are checked through the directory arguments.
+const SHARED_BLOCK_ENGINES = ['dispatch', 'dispatch_chains', 'review_fanout', 'idea_fanout',
   'doc_architecture_audit', 'worklog_relevance']
-  .filter(e => fs.existsSync(path.join(ENGINE_DIR, e + '.js')))
+const BLOCK_ENGINES = [...new Set([
+  ...SHARED_BLOCK_ENGINES.filter(e => fs.existsSync(path.join(ENGINE_DIR, e + '.js'))),
+  ...fs.readdirSync(ENGINE_DIR).filter(f => f.endsWith('.js'))
+    .filter(f => fs.readFileSync(path.join(ENGINE_DIR, f), 'utf8').includes('// ENGINE-BLOCK-BEGIN '))
+    .map(f => f.slice(0, -3)),
+])]
 const ENGINE_SOURCE = path.join(ROOT, '.claude', 'scripts', 'engine_src', 'common.js')
 const BLOCK_BEGIN = '// ENGINE-BLOCK-BEGIN '
 const BLOCK_END = '// ENGINE-BLOCK-END '

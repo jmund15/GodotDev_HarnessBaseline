@@ -43,8 +43,7 @@ def _call_root(payload):
     """The checkout this call runs in: the harness root its `cwd` lies in, else `CLAUDE_PROJECT_DIR`, else None
     (this checkout's). A session started in one checkout and run from another (a worktree) carries the first in
     `CLAUDE_PROJECT_DIR`, so the scripts it ships are the call's checkout's."""
-    found = _checkout_root.call_root(payload)
-    root = str(found) if found is not None else os.environ.get("CLAUDE_PROJECT_DIR")
+    root = _checkout_root.call_root_or_env(payload)
     return os.path.realpath(root) if root else None
 
 

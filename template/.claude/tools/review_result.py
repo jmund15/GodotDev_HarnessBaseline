@@ -692,7 +692,7 @@ def engaged(job, stream_path):
     must = [entry.get("path") for entry in job.get("mustRead") or [] if isinstance(entry, dict)]
     if not must:
         return prove_engagement(stream_path, list(job.get("contextFiles") or []))
-    reads = called_reads(stream_path)
+    reads = called_reads(stream_path, must_read=job.get("mustRead"))
     called = {path for path, _ in reads or []}
     return bool(reads) and any(target_path(f"Read:{path}") in called for path in must)
 
@@ -1201,7 +1201,7 @@ def prepare_review(jobs, results):
         if rows:
             payload, record = {"type": "result", "structured_output": rows}, {**record, "recovered": True}
         seats.append({"label": label, "mandates": job["mandates"], "mustRead": job.get("mustRead"),
-                      "reads": called_reads(run.get("stream")),
+                      "reads": called_reads(run.get("stream"), must_read=job.get("mustRead")),
                       "payload": payload, "record": record, "recordPath": record_path,
                       "tier": job.get("tier"), "effort": job.get("effort")})
     return ingest(seats)

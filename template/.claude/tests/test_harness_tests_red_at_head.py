@@ -25,7 +25,6 @@ import harness_tests  # noqa: E402
 import _git_fixture  # noqa: E402
 import _hook_call  # noqa: E402
 from _case_pool import check, checked_cases, run_cases  # noqa: E402
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 def proof(exit_code, note=""):
     return "import sys\nprint(%r)\nsys.exit(%d)\n" % (note, exit_code)

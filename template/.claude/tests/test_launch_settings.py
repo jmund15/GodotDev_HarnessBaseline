@@ -11,6 +11,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from sidecar_launch import git_bash  # noqa: E402
+from _module_closure import copy_closure  # noqa: E402
 
 CLAUDE = Path(__file__).resolve().parents[1]
 
@@ -23,10 +24,9 @@ class SettingsProof(unittest.TestCase):
         lib.parent.mkdir(parents=True)
         shutil.copyfile(CLAUDE / "scripts/lib/sidecar_common.sh", lib)
         shutil.copyfile(CLAUDE / "scripts/lib/launch_settings.py", root / "scripts/lib/launch_settings.py")
-        for rel in ("hooks/_checkout_root.py", "hooks/_git_run.py", "tools/adaptation.py", "tools/tool_profiles.py",
-                    "tools/plugin_registry.py", "guards/tool_profiles.json"):
-            (root / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(CLAUDE / rel, root / rel)
+        copy_closure(root, "hooks/_checkout_root.py", "tools/adaptation.py", "tools/tool_profiles.py")
+        (root / "guards").mkdir()
+        shutil.copyfile(CLAUDE / "guards/tool_profiles.json", root / "guards/tool_profiles.json")
         (root / "skills/project_subsystems").mkdir(parents=True)
         (root / "stub_entry.py").write_text("", encoding="utf-8")
         return root, lib

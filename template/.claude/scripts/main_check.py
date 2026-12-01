@@ -9,7 +9,7 @@
     python3 .claude/scripts/main_check.py --status [--repo PATH]
 
 `.github/workflows/main_check.yml` runs the three stages as one job on the self-hosted runner, in the detached worktree
-`.claude/worktrees/main-check`, after each land; `.github/workflows/main_check_full.yml` runs `close --full` and
+`.claude/worktrees/main-check`, after each land; `.github/workflows/main_check_full.yml` runs `close --full`, `gate` and
 `finalize` there each night, in the same concurrency group. Each stage keeps its records under `.claude/scratch/main_check/<run-id>/`, so
 `finalize` reads only its own run's records. A stage ends 0 when it recorded what it found (a red is data); it ends
 nonzero when it could not do its job, and `finalize` ends nonzero when the run reached no verdict.
@@ -19,8 +19,9 @@ close     Fetches `origin/main` and the state branch, resets the worktree to the
           range's proofs (`harness_tests.range_selection` from `checkedTo` to the tip, with each proof this platform's
           open rows name), through an args file (`targets_path`); the selection widens to all of `.claude/tests` on a hub,
           a code module that binds no proof, an empty pass store, a failed selection, or a dispatched run. `--full` is the
-          nightly pass: all of `.claude/tests`, from the last tip proved in full, and a tip already proved in full is
-          skipped with nothing written. The record's `pass` is `range` or `full`, and `selection` its counts and reasons.
+          nightly pass: all of `.claude/tests` at the tip, which proves the range from `checkedTo` to it, and a tip
+          already proved in full is skipped with nothing written. A full pass selects every proof a range pass would, so
+          `gate` and `finalize` treat that range exactly as a land's stages do. The record's `pass` is `range` or `full`, and `selection` its counts and reasons.
           Each pass runs (`pytest -n $MAIN_CHECK_WORKERS`, half the machine's logical cores when the env sets none (`close_workers`), then
           the tip's `proof_serial` proofs alone; each pass first holds its machine lanes, `pass_lanes`) with a junit file, at the priority the close was started at and in the width
           that leaves the sessions sharing the machine the other half, printing each pass's command and its exit with its last line. Beside each pass a probe
@@ -41,11 +42,11 @@ gate      Runs the project's `gate_cadence.main` command (`tools/adaptation.py`;
           range owes it (`gate_owed`) or the run was dispatched. Exit 0 passes; exit 1 fails and names each failed
           test as a `FAILED_TEST=<id>` stdout line, and a fail naming none is no verdict; an exit in `retry_exits`
           is rerun once before it is recorded; any other exit is no verdict. A fail is never rerun.
-finalize  On a land's run, moves `checkedTo` to the tip on every close that finished, green or red, once the reds
+finalize  Moves `checkedTo` to the tip on every close that finished, green or red, once the reds
           have their open rows, and when an owed gate passed or failed naming its failed tests. Only a
           close that did not finish (killed, superseded, a checkout or submodule fault) or an owed gate with no
           verdict leaves it, and `run.outcome` says so. A finished full pass also moves `full.checkedTo` and `full.at`;
-          the nightly run writes `full.run` and owes no gate, and never moves `checkedTo`. It also reads the baseline repo's Linux lanes for the
+          a nightly run moves `checkedTo` by the same rule, because its full pass proved every proof the range would. It also reads the baseline repo's Linux lanes for the
           commit `baseline.lock.json`'s `synced_commit` names, and records each red proof as a `platform: linux`
           row. It then writes rows and pushes `main_check.json` to `main-check-state` with `--force-with-lease`,
           rereading the remote state and reapplying the result once when the lease is lost.
@@ -733,7 +734,7 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES, f
         put_record(repo, run_id, "start", {"tip": tip, "kind": kind, "skipped": skipped, "startedAt": began})
         say("full pass skipped: " + skipped)
         return 0
-    range_start = (proved_full or state["checkedTo"]) if full else state["checkedTo"]
+    range_start = state["checkedTo"]
     live_until = began + job_minutes(repo, tip, WORKFLOW_FULL if full else WORKFLOW) * 60
     put_record(repo, run_id, "start", {"tip": tip, "rangeStart": range_start, "dispatched": dispatched, "kind": kind,
                                         "startedAt": began, "liveUntil": live_until})
@@ -1081,7 +1082,7 @@ def new_row(name, kind, commit, session, first_line, now, cause=None, platform=N
 def apply_result(doc, res):
     """The state after one run's result: this platform's rows clear or open, and the run's own record updates: a land
     run's `checkedTo` and `run`, also `full.checkedTo` and `full.at` when its pass was full; a nightly run's `full.run`,
-    and `full.checkedTo` and `full.at`, never `checkedTo`, whose range the land run and its gate own.
+    `full.checkedTo` and `full.at`, and `checkedTo` too when the run advanced, since its full pass proved that range.
     A fresh red whose first failing line differs from an open row's is a second row, so a new break never
     hides behind an old one. Off Linux, a Linux row is the baseline lane's and clears only when a later baseline run's
     log lists that proof as passed (`passed`): a lane that never ran its proofs lists nothing, and absence is not a
@@ -1115,6 +1116,8 @@ def apply_result(doc, res):
     proved = {"checkedTo": tip, "at": now} if res["advance"] and res.get("pass", "full") == "full" else {}
     if res.get("kind") == "nightly":
         doc = with_full(doc, run=run, **proved)
+        if res["advance"]:
+            doc["checkedTo"] = tip
     else:
         if res["advance"]:
             doc["checkedTo"] = tip
@@ -1139,7 +1142,7 @@ def run_finalize(repo, run_id):
     tip, range_start, kind = start["tip"], start["rangeStart"], start.get("kind", "land")
     closed, gate = record(repo, run_id, "close"), record(repo, run_id, "gate")
     proof_pass = (closed or {}).get("pass") or "full"
-    owed = False if kind == "nightly" else gate["owed"] if isinstance((gate or {}).get("owed"), bool) else gate_owed(
+    owed = gate["owed"] if isinstance((gate or {}).get("owed"), bool) else gate_owed(
         repo, range_start, tip, start.get("dispatched", False))[0]
     close_ok, close_why, rec = judge_close(start, closed)
     gate_ok, gate_why, failed, gate_pass = judge_gate(gate, owed)

@@ -1,5 +1,5 @@
 """Peer loss at commit: amend of another author's HEAD, a stale index that reverts a peer's blob, a moved stage
-base. Rows of v1's `test_git_guardrails_amend.py`, `test_git_guardrails_revert_lane.py` (both repos; MaddManager's
+base. Rows of v1's `test_git_guardrails_amend.py`, `test_git_guardrails_revert_lane.py` (both repos; the second consumer's
 copy holds the same cases through a spawned hook) and the game project's `test_peer_loss.py`.
 
 Commit verdicts run through the Bash entry; the parser rows of `test_peer_loss.py` call the parser in process.

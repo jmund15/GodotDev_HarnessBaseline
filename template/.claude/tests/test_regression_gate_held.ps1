@@ -1097,21 +1097,10 @@ diff --git a/Tests/Logic/Cases.cs b/Tests/Logic/Cases.cs
     foreach ($name in Get-FixtureScriptClosure -Root $scriptsDir) {
         Copy-Item -LiteralPath (Join-Path $scriptsDir $name) -Destination (Join-Path $fxScripts $name) -Force
     }
-    # The gate derives its execution identity over its whole code inventory (TreeDigest.ps1 Get-GateIdentity), and an
-    # unknown identity refuses reuse. The fixture plants every file that inventory names — the set comes from its one
-    # owner, hooks/_gate_code.py, never a list retyped here — so its gates carry a real identity; a file the fixture
-    # stubs later holds the same stub for both gates, which is the code they both run.
-    . (Join-Path $scriptsDir 'TreeDigest.ps1')
-    $srcClaude = (Resolve-Path (Split-Path $scriptsDir -Parent)).Path
-    foreach ($rel in @(Get-GateCodeSet -Root $srcClaude -Repo (Split-Path $srcClaude -Parent))) {
-        $to = Join-Path (Join-Path $fxRepo '.claude') ($rel -replace '/', '\')
-        if (Test-Path -LiteralPath $to) { continue }
-        $from = Join-Path (Split-Path $scriptsDir -Parent) ($rel -replace '/', '\')
-        if (Test-Path -LiteralPath $from) {
-            New-Item -ItemType Directory -Force -Path (Split-Path $to -Parent) | Out-Null
-            Copy-Item -LiteralPath $from -Destination $to
-        }
-    }
+    # The fixture's gates carry a real execution identity; a file the fixture stubs later holds the same stub for both
+    # gates, which is the code they both run.
+    . (Join-Path $PSScriptRoot '_gate_fixture.ps1')
+    Copy-GateCodeSet -From (Split-Path $scriptsDir -Parent) -To (Join-Path $fxRepo '.claude')
     $fxTools = Join-Path $fxRepo '.claude\tools'
     New-Item -ItemType Directory -Force -Path $fxTools | Out-Null
     Copy-Item -LiteralPath (Join-Path (Split-Path $scriptsDir -Parent) 'tools\cli_usage.py') -Destination $fxTools

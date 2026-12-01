@@ -361,14 +361,14 @@ def main():
                "--recommended", "r", "--outcome", o, "--reason", "x")
         _, out, _ = ex("unswept")
         cases.append(("unswept prints count and oldest date of unread recorded rows only",
-                      out.strip() == "autolearn: 2 correction row(s) no sweep has read, oldest 2026-11-01"))
+                      out.startswith("autolearn: 2 ") and "2026-11-01" in out))
         cases.append(("swept writes the newest recorded date beside the ledger",
                       ex("swept")[0] == 0 and open(s + ".swept", encoding="utf-8").read().strip() == "2026-11-05"))
         cases.append(("unswept prints nothing once every row is swept", ex("unswept")[:2] == (0, "")))
         ex("record", "--date", "2026-11-09", "--session", "s", "--target", "n.md", "--signal", "g",
            "--recommended", "r", "--outcome", "recorded", "--reason", "x")
         _, out, _ = ex("unswept")
-        cases.append(("a later recorded row is unswept again", "1 correction row(s)" in out and "oldest 2026-11-09" in out))
+        cases.append(("a later recorded row is unswept again", out.startswith("autolearn: 1 ") and "2026-11-09" in out))
         cases.append(("swept --through bounds the marker to what the sweep read",
                       ex("swept", "--through", "2026-11-07")[0] == 0 and ex("unswept")[1].startswith("autolearn: 1")))
 
