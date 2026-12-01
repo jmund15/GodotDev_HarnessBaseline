@@ -168,16 +168,17 @@ class Hook(unittest.TestCase):
         self.assertIn('UNAVAILABLE', result.stdout)
 
     def test_a_grandchild_holding_the_pipe_does_not_outlast_the_timeout(self):
+        ended = self.base / 'grandchild.ended'
+        grand = 'import time; time.sleep(60); open(%r, "w").close()' % ended.as_posix()
         self.stub_tool('import subprocess, sys, time\n'
-                       'subprocess.Popen([sys.executable, "-c", "import time; time.sleep(25)"])\n'
-                       'time.sleep(25)\n')
+                       'subprocess.Popen([sys.executable, "-c", %r])\n'
+                       'time.sleep(60)\n' % grand)
         spec = importlib.util.spec_from_file_location('vault_mirror_start', self.hook)
         hook = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(hook)
-        started = time.monotonic()
         line = hook.mirror_line(self.project, timeout=1)
         self.assertIn('UNAVAILABLE', line)
-        self.assertLess(time.monotonic() - started, 15)
+        self.assertFalse(ended.exists(), 'the hook waited for the grandchild holding its pipe to end on its own')
         self.assert_stop_released_the_project()
 
     def test_a_hung_tool_times_out_to_unavailable(self):

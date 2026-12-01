@@ -22,6 +22,9 @@ moment once; a later commit never restarts it, and a newer close supersedes it.
 Never-committed proofs absent at the compared revision run their
 working copy against that revision's inputs; tracked proofs absent there are not excused.
 
+`range_selection(repo, start, end)` is the main check's land selection over a revision range: the `--proofs-for`
+binding of the changed paths, widened to the whole battery when it cannot name a changed path's readers.
+
 Scoped modes run bound proofs on demand and retain their legacy per-file result entries; these
 entries satisfy no commit or push gate. --proofs-for is the no-stamp variant. --all includes excluded
 and heavy proofs; the default battery skips heavy proofs. A cannot-run result (exit 2) is missing
@@ -499,6 +502,63 @@ def select_for(repo_root, touched, include_excluded=False, proofs=None, view=Non
     return _open_catalog(repo_root, proofs, view).full_selection(touched, include_excluded, behavior=_behavior_plan)
 
 
+# Every proof's verdict passes through these in the pytest controller (the bridge, the launcher, the read recorder, the
+# pass cache and selection, the main check), where no proof's recorded reads see them: a change to one is a hub.
+RUNNER_PATHS = (".claude/tests/conftest.py", ".claude/scripts/_proof_runner/", ".claude/scripts/_read_recorder/",
+                ".claude/scripts/harness_tests.py", ".claude/scripts/main_check.py")
+# A changed path that this share of the battery reaches, by binding or by a recorded read, is a hub.
+RANGE_HUB_SHARE = 0.5
+
+
+def _runner_path(rel):
+    return any(rel == entry or (entry.endswith("/") and rel.startswith(entry)) for entry in RUNNER_PATHS)
+
+
+def range_selection(repo_root, start, end, also=()):
+    """The main check's land pass over the commits `start..end`, decided on the checkout of `end` at `repo_root`:
+    `{pass, proofs, battery, changed, why}`. `battery` counts the proofs a whole-tree pass runs (excluded and heavy
+    ones skip there too). `pass` is `full` (every battery proof, `why` naming each reason) when the pass store holds
+    no recorded read, or a changed path is a hub (a `RUNNER_PATHS` entry, or reached by `RANGE_HUB_SHARE` of the battery
+    through the binding or a recorded read), or a changed code module outside the records binds no proof at all.
+    Otherwise `pass` is `range` and `proofs` is the selection `--proofs-for` makes for the changed paths, plus every
+    proof with no recorded read when a code module changed (the observed binding cannot see what such a proof runs),
+    plus the proofs `also` names by file name that the battery holds (the main check's open rows). A changed path
+    outside the harness (`.claude/` and the setup surfaces) binds nothing and widens nothing: the gate owns it."""
+    with _policy_from(os.path.join(repo_root, ".claude")):
+        changed = [p for p in _git(repo_root, ["diff", "--name-only", "--no-renames", "--relative", "-z", start, end])
+                   .split("\0") if p]
+        catalog = _open_catalog(repo_root)
+        skipped = set(EXCLUDED) | set(HEAVY)
+        battery = [p for p in catalog.proofs + catalog.floor if p.rsplit("/", 1)[-1] not in skipped]
+        result = {"pass": "range", "proofs": [], "battery": len(battery), "changed": len(changed), "why": []}
+        observed = catalog.observed
+        selection = catalog.select(changed, behavior=_behavior_plan) if changed else None
+        why, code_changed, members = [], False, set(battery)
+        if changed and not observed:
+            why.append("the pass store holds no recorded read, so no module's readers are known")
+        for rel in changed:
+            module = rel.endswith(_CODE_EXT) and not _catalog.proof_name(rel.rsplit("/", 1)[-1])
+            code_changed = code_changed or module
+            reach = set(selection.obligations.get(rel, ())) | (
+                set() if _is_record(rel) else {proof for proof, reads in observed.items() if rel in reads})
+            hub = len(reach & members)
+            if _runner_path(rel):
+                why.append("%s runs every proof" % rel)
+            elif members and hub >= RANGE_HUB_SHARE * len(members):
+                why.append("hub %s: %d of %d proofs reach it" % (rel, hub, len(members)))
+            elif module and not reach and (rel.startswith(".claude/") or rel in SURFACES):
+                why.append("%s binds no proof" % rel)
+        if why:
+            return dict(result, **{"pass": "full", "proofs": battery, "why": why})
+        chosen = set(selection.proofs) if selection else set()
+        if code_changed:
+            chosen.update(p for p in battery if p not in observed)
+        names = set(also)
+        chosen.update(p for p in battery if p.rsplit("/", 1)[-1] in names)
+        result["proofs"] = [p for p in battery if p in chosen]
+        return result
+
+
 def _recorded_passes(repo_root, bound, cache):
     """The members of `bound` whose recorded pass still holds under `cache`: reusing one costs no run."""
     if cache is None or not bound:
@@ -580,7 +640,8 @@ def open_main_lines(repo_root, bound):
             continue
         name = row.get("name")
         if isinstance(name, str) and os.path.basename(name) in bound:
-            lines.append("[harness commit] open on main: %s %s" % (os.path.basename(name), row.get("platform") or "unknown"))
+            lines.append("[harness commit] open on main: %s %s %s pass" % (
+                os.path.basename(name), row.get("platform") or "unknown", row.get("pass") or "full"))
     return lines
 
 

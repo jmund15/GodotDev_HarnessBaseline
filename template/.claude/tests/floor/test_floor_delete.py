@@ -961,6 +961,12 @@ OWNED_BLOCK = [
     'TMPD=$(mktemp -d); rm -r "$TMPD" -- -keep_me',
     'TMPD=$(mktemp -d); rm -r "$TMPD" -- ./keep_me',
     'TMPD=$(mktemp -d); rm --rec "$TMPD" -- /extra/path',
+    # A reassignment reads as the name bash sets, however it is quoted; a word that only spells the assignment
+    # (an argument, a prefix of another command) leaves the inherited value in place.
+    'TMPD=$(mktemp -d); declare TM""PD=/; rm -rf "$TMPD"',
+    'TMPD=$(mktemp -d); read T\'\'MPD < paths.txt; rm -rf "$TMPD"',
+    'echo TMPD=$(mktemp -d); rm -rf "$TMPD"',
+    'TMPD=$(mktemp -d) true; rm -rf "$TMPD"',
 ]
 OWNED_PASS = [
     F8303_COMMAND,

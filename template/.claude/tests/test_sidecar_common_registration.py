@@ -349,20 +349,26 @@ class RunCmd(unittest.TestCase):
     def test_a_timeout_ends_the_commands_children_and_raises_timeout_expired(self):
         with tempfile.TemporaryDirectory(prefix='run_cmd_', ignore_cleanup_errors=True) as tmp:
             beat = Path(tmp) / 'beat.txt'
-            child = '\n'.join(['import sys, time', 'while True:', '    open(sys.argv[1], "a").write("x")',
-                               '    time.sleep(0.1)'])
-            parent = '\n'.join(['import subprocess, sys, time',
+            # The child leaves its pid before it starts writing, and the parent waits for that pid before it holds,
+            # so the bound always meets a writing child.
+            child = '\n'.join(['import os, sys, time', 'open(sys.argv[1] + ".tmp", "w").write(str(os.getpid()))',
+                               'os.replace(sys.argv[1] + ".tmp", sys.argv[1] + ".pid")', 'while True:',
+                               '    open(sys.argv[1], "a").write("x")', '    time.sleep(0.1)'])
+            parent = '\n'.join(['import os, subprocess, sys, time',
                                 'subprocess.Popen([sys.executable, "-c", sys.argv[2], sys.argv[1]])',
+                                'while not os.path.exists(sys.argv[1] + ".pid"):', '    time.sleep(0.05)',
                                 'time.sleep(120)'])
-            began = time.monotonic()
             with self.assertRaises(subprocess.TimeoutExpired):
                 run_tree([sys.executable, '-c', parent, str(beat), child], cwd=tmp, env=dict(os.environ), timeout=5)
-            self.assertLess(time.monotonic() - began, 60, 'the bound ended the command, not its children')
-            self.assertTrue(beat.exists(), 'the child started before the bound')
-            time.sleep(0.5)
-            size = beat.stat().st_size
-            time.sleep(1.0)
-            self.assertEqual(beat.stat().st_size, size, 'the child kept writing after the bound')
+            pid_file = Path(str(beat) + '.pid')
+            self.assertTrue(pid_file.exists(), 'the child started before the bound')
+            from test_bounded_run import _alive
+            pid = int(pid_file.read_text())
+            for _ in range(100):
+                if not _alive(pid):
+                    break
+                time.sleep(0.1)
+            self.assertFalse(_alive(pid), 'the bound ended the command, not its children: the child kept running')
 
     def test_a_command_inside_its_bound_returns_its_exit_and_both_streams(self):
         code = 'import sys; print(sys.stdin.read().upper()); print("e", file=sys.stderr); sys.exit(3)'

@@ -6,7 +6,8 @@ call names, so a launch whose artifact an earlier window wrote is judged on the 
 (`reference-reach.md` K5, design F15):
 
 - a jobs or args file under `.claude/scratch/` (`.json`): `sidecar_fanout.parse_jobs` and `normalize_job` give the jobs;
-  `tool_profiles` gives a job's kind row; `_wide_runs.classify` over each job's brief gives a runtime runner;
+  `tool_profiles` gives a job's kind row and its declared `runs`; `_wide_runs.classify` over those and each job's brief
+  `task` checks gives a runtime runner;
 - a brief under `.claude/scratch/` (`.md`, `.txt`): `dispatch_result.task_block` gives the `task` object;
 - a Workflow script, by its place and kind: a `.js` or `.mjs` file under `.claude/workflows/`.
 
@@ -25,7 +26,7 @@ A scratch source file that quotes a `task` fence carries nothing: its kind is no
 | `long-context` | a job sets `longContext: true` (the fan-out's `-M`) |
 | `writer-kind` | a brief's `task` block lists a `writeSet`: what a writing job's brief asks for is decided in the brief, not in the jobs file that names it |
 | `review` | the object is a review panel spec (`mode` with `seats`, `roster` or `lenses`), or a job's kind row is the review guard's |
-| `runtime-concurrent` | two or more jobs whose briefs order a runner `gate_cadence.wide` names |
+| `runtime-concurrent` | two or more jobs whose declared `runs` or brief `task` checks name a runner `gate_cadence.wide` names |
 | `workflow-script` | the file is a Workflow script |
 
 A later round's effort and a launch's `-M` flag have no artifact to parse here: a later round names no field of its own,
@@ -147,22 +148,25 @@ def prompt_file(root, job):
 
 
 def _orders_a_runner(root, job, reads):
-    """True when the job's brief orders a runner `gate_cadence.wide` names: its `task` checks and the commands it instructs.
+    """True when the job declares a runner `gate_cadence.wide` names: an entry of its `runs`
+    (`tool_profiles.declared_operations`) or a `check` of its brief's `task` block. The brief's prose is never read.
     The brief and each script the classifier looked in are appended to `reads`."""
-    prompt = prompt_file(root, job)
-    if prompt:
-        reads.append(prompt)
-    text = _read(prompt, [""]) if prompt else None
-    if text is None:
-        return False
     import _wide_runs
     import tool_profiles
     import dispatch_result
     try:
-        checks = [c for c in (dispatch_result.task_block(text) or {}).get("check") or [] if isinstance(c, str)]
+        declared = tool_profiles.declared_operations(job)
     except ValueError:
-        checks = []
-    commands = checks + [command for _line, command in tool_profiles.brief_commands(text)]
+        declared = None
+    commands = [run for run in (declared[0] if declared else []) if not run.startswith(tool_profiles.MCP_PREFIX)]
+    prompt = prompt_file(root, job)
+    if prompt:
+        reads.append(prompt)
+    text = _read(prompt, [""]) if prompt else None
+    try:
+        commands += [c for c in (dispatch_result.task_block(text or "") or {}).get("check") or [] if isinstance(c, str)]
+    except ValueError:
+        pass
     return any(run["runner"] != "<gate_cadence>"
                for command in commands for run in _wide_runs.classify(command, root, root, reads))
 
@@ -228,7 +232,7 @@ def _json_fields(root, text, reads):
 def fields_read(path, text):
     """`(fields, reads)` for the artifact at `path` holding `text`: the set of `artifact:` field names it carries (the
     module docstring's table) and the sorted paths of the other files that parse read to judge `runtime-concurrent`,
-    the briefs a jobs file names and each script the wide-runner classifier looked in for their commands. A caller that
+    the briefs a jobs file names and each script the wide-runner classifier looked in for their declared commands. A caller that
     caches the fields stamps these files too. `reads` is [] for any file that is no jobs file."""
     norm = _norm(path)
     suffix = os.path.splitext(norm)[1].lower()

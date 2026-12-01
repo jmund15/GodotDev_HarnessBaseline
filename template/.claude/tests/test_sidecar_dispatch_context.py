@@ -647,16 +647,18 @@ def _doctrine_planted(monkeypatch, tmp_path):
 def test_a_prepare_run_after_a_cd_resolves_its_spec_from_that_directory(tmp_path, monkeypatch):
     """A `cd` before the launch moves where a relative `--spec` and `--out` resolve, and the check reads the jobs
     file of that directory: read from the call's own cwd instead, the spec is missing and the launch passes
-    unchecked."""
+    unchecked. A quoted spelling runs the same `prepare`, so it meets the same check."""
     _doctrine_planted(monkeypatch, tmp_path)
     seat = tmp_path / "seat"
     (seat / "out").mkdir(parents=True)
     (seat / "spec.json").write_text('{"mode": "plan-check", "prefix": "pc"}', encoding="utf-8")
     (seat / "out" / "jobs_pc.json").write_text('{"jobs": []}', encoding="utf-8")
-    command = "cd %s && python3 .claude/tools/lens_briefs.py prepare --spec spec.json --out out" % seat.as_posix()
-    denied = _deny_reason({"tool_name": "Bash", "session_id": "prepcd001", "cwd": str(tmp_path),
-                           "tool_input": {"command": command}})
-    assert denied and "DOCTRINE-UNMET" in denied, denied
+    for n, launch in enumerate(("lens_briefs.py prepare", 'lens_briefs.py pre""pare', "lens_briefs.py 'prepare'",
+                                "lens_brief''s.py prepare")):
+        command = "cd %s && python3 .claude/tools/%s --spec spec.json --out out" % (seat.as_posix(), launch)
+        denied = _deny_reason({"tool_name": "Bash", "session_id": "prepcd00%d" % n, "cwd": str(tmp_path),
+                               "tool_input": {"command": command}})
+        assert denied and "DOCTRINE-UNMET" in denied, (launch, denied)
 
 
 def test_a_call_that_launches_nothing_loads_no_launcher_parser(tmp_path, monkeypatch):
@@ -1561,7 +1563,7 @@ def group_fanout_approval(fx):
     write_jobs(extraArgs=[])
     cases.append(("extra launcher arguments fall through",
                   run(fanout_cmd, fanout_env, session="sdc00017").get("permissionDecision") is None))
-    # S3: a brief that orders a wide test run is refused before launch, on both routes.
+    # S3: a job whose declared runs or task checks hold a wide test run is refused before launch, on both routes.
     def plant_wide(parent, brief_name):
         folder = os.path.join(parent, ".claude", "skills", "project_subsystems")
         os.makedirs(folder, exist_ok=True)
@@ -1583,6 +1585,17 @@ def group_fanout_approval(fx):
     write_jobs(promptFile=wide_job_brief, kind="gate")
     cases.append(("S3: a gate job's brief ordering the same run passes",
                   run(fanout_cmd, fanout_env, session="sdcwide2").get("permissionDecision") != "deny"))
+    prose_brief = os.path.join(fanout_root, ".claude", "scratch", "wide-prose.md")
+    with open(prose_brief, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("## Evidence\n- `npm run verify -- --only idle`: FAIL, TIMEOUT after 601s.\n")
+    write_jobs(promptFile=prose_brief, kind="scout", runs=["npm run verify"])
+    declared_wide = run(fanout_cmd, fanout_env, session="sdcwide5")
+    cases.append(("S3: a fan-out job whose declared runs hold a wide run is denied at launch",
+                  declared_wide.get("permissionDecision") == "deny"
+                  and "npm run verify" in declared_wide.get("permissionDecisionReason", "")))
+    write_jobs(promptFile=prose_brief, kind="scout", runs=["python3", "git"])
+    cases.append(("S3: a brief naming a wide run its declared runs do not hold passes (onr-idle; prose is never read)",
+                  run(fanout_cmd, fanout_env, session="sdcwide6").get("permissionDecision") != "deny"))
     write_jobs()
     plant_wide(project, "wide-direct.md")
     direct_wide = run("bash %s -G author -f .claude/scratch/wide-direct.md -m fake" % ok,

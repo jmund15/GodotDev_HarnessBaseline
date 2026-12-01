@@ -47,6 +47,13 @@ The binding shape is the **invocation**:
 *Litmus:* write down three commands that mention the target without executing it. If the regex matches
 any of them, it matches the noun.
 
+Once a guard holds a resolved reading of the call (the shell walk's segments, words and effects), every check
+reads that reading, and no pattern over the raw text decides whether a check runs. A quoted, escaped or held
+spelling (`ha""sh`, `r""m`, `G=git; $G`) runs the same program and slips past any raw-text gate, so the
+check behind it never sees the call. A check skips work only on a fact the reading reports (`report.changes(call)`,
+a word's resolved value); a cost bound belongs inside the reading, never in front of it. *Litmus:* respell the
+program word with an empty quote pair (`ha""sh`); if any check's verdict changes, a raw-text gate decides it.
+
 ## Every guard has a re-runnable proof, or it is a hope
 
 Enumerate existing proofs explicitly with `git ls-files .claude/tests` plus
@@ -73,7 +80,7 @@ classifies an exit code outside {0, 2}, or a traceback, as CRASH — never as al
 import passes a proof that only asks "was it denied?". A fixture must reach the guarded condition: a
 case that passes on a path the guard never inspects is untested. A plant proves only the mutation it plants, and an expected value derived from production's own expression proves nothing (an identity). A stub of a project function returns the caller's assumption about it, so a contract mismatch passes green: drive every stubbed project seam with the real function in some proof. A hand-written copy of what a tool, engine or run writes (a journal, transcript, result or record) holds the author's belief about its format: cut the fixture from a captured live output, trimmed, before the proof counts. A capture carries the machine's paths, the owner's name and the project's terms, so a cut fixture is scrubbed of them (H14). A new file a shipped row reads or imports (a proof's fixture, plant helper or tool, a module a hook or tool imports) takes a lock row at that row's layer or lower in the same commit, or the row cannot ship.
 
-**A proof asserts the decision, never the wording.** Assert what the unit decides or does: its exit code, allow or deny, the output channel, which item it picked, what it wrote and where. A message, docstring or doc sentence is its author's to reword: assert at most the one token a reader acts on in it (a path, a command, an id), never a phrase. A proof that greps a doc for a rule's sentence enforces nothing. When a valid edit that changes no decision turns a proof red, the proof is the defect: cut the pin or reduce it to the decision, never copy the new words into it.
+**A proof asserts the decision, never the wording or the clock.** Assert what the unit decides or does: its exit code, allow or deny, the output channel, which item it picked, what it wrote and where. A message, docstring or doc sentence is its author's to reword: assert at most the one token a reader acts on in it (a path, a command, an id), never a phrase. A proof that greps a doc for a rule's sentence enforces nothing. A time the case measures belongs to the machine, and load stretches it. Order two events by a marker one side writes and the other waits for, never by a sleep. Prove a bound by setting it in the case (small, or over work that never ends) and asserting what the unit decided when it fired (the timeout exit, the row it wrote, which bound it applied), never an elapsed time under a ceiling. A unit that computes from time reads a clock the case plants. When a valid edit that changes no decision, or a slower machine, turns a proof red, the proof is the defect: cut the pin or reduce it to the decision, never copy the new words into it or raise the ceiling.
 
 **Planted cases prove the logic, never the feature.** Before a change that alters a harness tool, guard, gate or cache's verdict or output counts as done, run it on the real input it will meet, and put the observation in the commit message: a gate's verdict on the current HEAD, a guard's verdict on the repo's recent real commits or recorded calls with every deny read for a false block (the shell floor: `python3 .claude/tools/floor_replay.py --base <rev>`), a cache's reuse on a second real run, a parser over a real file it reads. Use the existing state as it is, never a built replica of it. This is an observation at landing, not a proof: a proof that reads live repo state asserts its invariant, never a value the harness's growth will change (a count, a row, a file's text). Litmus: name the real input no case of yours has met (`reference/mechanism_litmus.md` *Holds where it runs*: the values your runs held fixed that vary in use); when one exists, run it.
 
@@ -90,7 +97,7 @@ never a fixed shared path. A proof also plants every ambient input it reads (hom
 each proof a home and git config under its temp root and no `CLAUDE_*` name but `CLAUDE_PROJECT_DIR` (plus
 `CLAUDE_CODE_EXECPATH`, the installed binary's path, where the machine has one). A red from that is an undeclared
 read, fixed in the proof (a proof whose subject is the machine's live state reads the caller's home as
-`HARNESS_CALLER_HOME`). A proof run directly, outside the runner, keeps the caller's environment, so it cannot show such a red. A proof that builds a child's own `PYTHONPATH` puts `HARNESS_READ_RECORDER`, when set, first on it: a child that drops the read recorder costs the proof its observed pass-cache key, and every edit to a file in its static reach reruns it. A proof that must own the machine (a wall-clock deadline, a live
+`HARNESS_CALLER_HOME`). A proof run directly, outside the runner, keeps the caller's environment, so it cannot show such a red. A proof that builds a child's own `PYTHONPATH` puts `HARNESS_READ_RECORDER`, when set, first on it: a child that drops the read recorder costs the proof its observed pass-cache key, and every edit to a file in its static reach reruns it. A proof that must own the machine (a live
 singleton) goes in `adaptation.json` `proof_serial`, and a proof whose fixture groups are independent runs each group as a pooled child (`tests/_case_pool.py`
 `run_sections`) with its decision cases in process.
 
@@ -150,11 +157,22 @@ check, as above.
   resolves lock rows, any other conflict is a red), the submodule read and a fast-forward push of `main`. A push that
   loses a race fetches, rebases and pushes again. It runs no proof and no C# gate, and `LAND_RESULT=red` names only the
   args, fetch, rebase, submodule or push stage.
-- **The main check proves `main` after the land.** `main_check.yml` runs the project's pytest over `.claude/tests` at the landed tip (`pytest -n` at the width `main_check.close_workers` sets, then the `proof_serial` proofs alone; no retry, no bisect, so a red row names no culprit commit), and
-  the gate that `adaptation.json` `gate_cadence.main` declares (`tools/gate_cadence.py` owns its shape: exit 0 passes, exit 1
-  names each failed test as a `FAILED_TEST=<id>` line) when the range changes a non-harness path; a project that declares none
-  runs the close alone. A red is a row on the `main-check-state` branch
-  (`main_check.py --rows`), never a failed land: it blocks no push, and later checks read it as pre-existing.
+- **The main check proves each land's range after the land.** `main_check.yml` runs the project's pytest at the landed tip
+  over the range's proofs (`pytest -n` at the width `main_check.close_workers` sets, then the selected `proof_serial`
+  proofs alone; no retry, no bisect, so a red row names no culprit commit). `harness_tests.range_selection` picks them:
+  the proofs `--proofs-for` binds to the changed paths, every proof with no recorded read when a code module changed,
+  and each proof with an open row. It runs `.claude/tests` whole instead when a changed path is a hub (a `RUNNER_PATHS`
+  entry, or reached by `RANGE_HUB_SHARE` of the battery through the binding or a recorded read), when a changed code
+  module binds no proof, when the pass store holds no recorded read, or on a dispatched run, because a selection that
+  cannot name a path's readers must widen rather than skip them. The range also owes the gate that `adaptation.json`
+  `gate_cadence.main` declares (`tools/gate_cadence.py` owns its shape: exit 0 passes, exit 1 names each failed test as
+  a `FAILED_TEST=<id>` line) when it changes a non-harness path; a project that declares none runs the close alone.
+- **A nightly full pass proves what no range selects.** `main_check_full.yml` (`main_check.py close --full`) runs
+  `.claude/tests` whole at the tip each night, runs no gate and never moves `checkedTo`, so a red that crosses two
+  ranges surfaces within a day rather than at its land. It skips a tip already proved in full, and `--status` names a
+  full pass that is missing, stopped or stale with commits past it.
+- **A red is a row, never a failed land.** Each red is a row on the `main-check-state` branch (`main_check.py --rows`),
+  naming the `range` or `full` pass that found it: it blocks no push, and later checks read it as pre-existing.
   `change_control` §A red on main owns who fixes it.
 - **The guard follows.** Where the project declares no `adaptation.json` `main_check`, `dangerous_shell_guard.py`'s
   harness push close denies a harness push whose commits no green close proved; a push to a `land_prefix` branch
@@ -165,14 +183,21 @@ check, as above.
 ## Machine work slots
 
 Local heavy lanes share `tools/machine_slots.py` admission: publish checks, preview lanes, delegate proofs run
-singly, C# test lanes and browser runs. Coordinators and remote model work hold no slot. Direct proof commands
-use `python3 .claude/tools/machine_slots.py run -- <proof command>`; fan-out sidecar shells inherit admission.
-A pytest run takes no lane: `run` passes `pytest` and `python -m pytest` through, and each proof in it meets a
-private pool under its own temp root, so peer load shows up as slower proofs, never as a queue. `harness_tests.py`
-is a coordinator that admits each proof itself and `run` passes it through too.
+singly, pytest runs, the main check's passes, C# test lanes and browser runs. Coordinators and remote model work
+hold no slot. Direct proof commands use `python3 .claude/tools/machine_slots.py run -- <proof command>`; fan-out
+sidecar shells inherit admission.
+A pytest run holds one lane per xdist worker (`-n`, `auto` resolved as xdist resolves it, one lane without
+workers), because workers no lane counts load the machine under another project's whole-machine hold and turn its
+timed tests red. `run` and the main check take those lanes and loan them to the run (`HARNESS_SLOT_BUDGET=1`), and
+each proof in it meets a private pool under its own temp root, so nothing inside a charged run queues for a lane its
+parent holds. `harness_tests.py` is a coordinator that admits each proof itself, and `run` passes it through with no lane.
+A pool keeps `RESERVE` lanes that only a one-lane take may hold, so a single proof run never queues behind a long
+hold. A whole-machine take (`--exclusive`, a serial proof, the main check's serial pass) collects every other lane;
+a wide take and a case pool's borrowed extra never collect a reserved lane.
 A full pool queues work before its proof timeout starts: whole-machine takes first, then the rest, each in arrival
-order; a take that waits prints a `machine slots: queued` line to stderr naming the holders, so a queue never reads as a hang. Inside a dispatched job other than a `gate` job, a take waits one bounded call (`JOB_WAIT_S`), then exits 2 naming the run the job owes its dispatcher. Nested runners spend the parent's lane serially;
-case pools borrow extra lanes only when free. A serial proof drains the pool before running.
+order, while a one-lane take behind them also takes a free reserved lane. A take that waits prints a
+`machine slots: queued` line to stderr naming the holders, so a queue never reads as a hang. Inside a dispatched job other than a `gate` job, a take waits one bounded call (`JOB_WAIT_S`), then exits 2 naming the run the job owes its dispatcher. Nested runners spend the parent's lane serially;
+case pools borrow extra lanes only when free.
 
 The Windows pool is `%USERPROFILE%/.claude/.harness_slots`, independent of checkout and proof HOME.
 WSL holds Windows handles through a Windows Python broker in that same pool; no separate preview pool.

@@ -13,7 +13,9 @@ whole-machine tickets first. A shared ticket's name leads with a key (see `_tick
 first come, first served per caller (the pid in the name) and round-robin across callers: a
 caller's n-th queued ticket sorts behind every other caller's first n-1, so a battery's worker
 tickets cannot make a lone run wait behind all of them, and a releaser that re-takes at once is
-its caller's last ticket, so it cannot starve a waiting proof. WSL uses a
+its caller's last ticket, so it cannot starve a waiting proof. A one-lane take also takes a free reserved lane
+(`RESERVE`) while it waits, so it never queues behind a wide or whole-machine take, neither of which holds one.
+`run` charges a pytest command its xdist workers (`pytest_workers`) and passes the proof runner through. WSL uses a
 Windows broker: flock and Windows delete-sharing are not one lock protocol.
 HARNESS_SLOT_DIR isolates planted pools; HARNESS_MACHINE_ROOT preserves the real
 pool across proof HOME/temp changes. HARNESS_SLOT_BUDGET loans one held lane to a
@@ -29,6 +31,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -203,6 +206,28 @@ class Room:
         return self._clock() - began, False
 
 
+# Lanes a wide or whole-machine take leaves free: a one-lane take (one proof run) may hold them, so it is never queued
+# behind a long hold. A take that wants more than one lane, or borrows an extra, never does.
+RESERVE = 1
+
+
+def reserved(width):
+    """The lanes of a `width` pool only a one-lane take may hold: `RESERVE`, always leaving one general lane."""
+    return min(RESERVE, width - 1) if width > 1 else 0
+
+
+def _plan(exclusive, count, width, reserve=True):
+    """`(lanes, scan)`: the lanes a take collects and the slot indices `range(scan)` it may draw them from. A
+    whole-machine take collects every general lane; a wide take its count, capped at the general lanes; a one-lane
+    take any lane, the reserve included, unless `reserve` is False (a borrowed extra)."""
+    general = width - reserved(width)
+    if exclusive:
+        return general, general
+    if count > 1 or not reserve:
+        return max(1, min(count, general)), general
+    return 1, width
+
+
 def claim_width(folder, count):
     """Called under drain.lock: adopt the held width; change it only with no live lane."""
     path = os.path.join(folder, 'width.json')
@@ -254,12 +279,14 @@ class _Lease(list):
         self.path, self.row = path, row
 
 
-def _proxy_take(exclusive, count, folder, width, deadline, notice, holder=None):
+def _proxy_take(exclusive, count, folder, width, deadline, notice, holder=None, reserve=True):
     """The Windows broker's take. `holder` is this side's note: the broker writes it into the lane it holds, so the
     lock names the work the WSL caller runs, not only the broker process."""
     command = _windows_bridge() + ['broker', '--folder', _windows_folder(folder), '--width', str(width), '--count', str(count)]
     if exclusive:
         command.append('--exclusive')
+    if not reserve:
+        command.append('--no-reserve')
     if notice:
         command.append('--notice')
     if holder:
@@ -318,10 +345,11 @@ def admit(command):
 
 
 def take(exclusive=False, count=1, *, folder=None, width=None, deadline=None, inherit=True, notice=False,
-         split=None, holder=None):
+         split=None, holder=None, reserve=True):
     """`notice` prints a stderr line while queued, so a waiting proof never reads as a hang. `split`, a dict,
     receives the seconds this take spent `behind` an older ticket, `drain` (head, another process holds
-    drain.lock) and `collect` (head, holding drain.lock, slots short)."""
+    drain.lock) and `collect` (head, holding drain.lock, slots short). `_plan` sizes the take; `reserve=False`
+    keeps a one-lane take (a borrowed extra) off the reserved lanes."""
     if inherit and inherited():
         return []
     folder = folder or slot_dir()
@@ -330,7 +358,8 @@ def take(exclusive=False, count=1, *, folder=None, width=None, deadline=None, in
         return []
     # Native /tmp pools are planted fixtures. The WSL default and mounted Windows pools use Windows handles.
     if is_wsl() and (folder.startswith('/mnt/') or ':' in folder):
-        return _proxy_take(exclusive, count, folder, width, deadline, notice, holder=holder or _holder_note())
+        return _proxy_take(exclusive, count, folder, width, deadline, notice, holder=holder or _holder_note(),
+                           reserve=reserve)
     try:
         os.makedirs(folder, exist_ok=True)
     except OSError as exc:
@@ -338,7 +367,7 @@ def take(exclusive=False, count=1, *, folder=None, width=None, deadline=None, in
     note = holder or _holder_note()
     split = {} if split is None else split
     began = time.time()
-    held = _queue_take(exclusive, count, folder, width, deadline, notice, split, note)
+    held = _queue_take(exclusive, count, folder, width, deadline, notice, split, note, reserve)
     return _record(folder, note, exclusive, count, width, began, split, held)
 
 
@@ -367,8 +396,23 @@ def _record(folder, note, exclusive, count, width, began, split, held):
     return _Lease(held, path, row)
 
 
-def _queue_take(exclusive, count, folder, width, deadline, notice, split, note):
-    """`take`'s queue: the lanes once this ticket is the live head and collects them, or None at the deadline."""
+def _reserve_lane(folder, width, note):
+    """A free reserved lane of the pool's recorded width (`width` when none is recorded), taken without the queue."""
+    path = os.path.join(folder, 'width.json')
+    recorded = read_json_salvage(path).get('width') if os.path.exists(path) else None
+    width = recorded if type(recorded) is int and recorded > 0 else width
+    for index in range(width - reserved(width), width):
+        handle = _file_lock.acquire(os.path.join(folder, 'slot-%d.lock' % index), 0, note)
+        if handle:
+            return handle
+    return None
+
+
+def _queue_take(exclusive, count, folder, width, deadline, notice, split, note, reserve=True):
+    """`take`'s queue: the lanes once this ticket is the live head and collects them, or None at the deadline. A
+    one-lane take behind another ticket also takes a free reserved lane: the head ahead of it may be a wide or
+    whole-machine take waiting out a long hold, which the reserve exists to step around."""
+    one_lane = not exclusive and count <= 1 and reserve
     held = []
     ticket = drain = None
     try:
@@ -394,6 +438,9 @@ def _queue_take(exclusive, count, folder, width, deadline, notice, split, note):
                 held = []
                 _file_lock.release(drain)
                 drain = None
+                lane = _reserve_lane(folder, width, note) if one_lane else None
+                if lane:
+                    return [lane]
             else:
                 phase = 'drain'
                 # The head keeps drain.lock and each slot it collects until it holds all it wants, or its deadline
@@ -406,9 +453,9 @@ def _queue_take(exclusive, count, folder, width, deadline, notice, split, note):
                 if drain:
                     phase = 'collect'
                     active_width = claim_width(folder, width)
-                    wanted = active_width if exclusive else max(1, min(count, active_width))
+                    wanted, scan = _plan(exclusive, count, active_width, reserve)
                     mine = {handle.path for handle in held}
-                    for index in range(active_width):
+                    for index in range(scan):
                         if len(held) >= wanted:
                             break
                         path = os.path.join(folder, 'slot-%d.lock' % index)
@@ -633,7 +680,7 @@ def parallel_budget(wanted):
     try:
         width = 1
         for _ in range(max(1, wanted) - 1):
-            held = take(folder=root, deadline=time.time(), inherit=False)
+            held = take(folder=root, deadline=time.time(), inherit=False, reserve=False)
             if not held:
                 break
             extras.extend(held)
@@ -660,21 +707,60 @@ def _command_name(value):
     return value.replace('\\', '/').rsplit('/', 1)[-1].lower()
 
 
-def _no_lane(command):
-    """Skip admission for pytest and for the legacy coordinator, never for an argument that merely names one."""
+def _runs(command):
+    """`(module, script, args)`: the `-m` module or script name the command runs and the arguments it gets; module
+    and script are None for what it does not run. The command word decides, never a later argument naming one."""
     exe = _command_name(command[0]).removesuffix('.exe')
     if exe in ('pytest', 'py.test'):
-        return True
+        return 'pytest', None, command[1:]
     python = re.fullmatch(r'py|python(?:\d+(?:\.\d+)?)?', exe) is not None
     for i, arg in enumerate(command[1:], 1):
         if arg == '-m':
-            return python and command[i + 1:i + 2] == ['pytest']
+            return (command[i + 1] if python and i + 1 < len(command) else None), None, command[i + 2:]
         if arg in ('-c', '-Command', '-e', '--eval'):
-            return False
+            return None, None, []
         if arg.startswith('-'):
             continue
-        return _command_name(arg) == 'harness_tests.py'
-    return False
+        return None, _command_name(arg), command[i + 1:]
+    return None, None, []
+
+
+def _coordinator(command):
+    """The proof runner admits each proof itself: wrapped, it would hold one lane for its whole batch."""
+    return _runs(command)[1] == 'harness_tests.py'
+
+
+def pytest_workers(command):
+    """The lanes a pytest run is charged, or None when `command` does not run pytest: its xdist worker count
+    (`-n`/`--numprocesses`, the last one read, after `PYTEST_ADDOPTS` as pytest reads it), `auto` and `logical`
+    resolved as xdist resolves them, 1 with no workers or with xdist disabled. A count that does not read as one is
+    charged the machine's cores, the most it could start."""
+    module, _, args = _runs(command)
+    if module != 'pytest':
+        return None
+    args = shlex.split(os.environ.get('PYTEST_ADDOPTS', '')) + list(args)
+    workers, xdist = None, True
+    for i, arg in enumerate(args):
+        if arg in ('-n', '--numprocesses'):
+            workers = args[i + 1] if i + 1 < len(args) else ''
+        elif arg.startswith('--numprocesses='):
+            workers = arg.split('=', 1)[1]
+        elif arg.startswith('-n') and not arg.startswith('--'):
+            workers = arg[2:]
+        elif arg == '-pno:xdist' or (arg == '-p' and args[i + 1:i + 2] == ['no:xdist']):
+            xdist = False
+    if workers is None or not xdist:
+        return 1
+    cores = os.cpu_count() or 1
+    if workers in ('auto', 'logical'):
+        try:
+            return max(1, int(os.environ.get('PYTEST_XDIST_AUTO_NUM_WORKERS', '')))
+        except ValueError:
+            return cores
+    try:
+        return max(1, int(workers))
+    except ValueError:
+        return cores
 
 
 def _broker_holder(given):
@@ -713,6 +799,7 @@ def main():
     parser.add_argument('--width', type=int)
     parser.add_argument('--count', type=int, default=1)
     parser.add_argument('--exclusive', action='store_true')
+    parser.add_argument('--no-reserve', action='store_true', help='a one-lane take that never holds a reserved lane')
     parser.add_argument('--deadline', type=float)
     parser.add_argument('--notice', action='store_true')
     parser.add_argument('--holder', help='a holder note (JSON) naming the work a broker holds for')
@@ -739,28 +826,32 @@ def main():
         if problem:
             print(problem, file=sys.stderr, flush=True)
             return 2
-    if args.mode == 'run' and _no_lane(command):
+    if args.mode == 'run' and _coordinator(command):
         return _spawn(command)
+    count = args.count
+    if args.mode == 'run' and pytest_workers(command) is not None:
+        count = pytest_workers(command)
+    reserve = not args.no_reserve
     held = None
     deadline = args.deadline
     bounded = None
     if deadline is None and args.mode == 'run':
         deadline = bounded = job_deadline()
     try:
-        held = take(args.exclusive, args.count, folder=args.folder, width=args.width, deadline=deadline,
-                    notice=args.notice or args.mode == 'run', holder=_broker_holder(args.holder))
+        held = take(args.exclusive, count, folder=args.folder, width=args.width, deadline=deadline,
+                    notice=args.notice or args.mode == 'run', holder=_broker_holder(args.holder), reserve=reserve)
         if held is None and bounded:
             print(owed_line(command), file=sys.stderr, flush=True)
             return 2
+        width = args.width or capacity(args.folder)
+        lanes = _plan(args.exclusive, count, width, reserve)[0]
         if args.mode == 'broker':
-            print(json.dumps({'held': None if held is None else (args.width or capacity()) if args.exclusive else args.count}), flush=True)
+            print(json.dumps({'held': None if held is None else lanes}), flush=True)
             if held is not None:
                 sys.stdin.read()
             return 0 if held is not None else 2
         if held is None:
             raise SlotStoreError('deadline passed before admission')
-        width = args.width or capacity(args.folder)
-        lanes = width if args.exclusive else args.count
         busy = busy_lanes(args.folder or slot_dir(), width, held) if held else None
         env = dict(os.environ, HARNESS_SLOT_BUDGET='1', HARNESS_MACHINE_ROOT=machine_root(),
                    HARNESS_LANE_CORES=str(lane_cores(lanes, width, busy)))

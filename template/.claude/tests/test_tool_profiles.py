@@ -247,9 +247,8 @@ check("a grantable delta is untouched", "Read,Glob,Grep,Bash",
 
 # ---- 6. the shared data rule: quoted data is not an instruction -----------------------------
 # A brief quotes diffs, worklogs and deliverables. `without_quoted_data` is the ONE rule that tells
-# quoted text from an instruction, and the nested-fan-out check in the mechanism guard imports it
-# from here (a tool never imports a hook). Line structure is kept: a refusal's line numbers must
-# still point at the source line.
+# quoted text from an instruction; `command_coverage`'s audit of a command body reads it. No launch
+# check does. Line structure is kept: a finding's line numbers must still point at the source line.
 QUOTED = ("> Run `git diff HEAD`.\n"
           "- [ ] Run `git log --oneline -5`\n"
           "  - its sub-bullet runs `python3 x.py`\n"
@@ -283,10 +282,13 @@ _SECTIONED = ("# Doc\n\n## Universal\n\n### 7. Descriptions\nState the trigger f
 
 sys.path.insert(0, os.path.join(ROOT, ".claude", "hooks"))
 import dispatch_mechanism_guard as dmg  # noqa: E402
-check("the mechanism guard reads the dispatch grammar and quoted-data rule from this module, not a copy",
-      (True, []), (getattr(dmg, "tool_profiles", None) is tp,
-                   [n for n in ("without_quoted_data", "QUOTED_DATA_RE", "NESTED_RE", "FANOUT_COMMANDS",
-                                "FENCED_RE", "VERB_LEAD") if hasattr(dmg, n)]))
+check("the mechanism guard holds no brief grammar and imports none: a brief's wording decides nothing there",
+      (True, []), (getattr(dmg, "tool_profiles", None) is None,
+                   [n for n in ("nested_fanout_hit", "brief_texts", "NESTED_REASON", "without_quoted_data",
+                                "QUOTED_DATA_RE", "NESTED_RE", "FANOUT_COMMANDS", "FENCED_RE", "VERB_LEAD")
+                    if hasattr(dmg, n)]))
+check("tool_profiles keeps no first-hit helper once no launch check reads the grammar", False,
+      hasattr(tp, "nested_fanout_hit"))
 
 
 # A caller that passes no workdir (the Workflow hook's resolver) walks the repo root, not `.claude/`:
@@ -360,11 +362,11 @@ with tempfile.TemporaryDirectory() as pd_home, tempfile.TemporaryDirectory() as 
           os.path.abspath(pd_wd), unset.get("DEFAULTED"))
 
 # ---- 7. capability preflight: a slash command the brief tells its child to run --------------
-# A brief that tells the child to run `/<name>` needs that command's `allowed-tools` grants
-# (`command_grants`), and one whose grants include Workflow or Agent is a nested fan-out, which no
-# delegate profile carries (orchestration §0). `nested_fanout_hits` derives the fan-out set from those
-# grants; `Task` reads as Agent. Planted commands keep the grammar cases hermetic; the
-# /pr_ready and /clean_pull cases read the live commands, whose grants are the contract under test.
+# `command_coverage`'s audit of a command body derives the fan-out set from `command_grants` (a
+# grant of Workflow or Agent makes a command a fan-out; `Task` reads as Agent) and reports each place
+# the body tells its reader to run one. It is an audit report a judge reads, never a launch check:
+# a job's tools are checked against its declared `runs` (section 7b). Planted commands keep the
+# grammar cases hermetic.
 PR_READY_SHIPPED = os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "commands", "pr_ready.md"))
 CMD_ROOT = tempfile.mkdtemp(prefix="tp_cmds_")
 os.makedirs(os.path.join(CMD_ROOT, ".claude", "commands"))
@@ -440,25 +442,57 @@ check("...so is a second imperative sentence after the search terms", True,
 check("...and a Workflow call after a search stays an order", True,
       bool(tp.nested_fanout_hits("Run `rg` for the lenses. Use Workflow({ to dispatch them.", CMD_ROOT)))
 
-_hit = attempt(lambda: tp.nested_fanout_hit("Next, run /planted_wf.", CMD_ROOT))
-check("nested_fanout_hit matches a derived fan-out command", "Next, run /planted_wf", _hit)
-check("nested_fanout_hit ignores a command without a fan-out grant", None,
-      attempt(lambda: tp.nested_fanout_hit("Next, run /planted_noline.", CMD_ROOT)))
+def _first(text):
+    hits = attempt(lambda: tp.nested_fanout_hits(text, CMD_ROOT))
+    return hits[0]["snippet"] if hits else None
+_hit = _first("Next, run /planted_wf.")
+check("nested_fanout_hits matches a derived fan-out command", "Next, run /planted_wf", _hit)
+check("nested_fanout_hits ignores a command without a fan-out grant", None,
+      _first("Next, run /planted_noline."))
 check("a `run:<id>` key heading a ledger unit row is data, not a dispatch verb", None,
-      attempt(lambda: tp.nested_fanout_hit("run:wf_1a2b\t.claude/commands/planted_wf.md,.claude/x.md", CMD_ROOT)))
+      _first("run:wf_1a2b\t.claude/commands/planted_wf.md,.claude/x.md"))
 _EVIDENCE_LINE = '- [2026-11-09 prompt U12] "keep it compact" (general: run /planted_wf on the slice)'
 check("a ui_ledger evidence line's reader tag naming a fan-out command is data, not a dispatch", None,
-      attempt(lambda: tp.nested_fanout_hit(_EVIDENCE_LINE, CMD_ROOT)))
+      _first(_EVIDENCE_LINE))
 check("...as is a superseded evidence line", None,
-      attempt(lambda: tp.nested_fanout_hit('- [U9] "then run /planted_wf for each"', CMD_ROOT)))
+      _first('- [U9] "then run /planted_wf for each"'))
 check("...while the same sentence outside the evidence shape still dispatches", True,
-      attempt(lambda: tp.nested_fanout_hit("Next, run /planted_wf on the slice.", CMD_ROOT)) is not None)
+      _first("Next, run /planted_wf on the slice.") is not None)
 check("...while the verb before a command path still dispatches", True,
-      attempt(lambda: tp.nested_fanout_hit("Next, run .claude/commands/planted_wf.md.", CMD_ROOT)) is not None)
+      _first("Next, run .claude/commands/planted_wf.md.") is not None)
 
 
 
 
+
+# ---- 7b. a declared slash command is checked against its grants, never read out of brief prose ---
+# `runs` lists `/<name>` for a command the job runs; `operations_refusal` requires that command's
+# `allowed-tools` grants (`command_grants`) of the job's kind. A grant of Workflow or Agent is held by
+# no delegate kind (orchestration §0), so every kind is refused. A command file is a fact; the brief's
+# wording is not read.
+P_EDIT = plant("planted_edit", "allowed-tools: Read, Edit, Skill\n", "Edit the file.")
+_READ_KIND = {"kind": "reviewer", "builtins": ["Read", "Glob", "Grep", "Bash"], "mcpServers": [], "denyTools": []}
+_WRITE_KIND = dict(_READ_KIND, kind="author", builtins=["Read", "Glob", "Grep", "Bash", "Edit", "Write"])
+def _declared(profile, runs):
+    return attempt(lambda: tp.operations_refusal(profile, runs, [], CMD_ROOT))
+check("a declared command granting Workflow is refused a reviewer, naming the command and the tool", True,
+      all(word in str(_declared(_READ_KIND, ["/planted_wf"])) for word in ("/planted_wf", "Workflow")))
+check("...and an author: no kind holds Workflow", True, "Workflow" in str(_declared(_WRITE_KIND, ["/planted_wf"])))
+check("a declared command granting Task is refused as Agent", True, "Agent" in str(_declared(_READ_KIND, ["/planted_task"])))
+check("a declared command with arguments reads its first word as the command", True,
+      "Workflow" in str(_declared(_READ_KIND, ["/planted_wf --jobs j.json"])))
+check("a declared command whose grants the kind holds is admitted", None, _declared(_READ_KIND, ["/planted_gitdiff HEAD"]))
+check("a declared command with no allowed-tools line is admitted", None, _declared(_READ_KIND, ["/planted_noline"]))
+check("a grant outside the kinds' tools (Skill) is no requirement; Edit is one a reviewer lacks", True,
+      "Edit" in str(_declared(_READ_KIND, ["/planted_edit"])) and "Skill" not in str(_declared(_READ_KIND, ["/planted_edit"])))
+check("...and the author holding Edit is admitted", None, _declared(_WRITE_KIND, ["/planted_edit"]))
+check("a declared command no file defines is refused by name", True, "/planted_missing" in str(_declared(_READ_KIND, ["/planted_missing"])))
+check("an absolute path is a shell command, not a command lookup", None, _declared(_READ_KIND, ["/usr/bin/env python3 x.py"]))
+check("a shell command naming a fan-out command is still only a shell command", None,
+      _declared(_READ_KIND, ["git log -S planted_wf -- .claude/commands"]))
+check("declared operations never read a command's body", None,
+      _declared(_READ_KIND, ["python3 .claude/tools/x.py --note 'run /planted_wf'"]))
+check("one refusal per declared set names every gap once", 1, str(_declared(_READ_KIND, ["/planted_wf", "/planted_task"])).count("kind 'reviewer'"))
 
 # ---- 8. command-coverage: the tools a command's body invokes against its grants -------------
 check("Bash(git diff:*) does not cover `git rev-parse HEAD`", ["Bash"],
@@ -473,10 +507,10 @@ check("bare Bash covers every command", [],
       attempt(lambda: tp.command_coverage(P_BARE)["gaps"]))
 check("a brief that orders `npm run typecheck` needs Bash", ["Bash"],
       attempt(lambda: tp.command_coverage(P_NPM)["gaps"]))
-check("brief_commands returns the commands a brief orders, never a quoted or negated one", True,
-      attempt(lambda: [command for _line, command in tp.brief_commands(
-          "- [ ] npm run verify\nNever run `npm run verify`.\nRun `npm run typecheck`.\n")]
-          == ["npm run typecheck"]))
+P_QUOTED = plant("planted_quoted", "allowed-tools: Bash(npm run typecheck:*), Read\n",
+                 "- [ ] npm run verify\nNever run `npm run verify`.\nRun `npm run typecheck`.")
+check("a command's quoted checklist item and negated clause need no grant; its order is covered", [],
+      attempt(lambda: tp.command_coverage(P_QUOTED)["gaps"]))
 check("a Workflow grant covers a line-start Workflow({ call", [],
       attempt(lambda: tp.command_coverage(P_WF)["gaps"]))
 check("--include adds a linked file's invocations to the command", ["Bash"],

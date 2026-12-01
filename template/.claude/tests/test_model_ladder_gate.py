@@ -922,6 +922,49 @@ def test_a_load_only_in_the_project_stays_stale_against_the_other_checkouts_diff
     assert reason and gate.STALE_CAUSE in reason and os.path.realpath(_skill_path(b)) in reason, reason
 
 
+def _identical_checkouts(tmp_path, monkeypatch):
+    """`_two_checkouts` with B's skill and ladder rewritten to P's exact bytes: a worktree cut from the same base."""
+    p, b = _two_checkouts(tmp_path, monkeypatch)
+    for path in (_skill_path, _ladder_path):
+        path(b).write_bytes(path(p).read_bytes())
+    return p, b
+
+
+def test_a_load_in_one_checkout_credits_another_holding_identical_text(tmp_path, monkeypatch):
+    """Owner ruling b9a508a5 Q8: the doctrine credits by content, so a session switching between checkouts whose
+    copies match never re-reads it. Each route counts: the Skill call (the project's copy), a full Read of either
+    checkout's SKILL.md, and the ladder Read; the dispatch is judged in the other checkout, launcher shape included."""
+    for sid, load_skill, ladder_root, gated in (('xsame001', 'skill', 'P', 'B'), ('xsame002', 'readB', 'B', 'P'),
+                                                ('xsame003', 'readP', 'P', 'B')):
+        p, b = _identical_checkouts(tmp_path / sid, monkeypatch)
+        roots = {'P': p, 'B': b}
+        gate, marker = load('model_ladder_gate'), load('skill_load_marker')
+        if load_skill == 'skill':
+            marker.process({'tool_name': 'Skill', 'session_id': sid, 'tool_input': {'skill': 'orchestration'}})
+        else:
+            marker.process(_full_read(sid, _skill_path(roots[load_skill[-1]])))
+        assert gate.mark_loaded(_full_read(sid, _ladder_path(roots[ladder_root]))) is True
+        payload = {'session_id': sid, 'cwd': str(roots[gated])}
+        assert gate.doctrine_check(payload, tiers=lambda: ['executor']) == (None, None), (sid, gated)
+        monkeypatch.delenv('CLAUDE_PROJECT_DIR')
+        assert gate.doctrine_check(payload, tiers=lambda: ['executor']) == (None, None), (sid, 'launcher')
+
+
+def test_an_identical_copys_credit_ends_when_that_checkout_leaves_the_loaded_text(tmp_path, monkeypatch):
+    p, b = _identical_checkouts(tmp_path, monkeypatch)
+    gate, marker = load('model_ladder_gate'), load('skill_load_marker')
+    sid = 'xsame004'
+    marker.process({'tool_name': 'Skill', 'session_id': sid, 'tool_input': {'skill': 'orchestration'}})
+    assert gate.mark_loaded(_full_read(sid, _ladder_path(p))) is True
+    in_b = {'session_id': sid, 'cwd': str(b)}
+    assert gate.doctrine_check(in_b, tiers=lambda: ['executor']) == (None, None)
+    _skill_path(b).write_text('# orchestration\nB edited text\n', encoding='utf-8')
+    _ladder_path(b).write_text('# ladder\nB edited rows\n', encoding='utf-8')
+    reason, _ = gate.doctrine_check(in_b, tiers=lambda: ['executor'], embed_slice=False)
+    assert reason and os.path.realpath(_skill_path(b)) in reason and 'executor' in reason, reason
+    assert gate.doctrine_check({'session_id': sid, 'cwd': str(p)}, tiers=lambda: ['executor']) == (None, None)
+
+
 def test_a_single_slot_record_still_reads_beside_a_new_keyed_load(tmp_path, monkeypatch):
     p, b = _two_checkouts(tmp_path, monkeypatch)
     gate, hooks_state, marker = load('model_ladder_gate'), load('_hook_state'), load('skill_load_marker')

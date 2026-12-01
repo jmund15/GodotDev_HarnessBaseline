@@ -59,6 +59,7 @@ try:
     _bootstrap = '_shell_lex'  # _git_commit tolerates its absence; no shell call can be judged without it
     if _git_commit.LEXER_ERROR:
         raise ImportError("_shell_lex: " + _git_commit.LEXER_ERROR)
+    import _shell_lex  # noqa: E402
 
     _bootstrap = 'sidecar_argv'  # _git_commit tolerates its absence; the shell guards need it
     import sidecar_argv  # noqa: E402,F401
@@ -166,8 +167,24 @@ _STOP_WORDS = re.compile(r"kill|stop-process|spps|wmic|terminate|closemainwindow
 _STOP_MEMBERS = frozenset({'kill_guard'})
 
 
+def _resolved_text(command):
+    """The words the shell passes in `command` and every body it runs (`_shell_lex.walk`), plus each heredoc body:
+    a quoted or escaped spelling (`pk""ill`, `dot\\net`) reads as the word it runs, so a stub's matcher sees it."""
+    parts = []
+    for _kind, _text, segments, _depth in _shell_lex.walk(command):
+        for segment in segments:
+            parts.extend(word.value for word in segment.words)
+            parts.extend(heredoc.body for heredoc in segment.heredocs)
+    return " ".join(parts)
+
+
 def _stops(command, _cwd):
-    return bool(_STOP_WORDS.search(command))
+    return bool(_STOP_WORDS.search(_resolved_text(command)))
+
+
+def _builds(command, _cwd):
+    text = _resolved_text(command)
+    return 'dotnet' in text or '-ignoreeditor' in text.lower()
 
 
 def _commits(command, cwd):
@@ -187,8 +204,7 @@ _FLOOR_MEMBERS = {
     'baseline_classification_guard': (_commits, 'git commit'),
     'dangerous_shell_guard': (lambda _command, _cwd: True, 'destructive-command check'),
     'kill_guard': (_stops, 'stop/kill check'),
-    'editor_live_build_guard': (lambda command, _cwd: 'dotnet' in command or '-ignoreeditor' in command.lower(),
-                                'build into a checkout'),
+    'editor_live_build_guard': (_builds, 'build into a checkout'),
     # Paid spend: the dispatch-doctrine and pin checks stand in front of every sidecar launch.
     'sidecar_dispatch_context': (lambda command, cwd: bool(sidecar_argv.launcher_invocations(command, cwd)),
                                  'sidecar launch'),
@@ -225,6 +241,7 @@ kill_guard = _load('kill_guard')
     'provisional_totality_guard', 'tres_nullstrip_guard', 'tres_script_strip_guard', on_error=_failed_import)
 approving_gates = _load('approving_gates')
 unbounded_scan_guard = _load('unbounded_scan_guard')
+wide_test_guard = _load('wide_test_guard')
 harness_shell_write_guard = _load('harness_shell_write_guard')
 foreground_wait_guard = _optional_hooks.load('foreground_wait_guard', on_error=_failed_import)
 run_call_router = _optional_hooks.load('run_call_router', on_error=_failed_import)
@@ -267,6 +284,7 @@ HOOKS = (
     *_JUDGES,
     (compound_cd_approver, ()),
     (unbounded_scan_guard, ()),
+    (wide_test_guard, ()),
     (bash_length_guard, ()),
     (correction_record_guard, ()),
     (harness_shell_write_guard, ()),
@@ -285,7 +303,6 @@ HOOKS = tuple((module, argv_tail) for module, argv_tail in HOOKS if module is no
 # keeps `tools/layer_closure.py`'s registration check seeing each as reached. Nothing loads or runs them.
 UNWIRED = (
     "triage_commit_check",
-    "wide_test_guard",
 )
 
 _DECISION_RANK = {"deny": 3, "ask": 2, "allow": 1}

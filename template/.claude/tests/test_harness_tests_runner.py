@@ -1631,7 +1631,8 @@ def case_open_main_rows_advise_bound_proofs_from_the_local_ref(failures):
     harness_tests.EXCLUDED = {}
     bound = ["test_alpha.py"]  # what run_commit reports as the bound proofs
     rows = [{"name": "test_alpha.py", "kind": "proof", "platform": "linux", "commit": None, "session": None,
-             "firstLine": "FAIL", "firstSeen": "2026-11-18T00:00:00Z", "clearedAt": None, "clearedBy": None},
+             "firstLine": "FAIL", "firstSeen": "2026-11-18T00:00:00Z", "clearedAt": None, "clearedBy": None,
+             "pass": "range"},
             {"name": "test_unbound.py", "kind": "proof", "platform": "linux", "commit": None, "session": None,
              "firstLine": "FAIL", "firstSeen": "2026-11-18T00:00:00Z", "clearedAt": None, "clearedBy": None},
             {"name": "test_cleared.py", "kind": "proof", "platform": "linux", "commit": None, "session": None,
@@ -1648,7 +1649,7 @@ def case_open_main_rows_advise_bound_proofs_from_the_local_ref(failures):
                             "import sys; sys.path.insert(0, %r); import harness_tests as h; "
                             "h.open_main_lines(%r, %r); print('main_check' in sys.modules)"
                             % (_SCRIPTS_DIR, repo, bound)], capture_output=True, text=True)
-    ok = (results["bound"] == ["[harness commit] open on main: test_alpha.py linux"]
+    ok = (results["bound"] == ["[harness commit] open on main: test_alpha.py linux range pass"]
           and results["absent"] == [] and results["malformed"] == []
           and probe.stdout.strip() == "False")
     print("%-4s open on main: bound open rows print, absent and malformed refs print nothing, no main_check import"

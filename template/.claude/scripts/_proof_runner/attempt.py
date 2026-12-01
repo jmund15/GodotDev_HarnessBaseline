@@ -497,8 +497,8 @@ def proof_env(temp_root, timeout, root=None, reuse_cases=None, *, pytest_lane=Fa
     # A lane is loaned to the proof: the code it exercises (RuntimeSlots.ps1, a case pool) takes none of its own.
     env["HARNESS_SLOT_BUDGET"] = "1"
     if pytest_lane:
-        # A pytest run holds no lane at all (`machine_slots.py run` passes it through), so the loan is empty and a case
-        # pool borrows extras from a private folder, never from the live pool, whatever the caller's shell held.
+        # A pytest run's lanes are its launcher's (`machine_slots.py run` or the main check charges its workers), so a
+        # case pool borrows extras from a private folder, never from the live pool, whatever the caller's shell held.
         env["HARNESS_MACHINE_ROOT"] = sandbox_slots
         env.pop("HARNESS_LANE_CORES", None)
     else:

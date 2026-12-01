@@ -106,7 +106,14 @@ async function splitFrameReachesTheServerOnce() {
   child.stdin.write(bytes.slice(0, cut));
   await new Promise((resolve) => setTimeout(resolve, 300));
   child.stdin.write(bytes.slice(cut));
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  // Close stdin only once the server has the message, so the end never races the forward, whatever the load.
+  const forwarded = Date.now() + 60000;
+  while (Date.now() < forwarded) {
+    let frames = [];
+    try { frames = parseFrames(fs.readFileSync(recorded, "utf8")); } catch { frames = []; }
+    if (frames.length >= 1) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
   child.stdin.end();
   await exited;
   assert.deepStrictEqual(parseFrames(fs.readFileSync(recorded, "utf8")), [message]);

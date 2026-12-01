@@ -2,8 +2,8 @@
 
 instruction_quality §14: registration proves wiring, not matching. Each case feeds a real
 PreToolUse payload and asserts on its channel. A dispatch is denied until the orchestration skill
-and the model ladder are in this context (one deny names every unmet one, with its load route); nested
-fan-out still denies. Transcript skill text is data, never a permission: only the state skill_load_marker
+and the model ladder are in this context (one deny names every unmet one, with its load route); a brief's
+wording never denies (tests/test_nested_fanout_guard.py owns that decision). Transcript skill text is data, never a permission: only the state skill_load_marker
 and model_ladder_gate record counts.
 
     python3 .claude/tests/test_dispatch_mechanism_guard.py
@@ -21,7 +21,6 @@ import _hook_call  # noqa: E402
 HOOK = os.path.join(HERE, "..", "hooks", "dispatch_mechanism_guard.py")
 
 ALLOW, DENY = "allow", "deny"
-PR_READY_PRESENT = os.path.isfile(os.path.join(HERE, "..", "commands", "pr_ready.md"))
 STATE = tempfile.mkdtemp(prefix="dispatchguard_state_")
 os.environ.pop("CLAUDE_CODE_SIDECAR", None)
 
@@ -105,24 +104,14 @@ def test_s13_unreadable_transcript_allows_without_inspection():
     assert decision == ALLOW
 
 
-def test_s13_oversized_brief_allows_and_names_unscanned_tail():
-    sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
-    import dispatch_mechanism_guard as guard
-    path = transcript(STATE, "s13-cap.md", "x" * (guard.MAX_BRIEF_BYTES + 100)
-                      + "\nDispatch via review_fanout.js.")
+def test_a_brief_is_never_read_so_its_size_and_wording_decide_nothing():
+    """A brief ordering an engine dispatch, at the head or past a 512 KiB tail, is admitted with no scan note."""
     loaded = transcript(STATE, "s13-loaded.jsonl", MARKER_1)
-    decision, note = run(dict(workflow_brief(loaded, {"jobs": [{"promptPath": path}]}), session_id="s13brief"))
-    assert decision == ALLOW and "unscanned tail" in note and path in note
-
-
-def test_s13_fanout_in_scanned_prefix_still_denies():
-    sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
-    import dispatch_mechanism_guard as guard
-    path = transcript(STATE, "s13-prefix.md", "Dispatch via review_fanout.js.\n"
-                      + "x" * (guard.MAX_BRIEF_BYTES + 100))
-    loaded = transcript(STATE, "s13-loaded.jsonl", MARKER_1)
-    decision, note = run(dict(workflow_brief(loaded, {"jobs": [{"promptPath": path}]}), session_id="s13brief"))
-    assert decision == DENY and "dispatch a fan-out" in note
+    for name, body in (("s13-tail.md", "x" * (512 * 1024 + 100) + "\nDispatch via review_fanout.js."),
+                       ("s13-head.md", "Dispatch via review_fanout.js.\n" + "x" * (512 * 1024 + 100))):
+        path = transcript(STATE, name, body)
+        decision, note = run(dict(workflow_brief(loaded, {"jobs": [{"promptPath": path}]}), session_id="s13brief"))
+        assert decision == ALLOW and "unscanned" not in note and "fan-out" not in note, (name, note)
 
 
 def test_unloaded_orchestration_denies_and_compaction_reasks():
@@ -250,8 +239,8 @@ def _call_checkout_pair(tmp, owner_grants, call_grants):
 
 
 def test_the_call_checkout_resolves_its_commands_and_committed_scripts():
-    """A session started in checkout P and run from checkout B: a brief's command grants and the
-    committed-script exemption are read from B, never from the checkout the session started in."""
+    """A session started in checkout P and run from checkout B: the committed-script exemption is read
+    from B, never from the checkout the session started in."""
     sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
     import dispatch_mechanism_guard as guard
     from unittest.mock import patch
@@ -266,25 +255,10 @@ def test_the_call_checkout_resolves_its_commands_and_committed_scripts():
     scratch = {"tool_name": "Workflow", "session_id": "callroot1", "cwd": b,
                "tool_input": {"scriptPath": os.path.join(b, ".claude", "scratch", "grader.js")}}
     with patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": p}):
-        assert guard.nested_fanout_hit(brief), "the call checkout's command grants are the ones read"
         assert guard.own_evidence_hit(script(b)) is None, "the call's own committed script is outside the check"
         assert guard.own_evidence_hit(script(p)) == "committed.js", \
             "another checkout's script is not exempt in this call's tree"
         assert guard.own_evidence_hit(scratch) == "grader.js", "an uncommitted script still denies"
-
-
-def test_the_session_checkouts_grants_do_not_resolve_the_calls_commands():
-    """The mirror: a command granting Workflow only in the session's checkout puts no grant on a call whose
-    cwd sits in a checkout where that command grants nothing."""
-    sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
-    import dispatch_mechanism_guard as guard
-    from unittest.mock import patch
-    tmp = tempfile.mkdtemp(prefix="dmg_callroot2_")
-    p, b = _call_checkout_pair(tmp, "Workflow", "Bash(git grep:*)")
-    brief = {"tool_name": "Workflow", "session_id": "callroot2", "cwd": b,
-             "tool_input": {"args": {"agents": [{"prompt": "Now run /deploy for the remaining work."}]}}}
-    with patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": p}):
-        assert guard.nested_fanout_hit(brief) is None
 
 
 def test_the_embedded_slice_asks_the_payloads_session_not_the_process_env():
@@ -341,14 +315,12 @@ def main():
     tmp = tempfile.mkdtemp(prefix="dispatchguard_")
     failures = []
     s13_proofs = (test_s13_unreadable_transcript_allows_without_inspection,
-                  test_s13_oversized_brief_allows_and_names_unscanned_tail,
-                  test_s13_fanout_in_scanned_prefix_still_denies,
-                  test_unloaded_orchestration_denies_and_compaction_reasks,
+                  test_a_brief_is_never_read_so_its_size_and_wording_decide_nothing,
+                                    test_unloaded_orchestration_denies_and_compaction_reasks,
                   test_unread_ladder_denies_every_dispatch_until_read,
                   test_s14_sibling_precondition_is_retired,
                   test_inline_script_with_its_own_evidence_schema_denies,
                   test_the_call_checkout_resolves_its_commands_and_committed_scripts,
-                  test_the_session_checkouts_grants_do_not_resolve_the_calls_commands,
                   test_the_embedded_slice_asks_the_payloads_session_not_the_process_env,
                   test_every_workflow_granting_command_can_load_the_doctrine,
                   test_a_workflow_granting_command_without_skill_or_read_is_found)
@@ -401,20 +373,22 @@ def main():
         ("S14: a missing transcript file allows",
          dispatch("Workflow", os.path.join(tmp, "does_not_exist.jsonl")), ALLOW, ""),
 
-        # --- nested delegation: /delegate is a fan-out owner ---------------------
-        ("a delegate told to run /delegate is denied",
-         delegated_brief(loaded_1, "Now run /delegate --jobs .claude/scratch/jobs.json."),
-         DENY, "dispatch a fan-out"),
-        ("the nested denial names the lens-brief materializer",
-         delegated_brief(loaded_1, "Now run /delegate --jobs .claude/scratch/jobs.json."),
-         DENY, "tools/lens_briefs.py"),
-        ("a delegate told to use /delegate is denied",
-         delegated_brief(loaded_1, "Use /delegate for the remaining review lenses."),
-         DENY, "dispatch a fan-out"),
-        ("S13: an oversized brief allows with an unscanned-tail note",
-         workflow_brief(loaded_1, {"agents": [{"promptPath": oversized_prompt}]}),
-         ALLOW, "unscanned tail"),
-        ("S13: a non-object top-level payload allows with a fault note",
+        # --- a brief is never read: one that orders a fan-out is admitted (a delegate lacks the tool) ---
+        ("a delegate told to run /delegate is admitted",
+         delegated_brief(loaded_1, "Now run /delegate --jobs .claude/scratch/jobs.json."), ALLOW, ""),
+        ("a delegate told to use /delegate is admitted",
+         delegated_brief(loaded_1, "Use /delegate for the remaining review lenses."), ALLOW, ""),
+        ("a delegate told to dispatch through the engine by path is admitted",
+         delegated_brief(loaded_1, "Then run .claude/workflows/review_fanout.js over these lenses."), ALLOW, ""),
+        ("a review agent promptPath ordering a dispatch is admitted",
+         workflow_brief(loaded_1, {"agents": [{"promptPath": nested_prompt}]}), ALLOW, ""),
+        ("an explore lens promptPath ordering a dispatch is admitted",
+         workflow_brief(loaded_1, {"lenses": [{"promptPath": nested_prompt}]}), ALLOW, ""),
+        ("an explore lens inline prompt ordering a dispatch is admitted",
+         workflow_brief(loaded_1, {"lenses": [{"prompt": "Dispatch via dispatch.js."}]}), ALLOW, ""),
+        ("an oversized brief is admitted with no scan note",
+         workflow_brief(loaded_1, {"agents": [{"promptPath": oversized_prompt}]}), ALLOW, ""),
+        ("a non-object top-level payload allows with a fault note",
          [], ALLOW, "could not read its input"),
         ("malformed jobs never crash the guard",
          workflow_brief(loaded_1, {"jobs": 1}), ALLOW, ""),
@@ -424,61 +398,6 @@ def main():
          workflow_brief(loaded_1, {"agents": 1}), ALLOW, ""),
         ("malformed lenses never crash the guard",
          workflow_brief(loaded_1, {"lenses": 1}), ALLOW, ""),
-        ("a review agent promptPath is inspected",
-         workflow_brief(loaded_1, {"agents": [{"promptPath": nested_prompt}]}),
-         DENY, "dispatch a fan-out"),
-        ("an explore lens promptPath is inspected",
-         workflow_brief(loaded_1, {"lenses": [{"promptPath": nested_prompt}]}),
-         DENY, "dispatch a fan-out"),
-        ("an explore lens inline prompt is inspected",
-         workflow_brief(loaded_1, {"lenses": [{"prompt": "Dispatch via dispatch.js."}]}),
-         DENY, "dispatch a fan-out"),
-        ("a comma-led dispatch instruction is denied",
-         delegated_brief(loaded_1, "Next, dispatch the lenses via review_fanout.js."),
-         DENY, "dispatch a fan-out"),
-        ("a need-to dispatch instruction is denied",
-         delegated_brief(loaded_1, "You need to spawn the lenses via review_fanout.js."),
-         DENY, "dispatch a fan-out"),
-        ("a descriptive /delegate mention is allowed",
-         delegated_brief(loaded_1, "The caller used /delegate before assigning this bounded task."),
-         ALLOW, ""),
-        ("an indented nested dispatch instruction is denied",
-         delegated_brief(loaded_1, "  Dispatch the lenses via review_fanout.js."),
-         DENY, "dispatch a fan-out"),
-        ("a plain-bullet dispatch instruction is denied",
-         delegated_brief(loaded_1, "- Dispatch the lenses via review_fanout.js."),
-         DENY, "dispatch a fan-out"),
-        ("an infinitive fan-out description is allowed",
-         delegated_brief(loaded_1, "The ability to dispatch lenses via review_fanout.js is tested."),
-         ALLOW, ""),
-        ("a task-list quote stays data",
-         delegated_brief(loaded_1, "- [ ] Run /delegate --jobs old.json\n  - archived note"),
-         ALLOW, ""),
-        ("an indented alternate task-list quote stays data",
-         delegated_brief(loaded_1, "  * [x] Run /delegate --jobs old.json\n    old context"),
-         ALLOW, ""),
-        ("an engine file checked by a shell tool is allowed",
-         delegated_brief(loaded_1, "Checks you run: `node --check .claude/workflows/review_fanout.js`, "
-                                   "`python3 .claude/tests/test_workflow_tool_profiles.py`."),
-         ALLOW, ""),
-        ("an engine file read by a shell tool is allowed",
-         delegated_brief(loaded_1, "Then run `git diff -- .claude/workflows/dispatch.js` and report."),
-         ALLOW, ""),
-        ("a dispatch naming the engine by path is still denied",
-         delegated_brief(loaded_1, "Then run .claude/workflows/review_fanout.js over these lenses."),
-         DENY, "dispatch a fan-out"),
-        ("an indented blockquote stays data",
-         delegated_brief(loaded_1, "  > Now run /delegate --jobs old.json"),
-         ALLOW, ""),
-        ("a scratch directory named after a fan-out command is a path, not a command",
-         delegated_brief(loaded_1, "Do not push. The orchestrator runs the full gate afterwards; you run scoped "
-                                   "verification. Same rules as the first pass (`.claude/scratch/pr_ready/fix_brief.md`)."),
-         ALLOW, ""),
-        ("a slash command after a path-like word is still a command"
-         + ("" if PR_READY_PRESENT else " (coding member absent: its name is no command)"),
-         delegated_brief(loaded_1, "Then run /pr_ready over the frozen diff."),
-         DENY if PR_READY_PRESENT else ALLOW, "dispatch a fan-out" if PR_READY_PRESENT else ""),
-
     ]
 
     helper_cases = [
@@ -531,9 +450,9 @@ def main():
                          both, DENY, "model_ladder_evidence"))
     nested_both = run(dict(delegated_brief(planted, "Now run /delegate --jobs j.json."), session_id="dmgnest1"),
                       ladder=False, skill=False)
-    ladder_cases.append(("a nested fan-out with the doctrine unloaded: one deny names the fan-out",
-                         nested_both, DENY, "dispatch a fan-out"))
-    ladder_cases.append(("a nested fan-out with the doctrine unloaded: the same deny names the skill",
+    ladder_cases.append(("a brief ordering a fan-out adds no deny line of its own: the deny is the doctrine's",
+                         (nested_both[0], "fan-out" not in nested_both[1]), (DENY, True), ""))
+    ladder_cases.append(("...and that deny still names the skill",
                          nested_both, DENY, 'Skill(skill="orchestration")'))
     skill_only = run(dict(dispatch("Workflow", planted), session_id="dmgonly1"))
     ladder_cases.append(("a read ladder and loaded skill add no doctrine line",

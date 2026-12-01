@@ -133,6 +133,9 @@ carries; a file naming none carries none (`false` states it). Per job:
                           set it: `orchestration` reference `dispatch_rows.md` §Which rows a job lists
     tools                 {add:[], remove:[]} -> a signed `-t` (`+Bash,-mcp:ai-worker`); items are
                           built-in names or `mcp:<server>`
+    runs / writes         lists: the shell commands (or `mcp:<server>[/<tool>]`) the job runs and the paths it
+                          writes. Refused when the kind's tools on a listed row lack one (`check_job_operations`);
+                          omitted, the launch proceeds and the preflight names the job unchecked
     toolsCsv              kind `arm` only: its task row as an unsigned `-t`; cannot be combined with `tools`
     baseBuiltins          the `arm` kind's task row -> `-B`; required when an arm job carries a
                           `tools` delta, which cannot share that arm's unsigned `-t` CSV
@@ -249,6 +252,7 @@ from _supervised_launch import launch as supervised_launch, MEMORY_REFUSED
 import sidecar_resume_check as stream_check  # noqa: E402  -- owns stream-event classification
 from stream_events import iter_stream_events  # noqa: E402  -- the one stream reader
 import tool_profiles  # noqa: E402  -- the one defaults table, resolver and `tools` parser
+import opencode_seat  # noqa: E402  -- the free CLI seat withholds a read-only kind's Bash
 import citer_coverage
 import review_result  # noqa: E402  -- source IDs, coverage and quote verdicts
 import seat_findings  # noqa: E402  -- a review seat's findings recorded one by one beside its brief
@@ -1312,6 +1316,61 @@ def check_job_kind(job, label):
     return kind
 
 
+def _row_transport(job, alias, data):
+    """The transport a listed row runs on, or None when the registry does not know the alias (`check_row` refuses it)."""
+    if job.get("transport"):
+        return job["transport"]
+    try:
+        return model_registry.resolve(alias, data)["transport"]
+    except Exception:
+        return None
+
+
+def _held_profile(job, transport, data):
+    """The tools the job's child holds on `transport`: its kind's profile under that route's MCP policy, its built-ins
+    as `job_builtins` resolves them, less what the transport's seat withholds (`opencode_seat.seat_profile`)."""
+    kind = job["kind"]
+    add, remove = tool_profiles.tools_delta(job.get("tools"))
+    kwargs = dict(add=add, remove=remove, route="fanout", walk_mcp=False,
+                  base_builtins=["Read"] if kind == "arm" else None)
+    try:
+        profile = tool_profiles.resolve_kind(kind, transport=transport, **kwargs)[0]
+    except ValueError:
+        profile = tool_profiles.resolve_kind(kind, **kwargs)[0]   # a transport the live registry lacks: no route policy
+    profile["builtins"] = job_builtins(job)
+    launcher = ((data.get("transports") or {}).get(transport) or {}).get("launcher") or ""
+    if os.path.basename(launcher) == opencode_seat.LAUNCHER:
+        row = (tool_profiles.load_table().get("kinds") or {}).get(kind) or {}
+        profile = opencode_seat.seat_profile(profile, row)
+    return profile
+
+
+def check_job_operations(job, label, data=None):
+    """Whether the job declares what it runs and writes (`runs`, `writes`; `tool_profiles.declared_operations`),
+    refusing one whose kind lacks a tool they need on any row it lists (`tool_profiles.operations_refusal`). False
+    when it declares neither: the launch proceeds and the preflight names the job unchecked. `plan_job` and
+    `dispatch_size`'s preflight both call it, so the preflight states the refusal the launch makes."""
+    try:
+        declared = tool_profiles.declared_operations(job)
+    except ValueError as err:
+        raise JobError(f"job {label}: {err}") from None
+    if declared is None:
+        return False
+    if not job.get("kind"):
+        raise JobError(f"job {label}: needs a kind: its declared `runs`/`writes` are checked against the kind's tools")
+    data = data if data is not None else model_registry.load()
+    for alias, _effort in listed_rows(job):
+        transport = _row_transport(job, alias, data)
+        try:
+            why = tool_profiles.operations_refusal(_held_profile(job, transport, data), *declared,
+                                                  root=job.get("workdir") or None)
+        except ValueError as err:
+            raise JobError(f"job {label}: {err}") from None
+        if why:
+            raise JobError(f"job {label}: on {alias} ({transport}), {why}")
+    return True
+
+
 def check_job_fields(job, label):
     """Every refusal `plan_job` makes from the job's own fields, with no registry or file read: a retired `window`,
     a `cacheTtl` outside the allowed values, a string where `contextFiles`/`extraArgs` take a list, and an
@@ -1909,6 +1968,7 @@ def plan_job(job, data, out_dir, authorize, stage=None, prefer=None):
         job_builtins(job)   # a delta the kind refuses (+Edit off an author) fails here, before any spend
     except ValueError as err:
         raise JobError(f"job {label}: {err}") from None
+    check_job_operations(job, label, data)
     # The ladder pins this to the EFFORT rung, not the shape: a `max` run compacts and returns
     # prose without `-P` (model_ladder_evidence.md, §Role guidance). Schema and review shape stay as
     # additional triggers.
@@ -3302,7 +3362,7 @@ FOLD_TEMPLATE = ".claude/commands/agents/review_fold.md"
 
 def data_block(value):
     """`value` as fenced JSON: the reader parses it as data, and a finding that quotes a command is never read as
-    an instruction to run it (`tool_profiles.instruction_text` blanks fenced blocks). Backticks are escaped, so a
+    an instruction to run it. Backticks are escaped, so a
     fence quoted inside a finding cannot close the block early; the parsed value is unchanged."""
     return "```json\n" + json.dumps(value, ensure_ascii=False).replace("`", "\\u0060") + "\n```"
 
@@ -3352,6 +3412,9 @@ def fold_probe(args, seats=(), data=None):
 
 
 NATIVE_ARGS, NATIVE_JOBS, SIDECAR_JOBS = "native.args.json", "native.jobs.json", "sidecar.jobs.json"
+# A hook rewrites every Workflow call, and a rewrite voids the auto-mode review of each other call in its
+# message (reference/sidecar_dispatch.md step 6).
+WORKFLOW_ALONE = "issue that Workflow call alone in its message: its hook rewrite voids the review of any call beside it"
 # Fields only a sidecar expresses: `dispatch.js` has no counterpart, so a job carrying one stays a sidecar.
 # `workdir` is one only when it names a checkout other than the repo root (`_elsewhere`); `schemaFile` and
 # `contextFiles` translate to a job's `schema` and `contextPaths`.
@@ -3609,6 +3672,7 @@ def hand_off(routed, jobs, lanes, session, shared_context, out_dir, data, write)
                 "args": {"jobsFile": _posix((Path(out_dir) / NATIVE_ARGS).resolve())}}
         print(f"NATIVE {len(native)} on {session}" + ("" if write else " (dry run: nothing written)")
               + f": Workflow({json.dumps(call)})", flush=True)
+        print(WORKFLOW_ALONE, flush=True)
     return [job.get("label") for job in native + waiting]
 
 
@@ -4134,7 +4198,8 @@ def doctrine_refusal(argv):
 
 def wide_run_refusal(jobs):
     """The wide-test-run deny for these jobs, else None. The PreToolUse hook cannot read a jobs file the same call
-    writes, so the fan-out hands each job's brief to the hook's own match (`_dispatch_checks.wide_run_refusals`)."""
+    writes, so the fan-out hands each job's declared `runs` and brief (for its `task` checks) to the hook's own match
+    (`_dispatch_checks.wide_run_refusals`)."""
     sys.path.insert(0, str(ROOT / "hooks"))
     try:
         import _dispatch_checks
@@ -4147,8 +4212,7 @@ def wide_run_refusal(jobs):
             text = Path(path).read_text(encoding="utf-8") if path else None
         except OSError:
             text = None
-        if text is not None:
-            items.append((str(job.get("label") or "job"), job.get("kind"), text))
+        items.append((str(job.get("label") or "job"), job.get("kind"), _dispatch_checks.declared_runs(job), text))
     return _dispatch_checks.wide_run_refusals(items, str(ROOT.parent))
 
 

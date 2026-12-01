@@ -280,10 +280,39 @@ def launcher_invocations(command, cwd=None):
     over; `$(...)`/backtick/`<(...)` bodies (each leaves a `${SUBST}` word in its place, so the surrounding argument keeps its slot), `eval` arguments and `bash -c` / `sh -c` strings (after any
     `-o <option>`) are read as the commands they run. `bash -n` runs nothing. `cwd` is the
     directory the command runs in, for a `prepare` call's relative `--spec`/`--out`."""
-    command, substituted = command_substitutions(strip_heredocs(command, quoted_only=True), '${SUBST}')
     calls = []
+    for segment, script_index in _program_words(command):
+        path = segment[script_index]
+        script = os.path.basename(path.replace('\\', '/')).lower()
+        if script == 'sidecar_fanout.py':
+            calls.append(Invocation('fanout', script, path, segment[script_index + 1:]))
+        elif _prepares(segment, script_index):
+            launch = prepare_fanout_args(segment[script_index + 2:], cwd)
+            if launch:
+                fanout = os.path.join(os.path.dirname(path), 'sidecar_fanout.py')
+                calls.append(Invocation('fanout', 'sidecar_fanout.py', fanout, launch))
+        elif script.endswith('_sidecar.sh'):
+            calls.append(Invocation('sidecar', script, path, segment[script_index + 1:]))
+    return calls
+
+
+def runs_prepare(command):
+    """Whether `command` executes a `lens_briefs.py prepare` call, read as `launcher_invocations` reads a launch
+    (quotes removed), whether or not its spec can be read from where the reader stands."""
+    return any(_prepares(segment, index) for segment, index in _program_words(command))
+
+
+def _prepares(segment, script_index):
+    return (os.path.basename(segment[script_index].replace('\\', '/')).lower() == 'lens_briefs.py'
+            and segment[script_index + 1:script_index + 2] == ['prepare'])
+
+
+def _program_words(command):
+    """(segment tokens, index of the program or script word it runs) per executed segment `launcher_invocations`
+    reads, substitution, `eval` and `bash -c` bodies included."""
+    command, substituted = command_substitutions(strip_heredocs(command, quoted_only=True), '${SUBST}')
     for body in substituted:
-        calls.extend(launcher_invocations(body, cwd))
+        yield from _program_words(body)
     for raw_segment in shell_segments(command):
         segment = strip_redirections(raw_segment)
         index = 0
@@ -296,7 +325,7 @@ def launcher_invocations(command, cwd=None):
         executable = os.path.basename(segment[index].replace('\\', '/')).lower()
         body = literal_launcher_body(segment, index)
         if body is not None:
-            calls.extend(launcher_invocations(body.body, cwd))
+            yield from _program_words(body.body)
             continue
         script_index = index
         if _PYTHON.fullmatch(executable):
@@ -310,20 +339,8 @@ def launcher_invocations(command, cwd=None):
             script_index, command_string = _shell_operand(segment, index)
             if command_string:
                 continue
-        if script_index >= len(segment):
-            continue
-        path = segment[script_index]
-        script = os.path.basename(path.replace('\\', '/')).lower()
-        if script == 'sidecar_fanout.py':
-            calls.append(Invocation('fanout', script, path, segment[script_index + 1:]))
-        elif script == 'lens_briefs.py' and segment[script_index + 1:script_index + 2] == ['prepare']:
-            launch = prepare_fanout_args(segment[script_index + 2:], cwd)
-            if launch:
-                fanout = os.path.join(os.path.dirname(path), 'sidecar_fanout.py')
-                calls.append(Invocation('fanout', 'sidecar_fanout.py', fanout, launch))
-        elif script.endswith('_sidecar.sh'):
-            calls.append(Invocation('sidecar', script, path, segment[script_index + 1:]))
-    return calls
+        if script_index < len(segment):
+            yield segment, script_index
 
 
 def prepare_fanout_args(args, cwd=None):

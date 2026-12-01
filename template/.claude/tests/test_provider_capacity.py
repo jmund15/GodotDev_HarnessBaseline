@@ -276,23 +276,24 @@ def main():
     wait_handle = file_lock.acquire(wait_lock, 1)
     assert wait_handle is not None
 
+    asked = []
+
     def acquire_after_contention(path, timeout):
         nonlocal wait_handle
+        asked.append(timeout)
         handle = file_lock.acquire(path, timeout)
         if timeout == 0 and handle is None and wait_handle is not None:
             file_lock.release(wait_handle)
             wait_handle = None
         return handle
 
-    def slow_lock_module():
-        time.sleep(0.5)
+    def contended_lock_module():
         return SimpleNamespace(acquire=acquire_after_contention, release=file_lock.release)
 
     waited_calls, waited_runner = call_counting(live)
     pc.LIVE_BUDGET_SECONDS = 2.0
-    started = time.monotonic()
     try:
-        with patch.object(pc, "_load_file_lock", slow_lock_module):
+        with patch.object(pc, "_load_file_lock", contended_lock_module):
             waited = pc.reading("anthropic", data=data, now=now, cache_path=str(wait_cache), runner=waited_runner)
     finally:
         if wait_handle is not None:
@@ -302,7 +303,7 @@ def main():
                   waited_calls == [] and waited.get("sourceKind") == "cache"
                   and (waited.get("liveFailure") or {}).get("kind") == "network"
                   and "another" in (waited.get("liveFailure") or {}).get("message", "")
-                  and time.monotonic() - started < 2.0))
+                  and asked == [0, 2.0]))
 
     # A rate-limited usage endpoint (HTTP 429) answers 429 for minutes, so a second probe during
     # that window only extends it: the transport is put in cooldown and the reading falls back to

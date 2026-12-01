@@ -106,6 +106,15 @@ PLAN_DATA = {
 }
 PLAN_JOB = dict(JOB, alias="h-exec", effort="high")
 
+# The free CLI seat (`opencode_run_sidecar.sh`) runs no hooks, so it withholds Bash from a read-only kind.
+SEAT_DATA = {
+    "transports": dict(DATA["transports"], **{
+        "opencode-cli": {"costModel": "marginal-usd", "launcher": ".claude/scripts/opencode_run_sidecar.sh",
+                         "effortValues": ["low", "medium", "high"]}}),
+    "models": DATA["models"] + [{"transport": "opencode-cli", "id": "zen-free-1", "alias": "zen",
+                                 "roles": []}],
+}
+
 
 # A route whose vocabulary carries `max` and whose rows differ on it: `effort.avoid` is a fact about a row.
 AVOID_DATA = {
@@ -413,6 +422,44 @@ CASES = [
      lambda: refuses(dict(JOB, tools={"add": ["Edit"]}), "use kind author")),
     ("the author kind carries Bash without a delta",
      lambda: flag(plan(dict(JOB, promptFile=GIT_BRIEF, kind="author"))[1], "-G") == "author"),
+
+    # ---- the declared operations (`runs`, `writes`) are checked against the kind's resolved tools --------
+    ("a reviewer declaring a write is refused before launch, naming the path and kind author",
+     lambda: refuses(dict(JOB, writes=["reports/out.md"]), "reports/out.md")
+     and refuses(dict(JOB, writes=["reports/out.md"]), "kind author")),
+    ("an author declaring a write and a command plans",
+     lambda: flag(plan(dict(JOB, kind="author", writes=["reports/out.md"],
+                            runs=["python3 .claude/tools/x.py"]))[1], "-G") == "author"),
+    ("a reviewer declaring only reads plans",
+     lambda: flag(plan(dict(JOB, runs=[], writes=[]))[1], "-G") == "reviewer"),
+    ("a reviewer declaring a command plans: the kind holds Bash",
+     lambda: flag(plan(dict(JOB, runs=["git log -S x"]))[1], "-G") == "reviewer"),
+    ("a reviewer whose delta drops Bash and declares a command is refused, naming Bash",
+     lambda: refuses(dict(JOB, tools="-Bash", runs=["git log -S x"]), "needs Bash")),
+    ("a reviewer declaring a command on the free CLI seat, which withholds a read-only kind's Bash, is refused",
+     lambda: refuses_on(dict(JOB, alias="zen", effort="high", runs=["git log -S x"]), "needs Bash", SEAT_DATA)),
+    ("...an author declaring a command on that seat plans",
+     lambda: plan_on(dict(JOB, alias="zen", effort="high", kind="author", runs=["git log -S x"]),
+                     SEAT_DATA)[1][1].endswith("opencode_run_sidecar.sh")),
+    ("a declared MCP server the kind does not hold is refused, naming the server",
+     lambda: refuses(dict(JOB, kind="author", runs=["mcp:git/log"]), "`git` MCP server")),
+    ("a declared MCP tool the kind denies is refused",
+     lambda: refuses(dict(JOB, runs=["mcp:ai-worker/write_doc"]), "denies")),
+    ("a declared MCP tool the kind holds plans",
+     lambda: flag(plan(dict(JOB, runs=["mcp:git/log", "mcp:semantic-search"]))[1], "-G") == "reviewer"),
+    ("a string `runs` is refused: the declaration is a list",
+     lambda: refuses(dict(JOB, runs="git log"), "`runs` must be a list")),
+    ("a declared fan-out command is refused whatever the kind: no delegate holds Workflow",
+     lambda: refuses(dict(JOB, runs=["/delegate --jobs j.json"]), "Workflow")
+     and refuses(dict(JOB, kind="author", runs=["/delegate"]), "Workflow")),
+    ("a declared command resolves against the job's workdir checkout, not this one",
+     lambda: (lambda root: (os.makedirs(os.path.join(root, ".claude", "commands")),
+                            open(os.path.join(root, ".claude", "commands", "zz_planted.md"), "w", encoding="utf-8",
+                                 newline="\n").write("---\nallowed-tools: Workflow\n---\nbody\n"),
+                            refuses(dict(JOB, runs=["/zz_planted"], workdir=root), "Workflow"))[-1])(
+         tempfile.mkdtemp(prefix="sf_workdir_"))),
+    ("a declared command no file defines is refused by name",
+     lambda: refuses(dict(JOB, runs=["/no_such_command_here"]), "/no_such_command_here")),
 
     # The ladder pins the compaction behavior to the EFFORT rung: a `max` run without -P compacts
     # and returns prose, and this tool never retries a billed call.

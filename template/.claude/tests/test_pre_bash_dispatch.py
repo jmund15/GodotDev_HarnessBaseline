@@ -336,6 +336,39 @@ def test_pure_profile_destructive_import_fault_denies(tmp_path):
     assert 'destructive-command check' in proc.stderr, proc.stderr
 
 
+WEB_E2E_ROW = {"runner": r"npm\s+run\s+test:e2e\b", "exempt": [r"^--list$"],
+               "narrow": {"requires": [r"\.spec\.ts\b"]}, "hint": "`npm run test:e2e -- e2e/<name>.spec.ts`"}
+
+
+def test_pure_profile_refuses_a_delegates_wide_web_run(tmp_path):
+    """A web project on the pure profile declares its whole e2e suite wide in its own adaptation file; the
+    dispatcher refuses a delegate's unfiltered run of it and admits a named single-spec run and the root session."""
+    root = planted_pure_profile(tmp_path)
+    skill = root / '.claude' / 'skills' / 'project_subsystems'
+    skill.mkdir(parents=True, exist_ok=True)
+    plant = skill / 'adaptation.json'
+    plant.write_text(json.dumps({"gate_cadence": {"wide": [WEB_E2E_ROW]}}), encoding='utf-8')
+    base = {k: v for k, v in os.environ.items()
+            if not k.startswith('CLAUDE_CODE_SIDECAR') and k not in ('CLAUDE_CODE_ENTRYPOINT', 'HARNESS_WIDE_RUN_ADMITTED')}
+    base.update(HARNESS_HOOK_STATE_DIR=str(tmp_path / 'state'), CLAUDE_PROJECT_DIR=str(root))
+    delegate = dict(base, CLAUDE_CODE_SIDECAR='t', CLAUDE_CODE_SIDECAR_KIND='author')
+
+    def verdict(command, env):
+        proc = run([sys.executable, str(root / '.claude' / 'hooks' / 'pre_bash_dispatch.py')],
+                   payload('Bash', command, str(root)), env, cwd=str(root))
+        return said(proc)
+
+    try:
+        blocked, reason = verdict('npm run test:e2e', delegate)
+        assert blocked and 'Wide test run refused' in reason and 'npm run test:e2e' in reason, reason
+        blocked, reason = verdict('npm run test:e2e -- e2e/login.spec.ts', delegate)
+        assert not blocked, reason
+        blocked, reason = verdict('npm run test:e2e', base)
+        assert not blocked, reason
+    finally:
+        plant.unlink()
+
+
 def test_pure_profile_allows_non_destructive_and_owned_cleanup(tmp_path):
     root = planted_pure_profile(tmp_path)
     sid = str(uuid.uuid4())
@@ -654,6 +687,11 @@ def main():
     check("a fault in the floor's git check denies every shell call, and baseline_classification_guard is FAIL_CLOSED",
           pre_bash_dispatch._FLOOR_MEMBERS["dangerous_shell_guard"][0]("echo hello", ".") is True
           and getattr(pre_bash_dispatch.baseline_classification_guard, "FAIL_CLOSED", False) is True)
+    builds = pre_bash_dispatch._FLOOR_MEMBERS["editor_live_build_guard"][0]
+    for command, selected in (("dotnet build", True), ('dot""net build', True), ("dot\\net test", True),
+                              ("pwsh -File run_test_suite.ps1 -Ignore''Editor", True), ("echo hi", False)):
+        check("a broken editor_live_build_guard's stub selects a build by the word it runs: %s" % command,
+              builds(command, ".") is selected)
 
     cases = [
         ("Bash", "git status --short | head -3"),

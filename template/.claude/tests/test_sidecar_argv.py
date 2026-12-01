@@ -55,6 +55,17 @@ def _shipped_launcher():
 def main():
     cases = []
 
+    for command, runs in (("cd x && python3 .claude/tools/lens_briefs.py prepare --spec s.json --out o", True),
+                          ("python3 t/lens_briefs.py pre\"\"pare --spec s.json", True),
+                          ("python3 t/lens_brief''s.py 'prepare'", True),
+                          ("echo $(python3 t/lens_briefs.py prepare)", True),
+                          ("bash -c 'python3 t/lens_briefs.py prepare'", True),
+                          ("echo 'python3 t/lens_briefs.py prepare'", False),
+                          ("grep prepare t/lens_briefs.py", False),
+                          ("python3 t/lens_briefs.py compose prepare", False)):
+        cases.append(("runs_prepare reads the resolved words: %s" % command,
+                      _call("runs_prepare", command) is runs))
+
     cases.append(("segments split on ; && | and newlines",
                   _call("shell_segments", "a 1; b && c | d\ne")
                   == [["a", "1"], ["b"], ["c"], ["d"], ["e"]]))

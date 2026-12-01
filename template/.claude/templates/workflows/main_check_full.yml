@@ -1,0 +1,49 @@
+# Proves the whole tree at main's tip once a night: the project's pytest close over every proof, then the verdict as rows on
+# the main-check-state branch (main_check.py close --full). A land's run proves only its range's proofs, so a red that
+# crosses ranges surfaces here within a day. It runs no gate (each land's run owes that) and never moves checkedTo; a tip
+# already proved in full is skipped. It shares the land check's concurrency group, runner and worktree, so the two never
+# run at once. The schedule (09:00 UTC) sits in the hours the land runner was least busy. The job timeout is the stage
+# caps plus finalize; main_check.py reads it to set the run's liveUntil. The job exports no env: every name it exports
+# reaches each proof's launch profile, so the run id goes on the command line.
+name: main-check-full
+on:
+  schedule:
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+concurrency:
+  group: main-check
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ${{ fromJSON(vars.MAIN_CHECK_RUNNER) }}
+    timeout-minutes: 400
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: ${{ vars.MAIN_CHECK_DIR }}
+    steps:
+      - name: Check out the tip, so the script that runs is the tip's
+        run: |
+          foreach ($try in 1..3) {
+            git fetch -q origin main
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($try -eq 3) { exit 1 }
+            Start-Sleep -Seconds 5
+          }
+          $gitDir = (git rev-parse --absolute-git-dir)
+          $commonDir = (git rev-parse --path-format=absolute --git-common-dir)
+          if ([IO.Path]::GetFullPath($gitDir) -ne [IO.Path]::GetFullPath($commonDir)) {
+            Get-ChildItem -LiteralPath $gitDir -Filter '*.lock' -File | ForEach-Object {
+              Remove-Item -LiteralPath $_.FullName -Force
+              Write-Host "removed stale lock $($_.FullName)"
+            }
+          }
+          git checkout -q --force --detach origin/main
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Close
+        timeout-minutes: 360
+        run: python3 .claude/scripts/main_check.py close --full --run-id ${{ github.run_id }}-${{ github.run_attempt }} --cap-minutes 360
+      - name: Finalize
+        if: always()
+        timeout-minutes: 30
+        run: python3 .claude/scripts/main_check.py finalize --run-id ${{ github.run_id }}-${{ github.run_attempt }}

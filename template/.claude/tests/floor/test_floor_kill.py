@@ -207,6 +207,11 @@ NAME_KILLS_DENIED = {
     "a sidecar launcher by its bash image": "taskkill /IM bash.exe /F",
     "a sidecar launcher by pattern": "pkill -f deepseek_sidecar.sh",
     "a sidecar fan-out by pattern": "pkill -f sidecar_fanout",
+    # A quoted spelling runs the same program and names the same class, so it meets the same check.
+    "Win32_Process Terminate, respelled": "Get-CimInstance Win32_Pro''cess -Filter \"name='claude.exe'\" "
+                                          "| Invoke-CimMethod -MethodName Termi''nate",
+    "pkill, respelled": "pk\"\"ill claude",
+    "Stop-Process -Name, respelled": "Stop-Pro''cess -Name claude -Force",
 }
 NAME_KILLS_ALLOWED = {
     "pkill -f of an unprotected pattern": "pkill -f http.server",

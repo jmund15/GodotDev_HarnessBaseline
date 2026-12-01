@@ -18,7 +18,7 @@ started; a second re-run of a run already in progress is refused by GitHub and i
 `main-check` waits for the main check that covers a landed sha (`main_check.json` on the state branch: `checkedTo`
 contains the sha; only a finished run moves it, and a no-verdict run never does) and prints one terminal line:
 `MAIN CHECK green` when no open row names the sha's `Claude-Session` trailer (exit 0), `MAIN CHECK red` naming this
-session's open rows (exit 1), or `TIMEOUT` (exit 2). A run still live leaves the rows the last finished one wrote, so its
+session's open rows and `main_check.RED_NEXT`, the next step on a red (exit 1), or `TIMEOUT` (exit 2). A run still live leaves the rows the last finished one wrote, so its
 own `run` fields are never read. Its default timeout sits under one background call's ceiling; a check that outlasts it is waited for by
 starting the stage again. GitHub reports a red main check as a successful run, so the state branch holds the verdict.
 """
@@ -286,14 +286,20 @@ def main_check_verdict(sha, doc, contains, session):
     if not mine:
         return 'MAIN CHECK green %s: no open row names this session' % checked[:12], 0
     return ('MAIN CHECK red %s: %d proof(s) with open rows name this session: %s; list them: python3 .claude/scripts/main_check.py '
-            '--rows --session %s' % (checked[:12], len(mine), ', '.join(mine), session)), 1
+            '--rows --session %s. %s' % (checked[:12], len(mine), ', '.join(mine), session, _main_check().RED_NEXT)), 1
 
 
-def main_check(sha, timeout_min):
+def _main_check():
+    """The `scripts/main_check.py` module, which owns the main check's state and its red's next step."""
     scripts = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'scripts')
     if scripts not in sys.path:
         sys.path.insert(0, scripts)
     import main_check as mc
+    return mc
+
+
+def main_check(sha, timeout_min):
+    mc = _main_check()
     repo = mc.repo_root(None)
     session = mc.session_of(repo, sha)
     contains = lambda a, b: mc.git_try(repo, 'merge-base', '--is-ancestor', a, b).returncode == 0

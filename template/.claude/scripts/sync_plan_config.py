@@ -61,6 +61,7 @@ unreadable file, 3 a plugin step failed, or a step or plan is BLOCKED-ON-USER (e
 unless a failure already sets exit 2. Exit 3 holds in --check too.
 """
 import copy
+import hashlib
 import json
 import os
 import shutil
@@ -335,6 +336,27 @@ def _verified_key(login, entry):
     return "%s|%s|%s" % (model_registry.login_dir(str(login)), entry.get("version"), entry.get("installPath"))
 
 
+def _content_digest(install_path):
+    """sha256 over an install dir's files (relative path and bytes), `.in_use` markers skipped; None when absent."""
+    root = Path(install_path) if install_path else None
+    if root is None or not root.is_dir():
+        return None
+    digest = hashlib.sha256()
+    for path in sorted(p for p in root.rglob("*") if p.is_file() and ".in_use" not in p.relative_to(root).parts):
+        digest.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+def _held(logins, plugin, target):
+    """The distinct installs of `plugin` across `logins`. A versioned plugin compares versions. An unversioned one
+    compares its files: its version is the marketplace snapshot it came from, and `claude plugin update` keeps the
+    old snapshot's label when the files did not change, so labels alone never converge."""
+    entries = [user_install(login, plugin) for _name, login in logins]
+    if target:
+        return {(e or {}).get("version") for e in entries}
+    return {_content_digest((e or {}).get("installPath")) or (e or {}).get("version") for e in entries}
+
+
 def _pending(logins, plugins, refresh, check, verified):
     """[(login name, login dir, plugin, action, line)]: action `install`/`update`, or the post-install step a
     login at target fails. A login that passed every step at its version and install dir is skipped."""
@@ -343,7 +365,7 @@ def _pending(logins, plugins, refresh, check, verified):
     for plugin in plugins:
         target = declared_version(source_dir, plugin)
         found = [(name, login, user_install(login, plugin)) for name, login in logins]
-        spread = len({(e or {}).get("version") for _n, _l, e in found}) > 1
+        spread = len(_held(logins, plugin, target)) > 1
         for name, login, entry in found:
             if entry is None:
                 out.append((name, login, plugin, "install", "%s: %s missing (install %s)"
@@ -439,10 +461,10 @@ def plugins_stage(logins, check, now=None):
             if line:
                 failures.append(line)
         for plugin in plugins:
-            held = {(user_install(login, plugin) or {}).get("version") for _n, login in logins}
-            if declared_version(source_dir, plugin) is None and len(held) > 1:
-                failures.append("plugins: %s is at %s across the logins after updating each"
-                                % (plugin, ", ".join(sorted(str(v) for v in held))))
+            if declared_version(source_dir, plugin) is None and len(_held(logins, plugin, None)) > 1:
+                labels = {(user_install(login, plugin) or {}).get("version") for _n, login in logins}
+                failures.append("plugins: %s is at %s across the logins after updating each, and their files differ"
+                                % (plugin, ", ".join(sorted(str(v) for v in labels))))
         for line in failures:
             print(line)
         if settled and not failures:

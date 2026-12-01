@@ -3,8 +3,9 @@ they read (harness plan `verify-cadence-harness.md` S1). A project's own `gate_c
 by its local `test_wide_test_guard_project.py`, where it has one.
 
 Planted: a project root whose `adaptation.pure.defaults.json` holds the harness `gate_cadence` rows,
-wrapper scripts and transcripts under a temp root. Direct cases call `guard.hook`; the wiring cases
-send real PreToolUse payloads through `hooks/pre_bash_dispatch.py` and read the emitted channel.
+wrapper scripts and transcripts under a temp root. Direct cases call `guard.hook`; the dispatcher wiring
+case is `test_pre_bash_dispatch.py::test_pure_profile_refuses_a_delegates_wide_web_run`, and the godot
+layer's own rows are proved by `test_wide_runs_godot_rows.py`.
 
 The payload envelope is `fixtures/wide_test_guard/lane_author_payload.json`, cut from one live lane job's
 Bash PreToolUse payload (tool_use `toolu_01DKTDs1wXERCNZFiLU9BGdQ`, client 2.1.327, `sdk-cli`, `permissionMode: auto`), trimmed and with
@@ -234,6 +235,14 @@ def case_invalid_rows():
         check("a malformed row refuses the run", bool(denied), str(denied))
         check("the deny carries the validation error", bool(denied) and "wide[0].runner" in denied, str(denied))
         check("a malformed row fails closed for any command", bool(verdict("git status", cwd=bad)))
+        # A fault outside `wide` (a key a project's reach tool reads) is that table's reader's to report.
+        other = planted_root("other", dict(ROW_TABLE, reach=[{"name": "x", "paths": ["**"], "cmd": "true",
+                                                              "unread": ["**"]}]))
+        guard.ROOT = other
+        check("a fault outside the wide rows refuses no ordinary command",
+              verdict("git status", cwd=other) is None, str(verdict("git status", cwd=other)))
+        check("a fault outside the wide rows leaves the rows judging",
+              bool(verdict(CLOSE, cwd=other)) and "harness_tests.py" in (verdict(CLOSE, cwd=other) or ""))
         unsupported = planted_root("declared", {"slice": [], "merge": [], "close": [],
                                                 "wide": [{"runner": "runtests\\.ps1", "exempt": [],
                                                           "narrow": {"declared": {
@@ -319,17 +328,6 @@ def case_must_allow():
             check(label, (guard.hook(data) is None) == (expected == "allow"), str(guard.hook(data)))
     finally:
         cleanup()
-
-
-def through(command, env_extra, agent_type="lane-author"):
-    data = payload(command, cwd=TMP, agent_type=agent_type)
-    data["session_id"] = "wide-guard-proof"
-    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_CODE_SIDECAR")}
-    env.pop("HARNESS_WIDE_RUN_ADMITTED", None)
-    env.update(env_extra)
-    env["CLAUDE_PROJECT_DIR"] = TMP
-    return subprocess.run([sys.executable, os.path.join(HOOKS, "pre_bash_dispatch.py")],
-                          input=json.dumps(data), capture_output=True, text=True, timeout=240, env=env)
 
 
 def case_command_mode():

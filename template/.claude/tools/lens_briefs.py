@@ -442,8 +442,8 @@ def below_frontmatter(text: str) -> str:
 
 def lens_facing(preamble: str) -> str:
     """Drop the `## Agent Spawn Rules` section: it addresses the CALLER (which engine fans the lenses
-    out), and inside a brief it reads as an instruction to dispatch — the shape the nested-fan-out
-    guard denies (hooks/dispatch_mechanism_guard.py)."""
+    out), and inside a brief it reads as an instruction to dispatch, which a lens holds no tool to do
+    (orchestration §0)."""
     out, skip = [], False
     for line in preamble.splitlines(keepends=True):
         if line.startswith("## "):
@@ -1589,7 +1589,9 @@ def prepare_command(argv: list[str]) -> None:
                   "keeps on this session's plan (issue it) and the exact `--review-close` call that consolidates "
                   "every seat once they have all ended. A panel it keeps wholly on sidecars consolidates itself.")
     else:
+        import sidecar_fanout
         print(f'next: Workflow({{scriptPath: "{engine}", args: {{argsFile: "{_rel(args_path, root)}"}}}})')
+        print(sidecar_fanout.WORKFLOW_ALONE)
 
 
 class ArgumentRefused(Exception):

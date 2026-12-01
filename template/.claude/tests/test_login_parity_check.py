@@ -225,9 +225,11 @@ def main():
     root = new_root()
     module = load()
     marker = root / "grandchild_outlived"
+    grandchild_pid = root / "grandchild.pid"
     grandchild = root / "grandchild.py"
-    grandchild.write_text("import pathlib, time\ntime.sleep(6)\npathlib.Path(%s).write_text('x')\n"
-                          % json.dumps(str(marker)), encoding="utf-8", newline="\n")
+    grandchild.write_text("import os, pathlib, time\npathlib.Path(%s).write_text(str(os.getpid()))\n"
+                          "time.sleep(60)\npathlib.Path(%s).write_text('x')\n"
+                          % (json.dumps(str(grandchild_pid)), json.dumps(str(marker))), encoding="utf-8", newline="\n")
     hung = root / "hung_check.py"
     hung.write_text("import subprocess, sys, time\nsubprocess.Popen([sys.executable, %s])\ntime.sleep(30)\n"
                     % json.dumps(str(grandchild)), encoding="utf-8", newline="\n")
@@ -237,15 +239,22 @@ def main():
     spawned = []
     module.spawn = lambda argv, log: spawned.append(list(argv))
     saved_sidecar = os.environ.pop("CLAUDE_CODE_SIDECAR", None)
-    start = time.time()
     line = module.decide()
-    elapsed = time.time() - start
+    waited = marker.exists()
     if saved_sidecar is not None:
         os.environ["CLAUDE_CODE_SIDECAR"] = saved_sidecar
-    time.sleep(max(0.0, 8 - (time.time() - start)))
+    from test_bounded_run import _alive
+    left = None
+    if grandchild_pid.exists():  # a grandchild the deadline beat to its start was never left
+        left = int(grandchild_pid.read_text())
+        for _ in range(100):
+            if not _alive(left):
+                left = None
+                break
+            time.sleep(0.1)
     case("a hung check ends at its deadline with the processes it started: the timeout line, no grandchild left",
-         "ran past 2 s" in (line or "") and elapsed < 5 and not marker.exists() and not spawned,
-         repr((line, round(elapsed, 1), marker.exists(), spawned)))
+         "ran past 2 s" in (line or "") and not waited and left is None and not spawned,
+         repr((line, waited, left, spawned)))
 
     proc = subprocess.run([sys.executable, str(HOOK)], input="{}", capture_output=True, text=True,
                           env={**os.environ, "CLAUDE_CODE_SIDECAR": "1"}, timeout=60)

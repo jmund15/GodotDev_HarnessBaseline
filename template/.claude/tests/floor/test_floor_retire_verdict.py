@@ -40,7 +40,8 @@ READS = [
     (("rev-list", "--cherry-pick"), "picked"),
     (("merge-base", "--is-ancestor"), "ancestor"),
     (("rev-list", "--all", "-n", "1"), "anycommit"),
-    (("rev-list", "--branches", "--tags", "--not", "--remotes"), "offremote"),
+    (("rev-list", "--all", "--not", "--remotes"), "offremote"),
+    (("ls-tree", "-r"), "tree"),
     (("rev-parse", "--show-toplevel"), "toplevel"),
     (("rev-parse", "--path-format=absolute", "--git-common-dir"), "common"),
     (("rev-parse", "--short", "HEAD"), "short"),
@@ -62,7 +63,8 @@ READS = [
 CLEAN = {"listing": None, "default": "", "unpushed": "", "anycommit": "", "offremote": "",
          "toplevel": None, "common": None, "short": "abc\n", "head": "abc def\n", "verify": "", "status": "",
          "remote": "origin\n", "stash": "", "trees": "", "gitmodules": "", "gitmodules_list": "", "stage": "",
-         "ignored": "", "others": "", "contains": "", "parents": "", "picked": "", "ancestor": ""}
+         "ignored": "", "others": "", "contains": "", "parents": "", "picked": "", "ancestor": "",
+         "tree": ""}
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 
@@ -578,7 +580,7 @@ def siblings(plant, tmp_path, name, other_repo=False, live=False):
     ("s_godot", {}, {"ignored": ".godot/imported/c.ctex\0", "others": "a.txt\0"}, True),
     ("s_new", {}, {"others": "a.txt\0notes.md\0"}, False),
     ("s_json", {}, {"ignored": JSON, "others": "a.txt\0"}, False),
-    ("s_other", {"other_repo": True}, {"others": "a.txt\0"}, False),
+    ("s_other", {"other_repo": True}, {"others": "a.txt\0"}, False),  # no readable store, no file to sample
     ("s_live", {"live": True}, {"others": "a.txt\0"}, False),
     ("s_out", {}, {"ignored": OUTPUTS, "others": "a.txt\0"}, False),
 ])
@@ -707,7 +709,7 @@ CLONES = {
     "dirty": ({"status": " M a.txt\n"}, "local files or changes"),
     "untracked": ({"status": "?? notes.md\n"}, "local files or changes"),
     "noted": ({"status": "!! .env.local\n"}, ".env.local"),
-    "stashed": ({"stash": "stash@{0}: WIP on main\n", "verify": "5ta5h\n"}, "stash"),
+    "stashed": ({"stash": "stash@{0}: WIP on main\n", "offremote": "5ta5h\n"}, "stash"),  # `--all` lists refs/stash
     "ahead": ({"offremote": "abc\n"}, "no remote branch"),
     "tagged_local": ({"offremote": "abc\n"}, "no remote branch"),
     "no_remote": ({"remote": "", "anycommit": "abc\n", "offremote": "abc\n"}, "no remote"),

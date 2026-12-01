@@ -17,8 +17,9 @@ depth 2. A launched script is scanned only when no row matched its invocation: a
 the verdict, so a runner script's own variable filter never reads as built at run time. Not seen: a
 command built at run time, or a script chain deeper than the scan.
 
-A malformed row fails `classify` closed: the table's validation errors become the one wide result, so
-the guard refuses every command until the data is fixed. A placeholder in the invocation (`<spec>:<line>`,
+A malformed `wide` row fails `classify` closed: the rows' validation errors become the one wide result, so
+the guard refuses every command until the data is fixed. A fault in another `gate_cadence` key is its own
+reader's to report (`adaptation.py get gate_cadence`), so it never refuses a command here. A placeholder in the invocation (`<spec>:<line>`,
 `<Class>`) satisfies a row's narrow form: a brief that prints the form for the reader to fill is not
 ordering the wide run, while a row declaring no narrow form stays wide whatever its placeholders say.
 A row's `declared` narrowing is evaluated: the
@@ -203,7 +204,7 @@ def _declared_wide_reason(declared, args, root, cwd=None):
 def _wide(row, text, match, reason):
     """One wide result, carrying the row's `hint` when it authored one."""
     if row["hint"]:
-        reason += " Narrow it: %s." % row["hint"]
+        reason += ". Narrow it: %s" % row["hint"].rstrip(".")
     return {"runner": text[:match.end()].strip(), "reason": reason}
 
 
@@ -403,7 +404,7 @@ def classify(command, cwd="", root=None, reads=None):
     rests on."""
     root = os.path.abspath(os.fspath(root)) if root else ROOT
     data = adaptation.get(os.path.join(root, ".claude"), "gate_cadence")
-    errors = gate_cadence.errors(data)
+    errors = gate_cadence.errors({"wide": data["wide"]} if "wide" in data else {})
     if errors:
         return [{"runner": "<gate_cadence>", "reason": "; ".join(errors)}]
     rows = _compile_rows(data.get("wide") or [])

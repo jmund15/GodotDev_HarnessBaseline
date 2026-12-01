@@ -216,37 +216,30 @@ def main():
                 sys.stdin, sys.stdout = saved_in, saved_out
             check("an unreadable process table is silent and exits 0", code == 0 and emitted == "", emitted)
 
-            # --- cost evidence ------------------------------------------------------------------
-            best = 1e9
-            for _ in range(200):
-                t0 = time.perf_counter()
-                throttled = rsr.throttled(os.path.join(tmp, "cache1"), rsr.throttle_sec(), time.time())
-                best = min(best, time.perf_counter() - t0)
+            # --- cost: the throttled path reads no process table -----------------------------------
+            throttled = rsr.throttled(os.path.join(tmp, "cache1"), rsr.throttle_sec(), time.time())
             check("throttled gate reports throttled on a fresh stamp", throttled is True)
             importlib_reload = __import__("importlib").reload
             rsr = importlib_reload(rsr)
-            snap_best = 1e9
-            for _ in range(5):
-                t0 = time.perf_counter()
-                rows = rsr.snapshot()
-                snap_best = min(snap_best, time.perf_counter() - t0)
+            rows = rsr.snapshot()
             check("one real snapshot returns the process table (%d rows)" % len(rows), len(rows) > 10)
-            # The budget is a multiple of a bare interpreter spawn timed in the same loop, so machine
-            # load scales both sides. The throttled path is start-up plus the json/re imports
-            # (about 2.5x a bare spawn); a snapshot on that path adds about 1.8x more.
-            spawn_best = bare_best = 1e9
-            for _ in range(7):
-                t0 = time.perf_counter()
-                subprocess.run([sys.executable, "-c", "pass"], capture_output=True, timeout=60)
-                bare_best = min(bare_best, time.perf_counter() - t0)
-                t0 = time.perf_counter()
-                reaper({"HARNESS_REAPER_CACHE_DIR": os.path.join(tmp, "cache1"), "HARNESS_REAPER_ONLY_PIDS": "-1"})
-                spawn_best = min(spawn_best, time.perf_counter() - t0)
-            print("cost: throttled gate in-process %.3f ms | throttled hook process end-to-end %.1f ms | "
-                  "bare interpreter spawn %.1f ms | one snapshot %.1f ms (best of runs)"
-                  % (best * 1000, spawn_best * 1000, bare_best * 1000, snap_best * 1000))
-            check("throttled hook process costs under 3.5x a bare interpreter spawn",
-                  spawn_best < 3.5 * bare_best, "%.1f ms vs %.1f ms" % (spawn_best * 1000, bare_best * 1000))
+            # A snapshot is the hook's whole cost past start-up; a throttled call must return before it.
+            scanned = []
+            real_check, real_snapshot = rsr.check, rsr.snapshot
+            rsr.check = lambda payload: scanned.append("check") or []
+            rsr.snapshot = lambda: scanned.append("snapshot") or []
+            saved_env, saved_in = os.environ.get("HARNESS_REAPER_CACHE_DIR"), sys.stdin
+            os.environ["HARNESS_REAPER_CACHE_DIR"] = os.path.join(tmp, "cache1")
+            sys.stdin = io.StringIO("{}")
+            try:
+                code = rsr.main()
+            finally:
+                rsr.check, rsr.snapshot, sys.stdin = real_check, real_snapshot, saved_in
+                if saved_env is None:
+                    os.environ.pop("HARNESS_REAPER_CACHE_DIR", None)
+                else:
+                    os.environ["HARNESS_REAPER_CACHE_DIR"] = saved_env
+            check("a throttled call returns before it reads the process table", code == 0 and scanned == [], scanned)
         except ImportError as exc:
             check("runaway_scan_reaper imports", False, exc)
         finally:

@@ -443,39 +443,45 @@ def kill_waits(tmp):
     marker = os.path.join(tmp, "killed")
     getconf_calls = os.path.join(tmp, "getconf_calls")
     proot = root.replace("\\", "/")
-    # WAITED starts at the wait's first liveness read (the real function, wrapped), because a loaded host can take
-    # seconds to return from the kill spawns before it, and that time is not the bound under test.
-    body = ("$readStamp = ${function:Get-ProcessStartStamp}; "
-            "function Get-ProcessStartStamp { if (-not $script:wait) { $script:wait = [Diagnostics.Stopwatch]::StartNew() }; & $readStamp @args }; "
+    # The wrapped liveness read counts the wait's polls and marks the first one, after it read the process alive.
+    waiting = os.path.join(tmp, "waiting")
+    body = ("$readStamp = ${function:Get-ProcessStartStamp}; $script:reads = 0; "
+            "function Get-ProcessStartStamp { $r = & $readStamp @args; $script:reads++; "
+            "if ($script:reads -eq 1) { [IO.File]::WriteAllText((Join-Path $env:PROOF_TMP 'waiting'), '') }; $r }; "
             "$out = @(Stop-ProcessTree -ProcessId 4242 -Platform linux -ProcRoot '%s' %s); "
-            "'WAITED=' + $(if ($script:wait) { $script:wait.ElapsedMilliseconds } else { -1 }); 'EMITTED=' + $out.Count; "
+            "'READS=' + $script:reads; 'EMITTED=' + $out.Count; "
             "'STATE=' + ([IO.File]::ReadAllText('%s/4242/stat').Split(' ')[2])")
 
     def die_later():
+        # The process dies only once the wait has read it alive: a Stop-ProcessTree that never waits never reads,
+        # so the stat stays S and the case fails whatever the load.
         deadline = time.time() + 60
-        while not os.path.exists(marker) and time.time() < deadline:
+        while not os.path.exists(waiting) and time.time() < deadline:
             time.sleep(0.02)
-        time.sleep(0.8)
-        plant("Z")
+        if os.path.exists(waiting):
+            plant("Z")
     flip = threading.Thread(target=die_later, daemon=True)
     flip.start()
     # A bound far past the flip, so the case decides on the process reading gone, not on how fast the flip ran.
     rc, out, _ = drive(body % (proot, "-WaitMs 60000", proot), tmp, env)
-    flip.join(5)
+    flip.join(65)
     got = kv(out)
     check("on Linux Stop-ProcessTree returns only once the killed process reads gone",
-          rc == 0 and got.get("STATE") == "Z" and got.get("EMITTED") == "0", f"rc={rc} {out!r}")
-    for path in (marker, getconf_calls):
+          rc == 0 and got.get("STATE") == "Z" and got.get("EMITTED") == "0" and int(got.get("READS", "0")) >= 2,
+          f"rc={rc} {out!r}")
+    calls = open(getconf_calls, encoding="utf-8").read().split() if os.path.exists(getconf_calls) else []
+    check("Stop-ProcessTree reads the clock rate once, not on every poll", len(calls) == 1, f"getconf calls={len(calls)}")
+    for path in (marker, getconf_calls, waiting):
         if os.path.exists(path):
             os.remove(path)
     plant("S")
-    rc, out, _ = drive(body % (proot, "-WaitMs 1000", proot), tmp, env)
+    # -WaitMs 0 sets the deadline at the first poll: one read, then the bound ends the wait. A Stop-ProcessTree that
+    # ignored -WaitMs would poll the live process until its 5000 ms default.
+    rc, out, _ = drive(body % (proot, "-WaitMs 0", proot), tmp, env)
     got = kv(out)
-    # Below the 5000 ms default, so a ceiling hit means -WaitMs was ignored.
     check("a process that never reads gone ends the wait at its bound, quietly",
-          rc == 0 and 900 <= int(got.get("WAITED", "0")) < 5000 and got.get("EMITTED") == "0", f"rc={rc} {out!r}")
-    calls = open(getconf_calls, encoding="utf-8").read().split() if os.path.exists(getconf_calls) else []
-    check("Stop-ProcessTree reads the clock rate once, not on every poll", len(calls) == 1, f"getconf calls={len(calls)}")
+          rc == 0 and got.get("READS") == "1" and got.get("STATE") == "S" and got.get("EMITTED") == "0",
+          f"rc={rc} {out!r}")
 
 
 if __name__ == "__main__":

@@ -387,7 +387,7 @@ def channel_cases():
     case("an Agent TIER the pin does not serve -> denied",
          run_channel(agent_tool("h-arch", ["TIER: fanout"])), "deny", ("`fanout`", EFFORT_LINE))
 
-    # -- S3: a brief that orders a wide test run is refused before launch --------------------------
+    # -- S3: a job that declares a wide test run is refused before launch; its brief's prose is never read --
     wide_root = tempfile.mkdtemp(prefix="wpg_wide_")
     wide_folder = os.path.join(wide_root, ".claude", "skills", "project_subsystems")
     os.makedirs(wide_folder)
@@ -399,15 +399,23 @@ def channel_cases():
     with open(wide_brief, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("1. Run `npm run verify` before you finish.\n")
     at_wide = [(wpg, "_brief_root", lambda _payload: wide_root)]
-    case("S3: an author brief ordering a wide run is denied at launch",
-         run_channel(job_call([job("wide-op", "h-arch", kind="author", promptPath=wide_brief)]), patches=at_wide),
+    wide_runs = ["npm run verify"]
+    case("S3: an author job declaring a wide run is denied at launch",
+         run_channel(job_call([job("wide-op", "h-arch", kind="author", promptPath=wide_brief, runs=wide_runs)]),
+                     patches=at_wide),
          "deny", ("npm run verify", "gate"))
-    case("S3: a gate job's brief ordering the same run passes",
-         run_channel(job_call([job("wide-op", "h-arch", kind="gate", promptPath=wide_brief)]), patches=at_wide),
+    case("S3: a gate job declaring the same run passes",
+         run_channel(job_call([job("wide-op", "h-arch", kind="gate", promptPath=wide_brief, runs=wide_runs)]),
+                     patches=at_wide),
          "allow")
-    case("S3: a scout brief ordering the same run is denied: every kind but gate holds Bash, so its commands are scanned",
-         run_channel(job_call([job("wide-op", "h-arch", kind="scout", promptPath=wide_brief)]), patches=at_wide),
+    case("S3: a scout declaring the same run is denied: every kind but gate holds Bash",
+         run_channel(job_call([job("wide-op", "h-arch", kind="scout", promptPath=wide_brief, runs=wide_runs)]),
+                     patches=at_wide),
          "deny", ("npm run verify", "gate"))
+    case("S3: a brief naming a wide run its declared runs do not hold passes (onr-idle; prose is never read)",
+         run_channel(job_call([job("wide-op", "h-arch", kind="author", promptPath=wide_brief,
+                                   runs=["python3", "git", "node"])]), patches=at_wide),
+         "allow")
 
     # -- tier declared and legal ------------------------------------------------------------------
     case("On pace: a pinned entry with no tier -> allow; a missing tier never denies",
@@ -588,6 +596,12 @@ def channel_cases():
          run_channel(jobs([("h-fan", "fanout")]), patches=[
              (wpg, "tool_profile_refusal", lambda _p: "invalid tool profile: missing write")]), "deny",
          ("orchestration §Pre-Dispatch Checklist", "Name the job's kind"))
+    case("a reviewer job declaring a write is denied before any agent starts, naming kind author",
+         run_channel(job_call([job("j0", "h-fan", kind="reviewer", tier="fanout", writes=["out.md"])])), "deny",
+         ("j0", "kind author"))
+    case("an author job declaring a write is not denied for it",
+         run_channel(job_call([job("j0", "h-fan", tier="fanout", writes=["out.md"])])), "allow")
+
     def host_capacity(transport, data=None):
         if transport == "host":
             return {"status": "exhausted", "sourceKind": "live"}

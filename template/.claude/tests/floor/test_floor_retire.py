@@ -667,12 +667,181 @@ def test_an_orphan_goes_only_when_every_file_is_a_blob_or_a_regenerable_entry(wo
         assert not world.retired(dirty, own=True)[0]
 
 
-def test_an_orphan_beside_the_project_is_this_repositorys_only_when_its_admin_directory_is(world, tmp_path, project_tree):
+def test_an_orphan_beside_the_project_is_judged_by_the_repository_its_link_names(world, tmp_path, project_tree,
+                                                                                 monkeypatch):
+    """An orphan of another repository goes when that repository holds its files, and is judged by that store alone:
+    a file only this project holds is a loss there."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "os_temp"))
     siblings = tmp_path / "siblings"
     siblings.mkdir()
     assert world.retired(world.orphan("s_clean", where=siblings))[0]
     other = Project(tmp_path / "other_project", project_tree)
-    assert not world.retired(other.orphan("s_other", where=siblings))[0]
+    assert world.retired(other.orphan("s_other", where=siblings))[0]
+    only_here = write(world.root, "only_here.txt", "this project's blob\n")
+    git(world.root, "hash-object", "-w", str(only_here))
+    got, reasons = world.retired(other.orphan("s_other_lacks", where=siblings,
+                                              edit=lambda p: write(p, "only_here.txt", "this project's blob\n")))
+    assert not got and "only_here.txt" in said(reasons), reasons
+
+
+# --- Leftover checkouts of any repository on the machine -------------------------------------------------------
+LEFT_SEED = {"a.txt": "a\n", "tools/t.py": "print(1)\n", "template/.claude/hooks/h.py": "h = 1\n",
+             ".gitignore": "__pycache__/\n*.pyc\nscratch/\n"}
+
+
+@pytest.fixture(scope="module")
+def left_tree(tmp_path_factory):
+    """A source repository and a bare remote for nested clones, built once; each case copies what it needs."""
+    root = tmp_path_factory.mktemp("leftover_src")
+    seed = seeded(root, "hb_seed", LEFT_SEED)
+    git(root, "clone", "-q", "--bare", str(seed), "hb.git")
+    nest_seed = seeded(root, "nest_seed", {"n.txt": "n\n"})
+    git(root, "clone", "-q", "--bare", str(nest_seed), "nest_remote.git")
+    git(root, "clone", "-q", str(root / "nest_remote.git"), "nest_clone")
+    git(root / "nest_clone", "config", "user.email", "a@example.invalid")
+    git(root / "nest_clone", "config", "user.name", "a")
+    return root
+
+
+class Machine:
+    """A folder beside the project holding a bare repository and the leftovers of its worktrees, outside the OS
+    temp dir (a store there is disposable)."""
+
+    def __init__(self, base, src):
+        self.dev = Path(base) / "game_dev"
+        self.src = src
+        copy_repo(src / "hb.git", self.dev / "hb.git")
+
+    def leftover(self, name, edit=None, link=False, keep_ignore=False, store=None, where=None):
+        """A worktree of `store` (default the sibling bare repository) at `where` (default beside it) whose removal
+        failed partway: git pruned its admin directory and, unless `link`, its `.git` file is gone; unless
+        `keep_ignore` its `.gitignore` went too."""
+        store = store or self.dev / "hb.git"
+        path = Path(where or self.dev, name)
+        git(store, "worktree", "add", "-q", "--detach", str(path))
+        admin = (path / ".git").read_text(encoding="utf-8").split("gitdir:", 1)[1].strip()
+        rmtree(admin)
+        if not link:
+            (path / ".git").unlink()
+        if not keep_ignore:
+            (path / ".gitignore").unlink()
+        if edit:
+            edit(path)
+        return path
+
+    def nest(self, path, state=None, rel="template/.claude/scratch/job/clone"):
+        """A clone of the nested remote at `rel` inside `path` (a job's scratch), in `state`."""
+        clone = path / rel
+        copy_repo(self.src / "nest_clone", clone)
+        git(clone, "remote", "set-url", "origin", str(self.src / "nest_remote.git"))
+        if state == "unpushed":
+            write(clone, "n.txt", "a local commit\n")
+            git(clone, "commit", "-qam", "local")
+        elif state == "detached":
+            git(clone, "checkout", "-q", "--detach")
+            write(clone, "n.txt", "a detached commit\n")
+            git(clone, "commit", "-qam", "detached")
+        elif state == "stash":
+            write(clone, "n.txt", "stashed\n")
+            git(clone, "stash", "-q")
+        elif state == "untracked":
+            write(clone, "fresh.txt", "never added\n")
+        return clone
+
+
+@pytest.fixture
+def machine(tmp_path, monkeypatch, left_tree):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "os_temp"))
+    return Machine(tmp_path, left_tree)
+
+
+def half_removed(path):
+    write(path, "tools/__pycache__/t.cpython-314.pyc", "compiled\n")
+    write(path, "template/.claude/scratch/job/out.json", "{}\n")
+
+
+def test_a_leftover_of_a_sibling_repository_goes_when_that_repository_holds_its_files(world, machine):
+    """No `.git` link and no `.gitignore` left: the floor finds the bare repository beside it, reads the ignore rules
+    the removal took from that repository's HEAD, and lets a compiled cache and a job's scratch output go."""
+    assert world.retired(machine.leftover("hb-wt-plain"))[0]
+    got, reasons = world.retired(machine.leftover("hb-wt-half", edit=half_removed))
+    assert got, reasons
+    assert world.retired(machine.leftover("hb-wt-linked", link=True, keep_ignore=True))[0]
+
+
+def test_a_leftover_with_a_file_its_repository_lacks_names_it(world, machine):
+    got, reasons = world.retired(machine.leftover("hb-wt-notes", edit=lambda p: write(p, "notes.md", "unsaved\n")))
+    assert not got and "notes.md" in said(reasons), reasons
+    got, reasons = world.retired(machine.leftover("hb-wt-edit", edit=lambda p: write(p, "tools/t.py", "edited\n")))
+    assert not got and "tools/t.py" in said(reasons), reasons
+
+
+def test_a_clean_nested_clone_whose_remote_holds_its_head_goes_with_the_leftover(world, machine):
+    path = machine.leftover("hb-wt-nest", keep_ignore=True)
+    machine.nest(path)
+    got, reasons = world.retired(path)
+    assert got, reasons
+
+
+@pytest.mark.parametrize("state,says", [("unpushed", "no remote"), ("detached", "no remote"), ("stash", "stash"),
+                                        ("untracked", "fresh.txt")])
+def test_a_nested_clone_that_holds_work_keeps_the_leftover(world, machine, state, says):
+    path = machine.leftover("hb-wt-nest-" + state, keep_ignore=True)
+    machine.nest(path, state)
+    got, reasons = world.retired(path)
+    assert not got and "clone" in said(reasons) and says in said(reasons), reasons
+
+
+def test_an_unpushed_clone_in_an_orphans_ignored_scratch_keeps_it(world, machine):
+    """Git lists a repository inside an ignored folder as one ignored entry; it is judged as a clone, never by its
+    scratch name alone."""
+    path = world.orphan("o_nest", edit=lambda p: machine.nest(p, "unpushed", ".claude/scratch/job/clone"))
+    got, reasons = world.retired(path)
+    assert not got and "no remote" in said(reasons), reasons
+
+
+def test_a_leftover_no_found_repository_holds_names_the_link_that_would_find_it(world, machine, tmp_path):
+    """No repository beside it, around it or of this project holds its files; a store in the OS temp dir is
+    disposable, so a link naming one finds nothing either. The deny names the `.git` link that would point the floor
+    at the repository the leftover came from."""
+    lonely = tmp_path / "lonely" / "left"
+    write(lonely, "plan.md", "the owner's notes\n")
+    got, reasons = world.retired(lonely)
+    assert not got and "gitdir:" in said(reasons), reasons
+    temp_store = Path(tempfile.gettempdir()) / "t.git"
+    copy_repo(machine.dev / "hb.git", temp_store)
+    linked = machine.leftover("hb-wt-temp", link=True, store=temp_store, where=tmp_path / "apart")
+    got, reasons = world.retired(linked)
+    assert not got and "gitdir:" in said(reasons), reasons
+
+
+def test_a_partial_clone_beside_a_leftover_is_read_locally_never_fetched(world, machine, left_tree):
+    """A partial clone's store lacks the blobs its promisor remote holds. The floor reads stores without fetching, so
+    a blob only the remote holds is missing, and nothing is written into the clone."""
+    remote = left_tree / "partial_remote.git"
+    if not remote.exists():
+        seed = seeded(left_tree, "partial_seed", {"p.txt": "only the promisor remote holds this\n"})
+        git(left_tree, "clone", "-q", "--bare", str(seed), str(remote))
+        git(remote, "config", "uploadpack.allowFilter", "true")
+    partial = machine.dev / "partial.git"
+    git(machine.dev, "clone", "-q", "--bare", "--filter=blob:none", remote.as_uri(), str(partial))
+    lonely = machine.dev.parent / "partial_dev" / "left"
+    write(lonely, "p.txt", "only the promisor remote holds this\n")
+    shutil.move(str(partial), str(lonely.parent / "partial.git"))
+    objects = sorted(p.name for p in (lonely.parent / "partial.git" / "objects").rglob("*"))
+    got, reasons = world.retired(lonely)
+    assert not got, reasons
+    assert sorted(p.name for p in (lonely.parent / "partial.git" / "objects").rglob("*")) == objects
+
+
+def test_a_leftover_of_another_repository_goes_through_the_floor(at, machine):
+    path = machine.leftover("hb-wt-floor", edit=half_removed)
+    notes = machine.leftover("hb-wt-floor-notes", edit=lambda p: write(p, "notes.md", "unsaved\n"))
+    with same_state():
+        assert rm("rm -rf " + msys(path), at).kind == "allow"
+        got = rm("rm -rf " + msys(notes), at)
+        assert got.denied and "notes.md" in got.reason
+    assert path.is_dir()
 
 
 def test_an_orphan_with_a_submodule_is_judged_by_the_main_checkouts_store(stored):

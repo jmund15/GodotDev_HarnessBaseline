@@ -18,10 +18,17 @@ label) and a single-kind engine's in `args.__kindProfile`, recorded `enforcement
 added to a job for what its brief says: a job that writes declares `kind: author`.
 Proof: tests/test_workflow_tool_profiles.py.
 
-RULE W -- WIDE RUN AT LAUNCH (process guard). A job's brief that orders a wide test run is refused before
-any agent starts: each `check` entry of its `task` block and each
-command `tools/tool_profiles.brief_commands` finds in the brief (quoted data, a ```json fence and a negated
-clause add none). `gate` is the one kind that may run one, and the deny names the runner and that next step;
+RULE -1b -- DECLARED OPERATIONS (process guard, blocking from its first commit, which quotes the request).
+A job that declares
+`runs` (shell commands, `mcp:<server>[/<tool>]`) or `writes` (paths) is refused when its kind's resolved tools
+lack one they need: `tool_profiles.operations_refusal`, the predicate the fan-out and the jobs-file preflight
+call too. A job that declares neither passes; the preflight names it unchecked. Proof:
+tests/test_workflow_tool_profiles.py.
+
+RULE W -- WIDE RUN AT LAUNCH (process guard). A job whose declared operations hold a wide test run is
+refused before any agent starts: each entry of its `runs` and each `check` entry of its brief's `task` block.
+The brief's prose is never read for orders. `gate` is the one kind that may run one, and the deny names the
+runner and that next step;
 `_dispatch_checks.wide_run_refusal` owns the match. Retire it when delegate transcripts show no non-gate
 wide-run attempt since the rails' `Your checks` line shipped (harness plan R10).
 
@@ -1055,6 +1062,39 @@ def tool_profile_refusal(payload):
     return None
 
 
+def _call_commands_root(payload):
+    """The checkout whose `.claude/commands` define a declared `/<name>`: the harness root the call's `cwd` lies in,
+    else `CLAUDE_PROJECT_DIR`, else None (this checkout's). A session started in one checkout and run from another
+    (a worktree) carries the first in `CLAUDE_PROJECT_DIR`, so the commands a job runs are the call's checkout's."""
+    import _checkout_root
+    found = _checkout_root.call_root(payload)
+    root = str(found) if found is not None else os.environ.get("CLAUDE_PROJECT_DIR")
+    return os.path.realpath(root) if root else None
+
+
+def declared_operations_refusal(payload):
+    """The deny when a job declares an operation (`runs`, `writes`) its kind's resolved tools lack, else None. One
+    predicate decides it for this hook and the fan-out (`tool_profiles.operations_refusal`), a declared fan-out
+    command (`/<name>` granting Workflow or Agent) included; a job that declares neither passes here, and the
+    jobs-file preflight names it unchecked. The brief's prose is never read."""
+    tp = _tp()
+    root = _call_commands_root(payload)
+    for job in dispatch_jobs(payload):
+        try:
+            declared = tp.declared_operations(job)
+            if declared is None:
+                continue
+            request = profile_request(job)
+            if request is None:
+                return "job %r declares `runs`/`writes` and names no kind" % job["label"]
+            why = tp.operations_refusal(resolve_request(request), *declared, root=root)
+        except ValueError as exc:
+            why = str(exc)
+        if why:
+            return ("job %r: %s Then re-issue the call (orchestration §Pre-Dispatch Checklist)." % (job["label"], why))
+    return None
+
+
 def _declared_efforts(transport, data):
     """The transport's effort vocabulary, or None when it declares none (the engines' native rungs)."""
     cfg = ((data or {}).get("transports") or {}).get(transport) or {}
@@ -1121,10 +1161,11 @@ def _brief_root(payload):
 
 
 def wide_run_refusal(payload):
-    """The deny when any job's brief orders a wide test run, else None (harness plan S3).
+    """The deny when any job's declared operations hold a wide test run, else None (harness plan S3).
 
-    Each job's brief is its `promptPath` (unreadable: its inline `prompt`), and `_dispatch_checks`
-    `wide_run_refusals` owns the match and the joined denial: `gate` is the one kind that may run one."""
+    Each job hands its declared `runs` and its brief, the `promptPath` (unreadable: its inline `prompt`), whose
+    `task` block alone is read. `_dispatch_checks.wide_run_refusals` owns the match and the joined denial: `gate`
+    is the one kind that may run one."""
     root = _brief_root(payload)
     items = []
     for job in dispatch_jobs(payload):
@@ -1139,9 +1180,7 @@ def wide_run_refusal(payload):
                 text = None
         if text is None and isinstance(job.get("prompt"), str):
             text = job["prompt"]
-        if text is None:
-            continue
-        items.append((job["label"], job.get("kind"), text))
+        items.append((job["label"], job.get("kind"), _dispatch_checks.declared_runs(job), text))
     return _dispatch_checks.wide_run_refusals(items, root)
 
 
@@ -1638,7 +1677,13 @@ def check(payload):
         _deny(profile_reason + " (orchestration §Pre-Dispatch Checklist) Name the job's kind (a job that writes is an author), then re-issue.")
         return
 
-    # RULE W — a brief that orders a wide test run is refused before any agent starts.
+    # RULE -1b — a job's declared operations its kind lacks a tool for.
+    operations_reason = declared_operations_refusal(payload)
+    if operations_reason:
+        _deny(operations_reason)
+        return
+
+    # RULE W — a job that declares a wide test run is refused before any agent starts.
     wide_reason = wide_run_refusal(payload)
     if wide_reason:
         _deny(wide_reason)

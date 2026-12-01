@@ -1732,19 +1732,28 @@ s.arm({"WATCH_RECORDS_CHECKIN_SEC": "0.3"})
 check(s.exits() and "CHECKIN" in s.text() and "COVERED" not in s.text(), "a dead session watcher's registration does not refuse the arm", s.text())
 
 # --- --await-launch: an arm that finds nothing running waits for this session's launch entry
+# A watcher with no grace exits NONE after its first poll; one inside its grace re-polls, so a second poll mark
+# is the grace deciding, whatever the load did to the polls' timing.
 s = Session("await_none")
 put_state(s.root, [])
-started_at = time.time()
 s.arm(flags=["--await-launch=1"])
-check(exits_idle(s) and s.text().strip() == "NONE" and time.time() - started_at >= 1,
-      "an arm with --await-launch and no launch inside the grace exits NONE once the grace ends", s.text())
+check(exits_idle(s) and s.text().strip() == "NONE" and poll_count(s.root / "state") >= 2,
+      "an arm with --await-launch and no launch inside the grace exits NONE once the grace ends",
+      "%s polls=%d" % (s.text(), poll_count(s.root / "state")))
 
 s = Session("await_default")
 put_state(s.root, [])
-started_at = time.time()
 s.arm({"DISPATCH_TABLE_LAUNCH_WAIT": "0.5", "DISPATCH_TABLE_UNRESOLVED_WAIT": "0.5"})
-check(exits_idle(s) and time.time() - started_at >= 1,
-      "a bare session arm waits launch_grace() for its launch entry before it exits NONE", s.text())
+check(exits_idle(s) and poll_count(s.root / "state") >= 2,
+      "a bare session arm waits launch_grace() for its launch entry before it exits NONE",
+      "%s polls=%d" % (s.text(), poll_count(s.root / "state")))
+
+s = Session("await_off")
+put_state(s.root, [])
+s.arm(flags=["--await-launch=0"])
+check(exits_idle(s) and poll_count(s.root / "state") == 1,
+      "an arm with no grace exits NONE after its first poll (the control for the two polls above)",
+      "%s polls=%d" % (s.text(), poll_count(s.root / "state")))
 
 s = Session("await_launch")
 put_state(s.root, [])

@@ -37,38 +37,48 @@ Need ((Get-SuiteRunBounds -TimeoutMs 150000).LockWaitMs -eq 3000000) 'short run 
 Need ((Get-SuiteRunBounds -TimeoutMs 900000).LockWaitMs -eq 5520000) 'dynamic cap widens lock wait above the floor at the progress ceiling (2*900000*3+120000)'
 $log=Join-Path $r 'godot_test.log'
 'Vulkan ready' | Set-Content $log
-$p=[pscustomobject]@{}
-$p | Add-Member ScriptMethod WaitForExit { param($ms) Start-Sleep -Milliseconds $ms; return $false }
-$res=Wait-SuiteAttempt -Process $p -TimeoutMs 3000 -GodotLog $log -BootTimeoutMs 20 -PollMs 10
-Need ($res -eq 'boot-hang') 'pre-connect wedge ends before whole cap'
+# Each planted process carries the attempt's clock and advances it by the ms the watchdog waits on it, so every bound
+# decides on the case's own time: no case sleeps, and none reads the machine's clock.
+function New-Fake {
+    param([scriptblock] $Wait, [string] $Log = '')
+    $c = [pscustomobject]@{ Ms = 0L }
+    $c | Add-Member -MemberType ScriptProperty -Name ElapsedMilliseconds -Value { $this.Ms }
+    $f = [pscustomobject]@{ Clock = $c; Log = $Log }
+    $f | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value $Wait
+    $f
+}
+$idle = { param($ms) $this.Clock.Ms += $ms; return $false }
+$p = New-Fake $idle
+$res=Wait-SuiteAttempt -Process $p -Clock $p.Clock -TimeoutMs 3000 -GodotLog $log -BootTimeoutMs 20 -PollMs 10
+Need ($res -eq 'boot-hang' -and $p.Clock.Ms -lt 3000) "pre-connect wedge ends before whole cap (at $($p.Clock.Ms) ms)"
 'GodotGdUnit4RestApi:: Waiting for client connecting' | Add-Content $log
-$res=Wait-SuiteAttempt -Process $p -TimeoutMs 60 -GodotLog $log -BootTimeoutMs 20 -PollMs 10
+$p = New-Fake $idle
+$res=Wait-SuiteAttempt -Process $p -Clock $p.Clock -TimeoutMs 60 -GodotLog $log -BootTimeoutMs 20 -PollMs 10
 Need ($res -eq 'cap-hang') 'connected long test ignores boot cap but keeps run cap'
-$clock=[Diagnostics.Stopwatch]::StartNew()
-$res=Wait-SuiteAttempt -Process $p -TimeoutMs 200 -GodotLog $log -BootTimeoutMs 20 -PollMs 10 -StallMs 100
-Need ($res -eq 'stall-hang' -and $clock.ElapsedMilliseconds -lt 2000) "a connected run whose log stopped growing ends at the stall bound, not the run cap (took $($clock.ElapsedMilliseconds) ms)"
-$clock=[Diagnostics.Stopwatch]::StartNew()
-$res=Wait-SuiteAttempt -Process $p -TimeoutMs 3000 -GodotLog $log -BootTimeoutMs 20 -PollMs 10 -StallMs 100
-Need ($res -eq 'stall-hang' -and $clock.ElapsedMilliseconds -lt 2000) "a silent runtime log ends at the stall bound while the run cap is far away (took $($clock.ElapsedMilliseconds) ms)"
+$p = New-Fake $idle
+$res=Wait-SuiteAttempt -Process $p -Clock $p.Clock -TimeoutMs 200 -GodotLog $log -BootTimeoutMs 20 -PollMs 10 -StallMs 100
+Need ($res -eq 'stall-hang' -and $p.Clock.Ms -lt 200) "a connected run whose log stopped growing ends at the stall bound, not the run cap (at $($p.Clock.Ms) ms)"
+$p = New-Fake $idle
+$res=Wait-SuiteAttempt -Process $p -Clock $p.Clock -TimeoutMs 3000 -GodotLog $log -BootTimeoutMs 20 -PollMs 10 -StallMs 100
+Need ($res -eq 'stall-hang' -and $p.Clock.Ms -lt 3000) "a silent runtime log ends at the stall bound while the run cap is far away (at $($p.Clock.Ms) ms)"
 $w=Join-Path $r 'wrapper.log'; 'native output' | Set-Content $w
-$clock=[Diagnostics.Stopwatch]::StartNew()
-$res=Wait-SuiteAttempt -Process $p -TimeoutMs 3000 -WrapperLog $w -NoGodotRuntime -BootTimeoutMs 20 -PollMs 10 -StallMs 100
-Need ($res -eq 'stall-hang' -and $clock.ElapsedMilliseconds -lt 2000) "a silent -NoGodotRuntime wrapper log ends at the stall bound (took $($clock.ElapsedMilliseconds) ms)"
+$p = New-Fake $idle
+$res=Wait-SuiteAttempt -Process $p -Clock $p.Clock -TimeoutMs 3000 -WrapperLog $w -NoGodotRuntime -BootTimeoutMs 20 -PollMs 10 -StallMs 100
+Need ($res -eq 'stall-hang' -and $p.Clock.Ms -lt 3000) "a silent -NoGodotRuntime wrapper log ends at the stall bound (at $($p.Clock.Ms) ms)"
 $absent=Join-Path $r 'absent.log'
-$clock=[Diagnostics.Stopwatch]::StartNew()
-$res=Wait-SuiteAttempt -Process $p -TimeoutMs 3000 -GodotLog $absent -WrapperLog $w -BootTimeoutMs 20 -PollMs 10 -StallMs 100
-Need ($res -eq 'stall-hang' -and $clock.ElapsedMilliseconds -lt 2000) "before the Godot log exists, a silent wrapper log is the progress file (took $($clock.ElapsedMilliseconds) ms)"
-$grow=[pscustomobject]@{ Log=$log }
-$grow | Add-Member ScriptMethod WaitForExit { param($ms) Start-Sleep -Milliseconds $ms; 'progress' | Add-Content $this.Log; return $false }
-$clock=[Diagnostics.Stopwatch]::StartNew()
-$res=Wait-SuiteAttempt -Process $grow -TimeoutMs 200 -GodotLog $log -BootTimeoutMs 20 -PollMs 10 -StallMs 100
-Need ($res -eq 'cap-hang' -and $clock.ElapsedMilliseconds -ge 550) "a run still writing its log outlives the run cap up to the progress ceiling (took $($clock.ElapsedMilliseconds) ms)"
-$wg=[pscustomobject]@{ Log=$w }
-$wg | Add-Member ScriptMethod WaitForExit { param($ms) Start-Sleep -Milliseconds $ms; 'build' | Add-Content $this.Log; return $false }
-$res=Wait-SuiteAttempt -Process $wg -TimeoutMs 200 -WrapperLog $w -NoGodotRuntime -BootTimeoutMs 20 -PollMs 10 -StallMs 100
+$p = New-Fake $idle
+$res=Wait-SuiteAttempt -Process $p -Clock $p.Clock -TimeoutMs 3000 -GodotLog $absent -WrapperLog $w -BootTimeoutMs 20 -PollMs 10 -StallMs 100
+Need ($res -eq 'stall-hang' -and $p.Clock.Ms -lt 3000) "before the Godot log exists, a silent wrapper log is the progress file (at $($p.Clock.Ms) ms)"
+$growing = { param($ms) $this.Clock.Ms += $ms; 'progress' | Add-Content $this.Log; return $false }
+$grow = New-Fake $growing $log
+$res=Wait-SuiteAttempt -Process $grow -Clock $grow.Clock -TimeoutMs 200 -GodotLog $log -BootTimeoutMs 20 -PollMs 10 -StallMs 100
+Need ($res -eq 'cap-hang' -and $grow.Clock.Ms -ge 600) "a run still writing its log outlives the run cap up to the progress ceiling (at $($grow.Clock.Ms) ms)"
+$wg = New-Fake $growing $w
+$res=Wait-SuiteAttempt -Process $wg -Clock $wg.Clock -TimeoutMs 200 -WrapperLog $w -NoGodotRuntime -BootTimeoutMs 20 -PollMs 10 -StallMs 100
 Need ($res -eq 'cap-hang') 'a -NoGodotRuntime run whose wrapper log keeps growing outlives the run cap up to the progress ceiling'
 Remove-Item $log
-$res=Wait-SuiteAttempt -Process $p -TimeoutMs 60 -GodotLog $log -BootTimeoutMs 20 -PollMs 10
+$p = New-Fake $idle
+$res=Wait-SuiteAttempt -Process $p -Clock $p.Clock -TimeoutMs 60 -GodotLog $log -BootTimeoutMs 20 -PollMs 10
 Need ($res -eq 'cap-hang') 'no runtime log cannot time a runtime boot'
 'Vulkan ready' | Set-Content $log
 Save-HungGodotLog -GodotLog $log -Attempt 1
@@ -76,8 +86,8 @@ Save-HungGodotLog -GodotLog $log -Attempt 1
 Save-HungGodotLog -GodotLog $log -Attempt 2
 Need ((Get-Content (Join-Path $r 'godot_test.hang1.log')) -eq 'Vulkan ready') 'first hang log retained'
 Need ((Get-Content (Join-Path $r 'godot_test.hang2.log')) -eq 'other attempt') 'second hang log retained'
-$p | Add-Member ScriptMethod WaitForExit { param($ms) return $true } -Force
-Need ((Wait-SuiteAttempt -Process $p -TimeoutMs 100 -GodotLog $log -BootTimeoutMs 20) -eq 'exited') 'healthy exited attempt'
+$p = New-Fake { param($ms) return $true }
+Need ((Wait-SuiteAttempt -Process $p -Clock $p.Clock -TimeoutMs 100 -GodotLog $log -BootTimeoutMs 20) -eq 'exited') 'healthy exited attempt'
 Need ((Get-SuiteDefaultCeilingMs -Repo $r) -eq 301000) 'the default ceiling sums every recorded unit and tier duration (AI 100 + Art 1 + Logic 200 s), with no filter or last-green input'
 # A case silent inside its declared budget outlives the stall bound; one silent past budget + bound still ends at it.
 $script:SuiteStallMs=100
@@ -86,19 +96,18 @@ New-Item -ItemType Directory -Force -Path (Join-Path $repoB 'Tests/Stress') | Ou
 "namespace Sample.Tests.Stress;`n[TestSuite]`npublic partial class SilentTests`n{`n    [TestCase(Timeout = 400)]`n    public void Slow() { }`n}`n" | Set-Content (Join-Path $repoB 'Tests/Stress/SilentTests.cs')
 . (Join-Path (Split-Path $env:PROOF_LIB) 'IntegrationBatches.ps1')
 $silent=Join-Path $r 'silent.log'; 'Waiting for client connecting' | Set-Content $silent
-$sleeper=[pscustomobject]@{ T=[Diagnostics.Stopwatch]::StartNew() }
-$sleeper | Add-Member ScriptMethod WaitForExit { param($ms) Start-Sleep -Milliseconds $ms; return ($this.T.ElapsedMilliseconds -ge 350) }
-$res=Wait-SuiteAttempt -Process $sleeper -TimeoutMs 5000 -GodotLog $silent -BootTimeoutMs 20 -PollMs 10 -SilenceBudget { Get-FilterSilenceBudgetMs -Repo $repoB -Filter 'FullyQualifiedName~Tests.Stress.SilentTests' }
+$exitsAt350 = { param($ms) $this.Clock.Ms += $ms; return ($this.Clock.Ms -ge 350) }
+$sleeper = New-Fake $exitsAt350
+$res=Wait-SuiteAttempt -Process $sleeper -Clock $sleeper.Clock -TimeoutMs 5000 -GodotLog $silent -BootTimeoutMs 20 -PollMs 10 -SilenceBudget { Get-FilterSilenceBudgetMs -Repo $repoB -Filter 'FullyQualifiedName~Tests.Stress.SilentTests' }
 Need ($res -eq 'exited') "a run silent for 350 ms with a declared 400 ms case budget on a 100 ms bound is not a hang (got $res)"
-$sleeper.T.Restart()
-$res=Wait-SuiteAttempt -Process $sleeper -TimeoutMs 5000 -GodotLog $silent -BootTimeoutMs 20 -PollMs 10
+$sleeper = New-Fake $exitsAt350
+$res=Wait-SuiteAttempt -Process $sleeper -Clock $sleeper.Clock -TimeoutMs 5000 -GodotLog $silent -BootTimeoutMs 20 -PollMs 10
 Need ($res -eq 'stall-hang') "the same silent run with no declared budget ends at the stall bound (got $res)"
-$hang=[pscustomobject]@{}
-$hang | Add-Member ScriptMethod WaitForExit { param($ms) Start-Sleep -Milliseconds $ms; return $false }
-$clock=[Diagnostics.Stopwatch]::StartNew()
-$res=Wait-SuiteAttempt -Process $hang -TimeoutMs 5000 -GodotLog $silent -BootTimeoutMs 20 -PollMs 10 -SilenceBudget { Get-FilterSilenceBudgetMs -Repo $repoB -Filter 'FullyQualifiedName~Tests.Stress.SilentTests' }
-Need ($res -eq 'stall-hang' -and $clock.ElapsedMilliseconds -ge 450 -and $clock.ElapsedMilliseconds -lt 3000) "a run silent past its budget plus the bound is a hang, ended there and not at the run cap (took $($clock.ElapsedMilliseconds) ms, got $res)"
-$res=Wait-SuiteAttempt -Process $hang -TimeoutMs 5000 -GodotLog $silent -BootTimeoutMs 20 -PollMs 10 -SilenceBudget { throw 'unreadable source' }
+$hang = New-Fake $idle
+$res=Wait-SuiteAttempt -Process $hang -Clock $hang.Clock -TimeoutMs 5000 -GodotLog $silent -BootTimeoutMs 20 -PollMs 10 -SilenceBudget { Get-FilterSilenceBudgetMs -Repo $repoB -Filter 'FullyQualifiedName~Tests.Stress.SilentTests' }
+Need ($res -eq 'stall-hang' -and $hang.Clock.Ms -ge 500 -and $hang.Clock.Ms -lt 5000) "a run silent past its budget plus the bound is a hang, ended there and not at the run cap (at $($hang.Clock.Ms) ms, got $res)"
+$hang = New-Fake $idle
+$res=Wait-SuiteAttempt -Process $hang -Clock $hang.Clock -TimeoutMs 5000 -GodotLog $silent -BootTimeoutMs 20 -PollMs 10 -SilenceBudget { throw 'unreadable source' }
 Need ($res -eq 'stall-hang') "a budget that cannot be read leaves the bound where it was: the run still ends as a hang (got $res)"
 'WATCHDOG=PASS'
 '''
@@ -149,6 +158,16 @@ function Start-IsolatedNativeProcess {
     $p | Add-Member ScriptMethod WaitForExit { param($ms) [Threading.Thread]::Sleep(1); return $false }
     $p
 }
+if ($env:PROOF_RECORD_BUDGET) {
+    # The loop's wiring: what silence budget it hands each attempt. Wait-SuiteAttempt's own use of that budget is
+    # decided above on a planted clock.
+    function Wait-SuiteAttempt {
+        param($Process, $TimeoutMs, $GodotLog, $WrapperLog, [switch] $NoGodotRuntime, [scriptblock] $SilenceBudget)
+        $b = if ($SilenceBudget) { & $SilenceBudget } else { 'none' }
+        "$b" | Add-Content (Join-Path $repo 'budget.log')
+        'stall-hang'
+    }
+}
 $ast=[System.Management.Automation.Language.Parser]::ParseFile($env:PROOF_SUITE,[ref]$null,[ref]$null)
 $loop=$ast.Find({param($a) $a -is [System.Management.Automation.Language.WhileStatementAst] -and
     $a.Extent.Text -match 'RETRY=HANG'},$true)
@@ -156,7 +175,8 @@ $loop=$ast.Find({param($a) $a -is [System.Management.Automation.Language.WhileSt
 '''
     env['PROOF_SUITE'] = str(SUITE)
 
-    def run_loop(name, log_mode, timeout_ms, results_root=None, stale=False, filter_text='', stall_ms=0, timed_ms=0):
+    def run_loop(name, log_mode, timeout_ms, results_root=None, stale=False, filter_text='', stall_ms=0, timed_ms=0,
+                 record_budget=False):
         root = target / name
         root.mkdir()
         if timed_ms:
@@ -168,7 +188,8 @@ $loop=$ast.Find({param($a) $a -is [System.Management.Automation.Language.WhileSt
             (root / 'godot_test.log').write_text('GodotGdUnit4RestApi:: Waiting for client connecting\nstale')
         run_env = dict(env, PROOF_ROOT=str(root), PROOF_LOG_MODE=log_mode, PROOF_TIMEOUT_MS=str(timeout_ms),
                        PROOF_RESULTS_ROOT=str(root) if results_root is None else results_root,
-                       PROOF_FILTER=filter_text, PROOF_STALL_MS=str(stall_ms) if stall_ms else '')
+                       PROOF_FILTER=filter_text, PROOF_STALL_MS=str(stall_ms) if stall_ms else '',
+                       PROOF_RECORD_BUDGET='1' if record_budget else '')
         proc = subprocess.run(['pwsh', '-NoProfile', '-Command', attempt_loop], env=run_env,
                               capture_output=True, text=True, timeout=30)
         return root, proc
@@ -190,21 +211,21 @@ $loop=$ast.Find({param($a) $a -is [System.Management.Automation.Language.WhileSt
           (root / 'godot_test.hang1.log').read_text().strip() == 'No runtime Godot log was created by this attempt.' and
           (root / 'godot_test.hang2.log').read_text().strip() == 'No runtime Godot log was created by this attempt.',
           p.stdout + p.stderr)
-    import re
-
-    def hang_secs(p):
-        m = re.search(r'STATUS=HANG\s.*?elapsed=([0-9.]+)s', p.stdout)
-        return float(m.group(1)) if m else None
+    def budgets(root):
+        path = root / 'budget.log'
+        return path.read_text().split() if path.exists() else []
 
     stall_filter = 'FullyQualifiedName~Tests.Stress.SilentTests'
-    root, p = run_loop('silent-control', 'connected', 20000, filter_text='FullyQualifiedName~Tests.Logic.X', stall_ms=100, timed_ms=1500)
-    quick = hang_secs(p)
-    check('a silent run whose filter selects no timed case ends at the bare stall bound (control)',
-          p.returncode == 124 and 'reason=stall-hang' in p.stdout and quick is not None and quick < 1.0, p.stdout + p.stderr)
-    root, p = run_loop('silent-timed', 'connected', 20000, filter_text=stall_filter, stall_ms=100, timed_ms=1500)
-    waited = hang_secs(p)
+    root, p = run_loop('silent-control', 'connected', 20000, filter_text='FullyQualifiedName~Tests.Logic.X', stall_ms=100,
+                       timed_ms=1500, record_budget=True)
+    check('a silent run whose filter selects no timed case gets no silence budget: the bare stall bound (control)',
+          p.returncode == 124 and 'reason=stall-hang' in p.stdout and budgets(root) == ['0', '0'],
+          p.stdout + p.stderr + str(budgets(root)))
+    root, p = run_loop('silent-timed', 'connected', 20000, filter_text=stall_filter, stall_ms=100, timed_ms=1500,
+                       record_budget=True)
     check('the shipped attempt loop gives a run silent in a selected case its declared budget before ending it as a stall',
-          p.returncode == 124 and 'reason=stall-hang' in p.stdout and waited is not None and waited >= 1.4, p.stdout + p.stderr)
+          p.returncode == 124 and 'reason=stall-hang' in p.stdout and budgets(root) == ['1500', '1500'],
+          p.stdout + p.stderr + str(budgets(root)))
     for tagged, results_root in (('tagged', None), ('non-tagged', '')):
         root, p = run_loop('args-' + tagged, 'plain', 50, results_root=results_root)
         launches = (root / 'launch.args').read_text().splitlines()

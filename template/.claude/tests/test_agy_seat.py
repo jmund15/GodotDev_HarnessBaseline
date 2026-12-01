@@ -441,32 +441,37 @@ STUB = textwrap.dedent('''
     for line in lines:
         print(line, flush=True)
     time.sleep(float(sys.argv[2]))
+    open(sys.argv[3], "w").close()
 ''')
 
 
 def stub_run(seat, fixture, linger, grace=None):
+    """Run the stub through `seat.run`. `lingered` is whether the stub reached the end of its linger (it
+    writes a marker there), so a case orders the run's end before it without reading the clock."""
     script = os.path.join(TMP, "stub.py")
     with open(script, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(STUB)
     stream = os.path.join(TMP, fixture + ".out")
-    start = time.time()
-    rc, stopped = seat.run(stream, [sys.executable, script, os.path.join(FIX, fixture), str(linger)],
+    marker = stream + ".lingered"
+    if os.path.exists(marker):
+        os.remove(marker)
+    rc, stopped = seat.run(stream, [sys.executable, script, os.path.join(FIX, fixture), str(linger), marker],
                            result_grace=grace)
-    return rc, stopped, time.time() - start, stream
+    return rc, stopped, os.path.exists(marker), stream
 
 
 @case
 def run_stops_the_process_at_an_ungoverned_tool_start():
-    rc, stopped, took, stream = stub_run(load(), "deny_probe.jsonl", 60)
+    rc, stopped, lingered, stream = stub_run(load(), "deny_probe.jsonl", 60)
     with open(stream, encoding="utf-8") as fh:
         kept = fh.read()
-    return (rc == 86 and stopped == "schedule" and took < 30
-            and '"schedule"' in kept), f"rc={rc} stopped={stopped} took={took:.1f}"
+    return (rc == 86 and stopped == "schedule" and not lingered
+            and '"schedule"' in kept), f"rc={rc} stopped={stopped} lingered={lingered}"
 
 
 @case
 def run_stamps_each_json_line_it_tees():
-    _rc, _stopped, _took, stream = stub_run(load(), "stream.jsonl", 0)
+    _rc, _stopped, _lingered, stream = stub_run(load(), "stream.jsonl", 0)
     with open(stream, encoding="utf-8") as fh:
         rows = [json.loads(line) for line in fh if line.strip()]
     return rows and all(isinstance(r.get("timestamp"), str) and r["timestamp"].endswith("Z") for r in rows), str(rows[:1])
@@ -474,7 +479,7 @@ def run_stamps_each_json_line_it_tees():
 
 @case
 def run_passes_a_governed_stream_through_and_keeps_its_rc():
-    rc, stopped, _took, stream = stub_run(load(), "stream.jsonl", 0)
+    rc, stopped, _lingered, stream = stub_run(load(), "stream.jsonl", 0)
     with open(stream, encoding="utf-8") as fh:
         kept = fh.read()
     return rc == 0 and stopped is None and '"event": "result"' in kept, f"rc={rc} stopped={stopped}"
@@ -486,15 +491,16 @@ def run_ends_at_the_terminal_error_step_when_the_cli_stays_alive():
     # so the launch never ended and wrote no record. The step is agy's own report that the agent ended;
     # the result row a healthy error path writes still gets the launcher's result grace to land.
     seat = load()
-    rc, stopped, took, _stream = stub_run(seat, "error_stall.jsonl", 60, grace=2)
-    return (rc == seat.ERRORED_RC and stopped is None and took < 30,
-            f"rc={rc} stopped={stopped} took={took:.1f}")
+    rc, stopped, lingered, _stream = stub_run(seat, "error_stall.jsonl", 60, grace=2)
+    return (rc == seat.ERRORED_RC and stopped is None and not lingered,
+            f"rc={rc} stopped={stopped} lingered={lingered}")
 
 
 ORPHAN_STUB = textwrap.dedent('''
     import subprocess, sys
     print('{"event": "init", "conversation_id": "orphan", "init": {"model": "m"}}', flush=True)
-    subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    subprocess.Popen([sys.executable, "-c", "import sys, time; time.sleep(30); open(sys.argv[1], 'w').close()",
+                      sys.argv[1]])
 ''')
 
 
@@ -506,21 +512,83 @@ def run_ends_when_the_cli_exits_even_if_a_process_it_started_holds_the_pipe():
     with open(script, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(ORPHAN_STUB)
     stream = os.path.join(TMP, "orphan.out")
-    start = time.time()
-    rc, stopped = load().run(stream, [sys.executable, script])
-    took = time.time() - start
-    return rc == 0 and stopped is None and took < 15, f"rc={rc} stopped={stopped} took={took:.1f}"
+    ended = os.path.join(TMP, "orphan.ended")
+    rc, stopped = load().run(stream, [sys.executable, script, ended])
+    waited = os.path.exists(ended)
+    return rc == 0 and stopped is None and not waited, f"rc={rc} stopped={stopped} waited={waited}"
 
 
 SLOW_TAIL_STUB = textwrap.dedent('''
-    import time
+    import os, sys, time
+    stream, clock = sys.argv[1], sys.argv[2]
     rows = [('{"event": "step_update", "step_update": {"step_index": 1, "state": "DONE", "step_type": "error_message"}}', 1),
             ('{"event": "step_update", "step_update": {"step_index": 2, "state": "DONE", "step_type": "system_message"}}', 1.5),
             ('{"event": "result", "result": {"status": "ERROR", "response": "", "error": "late"}}', 60)]
-    for row, nap in rows:
+
+    def seen():
+        try:
+            with open(stream, encoding="utf-8") as fh:
+                return sum(1 for line in fh if line.strip())
+        except OSError:
+            return 0
+
+    def advance(to):
+        while True:
+            try:
+                with open(clock + ".tmp", "w") as fh:
+                    fh.write(repr(to))
+                os.replace(clock + ".tmp", clock)
+                return
+            except OSError:
+                time.sleep(0.01)
+
+    def read():
+        try:
+            with open(clock + ".read", encoding="utf-8") as fh:
+                return float(fh.read())
+        except (OSError, ValueError):
+            return -1.0
+
+    now = 0.0
+    for i, (row, nap) in enumerate(rows, 1):
         print(row, flush=True)
-        time.sleep(nap)
+        while seen() < i:
+            time.sleep(0.02)
+        now += nap
+        advance(now)
+        while read() < now:
+            time.sleep(0.02)
+    while True:
+        time.sleep(0.05)
+        now += 1
+        advance(now)
 ''')
+
+
+class _StubClock:
+    """`time` for the seat with `monotonic` read from a file the stub advances once the seat has written
+    each row. Each reading is left in `<clock>.read`, and the stub prints its next row only once the seat
+    has read the advanced time, so the gaps the case sets are the gaps the seat measures, whatever the load."""
+
+    def __init__(self, path):
+        self.path, self.last = path, 0.0
+
+    def monotonic(self):
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                self.last = float(fh.read())
+        except (OSError, ValueError):
+            pass
+        try:
+            with open(self.path + ".read.tmp", "w", encoding="utf-8") as fh:
+                fh.write(repr(self.last))
+            os.replace(self.path + ".read.tmp", self.path + ".read")
+        except OSError:
+            pass
+        return self.last
+
+    def __getattr__(self, name):
+        return getattr(time, name)
 
 
 @case
@@ -533,13 +601,15 @@ def the_error_grace_counts_silence_not_the_step_so_a_late_result_still_lands():
     with open(script, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(SLOW_TAIL_STUB)
     stream = os.path.join(TMP, "slow_tail.out")
-    start = time.time()
-    rc, stopped = seat.run(stream, [sys.executable, script], result_grace=2)
-    took = time.time() - start
+    clock = os.path.join(TMP, "slow_tail.clock")
+    with open(clock, "w") as fh:
+        fh.write("0.0")
+    seat.time = _StubClock(clock)
+    rc, stopped = seat.run(stream, [sys.executable, script, stream, clock], result_grace=2)
     with open(stream, encoding="utf-8") as fh:
         kept = fh.read()
-    return (rc == seat.ERRORED_RC and stopped is None and '"event": "result"' in kept and took < 20,
-            f"rc={rc} stopped={stopped} took={took:.1f} result={'result' in kept}")
+    return (rc == seat.ERRORED_RC and stopped is None and '"event": "result"' in kept,
+            f"rc={rc} stopped={stopped} result={'result' in kept}")
 
 
 @case

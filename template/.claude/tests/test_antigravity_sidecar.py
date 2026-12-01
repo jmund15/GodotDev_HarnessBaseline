@@ -324,11 +324,11 @@ class AntigravitySeat(unittest.TestCase):
         self.assertNotIn("OTHER-ROOT-MAIN", run3["stdin"])
 
     def test_an_ungoverned_tool_stops_the_run_and_exits_nonzero(self):
-        start = time.time()
+        linger_marker = self.work / "agy_lingered"
         got, _record = self.run_job(env=dict(self.env, TEST_AGY_STREAM=str(FIX / "deny_probe.jsonl"),
-                                             TEST_AGY_LINGER="120"))
+                                             TEST_AGY_LINGER="120", TEST_AGY_LINGERED=str(linger_marker)))
         self.assertNotEqual(got.returncode, 0)
-        self.assertLess(time.time() - start, 100)
+        self.assertFalse(linger_marker.exists(), "agy ran to its own exit; the launch did not stop it")
         self.assertIn("schedule", got.stderr)
 
     def test_a_quota_refusal_exits_10_and_marks_the_plan_until_its_reset(self):
@@ -340,13 +340,15 @@ class AntigravitySeat(unittest.TestCase):
         got, record = self.run_job(extra=("-P", native(stream)),
                                    env=dict(self.env, TEST_AGY_STREAM=str(FIX / "quota_refusal.jsonl"),
                                             TEST_AGY_EXIT="3"))
+        after = int(time.time()) + 1
         self.assertEqual(got.returncode, 10, got.stdout[-800:] + got.stderr[-1500:])
         self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["exitCode"], 10)
         marker_path = self.work / "exhausted" / "antigravity.json"
         self.assertTrue(marker_path.exists(), got.stderr[-1200:])
         marker = json.loads(marker_path.read_text(encoding="utf-8"))
-        reset = before + 95 * 3600 + 34 * 60 + 36
-        self.assertLessEqual(abs(marker["resetsAt"] - reset), 120, marker)
+        # The reset is read during the run, so it lies between the run's start and end plus the stated span.
+        span = 95 * 3600 + 34 * 60 + 36
+        self.assertTrue(before + span <= marker["resetsAt"] <= after + span, (before, after, marker))
         self.assertEqual(marker["expiresAt"], marker["resetsAt"])
         # One terminal result on the progress stream: the synthetic usage-limit line is written once.
         lines = [line for line in stream.read_text(encoding="utf-8").splitlines() if line.strip()]

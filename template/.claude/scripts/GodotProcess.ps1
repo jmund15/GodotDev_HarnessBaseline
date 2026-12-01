@@ -270,12 +270,14 @@ $script:SuiteProgressCeilingFactor = 3
 # `[TestCase(Timeout=)]` it declares (Get-FilterSilenceBudgetMs). -SilenceBudget is a script block returning that budget in ms;
 # it runs at most once, only when the bound is first reached (a healthy run never pays for it), and the bound becomes
 # StallMs + budget. A block that throws is a budget of 0: the bound stays at StallMs.
+# -Clock is any object whose ElapsedMilliseconds starts at 0 for this attempt (a fresh Stopwatch when omitted); a proof
+# passes one its planted process advances in WaitForExit, so every bound decides on the case's own time.
 $script:SuiteStallMs = 300000
 function Wait-SuiteAttempt {
     param($Process, [int] $TimeoutMs, [string] $GodotLog, [string] $WrapperLog = '', [switch] $NoGodotRuntime,
           [int] $BootTimeoutMs = $script:SuiteBootTimeoutMs, [int] $PollMs = 500,
-          [int] $StallMs = $script:SuiteStallMs, [scriptblock] $SilenceBudget = $null)
-    $clock = [Diagnostics.Stopwatch]::StartNew()
+          [int] $StallMs = $script:SuiteStallMs, [scriptblock] $SilenceBudget = $null, $Clock = $null)
+    if ($null -eq $Clock) { $Clock = [Diagnostics.Stopwatch]::StartNew() }
     $bootAt = -1L
     $connected = $false
     $progLen = -1L
@@ -287,7 +289,7 @@ function Wait-SuiteAttempt {
         # The progress file is the Godot log once it exists; before that, and for -NoGodotRuntime, the wrapper's log.
         $progress = if (-not $NoGodotRuntime -and $GodotLog -and [IO.File]::Exists($GodotLog)) { $GodotLog } else { $WrapperLog }
         $len = if ($progress -and [IO.File]::Exists($progress)) { ([IO.FileInfo]::new($progress)).Length } else { -1L }
-        $elapsed = $clock.ElapsedMilliseconds
+        $elapsed = $Clock.ElapsedMilliseconds
         if ($len -gt $progLen -or $progress -ne $progPath) { $grewAt = $elapsed }
         $progLen = $len
         $progPath = $progress
@@ -305,9 +307,9 @@ function Wait-SuiteAttempt {
         $remaining = [math]::Min($limit, $stallAt) - $elapsed
         if ($Process.WaitForExit([int][math]::Min($PollMs, $remaining))) { return 'exited' }
         if (-not $NoGodotRuntime -and -not $connected -and (Test-Path -LiteralPath $GodotLog)) {
-            if ($bootAt -lt 0) { $bootAt = $clock.ElapsedMilliseconds }
+            if ($bootAt -lt 0) { $bootAt = $Clock.ElapsedMilliseconds }
             $connected = [bool](Select-String -LiteralPath $GodotLog -SimpleMatch 'Waiting for client connecting' -Quiet -ErrorAction SilentlyContinue)
-            if (-not $connected -and $clock.ElapsedMilliseconds - $bootAt -ge $BootTimeoutMs) { return 'boot-hang' }
+            if (-not $connected -and $Clock.ElapsedMilliseconds - $bootAt -ge $BootTimeoutMs) { return 'boot-hang' }
         }
     }
 }
