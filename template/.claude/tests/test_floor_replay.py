@@ -857,6 +857,29 @@ def test_revision_tree_carries_the_committed_harness(tmp_path):
     assert (tree / "hooks" / "marker.py").read_text(encoding="utf-8") == "MARK = 1\n"
 
 
+def test_a_revision_tree_sits_outside_the_checkout_so_a_killed_run_leaves_no_pointer_in_its_scratch(tmp_path,
+                                                                                                    monkeypatch):
+    """The tree carries a `.git` pointer at its root. A run killed before its cleanup left that tree in the
+    checkout's scratch, where the delete floor read it as a nested worktree. The default root is the OS temp dir."""
+    repo = tmp_path / "repo"
+    (repo / ".claude" / "hooks").mkdir(parents=True)
+    (repo / ".claude" / "hooks" / "marker.py").write_text("MARK = 1\n", encoding="utf-8")
+    git = lambda *args: subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    git("init", "-q")
+    git("add", "-A")
+    git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "seed")
+    (tmp_path / "os_temp").mkdir()
+    monkeypatch.setattr(floor_replay.tempfile, "tempdir", str(tmp_path / "os_temp"))
+    monkeypatch.setattr(floor_replay, "harness_root", lambda: str(repo))
+    tree = floor_replay.revision_tree(repo, "HEAD")
+    try:
+        assert (tree / "hooks" / "marker.py").is_file() and (tree.parent / ".git").is_file()
+        assert repo.resolve() not in tree.resolve().parents
+        assert not list((repo / ".claude").glob("scratch/floor_replay_*"))
+    finally:
+        shutil.rmtree(tree.parent, ignore_errors=True)
+
+
 def test_a_revision_tree_that_cannot_name_the_git_dir_refuses(tmp_path, monkeypatch):
     """The archived tree carries the live checkout's identity, so a run that cannot name its git directory refuses
     with the reason, as it refuses an archive it cannot build, instead of judging without the identity."""
