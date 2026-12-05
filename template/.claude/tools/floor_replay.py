@@ -39,7 +39,7 @@ mid-run reaches no worker.
 
 The judge runs in one child process per tree, at the same time, so each revision's own hooks decide and the current
 tree is judged as it stands, uncommitted edits included. `--base` materializes that revision's whole `.claude`
-through `git archive`, inside the repository's scratch folder, so both sides carry the data their code reads and
+through `git archive`, into a folder in the OS temp dir, so both sides carry the data their code reads and
 every git read answers for this checkout; `--base-tree` and `--tree` take a prepared `.claude`-shaped directory, a
 relative one resolved once against the caller's working directory. The child's `CLAUDE_PROJECT_DIR` stays this
 checkout: the floor is the revision under test, the project it guards is the one being replayed.
@@ -271,20 +271,22 @@ def checkout_pointer(repo, root):
 
 
 def revision_tree(repo, rev, scratch=None):
-    """The harness of `repo` at `rev`: its whole `.claude` directory, materialized under the repository's scratch
-    folder, with the live checkout's `.git` pointer planted at the archive root.
+    """The harness of `repo` at `rev`: its whole `.claude` directory, materialized under `scratch` (default: the OS
+    temp dir), with the live checkout's `.git` pointer planted at the archive root.
 
     Carrying every tracked file the hooks and tools read means both sides answer with their own revision's data, so
-    a difference in the report is the code's, not a missing file's. The tree sits inside the repository, and the
-    pointer gives it the checkout's worktree identity, so every git read and the worktree router answer for this
-    checkout on both sides. A run whose git cannot name that directory refuses here, as it refuses an archive it
-    cannot build, because the tree it made would carry no identity."""
+    a difference in the report is the code's, not a missing file's. The pointer gives the tree the checkout's worktree
+    identity, so every git read and the worktree router answer for this checkout on both sides wherever the tree
+    sits. It sits outside every checkout: a run killed before its cleanup leaves a pointer to a registered admin
+    directory, which inside a checkout's scratch is a folder the delete floor must judge. A run whose git cannot name
+    that directory refuses here, as it refuses an archive it cannot build, because the tree it made would carry no
+    identity."""
     done = subprocess.run(["git", "-C", str(repo), "archive", rev, ".claude"], capture_output=True)
     if done.returncode:
         sys.exit("floor replay: cannot read %s from %s: %s" % (rev, repo,
                                                                done.stderr.decode("utf-8", "replace").strip()))
-    scratch = Path(scratch or Path(harness_root()) / ".claude" / "scratch")
-    scratch.mkdir(parents=True, exist_ok=True)
+    if scratch:
+        Path(scratch).mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="floor_replay_", dir=scratch))
     with tarfile.open(fileobj=io.BytesIO(done.stdout)) as archive:
         try:

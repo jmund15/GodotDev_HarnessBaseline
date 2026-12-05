@@ -55,6 +55,7 @@ READS = [
     (("config", "-f", ".gitmodules", "-z"), "gitmodules"),
     (("config", "-f", ".gitmodules", "--list"), "gitmodules_list"),
     (("ls-files", "--stage", "-z"), "stage"),
+    (("--literal-pathspecs", "ls-files", "--others", "--ignored"), "ignored_in"),
     (("ls-files", "--others", "--ignored"), "ignored"),
     (("ls-files", "--others", "--exclude-standard"), "others"),
     (("hash-object", "--stdin-paths"), "hash"),
@@ -63,7 +64,7 @@ READS = [
 CLEAN = {"listing": None, "default": "", "unpushed": "", "anycommit": "", "offremote": "",
          "toplevel": None, "common": None, "short": "abc\n", "head": "abc def\n", "verify": "", "status": "",
          "remote": "origin\n", "stash": "", "trees": "", "gitmodules": "", "gitmodules_list": "", "stage": "",
-         "ignored": "", "others": "", "contains": "", "parents": "", "picked": "", "ancestor": "",
+         "ignored": "", "ignored_in": "", "others": "", "contains": "", "parents": "", "picked": "", "ancestor": "",
          "tree": ""}
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
@@ -471,6 +472,16 @@ def test_an_owned_worktree_loses_only_what_the_object_store_lacks(plant, status,
     if not want:
         lost = {line[3:] for line in reasons[0].split(": ", 1)[1].split("; ")}
         assert lost == ({"fresh.txt"} if "fresh.txt" in status else {"a.txt"}), reasons
+
+
+def test_an_owned_worktree_denies_when_git_cannot_list_an_ignored_folder_it_must_search(plant):
+    """An ignored folder is searched for a repository nested in it; a listing git failed to give is no clean answer."""
+    plant.write({"notes/a.txt": "a\n"})
+    plant.put("wt", status="!! notes/\n", ignored_in=None)
+    got, reasons = plant.judge(own=True)
+    assert not got and "cannot list ignored files" in said(reasons), reasons
+    plant.put("wt", ignored_in="")
+    assert plant.judge(own=True)[0]
 
 
 # --- Orphans: nothing git holds is lost --------------------------------------------------------------------------------

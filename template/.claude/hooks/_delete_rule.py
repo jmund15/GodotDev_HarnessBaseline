@@ -28,7 +28,9 @@ clone, a nested repository in a job's scratch output, or a retired worktree's un
 A linked worktree this session provably created (`own`, proved by `_own_worktree.session_created_worktree`) keeps
 every condition but the status one, which reads `unstored_losses`: its ignored files go with it, and so does a dirty
 path whose working file is gone or whose content is already a blob in the object store (CLAUDE.core.md §Shell Discipline:
-"Ownership means this session provably created the worktree; only then may every ignored file go with it").
+"Ownership means this session provably created the worktree; only then may every ignored file go with it"). A
+repository nested in it that no `.gitmodules` declares is none of its files: it is judged as in any worktree
+(`_nested_loss`), since ownership of the outer worktree proves nothing about the commits the nested one holds.
 
 A submodule whose `.git` names a missing admin directory has no status to read, and the commits that directory held
 are gone before the delete, so its files are all it can lose: each must be a blob in the main checkout's
@@ -303,6 +305,45 @@ def _names_no_commit(git_dir: Path) -> bool:
         return False
 
 
+def _is_stray_pointer(folder: Path) -> bool:
+    """True when `folder`'s `.git` file names an admin directory that holds a `gitdir` record and git registers that
+    record to another path: the folder is no worktree of anyone's, so it holds no work git keeps for it and is judged
+    by its files. A pointer or admin directory that cannot be read, or one with no `gitdir` record (a submodule's
+    store), is not stray: the folder keeps the reading of a linked worktree."""
+    try:
+        text = (folder / ".git").read_text(encoding="utf-8").strip()
+        if not text.startswith("gitdir:"):
+            return False
+        admin = Path(text[len("gitdir:"):].strip())
+        admin = admin if admin.is_absolute() else folder / admin
+        recorded = Path((admin / "gitdir").read_text(encoding="utf-8").strip())
+    except (OSError, UnicodeDecodeError):
+        return False
+    recorded = recorded if recorded.is_absolute() else admin / recorded
+    return not _same_path(recorded.resolve(), (folder / ".git").resolve())
+
+
+def _stray_folder_files(work_tree: Path, entry: str) -> list[str] | None:
+    """The entries git would list inside `entry` (a folder it lists as one nested repository) when that folder is a
+    stray pointer (`_is_stray_pointer`), else None. Each file is its path from `work_tree`; a repository deeper in that
+    is no stray pointer stays one entry ending in `/`. The stray folder's own `.git` pointer holds no work."""
+    top = work_tree / entry.rstrip("/")
+    if not (top / ".git").is_file() or not _is_stray_pointer(top):
+        return None
+    found: list[str] = []
+    try:
+        for here, dirs, files in os.walk(top, followlinks=False):
+            rel = Path(os.path.relpath(here, work_tree)).as_posix()
+            if here != str(top) and (".git" in dirs or (".git" in files and not _is_stray_pointer(Path(here)))):
+                found.append(rel + "/")
+                dirs[:] = []
+                continue
+            found.extend(rel + "/" + name for name in files if name != ".git")
+    except OSError:
+        return None
+    return found
+
+
 def _session_folder(name: str, folder: bool) -> str | None:
     if name == ".git":
         return "holds a git repository that is not a clean pushed clone"
@@ -344,6 +385,8 @@ def scratch_problem(entry: str, root: Path | None = None, project_root: Path | N
             rel = os.path.relpath(here, root).replace("\\", "/")
             if rel.endswith(".claude/tmp"):  # a proof's planted folder is its own fixture, never walked
                 dirs[:] = [d for d in dirs if not is_plant_exhaust(Path(here) / d)]
+            if ".git" in files and _is_stray_pointer(Path(here)):
+                files = [name for name in files if name != ".git"]  # judged by its files, like any folder
             if ".git" in files:
                 if project_root is not None and _saved_copy_holds(Path(here), project_root, root):
                     dirs[:] = []
@@ -1012,27 +1055,77 @@ def worktree_unstored(cwd: str, files: list[str]) -> list[str] | None:
     return None if lost is None else [f for f, a in zip(files, absolute) if a in lost]
 
 
-def unstored_losses(status: str, root: Path) -> list[str]:
+def _nested_repositories(entries, work_tree: Path, project_root: Path | None,
+                         declared: list[str]) -> tuple[list[str], list[str]]:
+    """`(losses, files)` for `entries`, git's listing of what lies in `work_tree` (a folder holding a `.git` is one
+    entry ending in `/`). A declared submodule is judged by the submodule checks that already run, a folder whose
+    `.git` is a stray pointer by its files (`_outside_stray_pointers`, handed back for the caller to judge), and any
+    other repository or linked worktree as `_nested_loss` judges it."""
+    bad: list[str] = []
+    files: list[str] = []
+    for entry in _outside_stray_pointers(entries, work_tree):
+        if not entry.endswith("/"):
+            files.append(entry)
+        elif entry.rstrip("/") not in declared:
+            bad.extend(loss for loss in [_nested_loss(entry, work_tree, project_root)] if loss)
+    return bad, files
+
+
+def unstored_losses(status: str, root: Path, project_root: Path | None = None) -> list[str]:
     """`losses` for a worktree this session created: every ignored entry goes, and a dirty path loses nothing when its
     working file is gone (an index blob is always in the store) or its content is already a blob in the object store;
     a submodule's gitlink is judged by that submodule's own checks. A missing working file git does not report deleted
-    (a path git quoted, say) is a loss: the check fails closed."""
+    (a path git quoted, say) is a loss: the check fails closed. Ownership of `root` proves nothing about a repository
+    nested in it that no `.gitmodules` declares, whether untracked or ignored: its commits are held by no store this
+    check reads, so it is judged as `losses` judges it (`_nested_repositories`), `project_root` being the project the
+    checkout belongs to. An ignored folder that regenerates, or holds no file, is not searched, as `losses` skips it."""
     out: list[tuple[str, str | None]] = []
+    found: list[str] = []
+    ignored: list[str] = []
+    declared: list[str] | None = None
+
+    def submodules() -> list[str]:
+        nonlocal declared
+        if declared is None:
+            declared = _declared_submodules(root) or []  # unreadable: every `.git` folder is judged, the safe side
+        return declared
+
     for line in status.splitlines():
+        if line.startswith("!! "):
+            entry = _status_entry(line)
+            if (root / entry).is_dir() and not (regenerable_when_ignored(entry.split("/"))
+                                                or _holds_no_file(root / entry)):
+                ignored.append(entry + "/")
+            continue
         if not losses(line, root, own=True):
             continue
         entry = line[3:].split(" -> ")[-1].strip().strip('"')
         path = root / entry
         if (path / ".git").exists():
+            if entry.rstrip("/") not in submodules():
+                bad, files = _nested_repositories([entry.rstrip("/") + "/"], root, project_root, submodules())
+                found.extend(line[:3] + loss for loss in bad)
+                out.extend((line[:3] + name, name) for name in files)
             continue
         if not (path.is_file() or path.is_symlink()):
             if "D" not in line[:2]:
                 out.append((line, None))
             continue
         out.append((line, entry))
+    if ignored:
+        deep = [name for name in ignored if (root / name / ".git").exists()]
+        rest = [name for name in ignored if name not in deep]
+        listed = _git(["--literal-pathspecs", "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--",
+                       *rest], root) if rest else ""
+        if listed is None:
+            found.append("!! (cannot list ignored files)")
+        else:
+            bad, _files = _nested_repositories(deep + [name for name in listed.split("\0") if name.endswith("/")],
+                                               root, project_root, submodules())
+            found.extend("!! " + loss for loss in bad)
     held = [entry for _line, entry in out if entry is not None]
     unstored = worktree_unstored(str(root), held) if held else []
-    return [line for line, entry in out if entry is None or unstored is None or entry in unstored]
+    return found + [line for line, entry in out if entry is None or unstored is None or entry in unstored]
 
 
 def _rooted_patterns(text: str, folder: str) -> list[str]:
@@ -1068,15 +1161,27 @@ def _lost_ignore_rules(run, work_tree: Path) -> list[str]:
     return args
 
 
-def _nested_loss(entry: str, work_tree: Path, root: Path) -> str | None:
+def _nested_loss(entry: str, work_tree: Path, root: Path | None) -> str | None:
     """Why the repository git lists as `entry` (a folder holding a `.git`) inside a checkout judged by its files loses
     work, or None: one in a job's scratch output goes when it is a clean pushed clone or a saved copy holds it
-    (`scratch_problem`); any other is the owner's."""
+    (`scratch_problem`; `root` is the project, None when the caller has none); any other is the owner's."""
     rel = entry.rstrip("/")
     if _scratch_start(rel.split("/")) is None:
         return entry + " (a nested repository)"
     problem = scratch_problem(rel, work_tree, root)
     return None if problem is None else entry + " (" + problem + ")"
+
+
+def _outside_stray_pointers(entries, work_tree: Path) -> list[str]:
+    """`entries` (git's listing) with each folder git lists as one nested repository outside a job's scratch replaced
+    by its files when its `.git` is a stray pointer (`_stray_folder_files`): such a folder is judged like any other.
+    One in a job's scratch stays an entry, walked by `scratch_problem`."""
+    out: list[str] = []
+    for entry in entries:
+        inner = _stray_folder_files(work_tree, entry) \
+            if entry.endswith("/") and _scratch_start(entry.rstrip("/").split("/")) is None else None
+        out.extend([entry] if inner is None else inner)
+    return out
 
 
 def _unheld_files(git_dir: Path, work_tree: Path, root: Path, absent_index: Path,
@@ -1108,7 +1213,7 @@ def _unheld_files(git_dir: Path, work_tree: Path, root: Path, absent_index: Path
     ignored = run(["ls-files", "--others", "--ignored", "--exclude-standard", *lost_rules, "-z"])
     if ignored is None:
         return found + ["(cannot list ignored files)"]
-    for entry in filter(None, ignored.split("\0")):
+    for entry in _outside_stray_pointers(filter(None, ignored.split("\0")), work_tree):
         if any(entry == sub or entry.startswith(sub + "/") for sub in subs):
             continue
         if entry.endswith("/"):
@@ -1120,7 +1225,7 @@ def _unheld_files(git_dir: Path, work_tree: Path, root: Path, absent_index: Path
     listed = run(["ls-files", "--others", "--exclude-standard", *lost_rules, "-z"])
     if listed is None:
         return found + ["(cannot list files)"]
-    files = [entry for entry in filter(None, listed.split("\0"))
+    files = [entry for entry in _outside_stray_pointers(filter(None, listed.split("\0")), work_tree)
              if not any(entry == sub or entry.startswith(sub + "/") for sub in subs)]
     found.extend(loss for loss in (_nested_loss(entry, work_tree, root) for entry in files if entry.endswith("/"))
                  if loss)
@@ -1571,10 +1676,10 @@ def _retired(token: str, cwd: str, project_root: str, reasons: list[str], own: b
         return False
     failed: list[str] = []
     patterns = project_patterns(root)
-    found = unstored_losses(status, target) if own else losses(status, target, patterns, root)
+    found = unstored_losses(status, target, root) if own else losses(status, target, patterns, root)
     if found:
         failed.append("worktree has local files or changes: " + _format_losses(found))
-        if not own and not unstored_losses(status, target):
+        if not own and not unstored_losses(status, target, root):
             failed.append(OWNERSHIP_UNPROVEN)  # the files are the loss only because creation is unproven
     _pushed(target, failed, local_default=True, preserved=lambda: _bundle_preserves(root, target))
     for name in broken:
@@ -1607,7 +1712,7 @@ def _retired(token: str, cwd: str, project_root: str, reasons: list[str], own: b
             failed.append("submodule " + name + ": cannot read status")
             continue
         _pushed(sub, failed, "submodule " + name + ": ", also=root / name)
-        found = unstored_losses(sub_status, sub) if own else losses(sub_status, sub, patterns)
+        found = unstored_losses(sub_status, sub, root) if own else losses(sub_status, sub, patterns)
         if found:
             failed.append("submodule " + name + " has local files or changes: " + _format_losses(found))
     reasons.extend(failed)

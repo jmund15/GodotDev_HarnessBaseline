@@ -1037,6 +1037,147 @@ def test_a_clone_inside_a_jobs_scratch_goes_through_the_floor_by_the_clone_rule(
         assert rm("rm -rf .claude/worktrees/f_nested_bad/.claude/scratch/pubcopy", at).denied
 
 
+# --- A `.git` pointer in a delete's scratch is a nested worktree only when git registers that folder --------------------
+def pointer_to(checkout):
+    """The `.git` file text of `checkout`: the admin directory git registered to it."""
+    return (checkout / ".git").read_text(encoding="utf-8")
+
+
+def stray_tree(wt, name="floor_replay_stray"):
+    """What a hard-killed `floor_replay` leaves in a worktree's scratch: harness files and a `.git` pointer naming the
+    worktree's own admin directory, which git registers to `wt`, not to this folder."""
+    folder = wt / ".claude" / "scratch" / name
+    write(folder, ".claude/hooks/h.py", "h = 1\n")
+    write(folder, ".git", pointer_to(wt))
+    return folder
+
+
+def test_a_stray_pointer_tree_in_scratch_is_judged_by_its_files_and_the_worktree_retires(world):
+    wt = world.wt("stray_ok")
+    stray_tree(wt)
+    got, reasons = world.retired(wt)
+    assert got, reasons
+
+
+def test_a_stray_pointer_tree_is_judged_by_its_files_like_any_scratch_folder(world):
+    wt = world.wt("stray_files")
+    folder = stray_tree(wt)
+    write(folder, ".claude/scratch/%s/out.json" % PEER_SID)
+    got, reasons = world.retired(wt)
+    assert not got and PEER_SID in said(reasons), reasons
+
+
+def test_a_registered_nested_worktree_with_unpushed_commits_keeps_the_delete(world):
+    wt = world.wt("stray_registered")
+    src = seeded(world.base, "nest_src_registered", {"n.txt": "n\n"})
+    nested = wt / ".claude" / "scratch" / "job" / "nested"
+    git(src, "worktree", "add", "-q", "-b", "nested_work", str(nested))
+    commit_file(nested, "only.txt", "only in the nested worktree\n")
+    got, reasons = world.retired(wt)
+    assert not got and "linked worktree" in said(reasons), reasons
+
+
+def test_a_pointer_to_a_missing_admin_directory_keeps_the_delete(world, tmp_path):
+    wt = world.wt("stray_missing")
+    folder = wt / ".claude" / "scratch" / "job" / "gone"
+    write(folder, "x.txt")
+    write(folder, ".git", "gitdir: %s\n" % (tmp_path / "no_such" / ".git" / "worktrees" / "gone").as_posix())
+    got, reasons = world.retired(wt)
+    assert not got and "linked worktree" in said(reasons), reasons
+
+
+def test_a_stray_pointer_folder_outside_scratch_is_judged_by_its_files_in_an_orphan(world):
+    other = world.wt("stray_other")
+
+    def plant(path):
+        write(path, "stray/a.txt", "a\n")
+        write(path, "stray/.git", pointer_to(other))
+    got, reasons = world.retired(world.orphan("o_stray_ok", edit=plant))
+    assert got, reasons
+
+    def plant_unsaved(path):
+        plant(path)
+        write(path, "stray/notes.md", "unsaved\n")
+    got, reasons = world.retired(world.orphan("o_stray_notes", edit=plant_unsaved))
+    assert not got and "stray/notes.md" in said(reasons), reasons
+
+
+# --- A worktree this session created judges a nested repository inside it like any worktree does --------------------------
+# Ownership of the outer worktree proves nothing about a repository nested in it: its commits are held by no store the
+# worktree's own check reads, and a declared submodule is judged by the submodule checks that already run.
+def test_an_owned_worktree_keeps_an_untracked_nested_clone_with_an_unpushed_commit(world, clones):
+    wt = world.wt("own_nested_bad")
+    shutil.copytree(clones["ahead"], wt / "vendor_clone")
+    got, reasons = world.retired(wt, own=True)
+    assert not got and "vendor_clone" in said(reasons), reasons
+    assert not world.retired(wt)[0]
+
+
+def test_an_owned_worktree_keeps_an_untracked_nested_clone_outside_scratch_even_when_clean(world, clones):
+    wt = world.wt("own_nested_clean_outside")
+    shutil.copytree(clones["clean"], wt / "vendor_clone")
+    own_got, own_reasons = world.retired(wt, own=True)
+    assert not own_got and "vendor_clone" in said(own_reasons), own_reasons
+    assert not world.retired(wt)[0]  # the verdict the rule gives a worktree this session did not create
+
+
+def test_an_owned_worktree_keeps_a_scratch_clone_with_an_unpushed_commit(world, clones):
+    wt = world.wt("own_scratch_bad")
+    shutil.copytree(clones["ahead"], wt / ".claude/scratch/job/pubcopy")
+    got, reasons = world.retired(wt, own=True)
+    assert not got and "pubcopy" in said(reasons) and "no remote branch" in said(reasons), reasons
+
+
+def test_an_owned_worktree_with_a_clean_pushed_scratch_clone_retires_like_any_worktree(world, clones):
+    wt = world.wt("own_scratch_ok")
+    shutil.copytree(clones["clean"], wt / ".claude/scratch/job/pubcopy")
+    assert world.retired(wt, own=True)[0]
+    assert world.retired(wt)[0]
+
+
+def test_an_owned_worktree_keeps_a_nested_linked_worktree_with_unpushed_commits(world):
+    wt = world.wt("own_nested_linked")
+    src = seeded(world.base, "nest_src_own_linked", {"n.txt": "n\n"})
+    nested = wt / ".claude" / "scratch" / "job" / "nested"
+    git(src, "worktree", "add", "-q", "-b", "nested_own", str(nested))
+    commit_file(nested, "only.txt", "only in the nested worktree\n")
+    got, reasons = world.retired(wt, own=True)
+    assert not got and "linked worktree" in said(reasons), reasons
+
+
+def test_an_owned_worktree_judges_a_stray_pointer_folder_by_its_files(world):
+    other = world.wt("own_stray_other")
+    wt = world.wt("own_stray")
+    stray = wt / "stray"
+    write(stray, "a.txt", "a\n")
+    write(stray, ".git", pointer_to(other))
+    git(wt, "hash-object", "-w", "stray/a.txt")
+    assert world.retired(wt, own=True)[0]
+    write(stray, "notes.md", "bytes no blob holds\n")
+    got, reasons = world.retired(wt, own=True)
+    assert not got and "stray/notes.md" in said(reasons), reasons
+
+
+def test_an_owned_worktree_judges_a_dirty_submodule_by_its_own_checks(world):
+    wt = world.wt("own_sub")
+    git(wt, *SUB, "submodule", "update", "--init", "-q", "Sub")
+    write(wt / "Sub", "kept.txt", "stored bytes\n")
+    git(wt / "Sub", "hash-object", "-w", "kept.txt")
+    got, reasons = world.retired(wt, own=True)
+    assert got, reasons
+    write(wt / "Sub", "unsaved.txt", "bytes no blob holds\n")
+    got, reasons = world.retired(wt, own=True)
+    assert not got and "unsaved.txt" in said(reasons), reasons
+
+
+def test_an_owned_worktree_with_only_ignored_caches_and_pushed_work_retires(world):
+    wt = world.wt("own_caches")
+    write(wt, ".godot/imported/c.ctex", "cache\n")
+    write(wt, ".claude/scratch/job/x.out", "x\n")
+    write(wt, "logs/run.txt", "log\n")
+    assert world.retired(wt, own=True)[0]
+
+
 # --- Ownership of a backgrounded add: the one read that is git's ---------------------------------------------------------
 def test_a_worktree_the_session_added_is_owned_only_when_git_says_it_is_a_linked_worktree(world, tmp_path):
     """`session_created_worktree` reads `rev-parse --show-toplevel --absolute-git-dir --git-common-dir`: a linked
