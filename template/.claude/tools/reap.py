@@ -59,10 +59,13 @@ beside the whole transcript. The tool reads no transcript for it, no stop verb, 
                             job's own in-progress output and refuses.
                 queued      nothing the job runs is in flight: no model client (claude, codex, opencode,
                             ollama), `*_sidecar.sh` launcher or dispatch shim in its tree, and no live process
-                            outside it carrying its job id (REAP_JOB_ID, or a sidecar's SIDECAR_LAUNCH_ID, set
-                            by its launcher at spawn, so detached members count). A target with no job id
-                            refuses. Stopping it loses no paid or model work, so an owned job waiting its turn
-                            stops on this.
+                            outside it carrying all of the job identities the target carries (REAP_JOB_ID,
+                            a sidecar's SIDECAR_LAUNCH_ID, set by its launcher at spawn, so detached
+                            members count). A process inside a seat launch (its SIDECAR_SEAT_LAUNCH_ID names
+                            its launch) shares that identity with every sibling shell of the same seat, the
+                            calling shell included; ancestry decides: a sibling of the target's launch is not
+                            the target's detached work. A target with no job id refuses. Stopping it loses no
+                            paid or model work, so an owned job waiting its turn stops on this.
   dispatch    a DISPATCH SERVER carries SIDECAR_LAUNCH_ID=X and is a claude-code-proxy executable, a
   servers     text_only_shim.py python process, or the nohup wrapper of either. A sidecar launch starts
               them detached and stops them in an exit trap, which a TerminateProcess never runs.
@@ -178,6 +181,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / ".claude" / "hooks"))
 import _msys  # noqa: E402
 import _hook_state  # noqa: E402
+import _win_processes  # noqa: E402
 from _win_path import drive_path, native_path  # noqa: E402
 
 LEDGER = REPO / ".claude" / "logs" / "reap_ledger.jsonl"
@@ -314,90 +318,12 @@ def process_table(timeout=60):
 
 
 def _win32_table():
-    """process_table's Windows reader: a Toolhelp snapshot for pid, parent and image, then each process's own
-    times and command line (its PEB). About 0.06 s for the whole table, where Get-CimInstance spawns a
-    PowerShell and takes 1 s or more, and every launch and kill check reads the table. A process this user
-    cannot open (system, protected) keeps an empty `cmd`, `start` and None `cpu`; no launcher, seat or
-    harness-owned process is one. {} when unreadable, so the caller falls back to CIM."""
-    if ctypes is None or ctypes.sizeof(ctypes.c_void_p) != 8:
-        return {}
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    ntdll = ctypes.WinDLL("ntdll")
-
-    class Entry(ctypes.Structure):
-        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("pid", wintypes.DWORD),
-                    ("heap", ctypes.c_void_p), ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
-                    ("ppid", wintypes.DWORD), ("pri", wintypes.LONG), ("flags", wintypes.DWORD),
-                    ("exe", ctypes.c_wchar * 260)]
-
-    class Basic(ctypes.Structure):
-        _fields_ = [("ExitStatus", ctypes.c_void_p), ("Peb", ctypes.c_void_p), ("Affinity", ctypes.c_void_p),
-                    ("Base", ctypes.c_void_p), ("Pid", ctypes.c_void_p), ("Parent", ctypes.c_void_p)]
-
-    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    k32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
-    k32.Process32FirstW.argtypes = k32.Process32NextW.argtypes = (wintypes.HANDLE, ctypes.POINTER(Entry))
-    k32.OpenProcess.restype = wintypes.HANDLE
-    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-    k32.ReadProcessMemory.argtypes = (wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
-                                      ctypes.POINTER(ctypes.c_size_t))
-    k32.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
-    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
-    ntdll.NtQueryInformationProcess.argtypes = (wintypes.HANDLE, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong,
-                                                ctypes.POINTER(ctypes.c_ulong))
-    snap = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
-    if not snap or snap == ctypes.c_void_p(-1).value:
-        return {}
-    listed = []
+    """process_table's Windows reader (`hooks/_win_processes.py`); {} when unreadable, so the caller falls back
+    to CIM."""
     try:
-        entry = Entry()
-        entry.dwSize = ctypes.sizeof(Entry)
-        more = k32.Process32FirstW(snap, ctypes.byref(entry))
-        while more:
-            listed.append((entry.pid, entry.ppid, entry.exe))
-            more = k32.Process32NextW(snap, ctypes.byref(entry))
-    finally:
-        k32.CloseHandle(snap)
-
-    def ticks(ft):
-        return (ft.dwHighDateTime << 32) | ft.dwLowDateTime
-
-    out = {}
-    for pid, ppid, name in listed:
-        cmd, start, cpu = "", "", None
-        # QUERY_LIMITED_INFORMATION alone still yields the times; QUERY_INFORMATION | VM_READ adds the PEB.
-        handle = k32.OpenProcess(0x1000 | 0x0400 | 0x0010, False, pid) or k32.OpenProcess(0x1000, False, pid)
-        if handle:
-            try:
-                created, _exit, kernel, user = (wintypes.FILETIME() for _ in range(4))
-                if k32.GetProcessTimes(handle, *(ctypes.byref(t) for t in (created, _exit, kernel, user))):
-                    start = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ticks(created) / 1e7 - 11644473600))
-                    cpu = int((ticks(kernel) + ticks(user)) / 10000000)
-                cmd = _peb_command_line(k32, ntdll, handle, Basic)
-            finally:
-                k32.CloseHandle(handle)
-        out[pid] = {"pid": pid, "ppid": ppid, "name": name, "cmd": cmd, "start": start, "cpu": cpu}
-    return out
-
-
-def _peb_command_line(k32, ntdll, handle, basic):
-    """The command line in an opened process's PEB (RTL_USER_PROCESS_PARAMETERS.CommandLine, offset 0x70), or ''."""
-    def read(addr, size):
-        buf = ctypes.create_string_buffer(size)
-        got = ctypes.c_size_t()
-        if not addr or not k32.ReadProcessMemory(handle, ctypes.c_void_p(addr), buf, size, ctypes.byref(got)):
-            return b""
-        return buf.raw[:got.value]
-
-    info = basic()
-    if ntdll.NtQueryInformationProcess(handle, 0, ctypes.byref(info), ctypes.sizeof(info), None) != 0:
-        return ""
-    peb = read(info.Peb, 0x28)
-    params = read(int.from_bytes(peb[0x20:0x28], "little"), 0x80) if len(peb) == 0x28 else b""
-    if len(params) < 0x80:
-        return ""
-    length = int.from_bytes(params[0x70:0x72], "little")
-    return read(int.from_bytes(params[0x78:0x80], "little"), length).decode("utf-16-le", "replace")
+        return _win_processes.table()
+    except OSError:
+        return {}
 
 
 def _cim_table(timeout=60):
@@ -410,7 +336,7 @@ def _cim_table(timeout=60):
     for exe in ("pwsh", "powershell"):
         try:
             r = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", ps],
-                               capture_output=True, text=True, errors="replace", timeout=timeout)
+                               capture_output=True, text=True, errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
         except Exception:
             continue
         if r.returncode != 0 or not (r.stdout or "").strip():
@@ -450,7 +376,7 @@ def resolve_pid(pid, table):
     if pid in table:
         return pid
     try:
-        r = subprocess.run([_msys.tool("ps"), "-W"], capture_output=True, text=True, timeout=15)
+        r = subprocess.run([_msys.tool("ps"), "-W"], capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
         mapped = winpid_from_ps(r.stdout, pid) if r.returncode == 0 else None
     except Exception:
         mapped = None
@@ -480,6 +406,9 @@ def links_unknown(table):
     failed, cannot rule out a missing MSYS edge, so a route whose verdict that edge could change takes its
     refusal. A parsed view with no edge is an answer."""
     return getattr(_linked(table), "links", None) is not True
+
+
+_starts_after = _win_processes.starts_after
 
 
 def _windows_chain(table, row):
@@ -663,7 +592,7 @@ def ps_text():
     if _RUN is not None and "ps" in _RUN:
         return _RUN["ps"]
     try:
-        r = subprocess.run([_msys.tool("ps"), "-W"], capture_output=True, text=True, timeout=15)
+        r = subprocess.run([_msys.tool("ps"), "-W"], capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
         text = r.stdout if r.returncode == 0 else None
     except Exception:
         text = None
@@ -824,7 +753,7 @@ def _msys_environ_read(pid):
         # `cat`, not `tr '\\0' '\\n'`: the quotes and backslashes do not survive CreateProcess's
         # re-quoting (the shell receives them mangled and the read fails empty). NULs pass through
         # a binary pipe unharmed, and the caller only does a substring search.
-        r = subprocess.run([shell, "-c", "/usr/bin/cat /proc/%d/environ" % msys], capture_output=True, timeout=15)
+        r = subprocess.run([shell, "-c", "/usr/bin/cat /proc/%d/environ" % msys], capture_output=True, timeout=15, stdin=subprocess.DEVNULL)
     except Exception:
         return b""
     return r.stdout if r.returncode == 0 else b""
@@ -1278,10 +1207,12 @@ def orphan_evidence(table, pid):
     dead, _blocker = leftover_check(table, pid, (_RUN or {}).get("sid"))
     if dead:
         return True, dead
-    ppid = row.get("ppid")
-    if isinstance(ppid, int) and ppid in table:
-        return False, "parent %d is alive (%s)" % (ppid, (table[ppid].get("cmd") or "")[:60])
-    return True, "parent %s is gone" % ppid
+    # Both parents decide: an MSYS exec leaves the Windows parent gone while `ps -W` still names the live shell
+    # that started it, and `parents` is the one reader that validates each by start time.
+    live = parents(table, row)
+    if live:
+        return False, "parent %d is alive (%s)" % (live[0], (table[live[0]].get("cmd") or "")[:60])
+    return True, "parent %s is gone" % row.get("ppid")
 
 
 def _standing_stall(journal):
@@ -1367,8 +1298,14 @@ def justification(args, table, pid, targets):
 
 def queued_evidence(table, pid):
     """(ok, evidence) for `--reason queued`: nothing the job runs is in flight, its detached members included.
-    Those are found by the job id its launcher set at spawn, so a target carrying none refuses: its detached
-    work cannot be seen."""
+    A live process outside the tree belongs to the target's detached job only when it carries every job
+    identity the target carries (REAP_JOB_ID, SIDECAR_LAUNCH_ID); a seat launch gives every process of the
+    session the same launch id, so a target inside one (its seat tag names its launch and it is no launcher,
+    server or seat itself) also excludes the launch's own kin and infrastructure: its seat, launcher and
+    dispatch servers, ancestors of the target, processes sharing an ancestor above it, and processes under
+    another carrier of those identities outside its subtree. A member that detached and lost its parent
+    chain keeps the identities and still counts. A target carrying no job id refuses: its detached work
+    cannot be seen."""
     tree = [pid] + descendants(table, pid)
     busy = [k for k in tree if IN_FLIGHT_RE.search("%s %s" % (table[k].get("name") or "", table[k].get("cmd") or ""))]
     if busy:
@@ -1379,13 +1316,34 @@ def queued_evidence(table, pid):
     if not ids:
         return False, ("it carries no job id (%s), so work it detached cannot be seen"
                        % ", ".join(k.decode().rstrip("=") for k in JOB_ID_KEYS))
+
+    def carries_identity(k):
+        env = _environ(k)
+        return all(_env_value(env, key) == value for key, value in ids)
+
+    launch = _env_value(block, LAUNCH_ENV)
+    inside_launch = bool(launch and _env_value(block, SEAT_ENV) == launch and not (
+        is_launcher(table[pid]) or is_server_image(table[pid]) or host_kind(table, pid) == "seat"))
+    if inside_launch:
+        own = set(tree) | _reach(table, pid)
+        above = set(ancestors(table, pid))
+
+        def launch_kin(k):
+            chain = list(ancestors(table, k))
+            if k in own or pid in chain:
+                return False
+            if (k in above or above.intersection(chain) or host_kind(table, k) == "seat"
+                    or is_launcher(table[k]) or is_server_image(table[k])):
+                return True
+            return any(at not in own and carries_identity(at) for at in chain)
+
     since = table[pid].get("start") or ""
     members = [k for k, row in table.items() if k not in tree and (row.get("start") or "") >= since
-               and any(_env_value(_environ(k), key) == value for key, value in ids)]
+               and carries_identity(k) and not (inside_launch and launch_kin(k))]
     if members:
         return False, ("its detached work is live (%s: %s); wait for it to end"
                        % (", ".join(map(str, members)), (table[members[0]].get("cmd") or "")[:60]))
-    return True, "nothing in flight: no model client or launcher in its tree, and no live process carries its job id"
+    return True, "nothing in flight: no model client or launcher in its tree, and no live process carries its job identity"
 
 
 # ----------------------------------------------------------------- act + record
@@ -1393,14 +1351,12 @@ def taskkill(pid):
     """Kill the one process `pid`. Never `/T`: it walks the OS parent pids, which Windows reuses, so it can stop a
     stranger; a tree goes member by member through `kill_subtree_sparing_infra`. Success is the target gone."""
     try:
-        r = subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, text=True, timeout=30)
+        r = subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
         if r.returncode == 0:
             return True
-        listing = subprocess.run(["tasklist", "/FI", "PID eq %d" % int(pid), "/FO", "CSV", "/NH"],
-                                 capture_output=True, text=True, timeout=30)
+        return all(listed != int(pid) for listed, _ppid, _name in _win_processes.listing())
     except Exception:
         return False
-    return listing.returncode == 0 and '"%d"' % int(pid) not in (listing.stdout or "")
 
 
 def kill_subtree_sparing_infra(table, root, never_pids):
@@ -1710,12 +1666,6 @@ def cpu_samples(pids, seconds, reader=None, sleep=None):
         else:
             out[pid] = (after, max(0.0, (after - before) / window * 100.0))
     return out
-
-
-def _starts_after(parent, child):
-    """True when `parent` started after `child`: the pid was reused, so it did not launch it."""
-    p, c = (parent or {}).get("start") or "", (child or {}).get("start") or ""
-    return bool(p and c and p > c)
 
 
 def ancestry_chain(table, pid, depth=REPORT_DEPTH):
@@ -2072,7 +2022,9 @@ def end_seat_main(argv, env=None):
     def kept(row):  # shared infra, a dispatch server, or a nested launch (its own job, ended by its own launcher)
         return bool(never_reason(row, table)) or is_server_image(row) or is_launcher(row)
 
-    for root in sorted(p for p in seat if table[p].get("ppid") not in seat):
+    roots = [p for p in seat if table[p].get("ppid") not in seat
+             or _starts_after(table[table[p]["ppid"]], table[p])]  # a reused number is no parent
+    for root in sorted(roots):
         if kept(table[root]) or own_job(root):
             spared.append(root)
             continue

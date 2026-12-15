@@ -19,8 +19,9 @@ The floors follow the job, never a field the dispatcher fills in. `--brief <file
 (read from the launcher's own `-f`/`-G`) lets `classify_job` read the brief's declared operations:
 
     light   `--builtins` (the launcher's resolved built-ins) holds no Bash or PowerShell, so no test
-            tree can start, whatever the kind; or kind author/reviewer/lens/scout and the brief names
-            no Playwright, vitest, npm/npx or tsc command: commit 6.5 GiB, physical 3.25 GiB free
+            tree can start, whatever the kind; or kind author/reviewer/lens/scout and the brief matches
+            none of the project's `heavy_operations` (`adaptation.json` regexes; a project with no list
+            keeps every job heavy): commit 6.5 GiB, physical 3.25 GiB free
     heavy   everything else, including a missing, unreadable or empty brief and any other shape:
             commit 12 GiB, physical 6 GiB free (the floors before classes existed)
 
@@ -34,7 +35,9 @@ Basis (a floor is its class's peak plus a 1 GiB margin, the margin the old floor
   no-test author or review job above 2.25 GiB private bytes reverses the light floor.
 - commit floor is twice the physical floor in both classes. No commit charge was measured per class:
   the old 12 / 6 ratio is kept, so a measured commit peak per class replaces it.
-A brief that points at a file which runs those commands reads as light: the brief text is all the
+The patterns are read from `<root>/.claude/skills/project_subsystems/adaptation.json`, `<root>` being
+`CLAUDE_PROJECT_DIR` else this tool's checkout, so the project that runs the launcher owns its vocabulary.
+A brief that points at a file which runs a heavy operation reads as light: the brief text is all the
 launcher sees. Classes are two because a measured e2e tree lands on the heavy floor.
 
 Environment: LAUNCH_MIN_COMMIT_GIB, LAUNCH_MIN_PHYSICAL_GIB (each replaces that floor for every
@@ -61,9 +64,7 @@ LIGHT = "light"
 CLASS_FLOORS = {HEAVY: (12.0, 6.0), LIGHT: (6.5, 3.25)}
 LIGHT_SHAPES = frozenset({"author", "reviewer", "scout"})
 SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
-HEAVY_OPERATION = re.compile(
-    r"\bnpm\s+(?:run|test|ci|exec|install|i)\b|\bnpx\b|\bplaywright\b"
-    r"|\bvitest\b|\btsc\b", re.IGNORECASE)
+HEAVY_OPERATIONS_KEY = "heavy_operations"
 
 
 class ConfigError(Exception):
@@ -220,14 +221,38 @@ def floors_for(job_class: str) -> Floors:
     return Floors(commit, physical, DEFAULT_POLL_SEC, job_class)
 
 
-def classify_job(brief, shape, builtins=None) -> str:
+def heavy_operations(root=None) -> "list[str]":
+    """The project's authored heavy-operation patterns (`adaptation.json` `heavy_operations`), [] when the
+    file or key is absent or unreadable, or a pattern is not a string. `root` is the project checkout:
+    `CLAUDE_PROJECT_DIR`, else the one holding this tool."""
+    root = root or os.environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    tools = os.path.dirname(os.path.abspath(__file__))
+    try:
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
+        import adaptation
+        got = adaptation.get(os.path.join(root, ".claude"), HEAVY_OPERATIONS_KEY)
+    except Exception:
+        return []
+    return [p for p in got if isinstance(p, str)] if isinstance(got, list) else []
+
+
+def classify_job(brief, shape, builtins=None, root=None) -> str:
     """LIGHT for a job whose resolved built-ins hold no shell (it cannot start a test tree), else only for a
-    brief that declares no heavy operation under a shape that runs none. `builtins` None means unknown."""
+    brief that matches none of the project's heavy operations under a shape that runs none. `builtins` None
+    means unknown; `root` picks the project whose vocabulary decides (`heavy_operations`)."""
     if builtins is not None and not SHELL_TOOLS & {t.strip() for t in str(builtins).split(",")}:
         return LIGHT
     if shape not in LIGHT_SHAPES or not isinstance(brief, str) or not brief.strip():
         return HEAVY
-    return HEAVY if HEAVY_OPERATION.search(brief) else LIGHT
+    patterns = heavy_operations(root)
+    if not patterns:
+        return HEAVY
+    try:
+        return HEAVY if any(re.search(p, brief, re.IGNORECASE) for p in patterns) else LIGHT
+    except re.error:
+        return HEAVY
 
 
 def launch_class_args(argv) -> "list[str]":
@@ -238,13 +263,13 @@ def launch_class_args(argv) -> "list[str]":
     return ["--brief", flags["-f"]] + (["--shape", flags["-G"]] if "-G" in flags else [])
 
 
-def job_class_of(brief_path, shape, builtins=None) -> str:
+def job_class_of(brief_path, shape, builtins=None, root=None) -> str:
     """classify_job over a brief file; an absent or unreadable one is heavy unless the built-ins hold no shell."""
     if not brief_path:
-        return classify_job("", shape, builtins)
+        return classify_job("", shape, builtins, root)
     try:
         with open(brief_path, encoding="utf-8", errors="replace") as fh:
-            return classify_job(fh.read(), shape, builtins)
+            return classify_job(fh.read(), shape, builtins, root)
     except OSError:
         return HEAVY
 
@@ -270,13 +295,15 @@ def _floors_text(floors: Floors) -> str:
 
 
 def top_holders(count: int = 3) -> str:
-    """The processes holding the most committed memory, grouped by name, or "" when unreadable."""
+    """The processes holding the most committed memory, grouped by name, or "" when unreadable. Read through
+    Get-Process, not `hooks/_win_processes.py`: that reader goes through each process's handle, which cannot open
+    the system services that are often the largest holders."""
     import subprocess
     script = ("Get-Process | Group-Object Name | ForEach-Object { '{0}|{1}|{2}' -f $_.Name, $_.Count, "
               "(($_.Group | Measure-Object PagedMemorySize64 -Sum).Sum) }")
     try:
         out = subprocess.run(["powershell.exe", "-NoProfile", "-Command", script], capture_output=True,
-                             text=True, timeout=30).stdout
+                             text=True, timeout=30, stdin=subprocess.DEVNULL).stdout
     except Exception:
         return ""
     rows = []

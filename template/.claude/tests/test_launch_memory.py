@@ -814,37 +814,73 @@ HEAVY_BRIEFS = {
     "npx": "Run npx tsc -b before you return.",
 }
 
+
+def vocab_root(name, patterns):
+    """A temp project root whose `.claude/skills/project_subsystems/adaptation.json` carries `patterns`, so
+    each case below proves the vocabulary is authored data and never a constant in the tool."""
+    root = Path(tempfile.mkdtemp(prefix="lm_vocab_%s_" % name))
+    skill = root / ".claude" / "skills" / "project_subsystems"
+    skill.mkdir(parents=True)
+    (skill / "adaptation.json").write_text(json.dumps({"heavy_operations": patterns}), encoding="utf-8", newline="\n")
+    return root
+
+
+VOCAB_ROOT = vocab_root("planted", [r"\bplaywright\b", r"\bnpx\b"])
+GODOT_ROOT = vocab_root("godot", [r"\bgodot\b"])
+ABSENT_ROOT = Path(tempfile.mkdtemp(prefix="lm_vocab_absent_"))  # the template shape: no adaptation.json
+BAD_PATTERN_ROOT = vocab_root("bad", ["("])
+
 if mod is None or not hasattr(mod, "classify_job"):
     for name in ("light brief classifies light", "each declared heavy operation classifies heavy",
                  "unknown shape, empty and missing brief classify heavy", "light floors are below heavy floors"):
         bad(name, "launch_memory.classify_job is missing")
 else:
-    if mod.classify_job(LIGHT_BRIEF, "author") == "light" and mod.classify_job(LIGHT_BRIEF, "reviewer") == "light":
+    if (mod.classify_job(LIGHT_BRIEF, "author", root=VOCAB_ROOT) == "light"
+            and mod.classify_job(LIGHT_BRIEF, "reviewer", root=VOCAB_ROOT) == "light"):
         ok("a brief that runs no browser or test runner classifies light for author and reviewer")
     else:
-        bad("light brief classifies light", repr((mod.classify_job(LIGHT_BRIEF, "author"),
-                                                  mod.classify_job(LIGHT_BRIEF, "reviewer"))))
-    wrong = {n: mod.classify_job(t, "author") for n, t in HEAVY_BRIEFS.items()
-             if mod.classify_job(t, "author") != "heavy"}
+        bad("light brief classifies light", repr((mod.classify_job(LIGHT_BRIEF, "author", root=VOCAB_ROOT),
+                                                  mod.classify_job(LIGHT_BRIEF, "reviewer", root=VOCAB_ROOT))))
+    wrong = {n: mod.classify_job(t, "author", root=VOCAB_ROOT)
+             for n, t in (("playwright", HEAVY_BRIEFS["playwright"]), ("npx", HEAVY_BRIEFS["npx"]))
+             if mod.classify_job(t, "author", root=VOCAB_ROOT) != "heavy"}
     if not wrong:
-        ok("each declared heavy operation (playwright, vitest, npm, npx) classifies heavy")
+        ok("a brief matching a planted heavy operation classifies heavy")
     else:
-        bad("each declared heavy operation classifies heavy", repr(wrong))
-    odd = [mod.classify_job(LIGHT_BRIEF, "bench-score"), mod.classify_job(LIGHT_BRIEF, "arm"),
-           mod.classify_job(LIGHT_BRIEF, ""), mod.classify_job(LIGHT_BRIEF, None),
-           mod.classify_job("", "author"), mod.classify_job(None, "author")]
+        bad("a planted heavy operation classifies heavy", repr(wrong))
+    unmatched = {n: mod.classify_job(t, "author", root=VOCAB_ROOT)
+                 for n, t in HEAVY_BRIEFS.items() if n not in ("playwright", "npx")}
+    if set(unmatched.values()) == {"light"}:
+        ok("the planted list decides: npm and vitest, which it does not name, classify light")
+    else:
+        bad("the planted list decides", repr(unmatched))
+    odd = [mod.classify_job(LIGHT_BRIEF, "bench-score", root=VOCAB_ROOT),
+           mod.classify_job(LIGHT_BRIEF, "arm", root=VOCAB_ROOT),
+           mod.classify_job(LIGHT_BRIEF, "", root=VOCAB_ROOT), mod.classify_job(LIGHT_BRIEF, None, root=VOCAB_ROOT),
+           mod.classify_job("", "author", root=VOCAB_ROOT), mod.classify_job(None, "author", root=VOCAB_ROOT)]
     if odd == ["heavy"] * 6:
         ok("a kind outside author/reviewer/lens/scout, an empty shape and an empty or missing brief classify heavy")
     else:
         bad("unknown shape, empty and missing brief classify heavy", repr(odd))
+    authored = [mod.classify_job("Run godot --headless", "author", root=GODOT_ROOT),
+                mod.classify_job(LIGHT_BRIEF, "author", root=GODOT_ROOT),
+                mod.classify_job(LIGHT_BRIEF, "author", root=ABSENT_ROOT),
+                mod.classify_job(LIGHT_BRIEF, "author", root=BAD_PATTERN_ROOT)]
+    if authored == ["heavy", "light", "heavy", "heavy"]:
+        ok("the vocabulary is the project's authored list: another project's pattern decides, and no list or a "
+           "bad pattern keeps every job heavy")
+    else:
+        bad("authored vocabulary", repr(authored))
     # A job whose resolved built-ins hold no shell cannot start a test tree, whatever its kind
     # (a read-only bench-score judge driver); a shell keeps the brief rule; unknown built-ins keep it too.
     try:
-        shell_free = [mod.classify_job(LIGHT_BRIEF, "bench-score", builtins="Read,Grep,Glob,Workflow"),
-                      mod.classify_job("", "arm", builtins="Read,Write")]
-        shelled = [mod.classify_job(LIGHT_BRIEF, "bench-score", builtins="Read,Bash,Workflow"),
-                   mod.classify_job(HEAVY_BRIEFS["playwright"], "author", builtins="Read,PowerShell"),
-                   mod.classify_job(LIGHT_BRIEF, "bench-score", builtins=None)]
+        shell_free = [mod.classify_job(LIGHT_BRIEF, "bench-score", builtins="Read,Grep,Glob,Workflow",
+                                       root=VOCAB_ROOT),
+                      mod.classify_job("", "arm", builtins="Read,Write", root=VOCAB_ROOT)]
+        shelled = [mod.classify_job(LIGHT_BRIEF, "bench-score", builtins="Read,Bash,Workflow", root=VOCAB_ROOT),
+                   mod.classify_job(HEAVY_BRIEFS["playwright"], "author", builtins="Read,PowerShell",
+                                    root=VOCAB_ROOT),
+                   mod.classify_job(LIGHT_BRIEF, "bench-score", builtins=None, root=VOCAB_ROOT)]
     except TypeError as exc:
         shell_free, shelled = repr(exc), None
     if shell_free == ["light", "light"] and shelled == ["heavy", "heavy", "heavy"]:
@@ -921,10 +957,11 @@ class_tmp = Path(tempfile.mkdtemp(prefix="lm_class_"))
 (class_tmp / "plant").mkdir()
 (class_tmp / "plant" / "sitecustomize.py").write_text(PLANT_SITE, encoding="utf-8", newline="\n")
 (class_tmp / "light.md").write_text(LIGHT_BRIEF, encoding="utf-8", newline="\n")
-(class_tmp / "heavy.md").write_text(HEAVY_BRIEFS["deploy script"], encoding="utf-8", newline="\n")
+(class_tmp / "heavy.md").write_text(HEAVY_BRIEFS["playwright"], encoding="utf-8", newline="\n")
 (class_tmp / "reading.txt").write_text("8 4", encoding="utf-8")
 plant_env = {"PYTHONPATH": os.pathsep.join(([os.environ['HARNESS_READ_RECORDER']] if os.environ.get('HARNESS_READ_LOG') and os.environ.get('HARNESS_READ_RECORDER') else []) + [str(class_tmp / "plant")]),
-             "PROOF_MEMORY_FILE": str(class_tmp / "reading.txt")}
+             "PROOF_MEMORY_FILE": str(class_tmp / "reading.txt"),
+             "CLAUDE_PROJECT_DIR": str(VOCAB_ROOT)}
 cases = [("light author brief", ["--brief", str(class_tmp / "light.md"), "--shape", "author"], 0),
          ("heavy author brief", ["--brief", str(class_tmp / "heavy.md"), "--shape", "author"], 3),
          ("no brief", [], 3),
@@ -940,6 +977,14 @@ if "floors commit 12.00 GiB, physical 6.00 GiB" in proc.stderr:
     ok("the heavy REFUSED line names today's 12 / 6 GiB floors")
 else:
     bad("heavy REFUSED line", proc.stderr[-300:])
+# A project that ships no vocabulary keeps every job heavy: at 8/4 GiB the light brief is refused at the
+# heavy floors, never held waiting for 12/6 (the publish that reverted the first move).
+no_vocab_env = dict(plant_env, CLAUDE_PROJECT_DIR=str(ABSENT_ROOT))
+proc = cli(["check", "--label", "class-cli", "--brief", str(class_tmp / "light.md"), "--shape", "author"], no_vocab_env)
+if proc.returncode == 3 and "floors commit 12.00 GiB, physical 6.00 GiB" in proc.stderr:
+    ok("a project with no authored vocabulary refuses at the heavy floor at once")
+else:
+    bad("no authored vocabulary", "rc=%r err=%r" % (proc.returncode, proc.stderr[-300:]))
 (class_tmp / "reading.txt").write_text("2 1", encoding="utf-8")
 proc = cli(["check", "--label", "class-cli", "--brief", str(class_tmp / "light.md"), "--shape", "author"], plant_env)
 if proc.returncode == 3 and "(light job)" in proc.stderr:

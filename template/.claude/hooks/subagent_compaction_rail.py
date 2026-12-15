@@ -1,12 +1,14 @@
 """Compaction rail for native Workflow subagents, and the parent's compaction-state clear.
 
 PreCompact: print the shared rail (`_compaction_rail.rail_text`, route `subagent`) for a subagent.
-`_hook_state.is_subagent_payload` also handles older PreCompact payloads without `agent_id`.
+`_hook_state.is_subagent_payload` also handles older PreCompact payloads without `agent_id`. That
+judgment is recorded on the session (`mark_subagent_precompact`), and a parent's PreCompact drops it
+(`mark_parent_precompact`), so the SessionStart(compact) hooks know the compaction is the subagent's.
 
 SessionStart(compact): a non-empty `agent_id` gets the resume line without touching parent state.
 The client sends it on Workflow subagent starts, but not on parent starts (session b9a508a5,
-`logs/compaction_hooks.jsonl`, 2026-11-24). If a client omits it on a subagent start, the hook
-cannot tell it from a parent start and takes the parent path.
+`logs/compaction_hooks.jsonl`, 2026-11-24). An older Workflow agent sends none; a fresh PreCompact
+mark (`subagent_precompact`) is the fact that tells its start from a parent start's.
 
 On the parent path, clear the skill and ladder markers and stamp the clear. PreCompact is too early:
 the old context can keep working for up to 99 minutes. On the measured parent compactions the client
@@ -30,7 +32,8 @@ import os
 import sys
 
 from _compaction_rail import SUBAGENT_RESUME, rail_text, selected_rail
-from _hook_state import clear_compaction_keys, is_subagent_payload, skill_in_context
+from _hook_state import (clear_compaction_keys, is_subagent_payload, mark_parent_precompact,
+                         mark_subagent_precompact, skill_in_context, subagent_precompact)
 
 
 def main() -> int:
@@ -39,10 +42,14 @@ def main() -> int:
     session_id = payload.get("session_id")
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if payload.get("hook_event_name") == "PreCompact":
-        if not sidecar and is_subagent_payload(payload):
-            print(rail_text(selected_rail(os.environ), "subagent"))
+        if not sidecar:
+            if is_subagent_payload(payload):
+                mark_subagent_precompact(session_id)
+                print(rail_text(selected_rail(os.environ), "subagent"))
+            else:
+                mark_parent_precompact(session_id)
     elif payload.get("source") == "compact":
-        if str(payload.get("agent_id") or "").strip():
+        if str(payload.get("agent_id") or "").strip() or subagent_precompact(session_id):
             if not sidecar:
                 print(SUBAGENT_RESUME)
         else:

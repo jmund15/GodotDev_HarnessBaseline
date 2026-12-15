@@ -1194,7 +1194,8 @@ def pending_report(session_dir, with_sidecar=True):
     return d['remaining'], d['ambiguous'], d['unmatched']
 
 
-def pending_detail(session_dir, with_sidecar=True, diagnostics=None, sidecar=None, priced=True):
+def pending_detail(session_dir, with_sidecar=True, diagnostics=None, sidecar=None, priced=True,
+                   inventories=None):
     """{remaining, ambiguous, unmatched, sampled_out, rows, sidecar} for this session's unarchived dispatches.
 
     Verdict keys are `run_id:label`, matched first. A bare `label` key resolves a pair only
@@ -1210,6 +1211,7 @@ def pending_detail(session_dir, with_sidecar=True, diagnostics=None, sidecar=Non
     unknown rather than clean. The result's `sidecar` is every attributed record; a caller that already
     collected them passes the rows as the `sidecar` argument and they are not read again. `priced=False`
     reads the records without repricing them: debt needs each row's run and label, never its cost.
+    `inventories` passes one inventory index through to the sidecar collect (`collect_session_sidecar`).
     """
     rows, run_ids, session_labels = _session_candidate_rows(session_dir)
     candidates = [(c['run'], c['label']) for c in rows]
@@ -1217,9 +1219,13 @@ def pending_detail(session_dir, with_sidecar=True, diagnostics=None, sidecar=Non
     sidecar_all, sidecar_debt, sidecar_error = [], [], None
     if with_sidecar:
         try:
-            sidecar_all = (sidecar if sidecar is not None
-                           else collect_session_sidecar(session_dir, diagnostics) if priced
-                           else collect_session_sidecar(session_dir, diagnostics, priced=False))
+            if sidecar is not None:
+                sidecar_all = sidecar
+            elif priced:
+                sidecar_all = collect_session_sidecar(session_dir, diagnostics, inventories=inventories)
+            else:
+                sidecar_all = collect_session_sidecar(session_dir, diagnostics, priced=False,
+                                                      inventories=inventories)
             archived, ignored = load_record_ledger(diagnostics)
             sidecar_debt = [r for r in sidecar_all
                             if r.get('run') not in ignored and not r.get('instrument')
@@ -1352,12 +1358,19 @@ def _is_review_seat(row):
     return row.get('workflow') in REVIEW_WORKFLOWS and row.get('phase') not in REVIEW_STAGE_PHASES
 
 
-def _same_file(a, b):
-    """True when two path spellings name one file (separators, case and relative roots differ on Windows)."""
+def _file_key(path):
+    """The one spelling of the file `path` names (separators, case and relative roots differ on Windows), or
+    None when it cannot name one."""
     try:
-        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+        return os.path.normcase(os.path.realpath(path))
     except (OSError, ValueError, TypeError):
-        return False
+        return None
+
+
+def _same_file(a, b):
+    """True when two path spellings name one file."""
+    key = _file_key(a)
+    return key is not None and key == _file_key(b)
 
 
 PENDING_LIST_CAP = 10
@@ -2177,12 +2190,13 @@ def collect_sidecar_records(record_dir, diagnostics=None):
     if not os.path.isdir(record_dir):
         _input_diagnostic(diagnostics, 'sidecar-record-directory', record_dir, 'missing')
         return rows
+    claims = _task_claims()
     for base, _, names in os.walk(record_dir):
         for name in sorted(names):
             if not name.endswith('.record.json'):
                 continue
             path = os.path.join(base, name)
-            row = _sidecar_record_row(path, diagnostics=diagnostics)
+            row = _sidecar_record_row(path, diagnostics=diagnostics, claims=claims)
             if row:
                 rows.append(row)
     return rows
@@ -2577,19 +2591,12 @@ def _session_parent(session):
     return name[:-len('.jsonl')] if name.endswith('.jsonl') else name
 
 
-def _inventory_records(out_dir, parent):
+def _inventory_records(out_dir, parent, index=None):
     """Record paths the launcher's own fan-out inventories in out_dir list for this parent session.
     `sidecar_fanout.py` writes each inventory once at launch, so it is exact evidence even when the
-    jobs file was written by a shell command the transcript never captured."""
-    paths = []
-    for path in sorted(glob.glob(os.path.join(glob.escape(out_dir), 'fanout-*.inventory.json'))):
-        inventory = _read_json_object(path)
-        if not inventory or inventory.get('parentSessionId') != parent:
-            continue
-        for job in inventory.get('jobs') or []:
-            if isinstance(job, dict) and isinstance(job.get('recordPath'), str):
-                paths.append(job['recordPath'])
-    return paths
+    jobs file was written by a shell command the transcript never captured. `index` shares one read
+    per inventory with the rows of the same collect call."""
+    return list(_inventory_data({} if index is None else index, out_dir, parent)[0])
 
 
 def _dispatch_table_launches(parent):
@@ -2614,29 +2621,34 @@ def _native_only_out_dir(out_dir):
     return bool(spec.get('jobs') or spec.get('chains'))
 
 
-def uncaptured_fanout_jobs(session):
+def uncaptured_fanout_jobs(session, inventories=None):
     """Fanout jobs files this session launched that no Write in the transcript captured and
     whose out dir holds neither this session's inventory/dispatch-table records nor a
     native-only hand-off; --pending names them rather than let a smaller sidecar count read
-    as all of the session's work."""
+    as all of the session's work. `inventories` shares the inventory reads with a pending
+    detail read of the same session."""
     transcript = session if str(session).endswith('.jsonl') else str(session) + '.jsonl'
     if not os.path.isfile(transcript):
         return []
+    index = {} if inventories is None else inventories
     jobs_paths = _fanout_jobs_paths(transcript)
     parent = _session_parent(session)
     dt_dirs = {os.path.normcase(os.path.dirname(os.path.abspath(p)))
                for p in _dispatch_table_launches(parent)}
     captured = {path for path, out_dir in jobs_paths.items()
-                if _inventory_records(out_dir, parent)
+                if _inventory_records(out_dir, parent, index)
                 or os.path.normcase(os.path.abspath(out_dir)) in dt_dirs
                 or _native_only_out_dir(out_dir)}
     captured |= {path for path in _launch_scan(transcript)['written'] if path in jobs_paths}
     return sorted(set(jobs_paths) - captured)
 
 
-def _sidecar_record_launches(session):
-    """Exact -R paths proven by this session's dispatch table or assistant tool calls in its transcript."""
+def _sidecar_record_launches(session, inventories=None):
+    """Exact -R paths proven by this session's dispatch table or assistant tool calls in its transcript.
+    `inventories` is the collect call's inventory index, so the launch scan and the rows read each
+    fan-out inventory once."""
     transcript = session if str(session).endswith('.jsonl') else str(session) + '.jsonl'
+    index = {} if inventories is None else inventories
     launches = {}
     parent = _session_parent(session)
     if os.path.isfile(transcript):
@@ -2653,7 +2665,7 @@ def _sidecar_record_launches(session):
                 # included, so it outranks rebuilding `<label>.record.json` from the jobs file.
                 # Several launches can share one out dir, so an inventory record keeps its
                 # earliest launch time: a later launch must not age out an earlier run's record.
-                inventoried = _inventory_records(out_dir, parent)
+                inventoried = _inventory_records(out_dir, parent, index)
                 for path in inventoried:
                     absolute = _resolve_session_path(path, run_cwd)
                     prior = inventory_launches.get(absolute)
@@ -2693,30 +2705,41 @@ def _sidecar_record_launches(session):
     return launches
 
 
-def _inventory_entry(out_dir, parent, path):
+def _inventory_data(index, out_dir, parent):
+    """([record path], {file key: (inventory, job)}) for the fan-out inventories in `out_dir` that name this
+    parent session, read once per `index` (one collect call's cache). `index` is keyed by the normalized out
+    dir and parent, so the launch scan's `_inventory_records` and a row's `_inventory_entry` share one read
+    of each inventory file."""
+    key = (parent, _file_key(out_dir) or out_dir)
+    entry = index.get(key)
+    if entry is None:
+        records, jobs = [], {}
+        for inventory in sorted(glob.glob(os.path.join(glob.escape(out_dir), 'fanout-*.inventory.json'))):
+            data = _read_json_object(inventory)
+            if not data or data.get('parentSessionId') != parent:
+                continue
+            for job in data.get('jobs') or []:
+                if isinstance(job, dict) and isinstance(job.get('recordPath'), str):
+                    records.append(job['recordPath'])
+                    record_key = _file_key(job['recordPath'])
+                    if record_key is not None:
+                        jobs.setdefault(record_key, (data, job))
+        entry = index[key] = (records, jobs)
+    return entry
+
+
+def _inventory_entry(index, out_dir, parent, path):
     """(inventory, job): the fan-out inventory of this parent session that lists `path`, and its `{label,
-    launchId}` job; ({}, {}) when none does."""
-    for inventory in sorted(glob.glob(os.path.join(glob.escape(out_dir), 'fanout-*.inventory.json'))):
-        data = _read_json_object(inventory)
-        if not data or data.get('parentSessionId') != parent:
-            continue
-        for job in data.get('jobs') or []:
-            if isinstance(job, dict) and isinstance(job.get('recordPath'), str) \
-                    and _same_file(job['recordPath'], path):
-                return data, job
-    return {}, {}
+    launchId}` job; ({}, {}) when none does. `index` is one collect call's cache, shared with the launch scan
+    through `_inventory_data`, so an inventory is read once however many rows it lists."""
+    return _inventory_data(index, out_dir, parent)[1].get(_file_key(path), ({}, {}))
 
 
-def _inventory_job(out_dir, parent, path):
-    """The `{label, launchId}` job a fan-out inventory of this parent session lists for `path`, else {}."""
-    return _inventory_entry(out_dir, parent, path)[1]
-
-
-def _mark_probe(row, out_dir, parent, path):
+def _mark_probe(row, inventory):
     """`row` marked `instrument` when the fan-out that launched it declared `probe` (its jobs file's run-level
     flag, which `sidecar_fanout.py` writes on the inventory): a sidecar probe is a benchmark run, as a Workflow
     call declaring `args.probe` is."""
-    if row is not None and _inventory_entry(out_dir, parent, path)[0].get('probe') is True:
+    if inventory.get('probe') is True:
         row['instrument'] = True
     return row
 
@@ -2736,7 +2759,7 @@ def _pid_stamps(path):
     return stamps, launch
 
 
-def _bodyless_sidecar_row(path, launched_at, parent, claims):
+def _bodyless_sidecar_row(path, launched_at, parent, claims, index):
     """The row for a run that ended and left its record empty (stopped through `reap.py`, killed, or a
     launcher that exited before the child reported). It carries what the launch proves: the label and
     launch id from the fan-out inventory of this parent, the stem and the pid file's `launch=` otherwise,
@@ -2746,13 +2769,13 @@ def _bodyless_sidecar_row(path, launched_at, parent, claims):
     stamps, pid_launch = _pid_stamps(path)
     if stamps and launched_at and min(stamps).replace(microsecond=0) < launched_at.replace(microsecond=0):
         return None
-    job = _inventory_job(os.path.dirname(path), parent, path)
+    inventory, job = _inventory_entry(index, os.path.dirname(path), parent, path)
     stem = os.path.basename(path)
     label = str(job.get('label') or (stem[:-len('.record.json')] if stem.endswith('.record.json') else stem))
     launch_id = job.get('launchId') or pid_launch
     first = min(stamps) if stamps else launched_at
     timestamp = first.strftime('%Y-%m-%dT%H:%M:%SZ') if first else '?'
-    return dict(
+    return _mark_probe(dict(
         source='sidecar', label=label, task_id=claims.get(('sidecar', label)),
         run='sidecar-' + str(launch_id) if launch_id else 'sidecar-' + timestamp + '-' + label,
         timestamp=timestamp, run_date=run_date_of(timestamp), workflow='sidecar', phase='', agent_id='',
@@ -2760,16 +2783,19 @@ def _bodyless_sidecar_row(path, launched_at, parent, claims):
         observed_effort=None, state='no-record', transport=None, currency=None,
         record_path=os.path.abspath(path), cost=None, tier_basis='untiered', price_multiplier=1.0,
         cost_usd=None, list_usd=None, cost_basis='', inp=None, out=None, cw=None, cr=None, recs=None,
-        turns=None, tools=None, secs=None, session_id=parent)
+        turns=None, tools=None, secs=None, session_id=parent), inventory)
 
 
-def collect_session_sidecar(session, diagnostics=None, priced=True):
+def collect_session_sidecar(session, diagnostics=None, priced=True, inventories=None):
     """Sidecar rows with exact record evidence launched by this session only. `priced=False` skips
-    repricing each record from its transcript; rows then carry the recorded cost."""
+    repricing each record from its transcript; rows then carry the recorded cost. `inventories` is an
+    optional index shared with a caller that also runs the launch scan, so one collect reads each
+    fan-out inventory once across both the scan and the rows."""
     expected_parent = _session_parent(session)
     claims = _task_claims()
     rows = []
-    for path, launched_at in sorted(_sidecar_record_launches(session).items()):
+    inventories = {} if inventories is None else inventories
+    for path, launched_at in sorted(_sidecar_record_launches(session, inventories).items()):
         # A launcher creates its record empty and fills it at exit, writing `.exit` on every exit path.
         # `watch_records.record_state` is the one ended-or-running ladder (`.exit`, else the launcher pid
         # stamped in `.pid`, else the fan-out's process): a running record is not yet a dispatch; a nonzero
@@ -2784,8 +2810,7 @@ def collect_session_sidecar(session, diagnostics=None, priced=True):
                                   f'exit {code}, record never written')
                 continue
             if present and state in ('DONE', 'DIED'):
-                row = _mark_probe(_bodyless_sidecar_row(path, launched_at, expected_parent, claims),
-                                  os.path.dirname(path), expected_parent, path)
+                row = _bodyless_sidecar_row(path, launched_at, expected_parent, claims, inventories)
                 if row:
                     rows.append(row)
                 continue
@@ -2798,8 +2823,9 @@ def collect_session_sidecar(session, diagnostics=None, priced=True):
         if not row:
             continue
         # The fan-out's inventory holds the effort fields its record lacks (`sidecar_fanout._inventory_job`).
-        row.update(_effort_fields(_inventory_job(os.path.dirname(path), expected_parent, path)))
-        _mark_probe(row, os.path.dirname(path), expected_parent, path)
+        inventory, job = _inventory_entry(inventories, os.path.dirname(path), expected_parent, path)
+        row.update(_effort_fields(job))
+        _mark_probe(row, inventory)
         recorded_at = _iso_instant(row.get('timestamp'))
         if launched_at and (
                 not recorded_at
@@ -4311,7 +4337,9 @@ def main():
             w('Could not locate a session directory with workflow runs.')
             return 1
         pending_diagnostics = []
-        detail = pending_detail(session, diagnostics=pending_diagnostics)
+        pending_inventories = {}
+        detail = pending_detail(session, diagnostics=pending_diagnostics,
+                                inventories=pending_inventories)
         items, ambiguous, unmatched = detail['remaining'], detail['ambiguous'], detail['unmatched']
         unknown = detail['sidecar_error']
         w((f'unrated dispatches: unknown ({len(items)} listed; the sidecar census failed: {unknown})'
@@ -4333,7 +4361,7 @@ def main():
         for key, spelling in misshaped_verdict_keys(session, sidecar_labels):
             w(f'  misshaped verdict key "{key}" -- rates nothing; write it as "{spelling}"')
         w(f'sidecar: {len(sidecar_rows)} exact session record(s) attributed from transcript launches')
-        uncaptured = uncaptured_fanout_jobs(session)
+        uncaptured = uncaptured_fanout_jobs(session, pending_inventories)
         if uncaptured:
             w(f'  {len(uncaptured)} fanout launch(es) used a jobs file no Write captured, so their records '
               f'are unattributed: ' + ', '.join(uncaptured[:5]))

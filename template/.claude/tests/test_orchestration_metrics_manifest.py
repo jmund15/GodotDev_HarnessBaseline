@@ -120,6 +120,12 @@ def archive_worker(module_path, archive, rows, start, results):
 
 def main():
     root = tempfile.mkdtemp(prefix="om_manifest_")
+    os.makedirs(os.path.join(root, "tasks"))
+    os.environ["HARNESS_TASK_RECORD_DIR"] = os.path.join(root, "tasks")
+    os.environ["HARNESS_REVIEW_LEDGER"] = os.path.join(root, "review_ledger.jsonl")
+    om.CANDIDATES_FILE = os.path.join(root, "candidates.json")
+    om.PENDING_VERDICTS = os.path.join(root, "pending_verdicts.json")
+    om.LEGACY_PENDING_VERDICTS = os.path.join(root, "legacy_verdicts.json")
     session = os.path.join(root, "session")
     records = os.path.join(root, "records")
     os.makedirs(records)
@@ -266,7 +272,7 @@ def main():
                   json.dumps(om.collect_sidecar_records(records))))
     # C20: a row claimed by a task record's active_jobs carries that task_id; an unclaimed row reads None;
     # the archive summary prints per-task totals with explicit denominators.
-    tasks_dir = os.path.join(root, "tasks")
+    tasks_dir = os.path.join(root, "claim-tasks")
     os.environ["HARNESS_TASK_RECORD_DIR"] = tasks_dir
     tr_spec = importlib.util.spec_from_file_location("task_record", os.path.join(os.path.dirname(om.__file__), "task_record.py"))
     tr = importlib.util.module_from_spec(tr_spec)
@@ -296,7 +302,7 @@ def main():
                   and "rows_without_task" in totals and "rows_without_cost" in totals
                   and totals["rows_without_task"] == len(joined) + len(side_joined) - 2,
                   json.dumps(totals)))
-    os.environ.pop("HARNESS_TASK_RECORD_DIR", None)
+    os.environ["HARNESS_TASK_RECORD_DIR"] = os.path.join(root, "tasks")
 
     served_manifest = om.build_manifest(
         seed("served", [job("rk-served-ok", "codex", "plan-quota"), job(native_label, "codex", "plan-quota")]),

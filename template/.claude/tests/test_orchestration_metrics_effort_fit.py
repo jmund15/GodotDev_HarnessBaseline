@@ -67,6 +67,9 @@ def run_main(argv):
 def main():
     cases = []
     root = tempfile.mkdtemp(prefix="ommfit_")
+    os.makedirs(os.path.join(root, "tasks"))
+    os.environ["HARNESS_TASK_RECORD_DIR"] = os.path.join(root, "tasks")
+    os.environ["HARNESS_REVIEW_LEDGER"] = os.path.join(root, "review_ledger.jsonl")
     om.PENDING_VERDICTS = os.path.join(root, "orchestration_verdicts.json")
     om.LEGACY_PENDING_VERDICTS = os.path.join(root, "legacy_verdicts.json")
     om.ARCHIVE = os.path.join(root, "orchestration_metrics.jsonl")

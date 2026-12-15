@@ -2233,7 +2233,7 @@ def _ps_pids():
     Cached once per process: each Stop runs this hook as a fresh process, so the one snapshot is that Stop's.
     A long-lived importer must call `_ps_pids.cache_clear()` before each check."""
     try:
-        out = subprocess.run([_msys.tool("ps"), "-e"], capture_output=True, text=True, timeout=10).stdout
+        out = subprocess.run([_msys.tool("ps"), "-e"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     return {int(line.split()[0]) for line in out.splitlines()[1:] if line.split() and line.split()[0].isdigit()}

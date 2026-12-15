@@ -84,6 +84,9 @@ def main():
 
 
 def _run(root):
+    os.makedirs(os.path.join(root, "tasks"), exist_ok=True)
+    os.environ["HARNESS_TASK_RECORD_DIR"] = os.path.join(root, "tasks")
+    os.environ["HARNESS_REVIEW_LEDGER"] = os.path.join(root, "review_ledger.jsonl")
     session = os.path.join(root, "session-id")
     os.makedirs(session)
     transcript = session + ".jsonl"

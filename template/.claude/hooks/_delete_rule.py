@@ -59,7 +59,7 @@ import sys
 import tarfile
 import tempfile
 from collections import Counter
-from fnmatch import fnmatchcase
+from fnmatch import fnmatch
 from pathlib import Path
 
 import _checkout_root
@@ -152,8 +152,19 @@ def holds_only_ignored_output(root: Path, parts: list[str]) -> bool:
         return False
     if first and _git(["check-ignore", "-q", "--", "/".join(parts[:first])], root) is not None:
         return False
-    return _git(["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
-                 "/".join(parts)], root) == ""
+    return _holds_no_git_work(root, parts)
+
+
+def _holds_no_git_work(root: Path, parts: list[str]) -> bool:
+    """True when git sees no tracked and no untracked unignored file at or under `parts`; git failing is False.
+    `parts` may arrive lowercased (the delete guard's do) while git's pathspecs compare case, so git is asked for
+    the disk's spelling, without case where `normcase` folds it: `icase` alone folds only ASCII, and the disk's
+    spelling alone misses an index that records another case."""
+    spelled = os.path.relpath(os.path.realpath(os.path.join(root, *parts)), os.path.realpath(root)).replace(os.sep, "/")
+    magic = "literal,icase" if os.path.normcase("A") != "A" else "literal"
+    # an inherited GIT_LITERAL_PATHSPECS would read the magic as part of the name and report no work
+    return _git(["--no-literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
+                 ":(%s)%s" % (magic, spelled)], root) == ""
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -189,23 +200,21 @@ def project_patterns(project_root: Path) -> tuple[str, ...]:
                  and ":" not in p)
 
 
-def _listed(entry: str, patterns: tuple[str, ...]) -> bool:
+def _listed(entry: str, patterns: tuple[str, ...]) -> int | None:
+    """How many leading segments of `entry` make the first prefix `patterns` lists, None when none is. `fnmatch`
+    drops case where `normcase` does, so every delete path reads the list alike."""
     parts = entry.split("/")
-    return any(fnmatchcase("/".join(parts[:n]), pattern) for n in range(1, len(parts) + 1) for pattern in patterns)
+    return next((n for n in range(1, len(parts) + 1)
+                 if any(fnmatch("/".join(parts[:n]), pattern) for pattern in patterns)), None)
 
 
 def holds_only_listed_output(root: Path, parts: list[str], patterns: tuple[str, ...]) -> bool:
     """True when `parts` (below checkout `root`) is, or lies in, an entry `patterns` (`project_patterns`) lists that
-    git observes as ignored, and git sees no work under it: no tracked file and no untracked unignored file. Patterns
-    compare without case where the file system does; git failing denies."""
-    fold = lambda text: os.path.normcase(text).replace("\\", "/")
-    folded = tuple(fold(p) for p in patterns)
-    listed = next((n for n in range(1, len(parts) + 1)
-                   if any(fnmatchcase(fold("/".join(parts[:n])), p) for p in folded)), None)
+    git observes as ignored, and git sees no work under it (`_holds_no_git_work`); git failing denies."""
+    listed = _listed("/".join(parts), patterns)
     if listed is None or _git(["check-ignore", "-q", "--", "/".join(parts[:listed])], root) is None:
         return False
-    return _git(["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
-                 "/".join(parts)], root) == ""
+    return _holds_no_git_work(root, parts)
 
 
 def _only_listed_files(path: Path, entry: str, patterns: tuple[str, ...]) -> bool:
@@ -1547,7 +1556,8 @@ def _open_prs(root: Path) -> list[tuple[int, str]] | None:
     try:
         proc = subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "200", "--json",
                                "number,headRefName"], cwd=str(root), capture_output=True, text=True,
-                              timeout=_git_run.remaining(_GIT_TIMEOUT_S))
+                              timeout=_git_run.remaining(_GIT_TIMEOUT_S),
+                              stdin=subprocess.DEVNULL)
         return [(int(row["number"]), str(row["headRefName"])) for row in json.loads(proc.stdout)] \
             if proc.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):

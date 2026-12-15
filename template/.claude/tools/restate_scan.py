@@ -28,8 +28,12 @@ by the sorted pair of those, so a pair ruled `distinct` stays suppressed until o
 intended copy: it is suppressed the same way, and the ruling names the test or check that holds it equal (`--held-by`).
 
   restate_scan.py [--repo DIR] pairs [--changed [--base REV]] [--strong] [--text FILE] [--paths PATH ...] [--json] [--rows-dir DIR]
-  restate_scan.py [--repo DIR] rule GROUP_ID distinct|mirror --reason TEXT [--held-by PATH, mirror only] [--changed [--base REV]] [--strong] [--text FILE] [--paths PATH ...] [--rows-dir DIR]
+  restate_scan.py [--repo DIR] rule GROUP_ID distinct|mirror --reason TEXT [--reason TEXT ...] [--held-by PATH, mirror only] [--changed [--base REV]] [--strong] [--text FILE] [--paths PATH ...] [--rows-dir DIR]
   restate_scan.py [--repo DIR] selftest
+
+`rule` takes one reason for every pair of the group, or one reason per pair in the order `pairs` prints
+them: a center can pair with one partner over the clause each shares (`distinct`) and with another for a
+different reason, so the count must be one reason or one per pair.
 
 `--strong` keeps only the pairs two or more channels agree on and counts the rest as held back: the sampled `same`
 share of a single-channel pair is 0.20 to 0.27 against 0.40 where channels mix. `/session_audit` reads the strong
@@ -50,7 +54,6 @@ import json
 import math
 import os
 import re
-import subprocess
 import sys
 from collections import namedtuple
 from dataclasses import dataclass, field
@@ -58,6 +61,8 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
+import _git_run  # noqa: E402
+import cli_usage  # noqa: E402
 import rule_units as en  # noqa: E402
 from _hook_state import append_jsonl_rotating  # noqa: E402
 
@@ -294,8 +299,8 @@ def revision_texts(repo, paths, rev) -> dict:
         return {}
     names = ["%s:./%s" % (rev, p) for p in paths]
     try:
-        r = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch"],
-                           input="".join(n + "\n" for n in names).encode("utf-8"), capture_output=True)
+        r = _git_run.run(["cat-file", "--batch"], prefix=("-C", str(repo)),
+                         input="".join(n + "\n" for n in names).encode("utf-8"), timeout=None)
     except OSError as e:
         raise RuntimeError("cat-file --batch failed: %s" % e)
     raw, out, i, k = r.stdout, {}, 0, 0
@@ -742,6 +747,11 @@ def cmd_pairs(args):
             for m in g["members"]:
                 t = m["text"]
                 print("  %s:%d  %s" % (m["path"], m["line"], t if len(t) <= 200 else t[:197] + "..."))
+            member = {m["hash"]: m for m in g["members"]}
+            for index, p in enumerate(g["pairs"], 1):
+                a, b = member[p["a"]], member[p["b"]]
+                print("  pair %d: %s:%d - %s:%d [%s]"
+                      % (index, a["path"], a["line"], b["path"], b["line"], p["channel"]))
         print(_summary(out, len(public)))
     return 0
 
@@ -767,13 +777,24 @@ def cmd_rule(args):
     if g is None:
         print("restate_scan: no unruled group has id %s; run `pairs` for the current ids" % args.group_id)
         return 1
+    reasons = args.reason
+    if len(reasons) not in (1, len(g["pairs"])):
+        print("restate_scan: group %s holds %d pair%s; %d reasons were given"
+              % (g["id"], len(g["pairs"]), "" if len(g["pairs"]) == 1 else "s", len(reasons)))
+        sys.stdout.write(cli_usage.refusal(
+            "--reason <text> once for every pair, or one --reason per pair in the order `pairs` prints "
+            "each `pair N:` line",
+            "python3 .claude/tools/restate_scan.py rule <group_id> distinct --reason \"<why pair 1>\" "
+            "--reason \"<why pair 2>\""))
+        return 2
     paths = {m["hash"]: m["path"] for m in g["members"]}
     sha = {m["hash"]: m["sha"] for m in g["members"]}
     os.makedirs(rows_dir, exist_ok=True)
     rulings = []
-    for p in g["pairs"]:
+    for index, p in enumerate(g["pairs"]):
         (a, a_key), (b, b_key) = sorted(((sha[p["a"]], p["a"]), (sha[p["b"]], p["b"])))
-        row = {"a": a, "b": b, "ruling": args.ruling, "reason": args.reason, "group": g["id"],
+        row = {"a": a, "b": b, "ruling": args.ruling,
+               "reason": reasons[0] if len(reasons) == 1 else reasons[index], "group": g["id"],
                "paths": [paths.get(a_key), paths.get(b_key)]}
         if held_by:
             row["heldBy"] = held_by
@@ -833,7 +854,9 @@ def main(argv=None):
     p = sub.add_parser("rule", parents=[common], help="record a group as distinct decisions, or as a held mirror")
     p.add_argument("group_id")
     p.add_argument("ruling", choices=list(RULINGS))
-    p.add_argument("--reason", required=True)
+    p.add_argument("--reason", required=True, action="append", metavar="TEXT",
+                   help="one reason for every pair of the group; repeat it once per pair, in the order "
+                        "`pairs` prints each `pair N:` line, to give each pair its own")
     p.add_argument("--held-by", default=None,
                    help="mirror only: repo path of the test or check that holds the pair equal")
     p.set_defaults(fn=cmd_rule)

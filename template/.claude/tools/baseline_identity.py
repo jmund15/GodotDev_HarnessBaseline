@@ -433,7 +433,7 @@ def scan_tree(repo_root: Path, digests: Path) -> list:
     digest_sets = load_digests(digests)
     result = subprocess.run(
         ["git", "ls-files"], cwd=repo_root,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, stdin=subprocess.DEVNULL,
     )
     hits: list = []
     for rel in result.stdout.decode("utf-8", errors="replace").splitlines():
@@ -584,7 +584,7 @@ def _pinned_baseline_vocabulary(
         listing = subprocess.run(
             ["git", "-C", str(source.path), "ls-tree", "-r", "--name-only",
              f"{source.sha}:template"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, stdin=subprocess.DEVNULL,
         )
         tokens: set[str] = set()
         for relpath in listing.stdout.decode("utf-8", errors="replace").splitlines():

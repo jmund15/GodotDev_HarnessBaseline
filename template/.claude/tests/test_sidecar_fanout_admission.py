@@ -107,6 +107,13 @@ class Admission(unittest.TestCase):
             label, _argv, _out = plan(job(plan=PAID), {PAID: value})
             self.assertEqual(label, 'fix-r3')
 
+    def test_a_named_plan_on_a_closed_short_window_records_the_reset_it_waits_for(self):
+        closed = reading(PAID, five=100, seven=10)
+        sf.SLOTS.pop('fix-r3', None)
+        plan(job(plan=PAID), {PAID: closed})
+        self.assertGreater(sf.SLOTS['fix-r3'].reopens_at, time.time(),
+                           "a pinned placement's wait must reach the wave, which may read no window later")
+
     def test_an_unpinned_job_moves_to_the_plan_with_room(self):
         table = {PAID: FLOOR, OTHER: dict(ROOMY, transport=OTHER)}
         _label, argv, _out = plan(job(), table)

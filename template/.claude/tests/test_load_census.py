@@ -731,6 +731,20 @@ class SourceValidityTests(unittest.TestCase):
             fails = lc.check_budgets(report)
             self.assertTrue(any("missing standing file" in f and "CLAUDE.md" in f for f in fails), fails)
 
+    def test_a_missing_user_claude_md_counts_zero_bytes_and_is_no_source_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / ".claude"
+            home = make_complete_root(root)
+            user_file = home / ".claude" / "CLAUDE.md"
+            user_file.unlink()
+            report = self._report(root)
+            row = next(r for r in report["standing"]["rows"] if Path(r["path"]) == user_file)
+            self.assertEqual((row["exists"], row["bytes"]), (False, 0))
+            self.assertFalse(any("standing file" in e and str(user_file) in e for e in report["source_errors"]),
+                             report["source_errors"])
+            fails = lc.check_budgets(report)
+            self.assertFalse(any("source_invalid" in f and str(user_file) in f for f in fails), fails)
+
     def test_missing_entrypoint_fails_budget_check(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / ".claude"

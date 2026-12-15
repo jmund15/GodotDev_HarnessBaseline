@@ -48,7 +48,7 @@ A child no call of this session issued (a scoring daemon, a study's ruler, a del
 A zero-cost end before a result written while its transport's usage-limit marker was live (`refused_while_exhausted`) prints
 as context and wakes nobody: the job that hit the limit spent and woke, and the unit's end still wakes.
 A wake prints, under each ended job's `DONE`/`DONE workflow` line, the lines of `wake_digest.py`: the result head, the
-verification status with its counts and the report path of a sidecar, fan-out job or Workflow run. A background shell
+verification status with its counts and the report path of a sidecar, fan-out job or Workflow run. Under a sidecar's `DONE` line it then prints the lines of the project's `job_wake` command (`adaptation.py`) for the folder the job wrote into; a project that declares none prints nothing. A Workflow run's job wake lines arrive through `hooks/sidecar_watch_rearm.py` on its completion notice, which every Workflow return sends, armed watcher or not, so the `DONE workflow` text does not repeat them. A background shell
 that ended since the transcript byte offset saved in session hook state (`sidecar_wake_shell_offset`; a session with none starts at the transcript's end) arrives as
 `SHELL <id> <status> exit=<n>` with its output path, failure-marker lines and tail; a shell that ran this watcher is skipped.
 A shell end whose task-notification already appears as a delivered main-session attachment is omitted.
@@ -518,8 +518,8 @@ def record_state(record, inventory=None, launched=None):
 
 def memory_wait(record):
     """The launcher's current admission wait, or None when this run has none standing. The launcher writes one
-    `waiting-memory` row (memory admission) or one `waiting-quota` row (quota fit) per launch; its own next
-    transition (the post-spawn `started`) puts that row behind the run's current slice once admission finishes.
+    `waiting-memory` row (memory admission) or one `waiting-quota` row (quota fit) per launch, and a `started` row
+    once admitted, which puts the wait row behind the run's current slice.
     A quota wait returns `waiting-quota: <message>`; a memory wait returns its `WAIT`/`STILL WAITING` reading."""
     for row in reversed(current_run(record)):
         event = row.get("event")
@@ -569,6 +569,12 @@ def session_watcher_live(state):
     """True when `state` (a session's hook state) lists a live session-wide watcher. The re-arm and
     takeover readers ask this ("is a watcher armed?"), so an in-flight wake mark is never an answer."""
     return _covered(None, state.get("sidecar_watchers") or [])
+
+
+def session_armed(session_id):
+    """`session_watcher_live` of `session_id`'s state file. No id, or an unreadable state, is not armed."""
+    return bool(session_id) and session_watcher_live(
+        _hook_state.read_json_salvage(_hook_state.state_path(session_id)))
 
 
 def mark_inflight(path, identity=None):
@@ -1285,6 +1291,43 @@ def pending_workflows(session_id):
             if isinstance(e, dict) and e.get("kind") == "workflow"}
 
 
+# The bound on the project's `job_wake` command. The slowest measured one took 1.0-1.3 s (three runs); ten times
+# that keeps a loaded machine green and holds a wake back at most 15 s per ended job.
+JOB_WAKE_TIMEOUT_S = 15
+
+
+def job_wake_lines(run_dir, root=None):
+    """The indented lines the project's `job_wake` command (`adaptation.py`) prints for `run_dir`, the run folder a
+    job that just ended wrote into; the command's `<run>` word is that folder. Nothing when the project declares no
+    command, `run_dir` is unknown, or the command prints nothing; a command that fails, does not start or overruns
+    says so in one line, so a broken command never reads as a silent one. A relative `run_dir` is the project root's."""
+    if not run_dir:
+        return []
+    root = root or os.environ.get("CLAUDE_PROJECT_DIR") or PROJECT_ROOT
+    command = adaptation.get(os.path.join(root, ".claude"), "job_wake").strip()
+    if not command:
+        return []
+    import shlex
+    import _bounded_run
+    try:
+        words = [word.replace("<run>", os.path.join(root, str(run_dir))) for word in shlex.split(command)]
+        if words[0] in ("python3", "python"):
+            words[0] = sys.executable
+        done = _bounded_run.run_bounded(words, JOB_WAKE_TIMEOUT_S, cwd=root, env=dict(os.environ, CLAUDE_PROJECT_DIR=root))
+    except (OSError, ValueError) as err:
+        return ["  job wake: `%s` did not start (%s)" % (command, err)]
+    if done.returncode is None:
+        return ["  job wake: `%s` did not return within %d s" % (command, JOB_WAKE_TIMEOUT_S)]
+    if done.returncode:
+        return ["  job wake: `%s` exited %d: %s" % (command, done.returncode, " ".join((done.stderr or "").split())[-300:])]
+    return ["  " + line for line in done.stdout.splitlines() if line.strip()]
+
+
+def workflow_job_wake_lines(entry, root=None):
+    """`job_wake_lines` for the folder a Workflow run (a `dispatch_table` entry) wrote into."""
+    return job_wake_lines(workflow_spill(workflow_host_record(entry)), root)
+
+
 def _digest():
     if HERE not in sys.path:
         sys.path.insert(0, HERE)
@@ -1292,15 +1335,34 @@ def _digest():
     return wake_digest
 
 
-def workflow_end_text(entry):
-    """`DONE workflow <name> <runId> status=<status>` for an ended run, then its `wake_digest.workflow_lines`."""
-    host = _workflow_host(entry)
+def workflow_host_record(entry):
+    """The host record dict of a Workflow run (`{}` when unreadable)."""
     try:
-        with open(host, encoding="utf-8") as fh:
+        with open(_workflow_host(entry), encoding="utf-8") as fh:
             record = json.load(fh)
     except (OSError, TypeError, ValueError):
-        record = {}
-    record = record if isinstance(record, dict) else {}
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def workflow_spill(record):
+    """The `spillDir` a Workflow run's result or args name (the folder its jobs wrote into), else None."""
+    result = record.get("result")
+    for source in (result, record.get("args")):
+        if isinstance(source, str):
+            try:
+                source = json.loads(source)
+            except ValueError:
+                continue
+        value = source.get("spillDir") if isinstance(source, dict) else None
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
+def workflow_end_text(entry):
+    """`DONE workflow <name> <runId> status=<status>` for an ended run, then its `wake_digest.workflow_lines`."""
+    record = workflow_host_record(entry)
     head = "DONE workflow %s %s status=%s" % (entry.get("name") or "Workflow", entry.get("id"), record.get("status") or "?")
     return "\n".join([head] + _digest().workflow_lines(record, read_journal(entry.get("run_dir"))["events"]))
 
@@ -1386,7 +1448,8 @@ def process_session(pid):
             if not shell:
                 return None
             block = subprocess.run([shell, "-c", "/usr/bin/cat /proc/%d/environ" % pid], capture_output=True,
-                                   timeout=15).stdout
+                                   timeout=15,
+                                   stdin=subprocess.DEVNULL).stdout
         else:
             with open("/proc/%d/environ" % pid, "rb") as fh:
                 block = fh.read()
@@ -1898,7 +1961,8 @@ def _wake(grouped, now=None):
                     text = "STOPPED %s (stopped by this session)" % label
                 elif state == "DONE" and not (finish and finish.get("outcome") == ENDED):
                     brief = next((j.get("brief") for j in _inventory(unit)[1] if j.get("label") == label), None)
-                    text = "\n".join([text] + _digest().sidecar_lines(label, record, unit.get("fanout_dir"), brief))
+                    text = "\n".join([text] + _digest().sidecar_lines(label, record, unit.get("fanout_dir"), brief)
+                                     + job_wake_lines(unit.get("fanout_dir") or os.path.dirname(str(record))))
                 retried = (_background_child(unit) and code in CALLER_HANDLED) or bool(finish and refused_while_exhausted(finish))
                 # A fan-out job's clean end wakes unless its fold stage is still to run or a member of its
                 # `wakeWith` group runs: its result is actionable alone.
@@ -2625,7 +2689,7 @@ def main(args=None):
             return 0
         # A read-only look each poll: the takeover wait is minutes to hours long, and a locked rewrite of the
         # session's state file every 0.5 s of it writes 7 KB that no reader asked for.
-        if not session_watcher_live(_hook_state.read_json_salvage(path) or {}):
+        if not session_armed(session_id):
             path, identity, covering = registration(pending, session_wide=True)
     if covering:
         print("COVERED by %s: a live session watcher is registered, so nothing to do" % covering, flush=True)

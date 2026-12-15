@@ -458,6 +458,102 @@ class MachineSlots(unittest.TestCase):
             worker.join(10)
         self.assertFalse(worker.is_alive())
 
+    def test_an_every_lane_hold_admits_no_one_lane_take(self):
+        # A planted load on every core: a timed run admitted beside it fails for the load, not for its own defect.
+        os.environ['HARNESS_MACHINE_SLOTS'] = '4'
+        held = slots.take(count='every', deadline=time.time() + 2)
+        try:
+            self.assertEqual(len(held), 4, 'the reserve is collected too')
+            self.assertIsNone(slots.take(False, deadline=time.time()))
+        finally:
+            slots.release_all(held)
+        rows = [json.loads(line) for line in Path(self.folder, 'leases.jsonl').read_text(encoding='utf-8').splitlines()]
+        self.assertEqual(rows[0]['ask']['lanes'], 'every', 'a general-lanes take records `all`')
+        exclusive = slots.take(True)
+        try:
+            small = slots.take(False, deadline=time.time())
+            self.assertIsNotNone(small, 'the reserve works as before once the every-lane hold is gone')
+            slots.release_all(small)
+        finally:
+            slots.release_all(exclusive)
+
+    def test_a_waiting_every_lane_take_closes_the_reserve(self):
+        # A stream of one-lane takes would otherwise win the freed reserve from the waiting head, every time.
+        _name, head = self._plant(111, exclusive='every')
+        self.assertIsNone(slots.take(False, deadline=time.time()), 'the reserve went past an every-lane head')
+        slots.release(head)
+        small = slots.take(False, deadline=time.time())
+        self.assertIsNotNone(small)
+        slots.release_all(small)
+
+    def test_an_every_lane_take_behind_an_exclusive_head_leaves_the_reserve_open(self):
+        self._plant(111, exclusive=True)
+        self._plant(222, exclusive='every')
+        small = slots.take(False, deadline=time.time())
+        self.assertIsNotNone(small, 'the reserve closes only when the every-lane take is next')
+        slots.release_all(small)
+
+    def test_an_every_lane_take_drains_the_pool_including_the_reserve(self):
+        first, second = slots.take(False), slots.take(False)
+        acquired, release, got = threading.Event(), threading.Event(), []
+        def waiter():
+            held = slots.take(count='every', deadline=time.time() + 10)
+            if held is not None:
+                got.append(len(held))
+                acquired.set()
+                release.wait(10)
+                slots.release_all(held)
+        worker = threading.Thread(target=waiter)
+        worker.start()
+        try:
+            self._wait_for_tickets(1)
+            slots.release_all(second)
+            second = []
+            self.assertIsNone(slots.take(False, deadline=time.time()), 'the freed reserve belongs to the drain')
+            slots.release_all(first)
+            first = []
+            self.assertTrue(acquired.wait(10))
+            self.assertEqual(got, [2])
+        finally:
+            slots.release_all(first)
+            slots.release_all(second)
+            release.set()
+            worker.join(10)
+
+    def test_run_holds_every_lane_whatever_its_command_is_charged(self):
+        # A pytest command is charged its workers; that charge must not replace an every-lane ask.
+        proof = Path(self.tmp.name) / 'test_load.py'
+        proof.write_text('def test_runs():\n    pass\n', encoding='utf-8')
+        held = slots.take(False)
+        try:
+            out = subprocess.run([sys.executable, str(TOOLS / 'machine_slots.py'), 'run', '--count', 'every',
+                                  '--deadline', str(time.time() + 1), '--', sys.executable, '-m', 'pytest', '-q',
+                                  '-p', 'no:cacheprovider', '--rootdir', self.tmp.name, str(proof)],
+                                 capture_output=True, text=True, timeout=120, cwd=self.tmp.name)
+        finally:
+            slots.release_all(held)
+        self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+        rows = [json.loads(line) for line in Path(self.folder, 'leases.jsonl').read_text(encoding='utf-8').splitlines()]
+        self.assertEqual([r['ask']['lanes'] for r in rows if r.get('ended') == 'deadline'], ['every'])
+
+    def test_the_cli_every_lane_run_shows_on_every_lane_and_the_broker_takes_it(self):
+        tool = str(TOOLS / 'machine_slots.py')
+        proc = subprocess.Popen([sys.executable, tool, 'run', '--count', 'every', '--', sys.executable, '-c',
+                                 'import time; time.sleep(20)'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            until = time.time() + 30
+            while len(slots.lane_holders()) < 2 and time.time() < until and proc.poll() is None:
+                time.sleep(.05)
+            rows = slots.lane_holders()
+            self.assertEqual([r['pid'] for r in rows], [proc.pid, proc.pid])
+            self.assertIn('--count every', rows[0]['command'])
+        finally:
+            proc.kill()
+            proc.wait(timeout=30)
+        broker = subprocess.run([sys.executable, tool, 'broker', '--count', 'every', '--deadline', str(time.time() + 10)],
+                                input='', capture_output=True, text=True, timeout=60)
+        self.assertEqual(json.loads(broker.stdout.splitlines()[0]), {'held': 2}, broker.stderr)
+
     def test_an_older_harness_taker_cannot_starve_an_exclusive_head(self):
         """A harness from before the queue (another project's, an old worktree's) shares this pool. Each of its
         workers claims any free slot once drain.lock is free and holds it for a whole proof; its workers overlap,

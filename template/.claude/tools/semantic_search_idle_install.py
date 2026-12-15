@@ -259,7 +259,7 @@ def _mcp_contract(argv: list[str], cwd: Path, timeout: float = 120.0) -> dict:
 def proxy_contract(paths: Paths, plugin_root: Path) -> dict:
     out = subprocess.run(
         [paths.node, str(paths.proxy), "--print-contract", str(plugin_root)],
-        capture_output=True, text=True, encoding="utf-8", timeout=120,
+        capture_output=True, text=True, encoding="utf-8", timeout=120, stdin=subprocess.DEVNULL,
     )
     if out.returncode != 0:
         # The shim's own stderr line already names the cause; wrapping and cutting it hid its next step.
@@ -279,7 +279,7 @@ def stock_contract(paths: Paths, plugin_root: Path) -> dict:
 def csharp_contract(paths: Paths, hook: Path, plugin_root: Path) -> dict:
     try:
         out = subprocess.run([paths.node, str(hook), "--check", str(plugin_root)],
-                             capture_output=True, text=True, encoding="utf-8", timeout=120)
+                             capture_output=True, text=True, encoding="utf-8", timeout=120, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise Drift(f"C# hook probe failed: {exc}") from exc
     if out.returncode != 0:
@@ -440,7 +440,7 @@ def repair_backend(install_path: Path, node: str) -> str | None:
         shutil.copytree(sibling / "node_modules", install_path / "node_modules", dirs_exist_ok=True)
         tsc = install_path / "node_modules" / "typescript" / "bin" / "tsc"
         out = subprocess.run([node, str(tsc), "-p", "tsconfig.build.json"], cwd=install_path,
-                             capture_output=True, text=True, timeout=600)
+                             capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
         if out.returncode != 0 or not backend_ready(install_path):
             raise Drift(f"building {install_path} from {sibling.name} failed: {(out.stdout + out.stderr).strip()[-400:]}")
         return str(sibling)

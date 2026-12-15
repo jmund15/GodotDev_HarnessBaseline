@@ -1,13 +1,21 @@
 """Proof: orchestration_metrics reads the effort each agent transcript RECORDS (top-level `effort` on
 assistant records) instead of printing observed_effort None, and reports drift from the requested pin."""
+import atexit
 import json
 import os
+import shutil
 import sys
 import tempfile
 
 TOOLS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools")
 sys.path.insert(0, TOOLS)
 import orchestration_metrics as om
+
+_ENV_ROOT = tempfile.mkdtemp(prefix="om_served_effort_env_")
+atexit.register(shutil.rmtree, _ENV_ROOT, True)
+os.makedirs(os.path.join(_ENV_ROOT, "tasks"))
+os.environ["HARNESS_TASK_RECORD_DIR"] = os.path.join(_ENV_ROOT, "tasks")
+os.environ["HARNESS_REVIEW_LEDGER"] = os.path.join(_ENV_ROOT, "review_ledger.jsonl")
 
 
 def plant(efforts, pins_effort="high", model="opus", served="claude-opus-5-5"):

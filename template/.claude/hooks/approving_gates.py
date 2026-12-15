@@ -408,7 +408,7 @@ def _merged_pr_head(branch):
     try:
         out = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "all",
                               "--json", "state,headRefOid", "--limit", "20"],
-                             capture_output=True, text=True, timeout=20)
+                             capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
         prs = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
@@ -462,7 +462,9 @@ def _green_close_head(root):
 def _proved_push_shape(argv, root):
     """`git push [-u] [--recurse-submodules=check] origin <full sha>:<branch>` where the sha is the commit the
     stored green close proved.
-    dangerous_shell_guard.harness_push_verdict still checks that close's base and paths against the outgoing range."""
+    dangerous_shell_guard.harness_push_verdict still checks that close's base and paths against the outgoing range.
+    It trusts the close stamp exactly as `dangerous_shell_guard` does (both read it through
+    `_push_range.green_close`): guarding against mistakes, not a forging agent."""
     if argv[:2] != ["git", "push"]:
         return False, "the command is not `git push`"
     rest = argv[2:]

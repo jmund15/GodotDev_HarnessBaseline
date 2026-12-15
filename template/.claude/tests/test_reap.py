@@ -361,6 +361,19 @@ def main():
     ck("duplicate with a dead twin is denied (the work would not continue anywhere)", rc == 2 and killed == [], out[-300:])
     rc, killed, out = run(["101", "--reason", "orphan", "--why", "x"], table())
     ck("orphan claim on a process whose parent is alive is denied", rc == 2 and killed == [], out[-300:])
+    # 4b. orphanhood is decided on both parents: an MSYS exec leaves the Windows parent gone while `ps -W` still
+    #     names a live MSYS parent, and a stop on the Windows reading alone ends that parent's live work.
+    ps_live = (PS_HEADER + "     5101    5100    5100      101  ?         197608 13:59:21 /usr/bin/bash\n"
+                           "     5150    5101    5100      150  ?         197608 13:59:22 /usr/bin/bash\n")
+    ps_dead = (PS_HEADER + "     5101    5100    5100      777  ?         197608 13:59:21 /usr/bin/bash\n"
+                           "     5150    5101    5100      150  ?         197608 13:59:22 /usr/bin/bash\n")
+    exec_child = lambda: [row(150, 7777, "bash.exe", "bash run_grid.snapshot.sh camp spec")]
+    rc, killed, out = run(["150", "--reason", "orphan", "--why", "x"], table(exec_child()), ps=ps_live)
+    ck_msys("an orphan claim on a process whose MSYS parent is alive is denied, though its Windows parent is gone",
+            rc == 2 and killed == [] and "101" in out, f"rc={rc} killed={killed}\n{out[-300:]}")
+    rc, killed, out = run(["150", "--reason", "orphan", "--why", "x"], table(exec_child()), ps=ps_dead)
+    ck_msys("... and one whose MSYS parent is gone too is still an orphan",
+            rc == 0 and killed == [150], f"rc={rc} killed={killed}\n{out[-300:]}")
     rc, killed, out = run(["101", "--reason", "superseded", "--artifact", "C:/nope/never.json", "--why", "x"], table())
     ck("superseded claim without the artifact on disk is denied", rc == 2 and killed == [], out[-300:])
     with tempfile.TemporaryDirectory() as td:
@@ -533,6 +546,51 @@ def main():
     peer_roster = row(132, 900, "bash.exe", "bash C:/x/BenchmarkArms/peer_20261020.sh")
     rc, killed, out = run(["132", "--reason", "queued", "--why", "x"], table([peer_roster]))
     ck("queued does not stand in for ownership", rc == 2 and killed == [] and "NOT OWNED" in out, out[-300:])
+    # 7k. Self-stop under a sidecar seat: every process of the seat inherits its launch id and the
+    #     fan-out's REAP_JOB_ID, so the calling shell running reap.py is a sibling under the same launch,
+    #     not the target's detached work. A sibling launch of the same fan-out shares only REAP_JOB_ID;
+    #     a member that detached under the target's full identity still refuses.
+    X = "0054bcac-5cf1-4c9a-86a2-2e05bf436896"
+    target_env = (b"PATH=/usr/bin\0CLAUDE_CODE_SESSION_ID=" + SID.encode()
+                  + b"\0SIDECAR_LAUNCH_ID=" + X.encode() + b"\0SIDECAR_SEAT_LAUNCH_ID=" + X.encode()
+                  + b"\0REAP_JOB_ID=job-fanout\0")
+    seat_root_env = (b"PATH=/usr/bin\0SIDECAR_LAUNCH_ID=" + X.encode() + b"\0SIDECAR_SEAT_LAUNCH_ID="
+                     + X.encode() + b"\0REAP_JOB_ID=job-fanout\0")
+    other_launch_env = (b"PATH=/usr/bin\0SIDECAR_LAUNCH_ID=other-launch\0SIDECAR_SEAT_LAUNCH_ID=other-launch"
+                        b"\0REAP_JOB_ID=job-fanout\0")
+
+    def seat_envs(extra=None):
+        envs = {SESSION_PID: seat_root_env, 140: target_env, 143: target_env, 141: target_env, 142: target_env,
+                150: other_launch_env}
+        envs.update(extra or {})
+        return lambda pid: envs.get(pid, b"")
+
+    script = row(140, SESSION_PID, "bash.exe", "bash .claude/scratch/serial_runs.sh")
+    script_kid = row(143, 140, "python3.exe", "python3 machine_slots.py run -- npm.cmd run staging:e2e",
+                     start="2026-09-15 14:00:01")
+    caller = row(141, SESSION_PID, "bash.exe", 'bash -c "source snapshot && python3 reap.py 140"',
+                 start="2026-09-15 14:05:00")
+    caller_py = row(142, 141, "python3.exe", "python3 .claude/tools/reap.py 140 --reason queued",
+                    start="2026-09-15 14:05:01")
+    sibling_seat = row(150, 1, "claude.exe", "claude.exe -p --model x", start="2026-09-15 14:04:00")
+    house = [script, script_kid, caller, caller_py, sibling_seat]
+    rc, killed, out = run(["140", "--reason", "queued", "--why", "my own background script"],
+                          table(house), environ=seat_envs())
+    ck("queued: a session's own background script stops while its sibling shells (the calling shell too) "
+       "carry the seat's launch id",
+       rc == 0 and killed == [143, 140] and 141 not in killed and 150 not in killed,
+       f"rc={rc} killed={killed}\n{out[-400:]}")
+    rc, killed, out = run(["140", "--reason", "queued", "--why", "wrapper exited"],
+                          table([dict(script, ppid=9999), script_kid, caller, caller_py, sibling_seat]),
+                          environ=seat_envs())
+    ck("queued: the same stop holds when the script's wrapper exited and the seat root carries the launch id",
+       rc == 0 and killed == [143, 140], f"rc={rc} killed={killed}\n{out[-400:]}")
+    worker = row(160, 1, "python3.exe", "python3 worker.py", start="2026-09-15 14:06:00")
+    rc, killed, out = run(["140", "--reason", "queued", "--why", "x"], table(house + [worker]),
+                          environ=seat_envs({160: target_env}))
+    ck("queued: a detached member carrying the target's full job identity outside the launch still refuses",
+       rc == 2 and killed == [] and "detached work is live (160" in out
+       and "141" not in out and "150" not in out, f"rc={rc}\n{out[-400:]}")
     with tempfile.TemporaryDirectory() as td:
         own = os.path.join(td, "job.record.json"); open(own, "w").write("{}")
         live = row(133, 100, "bash.exe", "bash codex_proxy_sidecar.sh -m m1 -R %s -l job" % own.replace("\\", "/"))
@@ -1327,21 +1385,37 @@ def main():
     ck("inspect: a pid absent from the table is reported, not crashed on",
        rc == 3 and "not in the process table" in out, out[-300:])
 
-    # taskkill /T exits nonzero when a tree member dies before its turn, though the target is gone.
+    # A recorded parent that started after its child holds a reused number: the parent is gone.
+    reused = [row(5000, 4, "bash.exe", "bash x.sh"), row(5001, 5000, "node.exe", "node work.js")]
+    reused[0]["start"], reused[1]["start"] = "2026-01-02 00:00:00", "2026-01-01 00:00:00"
+    with reap.invocation():
+        ok, why = reap.orphan_evidence({r["pid"]: r for r in reused}, 5001)
+    ck("orphan: a live process that started after the target under its parent pid is no parent",
+       ok and why == "parent 5000 is gone", f"ok={ok} why={why!r}")
+
+    # end-seat: a seat member whose parent pid was reused by another seat member is its own root, or nothing stops it.
+    tbl = {p: row(p, pp, n, c) for p, pp, n, c in (
+        (7401, 4, "claude.exe", "claude.exe -p --model x"), (7402, 7401, "node.exe", "node old.js"))}
+    tbl[7401]["start"], tbl[7402]["start"] = "2026-01-02 00:00:00", "2026-01-01 00:00:00"
+    rc, killed, out = run(["end-seat", "L1"], tbl, peb=lambda pid: b"SIDECAR_SEAT_LAUNCH_ID=L1\0")
+    ck("end-seat stops a seat member whose parent pid another seat member now holds",
+       rc == 0 and sorted(killed) == [7401, 7402], f"rc={rc} killed={killed} out={out!r}")
+
+    # taskkill exits nonzero for a target that already ended: the process list decides, with no tasklist spawn.
     real_run = reap.subprocess.run
     for gone, want, name in ((True, True, "a nonzero taskkill whose target is gone is a kill"),
                              (False, False, "a nonzero taskkill whose target still runs is a failure")):
         def planted_run(cmd, *a, gone=gone, **k):
             if cmd[0] == "taskkill":
                 return subprocess.CompletedProcess(cmd, 128, "", "ERROR: The process \"77\" not found.")
-            listing = "INFO: No tasks are running which match the specified criteria." if gone else \
-                '"bash.exe","77","Console","1","10,892 K"'
-            return subprocess.CompletedProcess(cmd, 0, listing, "")
+            raise AssertionError("only taskkill is spawned, got %r" % (cmd,))
         reap.subprocess.run = planted_run
+        real_listing = reap._win_processes.listing
+        reap._win_processes.listing = lambda gone=gone: [(4, 0, "System")] + ([] if gone else [(77, 4, "bash.exe")])
         try:
             got = REAL_TASKKILL(77)
         finally:
-            reap.subprocess.run = real_run
+            reap.subprocess.run, reap._win_processes.listing = real_run, real_listing
         ck(name, got is want, f"got={got}")
 
     err = io.StringIO()
@@ -1794,7 +1868,7 @@ def main():
     listed = [line for line in out.splitlines() if "pid 990" in line]
     rc2, killed, out2 = run(["990", "--reason", "orphan", "--dry-run"], table(seat_left()), **kw)
     ck_msys("P2b/VD10: the listing reads the linked snapshot, so a leftover below a live seat is live, as on the "
-            "explicit path", rc == 0 and not listed and rc2 == 2 and "below live registered pid 991" in out2,
+            "explicit path", rc == 0 and not listed and rc2 == 2 and "991" in out2 and "REFUSED 990" in out2,
             f"listed={listed} rc2={rc2}\n{out2[-300:]}")
 
     rc, killed, out = run(["leftovers"], table(seat_left()), **dict(kw, ps=None))

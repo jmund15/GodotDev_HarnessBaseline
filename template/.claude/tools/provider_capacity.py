@@ -483,6 +483,7 @@ def _run_probe(spec, transport, token=None):
             [command] + args, cwd=str(ROOT), capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=float(timeout),
             env=probe_env,
+            stdin=subprocess.DEVNULL,
         )
     except subprocess.TimeoutExpired:
         return {

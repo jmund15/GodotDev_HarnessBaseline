@@ -93,7 +93,7 @@ def read_live(transport, timeout=30):
         return outcome(transport, "unsupported", error={"kind": "missing", "message": "agy CLI missing: " + binary})
     try:
         run = subprocess.run([binary, "-p", "/usage"], capture_output=True, text=True, encoding="utf-8",
-                             errors="replace", timeout=timeout, env=dict(os.environ, MSYS_NO_PATHCONV="1"))
+                             errors="replace", timeout=timeout, env=dict(os.environ, MSYS_NO_PATHCONV="1"), stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return outcome(transport, "network-error", error={"kind": "network", "message": str(exc)[:300]})
     if run.returncode != 0:

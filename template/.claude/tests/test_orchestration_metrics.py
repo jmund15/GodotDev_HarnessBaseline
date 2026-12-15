@@ -1,6 +1,7 @@
 """Executable regressions for mandate reporting and actual lens sampling."""
 import contextlib
 import io
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -11,6 +12,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import orchestration_metrics as metrics
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _plugin_plant as plug
+
+
+_ENV_ROOT = tempfile.mkdtemp(prefix="metrics_base_env_")
+metrics.ARCHIVE = os.path.join(_ENV_ROOT, "archive.jsonl")
+metrics.PENDING_VERDICTS = os.path.join(_ENV_ROOT, "orchestration_verdicts.json")
+metrics.LEGACY_PENDING_VERDICTS = os.path.join(_ENV_ROOT, "legacy_verdicts.json")
+metrics.CANDIDATES_FILE = os.path.join(_ENV_ROOT, "candidates.json")
 
 
 class MetricsConformance(unittest.TestCase):

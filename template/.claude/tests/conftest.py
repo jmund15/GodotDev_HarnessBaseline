@@ -106,11 +106,30 @@ def _names_a_case(config, path):
     return False
 
 
+_NATIVE = {}
+
+
+def _native(path):
+    """`_attempt.pytest_native(path)`, decided once per file per pytest process. pytest asks `_bridged` about every file of
+    the folder once per file argument, and the decision reads and parses the file, so it is kept against the file's
+    stamp (modified time, size): a file that changes within the process is decided again."""
+    key = str(path)
+    try:
+        info = os.stat(key)
+    except OSError:
+        return _attempt.pytest_native(key)
+    stamp = (info.st_mtime_ns, info.st_size)
+    seen = _NATIVE.get(key)
+    if seen is None or seen[0] != stamp:
+        seen = _NATIVE[key] = (stamp, _attempt.pytest_native(key))
+    return seen[1]
+
+
 def _bridged(path, config):
     if not _here(path) or not _catalog.proof_name(path.name) or os.environ.get("HARNESS_PROOF_TIMEOUT_S"):
         return False
     if path.suffix == ".py":
-        return not _attempt.pytest_native(str(path)) and not _names_a_case(config, path)
+        return not _native(path) and not _names_a_case(config, path)
     return True
 
 

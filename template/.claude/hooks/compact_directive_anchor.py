@@ -65,10 +65,12 @@ run appends its duration, output bytes, scans and payload keys to `logs/compacti
 (`log_run`, shared with compact_directive_ledger.py).
 
 A sidecar child is skipped: `sidecar_recompact_reprompt.py` re-injects its brief. A payload carrying
-`agent_id` is a subagent's and is skipped with a logged row. The hook runs for every other compaction,
-because a SessionStart payload carries no trigger to judge a subagent by, and a parent that loses this
-injection loses its goal. A payload that is not a JSON object is a silent no-op. Any read failure prints
-one line naming the recovery command; the hook never blocks.
+`agent_id` is a subagent's and is skipped with a logged row. So is a start whose session's PreCompact
+judged the compaction a subagent's (`_hook_state.subagent_precompact`), because an older Workflow
+agent's start carries no `agent_id`; the hook runs for every other compaction, since a SessionStart
+payload carries no trigger to judge a subagent by, and a parent that loses this injection loses its
+goal. A payload that is not a JSON object is a silent no-op. Any read failure prints one line naming
+the recovery command; the hook never blocks.
 """
 import contextlib
 import io
@@ -539,7 +541,7 @@ def main() -> int:
     started = time.monotonic()
     opening = sys.argv[1:2] == ["--opening"]
     hook = "compact_directive_anchor" + (" --opening" if opening else "")
-    if str(payload.get("agent_id") or "").strip():
+    if str(payload.get("agent_id") or "").strip() or _subagent_precompact(payload):
         log_run(hook, payload, started, "", skipped="subagent")
         return 0
     sys.stdout.reconfigure(encoding="utf-8", errors="replace", newline="\n")
@@ -548,6 +550,19 @@ def main() -> int:
         code = _compact(payload, started, opening)
     emit(hook, payload, started, buffer.getvalue())
     return code
+
+
+def _subagent_precompact(payload: dict) -> bool:
+    """True when PreCompact judged this session's compaction a subagent's (`subagent_compaction_rail.py` marks
+    it): an older Workflow agent's SessionStart(compact) payload carries no `agent_id`. A failed state read
+    counts as the parent's, so the owner's messages are still re-injected."""
+    try:
+        if str(HERE) not in sys.path:
+            sys.path.insert(0, str(HERE))
+        from _hook_state import subagent_precompact
+        return subagent_precompact(payload.get("session_id"))
+    except Exception:
+        return False
 
 
 def project_dir(payload: dict) -> Path:

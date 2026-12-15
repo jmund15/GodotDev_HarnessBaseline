@@ -75,6 +75,9 @@ __all__ = [
     "stdout_sha256",
     "clear_compaction_keys",
     "is_subagent_payload",
+    "mark_subagent_precompact",
+    "mark_parent_precompact",
+    "subagent_precompact",
     "log_path",
     "SKILL_REATTACH_CHARS",
     "reattach_over_cap",
@@ -173,6 +176,15 @@ def reattach_over_cap(root) -> list[dict]:
             rows.append({"path": ".claude/" + str(p.relative_to(root)).replace("\\", "/"), "chars": chars})
     return sorted(rows, key=lambda r: -r["chars"])
 _COMPACTED_AT_KEY = "compacted_at"
+# A PreCompact payload carries the trigger and transcripts that tell a Workflow agent's compaction from its
+# parent's; an older client's SessionStart(compact) payload carries no `agent_id`, so the PreCompact hook records
+# its judgment here for the start's hooks. `subagent_compaction_rail.py` writes it; the anchor and the rail read it.
+_SUBAGENT_PRECOMPACT_KEY = "subagent_precompact"
+_PARENT_PRECOMPACT_KEY = "parent_precompact"
+# A mark whose SessionStart never came (the PreCompact hook failed, or the client stopped) is stale; the measured
+# PreCompact-to-SessionStart lag was 25 s and 58 s on Workflow-agent compactions, and the old context can keep
+# working for up to 99 minutes, so the window is that documented ceiling.
+SUBAGENT_PRECOMPACT_SECONDS = 99 * 60
 # The single-slot ladder record an older hook writes and reads (a full-Read flag, the sliced tiers, one digest).
 # One session can run both versions on one state file (a project not yet pulled, and a base checkout it dispatches
 # from), so `ladder_loads` reads it, `record_ladder_load` never rewrites it, and a compaction clears it. It goes, with
@@ -195,7 +207,7 @@ REACH_FAULT_KEY = "reach_pending_faults"
 REACH_FAULT_KEEP = 8
 _COMPACTION_CLEAR_KEYS = (_COMPACTION_KEY, LADDER_LOADS_KEY, LADDER_READY_KEY, LADDER_SLICE_KEY,
                           LADDER_DIGEST_KEY, LADDER_RECEIPT_KEY, LADDER_RECEIPT_FAILURE_KEY, REACH_PENDING_KEY,
-                          REACH_FAULT_KEY)
+                          REACH_FAULT_KEY, _SUBAGENT_PRECOMPACT_KEY, _PARENT_PRECOMPACT_KEY)
 _LOCK_WAIT_SECONDS = 2.0
 
 
@@ -870,6 +882,56 @@ def is_subagent_payload(payload):
             (_pending_tokens(path, sidechain=True) or 0) > parent * SUBAGENT_OVER_PARENT for path in newer)
     except Exception:
         return False
+
+
+def mark_subagent_precompact(session_id, at=None):
+    """Record that PreCompact judged this session's compaction a subagent's (`is_subagent_payload`): the
+    SessionStart(compact) hooks share the parent's session id and its payload carries no `agent_id`, so this mark
+    is the fact that tells them the compaction is the subagent's. A parent compaction still in flight
+    (`mark_parent_precompact`, not yet started) keeps it unset, so the parent's start never reads the subagent's.
+    True when the mark was written."""
+    session_id = str(session_id or "").strip()
+    if not session_id:
+        return False
+    stamp = time.time() if at is None else at
+
+    def update(state):
+        if state.get(_PARENT_PRECOMPACT_KEY):
+            return False
+        state[_SUBAGENT_PRECOMPACT_KEY] = stamp
+        return True
+
+    written, changed = update_json_locked(state_path(session_id), update)
+    return bool(written and changed)
+
+
+def mark_parent_precompact(session_id):
+    """Record that PreCompact judged this session's compaction the parent's: drops a subagent's mark and keeps a
+    subagent that compacts while this one is in flight from arming one for the parent's start."""
+    session_id = str(session_id or "").strip()
+    if not session_id:
+        return
+
+    def update(state):
+        state.pop(_SUBAGENT_PRECOMPACT_KEY, None)
+        state[_PARENT_PRECOMPACT_KEY] = True
+        return True
+
+    update_json_locked(state_path(session_id), update)
+
+
+def subagent_precompact(session_id, now=None):
+    """True when a PreCompact within SUBAGENT_PRECOMPACT_SECONDS judged this session's compaction a subagent's.
+    Every compaction fires PreCompact before its SessionStart, so the next one overwrites or drops the mark; the
+    window bounds a mark whose SessionStart never came (the hook failed, or the client stopped)."""
+    session_id = str(session_id or "").strip()
+    if not session_id:
+        return False
+    stamp = read_json_salvage(state_path(session_id)).get(_SUBAGENT_PRECOMPACT_KEY)
+    if isinstance(stamp, bool) or not isinstance(stamp, (int, float)):
+        return False
+    now = time.time() if now is None else now
+    return 0 <= now - stamp <= SUBAGENT_PRECOMPACT_SECONDS
 
 
 def clear_compaction_keys(session_id):

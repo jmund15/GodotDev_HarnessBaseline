@@ -11,9 +11,11 @@ are never touched: every case monkeypatches the module's path constants to a tem
 
     python3 .claude/tests/test_orchestration_metrics_pending.py
 """
+import atexit
 import importlib.util
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -26,6 +28,14 @@ MODULE_PATH = os.path.join(HERE, "..", "tools", "orchestration_metrics.py")
 spec = importlib.util.spec_from_file_location("orchestration_metrics", MODULE_PATH)
 om = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(om)
+
+# The task store and review ledger the collector reads are ambient project stores; plant absent ones
+# under this proof's temp root so no case reads the live checkout's.
+_ENV_ROOT = tempfile.mkdtemp(prefix="ommpending_env_")
+atexit.register(shutil.rmtree, _ENV_ROOT, True)
+os.makedirs(os.path.join(_ENV_ROOT, "tasks"))
+os.environ["HARNESS_TASK_RECORD_DIR"] = os.path.join(_ENV_ROOT, "tasks")
+os.environ["HARNESS_REVIEW_LEDGER"] = os.path.join(_ENV_ROOT, "review_ledger.jsonl")
 
 
 def write_run(wdir, run_id, labels, workflow_name=None, args=None):
@@ -139,6 +149,10 @@ def real_session_cases(cases):
                      for n in os.listdir(fixture.out_dir(root, "exec_out")) if n.endswith(".inventory.json"))
     with open(inventory, encoding="utf-8") as fh:
         data = json.load(fh)
+    with open(inventory, "w", encoding="utf-8") as fh:
+        json.dump(dict(data, probe=True), fh)
+    cases.append(("a bodyless run whose fan-out declared probe is an instrument row",
+                  (side_rows(session).get("exec-gatefix") or {}).get("instrument") is True))
     data["parentSessionId"] = "another-session"
     with open(inventory, "w", encoding="utf-8") as fh:
         json.dump(data, fh)
@@ -619,7 +633,7 @@ def main():
     with open(sc_records["failed"] + ".exit", "w", encoding="utf-8") as handle:
         handle.write("8")
     real_launches = om._sidecar_record_launches
-    om._sidecar_record_launches = lambda _s: {path: None for path in sc_records.values()}
+    om._sidecar_record_launches = lambda _s, *_: {path: None for path in sc_records.values()}
     real_ledger = om.load_record_ledger
     write_verdicts(om.PENDING_VERDICTS, {})
     try:
@@ -687,7 +701,7 @@ def main():
         cases.append(("--accept-rest names each sidecar pair it leaves for --rate",
                       f"{done_run}:done" in accept_out.getvalue() and "--rate-batch" in accept_out.getvalue()))
 
-        def raising_collect(*_):
+        def raising_collect(*_, **__):
             raise RuntimeError("sidecar read failed")
         real_collect_sc = om.collect_session_sidecar
         om.collect_session_sidecar = raising_collect
@@ -708,12 +722,68 @@ def main():
         with open(probe_inventory, "w", encoding="utf-8") as handle:
             json.dump({"parentSessionId": "session", "probe": True,
                        "jobs": [{"label": "done", "recordPath": sc_records["done"]}]}, handle)
-        probe_rows = om.collect_session_sidecar(sc_session)
+        real_read, inventory_reads = om._read_json_object, []
+
+        def counting_read(path, *args):
+            if str(path).endswith(".inventory.json"):
+                inventory_reads.append(path)
+            return real_read(path, *args)
+        om._read_json_object = counting_read
+        try:
+            probe_rows = om.collect_session_sidecar(sc_session)
+        finally:
+            om._read_json_object = real_read
+        cases.append(("one collect reads each fan-out inventory once, however many rows it lists",
+                      len(probe_rows) == 3 and len(inventory_reads) == 1))
         cases.append(("a sidecar run whose fan-out declared probe is an instrument row and not rating debt",
                       any(r.get("label") == "done" and r.get("instrument") for r in probe_rows)
                       and "done" not in {lab for _, lab in om.pending_labels(sc_session)}
                       and "rated" in {lab for _, lab in om.pending_labels(sc_session)}))
         os.remove(probe_inventory)
+
+        # A fan-out launch's inventory is read once per collect: the launch scan finds the records from it
+        # and the rows read their job from the same read, never a second read for the same inventory.
+        share_root = tempfile.mkdtemp(prefix="ommshare_")
+        share_session = os.path.join(share_root, "session")
+        os.makedirs(share_session)
+        share_out = os.path.join(share_root, "inv", "out")
+        os.makedirs(share_out)
+        shared_paths = []
+        for label in ("scan-a", "scan-b"):
+            record_path = os.path.join(share_out, label + ".record.json")
+            with open(record_path, "w", encoding="utf-8") as handle:
+                json.dump({"timestamp": "2026-09-10T10:01:00Z", "parentSessionId": "session",
+                           "label": label, "transport": "opencode", "costModel": "marginal-usd",
+                           "servedModel": "proof-served-model", "requestedModel": "proof-requested-model",
+                           "effort": "low", "inputTokens": 1, "outputTokens": 1, "numTurns": 1,
+                           "durationMs": 1, "costUSD": 0.0, "exitCode": 0}, handle)
+            shared_paths.append(record_path)
+        with open(os.path.join(share_out, "fanout-share.inventory.json"), "w",
+                  encoding="utf-8") as handle:
+            json.dump({"parentSessionId": "session", "probe": True,
+                       "jobs": [{"label": "scan-a", "recordPath": shared_paths[0]},
+                                {"label": "scan-b", "recordPath": shared_paths[1]}]}, handle)
+        with open(os.path.join(share_root, "inv", "jobs.json"), "w", encoding="utf-8") as handle:
+            json.dump([{"label": "scan-a"}, {"label": "scan-b"}], handle)
+        with open(share_session + ".jsonl", "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps({
+                "type": "assistant", "timestamp": "2026-09-10T10:00:00Z", "cwd": share_root,
+                "message": {"role": "assistant", "content": [{
+                    "type": "tool_use", "name": "Bash",
+                    "input": {"command": "python3 .claude/tools/sidecar_fanout.py inv/jobs.json "
+                                         "--out-dir inv/out"}}]}}) + "\n")
+        monkey_launches = om._sidecar_record_launches
+        om._sidecar_record_launches = real_launches
+        del inventory_reads[:]
+        om._read_json_object = counting_read
+        try:
+            shared_rows = om.collect_session_sidecar(share_session)
+        finally:
+            om._read_json_object = real_read
+            om._sidecar_record_launches = monkey_launches
+        cases.append(("the launch scan and the rows share one read of each fan-out inventory",
+                      {r["label"] for r in shared_rows} == {"scan-a", "scan-b"}
+                      and len(inventory_reads) == 1))
 
         sidecar_only = os.path.join(sc_root, "bare", "session")
         os.makedirs(sidecar_only)

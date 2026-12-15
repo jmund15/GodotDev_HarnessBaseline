@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Proof: three sidecar_fanout launch defects around a held wave, a long hold and a review fold.
+"""Proof: four sidecar_fanout launch defects around a held wave, a long hold, a review fold and a closed window.
 
 1. A held fan-out's pending launch is cancelled when the launch is stopped: a newer launch of the same jobs
    file supersedes it, and an interrupted driver abandons a job it is still holding instead of firing it at the
@@ -11,6 +11,9 @@
    at 97% left.
 3. A review fold places through the capacity check: its author job is not named onto a plan at its dispatch
    floor, and it carries fallback plans so a capacity-refused launch is re-placed.
+4. A plan whose short window is closed is waited for at its reset, never launched on; a job named onto the
+   plan waits for that plan's own reset instead of stopping. Observed 2026-11-26 (session 07a0e9cc, round 27):
+   13 jobs launched on anthropic-secondary while its 5h window was closed until 03:00Z and all exited 10.
 
 Run: python3 .claude/tests/test_sidecar_fanout_held_launch.py
 """
@@ -260,6 +263,101 @@ class HoldReported(unittest.TestCase):
         with patch.dict(os.environ, {'HARNESS_SLOT_DIR': slot_dir, 'HARNESS_MACHINE_SLOTS': '4'}):
             fact = sf.shared_resource_fact()
         self.assertTrue(fact and '0 of 4' in fact and 'lanes' in fact, fact)
+
+
+class ClosedWindowAdmission(unittest.TestCase):
+    """A plan whose short window is closed is waited for at its reset, never launched on.
+
+    Observed 2026-11-26 (session 07a0e9cc, round 27 driver log): 13 jobs were placed on anthropic-secondary
+    while its 5h window was closed until 03:00Z, the placement line said "this job waits for the reset", and
+    the driver launched them all; every one exited 10 on turn 1. A reading at a dispatch floor states the
+    closed window only in its windows' headroom, which the wave's spent check did not read; and a job named
+    onto the plan stopped instead of waiting for that plan's own reset, which needs no move.
+    """
+    CLOSED = NOW + 3 * 3600
+    SIG = ('host-exec-1', 'high', 'scout')
+
+    def closed(self, plan, five=100, long_used=10, resets_in=3 * 3600, floor=None, status="available"):
+        value = reading(plan, five, resets_in=resets_in, long_used=long_used, floor=floor)
+        value["status"] = status
+        return value
+
+    def waves(self, slots, readings):
+        said = []
+        waves = sf.Waves(slots, DATA, reader(readings), say=said.append)
+        waves.pace()
+        return waves, said
+
+    def test_a_dispatch_floor_reading_waits_for_its_reset_instead_of_launching(self):
+        floor = self.closed(FLOOR, five=98, resets_in=3 * 3600, floor=98, status="dispatch-floor")
+        slots = {"j0": sf.Slot(FLOOR, self.SIG, (FIT, FLOOR)), "j1": sf.Slot(FLOOR, self.SIG, (FIT, FLOOR))}
+        waves, said = self.waves(slots, {FIT: floor, FLOOR: floor})
+        verdict = waves.decide("j0")
+        self.assertEqual(verdict.kind, "wait", said)
+        self.assertEqual(verdict.until, self.CLOSED)
+        self.assertEqual(waves.decide("j1").kind, "wait", said)
+
+    def test_a_named_plan_waits_for_its_own_reset_instead_of_stopping(self):
+        waves, said = self.waves({"j0": sf.Slot(FLOOR, self.SIG, ())}, {FLOOR: self.closed(FLOOR)})
+        verdict = waves.decide("j0")
+        self.assertEqual(verdict.kind, "wait", said)
+        self.assertEqual(verdict.until, self.CLOSED)
+
+    def test_a_named_plan_waits_for_a_usage_limit_reset(self):
+        # Both windows read spent, so the row names no reopen time; the result's usage-limit reset is the one fact.
+        spent = self.closed(FLOOR, long_used=100)
+        waves, said = self.waves({"j0": sf.Slot(FLOOR, self.SIG, ()), "j1": sf.Slot(FLOOR, self.SIG, ())}, {FLOOR: spent})
+        waves.ended("j0", {"exit": sf.USAGE_LIMIT_EXIT, "plan": FLOOR, "limitResetsAt": NOW + 900})
+        verdict = waves.decide("j1")
+        self.assertEqual(verdict.kind, "wait", said)
+        self.assertEqual(verdict.until, NOW + 900)
+
+    def test_a_closed_plan_moves_the_job_to_a_sibling_that_holds_it(self):
+        slots = {"j0": sf.Slot(FLOOR, self.SIG, (FIT, FLOOR))}
+        waves, said = self.waves(slots, {FIT: reading(FIT, 20, long_used=0), FLOOR: self.closed(FLOOR)})
+        verdict = waves.decide("j0")
+        self.assertEqual(verdict.kind, "launch", said)
+        self.assertEqual(waves.plan_of("j0"), FIT)
+
+    def test_a_closed_plan_with_no_future_reset_still_stops_a_named_job(self):
+        waves, said = self.waves({"j0": sf.Slot(FLOOR, self.SIG, ())},
+                                 {FLOOR: self.closed(FLOOR, resets_in=-60)})
+        self.assertEqual(waves.decide("j0").kind, "stop", said)
+
+    def test_a_placement_wait_survives_a_reading_that_cannot_be_taken(self):
+        # The placement read a closed 5h window; a meter rate limit at the start returns no windows, and the
+        # wave must still wait for the reset the placement named.
+        slots = {"j0": sf.Slot(FLOOR, self.SIG, (FIT, FLOOR), None, self.CLOSED)}
+        said = []
+        waves = sf.Waves(slots, DATA, lambda plan, table=None: None, say=said.append)
+        waves.pace()
+        verdict = waves.decide("j0")
+        self.assertEqual(verdict.kind, "wait", said)
+        self.assertEqual(verdict.until, self.CLOSED)
+
+    def test_a_placement_wait_gives_way_when_the_reading_comes_back_with_room(self):
+        readings = {FIT: None, FLOOR: None}
+        slots = {"j0": sf.Slot(FLOOR, self.SIG, (FIT, FLOOR), None, self.CLOSED)}
+        waves, said = self.waves(slots, readings)
+        readings[FLOOR] = reading(FLOOR, 20, long_used=0)
+        self.assertEqual(waves.decide("j0").kind, "launch", said)
+
+    def test_an_unreadable_plan_with_no_placement_wait_still_launches(self):
+        waves, said = self.waves({"j0": sf.Slot(FLOOR, self.SIG, (FIT, FLOOR))}, {FIT: None, FLOOR: None})
+        self.assertEqual(waves.decide("j0").kind, "launch", said)
+
+    def test_fanout_waves_keeps_a_placement_wait_even_when_no_plan_reads(self):
+        saved = dict(sf.SLOTS)
+        sf.SLOTS.clear()
+        sf.SLOTS["j0"] = sf.Slot(FLOOR, self.SIG, (FIT, FLOOR), None, self.CLOSED)
+        try:
+            with patch.object(sf.provider_bands, "read_capacity", lambda *a, **k: None):
+                waves = sf.fanout_waves([("j0", [], "out")], DATA)
+        finally:
+            sf.SLOTS.clear()
+            sf.SLOTS.update(saved)
+        self.assertIsNotNone(waves)
+        self.assertEqual(waves.decide("j0").kind, "wait")
 
 
 class FoldPlaced(unittest.TestCase):

@@ -161,7 +161,7 @@ def _cache_clone(root: Path) -> Path:
     if (Path(root) / rel).is_dir():
         return Path(root) / rel
     common = subprocess.run(["git", "-C", str(root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                            capture_output=True, text=True, encoding="utf-8")
+                            capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL)
     return Path(common.stdout.strip()).parent / rel if common.returncode == 0 else Path(root) / rel
 
 
@@ -175,12 +175,12 @@ def pinned_manifest(root: Path, lock: dict, fetch: bool = True) -> dict | None:
         return None
     def show():
         return subprocess.run(["git", "-C", str(clone), "show", f"{sha}:baseline.manifest.json"],
-                              capture_output=True, text=True, encoding="utf-8")
+                              capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL)
 
     shown = show()
     if shown.returncode != 0 and fetch:
         try:
-            subprocess.run(["git", "-C", str(clone), "fetch", "-q", "origin"], capture_output=True, timeout=120)
+            subprocess.run(["git", "-C", str(clone), "fetch", "-q", "origin"], capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.TimeoutExpired):
             return None
         shown = show()

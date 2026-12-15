@@ -599,7 +599,7 @@ def _install_task(args) -> int:
     if args.dry_run:
         print(json.dumps(command))
         return 0
-    done = subprocess.run(command, capture_output=True, text=True)
+    done = subprocess.run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     print((done.stdout or done.stderr).strip())
     return done.returncode
 

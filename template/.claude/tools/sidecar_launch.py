@@ -56,7 +56,7 @@ def run_launcher(launcher, args, cwd, timeout=1800, env=None):
     def child():
         nonlocal result
         result = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True,
-                                timeout=timeout, env=merged)
+                                timeout=timeout, env=merged, stdin=subprocess.DEVNULL)
         return result.returncode
 
     supervised_launch(label, child, merged)

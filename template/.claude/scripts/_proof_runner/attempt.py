@@ -115,7 +115,7 @@ _CALLER_IDENTITY_ENV = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SIDECAR", "CLAUDE
 _CALLER_RUN_ENV = ("HARNESS_DEADLINE", "HARNESS_NO_PASS_CACHE", "HARNESS_REUSE_PASSES", "HARNESS_TEST_JOBS",
                    "HARNESS_MAIN_CHECK", "HARNESS_MAIN_CHECK_RUN", "MAIN_CHECK_REUSE_VERIFY",
                    "HARNESS_MACHINE_SLOTS", "HARNESS_CALLER_HOME", "HARNESS_PROOF_SHARD", "HARNESS_PROOF_SHARDS",
-                   "PYTEST_CURRENT_TEST")
+                   "PYTEST_CURRENT_TEST", "HARNESS_CASE_OUTCOMES")
 # The namespaces a CI runner reserves for its job and run (GitHub Actions: `GITHUB_`, `RUNNER_`, `ACTIONS_`). They name
 # who launched the proof, never its launch world, and several change every run, so a proof never inherits them.
 _CALLER_JOB_PREFIXES = ("GITHUB_", "RUNNER_", "ACTIONS_")
@@ -306,10 +306,13 @@ def _run_child(cmd, env, timeout, out_path, cwd=None, stretch=None):
     grandchild that outlives the proof keeps a pipe open past the timeout. Every process the proof
     started ends with it, on timeout or not, so none keeps writing into the next proof's world.
     `stretch()`, read again while the child runs, multiplies `timeout`: a proof's deadline follows the load
-    the run measures (`deadline.LivePace`), while a fixed budget passes none."""
+    the run measures (`deadline.LivePace`), while a fixed budget passes none.
+    The child's stdin is DEVNULL, never this process's: a runner started with no console (a backgrounded shell)
+    holds INVALID_HANDLE_VALUE there, and `CreateProcess` refuses a redirected spawn that carries it, with
+    `[WinError 6] The handle is invalid`, so every proof would report cannot-run."""
     with open(out_path, "wb") as sink:
-        proc = subprocess.Popen(cmd, stdout=sink, stderr=subprocess.STDOUT, env=env, cwd=cwd,
-                                start_new_session=(os.name != "nt"))
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT, env=env,
+                                cwd=cwd, start_new_session=(os.name != "nt"))
         tree = ProcessTree(proc)
         began = time.monotonic()
         try:
@@ -330,48 +333,62 @@ def _run_child(cmd, env, timeout, out_path, cwd=None, stretch=None):
         return returncode, fh.read().decode("utf-8", "replace")
 
 
-def _case_receipts(path, descriptors, output, file_status):
-    observations = []
-    for case in descriptors or []:
-        cid, selector = case["caseId"], case["selector"]
-        selector = selector.get('type') if isinstance(selector, dict) else selector
-        seen = []
-        # A case that prints puts its output between `name (id) ... ` and its verdict, which then lands on a later
-        # line of its own; `open_case` is the case whose verdict line is still to come.
-        open_case = None
-        for line in (output or "").splitlines():
-            stripped = line.strip()
-            status = None
-            if selector == "check-label":
-                match = re.fullmatch(r"(ok|FAIL|not ok|skipped)\s+(.+)", stripped)
-                if match and match[2] == cid:
-                    status = {"ok": "pass", "FAIL": "fail", "not ok": "fail", "skipped": "uncovered"}[match[1]]
-            elif selector == "unittest-case":
-                failed_case = re.fullmatch(r'(FAIL|ERROR): \w+ \(([^)]+)\)', stripped)
-                if failed_case and (failed_case[2] == cid or failed_case[2].endswith('.' + cid)):
-                    status = 'fail'
-                verdict = re.compile(r"ok|FAIL|ERROR|skipped.*")
-                started = re.fullmatch(r"\w+ \(([^)]+)\) \.\.\. ?(.*)", stripped)
-                if started:
-                    name, rest = started[1], started[2]
-                    open_case = None if verdict.fullmatch(rest) else name
-                elif open_case and verdict.fullmatch(stripped):
-                    name, rest, open_case = open_case, stripped, None
-                else:
-                    name = rest = None
-                if name and verdict.fullmatch(rest) and (name == cid or name.endswith("." + cid)):
-                    status = "pass" if rest == "ok" else "uncovered" if rest.startswith("skipped") else "fail"
-            elif selector == "case-result":
+def _selector(case):
+    selector = case["selector"]
+    return selector.get("type") if isinstance(selector, dict) else selector
+
+
+def _recorded_cases(folder):
+    """The verdict rows the recorder left under `folder`, or None when it loaded in no process of the run."""
+    names = [name for name in os.listdir(folder) if name.endswith(".jsonl")]
+    rows = []
+    for name in names:
+        with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as fh:
+            for line in fh:
                 try:
-                    record = json.loads(stripped)
+                    row = json.loads(line)
                 except ValueError:
-                    record = None
-                if isinstance(record, dict) and record.get("type") == "case-result" and record.get("caseId") == cid:
-                    status = record.get("status") if record.get("status") in ("pass", "fail", "uncovered") else "uncovered"
-            if status:
-                seen.append((status, stripped))
+                    continue  # a process killed mid-write
+                if row:
+                    rows.append(row)
+    return rows if names else None
+
+
+def _same_file(path):
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _case_receipts(path, descriptors, output, file_status, *, outcomes=None, timed_out=False):
+    """One receipt per descriptor. A `unittest-case` verdict is what the recorder saw the case's result object
+    told (`outcomes`, from `_recorded_cases`), for a class the proof file itself defines; a run that left no
+    record (`outcomes` None: the recorder never loaded) observed nothing, so the case reads `uncovered`."""
+    observations = []
+    proof = _same_file(path)
+    for case in descriptors or []:
+        cid, selector = case["caseId"], _selector(case)
+        seen = []
+        if selector == "unittest-case":
+            seen = [(row["status"], "%s %s" % (row["case"], row["status"])) for row in (outcomes or [])
+                    if (row["case"] == cid or row["case"].endswith("." + cid)) and _same_file(row["file"]) == proof]
+        else:
+            for line in (output or "").splitlines():
+                stripped = line.strip()
+                status = None
+                if selector == "check-label":
+                    match = re.fullmatch(r"(ok|FAIL|not ok|skipped)\s+(.+)", stripped)
+                    if match and match[2] == cid:
+                        status = {"ok": "pass", "FAIL": "fail", "not ok": "fail", "skipped": "uncovered"}[match[1]]
+                elif selector == "case-result":
+                    try:
+                        record = json.loads(stripped)
+                    except ValueError:
+                        record = None
+                    if isinstance(record, dict) and record.get("type") == "case-result" and record.get("caseId") == cid:
+                        status = record.get("status") if record.get("status") in ("pass", "fail", "uncovered") else "uncovered"
+                if status:
+                    seen.append((status, stripped))
         status = "fail" if any(s == "fail" for s, _ in seen) else "uncovered" if not seen or any(s == "uncovered" for s, _ in seen) else "pass"
-        if file_status in ("cannot-run", "skipped", "platform-skip") or "TIMEOUT" in (output or ""):
+        if timed_out or file_status in ("cannot-run", "skipped", "platform-skip"):
             status = "uncovered"
         observations.append({"proof": _norm(os.path.relpath(path, REPO_ROOT)), "caseId": cid,
                              "status": status, "inputKey": case["inputKey"],
@@ -627,9 +644,10 @@ def profile_digest(root=None, pytest_lane=False):
     return digest
 
 
-def _run_shard(path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lane, index, count):
-    """One child's run of `path`: `(status, detail, timed_out, output, reads)`. `index` is this child's shard, or
-    None for a whole run; `count` is the proof's shard count. `reads` is the recorder's answer, or None."""
+def _run_shard(path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lane, index, count, watch_cases):
+    """One child's run of `path`: `(status, detail, timed_out, output, reads, outcomes)`. `index` is this child's
+    shard, or None for a whole run; `count` is the proof's shard count. `reads` is the read recorder's answer, or
+    None; `outcomes` is `_recorded_cases`' answer for a `watch_cases` run of a Python proof, else None."""
     temp_root = tempfile.mkdtemp(prefix="harness_proof_")
     env = proof_env(temp_root, timeout, root, reuse_cases, pytest_lane=pytest_lane)
     env.pop("HARNESS_PROOF_SHARD", None)
@@ -638,18 +656,26 @@ def _run_shard(path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lan
         # The shard is the parallel unit: one case process each, so a run of N shards starts N processes.
         env["HARNESS_PROOF_SHARD"], env["HARNESS_PROOF_SHARDS"] = str(index), str(count)
         env["HARNESS_CASE_JOBS"] = "1"
-    log_dir = None
+    log_dir = case_dir = None
+    # One shim on the path makes both records; a nested run keeps the outer runner's (`_nested_log`).
+    nested_log, recorder = _nested_log(temp_root)
+    if watch_cases and path.endswith(".py"):
+        case_dir = os.path.join(temp_root, "case_outcomes")
+        os.mkdir(case_dir)
+        env["HARNESS_CASE_OUTCOMES"] = case_dir
     if reads_sink is not None and path.endswith(RECORDABLE):
-        log_dir, recorder = _nested_log(temp_root)
+        log_dir = nested_log
         env["HARNESS_READ_LOG"] = log_dir
         env["HARNESS_READ_RECORDER"] = recorder
+    if log_dir or case_dir:
         kept = [e for e in env.get("PYTHONPATH", "").split(os.pathsep)
                 if e and os.path.basename(os.path.normpath(e)) != os.path.basename(_RECORDER_DIR)]
         env["PYTHONPATH"] = os.pathsep.join([recorder] + kept)
+    if log_dir:
         outer = re.sub(r'--require\s+(?:"(?:[^"\\]|\\.)*node_recorder\.js"|\S*node_recorder\.js)', "",
                        env.get("NODE_OPTIONS", ""))
         env["NODE_OPTIONS"] = " ".join(outer.split() + ["--require " + json.dumps(_NODE_RECORDER)])
-    out, reads, returncode = "", None, None
+    out, reads, outcomes, returncode = "", None, None, None
     try:
         for command in _runner_cmds(path):
             pytest_run = command[1:3] == ["-m", "pytest"]
@@ -658,6 +684,8 @@ def _run_shard(path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lan
             out += part
             if returncode != 0:
                 break
+        if case_dir:
+            outcomes = _recorded_cases(case_dir)
         if log_dir:
             base, per_case = _read_events(log_dir), _case_events(log_dir)
             reads = {"events": base + [e for case in per_case.values() for e in case], "base": base,
@@ -682,7 +710,7 @@ def _run_shard(path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lan
         status, timed_out, detail = "cannot-run", False, "runner unavailable: %s" % exc
     finally:
         _remove_temp_root(temp_root)
-    return status, detail, timed_out, out, reads
+    return status, detail, timed_out, out, reads, outcomes
 
 
 def _combine_shards(parts):
@@ -732,19 +760,22 @@ def run_proof(path, timeout=None, root=None, *, behavior_cases=None, receipt_sin
         timeout = DEFAULT_TIMEOUT
     plan = [(shard, shards or shard_count(path, root))] if shard is not None else shard_plan(path, shards, root)
     start = time.time()
+    watch_cases = receipt_sink is not None and any(_selector(c) == "unittest-case" for c in behavior_cases or [])
     if len(plan) == 1:
         index, count = plan[0]
-        status, detail, timed_out, out, reads = _run_shard(path, timeout, root, reuse_cases, reads_sink, stretch,
-                                                           pytest_lane, index, count)
+        status, detail, timed_out, out, reads, outcomes = _run_shard(path, timeout, root, reuse_cases, reads_sink,
+                                                                     stretch, pytest_lane, index, count, watch_cases)
         readings = [reads] if reads else []
     else:
         with ThreadPoolExecutor(max_workers=len(plan)) as pool:
             futures = [pool.submit(_run_shard, path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lane,
-                                   index, count) for index, count in plan]
+                                   index, count, watch_cases) for index, count in plan]
             parts = [future.result() for future in futures]
         out = "\n".join(part[3] for part in parts)
         status, detail, timed_out = _combine_shards(parts)
         readings = [part[4] for part in parts if part[4]]
+        records = [part[5] for part in parts if part[5] is not None]
+        outcomes = [row for rows in records for row in rows] if records else None
     if timed_out:
         # The output the proof printed before it was ended follows the runner's line, so the red names where it stopped.
         detail = "TIMEOUT after %ds\n%s" % (time.time() - start, detail)
@@ -761,7 +792,8 @@ def run_proof(path, timeout=None, root=None, *, behavior_cases=None, receipt_sin
                 if key in readings[0]:
                     reads_sink[key] = readings[0][key]
     if receipt_sink is not None:
-        receipts = _case_receipts(path, behavior_cases, detail if "TIMEOUT" in detail else out, status)
+        receipts = _case_receipts(os.path.join(root or REPO_ROOT, path), behavior_cases, out, status,
+                                  outcomes=outcomes, timed_out=timed_out)
         for receipt in receipts:
             receipt["proof"] = _norm(os.path.relpath(path, root or REPO_ROOT))
         receipt_sink.extend(receipts)

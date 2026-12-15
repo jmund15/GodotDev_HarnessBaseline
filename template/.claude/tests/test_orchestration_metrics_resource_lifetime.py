@@ -95,6 +95,9 @@ class ResourceLifetimeTests(unittest.TestCase):
                 fh.write(json.dumps(transcript_line(index, f"m{index}")) + "\n")
             fh.write("{malformed\n")
         om.ARCHIVE = self.archive
+        os.makedirs(os.path.join(self.root, "tasks"), exist_ok=True)
+        os.environ["HARNESS_TASK_RECORD_DIR"] = os.path.join(self.root, "tasks")
+        os.environ["HARNESS_REVIEW_LEDGER"] = os.path.join(self.root, "review_ledger.jsonl")
 
     def test_success_and_malformed_paths_close_handles(self):
         with OpenTracker() as tracker:

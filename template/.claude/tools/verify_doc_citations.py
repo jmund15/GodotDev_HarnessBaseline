@@ -41,6 +41,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "hooks"))
+import _git_run  # noqa: E402
 from _checkout_root import harness_root  # noqa: E402
 import adaptation  # noqa: E402
 
@@ -123,13 +124,13 @@ def ignored_dirs(repo: str) -> set:
     harness tree holds files docs cite by path.
     """
     try:
-        p = subprocess.run(['git', '-C', repo, 'ls-files', '--others', '--ignored', '--exclude-standard',
-                            '--directory'], capture_output=True, text=True, timeout=60)
+        p = _git_run.run(['ls-files', '--others', '--ignored', '--exclude-standard', '--directory'],
+                         prefix=('-C', repo), timeout=60)
     except (OSError, subprocess.SubprocessError):
         return set()
     if p.returncode != 0:
         return set()
-    return {ln.replace('\\', '/') for ln in p.stdout.splitlines()
+    return {ln.replace('\\', '/') for ln in p.text.splitlines()
             if ln.endswith('/') and not ln.startswith('.claude/')}
 
 
@@ -205,7 +206,7 @@ class Resolver:
             return None
         try:
             done = subprocess.run(['git', '-C', self.repo, 'cat-file', '-p', '%s:./%s' % (sha, path)],
-                                  capture_output=True, timeout=30)
+                                  capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError):
             return None
         return done.stdout.count(b'\n') + (1 if done.stdout and not done.stdout.endswith(b'\n') else 0) \

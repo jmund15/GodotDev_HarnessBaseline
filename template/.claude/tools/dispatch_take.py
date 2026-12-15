@@ -40,6 +40,7 @@ REPO = HERE.parents[1]
 for _path in (str(HERE), str(REPO / ".claude" / "hooks")):
     if _path not in sys.path:
         sys.path.insert(0, _path)
+import _git_run  # noqa: E402
 
 REPORT_LINES = 40
 REPORT_CHARS = 3000
@@ -55,9 +56,8 @@ class Refused(Exception):
 
 
 def _git(work, *args):
-    done = subprocess.run(["git", "-C", str(work), *args], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace")
-    return done.returncode, done.stdout
+    done = _git_run.run(args, prefix=("-C", str(work)), timeout=None)
+    return done.returncode, done.text
 
 
 def _stream_events(text):
@@ -150,7 +150,7 @@ def _lock_rows(work):
 def _run_proof(work, path, timeout):
     try:
         done = subprocess.run([sys.executable, path], cwd=str(work), capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=timeout)
+                              encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return "TIMEOUT", ""
     tail = "\n".join((done.stdout + done.stderr).rstrip().splitlines()[-8:])
@@ -221,11 +221,7 @@ def _watcher_lines(out_dir, label, session):
     if not running:
         return ["WATCHER not needed: no other job of this out dir is running"]
     lines = [f"RUNNING {len(running)}: {', '.join(running)}"]
-    live = False
-    if session:
-        import _hook_state
-        live = watch_records.session_watcher_live(_hook_state.read_json_salvage(_hook_state.state_path(session)))
-    if live:
+    if watch_records.session_armed(session):
         return lines + ["WATCHER armed"]
     return lines + [f"WATCHER NOT ARMED: re-arm now {watch_records.ARM_CALL}: {watch_records.ARM_COMMAND} --await-launch"]
 

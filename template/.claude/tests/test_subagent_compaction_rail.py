@@ -2,7 +2,8 @@
 
 For the SessionStart(compact) shapes, see logs/compaction_hooks.jsonl rows 746 and 753,
 matched to the parent and agent-ad1ad58c74f9002b7 transcripts of session b9a508a5.
-The PreCompact trigger heuristic still handles older payloads without an agent ID.
+The PreCompact trigger heuristic still handles older payloads without an agent ID: its judgment is
+marked on the session, and the start without an agent ID reads that mark (`SubagentPrecompactMarkTest`).
 """
 import json
 import os
@@ -150,7 +151,12 @@ class ParentCompactionClearTest(unittest.TestCase):
     def precompact_overlap(self, *precompacts):
         for payload in precompacts:
             self.go(payload)
-        self.assertEqual(self.state(), self.MARKED)
+        self.parent_markers("a PreCompact must not clear the parent's markers")
+
+    def parent_markers(self, message):
+        state = self.state()
+        for key, value in self.MARKED.items():
+            self.assertEqual(state.get(key), value, message)
 
     def test_overlap_parent_start_first_clears_only_at_parent_start(self):
         self.precompact_overlap(dict(PRE, trigger="manual"), dict(PRE, **AGENT))
@@ -164,7 +170,7 @@ class ParentCompactionClearTest(unittest.TestCase):
     def test_overlap_subagent_start_first_preserves_the_working_parent(self):
         self.precompact_overlap(dict(PRE, **AGENT), dict(PRE, trigger="manual"))
         out = self.go(SUBAGENT_START).stdout
-        self.assertEqual(self.state(), self.MARKED, "a subagent must not clear the working parent")
+        self.parent_markers("a subagent must not clear the working parent")
         self.assertIn("Remaining", out)
         self.assertEqual(self.go(START).stdout, "")
         self.assertNotIn("model_ladder_ready", self.state())
@@ -184,6 +190,67 @@ class ParentCompactionClearTest(unittest.TestCase):
     def test_a_non_compact_session_start_clears_nothing(self):
         self.go(dict(START, source="resume"), live_subagent=False)
         self.assertEqual(self.state(), self.MARKED)
+
+
+class SubagentPrecompactMarkTest(unittest.TestCase):
+    """A Workflow agent whose SessionStart(compact) payload carries no agent_id still gets the subagent path.
+
+    Observed 2026-11-09 (session 5879dccd, logs/compaction_hooks.jsonl rows 262-264): the PreCompact hook
+    judged the compaction a subagent's by its trigger and transcripts, 25 s later the anchor's payload had no
+    agent_id, and the anchor injected the parent's owner messages into the agent. The PreCompact judgment is
+    the fact the start needs, so the rail records it for the start.
+    """
+    MARKED = {"model_ladder_ready": True, "fired_since_compaction": {"skill_in_context:orchestration": True}}
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.state_file = os.path.join(self.tmp, "hook_state", SID[:8] + ".json")
+        os.makedirs(os.path.dirname(self.state_file))
+        self.write_state(self.MARKED)
+
+    def write_state(self, state):
+        with open(self.state_file, "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+
+    def state(self):
+        with open(self.state_file, encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def go(self, payload, live_subagent=True):
+        result = run(payload, state=self.tmp, live_subagent=live_subagent)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        return result
+
+    def test_a_subagent_precompact_makes_the_agent_id_less_start_print_the_resume(self):
+        self.go(PRE)
+        start = self.go(START, live_subagent=False)
+        self.assertIn("Remaining", start.stdout)
+        self.assertIn("model_ladder_ready", self.state(),
+                      "a subagent's start must not clear the parent's markers")
+
+    def test_a_parent_precompact_drops_a_subagents_mark(self):
+        self.go(PRE)
+        self.go(dict(PRE, trigger="manual"), live_subagent=False)
+        start = self.go(START, live_subagent=False)
+        self.assertEqual(start.stdout, "")
+        self.assertNotIn("model_ladder_ready", self.state())
+        self.assertIn("compacted_at", self.state())
+
+    def test_a_parent_precompact_in_flight_keeps_a_subagents_mark_off_the_parent_start(self):
+        self.go(dict(PRE, trigger="manual"), live_subagent=False)
+        self.go(PRE)
+        start = self.go(START, live_subagent=False)
+        self.assertEqual(start.stdout, "", "the parent's start must not read a subagent's PreCompact")
+        self.assertNotIn("model_ladder_ready", self.state())
+
+    def test_a_stale_mark_does_not_gate_the_parent_start(self):
+        # A PreCompact hook that hung or failed leaves its mark; the measured window bounds it.
+        self.write_state(dict(self.MARKED, subagent_precompact=time.time() - 3 * 3600))
+        start = self.go(START, live_subagent=False)
+        self.assertEqual(start.stdout, "")
+        self.assertNotIn("model_ladder_ready", self.state())
 
 
 class RailModuleTest(unittest.TestCase):

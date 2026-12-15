@@ -24,13 +24,14 @@ import argparse
 import json
 import posixpath
 import re
-import subprocess
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "hooks"))
+import _git_run  # noqa: E402
 import layer_closure  # noqa: E402  (_doc_candidates: how a cited token resolves to a path)
 import vault_read  # noqa: E402  (the vault's dehydration-aware reader and its default root)
 import sentence_diff  # noqa: E402  (a surface's duties)
@@ -60,8 +61,8 @@ class Unresolved(Exception):
 
 
 def git(repo, *args):
-    run = subprocess.run(["git", "-C", str(repo), *args], capture_output=True)
-    return run.returncode, run.stdout.decode("utf-8", "replace"), run.stderr.decode("utf-8", "replace")
+    run = _git_run.run(args, prefix=("-C", str(repo)), timeout=None)
+    return run.returncode, run.text, run.err_text
 
 
 def head_text(repo, rel):

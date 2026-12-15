@@ -152,6 +152,8 @@ def lines_proof(lines):
 
 # The verdict: the working tree's failure lines against HEAD's, each as the proof printed them.
 OLD = ["FAIL: test_old (suite.Case)", "AssertionError: 1 != 2", "FAILED (failures=1)"]
+PYTEST_RED = ["____ test_b ____", "E   KeyError: 'x'", "t.py:3: KeyError"]
+PYTEST_RED_AT_HEAD = ["____ test_b ____", "E   KeyError: 'y'", "t.py:3: KeyError"]
 VERDICTS = (
     ("(g) the same count tail over a different failing test blocks",
      ["FAIL: test_new (suite.Case)", "AssertionError: 1 != 2", "FAILED (failures=1)"], OLD, False),
@@ -166,6 +168,9 @@ VERDICTS = (
      ["FAIL: test_old (suite.Case) 1.20s", "ERROR: C:/Temp/harness_proof_ab12cd/x.py", "FAIL id 0xdeadbeef run 4ee3c043"], True),
     ("(j) a worktree failure set that is a subset of HEAD's excuses", OLD, OLD + ["FAIL: test_gone (suite.Case)"], True),
     ("a worktree failure set with a failure HEAD lacks blocks", OLD + ["FAIL: test_gone (suite.Case)"], OLD, False),
+    ("a pytest-lane red (test header and `E` lines, no FAIL token) names its failure lines, so HEAD's same red excuses",
+     PYTEST_RED, PYTEST_RED, True),
+    ("a pytest-lane red whose assertion differs from HEAD's blocks", PYTEST_RED, PYTEST_RED_AT_HEAD, False),
 )
 
 

@@ -141,6 +141,8 @@ def test_the_record_run_is_found_in_any_invocation_shape(state, command):
     "grep -n record .claude/tools/autolearn_outcomes.py",
     "echo 'autolearn_outcomes.py record is the call'",
     RECORD + " --file /tmp/scratch_ledger.jsonl",  # a scratch ledger no Step 0 history reads
+    "python3 .claude/tools/autolearn_outcomes.py record --help",  # usage: argparse prints and exits, writing no row
+    "python3 .claude/tools/autolearn_outcomes.py record -h",
     "python3 .claude/tools/other.py record",
     "ls",
 ])

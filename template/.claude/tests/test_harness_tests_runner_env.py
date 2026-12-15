@@ -35,6 +35,10 @@ out["global_git"] = git.stdout
 out["fscache"] = subprocess.run(["git", "config", "--get", "core.fscache"], capture_output=True, text=True).stdout.strip()
 out["autocrlf"] = subprocess.run(["git", "config", "--get", "core.autocrlf"], capture_output=True, text=True).stdout.strip()
 out["maint"] = subprocess.run(["git", "config", "--get", "maintenance.auto"], capture_output=True, text=True).stdout.strip()
+if os.name == "nt":
+    # The Win32 standard handle the proof's own spawns inherit: -1 is INVALID_HANDLE_VALUE, 0 is NULL.
+    import ctypes
+    out["stdin_handle"] = ctypes.windll.kernel32.GetStdHandle(-10)
 print("PROBE" + json.dumps(out))
 '''
 
@@ -97,7 +101,28 @@ def core_root_checks():
           on is not None and same_path(on["HARNESS_CORE_ROOT"], ht.REPO_ROOT), why or (on or {}).get("HARNESS_CORE_ROOT"))
 
 
+def stdin_handle_checks():
+    """A runner started with no usable stdin (a backgrounded shell gives it INVALID_HANDLE_VALUE) must still run
+    a proof: a child spawned with its stdout redirected and stdin unnamed hands that invalid handle to
+    `CreateProcess`, which refuses it with WinError 6, and the proof never starts. The runner gives each proof a
+    usable stdin of its own."""
+    if os.name != "nt":
+        return
+    import ctypes
+    kernel = ctypes.windll.kernel32
+    saved = kernel.GetStdHandle(-10)  # STD_INPUT_HANDLE
+    kernel.SetStdHandle(-10, ctypes.c_void_p(-1))
+    try:
+        on, why = probe_env({})
+    finally:
+        kernel.SetStdHandle(-10, ctypes.c_void_p(saved))
+    check("a proof runs from a runner whose own stdin handle is invalid", on is not None, why)
+    check("the proof's stdin is a handle of its own, never the runner's invalid one",
+          on is not None and on.get("stdin_handle") not in (None, 0, -1), (on or {}).get("stdin_handle"))
+
+
 def main():
+    stdin_handle_checks()
     core_root_checks()
     # The caller is a session: it carries an ambient CLAUDE_* name and no runner flag. The run is clean anyway.
     planted = {"CLAUDE_PLANTED_AMBIENT": "1", "CLAUDE_PROJECT_DIR": HERE}

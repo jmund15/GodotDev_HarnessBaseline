@@ -1,6 +1,8 @@
 """Print the code, test and prose totals of the harness tree at HEAD and their change since a base commit.
 
+Usage:
     python3 .claude/tools/ci_totals.py [BASE] [PREFIX]
+    python3 .claude/tools/ci_totals.py --help
 
 Both sides are counted the same way, from the files git tracks at that commit, so the previous run's
 totals need no stored state: the workflow passes the commit the previous run built (the push's `before`
@@ -13,7 +15,12 @@ import io
 import subprocess
 import sys
 import tarfile
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _git_run  # noqa: E402
+from cli_usage import refusal, usage  # noqa: E402
 
 CODE = {".py", ".js", ".mjs", ".sh", ".ps1", ".cs", ".gd"}
 KINDS = ("code", "test", "prose")
@@ -31,7 +38,8 @@ def kind(path):
 
 def totals(rev, prefix=DEFAULT_PREFIX):
     """{kind: (files, lines, bytes)} over the files tracked at `rev` under `prefix`."""
-    archive = subprocess.run(["git", "archive", rev], capture_output=True, check=True).stdout
+    args = ["archive", rev]
+    archive = _git_run.run(args, timeout=None).check(args).stdout
     out = {k: [0, 0, 0] for k in KINDS}
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         for member in tar:
@@ -46,6 +54,14 @@ def totals(rev, prefix=DEFAULT_PREFIX):
 
 
 def main(argv):
+    if argv[:1] in (["-h"], ["--help"]):
+        print(usage(__doc__))
+        return 0
+    # An option is never a commit: `git archive` would take it as one of its own.
+    if len(argv) > 2 or any(a.startswith("-") for a in argv):
+        sys.stderr.write("error: unrecognized %s\n%s" % (" ".join(argv), refusal(
+            "[BASE] [PREFIX], a commit and a tracked directory", "python3 .claude/tools/ci_totals.py HEAD~1 .claude/")))
+        return 2
     prefix = argv[1] if len(argv) > 1 else DEFAULT_PREFIX
     now = totals("HEAD", prefix)
     base = None
@@ -61,7 +77,8 @@ def main(argv):
             line += "   " + " ".join(f"{a - b:+,}" for a, b in zip(now[k], base[k]))
             line += "  (files lines bytes)"
         print(line)
+    return 0
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    sys.exit(main(sys.argv[1:]))

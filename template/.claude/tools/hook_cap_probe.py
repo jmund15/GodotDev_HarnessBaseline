@@ -170,7 +170,7 @@ def run_once(out, model, name, event, values, run_no):
     stream_path = os.path.join(out, "%s.run%d.stream.jsonl" % (name, run_no))
     began = time.time()
     proc = subprocess.run(child_command(model, settings_path), cwd=cwd, capture_output=True, timeout=240,
-                          encoding="utf-8", errors="replace")
+                          encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
     with open(stream_path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(proc.stdout)
     rows = read_stream(proc.stdout)

@@ -70,7 +70,7 @@ def _bash():
 
 
 def sh(args):
-    r = subprocess.run([_bash(), SIDECAR] + args, capture_output=True, text=True, timeout=180)
+    r = subprocess.run([_bash(), SIDECAR] + args, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL)
     return r.returncode, (r.stdout + r.stderr)
 
 

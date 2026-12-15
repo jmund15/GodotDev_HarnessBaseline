@@ -1424,15 +1424,31 @@ SC_WATCH_POLL_SEC="${SIDECAR_WATCH_POLL_SEC:-10}"
 SC_CPU_WINDOW_SEC="${SIDECAR_CPU_WINDOW_SEC:-60}"
 SC_CPU_ALIVE_SEC="${SIDECAR_CPU_ALIVE_SEC:-6}"
 
+# Also sets the caller's _sc_cpu_note to what this reading established: working, idle, unreadable (the read failed)
+# or unmeasured (no earlier reading to compare). Only `idle` says the tree did no CPU work.
 sc_tree_working() { # msys-pid -> 0 iff its process tree used SC_CPU_ALIVE_SEC CPU seconds since the last reading
   local winpid now
   winpid="$(cat "/proc/$1/winpid" 2>/dev/null || printf '%s' "$1")"
-  now="$(python3 "$SC_ROOT/tools/tree_cpu.py" "$winpid" 2>/dev/null)" || return 1
+  now="$(python3 "$SC_ROOT/tools/tree_cpu.py" "$winpid" 2>/dev/null)" || { _sc_cpu_note=unreadable; return 1; }
   local prev="${_sc_cpu:-}"
   _sc_cpu="$now"
-  [ -n "$prev" ] || return 1
+  [ -n "$prev" ] || { _sc_cpu_note=unmeasured; return 1; }
   # A descendant that exited drops out of the sum; a falling total is a process finishing, which is work.
-  awk -v a="$prev" -v b="$now" -v t="$SC_CPU_ALIVE_SEC" 'BEGIN { exit !((b - a) >= t || b < a) }'
+  if awk -v a="$prev" -v b="$now" -v t="$SC_CPU_ALIVE_SEC" 'BEGIN { exit !((b - a) >= t || b < a) }'; then
+    _sc_cpu_note=working
+  else
+    _sc_cpu_note=idle
+    return 1
+  fi
+}
+# What the last reading says about the current silence: idle, unreadable or unmeasured. A reading taken before the
+# last work event, or one that found work, says nothing about it.
+sc_cpu_observed() {
+  if [ "${_sc_cpu_at:-0}" -ge "${_sc_last:-0}" ] && [ "${_sc_cpu_note:-}" != working ]; then
+    printf '%s' "${_sc_cpu_note:-unmeasured}"
+  else
+    printf 'unmeasured'
+  fi
 }
 # Consecutive 429 api_retry lines, with no work between them, that end a run as a provider usage
 # limit. 10 is the CLI's own max_retries (both 2026-09-14 streams), so a 429 the child could still
@@ -1452,8 +1468,8 @@ SC_USAGE_LIMIT_SID=""
 SC_USAGE_MARKED=0
 
 sc_kill_descendants() {
-  # On POSIX the pipeline's run and tee children outlive a kill of their subshell parent, where taskkill /T is
-  # absent: collect the whole tree first, then end each parent before its children, since a shell whose child
+  # On POSIX the pipeline's run and tee children outlive a kill of their subshell parent, and the Windows tree
+  # walk is absent: collect the whole tree first, then end each parent before its children, since a shell whose child
   # died first runs its next command before its own kill lands.
   local pids="" queue="$1" next p
   while [ -n "$queue" ]; do
@@ -1467,18 +1483,27 @@ sc_kill_descendants() {
   for p in $pids; do kill "$p" 2>/dev/null; done
 }
 
+# Ends the verified tree under a Windows pid (hooks/_win_processes.py), never `taskkill /T`, which follows parent pids
+# Windows has reused. With no list, only the root is named; sc_end_seat then ends what carries the seat tag.
+sc_end_winpid_tree() {
+  local p args=()
+  for p in $(python3 "$SC_ROOT/hooks/_win_processes.py" "$1" | tr -d '\r'); do args+=(/PID "$p"); done
+  [ "${#args[@]}" -gt 0 ] || args=(/PID "$1")
+  MSYS_NO_PATHCONV=1 taskkill "${args[@]}" /F >/dev/null 2>&1
+}
+
 sc_kill_tree() {
-  # $1 = the bash pid of the watched subshell; taskkill /T needs its Windows pid.
+  # $1 = the bash pid of the watched subshell; the tree walk needs its Windows pid.
   local w
   w="$(ps -W 2>/dev/null | awk -v p="$1" '$1==p{print $4}')"
   if [ -n "$w" ]; then
-    MSYS_NO_PATHCONV=1 taskkill /PID "$w" /T /F >/dev/null 2>&1
+    sc_end_winpid_tree "$w"
   elif command -v pgrep >/dev/null 2>&1; then
     sc_kill_descendants "$1"
   fi
   kill "$1" 2>/dev/null
   # The seat and all it started carry SIDECAR_SEAT_LAUNCH_ID. One whose Windows parent exited (claude.exe once the
-  # subshell that ran env is gone) is outside the tree taskkill walks, and lives on; its tag still names it.
+  # subshell that ran env is gone) is outside that tree, and lives on; its tag still names it.
   sc_end_seat
   return 0
 }
@@ -1784,7 +1809,7 @@ sc_run_watched() {
   fi
   tmp="$(mktemp)"
   _sc_last=$(date +%s)
-  local _sc_cpu="" _sc_cpu_at="$_sc_last" _sc_stalled=0 _sc_stall_row=0
+  local _sc_cpu="" _sc_cpu_note="" _sc_cpu_at="$_sc_last" _sc_stalled=0 _sc_stall_row=0
   # Watch only this run's bytes: a resumed run appends to the previous segment's -P file.
   _sc_off=$(stat -c %s "$progress" 2>/dev/null || echo 0)
   ( "$run_fn" | tee -a "$progress" > "$tmp" ) &
@@ -1816,14 +1841,20 @@ sc_run_watched() {
     fi
     if [ -n "${BENCH_ARM:-}" ] && [ "${SC_STALL_SEC:-0}" -gt 0 ] && [ "$idle" -ge "$SC_STALL_SEC" ]; then
       # A bench arm runs unattended: no session reads a marker, so a stall ends the cell as a resumable void.
-      echo "[sidecar] STALLED: the sidecar watchdog saw no work events and no CPU work for ${idle}s; ending the child tree" >&2
+      local cause
+      case "$(sc_cpu_observed)" in
+        idle) cause="no work events and no CPU work for ${idle}s" ;;
+        unreadable) cause="no work events for ${idle}s (the process tree's CPU could not be read)" ;;
+        *) cause="no work events for ${idle}s (the process tree's CPU was not measured in that time)" ;;
+      esac
+      echo "[sidecar] STALLED: the sidecar watchdog saw $cause; ending the child tree" >&2
       sc_kill_tree "$w"
       _sc_stalled=1
       break
     fi
     if [ -n "$SC_RECORD" ] && [ "${SC_STALL_SEC:-0}" -gt 0 ]; then
       if [ "$idle" -ge "$SC_STALL_SEC" ]; then
-        if [ "$_sc_stall_row" = 0 ]; then sc_journal stalled "idle=$idle"; _sc_stall_row=1; fi
+        if [ "$_sc_stall_row" = 0 ]; then sc_journal stalled "idle=$idle" "cpu=$(sc_cpu_observed)"; _sc_stall_row=1; fi
       elif [ "$_sc_stall_row" = 1 ]; then
         sc_journal resumed "idle=$idle"
         _sc_stall_row=0
@@ -2340,7 +2371,7 @@ sc_write_record() {
     REGCLI_V="$SC_REGISTRY_CLI" PROGRESS_V="$(sc_to_native "${SC_PROGRESS:-}")" CTXWIN_V="${SC_CONTEXT_TOKENS:-}" CTXSOURCE_V="${SC_CONTEXT_WINDOW_SOURCE:-}" CTXOVERRIDE_V="${SIDECAR_COMPACT_AT_TOKENS:+${AC_AUTO_COMPACT_WINDOW:-}}" PRICE_AT_V="${SC_PRICE_AT_START:-}" \
     USAGE_LIMIT_V="${SC_USAGE_LIMITED:-0}" RESET_V="${SC_USAGE_LIMIT_RESET:-}" \
     PERM_V="${SC_PERM_MODE:-}" MAXOUT_V="${SC_MAX_OUTPUT:-}" STALL_V="${SC_STALL_SEC:-}" WORKPRI_V="${SC_WORK_PRIORITY:-}" \
-    PINBASIS_V="${SC_PIN_BASIS:-}" TOOLFRAME_V="${SC_TOOL_FRAME:-}" \
+    PINBASIS_V="${SC_PIN_BASIS:-}" \
     RESUMED_V="${SC_RESUMED_FROM:-}" PROF_V="${SC_TOOL_PROFILE:-}" PROMPT_V="${SC_PROMPT_FILE:-}"     BRIEFTXT_V="$(sc_to_native "$brief_tmp")" APPENDTXT_V="$(sc_to_native "${SC_APPEND_FILE:-}")" \
     python3 - <<'PYEOF' || publish_rc=$?
 import json, os, sys, tempfile, time
@@ -2630,7 +2661,6 @@ record = {
     # mode, the output cap passed to the child (null = the client's own default, nothing passed), the
     # stall watchdog limit (-Z), and the session a -r run resumed (F144).
     "permissionMode": os.environ.get("PERM_V") or None,
-    "toolFrame": os.environ.get("TOOLFRAME_V") or None,
     "maxOutputTokens": int(os.environ["MAXOUT_V"]) if (os.environ.get("MAXOUT_V") or "").isdigit() else None,
     "stallSec": int(os.environ["STALL_V"]) if (os.environ.get("STALL_V") or "").isdigit() else None,
     # Which processes ran below normal: "tools" (the model loop kept its priority, so apiDurationMs carries no

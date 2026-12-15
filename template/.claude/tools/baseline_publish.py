@@ -38,6 +38,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import baseline_sync as sync  # noqa: E402
 import baseline_identity  # noqa: E402
 import autolearn_outcomes  # noqa: E402
+import _git_run  # noqa: E402  (baseline_sync put hooks/ on the path)
 from _proof_runner import catalog  # noqa: E402
 import machine_slots  # noqa: E402
 
@@ -103,10 +104,10 @@ def _git_present(repo: Path, specs: list[str]) -> set[str]:
     return {spec for spec, line in zip(specs, lines) if _FOUND_OBJECT.fullmatch(line)}
 
 
-def _git_input(repo: Path, args: list[str], text: str) -> subprocess.CompletedProcess[bytes]:
+def _git_input(repo: Path, args: list[str], text: str) -> _git_run.GitResult:
     try:
-        return subprocess.run(["git", "-C", str(repo), "-c", "core.longpaths=true", *args], input=text.encode("utf-8"),
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        return _git_run.run(args, prefix=("-C", str(repo), "-c", "core.longpaths=true"), input=text.encode("utf-8"),
+                            timeout=None)
     except OSError as exc:
         raise PublishError(f"git {' '.join(args)} failed: {exc}") from exc
 
@@ -655,7 +656,7 @@ def _battery_counts_match(worktree: Path) -> None:
 def _run_python_args(worktree: Path, args: list[str], label: str, env: dict[str, str] | None = None) -> str:
     result = subprocess.run(
         [sys.executable, *args], cwd=str(worktree), env=None if env is None else {**os.environ, **env},
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, stdin=subprocess.DEVNULL,
     )
     out = _lf(result.stdout + result.stderr).decode("utf-8", errors="replace").strip()
     if result.returncode != 0:
@@ -800,11 +801,13 @@ def _gh_run(cmd: list[str], cwd: Path, use_shell: bool) -> subprocess.CompletedP
             subprocess.list2cmdline(cmd), cwd=str(cwd), shell=True,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
             timeout=sync.NETWORK_CALL_TIMEOUT_S,
+            stdin=subprocess.DEVNULL,
         )
     return subprocess.run(
         cmd, cwd=str(cwd),
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
         timeout=sync.NETWORK_CALL_TIMEOUT_S,
+        stdin=subprocess.DEVNULL,
     )
 
 

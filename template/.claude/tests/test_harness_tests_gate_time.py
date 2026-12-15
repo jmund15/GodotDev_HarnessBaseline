@@ -365,7 +365,7 @@ def starts(case, name):
 
 
 # What each planted proof does. `unit.py` reads `bad` in the working tree and `good` at the range start, as in `RED`.
-PLANTED = {"test_red.py": "red", "test_red2.py": "red2", "test_flaky.py": "flaky", "test_slow.py": "slow_once",
+PLANTED = {"test_green.py": "ok", "test_red.py": "red", "test_red2.py": "red2", "test_flaky.py": "flaky", "test_slow.py": "slow_once",
            "test_hang.py": "hang", "test_also_hang.py": "hang"}
 SLEEPERS = ("test_slow.py", "test_hang.py", "test_also_hang.py")  # the proofs that would run past their 6 s cap
 
@@ -450,6 +450,22 @@ def case_a_ranged_close_runs_the_timeout_retry_after_a_red_fails_alone():
                     starts(case, "test_slow.py") == 1
                     and "1 timeout retry not run: the run is already red (test_red.py failed alone)" in out,
                     case, out)
+    finally:
+        case.doCleanups()
+
+
+def case_a_green_close_prints_a_push_refspec_git_accepts_for_a_new_remote_branch():
+    """`git push origin <sha>:main` is refused ("not a full refname") when the remote has no `main` yet; the full ref
+    is accepted whether or not the branch exists, and the proved-push contract reads both."""
+    case, base = close_repo({"test_green.py": READ_UNIT + "import sys\nsys.exit(0)\n"}, {"test_green.py": 1.0}, planted=True)
+    try:
+        code, out = close_once(case, ranged=False)
+        head = case.git("rev-parse", "HEAD").strip()
+        remote, target = harness_tests._push_range.push_destination(str(case.repo))
+        printed = [line for line in out.splitlines() if "push the commit this close proved" in line]
+        check_close("a green close prints `git push <remote> <sha>:refs/heads/<branch>`",
+                    code == 0 and printed == ["harness_tests: push the commit this close proved: git push %s %s:refs/heads/%s"
+                                              % (remote, head, target)], case, out, "printed=%r" % printed)
     finally:
         case.doCleanups()
 

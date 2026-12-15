@@ -45,6 +45,15 @@ def contract(temp_root):
     bad_rev = run(repo, "no-such-revision")
     assert bad_rev.returncode == 2 and "failed" in bad_rev.stderr, (bad_rev.returncode, bad_rev.stderr[-300:])
 
+    for flag in ("-h", "--help"):
+        asked = run(repo, flag)
+        assert asked.returncode == 0 and "doc_diff_check.py [<base-rev>]" in asked.stdout and "changes against" not in asked.stdout, \
+            (flag, asked.returncode, asked.stdout[:300])
+    for args in (("--paths", "x"), ("-x",), ("HEAD", "HEAD"), ("no-such-revision",)):
+        refused = run(repo, *args)
+        assert refused.returncode == 2 and "accepts: " in refused.stderr and "example: " in refused.stderr \
+            and "PRODUCTION CODE" not in refused.stdout, (args, refused.returncode, refused.stderr[-300:])
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="doc_diff_check_proof_") as tmp:

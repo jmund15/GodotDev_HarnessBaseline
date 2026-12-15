@@ -90,8 +90,9 @@ GROUP_MIN_JOBS = 5
 # 2026-11-08 codex five_hour priced every sol-high-author job at the lifetime 0.75 quantile ($4.25, 48.9 points)
 # while the three jobs finished in the preceding five hours cost $0.32, $0.43 and $0.72 (8.3 points at the plan's
 # 11.5 points/$), and a four-job wave that drew 4 to 17 points a job launched one at a time. The horizon is the
-# window being priced, so a five-hour window reads five hours of finished jobs and a weekly window reads a week.
-WINDOW_HORIZON_S = {"five_hour": 5 * 3600.0, "seven_day": 7 * 86400.0}
+# window being priced, so a five-hour window reads five hours of finished jobs and a weekly window reads a week;
+# its length is the window's own `windowDurationMins`, since the name spells no fixed one (Codex's `primary` and
+# Go's `thirty_day` are 30 days).
 # One finished job inside the window is a single job's anecdote; the whole history prices it until two have run.
 RECENT_MIN_JOBS = 2
 # A rate from fewer reset periods is one burst's rate. Thin: the plans with the fewest each have four.
@@ -707,13 +708,33 @@ def reset_drain_cache():
     _drain_cache.clear()
 
 
-def job_drain(plan, window, model, effort, shape, jobs=None, samples=None, now=None):
+def _window_minutes(plan, window, windows=None):
+    """The minutes `window` spans: its `windowDurationMins` in the plan's window facts (`windows`, default the
+    plan's cached reading), or None when they state no positive length. The length is the plan's own fact: a
+    window's name spells no fixed one (Codex's `primary` and Go's `thirty_day` are 30 days)."""
+    if windows is None:
+        try:
+            windows = ((provider_capacity.cached(plan) or {}).get("quota") or {}).get("windows")
+        except Exception:
+            windows = None
+    for item in windows or []:
+        if isinstance(item, dict) and item.get("name") == window:
+            mins = item.get("windowDurationMins")
+            if isinstance(mins, (int, float)) and not isinstance(mins, bool) and mins > 0:
+                return float(mins)
+            return None
+    return None
+
+
+def job_drain(plan, window, model, effort, shape, jobs=None, samples=None, now=None, windows=None):
     """{pct, basis, usd, rate, span, why} for one job on `plan`: the percentage points it is expected to take from
     the plan's `window`, over `span` seconds (`job_span`, None with no group). basis `measured` is `plan_rate` x
-    `job_usd`: the cost of the group's jobs finished inside the window being priced (`WINDOW_HORIZON_S`, at least
-    `RECENT_MIN_JOBS`), else of its whole history. basis `default` is `JOB_DRAIN_PCT`, and `why` names the missing
-    measure. `jobs` and `samples` default to the ledger and the samples file, each read once per SAMPLES_TTL_S; a
-    plan's rate is computed once per reading of them. `now` pins the window being priced, default the clock."""
+    `job_usd`: the cost of the group's jobs finished inside the window being priced (its own length,
+    `windowDurationMins`, at least `RECENT_MIN_JOBS`), else of its whole history. basis `default` is
+    `JOB_DRAIN_PCT`, and `why` names the missing measure. `jobs` and `samples` default to the ledger and the
+    samples file, each read once per SAMPLES_TTL_S; a plan's rate is computed once per reading of them.
+    `windows` defaults to the plan's cached reading's windows; `now` pins the window being priced, default the
+    clock."""
     explicit = jobs is not None or samples is not None
     jobs = _ledger_jobs() if jobs is None else jobs
     samples = _samples() if samples is None else samples
@@ -735,10 +756,10 @@ def job_drain(plan, window, model, effort, shape, jobs=None, samples=None, now=N
         return dict(default, why="%d reset period%s of %s samples with finished %s jobs, %d needed"
                     % (counted, "" if counted == 1 else "s", window, plan, RATE_MIN_PERIODS))
     usd = None
-    horizon = WINDOW_HORIZON_S.get(window)
-    if horizon:
+    horizon = _window_minutes(plan, window, windows)
+    if horizon is not None:
         now = time.time() if now is None else now
-        usd = job_usd(model, effort, shape, jobs, since=now - horizon, until=now, min_jobs=RECENT_MIN_JOBS)
+        usd = job_usd(model, effort, shape, jobs, since=now - horizon * 60.0, until=now, min_jobs=RECENT_MIN_JOBS)
     if usd is None:
         usd = job_usd(model, effort, shape, jobs)
     if usd is None:

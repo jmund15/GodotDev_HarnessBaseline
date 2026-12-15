@@ -97,7 +97,7 @@ never a fixed shared path. A proof also plants every ambient input it reads (hom
 each proof a home and git config under its temp root and no `CLAUDE_*` name but `CLAUDE_PROJECT_DIR` (plus
 `CLAUDE_CODE_EXECPATH`, the installed binary's path, where the machine has one). A red from that is an undeclared
 read, fixed in the proof (a proof whose subject is the machine's live state reads the caller's home as
-`HARNESS_CALLER_HOME`). A proof run directly, outside the runner, keeps the caller's environment, so it cannot show such a red. A proof that builds a child's own `PYTHONPATH` puts `HARNESS_READ_RECORDER`, when set, first on it: a child that drops the read recorder costs the proof its observed pass-cache key, and every edit to a file in its static reach reruns it. A proof that must own the machine (a live
+`HARNESS_CALLER_HOME`). A proof run directly, outside the runner, keeps the caller's environment, so it cannot show such a red. A proof that builds a child's own `PYTHONPATH` puts `HARNESS_READ_RECORDER`, when set, first on it: a child that drops the read recorder costs the proof its observed pass-cache key, so every edit to a file in its static reach reruns it, and the verdict record its unittest cases leave, so a case it runs reads as not observed. A proof that must own the machine (a live
 singleton) goes in `adaptation.json` `proof_serial`, and a proof whose fixture groups are independent runs each group as a pooled child (`tests/_case_pool.py`
 `run_sections`) with its decision cases in process.
 
@@ -190,14 +190,16 @@ Local heavy lanes share `tools/machine_slots.py` admission: publish checks, prev
 singly, pytest runs, the main check's passes, C# test lanes and browser runs. Coordinators and remote model work
 hold no slot. Direct proof commands use `python3 .claude/tools/machine_slots.py run -- <proof command>`; fan-out
 sidecar shells inherit admission.
-A pytest run holds one lane per xdist worker (`-n`, `auto` resolved as xdist resolves it, one lane without
-workers), because workers no lane counts load the machine under another project's whole-machine hold and turn its
-timed tests red. `run` and the main check take those lanes and loan them to the run (`HARNESS_SLOT_BUDGET=1`), and
+A run holds one lane per process it keeps busy at once, because a process no lane counts loads the machine under
+another run's hold and turns its timed tests red: a pytest run one per xdist worker (`-n`, `auto` resolved as xdist
+resolves it, one lane without workers), a planted CPU load that fills every core all of them, the reserve
+included (`run --count every`), since any run admitted beside it measures the load, not its own code. `run` and the main check take those lanes and loan them to the run (`HARNESS_SLOT_BUDGET=1`), and
 each proof in it meets a private pool under its own temp root, so nothing inside a charged run queues for a lane its
 parent holds. `harness_tests.py` is a coordinator that admits each proof itself, and `run` passes it through with no lane.
 A pool keeps `RESERVE` lanes that only a one-lane take may hold, so a single proof run never queues behind a long
 hold. A whole-machine take (`--exclusive`, a serial proof, the main check's serial pass) collects every other lane;
-a wide take and a case pool's borrowed extra never collect a reserved lane.
+a wide take and a case pool's borrowed extra never collect a reserved lane. An every-lane take (`--count every`)
+collects the reserve too, and while it is next in line or holds the pool no one-lane take is admitted.
 A full pool queues work before its proof timeout starts: whole-machine takes first, then the rest, each in arrival
 order, while a one-lane take behind them also takes a free reserved lane. A take that waits prints a
 `machine slots: queued` line to stderr naming the holders, so a queue never reads as a hang. Inside a dispatched job other than a `gate` job, a take waits one bounded call (`JOB_WAIT_S`), then exits 2 naming the run the job owes its dispatcher. Nested runners spend the parent's lane serially;

@@ -964,25 +964,59 @@ def wide_run_lines(spec, root: Path) -> list:
     return out
 
 
-def ui_round_lines(jobs, root: Path) -> list:
-    """The UI-round launch refusal for these jobs as one `preflight: unmet:` line, else []. The fan-out launch
-    refuses the same jobs; `ui_round.jobs_refusal` owns the rule."""
-    try:
-        import ui_round
-        why = ui_round.jobs_refusal(jobs, str(root))
-    except ModuleNotFoundError as err:
-        if err.name != "ui_round":
-            return ["preflight: not checked: UI round jobs (%s: %s)" % (type(err).__name__, err)]
-        return []  # a project without UI rounds has no refusal to check
-    except Exception as err:
-        return ["preflight: not checked: UI round jobs (%s: %s)" % (type(err).__name__, err)]
+# The bound on the project's `launch_refusal` command. It reads each job's brief once; the slowest measured run took
+# about a second, so thirty seconds holds a loaded machine and still fails a hung command before a launch waits on it.
+LAUNCH_REFUSAL_TIMEOUT_S = 30
+
+
+def launch_refusal(jobs, root=None):
+    """(refusal text, problem) of the project's `launch_refusal` command (`adaptation.py`) over `jobs`: the one call
+    the fan-out launch and the preflight both make. The command's `<jobs>` word is a JSON file `{"jobs": [...]}`; exit 0
+    is no refusal, exit 1 with text on stdout is the refusal, and any other end is a problem (`problem` names the
+    command and how it ended). (None, None) when the project declares no command."""
+    import shlex
+    import tempfile
+    import adaptation
+    import _bounded_run
+    root = str(root) if root else str(_project_root())
+    command = adaptation.get(os.path.join(root, ".claude"), "launch_refusal").strip()
+    if not command:
+        return None, None
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "jobs.json")
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({"jobs": [job for job in jobs if isinstance(job, dict)]}, fh, default=str)
+        try:
+            words = [word.replace("<jobs>", path) for word in shlex.split(command)]
+            if words[0] in ("python3", "python"):
+                words[0] = sys.executable
+            done = _bounded_run.run_bounded(words, LAUNCH_REFUSAL_TIMEOUT_S, cwd=root,
+                                            env=dict(os.environ, CLAUDE_PROJECT_DIR=root))
+        except (OSError, ValueError, IndexError) as err:
+            return None, "`%s` did not start (%s)" % (command, err)
+    if done.returncode is None:
+        return None, "`%s` did not return within %d s" % (command, LAUNCH_REFUSAL_TIMEOUT_S)
+    if done.returncode == 0:
+        return None, None
+    text = (done.stdout or "").strip()
+    if done.returncode == 1 and text:
+        return text, None
+    return None, "`%s` exited %d: %s" % (command, done.returncode, " ".join((done.stderr or text).split())[-300:])
+
+
+def launch_refusal_lines(jobs, root: Path) -> list:
+    """The project's launch refusal for these jobs as one `preflight: unmet:` line, else []; a command that failed is
+    one `preflight: not checked:` line naming it."""
+    why, problem = launch_refusal(jobs, root)
+    if problem:
+        return ["preflight: not checked: launch refusal (%s)" % problem]
     return ["preflight: unmet: " + why] if why else []
 
 
 def preflight_lines(spec, root=None, session_id=None, transcript_path=None) -> list:
     """Every unmet launch precondition, as facts, in the output `/delegate` already reads before a launch: each
     job the fan-out would refuse by `kind` or by a `pick`/`spec` outside its enum, each job whose declared `runs`
-    (or brief `task` checks) hold a wide test run, each job whose `codify_*` prompt differs from its render, each UI-round job `ui_round.jobs_refusal`
+    (or brief `task` checks) hold a wide test run, each job whose `codify_*` prompt differs from its render, each job the project's `launch_refusal` command
     refuses, each job whose reading passes its window, each pinned tier its ladder credit does not cover (none loaded, or the ladder file changed since), and
     the orchestration skill when it is not in context. One `preflight: clean: ...` line means every check
     ran and passed, so a clean preflight is the launch's go. A check that cannot run prints `preflight: not
@@ -993,7 +1027,7 @@ def preflight_lines(spec, root=None, session_id=None, transcript_path=None) -> l
     except ValueError:
         return ["preflight: not checked: launch preconditions (the spec holds no job list)"]
     out = (_input_unmet(spec, jobs, root) + _kind_refusals(jobs) + _pin_basis_unmet(jobs) + codify_prompt_lines(spec)
-           + wide_run_lines(spec, root) + ui_round_lines(jobs, root) + _over_window_unmet(spec, root))
+           + wide_run_lines(spec, root) + launch_refusal_lines(jobs, root) + _over_window_unmet(spec, root))
     session_id = session_id or os.environ.get("CLAUDE_CODE_SESSION_ID")
     if not session_id:
         return out + ["preflight: not checked: ladder and skill credit (CLAUDE_CODE_SESSION_ID is unset)"]

@@ -1897,6 +1897,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/hooks/_win_processes.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/hooks/activity_registry.py",
       "layer": "godot",
       "sync": "auto"
@@ -4482,6 +4487,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/fixtures/shell_wake_census/session.jsonl",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/fixtures/sidecar_journal/failed_launch/failed.record.json",
       "layer": "pure",
       "sync": "auto"
@@ -6117,6 +6127,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_launch_refusal.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_launch_settings.py",
       "layer": "pure",
       "sync": "auto"
@@ -7282,6 +7297,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_shell_wake_census.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_shell_walk.py",
       "layer": "pure",
       "sync": "auto"
@@ -7368,6 +7388,11 @@
     },
     {
       "path": ".claude/tests/test_sidecar_fanout_admission.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_sidecar_fanout_arm_line.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -7637,6 +7662,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_sidecar_watch_rearm_job_wake.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_sidecar_workdir_guard.py",
       "layer": "pure",
       "sync": "auto"
@@ -7658,6 +7688,11 @@
     },
     {
       "path": ".claude/tests/test_spawn_console_shape.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_spawn_stdin.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -8042,6 +8077,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_watch_records_job_wake.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_watch_records_pane.py",
       "layer": "pure",
       "sync": "auto"
@@ -8068,6 +8108,11 @@
     },
     {
       "path": ".claude/tests/test_win_path.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_win_processes.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -8769,6 +8814,11 @@
     {
       "path": ".claude/tools/setup-csharp-ls.sh",
       "layer": "coding",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tools/shell_wake_census.py",
+      "layer": "pure",
       "sync": "auto"
     },
     {

@@ -17,9 +17,12 @@ import math
 import os
 import re
 import subprocess
+import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "hooks"))
+import _git_run  # noqa: E402
 METRICS_PATH = os.path.join(os.path.dirname(HERE), "orchestration_metrics.jsonl")
 
 WRITE_TOOLS = {"edit", "write", "multiedit", "notebookedit", "patch", "apply_patch"}
@@ -255,17 +258,16 @@ def _worktree_commits(cwd, since):
     if not cwd or since is None or not os.path.isdir(cwd):
         return None
     try:
-        dirs = subprocess.run(["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
-                              capture_output=True, text=True, timeout=GIT_TIMEOUT)
-        log = subprocess.run(["git", "-C", cwd, "log", "--format=%ct %h", "-n", str(LOG_KEEP)],
-                             capture_output=True, text=True, timeout=GIT_TIMEOUT)
+        dirs = _git_run.run(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
+                            prefix=("-C", cwd), timeout=GIT_TIMEOUT)
+        log = _git_run.run(["log", "--format=%ct %h", "-n", str(LOG_KEEP)], prefix=("-C", cwd), timeout=GIT_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
         return None
-    git_dir, common = (dirs.stdout.splitlines() + ["", ""])[:2]
+    git_dir, common = (dirs.text.splitlines() + ["", ""])[:2]
     if dirs.returncode != 0 or log.returncode != 0 or not git_dir or git_dir == common:
         return None
     commits = []
-    for line in log.stdout.splitlines():
+    for line in log.text.splitlines():
         stamp, _, sha = line.partition(" ")
         if stamp.isdigit() and int(stamp) >= since:
             commits.append((float(stamp), sha[:9]))

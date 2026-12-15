@@ -253,7 +253,7 @@ def band_run(session_id=None, budget=10.0):
     if session_id:
         cmd += ["--session", str(session_id)]
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=budget), None
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=budget, stdin=subprocess.DEVNULL), None
     except (subprocess.TimeoutExpired, OSError) as exc:
         return None, "%s: %s" % (type(exc).__name__, str(exc)[:200])
 

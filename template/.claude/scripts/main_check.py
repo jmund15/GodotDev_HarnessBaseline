@@ -92,7 +92,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "scripts"))
 import adaptation  # noqa: E402
 import gate_cadence  # noqa: E402
 import machine_slots  # noqa: E402
-from _proof_runner import deadline as _deadline  # noqa: E402
+from _proof_runner import deadline as _deadline, excerpt as _excerpt  # noqa: E402
 
 REMOTE = "origin"
 STATE_BRANCH = "main-check-state"
@@ -117,6 +117,8 @@ BASELINE_WORKFLOW = "baseline.yml"
 GH_READ_TIMEOUT_S = 60
 
 HARNESS_PATH = re.compile(r"^\.claude/|^\.github/|\.md$|^\.gitignore$|^\.searchignore$", re.IGNORECASE)
+# A line that names a red: the shared failure-marked line (`excerpt.FAILURE_LINE`, which holds pytest's forms) or, broader than
+# the report's keep-set, any line that mentions an error or exception, such as a dotted `subprocess.CalledProcessError:`.
 FAILURE_MARK = re.compile(r"^(FAIL|not ok)\b|Error|Exception", re.IGNORECASE)
 CLOSE_ECHO = re.compile(r"^(FAILED |ERROR |QUARANTINE )")
 PROOF_FILE = re.compile(r"^(?:test_.+|.+_test)\.(?:py|js|mjs|sh|ps1)$")
@@ -903,7 +905,7 @@ def gh_read(args, timeout=GH_READ_TIMEOUT_S):
     if problem:
         return None, "", problem
     try:
-        done = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        done = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return None, "", str(exc)
     return (done.returncode, done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace"))
@@ -1064,11 +1066,17 @@ def judge_gate(gate, owed):
 
 def first_failure_line(detail, cause=None):
     """The line that names a red: a timeout or crash names itself (`TIMEOUT after Ns`), whatever the proof printed
-    before it was ended; any other red names its first failure-marked line, else its first line."""
+    before it was ended; any other red names the first failed test's own summary line when the output has one (pytest's
+    `FAILED t.py::test_x - assert 1 == 2` holds the id and the assertion), else its first failure-marked line, else
+    its first line."""
     lines = [l.strip() for l in (detail or "").splitlines() if l.strip()]
-    mark = CAUSE_LINES.get(cause) or FAILURE_MARK
-    line = next((l for l in lines if mark.search(l)), lines[0] if lines else "")
-    return line[:FIRST_LINE_MAX]
+    cause_mark = CAUSE_LINES.get(cause)
+    if cause_mark:
+        line = next((l for l in lines if cause_mark.search(l)), None)
+    else:
+        line = (next((l for l in lines if _excerpt.TEST_VERDICT_LINE.match(l)), None)
+                or next((l for l in lines if _excerpt.FAILURE_LINE.search(l) or FAILURE_MARK.search(l)), None))
+    return (line or (lines[0] if lines else ""))[:FIRST_LINE_MAX]
 
 
 def new_row(name, kind, commit, session, first_line, now, cause=None, platform=None, proof_pass="full"):

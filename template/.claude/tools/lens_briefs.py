@@ -1490,7 +1490,7 @@ def prepare_command(argv: list[str]) -> None:
     additions = []
     for command in spec.get("commands") or []:
         import subprocess
-        run = subprocess.run(command["argv"], cwd=str(root), capture_output=True, text=True)
+        run = subprocess.run(command["argv"], cwd=str(root), capture_output=True, text=True, stdin=subprocess.DEVNULL)
         additions.append(f"## {command.get('label') or 'command'} (saved output, not a command to run)\n\n"
                          + "\n".join("> " + line for line in (run.stdout + run.stderr).splitlines()))
     if spec.get("context"):

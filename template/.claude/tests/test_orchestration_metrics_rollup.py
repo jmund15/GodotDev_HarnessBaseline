@@ -2,16 +2,18 @@
 """Re-runnable proof: `orchestration_metrics.py --rollup` prices a whole session from computed rows.
 
 Each case plants a throwaway ~/.claude/projects tree (HOME redirected, a planted one-model registry,
-CLAUDE_PROJECT_DIR pointing at the temp dir so no real archive or verdict file is read) and runs the
-real CLI with `--rollup --json`. The rollup is read-only: it never writes the archive or the pending
-verdict store.
+CLAUDE_PROJECT_DIR pointing at the temp dir so no real archive or verdict file is read) and calls the
+real CLI entry point `main()` with `--rollup --json`, with one spawned CLI case proving the command
+line. The rollup is read-only: it never writes the archive or the pending verdict store.
 
 Planted model `model-a` lists at fresh $4, cache read $0.20, output $20, 5-minute cache write $5 and
 1-hour cache write $8 per million tokens.
 
     python3 .claude/tests/test_orchestration_metrics_rollup.py
 """
+import contextlib
 import copy
+import io
 import json
 import os
 import subprocess
@@ -19,12 +21,25 @@ import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TOOL = os.path.join(HERE, "..", "tools", "orchestration_metrics.py")
+TOOLS = os.path.join(HERE, "..", "tools")
+if TOOLS not in sys.path:
+    sys.path.insert(0, TOOLS)
+import orchestration_metrics as om  # noqa: E402
+import watch_records as wr  # noqa: E402
+TOOL = os.path.join(TOOLS, "orchestration_metrics.py")
 LIVE_REGISTRY = os.path.join(HERE, "..", "reference", "external_models.json")
 SID = "0a1b2c3d-4e5f-4a6b-8c7d-rollup-proof-01"
 T0 = datetime(2026, 10, 6, 12, 0, 0, tzinfo=timezone.utc)
+
+
+class _Capture(io.StringIO):
+    """A stdout capture that accepts the encoding reconfigure a tool module prints through."""
+
+    def reconfigure(self, *args, **kwargs):
+        pass
 
 
 def iso(offset):
@@ -108,6 +123,7 @@ class Plant:
         self.project = os.path.join(root, ".claude", "projects", "C--proof")
         self.session = os.path.join(self.project, SID)
         self.registry = os.path.join(root, "registry.json")
+        os.makedirs(os.path.join(root, ".claude", "logs", "tasks"), exist_ok=True)
         planted_registry(self.registry)
         write_jsonl(self.session + ".jsonl", main_transcript())
 
@@ -167,27 +183,86 @@ class Plant:
     def env(self):
         env = dict(os.environ, HOME=self.root, USERPROFILE=self.root, CLAUDE_PROJECT_DIR=self.root,
                    HARNESS_MODEL_REGISTRY=self.registry, PYTHONIOENCODING="utf-8",
+                   HARNESS_TASK_RECORD_DIR=os.path.join(self.root, ".claude", "logs", "tasks"),
+                   HARNESS_REVIEW_LEDGER=os.path.join(self.root, ".claude", "logs", "review_ledger.jsonl"),
                    HARNESS_TEST_STAMP=os.path.join(self.root, ".claude", "logs", "harness_tests_stamp.json"))
         for key in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR", "SIDECAR_LEDGER_PATH"):
             env.pop(key, None)
         return env
 
-    def cli(self, *args, sid=SID):
-        r = subprocess.run([sys.executable, TOOL, "--session", sid, *args], capture_output=True, text=True,
-                           env=self.env(), cwd=self.root, encoding="utf-8", errors="replace", timeout=120)
-        return r.returncode, (r.stdout or "") + (r.stderr or "")
+    def module_paths(self):
+        """The tool's module-level path constants for this planted root, which a CLI import computes from
+        the same environment."""
+        return {
+            "_PROJECT_DIR": self.root,
+            "ARCHIVE": os.path.join(self.root, ".claude", "orchestration_metrics.jsonl"),
+            "CANDIDATES_FILE": os.path.join(self.root, ".claude", "orchestration_candidates.json"),
+            "PENDING_VERDICTS": os.path.join(self.root, ".claude", "orchestration_verdicts.json"),
+            "LEGACY_PENDING_VERDICTS": os.path.join(self.root, ".claude", "scratch", "orchestration_verdicts.json"),
+            "SIDECAR_LEDGER": os.path.join(self.root, ".claude", "sidecar_ledger.jsonl"),
+            "AI_WORKER_LEDGER": os.path.join(self.root, ".claude", "ai_worker_calls.jsonl"),
+        }
 
-    def rollup(self, sid=SID, extra=()):
+    @contextlib.contextmanager
+    def live(self):
+        """The planted environment a spawned CLI reads, applied in this process: environment names, module
+        path constants, cwd and the runner's stamp path. `om.main()` and `build_rollup` then see the same
+        inputs without a fresh interpreter per case."""
+        saved = {name: getattr(om, name) for name in self.module_paths()}
+        saved_cwd = os.getcwd()
+        saved_argv = sys.argv
+        import session_timeline
+        runner = session_timeline.runner()
+        old_stamp = getattr(runner, "STAMP_PATH", None)
+        with mock.patch.dict(os.environ, self.env(), clear=True):
+            for name, value in self.module_paths().items():
+                setattr(om, name, value)
+            if old_stamp is not None:
+                runner.STAMP_PATH = os.path.join(self.root, ".claude", "logs", "harness_tests_stamp.json")
+            os.chdir(self.root)
+            try:
+                yield
+            finally:
+                os.chdir(saved_cwd)
+                sys.argv = saved_argv
+                if old_stamp is not None:
+                    runner.STAMP_PATH = old_stamp
+                for name, value in saved.items():
+                    setattr(om, name, value)
+
+    def _run_main(self, argv):
+        out = _Capture()
+        with self.live():
+            sys.argv = [TOOL] + argv
+            try:
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                    code = om.main()
+            except SystemExit as exc:
+                code = exc.code
+        return code, out.getvalue()
+
+    def cli(self, *args, sid=SID, spawn=False):
+        argv = ["--session", sid, *args]
+        if spawn:
+            r = subprocess.run([sys.executable, TOOL, *argv], capture_output=True, text=True,
+                               env=self.env(), cwd=self.root, encoding="utf-8", errors="replace", timeout=120)
+            return r.returncode, (r.stdout or "") + (r.stderr or "")
+        return self._run_main(argv)
+
+    def rollup(self, sid=SID, extra=(), spawn=False):
         out = os.path.join(self.root, "rollup.json")
-        env = self.env()
-        r = subprocess.run([sys.executable, TOOL, "--session", sid, "--rollup", "--json", out, *extra],
-                           capture_output=True, text=True, env=env, cwd=self.root, encoding="utf-8",
-                           errors="replace", timeout=120)
+        argv = ["--session", sid, "--rollup", "--json", out, *extra]
+        if spawn:
+            r = subprocess.run([sys.executable, TOOL, *argv], capture_output=True, text=True,
+                               env=self.env(), cwd=self.root, encoding="utf-8", errors="replace", timeout=120)
+            code, text = r.returncode, (r.stdout or "") + (r.stderr or "")
+        else:
+            code, text = self._run_main(argv)
         doc = None
         if os.path.exists(out):
             with open(out, encoding="utf-8") as fh:
                 doc = json.load(fh)
-        return r.returncode, (r.stdout or "") + (r.stderr or ""), doc
+        return code, text, doc
 
 
 def rows_by_id(doc):
@@ -298,7 +373,7 @@ class RollupTracerTests(unittest.TestCase):
     def test_rollup_writes_neither_archive_nor_pending_verdicts(self):
         self.plant.run(agents=[("a1", 100, 160, usage(inp=1))], journal=[{"type": "launched"},
                                                                          started("a1", "lane", 1)])
-        code, out, doc = self.plant.rollup()
+        code, out, doc = self.plant.rollup(spawn=True)
         self.assertEqual(code, 0, out)
         for name in ("orchestration_metrics.jsonl", "orchestration_verdicts.json"):
             self.assertFalse(os.path.exists(os.path.join(self.tmp.name, ".claude", name)), name)
@@ -362,14 +437,9 @@ class RollupClassTests(unittest.TestCase):
             journal=[{"type": "launched"}, started("a1", "retried", 3), finished("a1", 3, "failed"),
                      {"type": "started", "key": key(3), "agentId": "a2", "label": "retried", "phase": "Work"},
                      finished("a2", 3)])
-        tools = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools")
-        script = ("import json, sys; sys.path.insert(0, sys.argv[1]); import orchestration_metrics as om, "
-                  "watch_records as wr; "
-                  "print(json.dumps([len(om.journal_attempts(sys.argv[2])['starts']), "
-                  "wr.workflow_progress({'run_dir': sys.argv[2], 'jobs': [{'label': 'retried'}]})[0]]))")
-        done = subprocess.run([sys.executable, "-c", script, tools, rdir], capture_output=True, text=True)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(json.loads(done.stdout), [2, 1])
+        starts = len(om.journal_attempts(rdir)['starts'])
+        progress = wr.workflow_progress({'run_dir': rdir, 'jobs': [{'label': 'retried'}]})[0]
+        self.assertEqual([starts, progress], [2, 1])
 
     def test_transcript_the_journal_never_started_is_an_orphan(self):
         self.plant.run(agents=[("a1", 100, 130, usage(inp=250000)), ("zz", 100, 130, usage(inp=250000))],
@@ -459,13 +529,8 @@ class RollupClassTests(unittest.TestCase):
         overlaps = {"wf_r1": {"seats": {"x": {"label": "lane", "found": 4, "unique": 3, "duplicate": 1,
                                               "unique_critical": 0}}, "distinct": 4, "shared": 1,
                               "uncovered": []}}
-        script = ("import json, sys; sys.path.insert(0, sys.argv[1]); import orchestration_metrics as om; "
-                  "print(json.dumps(om.build_rollup(sys.argv[2], overlaps=json.loads(sys.argv[3]))))")
-        r = subprocess.run([sys.executable, "-c", script, os.path.join(HERE, "..", "tools"), self.plant.session,
-                            json.dumps(overlaps)], capture_output=True, text=True, env=self.plant.env(),
-                           cwd=self.tmp.name, encoding="utf-8", timeout=120)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        built = json.loads(r.stdout.strip().splitlines()[-1])
+        with self.plant.live():
+            built = om.build_rollup(self.plant.session, overlaps=overlaps)
         row = dispatch_rows(built)[0]
         self.assertEqual(row["yield"], {"found": 4, "unique": 3, "duplicate": 1})
         self.assertEqual(row["waste"], "duplicate-share")
@@ -565,19 +630,14 @@ class RollupColumnTests(unittest.TestCase):
     def test_commit_budget_is_the_runners_constant(self):
         write_jsonl(self.plant.session + ".jsonl", column_transcript())
         self.runs_file({"runs": []})
-        shim = os.path.join(self.tmp.name, "sitecustomize.py")
-        with open(shim, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write("import sys\nsys.path.insert(0, %r)\nimport harness_tests\nharness_tests.COMMIT_BUDGET_S = 45\n"
-                     % os.path.abspath(os.path.join(HERE, "..", "scripts")))
-        saved = os.environ.get("PYTHONPATH")
-        os.environ["PYTHONPATH"] = self.tmp.name
+        import session_timeline
+        runner = session_timeline.runner()
+        saved_budget = runner.COMMIT_BUDGET_S
+        runner.COMMIT_BUDGET_S = 45
         try:
             code, out, doc = self.plant.rollup()
         finally:
-            if saved is None:
-                os.environ.pop("PYTHONPATH")
-            else:
-                os.environ["PYTHONPATH"] = saved
+            runner.COMMIT_BUDGET_S = saved_budget
         self.assertEqual(code, 0, out)
         self.assertEqual(rows_by_id(doc)["P"]["commits"],
                          {"n": 1, "secs": 40.0, "over_budget": 0, "budget_s": 45})

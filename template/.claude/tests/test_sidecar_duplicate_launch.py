@@ -111,15 +111,26 @@ def ended(rows, code, reason):
 
 
 def stand_in(bash, tmp, args):
-    """A sleeping process whose command line is a launcher's: `bash <x>_sidecar.sh <args>`."""
-    script = tmp / "probe_sidecar.sh"
-    script.write_text("sleep 90\n", encoding="utf-8")
-    proc = subprocess.Popen([bash, posix(script)] + args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(1.5)
+    """A process whose command line is a launcher's: `bash <x>_sidecar.sh <args>`. It runs until `stop` removes its
+    marker (a proof that died leaves it at most ten minutes), so no case races a lifetime fixed in advance, and
+    it signals readiness through a file, so no case waits a guessed time for it to start."""
+    marker = tmp / ("alive-%s" % uuid.uuid4().hex)
+    marker.write_text("", encoding="utf-8")
+    script = tmp / ("probe-%s_sidecar.sh" % marker.name)
+    script.write_text('touch "$STAND_IN_ALIVE.ready"\nn=0\n'
+                      'while [ -e "$STAND_IN_ALIVE" ] && [ "$n" -lt 600 ]; do sleep 1; n=$((n + 1)); done\n',
+                      encoding="utf-8", newline="\n")
+    proc = subprocess.Popen([bash, posix(script)] + args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env=dict(os.environ, STAND_IN_ALIVE=posix(marker)))
+    proc.marker = marker
+    deadline = time.time() + 120
+    while not Path(str(marker) + ".ready").exists() and proc.poll() is None and time.time() < deadline:
+        time.sleep(0.2)
     return proc
 
 
 def stop(proc):
+    proc.marker.unlink()
     subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
     proc.wait(timeout=30)
 
@@ -163,6 +174,7 @@ try:
     check(ended(ledger_rows(tmp, "new2"), 12, "REFUSED memory headroom for new2"),
           "the memory refusal without -R leaves one ended-before-result ledger row, exit 12",
           repr(ledger_rows(tmp, "new2")))
+    check(live.poll() is None, "the live stand-in still runs when the detached case starts (its lifetime is the case's)")
     rec = old_record
     proc = subprocess.run([BASH, posix(CODEX), "-l", "dx", "-X", "-R", posix(rec), "-f", posix(brief)],
                           capture_output=True, text=True, timeout=180, env=env)
@@ -371,6 +383,9 @@ prompt = "C:/x/fan/brief.md"
 table = {5001: {"pid": 5001, "ppid": 1, "name": "bash.exe", "start": "2026-09-30 10:00:00",
                 "cmd": "bash /c/x/.claude/scripts/codex_proxy_sidecar.sh -m model-a -f %s -l seat-a -X" % prompt}}
 reap.process_table = lambda: dict(table)
+# The `ps -W` view is planted too: a parsed view with no MSYS row. The live one is a read that can fail on a loaded
+# machine, and `live-launch` then skips its check (exit 4), which these planted-table cases would read as a miss.
+reap.ps_text = lambda: "      PID    PPID    PGID     WINPID   TTY         UID    STIME COMMAND\n"
 reap.process_exited = lambda pid, start: False
 reap.launch_environ = lambda pid: b"SIDECAR_LAUNCH_ID=old-launch\0" if pid == 5001 else b""
 planned = [("seat-a", ["bash", "codex_proxy_sidecar.sh", "-m", "model-a", "-f", prompt, "-l", "seat-a"], "o.md"),

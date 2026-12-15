@@ -108,7 +108,7 @@ def test_nonspendable_band_emits_without_dispatch(tmp_path, monkeypatch):
 
 def test_powershell_scripts_are_not_corruptible_edit_targets():
     payload = {'tool_name': 'Edit', 'tool_input': {'file_path': '.claude/scripts/example.ps1'}}
-    assert running.process(payload, scan=lambda: '123|1|pwsh -File example.ps1', alive=lambda ids: set(ids)) is None
+    assert running.process(payload, scan=lambda: {123: {'ppid': 1, 'cmd': 'pwsh -File example.ps1'}}) is None
     assert running.is_guarded_script('.claude/scripts/example.sh')
 
 

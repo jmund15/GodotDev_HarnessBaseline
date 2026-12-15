@@ -1205,6 +1205,19 @@ with tempfile.TemporaryDirectory(prefix="watch_wake_") as temp:
           "session_watcher_live and shown_model are the public entries other modules call",
           "rc=%s out=%r err=%r" % (public.returncode, public.stdout, public.stderr[-300:]))
 
+    # `default` is the state file `state_path` names for no id: a watcher planted there must not arm a caller without one.
+    armed = under_test(
+        "h = w._hook_state; live = {'process': w.process_line(), 'session': True}; "
+        "plant = lambda sid: h.update_json_locked(h.state_path(sid), "
+        "lambda state: state.__setitem__('sidecar_watchers', [live])); "
+        "print(w.session_armed('armed-sid')); plant('armed-sid'); plant('default'); "
+        "print(w.session_armed('armed-sid')); print(w.session_armed('other-sid')); "
+        "print(w.session_armed(None)); print(w.session_armed(''))",
+        env={"CLAUDE_PROJECT_DIR": str(rel_root), "HARNESS_HOOK_STATE_DIR": str(base / "armed-state")})
+    check(armed.stdout.split() == ["False", "True", "False", "False", "False"],
+          "session_armed reads the named session's state file, and no session id is never armed",
+          "rc=%s out=%r err=%r" % (armed.returncode, armed.stdout, armed.stderr[-300:]))
+
     # --- no import cycle: each module imports first in a fresh interpreter
     cycle = ("import sys; sys.path.insert(0, %r); sys.path.insert(0, %r); import %s"
              % (str(ROOT / "hooks"), str(ROOT / "tools"), "%s"))

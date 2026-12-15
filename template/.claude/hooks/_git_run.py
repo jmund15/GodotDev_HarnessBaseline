@@ -162,6 +162,7 @@ def run(args, *, cwd=None, env=None, input=None, timeout=30, prefix=(), optional
             raise subprocess.TimeoutExpired(argv, 0)
     try:
         done = subprocess.run(argv, executable=executable, cwd=cwd, input=input, capture_output=True,
+                              stdin=None if input is not None else subprocess.DEVNULL,
                               timeout=timeout, env=child_env, creationflags=creationflags)
     except subprocess.TimeoutExpired:
         if clamped:

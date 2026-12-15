@@ -1205,7 +1205,7 @@ def failure_cases():
 
         hook, raw = _crash_safe(lambda: run_channel(call, band="Surplus", patches=[
             (wpg, "band_and_pressure", REAL_BAND),
-            (wpg.subprocess, "run", _band_timeout(subprocess.run))]))
+            (subprocess, "run", _band_timeout(subprocess.run))]))
         out.append(("a band read that times out still injects __transport",
                     injected(hook) and not hook.get("permissionDecision"), (hook.get("crash") or raw)[:300]))
         rec = (records() or [{}])[-1]
@@ -1214,7 +1214,7 @@ def failure_cases():
 
         seen = []
         _crash_safe(lambda: run_channel(dict(call, session_id="bandsid1"), band="Surplus", patches=[
-            (wpg, "band_and_pressure", REAL_BAND), (wpg.subprocess, "run", _band_recorder(seen))]))
+            (wpg, "band_and_pressure", REAL_BAND), (subprocess, "run", _band_recorder(seen))]))
         cmd = next((c for c in seen if any("budget_posture" in str(part) for part in c)), [])
         out.append(("the band read names this session, so it reads one capture, not the TEMP scan",
                     "--session" in cmd and "bandsid1" in cmd, repr(cmd)[:300]))
@@ -1231,7 +1231,7 @@ def failure_cases():
                 return subprocess.CompletedProcess(cmd, 0, "Surplus" + chr(9) + "0.50" + chr(10), "")
 
             hook, raw = _crash_safe(lambda: run_channel(call, band="Surplus", patches=[
-                (wpg, "band_and_pressure", REAL_BAND), (wpg.subprocess, "run", band_run),
+                (wpg, "band_and_pressure", REAL_BAND), (subprocess, "run", band_run),
                 (wpg.time, "monotonic", lambda: clock[0]),
                 (wpg.provider_capacity_guard.provider_capacity, "reading", slow_capacity)]))
             left = wpg.DEADLINE_SECONDS - spent if hasattr(wpg, "DEADLINE_SECONDS") else None
@@ -1539,7 +1539,7 @@ def five_hour_cases():
                 cmd, 0, "On pace\t1.00\t%.2f\t%d\t\t%.1f\n" % (HOT_5H, int(reset), HOT_5H * 60), "")
         hook, raw = _crash_safe(lambda: run_channel(
             with_transcript(arch, one_live),
-            patches=[(wpg, "band_and_pressure", REAL_BAND), (wpg.subprocess, "run", band_run)]))
+            patches=[(wpg, "band_and_pressure", REAL_BAND), (subprocess, "run", band_run)]))
         out.append(("the real band read carries the 5h window: a hot reading from budget_posture denies",
                     hook.get("permissionDecision") == "deny" and "5h 14% left, 40% to go" in hook.get("permissionDecisionReason", ""),
                     (hook.get("crash") or raw)[:400]))

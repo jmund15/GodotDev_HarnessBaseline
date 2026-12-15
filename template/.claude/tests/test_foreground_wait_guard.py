@@ -233,12 +233,6 @@ def _classify(call, code, stdout, stderr, raw=False):
     if 'timeout' in updated and updated['timeout'] != call.timeout_ms:
         return 'rewrite-timeout', json.dumps(updated)
     command = updated.get('command') or ''
-    if command.rstrip().endswith(_guard.EXIT_LINE):
-        # A never-woken caller's background call gets the done line appended beside its wake advice.
-        stripped = command.rstrip()[:-len(_guard.EXIT_LINE)].rstrip()
-        context = out.get('additionalContext') or ''
-        if stripped == call.command.rstrip() and any(mark in context for mark in NO_WAKE_MARKS):
-            return 'advise', context
     if command and command != call.command:
         return 'rewrite-blind', json.dumps(updated) + (out.get('additionalContext') or '')
     context = out.get("additionalContext") or ""
@@ -445,10 +439,10 @@ BATCH_CASES += [
 ]
 
 
-def test_a_never_woken_callers_clamp_ends_with_the_exit_line_and_a_seat_child_is_one():
+def test_a_never_woken_callers_clamp_leaves_the_command_as_sent_and_a_seat_child_is_one():
     """Three decisions the retired base proof held and the merged cases left unasserted: a never-woken caller's long
-    foreground call is clamped to the cache bound and its command ends with the EXIT line its output file is judged
-    by; a proof batch whose recorded time exceeds the raised timeout is clamped to the default; and a seat
+    foreground call is clamped to the cache bound and keeps its command as sent (the client records the exit line
+    itself); a proof batch whose recorded time exceeds the raised timeout is clamped to the default; and a seat
     launcher's child (entrypoint cli with CLAUDE_CODE_SIDECAR set) is a never-woken caller, clamped the same way."""
     render = "node design/live/frames.mjs --out /tmp/a1"
     code, out, _err = channel(Call(render, agent_type="", entrypoint="sdk-cli", timeout_ms=600000, session="fwg00061"),
@@ -456,7 +450,7 @@ def test_a_never_woken_callers_clamp_ends_with_the_exit_line_and_a_seat_child_is
     updated = out.get("updatedInput") or {}
     assert code == 0 and updated.get("timeout") == _guard.SUBAGENT_WAIT_MS, updated
     assert not updated.get("run_in_background"), updated
-    assert updated.get("command", "").rstrip().endswith(_guard.EXIT_LINE), updated
+    assert updated.get("command") == render, updated
 
     batch = "python3 .claude/tests/test_fwg_plant_a.py && python3 .claude/tests/test_fwg_plant_b.py"
     code, out, _err = channel(Call(batch, stamp=SLOW, timeout_ms=130000, session="fwg00062"), raw=True)
@@ -755,8 +749,10 @@ RUN_WAIT_LOOPS = [  # (label, loop, the text after it, kept unchanged after the 
      '; tail -6 .claude/scratch/fix1/lint.log'),
     ("an extended-grep alternation of terminal words",
      "until grep -qE '^(STATUS|VERDICT)=' run.log; do sleep 30; done", ""),
-    ("a loop on a clamped command's EXIT line",
-     'until grep -q "^EXIT " "C:/Users/u/AppData/Local/Temp/claude/s/tasks/b1.output"; do sleep 30; done', ""),
+    ("a loop on a background call's client closing line",
+     'until grep -q "^\\[exited with code " "C:/Users/u/AppData/Local/Temp/claude/s/tasks/b1.output"; do sleep 30; done', ""),
+    ("a loop on the client's exit or killed line",
+     "until grep -qE 'exited with code|killed' out.output; do sleep 30; done", ""),
     ("a loop on a named variable's log", 'F=out/run_red2.log; until grep -q "STATUS=DONE" "$F"; do sleep 30; done', ""),
     ("a loop on a log under a named variable's folder",
      'T=C:/Users/u/AppData/Local/Temp/claude/s/tasks; until grep -q "STATUS=" $T/b1.output; do sleep 30; done', ""),
@@ -764,9 +760,9 @@ RUN_WAIT_LOOPS = [  # (label, loop, the text after it, kept unchanged after the 
      'for i in $(seq 1 8); do grep -q "STATUS=DONE" .claude/scratch/s6_red4.log 2>/dev/null && break; sleep 30; done',
      '; tail -n 3 .claude/scratch/s6_red4.log'),
     ("a loop with separate grep flags",
-     "until grep -q -E 'STATUS=|EXIT' .claude/scratch/s6_base.log; do sleep 30; done", ""),
+     "until grep -q -E 'STATUS=|killed' .claude/scratch/s6_base.log; do sleep 30; done", ""),
     ("a loop that is the whole body of a timeout bash -c wrapper",
-     "timeout 290 bash -c 'until grep -q \"^EXIT\\|EXIT \" s3_red_run.log 2>/dev/null; do sleep 15; done'",
+     "timeout 290 bash -c 'until grep -q \"^\\[exited with code\\|killed \" s3_red_run.log 2>/dev/null; do sleep 15; done'",
      "; tail -n 30 s3_red_run.log"),
 ]
 
@@ -775,7 +771,7 @@ RUN_WAIT_LEFTOVERS = [  # loops the parse leaves alone
     ("a loop that also stops on a build error", 'until grep -q "STATUS=\\|error CS" a.log; do sleep 15; done'),
     ("a loop quoted as data", "echo 'until grep -q \"STATUS=\" a.log; do sleep 30; done' > notes.txt"),
     ("a wrapped loop followed by more of its body",
-     "timeout 270 bash -c 'until grep -q \"^EXIT\" s3_red_run.log; do sleep 15; done; tail -3 s3_red_run.log'"),
+     "timeout 270 bash -c 'until grep -q \"exited with code\" s3_red_run.log; do sleep 15; done; tail -3 s3_red_run.log'"),
     ("a loop on a log under a variable assigned twice",
      'D=a; D=b; until grep -q "STATUS=" "$D/run.log"; do sleep 30; done'),
     ("a loop on a file's existence", "until [ -f .claude/scratch/s1_done ]; do sleep 5; done"),
@@ -785,7 +781,7 @@ RUN_WAIT_LEFTOVERS = [  # loops the parse leaves alone
 RENDER = "node design/live/frames.mjs --out /tmp/a1"
 GREP_WAIT = "until grep -q done a2.log; do sleep 30; done"
 FOR_WAIT = "for i in $(seq 1 40); do grep -q 'facts in' a2.log && break; sleep 20; done"
-TASK_OUTPUT = "until grep -q 'EXIT' /tmp/claude/tasks/b1.output; do sleep 30; done"
+TASK_OUTPUT = "until grep -q 'exited with code' /tmp/claude/tasks/b1.output; do sleep 30; done"
 
 
 def raw(call):
@@ -822,7 +818,7 @@ def detached_amp_cases():
 def pytest_batch_cases():
     rows = []
     for label, command, advised in PYTEST_BATCH:
-        got, text = channel(Call(command, session="py-%05d" % (abs(hash(command)) % 100000)))
+        got, text = channel(Call(command, session="py-%05d" % (abs(hash(command)) % 100000), stamp=NONE_RECORDED))
         ok = got == ("advise-batch" if advised else "pass")
         rows.append((ok, "%s %s the batch advice" % (label, "draws" if advised else "never draws"),
                      "" if ok else "  (got %s: %s)" % (got, text[:200])))
@@ -865,12 +861,12 @@ def _runner_wait_rows():
         updated = out.get("updatedInput") or {}
         ok = code == 0 and "run_wait.py" not in updated.get("command", loop)
         rows.append((ok, "%s is not rewritten" % label, "" if ok else "  (%s)" % json.dumps(updated)[:240]))
-    code, out, err = raw(Call("timeout 200 bash -c 'until grep -q ^EXIT a.log; do sleep 15; done'",
+    code, out, err = raw(Call("timeout 200 bash -c 'until grep -q \"exited with code\" a.log; do sleep 15; done'",
                               timeout_ms=600000, entrypoint="sdk-cli", session="rw-wrapper"))
     updated = out.get("updatedInput") or {}
     ok = code == 0 and updated.get("command", "").endswith("run_wait.py --max 200 a.log")
     rows.append((ok, "a wrapper's own shorter bound is kept", "" if ok else "  (%s)" % json.dumps(updated)[:240]))
-    code, out, err = raw(Call('until grep -q "^EXIT " a.log; do sleep 30; done', timeout_ms=600000, session="rw-orch"))
+    code, out, err = raw(Call('until grep -q "exited with code" a.log; do sleep 30; done', timeout_ms=600000, session="rw-orch"))
     updated = out.get("updatedInput") or {}
     ok = (code == 0 and updated.get("run_in_background") is True
           and "run_wait.py --max 3000 " in updated.get("command", "")
@@ -897,26 +893,24 @@ def exit_line_cases():
     code, out, err = raw(bash_background(RENDER, "sdk-cli", "exit-1"))
     updated = out.get("updatedInput") or {}
     context = out.get("additionalContext") or ""
-    ok = (code == 0 and updated.get("run_in_background")
-          and updated.get("command", "").startswith(RENDER)
-          and updated.get("command", "").rstrip().endswith('echo "EXIT $?"') and "run_wait.py" in context)
-    rows.append((ok, "a never-woken caller's background Bash call ends with the EXIT line, and the note names run_wait.py",
+    ok = (code == 0 and out.get("updatedInput") is None and "run_wait.py" in context)
+    rows.append((ok, "a never-woken caller's background Bash call keeps its command, and the note names run_wait.py",
                  "" if ok else "  (%s %s)" % (json.dumps(updated)[:200], context[:200])))
     code, out, err = raw(Call("pwsh -NoProfile -File build.ps1", background=True, tool="PowerShell", entrypoint="sdk-cli",
                               session="exit-2", timeout_ms=1800000))
     updated = out.get("updatedInput") or {}
     context = out.get("additionalContext") or ""
-    ok = (code == 0 and out.get("permissionDecision") is None and "EXIT $?" not in json.dumps(updated or {})
+    ok = (code == 0 and out.get("permissionDecision") is None and out.get("updatedInput") is None
           and "run_wait.py" in context and "EXIT <code>" not in context and "<that file>" not in context)
-    rows.append((ok, "a never-woken caller's background PowerShell call gets no EXIT line, and its note claims none",
-                 "" if ok else "  (%s %s)" % (json.dumps(updated)[:200], context[:200])))
+    rows.append((ok, "a never-woken caller's background PowerShell call keeps its command, and its note names the "
+                     "tool-neutral wait", "" if ok else "  (%s %s)" % (json.dumps(updated)[:200], context[:200])))
     code, out, err = raw(Call("pwsh -NoProfile -File build.ps1", background=True, tool="PowerShell", entrypoint="sdk-cli",
                               session="exit-2", timeout_ms=1800000))
     ok = code == 0 and out.get("permissionDecision") is None and not (out.get("additionalContext") or "")
     rows.append((ok, "a later PowerShell call in the window repeats no wake note", "" if ok else "  (%s)" % err[-200:]))
     code, out, err = raw(bash_background(RENDER, "cli", "exit-3"))
-    ok = code == 0 and out.get("permissionDecision") is None and "EXIT $?" not in json.dumps(out.get("updatedInput") or {})
-    rows.append((ok, "the woken orchestrator's background call gets no EXIT line: its wake carries the exit code",
+    ok = code == 0 and out.get("permissionDecision") is None and out.get("updatedInput") is None
+    rows.append((ok, "the woken orchestrator's background call is left as sent: its wake carries the exit code",
                  "" if ok else "  (%s)" % err[-200:]))
     return rows
 
@@ -957,7 +951,7 @@ def for_loop_case():
     code, out, err = raw(Call(FOR_WAIT, timeout_ms=600000, entrypoint="sdk-cli", session="for-loop"))
     updated = out.get("updatedInput") or {}
     ok = (code == 0 and updated.get("timeout") == _guard.wait_clamp_ms() and updated.get("command") == FOR_WAIT)
-    return [(ok, "a for-loop wait is a wait loop: clamped, with no EXIT line added",
+    return [(ok, "a for-loop wait is a wait loop: clamped, command kept",
              "" if ok else "  (%s)" % json.dumps(updated)[:240])]
 
 
@@ -1417,5 +1411,5 @@ def main():
 if __name__ == "__main__":
     rc = main()
     test_s9_wait_rewrites()
-    test_a_never_woken_callers_clamp_ends_with_the_exit_line_and_a_seat_child_is_one()
+    test_a_never_woken_callers_clamp_leaves_the_command_as_sent_and_a_seat_child_is_one()
     sys.exit(rc)

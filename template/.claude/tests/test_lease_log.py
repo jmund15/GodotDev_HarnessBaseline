@@ -107,6 +107,12 @@ class Attribute(unittest.TestCase):
         got = {h['id']: h for h in w['holders']}
         self.assertEqual(got['drain']['overlap'], 420.0, 'queued ahead from 10:01 to 10:05, then holding to 10:08')
 
+    def test_an_every_lane_waiter_ahead_counts_against_a_lane_wait_too(self):
+        lane = (lane_rows('load', at(0), 300, held=at(5), end=at(8), lanes=[0, 1, 2, 3], ask='every')
+                + lane_rows('waiter', at(1), 600, held=at(11), end=at(12), lanes=[0]))
+        w = by_waiter(self.attribute(lane=lane))[('waiter', 'lane')]
+        self.assertEqual({h['id']: h for h in w['holders']}['load']['overlap'], 420.0)
+
     def test_a_wait_nothing_recorded_held_is_reported_unheld(self):
         runtime = run_rows('alone', at(0), rt=60, end=at(1), ended='timeout:runtime')
         w = by_waiter(self.attribute(runtime=runtime))[('alone', 'runtime')]

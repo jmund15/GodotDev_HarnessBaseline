@@ -534,7 +534,7 @@ def self_improvement_advisory(root: Path, source: str | None) -> str:
     try:
         result = subprocess.run(
             [sys.executable, str(script), "--root", str(root / ".claude"), "--line"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, cwd=str(root)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, cwd=str(root), stdin=subprocess.DEVNULL
         )
         return (result.stdout or "").strip()
     except Exception:

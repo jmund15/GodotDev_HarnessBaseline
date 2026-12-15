@@ -201,6 +201,8 @@ def main():
 
         plain = "git push origin %s:main" % sha
         check("proved-push approves the commit a stored green close proved", approved(plain, green))
+        check("proved-push approves the full-ref form the close prints, which git accepts for a new remote branch",
+              approved("git push origin %s:refs/heads/main" % sha, green))
         check("proved-push approves nothing where no close ran, so a skipped proof is never authority to publish",
               not approved(plain, no_close))
         check("... nor a push of a commit other than the proved one",

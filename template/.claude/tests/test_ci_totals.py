@@ -3,6 +3,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import ci_totals  # noqa: E402
 
@@ -44,3 +46,19 @@ def test_the_cli_takes_a_base_and_a_prefix(tmp_path, monkeypatch, capsys):
     ci_totals.main(["HEAD", "template/.claude/"])
     out = capsys.readouterr().out
     assert "change since" in out and "+0" in out
+
+
+@pytest.mark.parametrize("argv", [["--help"], ["-h"]])
+def test_help_prints_the_usage_and_exits_clean(argv, tmp_path, monkeypatch, capsys):
+    plant(tmp_path, monkeypatch, ".claude/")
+    assert ci_totals.main(argv) == 0
+    out = capsys.readouterr().out
+    assert "ci_totals.py [BASE] [PREFIX]" in out and "files" not in out.splitlines()[0]
+
+
+@pytest.mark.parametrize("argv", [["--stat"], ["HEAD", "--output=x"], ["HEAD", ".claude/", "extra"]])
+def test_an_option_or_extra_operand_is_refused_with_the_shape_and_an_example(argv, tmp_path, monkeypatch, capsys):
+    plant(tmp_path, monkeypatch, ".claude/")
+    assert ci_totals.main(argv) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and "accepts: " in captured.err and "example: python3 .claude/tools/ci_totals.py" in captured.err

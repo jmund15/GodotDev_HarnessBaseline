@@ -110,3 +110,26 @@ def _reap_bash():
 def test_every_caller_runs_the_bash_of_the_install_path_names(install, caller):
     with mock.patch.object(_msys.shutil, "which", path_holds({"git": install / "mingw64" / "bin" / "git.exe"})):
         assert Path(caller()) == install / "bin" / "bash.exe"
+
+
+@windows
+def test_a_named_bash_resolves_to_the_install_not_the_wsl_shim(install):
+    # A Windows-native PATH finds System32's WSL shim for a bare `bash`, which cannot read a checkout path.
+    which = path_holds({"git": install / "mingw64" / "bin" / "git.exe",
+                        "bash": r"C:\Windows\System32\bash.exe"})
+    with mock.patch.object(_msys.shutil, "which", which):
+        argv, problem = _msys.resolve_argv(["bash", "C:/repo/script.sh"])
+        assert problem is None
+        assert Path(argv[0]) == install / "bin" / "bash.exe"
+        assert argv[1:] == ["C:/repo/script.sh"]
+        explicit = r"C:\Windows\System32\bash.exe"
+        argv, problem = _msys.resolve_argv([explicit, "script.sh"])
+        assert argv == [explicit, "script.sh"] and problem is None, "a named path stays as given"
+
+
+@windows
+def test_a_named_bash_with_no_git_install_is_refused_not_sent_to_the_wsl_shim(install):
+    which = path_holds({"bash": r"C:\Windows\System32\bash.exe"})
+    with mock.patch.object(_msys.shutil, "which", which):
+        argv, problem = _msys.resolve_argv(["bash", "script.sh"])
+        assert argv == ["bash", "script.sh"] and problem, "no Git Bash must be an error line, not the shim"

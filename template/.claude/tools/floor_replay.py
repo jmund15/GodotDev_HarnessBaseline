@@ -243,7 +243,7 @@ def resolve_rev(repo, rev):
     """The full sha of the commit `rev` names in `repo`. A stored run names this sha, so a later rerun judges the same
     commit after the ref has moved."""
     done = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", rev + "^{commit}"],
-                          capture_output=True, text=True, encoding="utf-8")
+                          capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL)
     if done.returncode:
         sys.exit("floor replay: `%s` is not a commit in %s" % (rev, repo))
     return done.stdout.strip()
@@ -251,7 +251,7 @@ def resolve_rev(repo, rev):
 
 def commit_time(repo, rev):
     done = subprocess.run(["git", "-C", str(repo), "log", "-1", "--format=%ct", rev],
-                          capture_output=True, text=True, encoding="utf-8")
+                          capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL)
     if done.returncode:
         sys.exit("floor replay: `%s` is not a commit in %s: %s" % (rev, repo, done.stderr.strip()))
     return int(done.stdout.strip())
@@ -263,7 +263,7 @@ def checkout_pointer(repo, root):
     defers to `main_checkout_root` whenever `MAIN/.git` is a file, and `MAIN` is the archive root. Returns whether
     it wrote one."""
     done = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-dir"],
-                          capture_output=True, text=True, encoding="utf-8")
+                          capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL)
     if done.returncode or not done.stdout.strip():
         return False
     (Path(root) / ".git").write_text("gitdir: %s\n" % Path(done.stdout.strip()).as_posix(), encoding="utf-8")
@@ -281,7 +281,7 @@ def revision_tree(repo, rev, scratch=None):
     directory, which inside a checkout's scratch is a folder the delete floor must judge. A run whose git cannot name
     that directory refuses here, as it refuses an archive it cannot build, because the tree it made would carry no
     identity."""
-    done = subprocess.run(["git", "-C", str(repo), "archive", rev, ".claude"], capture_output=True)
+    done = subprocess.run(["git", "-C", str(repo), "archive", rev, ".claude"], capture_output=True, stdin=subprocess.DEVNULL)
     if done.returncode:
         sys.exit("floor replay: cannot read %s from %s: %s" % (rev, repo,
                                                                done.stderr.decode("utf-8", "replace").strip()))
@@ -380,7 +380,7 @@ def default_index(cwd, answers=None, git_dir=None):
                 env["GIT_DIR"] = git_dir
             try:
                 done = subprocess.run(["git", "-C", cwd, "rev-parse", "--git-path", "index"],
-                                      capture_output=True, text=True, encoding="utf-8", env=env)
+                                      capture_output=True, text=True, encoding="utf-8", env=env, stdin=subprocess.DEVNULL)
                 if done.returncode == 0 and done.stdout.strip():
                     path = Path(done.stdout.strip())
                     if not path.is_absolute():

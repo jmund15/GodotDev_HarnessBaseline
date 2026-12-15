@@ -36,7 +36,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 import unicodedata
 from dataclasses import dataclass, field
@@ -47,6 +46,7 @@ import adaptation  # noqa: E402
 from triage import glob_regex  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
+import _git_run  # noqa: E402
 from _hook_state import append_jsonl_rotating  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
@@ -241,10 +241,10 @@ def narrow(paths, path):
 
 
 def git(repo, *args):
-    r = subprocess.run(["git", "-C", str(repo), "-c", "core.quotepath=off", *args], capture_output=True)
+    r = _git_run.run(args, prefix=("-C", str(repo), "-c", "core.quotepath=off"), timeout=None)
     if r.returncode != 0:
-        raise RuntimeError("git %s failed: %s" % (" ".join(args), r.stderr.decode("utf-8", "replace").strip()))
-    return r.stdout.decode("utf-8", "replace")
+        raise RuntimeError("git %s failed: %s" % (" ".join(args), r.err_text.strip()))
+    return r.text
 
 
 def changed_lines(repo, base, scope, paths=None, staged=False, rev=None) -> dict:
@@ -360,7 +360,7 @@ def _behavior_bytes(repo, path, staged=False):
         return None
     if staged:
         prefix = staged + ":./" if isinstance(staged, str) else ":./"
-        r = subprocess.run(["git", "-C", str(repo), "show", prefix + path], capture_output=True)
+        r = _git_run.run(["show", prefix + path], prefix=("-C", str(repo)), timeout=None)
         return r.stdout if r.returncode == 0 else None
     try:
         return Path(repo, path).read_bytes()

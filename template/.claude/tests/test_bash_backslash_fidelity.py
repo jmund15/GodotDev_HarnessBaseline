@@ -167,6 +167,28 @@ def test_s9_colon_operands(tmp_path):
     command = 'git show origin/main:README.md; git show origin/main:README.md'
     p, out, crashed = run(HOOK, payload(command, ''), env)
     assert not crashed and out['updatedInput']['command'] == 'MSYS_NO_PATHCONV=1 git show origin/main:README.md; MSYS_NO_PATHCONV=1 git show origin/main:README.md'
+    # MSYS_NO_PATHCONV=1 would also stop MSYS converting a drive-style POSIX path in the segment, so the
+    # hook rewrites that path to its native spelling before adding the prefix.
+    for command, expected in (
+        ('git -C /c/repo show origin/main:README.md',
+         'MSYS_NO_PATHCONV=1 git -C C:/repo show origin/main:README.md'),
+        ("git -C '/c/My Repo' show origin/main:README.md",
+         "MSYS_NO_PATHCONV=1 git -C 'C:/My Repo' show origin/main:README.md"),
+        ('git --git-dir=/c/repo/.git show origin/main:README.md',
+         'MSYS_NO_PATHCONV=1 git --git-dir=C:/repo/.git show origin/main:README.md'),
+        ('git -C /c show origin/main:README.md',
+         'MSYS_NO_PATHCONV=1 git -C C:/ show origin/main:README.md'),
+    ):
+        p, out, crashed = run(HOOK, payload(command, ''), env)
+        assert not crashed and p.returncode == 0, (command, p.stdout, p.stderr)
+        assert out['updatedInput']['command'] == expected, (command, out)
+    # A push refspec is not a ref:path operand and needs no prefix, even when its source or target holds a slash.
+    sha = 'a' * 40
+    for command in ('git push origin %s:main' % sha, 'git push -u origin %s:refs/heads/main' % sha,
+                    'git push origin origin/main:refs/heads/main',
+                    'git push origin refs/heads/feature/x:refs/heads/main'):
+        p, out, crashed = run(HOOK, payload(command, ''), env)
+        assert not crashed and p.returncode == 0 and 'updatedInput' not in out, (command, out)
     for command in ('git status', 'git -C C:/repo status', 'git remote add x https://example.invalid/repo',
                     "printf '%s' 'git show HEAD:path'", "python3 - <<'EOF'\nprint('git show HEAD:path')\nEOF"):
         p, out, crashed = run(HOOK, payload(command, ''), env)
