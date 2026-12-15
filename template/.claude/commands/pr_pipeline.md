@@ -49,7 +49,7 @@ Per PR in order, `gh pr view <N> --json mergeable,baseRefName`. A `CONFLICTING` 
 
 Per PR, run each `pre_review` entry, then `/review_pr <N>` in this session (its lens fan-out is a `Workflow` run, so no delegate runs this command), as a batch caller: it skips its own gate (its Phase 5) because §5 runs one. It reports `APPROVE`, `APPROVE WITH NOTES` or `REVISE`, with its findings in FIX, ASK and PLAN tiers.
 
-Apply each FIX, and each ASK the owner directs, on the PR's branch in its `{worktree}`, then commit and push it there; `agents/orchestrator_action_protocol.md` owns the tiers. A PLAN finding goes to the report. An ASK stays open until the owner answers it. A `REVISE` PR re-enters `/review_pr` only when `orchestration` §2 *Later rounds* admits another round; otherwise it is deferred.
+Apply each FIX, and each ASK the owner directs, on the PR's branch in its `{worktree}`, then commit and push it there; `agents/orchestrator_action_protocol.md` owns the tiers. A PLAN finding goes to the report. An ASK stays open until the owner answers it. A `REVISE` PR re-enters `/review_pr` only when [`later_rounds.md`](../skills/orchestration/reference/later_rounds.md) admits another round; otherwise it is deferred.
 
 ## 5. Gate
 

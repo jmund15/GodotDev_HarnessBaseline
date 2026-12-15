@@ -75,6 +75,39 @@ def transcript_line(index, message_id=None):
     return {"type": "assistant", "timestamp": f"2026-09-09T10:{index // 60:02d}:{index % 60:02d}Z", "message": message}
 
 
+def _entered_after_its_try(call, parents):
+    """True for `name = open(...)` as the last statement of a `try` whose every handler leaves the function, when the
+    statement right after that `try` is `with name:`. A failed open is handled and nothing can raise between the open
+    and the `with`, so the handle is always closed, and an error while reading still propagates."""
+    assign = parents[call]
+    if not (isinstance(assign, ast.Assign) and assign.value is call and len(assign.targets) == 1
+            and isinstance(assign.targets[0], ast.Name)):
+        return False
+    guard = parents[assign]
+    if not (isinstance(guard, ast.Try) and guard.body[-1] is assign and not guard.orelse and not guard.finalbody
+            and all(isinstance(handler.body[-1], (ast.Return, ast.Raise)) for handler in guard.handlers)):
+        return False
+    block = parents[guard]
+    for field in ("body", "orelse", "finalbody"):
+        statements = getattr(block, field, None)
+        if isinstance(statements, list) and guard in statements:
+            following = statements[statements.index(guard) + 1:][:1]
+            return bool(following) and isinstance(following[0], (ast.With, ast.AsyncWith)) and any(
+                isinstance(item.context_expr, ast.Name) and item.context_expr.id == assign.targets[0].id
+                for item in following[0].items)
+    return False
+
+
+def unmanaged_open_lines(source):
+    """Line numbers of every `open()` call in `source` that no `with` enters: neither its own context expression nor
+    a handle bound in a guarding `try` and entered by the next statement (`_entered_after_its_try`)."""
+    tree = ast.parse(source)
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    return [call.lineno for call in ast.walk(tree)
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "open"
+            and not isinstance(parents[call], ast.withitem) and not _entered_after_its_try(call, parents)]
+
+
 class ResourceLifetimeTests(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="om_handles_")
@@ -186,17 +219,43 @@ class ResourceLifetimeTests(unittest.TestCase):
         finally:
             om.ARCHIVE_MAX_BYTES, om.ARCHIVE_MAX_ROTATIONS = old_max, old_rotations
 
-    def test_every_open_call_is_inside_with_or_is_a_write(self):
+    def test_job_time_split_closes_its_stream_and_a_missing_stream_opens_nothing(self):
+        with OpenTracker() as tracker:
+            split = om.job_time_split(self.transcript)  # 240 timestamped rows, then a malformed line
+            missing = om.job_time_split(os.path.join(self.root, "nope.jsonl"))
+        self.assertGreater(split["span"], 0)
+        self.assertIsNone(missing)
+        self.assertGreater(len(TrackedFile.opened), 0)
+        self.assertTrue(tracker.all_closed)
+
+    def test_every_open_call_is_entered_by_a_with(self):
         with open(MODULE_PATH, encoding="utf-8") as source:
-            tree = ast.parse(source.read())
-        violations = []
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name) or node.func.id != "open":
-                continue
-            parent = next((p for p in ast.walk(tree) if isinstance(p, (ast.With, ast.AsyncWith)) and any(node is x.context_expr for x in p.items)), None)
-            if parent is None:
-                violations.append(node.lineno)
+            violations = unmanaged_open_lines(source.read())
         self.assertEqual(violations, [], f"unmanaged open() calls at lines {violations}")
+
+    def test_the_open_check_accepts_the_two_entered_forms_and_reports_every_leak(self):
+        direct = "def f(p):\n    with open(p) as h:\n        return h.read()\n"
+        guarded = ("def f(p):\n    try:\n        h = open(p)\n    except OSError:\n        return None\n"
+                   "    with h:\n        return h.read()\n")
+        self.assertEqual(unmanaged_open_lines(direct), [])
+        self.assertEqual(unmanaged_open_lines(guarded), [])
+        leaks = {
+            "never entered": "def f(p):\n    h = open(p)\n    return h.read()\n",
+            "an argument": "def f(p):\n    return list(open(p))\n",
+            "guarded, then read without a with": guarded.replace("    with h:\n        return h.read()\n",
+                                                                  "    return h.read()\n"),
+            "guarded, another name entered": guarded.replace("with h:", "with g:"),
+            "guarded, a statement between the open and the with": guarded.replace(
+                "    with h:", "    x = 1\n    with h:"),
+            "guarded, a statement after the open in the try": guarded.replace(
+                "        h = open(p)\n", "        h = open(p)\n        h.seek(0)\n"),
+            "guarded, a handler that falls through": guarded.replace("return None", "pass"),
+            "guarded, a finally clause": guarded.replace("    with h:", "    finally:\n        pass\n    with h:"),
+        }
+        for name, source in leaks.items():
+            with self.subTest(leak=name):
+                ast.parse(source)  # a plant that does not parse proves nothing
+                self.assertEqual(len(unmanaged_open_lines(source)), 1)
 
 
 if __name__ == "__main__":
