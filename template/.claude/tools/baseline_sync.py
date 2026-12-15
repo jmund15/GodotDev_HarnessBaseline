@@ -303,6 +303,7 @@ def run_git_network(cmd: list[str], args: list[str], label: str | None = None) -
             stderr=subprocess.PIPE,
             check=False,
             timeout=NETWORK_CALL_TIMEOUT_S if remote else None,
+            stdin=subprocess.DEVNULL,
         ),
         retryable=remote,
     )
@@ -626,7 +627,7 @@ def _declares_harness(path: Path) -> bool:
     if (path / ".git").exists():
         return True
     try:
-        probe = subprocess.run(["git", "ls-files", "--", ".claude"], cwd=path, capture_output=True, text=True)
+        probe = subprocess.run(["git", "ls-files", "--", ".claude"], cwd=path, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     except OSError:
         return True
     return probe.returncode != 0 or bool(probe.stdout.strip())
@@ -644,7 +645,7 @@ def project_root() -> Path:
             return path
         if top is _UNREAD:  # asked only when the walk must leave cwd: a root at cwd needs no bound
             probe = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=start,
-                                   capture_output=True, text=True)
+                                   capture_output=True, text=True, stdin=subprocess.DEVNULL)
             top = Path(probe.stdout.strip()).resolve() if probe.returncode == 0 and probe.stdout.strip() else None
         if path == top or path == path.parent:
             break
@@ -1261,7 +1262,7 @@ def _git_contents(root: Path, relpaths: list[str]) -> dict[str, bytes]:
     # An intent-to-add entry (`git add -N`) holds the empty blob, not the file; its content is the working copy.
     # No pathspec: a few hundred paths overrun the Windows command-line limit.
     ita = subprocess.run(["git", "-C", str(root), "diff", "--name-only", "-z", "--diff-filter=A"],
-                         capture_output=True, check=False).stdout.decode("utf-8", "replace").split("\0")
+                         capture_output=True, check=False, stdin=subprocess.DEVNULL).stdout.decode("utf-8", "replace").split("\0")
     wanted = set(pending)
     for relpath in [p for p in ita if p in wanted]:
         try:
@@ -2624,7 +2625,7 @@ def _consumer_checkout(tree: Path) -> None:
     for argv in (["init", "-q"], ["add", "-A", "-f"],
                  ["-c", "user.email=shipped@set", "-c", "user.name=shipped set", "commit", "-q", "--no-verify", "--allow-empty",
                   "-m", "shipped set"]):
-        result = subprocess.run(["git", "-C", str(tree), *argv], env=env, capture_output=True)
+        result = subprocess.run(["git", "-C", str(tree), *argv], env=env, capture_output=True, stdin=subprocess.DEVNULL)
         if result.returncode != 0:
             detail = _lf(result.stderr).decode("utf-8", errors="replace").strip()
             raise BaselineError(
@@ -3245,6 +3246,7 @@ def _merge3(local: str, base: str, upstream: str) -> tuple[str, int]:
         result = subprocess.run(
             ["git", "merge-file", "-p", "-L", "local", "-L", "base", "-L", "upstream", *paths],
             capture_output=True,
+            stdin=subprocess.DEVNULL,
         )
     if result.returncode < 0 or result.returncode > 127:
         raise BaselineError(f"git merge-file failed: {result.stderr.decode('utf-8', errors='replace')}")
@@ -3615,7 +3617,7 @@ def _uncommitted_lock_paths(root: Path) -> list[str]:
     rows = sorted(load_lock(root).get("files") or {})
     try:
         out = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "-z", "--untracked-files=all"],
-                             capture_output=True, text=True, encoding="utf-8", timeout=60, check=True).stdout
+                             capture_output=True, text=True, encoding="utf-8", timeout=60, check=True, stdin=subprocess.DEVNULL).stdout
     except (OSError, subprocess.SubprocessError):
         return [relpath for relpath in rows if (root / relpath).exists()]
     dirty = {entry[3:] for entry in out.split("\0") if len(entry) > 3}
@@ -3636,25 +3638,29 @@ def _proof_results(paths: list[str], returncode: int, output: str) -> dict[str, 
     return {relpath: "red" if relpath in named else "green" for relpath in paths}
 
 
-# Windows' CreateProcess refuses a command line past 32767 characters; the headroom covers the quoting
-# `subprocess.list2cmdline` adds.
-_COMMAND_LINE_BUDGET = 30000
-
-
 def _run_for(runner: Path, root: Path, paths: list[str]) -> subprocess.CompletedProcess:
-    """`harness_tests.py --for` over `paths` in one run. Paths too long for one command line go in an `@file` the
-    runner's parser expands, because split runs would run a proof bound to paths in two of them twice."""
-    head = [sys.executable, str(runner), "--for"]
-    run = lambda args: subprocess.run(head + args, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                      text=True, errors="replace")
-    if len(subprocess.list2cmdline(head + paths)) <= _COMMAND_LINE_BUDGET:
-        return run(paths)
+    """`harness_tests.py --for` over `paths` in one run, each output line printed as it arrives and all of them
+    returned in `stdout`. The paths go in an `@file` the runner's parser expands: a command line has a length limit,
+    and split runs would run a proof bound to paths in two of them twice. `-u` keeps the runner from holding lines in
+    its pipe buffer."""
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(paths) + "\n")
+    command = [sys.executable, "-u", str(runner), "--for", "@" + fh.name]
+    lines = []
     try:
-        return run(["@" + fh.name])
+        with subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              errors="replace",
+                              stdin=subprocess.DEVNULL) as child:
+            try:
+                for line in child.stdout:
+                    lines.append(line)
+                    print(line, end="", flush=True)
+            except BaseException:
+                child.kill()  # an interrupted pull must not leave the run going, nor wait an hour for it
+                raise
     finally:
         os.unlink(fh.name)
+    return subprocess.CompletedProcess(command, child.returncode, "".join(lines))
 
 
 def _prove_pulled(root: Path, paths: list[str], pin: str | None = None) -> int:
@@ -3667,6 +3673,7 @@ def _prove_pulled(root: Path, paths: list[str], pin: str | None = None) -> int:
         return 0
     if _pull_proof:
         _pull_proof.write(root, {relpath: "pending" for relpath in paths}, pin)
+    print(f"proofs: running for {len(paths)} pulled path(s)", flush=True)
     result = _run_for(runner, root, paths)
     if _pull_proof:
         _pull_proof.write(root, _proof_results(paths, result.returncode, result.stdout), pin)
@@ -3676,9 +3683,8 @@ def _prove_pulled(root: Path, paths: list[str], pin: str | None = None) -> int:
     blocked = [name for chunk in re.findall(r"blocked by ([^\r\n]+)", result.stdout) for name in chunk.split(", ")]
     # The runner's own header per red proof: `FAIL <seconds>s <path>`.
     failed = [re.split(r"[\\/]", path)[-1] for path in re.findall(r"^FAIL \d+(?:\.\d+)?s (.+?)\s*$", result.stdout, re.M)]
-    names = ", ".join(sorted(set(blocked + failed))) or "see output below"
+    names = ", ".join(sorted(set(blocked + failed))) or "see output above"
     print(f"red proof(s) after pull (exit {result.returncode}): {names}")
-    print(result.stdout[-2000:])
     print("rerun: python3 .claude/tools/baseline_sync.py pull (it proves these again and releases their commit)")
     return 1
 
@@ -4436,7 +4442,7 @@ def _doctor_row(item: str, status: str, detail: str, fix: str = "") -> dict:
 def _doctor_run(root: Path, args: list[str], timeout: int = 120) -> tuple[int, str]:
     try:
         proc = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=timeout,
-                              encoding="utf-8", errors="replace")
+                              encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 2, str(exc)
     return proc.returncode, (proc.stdout + proc.stderr).strip()

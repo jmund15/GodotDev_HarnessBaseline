@@ -7,10 +7,12 @@ to a temp tree; the live verdict file and archive are never touched.
 
     python3 .claude/tests/test_orchestration_metrics_rate.py
 """
+import atexit
 import importlib.util
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
@@ -23,6 +25,14 @@ MODULE_PATH = os.path.join(HERE, "..", "tools", "orchestration_metrics.py")
 spec = importlib.util.spec_from_file_location("orchestration_metrics", MODULE_PATH)
 om = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(om)
+
+# The task store and review ledger the collector reads are ambient project stores; plant absent ones
+# under this proof's temp root so no case reads the live checkout's.
+_ENV_ROOT = tempfile.mkdtemp(prefix="ommrate_env_")
+atexit.register(shutil.rmtree, _ENV_ROOT, True)
+os.makedirs(os.path.join(_ENV_ROOT, "tasks"))
+os.environ["HARNESS_TASK_RECORD_DIR"] = os.path.join(_ENV_ROOT, "tasks")
+os.environ["HARNESS_REVIEW_LEDGER"] = os.path.join(_ENV_ROOT, "review_ledger.jsonl")
 
 MODEL = "claude-opus-5-5"
 

@@ -24,9 +24,10 @@ The rewrite reaches the call as pre_bash_dispatch's updatedInput, with an additi
   a launcher child (CLAUDE_CODE_SIDECAR) or a `claude -p` child (CLAUDE_CODE_ENTRYPOINT=sdk-cli). A run is one of
   those scripts, engine_run or `dotnet build|test`; one with a quick read-only flag, such as -SelfTest, is left alone.
   - A suite or build run in the foreground stays there with the caller's wait clamp
-    (`foreground_wait_guard.wait_clamp_ms`) as its timeout and, in a Bash call, the guard's EXIT line: waiting is the
-    delegate's next step, so its verdict returns in that call instead of a launch turn plus wait turns. A run still
-    going at the clamp is moved to the background by the client, and run_wait.py waits on its log or output file.
+    (`foreground_wait_guard.wait_clamp_ms`) as its timeout: waiting is the delegate's next step, so its verdict
+    returns in that call instead of a launch turn plus wait turns. A run still going at the clamp is moved to the
+    background by the client, which ends its output file with `[exited with code N]`; run_wait.py waits on its log or
+    output file.
   - A LONG_RUNS run (scope, batched, gate) and any run the caller backgrounded run in the background. The client of a
     `claude -p` child stops a command it moved to the background 10 minutes after the move, and a LONG_RUNS run can
     outlast that: a scope run's hold reached 977 s over one drive, past the 600 s a moved command lives.
@@ -388,8 +389,6 @@ def route(payload):
     elif place == 'foreground':
         clamp = foreground_wait_guard.wait_clamp_ms()
         updated['timeout'] = clamp
-        if payload.get('tool_name') == 'Bash':
-            updated['command'] = command.rstrip() + '\n' + foreground_wait_guard.EXIT_LINE
         if fire_once_since_compaction(session, 'run_call_router:foreground'):
             contexts.append(_foreground_advice(clamp))
     return (updated if updated != original else {}), contexts

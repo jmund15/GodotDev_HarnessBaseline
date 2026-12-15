@@ -9,7 +9,8 @@ Sections (computed on every run and printed always, except `reach`):
                     `export const meta = {...}` `description` string (rows of
                     kind `workflow`): the always-loaded skill listing.
   - standing    -- `.claude/CLAUDE.md`, `.claude/auto-memory/MEMORY.md`,
-                    `~/.claude/CLAUDE.md`, and the active output style: the
+                    `~/.claude/CLAUDE.md` (optional: absent, it counts 0 bytes),
+                    and the active output style: the
                     first `outputStyle` in `.claude/settings.local.json`, then
                     `.claude/settings.json`, then `~/.claude/settings.json`,
                     read from `.claude/output-styles/<name>.md`, then
@@ -127,7 +128,8 @@ section at that revision (`--json --rev <rev>` prints it as JSON).
 base to the working tree, including new Markdown under rules/commands/skills/output-styles. Standing
 imports and unscoped rules count as standing; unchanged external home files have no versioned delta.
 Hook emission is marked unmeasured: source bytes do not measure a runtime channel.
-`--budgets` fails closed when a standing file, entrypoint, or rule `paths:` frontmatter is missing or malformed.
+`--budgets` fails closed when a required standing file, entrypoint, or rule `paths:` frontmatter is missing or
+malformed; the optional user `~/.claude/CLAUDE.md` is not a source error when absent.
 `--caps` (with `--budgets`) also fails on a per-kind LISTING_CAPS violation; the over-cap report
 always prints with `--budgets` regardless of `--caps`.
 `--root PATH` (hidden) points the whole census at a fixture tree for tests.
@@ -431,7 +433,9 @@ def listing_census(root: Path) -> dict:
 
 def standing_census(root: Path, home: Path | None = None) -> dict:
     home = home or Path.home()
-    files = [root / "CLAUDE.md", root / "auto-memory" / "MEMORY.md", home / ".claude" / "CLAUDE.md"]
+    project_files = [root / "CLAUDE.md", root / "auto-memory" / "MEMORY.md"]
+    # A user CLAUDE.md is optional (a cloud container has none): absent, it loads nothing and counts 0 bytes.
+    files = project_files + [home / ".claude" / "CLAUDE.md"]
     rows = []
     source_errors = []
     for f in files:
@@ -442,7 +446,7 @@ def standing_census(root: Path, home: Path | None = None) -> dict:
             exists = False
             size = 0
             source_errors.append(f"unreadable standing file: {f}: {exc}")
-        if not exists and not any(str(f) in error for error in source_errors):
+        if not exists and f in project_files and not any(str(f) in error for error in source_errors):
             source_errors.append(f"missing standing file: {f}")
         rows.append({"path": str(f), "bytes": size, "exists": exists})
     rows.extend(_import_rows(files, source_errors))

@@ -244,6 +244,19 @@ class HarnessIntegrityTests(unittest.TestCase):
         self.assertEqual(row['first'], 'suite: 18 passed, 1 failed')
         self.assertEqual(row.get('failures'), ['FAIL  E4 refuses before the probe', 'AssertionError: boom'])
 
+    def test_flaky_row_names_the_failing_pytest_lane_tests(self):
+        detail = '\n'.join([
+            '____ test_x ____', '    def test_x():', '>       assert 1 == 2', 'E       assert 1 == 2', '',
+            't.py:3: AssertionError', '== short test summary info ==', 'FAILED t.py::test_x - assert 1 == 2',
+            '1 failed in 0.1s', ''])
+        with tempfile.TemporaryDirectory(prefix='harness-flaky-pytest-') as tmp:
+            log = Path(tmp) / 'flaky.jsonl'
+            with patch.object(runner, 'FLAKY_LOG', str(log)):
+                runner._record_flaky('test_shaky.py', detail, 1.0)
+            row = json.loads(log.read_text(encoding='utf-8').splitlines()[-1])
+        self.assertEqual(row.get('failures'), ['____ test_x ____', 'E       assert 1 == 2', 't.py:3: AssertionError',
+                                               'FAILED t.py::test_x - assert 1 == 2'])
+
     def test_full_battery_names_proofs_with_flaky_history(self):
         def proof(_path, _timeout=None, _root=None, **_):
             return 'pass', 0.0, ''

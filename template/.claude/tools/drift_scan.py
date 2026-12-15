@@ -22,12 +22,12 @@ Input: `git diff <merge-base with main>` (committed plus uncommitted); `--base R
 import argparse
 import os
 import re
-import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
+import _git_run  # noqa: E402
 import adaptation  # noqa: E402
 from _checkout_root import harness_root  # noqa: E402
 
@@ -109,8 +109,8 @@ def parse_diff(text):
 
 
 def git(repo, *args):
-    r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
-    return r.returncode, r.stdout
+    r = _git_run.run(args, prefix=("-C", repo), timeout=None)
+    return r.returncode, r.text
 
 
 def read_diff(repo, base):

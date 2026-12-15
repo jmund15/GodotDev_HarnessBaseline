@@ -66,7 +66,7 @@ def bash():
 def ps_pid_alive(pid, timeout=10):
     """True or False for an MSYS pid through Git's `ps -p`, None when ps answered nothing (it complained, or printed
     no header line). Raises OSError or SubprocessError when ps cannot run, so a caller picks its own fallback."""
-    r = subprocess.run([tool("ps"), "-p", str(pid)], capture_output=True, text=True, timeout=timeout)
+    r = subprocess.run([tool("ps"), "-p", str(pid)], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
     lines = r.stdout.splitlines()
     if (r.returncode != 0 and r.stderr.strip()) or not lines:
         return None
@@ -79,12 +79,18 @@ _CMD_META = set('"&|<>^%!\r\n')
 def resolve_argv(argv):
     """(argv, error) for a command a caller or config names. A separator-free name PATH lacks is an error line naming
     it on every platform, so a caller reports it instead of meeting a spawn error. CreateProcess applies no PATHEXT,
-    so on Windows a bare `npx` never finds `npx.cmd`: the name is replaced by its PATH hit. A .cmd/.bat target runs
-    under cmd.exe, which re-parses its arguments, so an argument carrying a cmd metacharacter is an error, never a
-    quoted pass-through (`x"&echo y` would run `echo y`)."""
+    so on Windows a bare `npx` never finds `npx.cmd`: the name is replaced by its PATH hit. A bare `bash` resolves
+    through `bash()` instead, since a Windows-native PATH finds System32's WSL shim first, which cannot read a
+    checkout path. A .cmd/.bat target runs under cmd.exe, which re-parses its arguments, so an argument carrying a
+    cmd metacharacter is an error, never a quoted pass-through (`x"&echo y` would run `echo y`)."""
     name = argv[0]
     if os.sep in name or "/" in name:
         return argv, None
+    if os.name == "nt" and name.lower() in ("bash", "bash.exe"):
+        found = bash()
+        if not found:
+            return argv, "no Git Bash for %s: System32's bash is the WSL shim" % name
+        return [found, *argv[1:]], None
     found = shutil.which(name)
     if not found:
         return argv, "command not found on PATH: " + name

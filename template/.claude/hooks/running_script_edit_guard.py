@@ -33,9 +33,7 @@ What it does:
   scanned on its own), or this hook's own parent chain (a corruptible instance
   is never an ancestor). Matching the noun warned on peers' greps and on
   wrappers whose child had already exited (measured 2026-09-08, twice).
-  Survivors are re-probed for liveness once — a snapshot row can be a process
-  that finished between the scan and the warning — and the hook emits a
-  hookSpecificOutput.additionalContext WARN naming the PIDs. Per the verified
+  The hook emits a hookSpecificOutput.additionalContext WARN naming the PIDs. Per the verified
   channel matrix, additionalContext is the ONLY model-visible advisory channel
   on PreToolUse (stderr on an exit-0 PreToolUse path is a dead channel).
 - Never blocks. The correct action depends on intent — kill the run, or
@@ -45,9 +43,11 @@ No dedupe by design: the hazard is per-edit, not per-session. The gate keeps the
 cost at zero for every edit outside `.claude/scripts/`.
 
 Boundaries:
-- Always exits 0. Any scan failure, timeout, or malformed input exits 0 silently
-  (advisory hooks fail open; only enforcement gates may fail closed).
-- SCAN_TIMEOUT fits inside the settings.json timeout for this hook.
+- Always exits 0; malformed input exits 0 silently (advisory hooks fail open; only enforcement gates may fail
+  closed). A process table that cannot be read is never "nothing running": the hook reports the lost check on the
+  same channel.
+- The table is read in process on Windows (`_win_processes.py`: no child process, no bound) and through `ps`
+  elsewhere, under PS_TIMEOUT.
 
 Wired in: settings.json hooks.PreToolUse with matcher "Write|Edit".
 """
@@ -57,11 +57,15 @@ import os
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _win_processes  # noqa: E402
+
 SCRIPT_DIR_MARKER = "/.claude/scripts/"
 GUARDED_SUFFIXES = (".sh",)
 
-# Must stay below this hook's settings.json timeout (10s).
-SCAN_TIMEOUT = 5
+# `ps` is a child process, and one can stall (a target in uninterruptible sleep blocks its /proc read), so it needs a
+# bound: well inside the 60 s settings.json gives pre_edit_dispatch.py, the process this guard runs in.
+PS_TIMEOUT = 10
 
 
 def is_guarded_script(file_path: str) -> bool:
@@ -75,38 +79,23 @@ def is_guarded_script(file_path: str) -> bool:
     return SCRIPT_DIR_MARKER in norm or norm.startswith(".claude/scripts/")
 
 
-def _scan_command() -> list:
-    """Platform-appropriate 'dump pid|ppid|command line for every process'."""
+def read_processes() -> dict:
+    """{pid: {"ppid", "cmd"}} for every process; raises when the table cannot be read."""
     if sys.platform == "win32":
-        return [
-            "powershell", "-NoProfile", "-NonInteractive", "-Command",
-            "Get-CimInstance Win32_Process | "
-            "ForEach-Object { \"$($_.ProcessId)|$($_.ParentProcessId)|$($_.CommandLine)\" }",
-        ]
-    return ["ps", "-ww", "-eo", "pid=,ppid=,args="]
-
-
-def _parse_processes(stdout: str) -> dict:
-    """Return {pid: (ppid, cmdline)}. Tolerates both output shapes."""
+        return _win_processes.table()
+    proc = subprocess.run(["ps", "-ww", "-eo", "pid=,ppid=,args="], capture_output=True, text=True,
+                          timeout=PS_TIMEOUT, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
     procs = {}
-    for line in (stdout or "").splitlines():
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if "|" in stripped:                      # Windows: pid|ppid|cmdline
-            parts = stripped.split("|", 2)
-        else:                                    # POSIX: pid ppid args...
-            parts = stripped.split(None, 2)
-        if len(parts) < 3:
-            continue
-        pid, ppid, cmd = parts[0].strip(), parts[1].strip(), parts[2].strip()
-        if not pid.isdigit() or not ppid.isdigit():
-            continue
-        procs[pid] = (ppid, cmd)
+    for line in (proc.stdout or "").splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            procs[int(parts[0])] = {"ppid": int(parts[1]), "cmd": parts[2]}
+    if proc.returncode or os.getpid() not in procs:
+        raise OSError(f"ps exit {proc.returncode}, {len(procs)} rows, none usable for this process")
     return procs
 
 
-def _ancestor_pids(procs: dict, start_pid: str) -> set:
+def _ancestor_pids(procs: dict, start_pid: int) -> set:
     """PIDs on this process's parent chain, inclusive.
 
     A process that would be corrupted by the edit is never an ancestor of this
@@ -122,7 +111,10 @@ def _ancestor_pids(procs: dict, start_pid: str) -> set:
         if pid in chain or pid not in procs:
             break
         chain.add(pid)
-        pid = procs[pid][0]
+        parent = procs[pid]["ppid"]
+        if _win_processes.starts_after(procs.get(parent), procs[pid]):
+            break  # a reused number: that process is a stranger, and may be the running script
+        pid = parent
     return chain
 
 
@@ -179,63 +171,15 @@ def _is_invocation(cmd: str, basename: str) -> bool:
     return False
 
 
-def _default_scan() -> str:
-    proc = subprocess.run(
-        _scan_command(),
-        capture_output=True,
-        text=True,
-        timeout=SCAN_TIMEOUT,
-        encoding="utf-8",
-        errors="replace",
-    )
-    return proc.stdout or ""
+def find_live_instances(basename: str, scan=None) -> list:
+    """Return ['<pid> <command line>', ...] for processes INVOKING basename.
 
-
-def _default_alive(pids: list) -> set:
-    """PIDs from `pids` that still exist. A probe failure keeps every hit (advisory: warn rather
-    than hide), which is why this returns the whole input on error."""
-    try:
-        if sys.platform == "win32":
-            ids = ",".join(pids)
-            proc = subprocess.run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                 f"Get-Process -Id {ids} -ErrorAction SilentlyContinue | ForEach-Object {{ $_.Id }}"],
-                capture_output=True, text=True, timeout=SCAN_TIMEOUT, encoding="utf-8", errors="replace",
-            )
-            return {line.strip() for line in (proc.stdout or "").splitlines() if line.strip().isdigit()}
-        alive = set()
-        for pid in pids:
-            try:
-                os.kill(int(pid), 0)
-                alive.add(pid)
-            except (OSError, ValueError):
-                pass
-        return alive
-    except (OSError, subprocess.SubprocessError):
-        return set(pids)
-
-
-def find_live_instances(basename: str, scan=None, alive=None) -> list:
-    """Return ['<pid> <command line>', ...] for processes INVOKING basename that are still alive.
-
-    `scan` returns the process-table text; `alive` maps candidate pids to the subset still
-    running — both injectable so the proof runs against a planted table. Best-effort: returns []
-    on a scan failure so the hook stays silent rather than warning about a scan it could not perform.
+    `scan` returns the process table, injectable so the proof plants one. A failed read raises.
     """
-    try:
-        table = (scan or _default_scan)()
-    except (OSError, subprocess.SubprocessError):
-        return []
-
-    procs = _parse_processes(table)
-    excluded = _ancestor_pids(procs, str(os.getpid()))
-
-    candidates = [(pid, cmd) for pid, (_ppid, cmd) in procs.items()
-                  if pid not in excluded and _is_invocation(cmd, basename)]
-    if not candidates:
-        return []
-    still = (alive or _default_alive)([pid for pid, _ in candidates])
-    return [f"{pid} {cmd}"[:200] for pid, cmd in candidates if pid in still][:5]
+    procs = (scan or read_processes)()
+    excluded = _ancestor_pids(procs, os.getpid())
+    return [f"{pid} {row['cmd']}"[:200] for pid, row in procs.items()
+            if pid not in excluded and _is_invocation(row["cmd"], basename)][:5]
 
 
 def build_warning(basename: str, hits: list) -> str:
@@ -253,10 +197,19 @@ def build_warning(basename: str, hits: list) -> str:
     )
 
 
-def process(input_data, scan=None, alive=None):
-    """Dispatcher entry: `{"context": warning}` when a live instance exists, else None.
+def build_lost_check(basename: str, exc: Exception) -> str:
+    return (
+        f"⚠ RUNNING-INSTANCE CHECK LOST — the process table could not be read ({type(exc).__name__}: {exc}), "
+        f"so a live `{basename}` would go unseen.\n"
+        "bash reads a script lazily, so an in-place edit corrupts a running instance. Unless you know no run of "
+        "it is live, copy-then-edit (edit a copy, swap it in once no run is live)."
+    )
 
-    `scan`/`alive` stay injectable for the proof. `main()` keeps the standalone channel.
+
+def process(input_data, scan=None):
+    """Dispatcher entry: `{"context": text}` for a live instance or a lost check, else None.
+
+    `scan` stays injectable for the proof. `main()` keeps the standalone channel.
     """
     if input_data.get("tool_name") not in ("Write", "Edit"):
         return None
@@ -265,12 +218,15 @@ def process(input_data, scan=None, alive=None):
     if not is_guarded_script(file_path):
         return None
 
-    # A script that does not exist yet has no running instance: skip the process-table query (about 1 s on Windows).
+    # A script that does not exist yet has no running instance, so the table is never read for it.
     if not os.path.isfile(os.path.join(str(input_data.get("cwd") or ""), file_path)):
         return None
 
     basename = file_path.replace("\\", "/").rsplit("/", 1)[-1]
-    hits = find_live_instances(basename, scan=scan, alive=alive)
+    try:
+        hits = find_live_instances(basename, scan=scan)
+    except Exception as exc:  # noqa: BLE001 - whatever broke the read, the check did not run
+        return {"context": build_lost_check(basename, exc)}
     if not hits:
         return None
 

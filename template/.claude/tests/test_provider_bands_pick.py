@@ -764,35 +764,92 @@ def drain_cases(case):
                          "model": "m-1", "effort": "high", "shape": "author", "truncated": False})
         return jobs, samples
 
-    recent_jobs, recent_samples = window_history(recent_usd=0.5)
-    got = pb.job_drain("p", "five_hour", "m-1", "high", "author", jobs=recent_jobs, samples=recent_samples)
+    # A window's own length, the fact the drain horizon derives from: its `windowDurationMins`.
+    five_hour = [{"name": "five_hour", "windowDurationMins": 5 * 60}]
+    seven_day = [{"name": "seven_day", "windowDurationMins": 7 * 24 * 60}]
+    twenty_day = [{"name": "twenty_day", "windowDurationMins": 20 * 24 * 60}]
+
+    def priced(name, windows, recent_usd=0.5, recent_age=600.0, **kw):
+        jobs, samples = window_history(recent_usd=recent_usd, recent_age=recent_age, window=name, **kw)
+        return pb.job_drain("p", name, "m-1", "high", "author", jobs=jobs, samples=samples, windows=windows)
+
+    got = priced("five_hour", five_hour)
     case("a job is priced by its group's jobs finished inside the plan window, not the whole history",
          got["basis"] == "measured" and got["usd"] == 0.5 and round(got["pct"], 2) == 1.0, repr(got))
     no_recent = window_history(recent_usd=None)
-    got = pb.job_drain("p", "five_hour", "m-1", "high", "author", jobs=no_recent[0], samples=no_recent[1])
+    got = pb.job_drain("p", "five_hour", "m-1", "high", "author", jobs=no_recent[0], samples=no_recent[1],
+                       windows=five_hour)
     case("a group with no finished job inside the window takes its whole history",
          got["basis"] == "measured" and got["usd"] == 4.0 and round(got["pct"], 2) == 8.0, repr(got))
-    five = pb.job_drain("p", "five_hour", "m-1", "high", "author", *window_history(
-        recent_usd=1.0, recent_age=6 * 3600.0))
-    seven = pb.job_drain("p", "seven_day", "m-1", "high", "author", *window_history(
-        recent_usd=1.0, recent_age=6 * 3600.0, window="seven_day"))
+    five = priced("five_hour", five_hour, recent_usd=1.0, recent_age=6 * 3600.0)
+    seven = priced("seven_day", seven_day, recent_usd=1.0, recent_age=6 * 3600.0)
     case("the horizon is the window's own: five hours ignores a six-hour-old job that a week prices",
          five["usd"] == 4.0 and seven["usd"] == 1.0, repr((five, seven)))
+    # The name spells no fixed length: Codex's `primary` and Go's `thirty_day` are 30 days.
+    inside = priced("twenty_day", twenty_day, recent_usd=1.0, recent_age=10 * 86400.0)
+    case("a window outside any name table prices from its own recorded length, not the whole history",
+         inside["basis"] == "measured" and inside["usd"] == 1.0, repr(inside))
+    unstated = priced("twenty_day", [{"name": "twenty_day"}], recent_usd=1.0, recent_age=10 * 86400.0)
+    case("a window whose facts state no length keeps the whole history",
+         unstated["basis"] == "measured" and unstated["usd"] == 4.0, repr(unstated))
     one = window_history(recent_usd=0.5, recent_count=1)
-    got = pb.job_drain("p", "five_hour", "m-1", "high", "author", jobs=one[0], samples=one[1])
+    got = pb.job_drain("p", "five_hour", "m-1", "high", "author", jobs=one[0], samples=one[1],
+                       windows=five_hour)
     case("one finished job inside the window is an anecdote: the whole history prices it",
          got["usd"] == 4.0, repr(got))
     other_shape = window_history(recent_usd=0.5)
     for job in other_shape[0][-3:]:
         job["shape"] = "survey"
-    got = pb.job_drain("p", "five_hour", "m-1", "high", "author", jobs=other_shape[0], samples=other_shape[1])
+    got = pb.job_drain("p", "five_hour", "m-1", "high", "author", jobs=other_shape[0],
+                       samples=other_shape[1], windows=five_hour)
     case("a shape with no job inside the window takes its effort's jobs there",
          got["usd"] == 0.5, repr(got))
     clipped_recent = window_history(recent_usd=0.5, recent_count=2)
     for job in clipped_recent[0][-2:]:
         job["truncated"] = True
-    got = pb.job_drain("p", "five_hour", "m-1", "high", "author", jobs=clipped_recent[0], samples=clipped_recent[1])
+    got = pb.job_drain("p", "five_hour", "m-1", "high", "author", jobs=clipped_recent[0],
+                       samples=clipped_recent[1], windows=five_hour)
     case("a recent job a usage limit cut short does not price the group", got["usd"] == 4.0, repr(got))
+
+    def cached_window_facts():
+        """A plan with no window facts passed: its length comes from the plan's own cached reading."""
+        import model_registry
+        saved = {k: os.environ.get(k) for k in ("HARNESS_MODEL_REGISTRY", "PROVIDER_CAPACITY_CACHE")}
+        with tempfile.TemporaryDirectory(prefix="drain_horizon_") as folder:
+            now = time.time()
+            reg = os.path.join(folder, "external_models.json")
+            with open(reg, "w", encoding="utf-8", newline="\n") as fh:
+                json.dump(model_registry.load(), fh)
+            entry = pb.provider_capacity.available_reading(
+                "anthropic", model_registry.load()["transports"]["anthropic"], now)
+            entry["quota"].update(routingWindow="twenty_day", bindingWindow="twenty_day",
+                                  routingBand="Surplus", dispatchBand="Surplus")
+            entry["quota"]["windows"] = [{"name": "twenty_day", "usedPercent": 10.0,
+                                          "resetsAt": now + 10 * 86400.0,
+                                          "windowDurationMins": 20 * 1440,
+                                          "pressure": 0.2, "band": "Surplus", "runoutRatio": 9.0}]
+            cache = os.path.join(folder, "provider_capacity.json")
+            with open(cache, "w", encoding="utf-8", newline="\n") as fh:
+                json.dump({"anthropic": entry}, fh)
+            os.environ["HARNESS_MODEL_REGISTRY"] = reg
+            os.environ["PROVIDER_CAPACITY_CACHE"] = cache
+            try:
+                jobs, samples = window_history(recent_usd=1.0, recent_age=10 * 86400.0, window="twenty_day")
+                for row in jobs:
+                    row["plan"] = "anthropic"
+                for row in samples:
+                    row["plan"] = row["provider"] = "anthropic"
+                return pb.job_drain("anthropic", "twenty_day", "m-1", "high", "author",
+                                    jobs=jobs, samples=samples)
+            finally:
+                for key, value in saved.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
+    got = cached_window_facts()
+    case("no facts passed: the window's length comes from the plan's cached reading",
+         got["basis"] == "measured" and got["usd"] == 1.0, repr(got))
 
     def cached_drain_follows_reread():
         saved = dict(pb._LEDGER_CACHE), dict(pb._SAMPLES_CACHE), pb._samples

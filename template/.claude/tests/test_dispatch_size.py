@@ -1331,17 +1331,6 @@ class PreflightTests(Plant):
         job["promptPath"] = self.file("fits.md", 40)
         self.assertEqual(self.lines([job]), ["preflight: clean: every launch precondition is met"])
 
-    def test_a_project_without_the_ui_round_tool_stays_clean(self):
-        import _hook_state
-        _hook_state.mark_ladder_slice(self.sid, ["executor"])
-        _hook_state.mark_skill_in_context(self.sid, "orchestration")
-        saved = sys.modules.get("ui_round")
-        sys.modules["ui_round"] = None  # the import raises ModuleNotFoundError, as in a consumer without the file
-        self.addCleanup(lambda: sys.modules.__setitem__("ui_round", saved) if saved is not None
-                        else sys.modules.pop("ui_round", None))
-        self.assertEqual(self.lines([self.workflow_job("Do the work.")]),
-                         ["preflight: clean: every launch precondition is met"])
-
     def test_without_a_session_id_the_credit_checks_are_not_checked_never_clean(self):
         saved = os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
         self.addCleanup(lambda: os.environ.__setitem__("CLAUDE_CODE_SESSION_ID", saved) if saved else None)

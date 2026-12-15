@@ -135,7 +135,7 @@ def test_msys_pid_maps_to_its_winpid():
 
 def test_git_bash_kill_resolves_the_msys_pid_first(monkeypatch):
     table = {"4242": "bash .claude/scripts/deepseek_sidecar.sh -m flash|bash.exe", "777": "notepad.exe|notepad.exe"}
-    monkeypatch.setattr(kg, "_cim_commandline", lambda pid: table.get(pid, ""))
+    monkeypatch.setattr(kg, "_win_commandline", lambda pid: table.get(pid, ""))
     monkeypatch.setattr(kg, "_ps_winpid", lambda pid: "4242" if pid == "777" else None)
     assert kg.pid_forms("kill 777") == [("777", True)]
     assert "sidecar" in (REAL_COMMANDLINE("777", msys_first=True) or "")
@@ -144,7 +144,7 @@ def test_git_bash_kill_resolves_the_msys_pid_first(monkeypatch):
 
 
 def test_exhausted_budget_resolves_nothing(monkeypatch):
-    monkeypatch.setattr(kg, "_cim_commandline", lambda pid: "notepad.exe|notepad.exe")
+    monkeypatch.setattr(kg, "_win_commandline", lambda pid: "notepad.exe|notepad.exe")
     monkeypatch.setattr(kg, "_ps_winpid", lambda pid: None)
     assert REAL_COMMANDLINE("777", deadline=kg._now() - 1) is None
 
@@ -756,3 +756,20 @@ HERE_STRINGS = [
 def test_a_powershell_here_string(label, tool, command, denied):
     got = bash(command, tool=tool)
     assert got.denied == denied, got.reason[:200]
+
+
+@pytest.mark.parametrize("table,expected", [
+    pytest.param({4242: {"cmd": "python server.py", "name": "python.exe"}}, "python server.py|python.exe", id="live"),
+    pytest.param({4242: {"cmd": "", "name": "System"}}, "|System", id="live-unopenable"),
+    pytest.param({}, "", id="gone"),
+    pytest.param(OSError("planted"), None, id="unreadable")])
+def test_the_pid_lookup_reads_the_one_process_table_reader(table, expected, monkeypatch):
+    """A live pid is its command line and image; a gone one is "" and an unreadable table None (the caller denies)."""
+    import _win_processes
+
+    def planted(pids=None):
+        if isinstance(table, OSError):
+            raise table
+        return table
+    monkeypatch.setattr(_win_processes, "table", planted)
+    assert kg._win_commandline("4242") == expected

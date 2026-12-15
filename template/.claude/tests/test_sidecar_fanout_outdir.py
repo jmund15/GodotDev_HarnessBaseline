@@ -58,6 +58,10 @@ def detach_cases(cwd):
         raise AssertionError("run_jobs ran in the caller")
     sf.subprocess.Popen, sf.run_jobs = FakePopen, no_run
     sf.duplicate_launches = lambda planned: ""
+    # The project's launch refusal is not under test here (test_launch_refusal.py drives it for real): its command
+    # would otherwise spawn through the planted Popen.
+    import dispatch_size
+    real_refusal, dispatch_size.launch_refusal = dispatch_size.launch_refusal, lambda jobs, root=None: (None, None)
     out = io.StringIO()
     old = os.getcwd()
     # The dispatch-doctrine gate in a --detach call is not under test here (its own proof is
@@ -83,6 +87,7 @@ def detach_cases(cwd):
         rc, bad_rc = "raised: %s" % err, None
     finally:
         os.chdir(old)
+        dispatch_size.launch_refusal = real_refusal
         for key, value in saved.items():
             if value is None:
                 os.environ.pop(key, None)

@@ -175,9 +175,54 @@ P6="$d/progress6.jsonl"; : > "$P6"; REC6="$d/idle.record.json"
 ) &
 bg6=$!
 wait "$bg6" 2>/dev/null || :
-if [ "$(cat "$d/rc6" 2>/dev/null)" = 124 ] && grep -q 'STALLED: the sidecar watchdog' "$d/err6"; then
+if [ "$(cat "$d/rc6" 2>/dev/null)" = 124 ] && grep -q 'STALLED: the sidecar watchdog' "$d/err6" && grep -q 'no CPU work' "$d/err6"; then
   say "OK   an idle silent bench arm ends after the stall window (rc 124, STALLED marker for the void)"
 else say "FAIL idle arm: rc=$(cat "$d/rc6" 2>/dev/null) err=$(tail -c 200 "$d/err6" 2>/dev/null)"; fail=1; fi
+
+# --- case 7: a CPU read that fails, or never happens inside the silence, is reported as that, never as "no CPU work"
+quiet_child() { printf '{"type":"system","subtype":"init"}\n'; sleep 30; printf '{"type":"result","subtype":"success","result":"late"}\n'; }
+for shape in "unreadable:1:could not be read" "unmeasured:600:was not measured"; do
+  IFS=: read -r note window words <<< "$shape"
+  P7="$d/progress-$note.jsonl"; : > "$P7"; REC7="$d/$note.record.json"
+  (
+    [ "$note" = unreadable ] && python3() { case "$1" in */tree_cpu.py) return 1 ;; *) command python3 "$@" ;; esac; }
+    BENCH_ARM=1 SC_RECORD="$REC7" SC_STALL_SEC=4 SC_WATCH_POLL_SEC=1 SC_CPU_WINDOW_SEC="$window" OUTPUT="" rc=""
+    sc_run_watched quiet_child "$P7" 2> "$d/err-$note"
+  )
+  # The stalled journal row carries the same fact; a session dispatch reads only that row.
+  (
+    [ "$note" = unreadable ] && python3() { case "$1" in */tree_cpu.py) return 1 ;; *) command python3 "$@" ;; esac; }
+    unset BENCH_ARM
+    REC7="$d/$note-row.record.json"
+    held_child() { printf '{"type":"system","subtype":"init"}\n'; local n=0
+      while ! journal_event "$REC7" stalled && [ "$n" -lt 300 ]; do sleep 0.1; n=$((n + 1)); done
+      printf '{"type":"result","subtype":"success","result":"done7"}\n'; }
+    : > "$P7"
+    SC_RECORD="$REC7" SC_STALL_SEC=4 SC_WATCH_POLL_SEC=1 SC_CPU_WINDOW_SEC="$window" OUTPUT="" rc=""
+    sc_run_watched held_child "$P7" 2>/dev/null
+  )
+  if grep -q "$words" "$d/err-$note" && ! grep -q 'no CPU work' "$d/err-$note" \
+     && grep -q "\"cpu\": \"$note\"" "$d/$note-row.record.json.journal.jsonl"; then
+    say "OK   the $note CPU reading is named as such in the STALLED line and the stalled row"
+  else say "FAIL $note CPU: err=$(tail -c 200 "$d/err-$note" 2>/dev/null) row=$(cat "$d/$note-row.record.json.journal.jsonl" 2>/dev/null)"; fail=1; fi
+done
+
+# --- case 8: the tree kill names each verified pid and never walks the OS parent pids (`taskkill /T`)
+for shape in "listed:/PID 111 /PID 222 /F" "unlisted:/PID 999 /F"; do
+  IFS=: read -r kind want <<< "$shape"
+  got="$(
+    ps() { printf 'PID PPID PGID WINPID\n4242 1 1 999\n'; }
+    python3() { case "$1" in */_win_processes.py) [ "$kind" = listed ] && printf '111\r\n222\r\n' ;; *) command python3 "$@" ;; esac; }
+    taskkill() { printf '%s\n' "$*" >> "$d/killed-$kind"; }
+    kill() { :; }
+    sc_end_seat() { :; }
+    : > "$d/killed-$kind"
+    sc_kill_tree 4242 2>/dev/null
+    cat "$d/killed-$kind"
+  )"
+  if [ "$got" = "$want" ]; then say "OK   sc_kill_tree ($kind tree): taskkill $got"
+  else say "FAIL sc_kill_tree ($kind tree): got '$got' want '$want'"; fail=1; fi
+done
 
 rm -rf "$d"
 exit $fail

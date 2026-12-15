@@ -20,7 +20,7 @@ import pytest
 HERE = Path(__file__).resolve().parent
 CLAUDE = HERE.parent
 sys.path[:0] = [str(CLAUDE / "scripts"), str(CLAUDE / "tools"), str(CLAUDE / "hooks")]
-from _proof_runner import attempt, catalog  # noqa: E402
+from _proof_runner import attempt, catalog, excerpt  # noqa: E402
 
 SCRIPT_OK = "import sys\n\nif __name__ == '__main__':\n    print('ok ran')\n"
 SCRIPT_BAD = "import sys\n\nif __name__ == '__main__':\n    print('FAIL planted script failure')\n    sys.exit(1)\n"
@@ -76,6 +76,84 @@ def test_a_failure_far_above_the_tail_is_in_the_report(tmp_path):
     tests = plant(tmp_path, {"test_early.py": early})
     code, out = run_pytest(tests, "-p", "no:xdist")
     assert code == 1 and "FAIL  planted early case" in out, out
+
+
+def test_a_pytest_lane_failure_carries_failing_test_ids_and_assertion_lines(tmp_path):
+    """A proof run through the pytest lane prints its failures the pytest way: test headers and `E` assertion lines,
+    not unittest's `FAIL:` lines. The shared excerpt marks them, so the bridge's flat message (the main check's row)
+    and the runner's nested report (the local red line) both keep the first failure's id and assertion above the tail."""
+    many = ("print('script body')\n\n\n" + "".join(
+        "def test_fail_%d():\n    assert False, 'failure number %d detail'\n\n\n" % (n, n) for n in range(30)))
+    tests = plant(tmp_path, {"test_many.py": many})
+    code, out = run_pytest(tests, "-p", "no:xdist")
+    assert code == 1 and re.search(r"^_+ test_fail_0 _+$", out, re.M), out
+    assert re.search(r"^E\s+AssertionError: failure number 0 detail$", out, re.M), out
+    lane = tmp_path / "lane"
+    lane.mkdir()
+    (lane / "test_many.py").write_text(many, encoding="utf-8", newline="\n")
+    status, _seconds, detail = attempt.run_proof(str(lane / "test_many.py"), timeout=60, root=str(lane))
+    assert status == "fail" and detail
+    nested = "\n".join(excerpt.excerpt(detail, 20, nested=True))
+    assert re.search(r"^_+ test_fail_0 _+$", nested, re.M), nested
+    assert re.search(r"^E\s+AssertionError: failure number 0 detail$", nested, re.M), nested
+
+
+COUNT_NATIVE = (
+    "import atexit, os\n"
+    "from _proof_runner import attempt\n"
+    "_real, _calls = attempt.pytest_native, []\n\n\n"
+    "def _counted(path):\n"
+    "    _calls.append(os.path.basename(path))\n"
+    "    return _real(path)\n\n\n"
+    "attempt.pytest_native = _counted\n"
+    "atexit.register(lambda: open(os.environ['NATIVE_CALLS'], 'w').write('\\n'.join(_calls)))\n")
+
+
+def test_collection_reads_each_file_once_however_many_file_arguments_name_it(tmp_path):
+    """pytest asks the bridge about every file of the folder once per file argument, and deciding whether a file is a
+    native pytest file reads and parses it. The decision is made once per file per pytest process, and it is the
+    same decision: a native file is collected as its own cases, a script-style file as one `proof` case."""
+    tests = plant(tmp_path, {"test_n1.py": "def test_a():\n    pass\n", "test_n2.py": "def test_a():\n    pass\n",
+                             "test_n3.py": "def test_a():\n    pass\n", "test_s.py": SCRIPT_OK})
+    (tests / "count_native.py").write_text(COUNT_NATIVE, encoding="utf-8", newline="\n")
+    log = tmp_path / "native_calls.txt"
+    env = {k: v for k, v in os.environ.items() if k not in ("HARNESS_PROOF_TIMEOUT_S", "PYTEST_ADDOPTS")}
+    env["PYTHONPATH"] = os.pathsep.join([str(CLAUDE / "scripts"), str(CLAUDE / "tools"), str(CLAUDE / "hooks")])
+    env["NATIVE_CALLS"] = str(log)
+    done = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:xdist", "-p", "no:cacheprovider",
+                           "-p", "count_native", "--rootdir", str(tests), "test_n1.py", "test_n2.py", "test_s.py"],
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(tests), env=env,
+                          timeout=120)
+    out = done.stdout + done.stderr
+    assert done.returncode == 0, out
+    assert sorted(line for line in done.stdout.splitlines() if "::" in line) == [
+        "test_n1.py::test_a", "test_n2.py::test_a", "test_s.py::proof"], out
+    asked = log.read_text(encoding="utf-8").split()
+    assert asked and max(asked.count(name) for name in set(asked)) == 1, asked
+
+
+def test_a_file_that_changes_within_the_process_is_decided_again(tmp_path):
+    """The per-process memory of a file's decision is keyed on the file itself: a pytest file that gains a script
+    body is no longer native."""
+    import conftest
+    path = tmp_path / "test_changing.py"
+    path.write_text("def test_a():\n    pass\n", encoding="utf-8", newline="\n")
+    assert conftest._native(path) is True
+    path.write_text("print('runs at import')\n\n\ndef test_a():\n    pass\n", encoding="utf-8", newline="\n")
+    assert conftest._native(path) is False
+    assert conftest._native(tmp_path / "test_missing.py") is False
+
+
+@pytest.mark.parametrize("line,marked", [
+    ("FAIL: test_a (m.C)", True), ("FAILED t.py::test_x - assert 1 == 2", True), ("ERROR t.py - ImportError: x", True),
+    ("not ok 2 b", True), ("AssertionError: 1 != 2", True), ("E       assert 1 == 2", True),
+    ("____ test_x ____", True), ("t.py:3: AssertionError", True),
+    ("FAILED (failures=1)", False), ("1 failed, 2 passed in 0.1s", False), ("    def test_x():", False),
+])
+def test_the_shared_failure_line_marks_a_failure_and_never_a_count(line, marked):
+    """One definition of a failure-marked line serves the runner's reports, the flaky log, the red identity and the main
+    check's rows; a unittest's `FAILED (failures=N)` count names no failure."""
+    assert bool(excerpt.FAILURE_LINE.search(line)) is marked
 
 
 def test_a_pytest_file_is_collected_by_pytest_and_a_hybrid_runs_whole(tmp_path):

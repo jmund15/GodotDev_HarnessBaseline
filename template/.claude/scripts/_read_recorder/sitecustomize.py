@@ -1,6 +1,14 @@
-"""Record what a proof process reads, for the harness pass cache's observed key (`harness_tests._PassCache`).
+"""What the runner records from inside a proof's Python processes: each unittest case's verdict, for its case
+receipt (`attempt._case_receipts`), and what the process reads, for the harness pass cache's observed key
+(`harness_tests._PassCache`).
 
-Active only when `HARNESS_READ_LOG` names a directory: the runner sets it, with this directory first on
+`HARNESS_CASE_OUTCOMES` names a folder: each process appends to `<folder>/<pid>.jsonl` one empty row when this
+loads, then one `{case, file, status}` row per verdict a case's result object is given, so nothing a case prints
+reaches its receipt. Only the run's own cases are recorded: a case another case runs, in this process or a child
+it spawns, is that case's own machinery.
+
+The read recorder is active only when `HARNESS_READ_LOG` names a directory: the runner sets it, with this
+directory first on
 `PYTHONPATH` and named by `HARNESS_READ_RECORDER`, for a Python proof and every Python child that inherits the
 environment. A proof that builds a child's own `PYTHONPATH` keeps `HARNESS_READ_RECORDER` first on it; the
 sitecustomize this one shadows still runs. Each process appends
@@ -199,6 +207,72 @@ def retarget(log_dir):
     _LOG, _fh, _seen = log_dir, None, set()
     os.environ["HARNESS_READ_LOG"] = log_dir
     return True
+
+
+def _record_cases(folder):
+    """Wrap `TestCase.run`, which every runner of a `TestCase` goes through (unittest, pytest, `_case_pool`), and
+    note what its result object is told. The file calls are bound now, so a case that mocks them still reports."""
+    import threading
+    import unittest
+
+    open_, write, close, dumps = os.open, os.write, os.close, json.dumps
+    path = os.path.join(folder, "%d.jsonl" % os.getpid())
+    original, active, running = unittest.TestCase.run, threading.local(), []
+    verdicts = {"addSuccess": "pass", "addFailure": "fail", "addError": "fail", "addSubTest": "fail",
+                "addUnexpectedSuccess": "fail", "addSkip": "uncovered", "addExpectedFailure": "uncovered"}
+
+    def emit(row):
+        try:
+            handle = open_(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
+            try:
+                write(handle, (dumps(row) + "\n").encode("utf-8"))
+            finally:
+                close(handle)
+        except OSError:
+            pass
+
+    def tap(case, name, method):
+        def told(test, *args, **kwargs):
+            # `addSubTest(test, subtest, err)` reports a passing subtest too, with no error. A skipped subtest
+            # reaches `addSkip` as its own object, which names its case.
+            passing_subtest = name == "addSubTest" and args[-1] is None
+            if not passing_subtest and (test is case or getattr(test, "test_case", None) is case):
+                source = getattr(sys.modules.get(type(case).__module__), "__file__", None)
+                if source:
+                    emit({"case": case.id(), "file": os.path.abspath(source), "status": verdicts[name]})
+            return method(test, *args, **kwargs)
+        return told
+
+    def run(case, result=None):
+        if getattr(active, "case", False) or result is None:
+            return original(case, result)
+        held = dict(getattr(result, "__dict__", {}))
+        tapped = [name for name in verdicts if hasattr(result, name)]
+        for name in tapped:
+            setattr(result, name, tap(case, name, getattr(result, name)))
+        # A child spawned while a case runs inherits no record folder.
+        running.append(case)
+        os.environ.pop("HARNESS_CASE_OUTCOMES", None)
+        active.case = True
+        try:
+            return original(case, result)
+        finally:
+            active.case = False
+            running.pop()
+            if not running:
+                os.environ["HARNESS_CASE_OUTCOMES"] = folder
+            for name in tapped:
+                if name in held:
+                    setattr(result, name, held[name])
+                else:
+                    delattr(result, name)
+
+    unittest.TestCase.run = run
+    emit({})
+
+
+if os.environ.get("HARNESS_CASE_OUTCOMES"):
+    _record_cases(os.environ["HARNESS_CASE_OUTCOMES"])
 
 
 def _run_shadowed():

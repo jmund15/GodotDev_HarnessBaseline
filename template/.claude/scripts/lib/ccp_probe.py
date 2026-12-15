@@ -89,7 +89,7 @@ def server_compaction_supported(version_text):
 
 def proxy_version_text(exe):
     try:
-        result = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10)
+        result = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
         return result.stdout if result.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -97,7 +97,7 @@ def proxy_version_text(exe):
 
 def proxy_models_text(exe):
     try:
-        result = subprocess.run([exe, "models"], capture_output=True, text=True, timeout=20)
+        result = subprocess.run([exe, "models"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
         return result.stdout if result.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         return ""

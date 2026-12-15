@@ -52,6 +52,8 @@ WHISPER_MODEL = "base"
 
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+    if "input" not in kw:
+        kw.setdefault("stdin", subprocess.DEVNULL)
     return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", **kw)
 
 
@@ -209,7 +211,7 @@ def whisper_cues(src: Path, start: float, length: float) -> list[tuple[float, st
     import numpy
     from faster_whisper import WhisperModel
     res = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(start), "-t", str(length), "-i", str(src),
-                          "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"], capture_output=True)
+                          "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"], capture_output=True, stdin=subprocess.DEVNULL)
     if res.returncode:
         sys.exit(f"audio extract failed: {res.stderr.decode(errors='replace').strip()[-300:]}")
     segments, _ = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8").transcribe(

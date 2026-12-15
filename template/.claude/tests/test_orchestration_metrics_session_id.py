@@ -9,10 +9,13 @@ dispatched work: missing data read as a clean no-op. Observed 2026-09-14 on a se
 workflow runs and 62 agents.
 
 Each case builds a throwaway ~/.claude/projects tree (HOME/USERPROFILE redirected) holding one
-workflow run with one unrated agent, then runs the real CLI.
+workflow run with one unrated agent, then calls the CLI entry point `main()` in process (one case
+spawns the real CLI to prove the command line).
 
     python3 .claude/tests/test_orchestration_metrics_session_id.py
 """
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -23,10 +26,21 @@ import unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TOOL = os.path.join(HERE, "..", "tools", "orchestration_metrics.py")
+TOOLS = os.path.join(HERE, "..", "tools")
+if TOOLS not in sys.path:
+    sys.path.insert(0, TOOLS)
+import orchestration_metrics as om  # noqa: E402
+TOOL = os.path.join(TOOLS, "orchestration_metrics.py")
 SID = "0a1b2c3d-4e5f-4a6b-8c7d-session-id-proof"
 SID_AMBIG = "0a1b2c3d-ffff-4a6b-8c7d-ambiguous-proof"
 LABEL = "session-id-proof:lane"
+
+
+class _Capture(io.StringIO):
+    """A stdout capture that accepts the encoding reconfigure a tool module prints through."""
+
+    def reconfigure(self, *args, **kwargs):
+        pass
 
 
 def build_session(home, sid, label, with_uncaptured_launch=False):
@@ -61,18 +75,53 @@ def build_home(home):
     return session
 
 
-def run_cli(home, *args, cwd=None, config_dir=None):
+def run_cli(home, *args, cwd=None, config_dir=None, spawn=False):
     # CLAUDE_PROJECT_DIR anchors the archive and verdicts files: a report run archives what it
-    # collects, so without this the proof's fake run lands in the real project archive.
+    # collects, so without this the proof's fake run lands in the real project archive. The task
+    # store and review ledger are planted empty under home for the same reason.
     env = dict(os.environ, HOME=home, USERPROFILE=home, CLAUDE_PROJECT_DIR=home,
-               PYTHONIOENCODING="utf-8")
+               PYTHONIOENCODING="utf-8",
+               HARNESS_TASK_RECORD_DIR=os.path.join(home, "tasks"),
+               HARNESS_REVIEW_LEDGER=os.path.join(home, "review_ledger.jsonl"))
     env.pop("CLAUDE_CODE_SESSION_ID", None)
     env.pop("CLAUDE_CONFIG_DIR", None)
     if config_dir:
         env["CLAUDE_CONFIG_DIR"] = config_dir
-    r = subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True, env=env,
-                       cwd=cwd, encoding="utf-8", errors="replace", timeout=120)
-    return r.returncode, (r.stdout or "") + (r.stderr or "")
+    if spawn:
+        r = subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True, env=env,
+                           cwd=cwd, encoding="utf-8", errors="replace", timeout=120)
+        return r.returncode, (r.stdout or "") + (r.stderr or "")
+    paths = {
+        "_PROJECT_DIR": home,
+        "ARCHIVE": os.path.join(home, ".claude", "orchestration_metrics.jsonl"),
+        "CANDIDATES_FILE": os.path.join(home, ".claude", "orchestration_candidates.json"),
+        "PENDING_VERDICTS": os.path.join(home, ".claude", "orchestration_verdicts.json"),
+        "LEGACY_PENDING_VERDICTS": os.path.join(home, ".claude", "scratch", "orchestration_verdicts.json"),
+        "SIDECAR_LEDGER": os.path.join(home, ".claude", "sidecar_ledger.jsonl"),
+        "AI_WORKER_LEDGER": os.path.join(home, ".claude", "ai_worker_calls.jsonl"),
+    }
+    saved = {name: getattr(om, name) for name in paths}
+    saved_cwd, saved_argv = os.getcwd(), sys.argv
+    buf = _Capture()
+    with mock.patch.dict(os.environ, env, clear=True):
+        for name, value in paths.items():
+            setattr(om, name, value)
+        if cwd:
+            os.chdir(cwd)
+        sys.argv = [TOOL, *args]
+        try:
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                try:
+                    code = om.main()
+                except SystemExit as exc:
+                    code = exc.code
+        finally:
+            sys.argv = saved_argv
+            if cwd:
+                os.chdir(saved_cwd)
+            for name, value in saved.items():
+                setattr(om, name, value)
+    return code, buf.getvalue()
 
 
 class SessionIdResolutionTests(unittest.TestCase):
@@ -102,7 +151,7 @@ class SessionIdResolutionTests(unittest.TestCase):
         self.assertIn("config-dir-proof:lane", out, out)
 
     def test_report_with_a_session_id_finds_its_runs(self):
-        rc, out = run_cli(self.home, "--session", SID)
+        rc, out = run_cli(self.home, "--session", SID, spawn=True)
         self.assertEqual(0, rc, out)
         self.assertNotIn("Traceback", out, out)
         self.assertNotIn("No Workflow runs found", out, out)

@@ -29,14 +29,15 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "hooks"))
+import _git_run  # noqa: E402
 _SAFE = re.compile(r"^[A-Za-z0-9._-]+$")
 LINE_CHARS = 400
 
 
 def _git(root, *args):
-    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace")
-    return done.returncode, (done.stdout + done.stderr).strip()
+    done = _git_run.run(args, prefix=("-C", str(root)), timeout=None)
+    return done.returncode, (done.text + done.err_text).strip()
 
 
 def _posix(path):
@@ -109,7 +110,7 @@ def _problems(spec, root):
 
 def _preflight(jobs_path, root):
     done = subprocess.run([sys.executable, str(HERE / "dispatch_size.py"), str(jobs_path)], cwd=str(root),
-                          capture_output=True, text=True, encoding="utf-8", errors="replace")
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
     return [line[:LINE_CHARS] for line in (done.stdout + done.stderr).splitlines() if line.strip()]
 
 

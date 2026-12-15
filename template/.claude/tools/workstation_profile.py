@@ -99,7 +99,7 @@ def read_gpu(timeout=10):
     """
     try:
         result = subprocess.run(list(GPU_QUERY), capture_output=True, text=True, encoding="utf-8",
-                                errors="replace", timeout=timeout)
+                                errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None, None
     if result.returncode != 0:

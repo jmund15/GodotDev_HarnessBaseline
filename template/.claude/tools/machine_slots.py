@@ -2,6 +2,11 @@
 
 Usage:
   machine_slots.py run -- COMMAND ...   hold one lane while COMMAND runs
+  machine_slots.py run --count N -- COMMAND ...
+                                        hold N lanes: one per process COMMAND keeps busy at once
+  machine_slots.py run --count every -- COMMAND ...
+                                        hold every lane, the reserve included: a planted load that fills every
+                                        core, beside which no other timed run may start
   machine_slots.py broker [--holder J]   print a JSON ready line, then hold until stdin closes;
                                         J (a holder note) names the work the broker holds for
   machine_slots.py holders [--json] [--folder D]
@@ -14,7 +19,9 @@ first come, first served per caller (the pid in the name) and round-robin across
 caller's n-th queued ticket sorts behind every other caller's first n-1, so a battery's worker
 tickets cannot make a lone run wait behind all of them, and a releaser that re-takes at once is
 its caller's last ticket, so it cannot starve a waiting proof. A one-lane take also takes a free reserved lane
-(`RESERVE`) while it waits, so it never queues behind a wide or whole-machine take, neither of which holds one.
+(`RESERVE`) while it waits, so it never queues behind a wide or `--exclusive` take, neither of which holds one.
+An every-lane take (`--count every`) is a whole-machine take that holds the reserve too: while it is next in
+line or holds the pool, no one-lane take gets a lane.
 `run` charges a pytest command its xdist workers (`pytest_workers`) and passes the proof runner through. WSL uses a
 Windows broker: flock and Windows delete-sharing are not one lock protocol.
 HARNESS_SLOT_DIR isolates planted pools; HARNESS_MACHINE_ROOT preserves the real
@@ -66,7 +73,7 @@ def _windows_bridge():
     script = os.environ.get('HARNESS_WINDOWS_SLOT_SCRIPT')
     if not script:
         try:
-            script = subprocess.check_output(['wslpath', '-w', str(Path(__file__).resolve())], text=True).strip()
+            script = subprocess.check_output(['wslpath', '-w', str(Path(__file__).resolve())], text=True, stdin=subprocess.DEVNULL).strip()
         except (OSError, subprocess.CalledProcessError) as exc:
             raise SlotStoreError('WSL cannot locate the Windows slot broker: %s' % exc) from exc
     return [python, script]
@@ -74,7 +81,7 @@ def _windows_bridge():
 
 def _wsl_path(path, direction):
     try:
-        return subprocess.check_output(['wslpath', direction, path], text=True).strip()
+        return subprocess.check_output(['wslpath', direction, path], text=True, stdin=subprocess.DEVNULL).strip()
     except (OSError, subprocess.CalledProcessError) as exc:
         raise SlotStoreError('WSL cannot map the common slot pool: %s' % exc) from exc
 
@@ -94,7 +101,7 @@ def slot_dir():
             raise SlotStoreError('USERPROFILE is missing; refusing a private machine pool')
     elif is_wsl():
         try:
-            home = json.loads(subprocess.check_output(_windows_bridge() + ['root'], text=True))
+            home = json.loads(subprocess.check_output(_windows_bridge() + ['root'], text=True, stdin=subprocess.DEVNULL))
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
             raise SlotStoreError('Windows machine pool unavailable: %s' % exc) from exc
         return _wsl_path(home, '-u')
@@ -206,9 +213,11 @@ class Room:
         return self._clock() - began, False
 
 
-# Lanes a wide or whole-machine take leaves free: a one-lane take (one proof run) may hold them, so it is never queued
-# behind a long hold. A take that wants more than one lane, or borrows an extra, never does.
+# Lanes a wide or `--exclusive` take leaves free: a one-lane take (one proof run) may hold them, so it is never queued
+# behind a long hold. A take that wants more than one lane, or borrows an extra, never does; an every-lane take does.
 RESERVE = 1
+# The `count` that asks for every lane of the pool, the reserve included.
+EVERY = 'every'
 
 
 def reserved(width):
@@ -217,9 +226,11 @@ def reserved(width):
 
 
 def _plan(exclusive, count, width, reserve=True):
-    """`(lanes, scan)`: the lanes a take collects and the slot indices `range(scan)` it may draw them from. A
-    whole-machine take collects every general lane; a wide take its count, capped at the general lanes; a one-lane
-    take any lane, the reserve included, unless `reserve` is False (a borrowed extra)."""
+    """`(lanes, scan)`: the lanes a take collects and the slot indices `range(scan)` it may draw them from. An
+    `EVERY` take collects the whole pool; an exclusive take every general lane; a wide take its count, capped at the
+    general lanes; a one-lane take any lane, the reserve included, unless `reserve` is False (a borrowed extra)."""
+    if count == EVERY:
+        return width, width
     general = width - reserved(width)
     if exclusive:
         return general, general
@@ -384,7 +395,7 @@ def _record(folder, note, exclusive, count, width, began, split, held):
     row = {'v': 1, 'id': uuid.uuid4().hex[:12], 'pool': 'lane', 'kind': 'lane', 'pid': who.get('pid'),
            'caller_pid': who.get('caller_pid'), 'label': who.get('label') or '', 'command': who.get('command') or '',
            'checkout': who.get('checkout') or '', 'start': lease_log.stamp(began),
-           'ask': {'lanes': 'all' if exclusive else count, 'width': width}, 'wait': {'lane': round(time.time() - began, 3)},
+           'ask': {'lanes': 'all' if exclusive and count != EVERY else count, 'width': width}, 'wait': {'lane': round(time.time() - began, 3)},
            'split': {phase: round(secs, 3) for phase, secs in split.items()}}
     path = os.path.join(folder, 'leases.jsonl')
     if held is None:
@@ -411,8 +422,10 @@ def _reserve_lane(folder, width, note):
 def _queue_take(exclusive, count, folder, width, deadline, notice, split, note, reserve=True):
     """`take`'s queue: the lanes once this ticket is the live head and collects them, or None at the deadline. A
     one-lane take behind another ticket also takes a free reserved lane: the head ahead of it may be a wide or
-    whole-machine take waiting out a long hold, which the reserve exists to step around."""
-    one_lane = not exclusive and count <= 1 and reserve
+    whole-machine take waiting out a long hold, which the reserve exists to step around. Behind an every-lane
+    head it takes none: that head is draining the reserve too."""
+    whole = EVERY if count == EVERY else exclusive
+    one_lane = not whole and count <= 1 and reserve
     held = []
     ticket = drain = None
     try:
@@ -421,7 +434,7 @@ def _queue_take(exclusive, count, folder, width, deadline, notice, split, note, 
         queue = os.path.join(folder, 'queue')
         os.makedirs(queue, exist_ok=True)
         with _TICKET_LOCK:
-            name = _ticket_name(queue, exclusive)
+            name = _ticket_name(queue, whole)
             ticket = _file_lock.acquire(os.path.join(queue, name), 0)
         if ticket is None:
             raise SlotStoreError('machine admission queue unusable: %s' % queue)
@@ -433,12 +446,14 @@ def _queue_take(exclusive, count, folder, width, deadline, notice, split, note, 
             split[phase] = split.get(phase, 0.0) + now - since
             since = now
             phase = 'behind'
-            if _live_ticket_before(queue, name):
+            ahead = _live_ticket_before(queue, name)
+            if ahead:
                 release_all(held)
                 held = []
                 _file_lock.release(drain)
                 drain = None
-                lane = _reserve_lane(folder, width, note) if one_lane else None
+                open_reserve = one_lane and not ahead.endswith(_EVERY_TICKET + '.lock')
+                lane = _reserve_lane(folder, width, note) if open_reserve else None
                 if lane:
                     return [lane]
             else:
@@ -602,6 +617,8 @@ def _holders(folder, mine):
 _TICKETS = itertools.count()
 _TICKET_LOCK = threading.Lock()
 _EXCLUSIVE = 'x'
+# An every-lane ticket ends in `_EXCLUSIVE` too, so a checkout without `EVERY` still serves it as whole-machine.
+_EVERY_TICKET = 'a' + _EXCLUSIVE
 # Key distance between one caller's consecutive queued tickets; tickets of different callers in one round sit
 # within a nanosecond of each other, so any positive spacing separates rounds.
 _ROUND_NS = 1_000_000
@@ -614,8 +631,8 @@ def _queued(queue):
 
 
 def _ticket_name(queue, exclusive, pid=None):
-    """`<key>-<pid>-<n>-q[x].lock`: tickets are served in name order, and the name is fixed at enqueue, so every
-    harness version that sorts names agrees on the order (a rank re-derived from the live queue would let an
+    """`<key>-<pid>-<n>-q[x|ax].lock` (`exclusive` `EVERY` names an every-lane ticket): tickets are served in name order,
+    and the name is fixed at enqueue, so every harness version that sorts names agrees on the order (a rank re-derived from the live queue would let an
     older checkout and this one each wait on the other). A whole-machine ticket's key is its arrival time. A
     shared ticket's key is the queue's head key plus one (just behind the ticket being served) or, when its own
     caller already queues, that caller's newest key plus `_ROUND_NS`. A caller's n-th queued ticket is therefore
@@ -634,16 +651,17 @@ def _ticket_name(queue, exclusive, pid=None):
         floors += [k + 1 for k, _, old in shared if old]
         floors += [k + _ROUND_NS for k, owner, _ in shared if owner == str(pid)]
         key = max(floors)
-    return '%020d-%d-%d-q%s.lock' % (key, pid, next(_TICKETS), _EXCLUSIVE if exclusive else '')
+    kind = _EVERY_TICKET if exclusive == EVERY else _EXCLUSIVE if exclusive else ''
+    return '%020d-%d-%d-q%s.lock' % (key, pid, next(_TICKETS), kind)
 
 
 def _live_ticket_before(queue, name):
-    """True while another waiter is ahead of `name`. Tickets are served in name order (`_ticket_name`), except
+    """The live ticket served next among those ahead of `name`, or None when `name` is the head. Tickets are served in name order (`_ticket_name`), except
     that exclusive tickets (`_EXCLUSIVE` suffix) go first, among themselves in arrival order: each whole-machine take that
     follows shared work pays one drain of the longest running lane, so exclusive takers queued together pay
     it once between them. A ticket whose owner died is reclaimed by the probe."""
     mine = name.endswith(_EXCLUSIVE + '.lock')
-    for other in _queued(queue):
+    for other in sorted(_queued(queue), key=lambda t: not t.endswith(_EXCLUSIVE + '.lock')):
         if other == name:
             continue
         ahead = (not mine or other < name) if other.endswith(_EXCLUSIVE + '.lock') else (not mine and other < name)
@@ -651,9 +669,9 @@ def _live_ticket_before(queue, name):
             continue
         probe = _file_lock.acquire(os.path.join(queue, other), 0)
         if not probe:
-            return True
+            return other
         _file_lock.release(probe)
-    return False
+    return None
 
 
 @contextmanager
@@ -763,6 +781,11 @@ def pytest_workers(command):
         return cores
 
 
+def lane_count(value):
+    """`--count`'s value: a lane number, or `EVERY`."""
+    return EVERY if value == EVERY else int(value)
+
+
 def _broker_holder(given):
     """`given`'s holder note as the broker must write it: the work it holds for, with the broker's own pid (the
     process the lane belongs to) and the caller's kept as `caller_pid`."""
@@ -797,7 +820,7 @@ def main():
     parser.add_argument('mode', choices=('root', 'broker', 'run', 'holders'))
     parser.add_argument('--folder')
     parser.add_argument('--width', type=int)
-    parser.add_argument('--count', type=int, default=1)
+    parser.add_argument('--count', type=lane_count, default=1, help='lanes to hold, or `every` (reserve included)')
     parser.add_argument('--exclusive', action='store_true')
     parser.add_argument('--no-reserve', action='store_true', help='a one-lane take that never holds a reserved lane')
     parser.add_argument('--deadline', type=float)
@@ -829,7 +852,7 @@ def main():
     if args.mode == 'run' and _coordinator(command):
         return _spawn(command)
     count = args.count
-    if args.mode == 'run' and pytest_workers(command) is not None:
+    if args.mode == 'run' and count != EVERY and pytest_workers(command) is not None:
         count = pytest_workers(command)
     reserve = not args.no_reserve
     held = None

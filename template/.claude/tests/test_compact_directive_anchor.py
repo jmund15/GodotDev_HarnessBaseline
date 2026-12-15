@@ -173,6 +173,58 @@ def whole_plan_cases():
     return cases
 
 
+def _call_row(tokens, sidechain=False):
+    return json.dumps({"type": "assistant", "isSidechain": sidechain, "message": {"usage": {
+        "input_tokens": tokens, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}) + "\n"
+
+
+def subagent_gate_cases():
+    """A Workflow agent that sends no agent_id gets no parent owner messages: the rail's PreCompact mark
+    tells this hook's SessionStart(compact) run that the compaction is the subagent's, and the parent's
+    own compaction still injects."""
+    rail = os.path.join(HERE, "..", "hooks", "subagent_compaction_rail.py")
+    cases = []
+    with tempfile.TemporaryDirectory() as tmp:
+        transcript = Path(tmp) / "subpre.jsonl"
+        transcript.write_text("\n".join(json.dumps(row) for row in base_rows()) + "\n" + _call_row(1000),
+                              encoding="utf-8")
+        agent = Path(tmp) / "subpre" / "subagents" / "workflows" / "wf_1" / "agent-a1.jsonl"
+        agent.parent.mkdir(parents=True)
+        agent.write_text(_call_row(469_000, sidechain=True), encoding="utf-8")
+        earlier = agent.stat().st_mtime - 2
+        os.utime(transcript, (earlier, earlier))
+        state_dir = str(Path(tmp) / "hook_state")
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SIDECAR_PROMPT_FILE"}
+        env.update(HARNESS_HOOK_STATE_DIR=state_dir, CLAUDE_PROJECT_DIR=tmp,
+                   PYTHONIOENCODING="utf-8", HARNESS_PENDING_COUNT="0")
+        pre = {"hook_event_name": "PreCompact", "session_id": SID, "trigger": "auto",
+               "custom_instructions": "", "cwd": tmp, "transcript_path": str(transcript)}
+        railed = subprocess.run([sys.executable, rail], input=json.dumps(pre).encode("utf-8"),
+                                capture_output=True, env=env, timeout=120)
+        railed_out = (railed.stdout or b"").decode("utf-8", errors="replace")
+        cases.append(("subagent gate: the rail judges the PreCompact a subagent's",
+                      railed.returncode == 0 and '"Task" section' in railed_out))
+        payload = {"source": "compact", "session_id": SID, "transcript_path": str(transcript)}
+        out, crashed, _err = run_hook(tmp, payload, env_extra={"HARNESS_HOOK_STATE_DIR": state_dir})
+        cases.append(("subagent gate: a PreCompact-judged Workflow agent start injects no owner messages",
+                      not crashed and out == ""))
+        log = Path(tmp) / "logs" / "compaction_hooks.jsonl"
+        rows = []
+        if log.exists():
+            rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        skipped = [row for row in rows if row.get("skipped") == "subagent"]
+        cases.append(("subagent gate: both anchor parts log the run as a subagent skip",
+                      len(skipped) == 2))
+        parent_pre = dict(pre, trigger="manual")
+        parent = subprocess.run([sys.executable, rail], input=json.dumps(parent_pre).encode("utf-8"),
+                                capture_output=True, env=env, timeout=120)
+        cases.append(("subagent gate: the parent's PreCompact hook runs clean", parent.returncode == 0))
+        out2, crashed2, _err2 = run_hook(tmp, payload, env_extra={"HARNESS_HOOK_STATE_DIR": state_dir})
+        cases.append(("subagent gate: a parent compaction still gets its owner messages",
+                      not crashed2 and DIRECTIVE in out2))
+    return cases
+
+
 def main():
     cases = []
     if not os.path.exists(HOOK):
@@ -624,6 +676,7 @@ def main():
                       len(parsed) < len(scan_rows) * 1.5))
 
     cases += whole_plan_cases()
+    cases += subagent_gate_cases()
 
     failures = [label for label, ok in cases if not ok]
     for label, ok in cases:

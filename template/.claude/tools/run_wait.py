@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """run_wait.py <log> [--max S] - wait on a test, build or gate run through its log, then print its verdict block.
 
-<log> is the file the run writes: its redirect target, a gate's -Out file, or a never-woken caller's Bash call output
-file, which the wait guard ends with an `EXIT <code>` line whether the client moved the call to the background or the
-caller started it there. A job that writes no such file (a launcher's record) waits on its own done-test instead
-(guards/common.md). The wait blocks until one of:
+<log> is the file the run writes: its redirect target, a gate's -Out file, or a Bash call's output file, which the
+client itself ends with `[exited with code N]` (or `[killed]` when it was stopped) whether the caller started the call
+with run_in_background or the client moved it to the background at its timeout. A job that writes no such file (a
+launcher's record) waits on its own done-test instead (guards/common.md). The wait blocks until one of:
   0  the run is done: its runner's terminal line is in the log; the verdict block follows
   3  --max seconds passed and the run is still going; call again
   2  the run ended without a terminal line (no process writes the log and none of the lines below is in it: a stopped
@@ -13,8 +13,8 @@ caller started it there. A job that writes no such file (a launcher's record) wa
 
 RUNNERS holds one row per runner, outermost first: its name, the word its terminal line starts with, and a line only it
 prints before it starts an inner runner. A log's runner is the first row present (its own line or its terminal line),
-so the terminal line an inner runner prints inside an outer runner's log never ends that run. The clamped call's EXIT
-row is this file's; every other row lives in the layer that ships its runner, `tools/run_wait.<layer>.json`
+so the terminal line an inner runner prints inside an outer runner's log never ends that run. The client-task rows are
+this file's; every other row lives in the layer that ships its runner, `tools/run_wait.<layer>.json`
 (`{"runners": [{"name", "word", "own"?, "tail"?}]}`, outermost first; files load in name order). A new runner is one row.
 """
 import argparse
@@ -29,13 +29,17 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
 
 Runner = namedtuple("Runner", "name word own tail")
-# foreground_wait_guard.EXIT_LINE, appended last to a command the client may move to the background
-EXIT_ROW = Runner("clamped-call", "EXIT ", None, r"-?\d+\s*$")
+# The client's closing line on a backgrounded or timeout-moved Bash call's output file: `[exited with code N]` when
+# the command ended, `[killed]` when the client stopped it.
+CLIENT_ROWS = (
+    Runner("client-task", "[exited with code ", None, r"-?\d+\]\s*$"),
+    Runner("client-task", "[killed]", None, r"\s*$"),
+)
 ROW_GLOB = "run_wait.*.json"
 
 
 def load_runners(folder=os.path.dirname(os.path.abspath(__file__))):
-    rows = [EXIT_ROW]
+    rows = list(CLIENT_ROWS)
     for path in sorted(glob.glob(os.path.join(folder, ROW_GLOB))):
         with open(path, encoding="utf-8") as fh:
             rows += [Runner(r["name"], r["word"], r.get("own"), r.get("tail", "")) for r in json.load(fh)["runners"]]

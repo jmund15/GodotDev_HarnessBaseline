@@ -38,7 +38,7 @@ def resolve(alias):
     """
     try:
         out = subprocess.run([sys.executable, str(REGISTRY), "resolve", alias, "--field", "id"],
-                             capture_output=True, text=True, timeout=60)
+                             capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
         if out.returncode == 0 and out.stdout.strip():
             return out.stdout.strip()
     except Exception:

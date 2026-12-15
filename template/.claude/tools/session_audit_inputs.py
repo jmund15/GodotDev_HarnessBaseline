@@ -234,7 +234,7 @@ def restate_groups(root, session_base, files):
         listing = Path(tmp) / "paths.txt"
         listing.write_text("\n".join(files) + "\n", encoding="utf-8", newline="\n")
         result = subprocess.run([sys.executable, str(scan), "--repo", str(root), "pairs", "--changed",
-                                 "--strong", "--base", session_base, "--paths", f"@{listing}"], capture_output=True)
+                                 "--strong", "--base", session_base, "--paths", f"@{listing}"], capture_output=True, stdin=subprocess.DEVNULL)
     return result.returncode, result.stdout.decode("utf-8", errors="replace")
 
 

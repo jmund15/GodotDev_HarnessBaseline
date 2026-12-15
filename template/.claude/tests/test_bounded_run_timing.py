@@ -123,33 +123,6 @@ class BoundedRunTimingTests(unittest.TestCase):
         self.assertEqual("refused", hook_state, "the planted check no longer outlasts the hook deadline")
         self.assertEqual("passed", launch_state, refusal)
 
-    @unittest.skipUnless(os.name == "nt", "the taskkill fallback is Windows-only")
-    def test_a_stalled_fallback_cleanup_stays_bounded(self):
-        from unittest import mock
-        k32 = mock.MagicMock()
-        k32.CreateJobObjectW.return_value = 4242
-        k32.OpenProcess.return_value = 5151
-        k32.AssignProcessToJobObject.return_value = 0
-        stalled = []
-
-        def stalled_taskkill(*args, timeout=None, **kwargs):
-            stalled.append(timeout)
-            raise subprocess.TimeoutExpired(args[0], timeout)
-
-        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
-        try:
-            with mock.patch("ctypes.WinDLL", return_value=k32):
-                tree = _bounded_run.ProcessTree(proc)
-            with mock.patch.object(_bounded_run, "CLEANUP_SECONDS", 1), \
-                    mock.patch.object(_bounded_run.subprocess, "run", stalled_taskkill):
-                tree.end()
-            ended = proc.poll()
-        finally:
-            proc.kill()
-            proc.wait()
-        self.assertEqual([1], stalled, "taskkill ran once, under the cleanup bound")
-        self.assertIsNotNone(ended, "a stalled taskkill left the child running past the tree's end")
-
 
 if __name__ == "__main__":
     unittest.main()

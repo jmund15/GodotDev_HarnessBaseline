@@ -872,6 +872,58 @@ class GateOwed(unittest.TestCase):
         self.assertEqual(main_check.gate_owed('no-repo-is-read', 'a', 'a', dispatched=True)[0], True)
 
 
+class FirstFailureLine(unittest.TestCase):
+    """The line a red's row opens with, on a real pytest run's shape (`pytest -q`: progress, failure sections, the short
+    summary) and on the unittest and TAP forms."""
+
+    PYTEST = (
+        '.FF                                                                      [100%]\n'
+        '=================================== FAILURES ===================================\n'
+        '________________________________ test_fail_1 ________________________________\n'
+        '\n'
+        '    def test_fail_1():\n'
+        '>       assert 1 == 2\n'
+        'E       assert 1 == 2\n'
+        '\n'
+        'test_many.py:3: AssertionError\n'
+        '________________________________ test_fail_2 ________________________________\n'
+        '\n'
+        '    def test_fail_2():\n'
+        '>       assert 2 == 3\n'
+        'E       assert 2 == 3\n'
+        '\n'
+        'test_many.py:7: AssertionError\n'
+        '=========================== short test summary info ============================\n'
+        'FAILED test_many.py::test_fail_1 - assert 1 == 2\n'
+        'FAILED test_many.py::test_fail_2 - assert 2 == 3\n'
+        '2 failed, 1 passed in 0.21s\n')
+
+    def test_a_pytest_lane_red_opens_with_its_first_failing_test_and_its_assertion(self):
+        self.assertEqual(main_check.first_failure_line(self.PYTEST), 'FAILED test_many.py::test_fail_1 - assert 1 == 2')
+
+    def test_a_pytest_collection_error_summary_line_names_its_file(self):
+        detail = ('ERROR collecting test_x.py\nImportError: no module\n'
+                  'ERROR test_x.py - ImportError: no module\n1 error in 0.1s\n')
+        self.assertEqual(main_check.first_failure_line(detail), 'ERROR test_x.py - ImportError: no module')
+
+    def test_a_pytest_run_with_no_summary_opens_with_its_first_failing_test_header(self):
+        lines = [l for l in self.PYTEST.splitlines() if not l.startswith(('FAILED', '===== short'))]
+        self.assertEqual(main_check.first_failure_line('\n'.join(lines)).strip('_ '), 'test_fail_1')
+
+    def test_the_other_forms_keep_their_first_marked_line(self):
+        rows = [
+            ('unittest FAIL line before its count', 'setup\nFAIL: test_a (m.C)\nTraceback\nFAILED (failures=1)\n', 'FAIL: test_a (m.C)'),
+            ('unittest count alone is no pytest summary', 'ran 3\nFAILED (failures=1)\n', 'ran 3'),
+            ('tap not ok', '1..2\nok 1 a\nnot ok 2 b\n', 'not ok 2 b'),
+            ('a dotted exception line', 'Traceback (most recent call last):\n  File "x.py", line 1\n'
+             'subprocess.CalledProcessError: Command failed\n', 'subprocess.CalledProcessError: Command failed'),
+            ('no marked line', 'one\ntwo\n', 'one'),
+        ]
+        for label, detail, first in rows:
+            with self.subTest(label):
+                self.assertEqual(main_check.first_failure_line(detail), first)
+
+
 class GateEcho(unittest.TestCase):
     """The gate lines the main check echoes into its job log: the counts and the lock facts a BUSY verdict rests on."""
 

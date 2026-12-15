@@ -15,16 +15,21 @@ the command started ends with it (a Windows Job Object with kill-on-close; a POS
                             the pid to end, not for the kill call to return.
   detach_options(env=None)  Popen keywords for a worker that outlives the hook that starts it: its console shape
                             and its environment (`job_env(env)`, carrying the REAP_JOB_ID reap.py's `queued` reads).
+  end_tree(pid)              Windows: ends `pid` and every process it started; returns their pids.
 """
 
 import os
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 
-__all__ = ["run_bounded", "ProcessTree", "detach_options"]
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _win_processes  # noqa: E402
 
-CLEANUP_SECONDS = 10  # the most `end()` spends on each of its taskkill and final wait
+__all__ = ["run_bounded", "ProcessTree", "detach_options", "end_tree"]
+
+CLEANUP_SECONDS = 10  # the most `end()` spends on each pid's final wait
 
 
 def detach_options(env=None):
@@ -80,14 +85,8 @@ class ProcessTree:
     def end(self):
         gone = {self.proc.pid}
         if os.name == "nt" and self.proc.poll() is None:
-            gone |= _descendants(self.proc.pid)
             # Before the job termination: a grandchild started through Git Bash escapes the job object.
-            # An exited process has no tree for taskkill to walk, and the spawn costs 0.3 to 0.5 s per bounded run.
-            try:
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.proc.pid)], capture_output=True,
-                               timeout=CLEANUP_SECONDS)
-            except subprocess.TimeoutExpired:
-                pass
+            gone |= end_tree(self.proc.pid)
         if self.job:
             k32, job = self.job
             gone |= _job_pids(k32, job)
@@ -122,35 +121,19 @@ def _job_pids(k32, job):
     return set(box.pids[:box.listed])
 
 
-def _descendants(root_pid):
-    """Windows: the pids below `root_pid` in the process table now, whether or not they joined a job."""
-    import ctypes
-    from ctypes import wintypes
-
-    class _Entry(ctypes.Structure):
-        _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD),
-                    ("heap", ctypes.c_size_t), ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
-                    ("parent", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD),
-                    ("exe", ctypes.c_wchar * 260)]
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    snap = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
-    children = {}
-    entry = _Entry()
-    entry.size = ctypes.sizeof(entry)
-    more = snap and k32.Process32FirstW(wintypes.HANDLE(snap), ctypes.byref(entry))
-    while more:
-        children.setdefault(entry.parent, []).append(entry.pid)
-        more = k32.Process32NextW(wintypes.HANDLE(snap), ctypes.byref(entry))
-    if snap:
-        k32.CloseHandle(wintypes.HANDLE(snap))
-    found, queue = set(), [root_pid]
-    while queue:
-        for pid in children.get(queue.pop(), []):
-            if pid not in found and pid != root_pid:
-                found.add(pid)
-                queue.append(pid)
-    return found
+def end_tree(root_pid):
+    """Windows: terminate `root_pid` and every process it started (`_win_processes.tree`), joined a job or not,
+    parents first; returns their pids. Never `taskkill /T`, which follows parent pids without asking whether one was
+    reused. An unreadable table is named on stderr and yields none: the caller still ends the root and its job."""
+    try:
+        with _win_processes.tree(root_pid, _win_processes.QUERY_LIMITED | _win_processes.TERMINATE) as members:
+            for handle in members.values():
+                _win_processes.terminate(handle)
+            return set(members)
+    except OSError as exc:
+        print("_bounded_run: process list unreadable (%s); only pid %d and its job are ended" % (exc, root_pid),
+              file=sys.stderr)
+        return set()
 
 
 def _wait_gone(pids, seconds=CLEANUP_SECONDS):

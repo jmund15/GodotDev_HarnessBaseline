@@ -46,6 +46,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _background_tasks  # noqa: E402
 import _delete_rule  # noqa: E402
 import _git_run  # noqa: E402
+import _win_processes  # noqa: E402
 import _msys  # noqa: E402
 import _session_lineage  # noqa: E402
 import _shell_lex  # noqa: E402
@@ -271,24 +272,20 @@ def _now():
     return time.monotonic()
 
 
-def _cim_commandline(pid):
-    ps = ("$p = Get-CimInstance Win32_Process -Filter 'ProcessId=%s' -ErrorAction SilentlyContinue;"
-          " if ($p) { $p.CommandLine + '|' + $p.Name }" % pid)
-    for exe in ("pwsh", "powershell"):
-        try:
-            r = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", ps],
-                               capture_output=True, text=True, timeout=SUBPROCESS_TIMEOUT_S)
-        except Exception:
-            continue
-        if r.returncode == 0:
-            return (r.stdout or "").strip()
-    return None
+def _win_commandline(pid):
+    """"<command line>|<image>" of the live Windows pid, "" when no process holds it, None when the process table
+    cannot be read."""
+    try:
+        row = _win_processes.table((int(pid),)).get(int(pid))
+    except (OSError, ValueError):
+        return None
+    return ("%s|%s" % (row["cmd"], row["name"])).strip() if row else ""
 
 
 def _ps_winpid(pid):
     """The WINPID Git Bash's `ps -p` reports for an MSYS pid, else None."""
     try:
-        r = subprocess.run([_msys.tool("ps"), "-p", str(pid)], capture_output=True, text=True, timeout=SUBPROCESS_TIMEOUT_S)
+        r = subprocess.run([_msys.tool("ps"), "-p", str(pid)], capture_output=True, text=True, timeout=SUBPROCESS_TIMEOUT_S, stdin=subprocess.DEVNULL)
     except Exception:
         return None
     return _winpid_from_ps(r.stdout, pid) if r.returncode == 0 else None
@@ -310,8 +307,8 @@ def commandline(pid, msys_first=False, deadline=None):
     """The process's full command line, or None. None is NOT 'harmless' — the caller fails closed.
 
     A Git Bash `kill` takes an MSYS pid (`msys_first`): it is mapped through `ps -p` to its WINPID
-    BEFORE CIM is asked, because the same number can also be an unrelated live Windows pid. Any other
-    pid asks CIM first and falls back to the mapping. A lookup the `deadline` cannot afford resolves
+    BEFORE the process table is read, because the same number can also be an unrelated live Windows pid. Any other
+    pid reads the table first and falls back to the mapping. A lookup the `deadline` cannot afford resolves
     nothing."""
     def affordable():
         return deadline is None or deadline - _now() >= SUBPROCESS_TIMEOUT_S
@@ -321,7 +318,7 @@ def commandline(pid, msys_first=False, deadline=None):
             return None
         winpid = _ps_winpid(pid)
         if winpid and winpid != str(pid) and affordable():
-            return _cim_commandline(winpid) or None
+            return _win_commandline(winpid) or None
         return None
 
     if msys_first:
@@ -330,7 +327,7 @@ def commandline(pid, msys_first=False, deadline=None):
             return line
     if not affordable():
         return None
-    line = _cim_commandline(pid)
+    line = _win_commandline(pid)
     if line:
         return line
     if not msys_first:

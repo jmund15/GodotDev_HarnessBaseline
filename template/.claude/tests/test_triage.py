@@ -564,6 +564,20 @@ def test_current_record_precedence(tmp_path, monkeypatch):
     assert triage.current(tmp_path, rev="HEAD").reach == "local"
 
 
+def test_an_unknown_revision_is_refused_with_the_shape_and_an_example(tmp_path, _monkeypatch):
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "config", "user.email", "t@t")
+    git(tmp_path, "config", "user.name", "t")
+    git(tmp_path, "commit", "-q", "--allow-empty", "-m", "seed")
+    tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "triage.py")
+    for argv in (["rederive", "nosuch..HEAD", "--repo", str(tmp_path)], ["rederive", "nosuch", "--repo", str(tmp_path)],
+                 ["sentences", "--rev", "nosuch", "--repo", str(tmp_path)], ["admits", triage.CHECKS[0], "--rev", "nosuch"]):
+        done = subprocess.run([sys.executable, tool] + argv, capture_output=True, text=True, cwd=str(tmp_path),
+                              env=dict(os.environ, CLAUDE_PROJECT_DIR=str(tmp_path)))
+        assert done.returncode == 2 and "accepts: " in done.stderr and "example: " in done.stderr \
+            and "Traceback" not in done.stderr, (argv, done.returncode, done.stderr[-400:])
+
+
 def main():
     for case in (globs, conditions, invalid_entries, trailer, raise_lines, rederive_range, index_changes,
                  failed_patch_read, oracle_grammar, empty_task_oracle, live_registry,
@@ -580,7 +594,8 @@ def main():
     from types import SimpleNamespace
     from unittest.mock import patch
     for case in (test_rigor_recorded_level, test_rigor_record_and_defaults,
-                 test_current_kind_and_standing, test_current_record_precedence):
+                 test_current_kind_and_standing, test_current_record_precedence,
+                 test_an_unknown_revision_is_refused_with_the_shape_and_an_example):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ):
             try:
                 case(Path(root), SimpleNamespace(setenv=lambda k, v: os.environ.__setitem__(k, v)))

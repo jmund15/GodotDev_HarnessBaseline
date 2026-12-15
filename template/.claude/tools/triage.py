@@ -52,6 +52,7 @@ if _HOOKS not in sys.path:
     sys.path.insert(0, _HOOKS)
 import adaptation  # noqa: E402
 import _git_commit  # noqa: E402
+import cli_usage  # noqa: E402
 import _hook_state  # noqa: E402
 from _checkout_root import harness_root  # noqa: E402
 from _claude_scope import is_prose_harness_scope  # noqa: E402
@@ -991,6 +992,24 @@ def _cmd_mode(args):
         return 1
 
 
+def _bad_revision(args):
+    """The refusal for a revision argument git cannot resolve, or ''."""
+    if args.cmd == "rederive":
+        given, check = args.rev_range, ["rev-list", "--max-count=0", "--end-of-options", args.rev_range]
+        accepts, example = "a revision range", "python3 .claude/tools/triage.py rederive HEAD~5..HEAD"
+    elif getattr(args, "rev", None) is not None:
+        given, check = args.rev, ["rev-parse", "--verify", "--end-of-options", args.rev + "^{commit}"]
+        accepts = "--rev <commit>"
+        example = "python3 .claude/tools/triage.py %s --rev HEAD" % (
+            "sentences" if args.cmd == "sentences" else "admits " + args.check)
+    else:
+        return ""
+    repo = getattr(args, "repo", None) or os.environ.get("CLAUDE_PROJECT_DIR") or harness_root()
+    if _git_commit.run_git(check, repo) is not None:
+        return ""
+    return "error: git cannot resolve %r in %s\n%s" % (given, repo, cli_usage.refusal(accepts, example))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Work triage lookup.", epilog=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1026,6 +1045,10 @@ def main(argv=None):
     p.add_argument("--set", dest="set_mode", choices=MODES, help="record this mode")
     args = ap.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8", errors="replace", newline="\n")
+    refused = _bad_revision(args)
+    if refused:
+        sys.stderr.write(refused)
+        return 2
     if args.cmd == "rigor":
         return _cmd_rigor(args)
     if args.cmd == "mode":

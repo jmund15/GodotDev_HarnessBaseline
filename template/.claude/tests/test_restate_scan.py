@@ -420,6 +420,55 @@ def main():
         case("rule: a ruling over one sentence in two files names both files, not one twice",
              len(same_ruled) == 1 and sorted(same_ruled[0]["paths"]) == [".claude/rules/a.md", ".claude/rules/b.md"])
 
+        # ---- per-pair reasons: one center can pair with two partners for two different reasons ----------
+        pairing = mkrepo(tmp, "pairing", {
+            ".claude/rules/a.md": "Never run a second native job while the five-hour window is above its "
+                                  "threshold; the guard denies it and names the reset.\n",
+            ".claude/rules/b.md": "Never run a second native job while the five-hour window is above its threshold.\n",
+            ".claude/rules/c.md": "Never run a second native job; the guard denies it and names the reset.\n"})
+        two = [g for g in groups_of(pairing) if len(g["pairs"]) == 2]
+        case("fires: the planted center pairs with two partners in one two-pair group (%d)" % len(two), len(two) == 1)
+        if two:
+            g = two[0]
+            member = {m["hash"]: m for m in g["members"]}
+            reasons = ["the threshold window is the subject of one pair",
+                       "the reset clause is the subject of the other pair"]
+            pair_rows = os.path.join(tmp, "rows_pairing")
+            rc, out, err = run(pairing, "rule", g["id"], "distinct", "--reason", reasons[0],
+                               "--reason", reasons[1], "--rows-dir", pair_rows)
+            got = {}
+            with open(os.path.join(pair_rows, "rulings.jsonl"), encoding="utf-8") if rc == 0 else open(os.devnull) as fh:
+                for line in fh:
+                    if line.strip():
+                        row = json.loads(line)
+                        got[tuple(sorted((row["a"], row["b"])))] = row["reason"]
+            want = {tuple(sorted((member[p["a"]]["sha"], member[p["b"]]["sha"]))): reasons[i]
+                    for i, p in enumerate(g["pairs"])}
+            case("rule: a reason per pair lands on its own pair, in the order pairs prints them",
+                 rc == 0 and got == want)
+            one_rows = os.path.join(tmp, "rows_pairing_one")
+            rc, out, err = run(pairing, "rule", g["id"], "distinct", "--reason", "one reason",
+                               "--rows-dir", one_rows)
+            with open(os.path.join(one_rows, "rulings.jsonl"), encoding="utf-8") if rc == 0 else open(os.devnull) as fh:
+                shared = [json.loads(line)["reason"] for line in fh if line.strip()]
+            case("rule: one reason still covers every pair of the group",
+                 rc == 0 and shared == ["one reason"] * len(g["pairs"]))
+            bad_rows = os.path.join(tmp, "rows_pairing_bad")
+            rc, out, err = run(pairing, "rule", g["id"], "distinct", "--reason", "r1", "--reason", "r2",
+                               "--reason", "r3", "--rows-dir", bad_rows)
+            case("rule: a reason count that is neither one nor the pair count is refused, records nothing, "
+                 "and prints the shape it accepts",
+                 rc == 2 and not os.path.isfile(os.path.join(bad_rows, "rulings.jsonl"))
+                 and "accepts:" in out + err and "example:" in out + err)
+            text_rc, text_out, _ = run(pairing, "pairs")
+            placed = []
+            for p in g["pairs"]:
+                refs = [re.escape("%s:%d" % (member[k]["path"], member[k]["line"])) for k in (p["a"], p["b"])]
+                placed.append(next((n for n, line in enumerate(text_out.splitlines())
+                                    if re.search(refs[0], line) and re.search(refs[1], line)), None))
+            case("pairs: each pair prints its two members on one line, in the order rule takes reasons",
+                 text_rc == 0 and None not in placed and len(set(placed)) == 2 and placed == sorted(placed))
+
         try:
             rs.revision_texts(os.path.join(tmp, "not_a_repo"), ["x.md"], "HEAD")
             unread = False

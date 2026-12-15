@@ -43,6 +43,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import baseline_identity  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
+import _git_run  # noqa: E402
 import machine_slots  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
@@ -173,7 +175,7 @@ def _quote(value: str) -> str:
 
 def exec_paths_of(worktree: Path) -> list[str]:
     """The worktree's 100755 index entries: the files checkout gives the executable bit."""
-    out = subprocess.run(["git", "-C", str(worktree), "ls-files", "-s", "-z"], capture_output=True).stdout
+    out = _git_run.run(["ls-files", "-s", "-z"], prefix=("-C", str(worktree)), timeout=None).stdout
     return [path for path, mode in baseline_identity.file_modes(out).items() if mode == "100755"]
 
 
@@ -231,9 +233,9 @@ def summarize(lines: list[str], expected: list[str]) -> dict:
 
 def changed_paths(worktree: Path) -> list[str]:
     """The paths the worktree's HEAD commit adds, changes or deletes against its parent: a publish commit's scope."""
-    out = subprocess.run(["git", "-C", str(worktree), "diff", "--no-renames", "--name-only", "-z", "HEAD^", "HEAD"],
-                         capture_output=True)
-    return [p for p in out.stdout.decode("utf-8", "replace").split("\0") if p]
+    out = _git_run.run(["diff", "--no-renames", "--name-only", "-z", "HEAD^", "HEAD"],
+                       prefix=("-C", str(worktree)), timeout=None)
+    return [p for p in out.text.split("\0") if p]
 
 
 def _harness_tests():
@@ -382,7 +384,7 @@ def _run_wsl(script: str, log_path: Path | None, sink: list[str] | None = None) 
     script_path = LOG_DIR / ((log_path.stem if log_path else "setup") + ".sh")
     script_path.write_bytes(script.encode())
     proc = subprocess.Popen(["wsl.exe", "-e", "bash", wsl_path(str(script_path))],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     log = open(log_path, "w", encoding="utf-8", newline="\n") if log_path else None
     try:
         for raw in proc.stdout:
@@ -434,8 +436,8 @@ def preview(worktree: Path, only: list[str] | None = None,
         return _unavailable("no WSL (wsl.exe not found)")
     log_path = LOG_DIR / (worktree.name + ("." + "+".join(only) if only else "") + ".log")
     print("preview %s: %d step(s); log %s" % (worktree.name, step_count, log_path), flush=True)
-    origin = subprocess.run(["git", "-C", str(worktree), "remote", "get-url", "origin"],
-                            capture_output=True, text=True).stdout.strip() or None
+    origin = _git_run.run(["remote", "get-url", "origin"], prefix=("-C", str(worktree)),
+                          timeout=None).text.strip() or None
     run = re.sub(r"[^A-Za-z0-9._-]", "_", worktree.name)
     sink: list[str] = []
     rc = _run_wsl(preview_script(wsl_path(str(worktree)), jobs, origin, exec_paths_of(worktree), run, True),

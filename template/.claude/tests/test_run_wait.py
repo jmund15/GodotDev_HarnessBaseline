@@ -78,8 +78,8 @@ class PlantedRows(Base):
             encoding='utf-8')
         return run_wait.load_runners(str(rows))
 
-    def test_rows_load_after_the_exit_row_in_file_order(self):
-        self.assertEqual([r.name for r in self.runners()], ['clamped-call', 'outer', 'inner'])
+    def test_rows_load_after_the_client_rows_in_file_order(self):
+        self.assertEqual([r.name for r in self.runners()], ['client-task', 'client-task', 'outer', 'inner'])
 
     def test_an_inner_terminal_line_never_ends_the_outer_run(self):
         log = self.log('OUTER begin\nINNER=DONE\nmore\n')
@@ -95,6 +95,50 @@ class PlantedRows(Base):
     def test_an_inner_run_alone_ends_at_its_own_line(self):
         code, out = self.wait(self.log('INNER=DONE\n'), writer=lambda p: False, runners=self.runners())
         self.assertTrue(code == 0 and out.startswith('RUN-WAIT DONE inner'), out)
+
+
+class ClientClosingLine(Base):
+    """The client ends a Bash call's output file with `[exited with code N]`, or `[killed]` when it was stopped, whether
+    the caller started the call with run_in_background or moved it to the background at its timeout. The bytes below are
+    trimmed from real task output files under the client's tasks/ directory (2026-12-14): a moved-at-timeout call, a
+    backgrounded pytest run's last line, a nonzero exit and a killed call."""
+
+    def bytes_log(self, raw, name):
+        path = Path(self.dir.name) / name
+        path.write_bytes(raw)
+        return path
+
+    def test_a_zero_exit_closing_line_ends_the_wait_and_prints_it(self):
+        path = self.bytes_log(b'\n[exited with code 0]\n', 'b70b5w4ln.output')
+        code, out = self.wait(path, writer=lambda p: True)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith('RUN-WAIT DONE client-task'), out)
+        self.assertIn('[exited with code 0]', out)
+
+    def test_output_before_the_closing_line_ends_at_it(self):
+        path = self.bytes_log(b'424 passed, 1 skipped in 580.98s (0:09:40)\r\n\n[exited with code 0]\n', 'task.output')
+        code, out = self.wait(path, writer=lambda p: True)
+        self.assertEqual(code, 0, out)
+        self.assertIn('[exited with code 0]', out)
+
+    def test_a_nonzero_exit_closing_line_ends_the_wait(self):
+        path = self.bytes_log(b'\n[exited with code 1]\n', 'b0k3zbtmj.output')
+        code, out = self.wait(path, writer=lambda p: False)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith('RUN-WAIT DONE client-task'), out)
+        self.assertIn('[exited with code 1]', out)
+
+    def test_a_killed_tasks_closing_line_ends_the_wait(self):
+        path = self.bytes_log(b'\n[killed]\n', 'boll3tw0c.output')
+        code, out = self.wait(path, writer=lambda p: True)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith('RUN-WAIT DONE client-task'), out)
+        self.assertIn('[killed]', out)
+
+    def test_the_retired_hook_exit_line_is_no_terminal_marker(self):
+        code, out = self.wait(self.log('some output\nEXIT 1\n', 'b1.output'), writer=lambda p: False)
+        self.assertEqual(code, 2, out)
+        self.assertTrue(out.startswith('RUN-WAIT ENDED'), out)
 
 
 @unittest.skipUnless(GODOT_ROWS.is_file(), 'the godot layer ships these runners')
@@ -157,11 +201,6 @@ class Verdicts(Base):
         self.assertEqual(code, 0, out)
         self.assertIn('FAILED_TEST=Tests.Logic.A.B', out)
 
-    def test_a_clamped_commands_exit_line_ends_the_wait(self):
-        code, out = self.wait(self.log('some output\nEXIT 1\n', 'b1.output'), writer=lambda p: True)
-        self.assertEqual(code, 0, out)
-        self.assertIn('EXIT 1', out)
-
     def test_a_suite_that_refused_before_its_locks_is_done(self):
         code, out = self.wait(self.log('STATUS=HELD_REFUSED  label=x  unmet=lock-error\n'), writer=lambda p: False)
         self.assertEqual(code, 0, out)
@@ -208,8 +247,14 @@ class Bound(unittest.TestCase):
         self.assertEqual((short, long), (foreground_wait_guard.SUBAGENT_WAIT_MS // 1000 - run_wait.MARGIN_S,
                                          foreground_wait_guard.BASH_CEILING_MS // 1000 - run_wait.MARGIN_S))
 
-    def test_the_clamped_calls_exit_row_comes_first(self):
-        self.assertEqual(run_wait.RUNNERS[0], run_wait.EXIT_ROW)
+    def test_the_client_closing_rows_come_first_and_are_the_only_exit_record(self):
+        rows = run_wait.RUNNERS
+        self.assertEqual([r.name for r in rows[:2]], ['client-task', 'client-task'])
+        for line in ('[exited with code 0]', '[exited with code -1]', '[killed]'):
+            row, ended = run_wait.runner_of(line + '\n', rows)
+            self.assertEqual((row.name, ended), ('client-task', True), line)
+        row, ended = run_wait.runner_of('EXIT 0\n', rows)
+        self.assertIsNone(row)
 
 
 @unittest.skipUnless(os.name == 'nt', 'the writer probe reads Windows share modes')

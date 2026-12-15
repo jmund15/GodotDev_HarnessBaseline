@@ -11,7 +11,8 @@ whitespace-normalized; if the results differ, production code changed. That is t
 worth asserting, stated directly.
 
 Usage:
-    doc_diff_check.py [<base-rev>] [--paths <glob> ...]
+    doc_diff_check.py [<base-rev>]
+    doc_diff_check.py --help
 
     <base-rev>  defaults to HEAD. Compares the working tree against it.
 
@@ -26,6 +27,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
 from _git_run import run as git_run  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from cli_usage import refusal, usage  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -142,8 +145,24 @@ def check_tree(root: Path, base: str, label: str) -> tuple[int, list[tuple[str, 
 
 
 def main() -> int:
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    args = sys.argv[1:]
+    if args[:1] in (["-h"], ["--help"]):
+        print(usage(__doc__))
+        return 0
     base = args[0] if args else "HEAD"
+    problem = None
+    if len(args) > 1 or base.startswith("-"):
+        problem = "unrecognized " + " ".join(args)
+    else:
+        try:
+            git("rev-parse", "--verify", "--end-of-options", base + "^{commit}")
+        except RuntimeError as e:
+            problem = str(e)
+    if problem:
+        sys.stderr.write("doc_diff_check: %s\n%s" % (problem, refusal(
+            "[<base-rev>], a commit to compare the working tree against",
+            "python3 .claude/scripts/doc_diff_check.py HEAD~1")))
+        return 2
 
     # The Jmodot submodule is its own git tree: a `git diff` in the parent never reports
     # changes to files inside it. 41 of the 91 files this check exists for live there, so

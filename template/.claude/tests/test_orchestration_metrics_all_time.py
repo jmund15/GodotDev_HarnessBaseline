@@ -13,20 +13,34 @@ project's.
 
 Each case builds a throwaway `~/.claude/projects` tree (HOME/USERPROFILE redirected) with
 two sessions under a project dir whose name is the correctly-slugified cwd (underscore
-included), plus one session under an unrelated peer project dir, then runs the real CLI
-with that cwd.
+included), plus one session under an unrelated peer project dir, then calls the CLI entry
+point `main()` with that cwd (one case spawns the real CLI to prove the command line).
 
     python3 .claude/tests/test_orchestration_metrics_all_time.py
 """
+import contextlib
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TOOL = os.path.join(HERE, "..", "tools", "orchestration_metrics.py")
+TOOLS = os.path.join(HERE, "..", "tools")
+if TOOLS not in sys.path:
+    sys.path.insert(0, TOOLS)
+import orchestration_metrics as om  # noqa: E402
+TOOL = os.path.join(TOOLS, "orchestration_metrics.py")
+
+
+class _Capture(io.StringIO):
+    """A stdout capture that accepts the encoding reconfigure a tool module prints through."""
+
+    def reconfigure(self, *args, **kwargs):
+        pass
 
 
 def slugify(cwd):
@@ -55,14 +69,46 @@ def build_home(home, cwd_dir):
     return own_project
 
 
-def run_cli(home, cwd_dir, *args):
+def run_cli(home, cwd_dir, *args, spawn=False):
     env = dict(os.environ, HOME=home, USERPROFILE=home, CLAUDE_PROJECT_DIR=home,
-               PYTHONIOENCODING="utf-8")
+               PYTHONIOENCODING="utf-8",
+               HARNESS_TASK_RECORD_DIR=os.path.join(home, "tasks"),
+               HARNESS_REVIEW_LEDGER=os.path.join(home, "review_ledger.jsonl"))
     env.pop("CLAUDE_CODE_SESSION_ID", None)
     env.pop("CLAUDE_CONFIG_DIR", None)  # a real second-account dir would override the planted home
-    r = subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True, env=env,
-                       cwd=cwd_dir, encoding="utf-8", errors="replace", timeout=120)
-    return r.returncode, (r.stdout or "") + (r.stderr or "")
+    if spawn:
+        r = subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True, env=env,
+                           cwd=cwd_dir, encoding="utf-8", errors="replace", timeout=120)
+        return r.returncode, (r.stdout or "") + (r.stderr or "")
+    paths = {
+        "_PROJECT_DIR": home,
+        "ARCHIVE": os.path.join(home, ".claude", "orchestration_metrics.jsonl"),
+        "CANDIDATES_FILE": os.path.join(home, ".claude", "orchestration_candidates.json"),
+        "PENDING_VERDICTS": os.path.join(home, ".claude", "orchestration_verdicts.json"),
+        "LEGACY_PENDING_VERDICTS": os.path.join(home, ".claude", "scratch", "orchestration_verdicts.json"),
+        "SIDECAR_LEDGER": os.path.join(home, ".claude", "sidecar_ledger.jsonl"),
+        "AI_WORKER_LEDGER": os.path.join(home, ".claude", "ai_worker_calls.jsonl"),
+    }
+    saved = {name: getattr(om, name) for name in paths}
+    saved_cwd, saved_argv = os.getcwd(), sys.argv
+    buf = _Capture()
+    with mock.patch.dict(os.environ, env, clear=True):
+        for name, value in paths.items():
+            setattr(om, name, value)
+        os.chdir(cwd_dir)
+        sys.argv = [TOOL, *args]
+        try:
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                try:
+                    code = om.main()
+                except SystemExit as exc:
+                    code = exc.code
+        finally:
+            sys.argv = saved_argv
+            os.chdir(saved_cwd)
+            for name, value in saved.items():
+                setattr(om, name, value)
+    return code, buf.getvalue()
 
 
 class AllTimeProjectScopeTests(unittest.TestCase):
@@ -76,7 +122,7 @@ class AllTimeProjectScopeTests(unittest.TestCase):
         build_home(self.home, self.cwd_dir)
 
     def test_all_time_includes_both_sessions_of_this_project(self):
-        rc, out = run_cli(self.home, self.cwd_dir, "--all-time")
+        rc, out = run_cli(self.home, self.cwd_dir, "--all-time", spawn=True)
         self.assertEqual(0, rc, out)
         self.assertNotIn("Traceback", out, out)
         self.assertIn("own:session-one", out, out)

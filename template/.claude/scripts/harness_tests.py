@@ -95,7 +95,7 @@ HEAVY = {}
 SERIAL = {}
 # None: beside STAMP_PATH, so a caller that redirects the stamp redirects these too.
 FLAKY_LOG = None
-FAILURE_LINE = re.compile(r"^(FAIL|not ok)\b|^\w*(Error|Exception)\b:")
+FAILURE_LINE = _excerpt.FAILURE_LINE  # the one definition of a failure-marked line, shared with the reports
 KNOWN_RED_LOG = None
 DURATIONS_PATH = None
 PASSES_PATH = None
@@ -3855,7 +3855,7 @@ def _close_once(repo_root, base=None, verbose=False, claim=None, behavior_out=No
         for line in _growth_lines(row, runs if isinstance(runs, list) else [], repo_root):
             print(line)
         if verdict == "green" and not ranged:
-            print("harness_tests: push the commit this close proved: git push %s %s:%s" % (remote, head, target))
+            print("harness_tests: push the commit this close proved: git push %s %s:refs/heads/%s" % (remote, head, target))
         return 0 if verdict == "green" else 1 if verdict == "red" else 2
     except (RuntimeError, OSError, TimeoutError, ValueError, subprocess.CalledProcessError) as exc:
         print("harness_tests: close INCOMPLETE: %s" % exc)

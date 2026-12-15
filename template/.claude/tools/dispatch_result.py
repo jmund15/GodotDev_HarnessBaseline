@@ -55,7 +55,6 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -66,6 +65,7 @@ if hasattr(sys.stdout, "reconfigure"):
 REPO = Path(__file__).resolve().parents[2]
 HOOKS = REPO / ".claude" / "hooks"
 sys.path.insert(0, str(HOOKS))
+import _git_run  # noqa: E402
 try:
     from _hook_state import replace_path  # noqa: E402
 except ImportError:
@@ -578,8 +578,8 @@ def _shell_command(command, run, out_dir, label):
 
 
 def _git(root, *args):
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace").stdout
+    out = _git_run.run(args, prefix=("-C", str(root)), timeout=None).text
+    return out.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _changed_rows(root, write_set, returned, since, base="HEAD"):

@@ -11,8 +11,8 @@ this context since the last compaction (`OWNERS`: `/codify` and `/autolearn` wri
 holds no Skill tool, so its row is admitted on the pass its dispatch names instead: the parent's brief, read from
 the job's own first prompt record or the brief its launcher exported (`_job_prompt.first_prompt`). Both facts are
 the dispatch's, never a field the job writes. A correction whose cause is the work writes no row. A record to a
-scratch ledger (`--file`) is not the ledger Step 0 reads: that segment passes, and every other segment that runs
-`record` is judged on its own.
+scratch ledger (`--file`) is not the ledger Step 0 reads, and a usage read (`--help`, `-h`) writes no row: those
+segments pass, and every other segment that runs `record` is judged on its own.
 Residual: a delegate whose dispatch names no pass returns the row to its dispatcher.
 Channel: hookSpecificOutput.permissionDecision. Proof: tests/test_correction_record_guard.py.
 """
@@ -52,7 +52,8 @@ def main():
         command = (payload.get("tool_input") or {}).get("command")
         if (payload.get("tool_name") not in ("Bash", "PowerShell") or not isinstance(command, str)
                 or not any(runs_script(segment, "autolearn_outcomes.py", flag="record")
-                           and not runs_script(segment, "autolearn_outcomes.py", flag="--file")
+                           and not any(runs_script(segment, "autolearn_outcomes.py", flag=exempt)
+                                       for exempt in ("--file", "--help", "-h"))
                            for _left, _right, segment in executable_spans(command))):
             return 0
         session, agent = payload.get("session_id") or "", payload.get("agent_id") or ""

@@ -4,7 +4,8 @@
 Usage: tree_cpu.py <pid>
   <pid> is a native pid: a Git Bash caller passes `cat /proc/<msys-pid>/winpid`, which Windows Python cannot read.
 
-Prints one number, or nothing with exit 1 when the root is gone or the platform will not say. A
+Prints one number, or nothing with exit 1 when the root is gone or the platform will not say (an unreadable
+Windows process list is named on stderr). A
 descendant that exits between two readings drops out of the sum, so a caller compares readings for
 growth, never for an exact total.
 """
@@ -12,62 +13,20 @@ import os
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'hooks'))
+import _win_processes as _procs  # noqa: E402
+
 
 def _windows_tree_cpu(root):
-    import ctypes
-    from ctypes import wintypes
-    k = ctypes.WinDLL('kernel32', use_last_error=True)
-
-    class Entry(ctypes.Structure):
-        _fields_ = [('dwSize', wintypes.DWORD), ('cntUsage', wintypes.DWORD), ('th32ProcessID', wintypes.DWORD),
-                    ('th32DefaultHeapID', ctypes.c_void_p), ('th32ModuleID', wintypes.DWORD),
-                    ('cntThreads', wintypes.DWORD), ('th32ParentProcessID', wintypes.DWORD),
-                    ('pcPriClassBase', wintypes.LONG), ('dwFlags', wintypes.DWORD), ('szExeFile', ctypes.c_char * 260)]
-
-    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    k.OpenProcess.restype = wintypes.HANDLE
-    snap = k.CreateToolhelp32Snapshot(0x2, 0)
-    if snap in (None, wintypes.HANDLE(-1).value):
-        return None
-    children = {}
     try:
-        entry = Entry()
-        entry.dwSize = ctypes.sizeof(Entry)
-        more = k.Process32First(snap, ctypes.byref(entry))
-        while more:
-            children.setdefault(entry.th32ParentProcessID, []).append(entry.th32ProcessID)
-            more = k.Process32Next(snap, ctypes.byref(entry))
-    finally:
-        k.CloseHandle(snap)
-
-    def cpu(pid, live_only=False):
-        handle = k.OpenProcess(0x1000, False, pid)
-        if not handle:
-            return None
-        try:
-            # An exited process stays openable while any handle to it lives; STILL_ACTIVE (259) marks a live one.
-            code = wintypes.DWORD()
-            if live_only and (not k.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259):
+        with _procs.tree(root) as members:
+            if root not in members or not _procs.running(members[root]):
                 return None
-            times = [wintypes.FILETIME() for _ in range(4)]
-            if not k.GetProcessTimes(handle, *map(ctypes.byref, times)):
-                return None
-            return sum((t.dwHighDateTime << 32 | t.dwLowDateTime) / 1e7 for t in times[2:])
-        finally:
-            k.CloseHandle(handle)
-
-    own = cpu(root, live_only=True)
-    if own is None:
+            reads = [_procs.times(handle) for handle in members.values()]
+    except OSError as exc:
+        print('tree_cpu: process list unreadable (%s)' % exc, file=sys.stderr)
         return None
-    total, seen, stack = own, {root}, list(children.get(root, ()))
-    while stack:
-        pid = stack.pop()
-        if pid in seen:
-            continue
-        seen.add(pid)
-        total += cpu(pid) or 0.0
-        stack.extend(children.get(pid, ()))
-    return total
+    return sum((read[1] + read[2]) / 1e7 for read in reads if read)
 
 
 def _proc_tree_cpu(root):

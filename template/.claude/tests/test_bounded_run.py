@@ -122,6 +122,38 @@ class BoundedRunTests(unittest.TestCase):
         self.assertLessEqual({proc.pid, grandchild}, waited[0], "a pid the end never waits on can still hold its cwd")
         self.assertFalse(_alive(grandchild))
 
+    @unittest.skipUnless(os.name == "nt", "the process list is read on Windows only")
+    def test_an_unreadable_process_list_is_named_and_the_tree_still_ends(self):
+        import contextlib
+        import io
+        import subprocess
+        from unittest import mock
+        import _win_processes
+        proc = subprocess.Popen([sys.executable, "-c", HOLDER], stdout=subprocess.PIPE, text=True)
+        grandchild = int(proc.stdout.readline().split()[1])
+        tree = _bounded_run.ProcessTree(proc)
+        said = io.StringIO()
+        try:
+            with mock.patch.object(_win_processes, "listing", side_effect=OSError("planted")), \
+                    contextlib.redirect_stderr(said):
+                tree.end()
+            self.assertIn("planted", said.getvalue(), "a failed read passed as a tree with no descendants")
+            self.assertIsNotNone(proc.poll())
+        finally:
+            _reap(grandchild)
+            proc.stdout.close()
+
+    def test_ending_a_tree_never_terminates_a_process_that_predates_its_parent_pid(self):
+        from unittest import mock
+        import _win_processes
+        born = {10: 500, 11: 600, 20: 100}
+        ended = []
+        with mock.patch.multiple(_win_processes, listing=lambda: [(10, 1, "x"), (11, 10, "x"), (20, 10, "x")],
+                                 open_process=lambda pid, *a: pid, close=lambda handle: None,
+                                 times=lambda handle: (born[handle], 0, 0), terminate=ended.append):
+            self.assertEqual({10, 11}, _bounded_run.end_tree(10))
+        self.assertEqual([10, 11], ended, "parents first, and never the stranger holding the old pid")
+
     def test_a_missing_program_raises(self):
         with self.assertRaises(OSError):
             _bounded_run.run_bounded([os.path.join("no", "such", "program")], timeout=5)

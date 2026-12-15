@@ -32,6 +32,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _git_run  # noqa: E402
 from _hook_parts import pre_edit_text  # noqa: E402
 
 # [Export] / [Export(...)] / [Export, RequiredExport], more attribute lists, modifiers, type, name.
@@ -62,10 +63,9 @@ def _family_evidence(path, types):
     declared = rf"\b(class|interface|record|struct)[[:space:]]+({names})\b"
     derived = rf"\b(class|record)[[:space:]]+[A-Za-z0-9_]+[^{{;=]*:[^{{;]*\b({names})\b"
     try:
-        found = subprocess.run(
-            ["git", "grep", "--recurse-submodules", "-h", "-E", "-e", declared, "-e", derived, "--", ":/*.cs"],
-            cwd=os.path.dirname(os.path.abspath(path)), capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=_SEARCH_SECONDS).stdout
+        found = _git_run.run(
+            ["grep", "--recurse-submodules", "-h", "-E", "-e", declared, "-e", derived, "--", ":/*.cs"],
+            cwd=os.path.dirname(os.path.abspath(path)), timeout=_SEARCH_SECONDS).text
     except (OSError, subprocess.SubprocessError):
         return {}
     kind, bases = {}, {name: set() for name in types}

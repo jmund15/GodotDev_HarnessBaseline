@@ -500,7 +500,8 @@ CHECK_TIMEOUT_SECONDS = 180
 def _run_check(argv, repo):
     """(exit code, stdout) of one artifact check run in `repo`; OSError and a timeout propagate."""
     r = subprocess.run(argv, cwd=repo, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                       timeout=CHECK_TIMEOUT_SECONDS)
+                       timeout=CHECK_TIMEOUT_SECONDS,
+                       stdin=subprocess.DEVNULL)
     return r.returncode, r.stdout
 
 

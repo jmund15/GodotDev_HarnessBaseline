@@ -33,10 +33,10 @@ a caller should use depends on whether a backgrounded job wakes it:
    SUBAGENT_WAIT_MS (under its 5-minute prompt cache), and so is a print-mode child's unless its launcher put it on the
    1-hour cache (`CLAUDE_CODE_PROMPT_CACHE_TTL=1h`, `wait_clamp_ms`): that child's clamp is the Bash ceiling. Neither is backgrounded: guards/common.md owns its bounded foreground wait.
 2. A never-woken caller's `run_in_background` call that holds no wait loop draws an advisory naming the missing wake
-   (one that holds a wait loop is item 11's deny). A Bash call also gets `EXIT_LINE` appended, as a clamped call does
-   (item 6), so `run_wait.py` ends on its output file whether the caller or the client backgrounded it, and its
-   advisory names that file. Any other tool's output file gets no terminal line, so its advisory, once per window,
-   names the tool-neutral wait (`_WAIT_RECIPE`).
+   (one that holds a wait loop is item 11's deny), and its advisory names its output file: the client itself ends that
+   file with `[exited with code N]` (or `[killed]`), which `run_wait.py` reads, so the hook leaves the command as sent.
+   Any other tool's output file is not known to get one, so its advisory, once per window, names the tool-neutral wait
+   (`_WAIT_RECIPE`).
 3. Repeated status poll. A status-only command (every segment a read: date, tail, wc, ls, grep,
    Get-CimInstance, Start-Sleep …, no `>` write) whose shape (only count and delay arguments normalized) matches the caller's
    previous POLL_LIMIT - 1 consecutive Bash calls is denied: each call is a full model turn that
@@ -60,8 +60,8 @@ a caller should use depends on whether a backgrounded job wakes it:
    or print-mode child's timeout above its clamp (`wait_clamp_ms`: SUBAGENT_WAIT_MS, or the Bash ceiling on a 1-hour cache) is clamped
    to it instead (rewrite): a longer call returns to
    an expired prompt cache and rewrites the whole context. The client moves a command still running at the
-   clamp to the background and names its output file; a Bash command gets `echo "EXIT $?"` appended, so that file
-   carries the caller's done-test (`EXIT_LINE`).
+   clamp to the background, names its output file, and ends that file with `[exited with code N]` (or `[killed]`), so
+   `run_wait.py` reads the call's done-test from the client's own line and the hook rewrites no command for it.
 5. Blind pipe (background calls only). A `run_in_background` pipeline whose producer stage (a script, a runner, any
    command that is not a short read) reaches a later `tail` or `head` unredirected and unteed is the blind pipe
    (`blind_pipe`): the task's output file already keeps every line, so the stage only holds them until the job exits
@@ -204,13 +204,14 @@ BACKGROUND_LOOP_REASON = (
     "nothing you watch, and the turn can end before it does (guards/common.md). Instead, %s"
 )
 NO_WAKE_ADVICE = (
-    "[wait] No completion notification reaches this session for a backgrounded job. This call's output file now ends "
-    "with an `EXIT <code>` line: keep working, then wait with `python3 .claude/tools/run_wait.py <that file>` in "
-    "foreground calls (guards/common.md); never re-check it call after call."
+    "[wait] No completion notification reaches this session for a backgrounded job. This call's output file ends with "
+    "the client's `[exited with code <code>]` line when the job finishes (or `[killed]`): keep working, then wait with "
+    "`python3 .claude/tools/run_wait.py <that file>` in foreground calls (guards/common.md); never re-check it call "
+    "after call."
 )
 NO_WAKE_SHORT = ("[wait] No wake reaches this session: wait on this call's output file with "
                  "`python3 .claude/tools/run_wait.py <that file>`, as before.")
-# A PowerShell call's output file gets no EXIT line, so its note names the tool-neutral wait.
+# A PowerShell call's output file is not known to carry the closing line, so its note names the tool-neutral wait.
 NO_WAKE_OTHER = (
     "[wait] No completion notification reaches this session for a backgrounded job. To wait for this one, keep "
     "working, then %s; never re-check it call after call." % _WAIT_RECIPE
@@ -236,14 +237,13 @@ RAISED_NOTE = (
     "[wait] Clamped this call's %d ms timeout to the default: a job that ends in time returns this turn with no "
     "wake, and one that runs over moves to the background by itself (`CLAUDE.interactive.md` §Waits and wakes)."
 )
-EXIT_LINE = 'echo "EXIT $?"'
 CLAMP_NOTE = (
     "[wait] Clamped this foreground call's timeout from %d to %d ms: a longer call returns to an expired "
     "prompt cache (5 minutes; 1 hour for a child its job put on one) and rewrites your whole context (guards/common.md)."
 )
 CLAMP_WAIT = (
-    " If it is still running then, the client moves it to the background and names its output file; this call now "
-    "ends with an `EXIT <code>` line there, so wait with `python3 .claude/tools/run_wait.py <that file>`."
+    " If it is still running then, the client moves it to the background and names its output file; that file ends "
+    "with the client's `[exited with code <code>]` line, so wait with `python3 .claude/tools/run_wait.py <that file>`."
 )
 DETACHED_ADVICE = (
     "[wait] A trailing `&` detaches this job outside the run_in_background wake (`CLAUDE.interactive.md` §Waits and wakes). "
@@ -559,7 +559,7 @@ _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 
 
 def _watch_records():
-    """The module that owns the watcher arm text, loaded only when a deny needs it."""
+    """The module that owns the watcher facts and arm text, loaded only for a call that needs one."""
     tools = os.path.join(_PROJECT_ROOT, ".claude", "tools")
     sys.path.insert(0, tools)
     try:
@@ -567,12 +567,6 @@ def _watch_records():
     finally:
         sys.path.remove(tools)
     return watch_records
-
-
-def _watcher_live(payload):
-    """True when this session's hook state lists a live session-wide watcher."""
-    path = _hook_state.state_path(payload.get("session_id"))
-    return os.path.exists(path) and _watch_records().session_watcher_live(_hook_state.read_json_salvage(path))
 
 
 def _runner():
@@ -796,6 +790,12 @@ def _loop_wait(code):
     return span, parts, target, cap
 
 
+def _grep_word(text):
+    """A terminal word or grep pattern with regex punctuation and trailing `=` stripped, so a loop written on the
+    client's `[exited with code N]` or `[killed]` line (escaped brackets or plain words) names a `run_wait.py` row."""
+    return re.sub(r"[\^$.*+?()[\]{}|\\]", "", text).strip("= ")
+
+
 def _runner_wait(command, bound_s, check_in=False):
     """(rewritten command, log, note) when `command` holds one wait loop on a runner log, with the loop replaced by
     the call that waits on it; else None. Terminal words of a `tools/run_wait.py` row select its call: a foreground
@@ -808,8 +808,9 @@ def _runner_wait(command, bound_s, check_in=False):
             return None
         span, parts, target, cap = found
         run_wait = _tool("run_wait")
-        words = [r.word.rstrip("= ") for r in run_wait.RUNNERS]
-        if parts and all(p and any(p.startswith(w) for w in words) for p in parts):
+        words = [_grep_word(r.word) for r in run_wait.RUNNERS]
+        tokens = [_grep_word(p) for p in parts]
+        if tokens and all(token and any(token.startswith(word) for word in words) for token in tokens):
             tool = os.path.join(CLAUDE_DIR, "tools", "run_wait.py").replace("\\", "/")
             max_s = min(bound_s if check_in else bound_s - run_wait.MARGIN_S, cap or bound_s)
             call = "python3 %s --max %d %s" % (shlex.quote(tool), max(1, int(max_s)), shlex.quote(target))
@@ -1066,14 +1067,12 @@ def main():
             tool_input = dict(tool_input, command=command)
             dropped = True
             note = BLIND_NOTE % blind[1] if _first_in_window(payload, "blind") else None
-        if not (unwoken or _caller(payload)) and runs_watch_records(command) and _watcher_live(payload):
+        if not (unwoken or _caller(payload)) and runs_watch_records(command) and _watch_records().session_armed(payload.get("session_id")):
             return _deny(COVERED_REASON)
         if unwoken:
             agent = str(payload.get("agent_id") or "")
             if payload.get("tool_name") == "Bash":
                 wake = NO_WAKE_ADVICE if _first_in_window(payload, "nowake:" + agent) else NO_WAKE_SHORT
-                if not command.rstrip().endswith(EXIT_LINE):
-                    tool_input, dropped = dict(tool_input, command=command.rstrip() + "\n" + EXIT_LINE), True
             else:
                 wake = NO_WAKE_OTHER if _first_in_window(payload, "nowake-other:" + agent) else None
             _advise(" ".join(n for n in (note, wake) if n), tool_input if dropped else None)
@@ -1141,8 +1140,7 @@ def main():
             return 0
         if budget > clamp:
             bash_tool = payload.get("tool_name") == "Bash"
-            updated = dict(tool_input, timeout=clamp,
-                           command=command.rstrip() + "\n" + EXIT_LINE if bash_tool else command)
+            updated = dict(tool_input, timeout=clamp)
             _count_poll(payload, command)
             print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'updatedInput': updated,
                   'additionalContext': CLAMP_NOTE % (budget, clamp) + (CLAMP_WAIT if bash_tool else "")}}))

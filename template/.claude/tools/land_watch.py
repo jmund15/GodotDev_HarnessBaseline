@@ -40,7 +40,7 @@ NO_MATCH_MIN = 5
 
 
 def gh(*args):
-    out = subprocess.run(['gh', *args], capture_output=True, text=True, encoding='utf-8')
+    out = subprocess.run(['gh', *args], capture_output=True, text=True, encoding='utf-8', stdin=subprocess.DEVNULL)
     return out.returncode, out.stdout, out.stderr
 
 

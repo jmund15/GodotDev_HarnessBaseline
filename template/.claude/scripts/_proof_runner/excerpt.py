@@ -9,7 +9,16 @@ lines (judged as printed), and a `...` line where the rest was cut.
 """
 import re
 
-FAILURE_LINE = re.compile(r"^\s*(FAIL|not ok)\b|^\w*(Error|Exception)\b:")
+FAILURE_LINE = re.compile(
+    r"^\s*(?:FAIL|FAILED(?! \()|ERROR|not ok)\b"
+    r"|^\w*(?:Error|Exception)\b:"
+    r"|^E\s{2,}\S"
+    r"|^\s*_{2,} .+ _{2,}\s*$"
+    r"|^\S+:\d+: \w*(?:Error|Exception)\b")
+# pytest's short-summary line for one failed or errored test (`FAILED t.py::test_x - assert 1 == 2`, `ERROR t.py - ...`):
+# the one line that holds the test's id and its assertion. unittest's `FAILED (failures=1)` count and `ERROR: test` header
+# are no such line.
+TEST_VERDICT_LINE = re.compile(r"^(?:FAILED|ERROR) [^\s(]\S*?(?:::| - )")
 MARKED_CAP = 20
 
 

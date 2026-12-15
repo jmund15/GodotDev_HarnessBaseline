@@ -511,7 +511,7 @@ def install(items, home, scope, repo=REPO):
 def powershell(script):
     try:
         done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                              capture_output=True, text=True, encoding="utf-8", timeout=60)
+                              capture_output=True, text=True, encoding="utf-8", timeout=60, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         raise Fail("powershell did not finish within 60 seconds (timed out)")
     if done.returncode != 0:

@@ -23,6 +23,15 @@ import orchestration_metrics as om  # noqa: E402
 
 SCRATCH = tempfile.mkdtemp(prefix="om_scratch_")
 atexit.register(shutil.rmtree, SCRATCH, True)
+os.makedirs(os.path.join(SCRATCH, "tasks"))
+os.environ["HARNESS_TASK_RECORD_DIR"] = os.path.join(SCRATCH, "tasks")
+os.environ["HARNESS_REVIEW_LEDGER"] = os.path.join(SCRATCH, "review_ledger.jsonl")
+om.ARCHIVE = os.path.join(SCRATCH, "archive.jsonl")
+om.PENDING_VERDICTS = os.path.join(SCRATCH, "orchestration_verdicts.json")
+om.LEGACY_PENDING_VERDICTS = os.path.join(SCRATCH, "legacy_verdicts.json")
+om.CANDIDATES_FILE = os.path.join(SCRATCH, "candidates.json")
+om.SIDECAR_LEDGER = os.path.join(SCRATCH, "sidecar_ledger.jsonl")
+om.AI_WORKER_LEDGER = os.path.join(SCRATCH, "ai_worker_calls.jsonl")
 
 KEY = "plc-memory-alignment"
 PEER = "plc-evidence-grounding"

@@ -129,7 +129,6 @@ import datetime
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 import traceback
@@ -148,6 +147,7 @@ try:
 except Exception:  # no session record → an owner statement is not held across calls
     _hook_state = None
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _git_run  # noqa: E402
 import _owner_text  # noqa: E402  the one owner-row parser; this file holds only the projection
 from _checkout_root import payload_cwd as _payload_cwd, session_checkout as _repo_root  # noqa: E402
 import _dispatch_checks  # noqa: E402  tier fit and currency, shared with the sidecar hook
@@ -1172,11 +1172,8 @@ def _payload_cwd(payload):
 
 
 def _git_line(cwd, *argv):
-    try:
-        done = subprocess.run(["git", "-C", cwd, *argv], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return done.stdout.strip().replace("\\", "/").rstrip("/") if done.returncode == 0 else ""
+    out = _git_run.soft_text(argv, prefix=("-C", cwd), timeout=10)
+    return (out or "").strip().replace("\\", "/").rstrip("/")
 
 
 def _repo_root(payload):

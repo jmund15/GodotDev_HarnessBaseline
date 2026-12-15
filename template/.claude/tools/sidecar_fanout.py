@@ -105,7 +105,9 @@ may use dispatch.js's names `promptPath`, `model` and `contextPath` for `promptF
 `contextFiles`; a job carrying both names of one field with different values refuses. dispatch.js
 fields this route has no use for (`readOnly`) are ignored; `agentType` refuses, like `shape` and
 `disclosure`: the `kind` sets them. A jobs file's top-level `task` names the record whose acceptance test every job
-carries; a file naming none carries none (`false` states it). Per job:
+carries; a file naming none carries none (`false` states it). A top-level `probe: true` (the boolean; any other
+value reads as absent) marks the run a benchmark: its inventory and a native split's Workflow args carry it, so the
+metrics collector counts its rows as probe rows, never as rating debt. Per job:
     label       required  attribution key; becomes `-l` and names the output files
     mandates              required by --review; catalog or lens keys the seat reports in checked.mandates
                           (findings|clean|not-reached per key; per-key checked.basis text is the fallback)
@@ -246,6 +248,7 @@ ROOT = Path(__file__).resolve().parent.parent          # .claude/
 REPO = ROOT.parent
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "hooks"))
+import _git_run  # noqa: E402
 import model_registry  # noqa: E402
 from _hook_state import replace_path  # noqa: E402
 import provider_bands  # noqa: E402  -- owns a plan's room; a job naming no plan pays where it is largest
@@ -266,10 +269,6 @@ import dispatch_result  # noqa: E402  -- one `<label>.md` writer for both dispat
 import watch_records  # noqa: E402  -- owns the record's end: the journal's `ended` row, else `.exit`
 from _job_brief import restore_brief
 import sidecar_completion  # noqa: E402 -- shared source keys and fail-closed verdict application
-try:
-    import ui_round  # noqa: E402 -- a UI round's one-owner and page-entry launch refusals
-except ImportError:  # a project with no UI round has no such refusals
-    ui_round = None
 import task_record  # noqa: E402 -- the session's task record: the acceptance test every job carries by default
 
 GUARD_SOURCE = ROOT / "guards" / "single_flight.json"
@@ -392,8 +391,8 @@ def frozen_input_error(workdir):
         return f"workdir does not exist: {workdir}"
 
     def git(*a):
-        r = subprocess.run(["git", "-C", workdir, *a], capture_output=True, text=True)
-        return r.returncode, (r.stdout or "").strip()
+        r = _git_run.run(a, prefix=("-C", workdir), timeout=None)
+        return r.returncode, r.text.strip()
 
     rc, gitdir = git("rev-parse", "--absolute-git-dir")
     if rc != 0:
@@ -761,6 +760,9 @@ PLACED = {}
 PAID_BY = {}
 # label -> the effort fields of the run record (`model_registry.effort_record`) for the row the job runs on.
 EFFORT_FACTS = {}
+# label -> the reset `pick_plan` placed the job to wait for (the requested plan only had a short window closed);
+# `plan_job` records it on the slot and `main` clears it with FALLBACKS.
+REOPENS = {}
 _EFFORT_RECORD_FIELDS = ("requestedEffort", "effort", "effortCase", "justification", "pick")
 CACHE_TTL = {}  # label -> the job's written `cacheTtl`, which the launcher reads as SIDECAR_CACHE_TTL
 # label -> the paths the job's entry declares it writes (`outFile` plus `writes`), which the launcher reads as
@@ -788,11 +790,13 @@ class Slot(NamedTuple):
     """Where one planned job runs: its paying `plan`, its `signature` (model id, effort, shape: what
     `provider_bands.job_drain` prices) and the plans it may move among before it starts (empty for a named
     plan, which never moves). `picks` is {plan: (alias, effort, signature)} for a job listing `rows`: the row
-    that would run on each plan."""
+    that would run on each plan. `reopens_at` is the reset a placement chose to wait for (a short window that
+    was closed); the wave waits for it even when the reading cannot be taken after the placement."""
     plan: str
     signature: tuple
     candidates: tuple
     picks: dict = None
+    reopens_at: float = None
 
 
 def job_signature(job, data):
@@ -1142,6 +1146,7 @@ def pick_plan(label, transport, plans, data, read=None, rest=None, quiet=False, 
     `read` is the capacity reader (default `provider_bands.read_capacity`); a caller with a deadline passes
     its own. A list `rest` receives the other forecast fits, or other positive-headroom plans when none fits:
     the launch fallbacks. `quiet` drops the stderr note for a hook's output channel."""
+    REOPENS.pop(label, None)
     if not plans:
         return transport
     now = time.time()
@@ -1214,11 +1219,6 @@ def pick_plan(label, transport, plans, data, read=None, rest=None, quiet=False, 
             fact = (f"reopens {provider_bands.reset_text(reopening['at'], now)}, "
                     f"room {reopening['room']:.2f} on "
                     f"{provider_bands.window_name({'name': reopening.get('longWindow')})}")
-            if fit:
-                waits_on = fit[0]
-                fact += (f"; {waits_on['transport']} room {waits_on.get('longRoom'):.2f} on "
-                         f"{provider_bands.window_name({'name': waits_on.get('longWindow')})} is spent faster "
-                         f"than time, so this job waits for the reset")
         else:
             held_entry = held.get(best["transport"])
             if best.get("free"):
@@ -1229,7 +1229,9 @@ def pick_plan(label, transport, plans, data, read=None, rest=None, quiet=False, 
                 holds, drain = held_entry[:2]
                 fact = (f"{_pick_facts(best)}; "
                         + ("" if holds else "does not hold it, and no plan does: ") + _fit_text(drain))
-        if held.get(best["transport"]) is None:
+        # A reopening row has no `held` entry (it holds nothing now) but its reading is the fact that places the
+        # job; only a row whose reading decided nothing is called unreadable.
+        if held.get(best["transport"]) is None and reopening is None:
             subject = (f"plan {best['transport']} cannot be read" if len(plans) == 1
                        else f"no plan of {transport} can be read")
             print(f"[fanout] {label}: {subject}; launching on {best['transport']} with a warning and the "
@@ -1237,6 +1239,8 @@ def pick_plan(label, transport, plans, data, read=None, rest=None, quiet=False, 
         print(f"[fanout] {label}: plan {best['transport']}{named} ({fact}"
               + (f", {on} jobs on it" if on else "")
               + (f"; {others}" if others else "") + ")", file=sys.stderr)
+    if reopening is not None:
+        REOPENS[label] = reopening["at"]
     return best["transport"]
 
 
@@ -1532,12 +1536,14 @@ class Waves:
     job), else move it to a route sibling that holds it now (a job with a named `plan` never moves), else wait for a
     running job to end. `ended(label, result)` reads again and, once a job on the plan has ended and a window's
     reading has moved, replaces that window's forecast with the observed drain per job. A plan that reads spent, or
-    hit a usage limit, moves a job whose plan was not named to a route sibling with room, else stops it with its
-    `not run` error; `requeue(label)` puts a job a usage limit stopped mid-run back through `decide`. An unreadable
-    reading launches: the launcher's own gate decides."""
+    hit a usage limit, moves a job whose plan was not named to a route sibling with room; a job no sibling takes
+    waits for the plan's own reset when the reading, the usage-limit result or its placement names one, else stops
+    with its `not run` error; `requeue(label)` puts a job a usage limit stopped mid-run back through `decide`. An
+    unreadable reading launches, unless its placement waited for a reset: the launcher's own gate decides."""
 
     def __init__(self, slots, data, read, say=None):
         self.slots, self.data, self.states, self.limited = dict(slots), data, {}, {}
+        self.limited_at = {}  # plan -> epoch its usage limit resets, when the stopping result named one
         self.queued = list(self.slots)
         self._read, self._reads = read, {}
         self._waits = set()  # (plan, reset) whose wait line was printed, one per plan
@@ -1593,9 +1599,41 @@ class Waves:
     def _row(self, plan):
         return plan_room(plan, self.data, self._reader, time.time())
 
+    def _limited(self, plan):
+        """True while the plan's usage limit still refuses launches: a limit with no recorded reset holds for
+        the rest of the run, one with an epoch holds until the reset."""
+        if plan not in self.limited:
+            return False
+        at = self.limited_at.get(plan)
+        return at is None or time.time() < at
+
     def _spent(self, plan, row):
-        return (plan in self.limited or row.get("headroom", 1) <= 0
-                or str(row.get("why") or "").startswith("exhausted"))
+        """True when no job may start on `plan` now: its usage limit holds, a window's usable headroom is gone
+        (a short window at zero or at its dispatch floor), or the row reads exhausted. A `dispatch-floor` row
+        carries its closed window only in `windows`, since `plan_room` returns it before computing `headroom`."""
+        if self._limited(plan):
+            return True
+        windows = provider_bands.row_windows(row)
+        heads = [window.get("headroom") for window in windows] if windows else [row.get("headroom", 1)]
+        if any(isinstance(head, (int, float)) and not isinstance(head, bool) and head <= 0 for head in heads):
+            return True
+        return str(row.get("why") or "").startswith("exhausted")
+
+    def _planned_wait(self, slot, now):
+        """The reset the job's placement waited for, while it is still ahead. A plan's reading cannot always be
+        taken at the start (a meter rate limit returns no windows), and that must not turn a known wait into a
+        launch."""
+        at = slot.reopens_at
+        if isinstance(at, (int, float)) and not isinstance(at, bool) and at > now:
+            return at
+        return None
+
+    def _say_planned_wait(self, plan, at, now):
+        key = (plan, at)
+        if key not in self._waits:
+            self._waits.add(key)
+            self._say(f"[fanout] wait {plan}: holding its jobs for the reset their placement waited for "
+                      f"({provider_bands.reset_text(at, now)})")
 
     def _reset(self, plan):
         got = self._reads.get(plan)
@@ -1682,7 +1720,7 @@ class Waves:
 
     def _siblings(self, slot, tried):
         """`place_job` over the job's route siblings not yet tried or limited, or None when there are none."""
-        candidates = [name for name in slot.candidates if name not in tried and name not in self.limited]
+        candidates = [name for name in slot.candidates if name not in tried and not self._limited(name)]
         if not candidates:
             return None
         load = {plan: [Running(self.slots[running].signature, flight.started)
@@ -1710,7 +1748,8 @@ class Waves:
         if target is None:
             return False
         name = target["transport"]
-        self.slots[label] = slot._replace(plan=name, signature=slot.picks[name][2] if slot.picks else slot.signature)
+        self.slots[label] = slot._replace(plan=name, signature=slot.picks[name][2] if slot.picks else slot.signature,
+                                          reopens_at=None)  # the placement's wait named the plan it left
         self.states.setdefault(name, _PlanWave())
         why = "does not hold it beside its running jobs" if holds else "has no room"
         self._say(f"[fanout] {label}: plan {slot.plan} {why}; moved to plan {name} ("
@@ -1725,14 +1764,25 @@ class Waves:
         while True:
             slot = self.slots[label]
             plan = slot.plan
+            now = time.time()
             state = self.states.get(plan)
-            if state is None and plan not in self.limited:
-                self.queued.remove(label)
-                return LAUNCH
+            if state is None and not self._limited(plan):
+                at = self._planned_wait(slot, now)
+                if at is None:
+                    self.queued.remove(label)
+                    return LAUNCH
+                if not provider_bands.row_windows(self._row(plan)):
+                    self._say_planned_wait(plan, at, now)
+                    return Verdict("wait", until=at)
+                # the reading came back after the placement: pace it as usual
             state = self.states.setdefault(plan, _PlanWave())
             row = self._row(plan)
             if not self._spent(plan, row):
                 if not provider_bands.row_windows(row):
+                    at = self._planned_wait(slot, now)
+                    if at is not None:
+                        self._say_planned_wait(plan, at, now)
+                        return Verdict("wait", until=at)
                     return self._start(label, state, {}, {})
                 self._observe(plan, state, row)
                 drains = self._drains(plan, slot.signature)
@@ -1746,39 +1796,53 @@ class Waves:
                     continue
                 return Verdict("wait")
             tried.add(plan)
-            # A plan its short window blocks with no sibling holding the job now is waited for: the wait is the
-            # only placement, and facts settle it. A sibling that holds it now makes the wait a judgment about
-            # how soon the result is needed, so the job moves there and the trade is reported (`hold_facts`).
-            # A named plan never moves, so it keeps the old stop-and-name-the-reset path.
-            info = None if (self.limited.get(plan) or not slot.candidates) else provider_bands.reopen(row, time.time())
-            siblings = self._siblings(slot, tried) if info else None
+            # A plan its short window blocks with no sibling holding the job now is waited for at its reset:
+            # the wait is the only placement, and facts settle it. A sibling that holds it now makes the wait a
+            # judgment about how soon the result is needed, so the job moves there and the trade is reported
+            # (`hold_facts`). A job named onto the plan never moves, so it waits for that plan's own reset: a
+            # short window reopening, or the usage limit its stopping result dates. Only a plan that names no
+            # future reset is stopped.
+            now = time.time()
+            info = provider_bands.reopen(row, now)
+            siblings = self._siblings(slot, tried) if info and slot.candidates else None
             best = siblings.fit[0] if siblings and siblings.fit else None
-            if info and time.time() < info["at"] and worth_waiting(best, info["room"]):
+            if info and now < info["at"] and worth_waiting(best, info["room"]):
                 if best is None:
                     key = (plan, info["at"])
                     if key not in self._waits:
                         self._waits.add(key)
                         self._say(f"[fanout] wait {plan}: {provider_bands.window_name({'name': info.get('window')})} "
-                                  f"resets {provider_bands.reset_text(info['at'], time.time())}; holding its jobs for "
+                                  f"resets {provider_bands.reset_text(info['at'], now)}; holding its jobs for "
                                   f"the reset rather than spending a plan whose long window is running out")
                     return Verdict("wait", until=info["at"])
-                self._say(f"[fanout] {label}: " + hold_facts(best, dict(info, transport=plan), time.time()))
+                self._say(f"[fanout] {label}: " + hold_facts(best, dict(info, transport=plan), now))
             reset = self.limited.get(plan) or self._reset(plan)
             if self._move(label, slot, tried):
                 continue
+            at = self.limited_at.get(plan)
+            if at is not None and at > now:
+                key = (plan, at)
+                if key not in self._waits:
+                    self._waits.add(key)
+                    self._say(f"[fanout] wait {plan}: its usage limit resets "
+                              f"{provider_bands.reset_text(at, now)}; holding its jobs for the reset")
+                return Verdict("wait", until=at)
             self.queued.remove(label)
             return Verdict("stop", f"not run: plan {plan} has no room (read before launch); rerun after {reset}")
 
     def ended(self, label, result):
-        """A launched job's `result` is in: a usage-limit exit marks the plan it names spent for the rest of the run,
-        and a job that drew quota joins the plan's observed drain."""
+        """A launched job's `result` is in: a usage-limit exit marks the plan it names spent until the reset the
+        result names (for the rest of the run when it names none), and a job that drew quota joins the plan's
+        observed drain."""
         self.round()
         plan = self.slots[label].plan
         if result.get("exit") == USAGE_LIMIT_EXIT:
             hit, at = result.get("plan") or plan, result.get("limitResetsAt")
             self._row(hit)
-            self.limited[hit] = (provider_bands.reset_text(at, time.time())
-                                 if isinstance(at, (int, float)) and not isinstance(at, bool) else self._reset(hit))
+            dated = isinstance(at, (int, float)) and not isinstance(at, bool)
+            if dated:
+                self.limited_at[hit] = float(at)
+            self.limited[hit] = provider_bands.reset_text(at, time.time()) if dated else self._reset(hit)
         state = self.states.get(plan)
         if state is None or label not in state.flying:
             return
@@ -1796,12 +1860,16 @@ class Waves:
 
 
 def fanout_waves(planned, data):
-    """The `Waves` of the planned jobs with its start lines printed, or None when no plan reads a window: each such
-    plan's launcher gate decides alone."""
+    """The `Waves` of the planned jobs with its start lines printed, or None when no plan reads a window and no
+    placement waits for one: each such plan's launcher gate decides alone. A placement's wait keeps its wave, so
+    a reading that cannot be taken after the placement waits for the reset instead of launching."""
     waves = Waves({label: SLOTS[label] for label, _, _ in planned if label in SLOTS}, data,
                   lambda plan, table: provider_bands.read_capacity(plan, table, live=True))
     waves.pace()
-    return waves if waves.states else None
+    now = time.time()
+    waiting = any(isinstance(slot.reopens_at, (int, float)) and not isinstance(slot.reopens_at, bool)
+                  and slot.reopens_at > now for slot in waves.slots.values())
+    return waves if waves.states or waiting else None
 
 
 def _dispatch_checks_module():
@@ -1878,6 +1946,7 @@ def plan_job(job, data, out_dir, authorize, stage=None, prefer=None):
         raise JobError(f"each job must be an object, got {type(job).__name__}")
     job = normalize_job(job, data)
     label = job.get("label")
+    REOPENS.pop(label, None)
     alias = job.get("alias")
     prompt = job.get("promptFile")
     for name, val in (("label", label), ("alias", alias or job.get("rows")), ("promptFile", prompt)):
@@ -1942,7 +2011,17 @@ def plan_job(job, data, out_dir, authorize, stage=None, prefer=None):
         alias = job["alias"]
     signature = job_signature(job, data)
     PLACED.setdefault(plan, []).append(signature)
-    SLOTS[label] = Slot(plan, signature, () if job.get("plan") else tuple(plans), picks)
+    # A named plan's slot takes the wait its placement saw; `admission_refusal` admitted it on that row, and a
+    # reading that cannot be taken after the placement must not turn the wait into a launch.
+    reopens_at = REOPENS.get(label)
+    if job.get("plan") and reopens_at is None:
+        try:
+            info = provider_bands.reopen(plan_room(plan, data, provider_bands.read_capacity, time.time()),
+                                         time.time())
+            reopens_at = info["at"] if info else None
+        except Exception:
+            reopens_at = None
+    SLOTS[label] = Slot(plan, signature, () if job.get("plan") else tuple(plans), picks, reopens_at)
     PAID_BY[label] = plan
     EFFORT_FACTS[label] = model_registry.effort_record(job, alias)
     FALLBACKS.pop(label, None)
@@ -2226,8 +2305,8 @@ def freeze_fingerprint(workdir, extra_paths=()):
     if not workdir:
         return None
     def git(*a):
-        r = subprocess.run(["git", "-C", workdir, *a], capture_output=True, text=True)
-        return (r.stdout or "") if r.returncode == 0 else "?"
+        r = _git_run.run(a, prefix=("-C", workdir), timeout=None)
+        return r.text if r.returncode == 0 else "?"
 
     status = git("status", "--porcelain", "--", *FROZEN_PATHS)
     parts = [git("rev-parse", "HEAD"), status]
@@ -2290,9 +2369,8 @@ def inputs_of(argv):
 
 
 def _head_of(workdir):
-    done = subprocess.run(["git", "-C", workdir, "rev-parse", "HEAD"], capture_output=True, text=True,
-                          stdin=subprocess.DEVNULL)
-    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
+    done = _git_run.run(["rev-parse", "HEAD"], prefix=("-C", workdir), timeout=None)
+    return done.text.strip() if done.returncode == 0 and done.text.strip() else None
 
 
 def workdir_of(argv):
@@ -2376,7 +2454,7 @@ def _pid_alive(pid, winpid=None):
         bash = sidecar_launch.git_bash()
         if bash and os.path.isabs(bash):
             try:
-                return subprocess.run([bash, "-c", "test -e /proc/%d" % int(pid)],
+                return subprocess.run([bash, "-c", "test -e /proc/%d" % int(pid)], stdin=subprocess.DEVNULL,
                                       capture_output=True, timeout=10).returncode == 0
             except (OSError, subprocess.SubprocessError, ValueError):
                 pass
@@ -2765,7 +2843,7 @@ def run_jobs(planned, max_parallel, out_dir, fallbacks=None, lanes=None, after_s
 
             def launch():
                 with open(out_path, "w", encoding="utf-8") as so,                         open(err_path, "w", encoding="utf-8") as se:
-                    return subprocess.call(argv, stdout=so, stderr=se, cwd=str(REPO), env=child_env)
+                    return subprocess.call(argv, stdin=subprocess.DEVNULL, stdout=so, stderr=se, cwd=str(REPO), env=child_env)
 
             def child():
                 nonlocal argv, died, retry, pre_spawn_refusal
@@ -4412,14 +4490,8 @@ def detach_driver(argv, jobs, out_dir, claim=None, log_path=None, rest_file=None
 
 
 def _session_watcher_armed():
-    """True when the calling session (`CLAUDE_CODE_SESSION_ID`) has a live session watcher; an unreadable state is
-    False, so the caller is told to arm."""
-    import _hook_state
-    import watch_records
-    session = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    if not session:
-        return False
-    return watch_records.session_watcher_live(_hook_state.read_json_salvage(_hook_state.state_path(session)) or {})
+    """True when the calling session (`CLAUDE_CODE_SESSION_ID`) has a live session watcher."""
+    return watch_records.session_armed(os.environ.get("CLAUDE_CODE_SESSION_ID"))
 
 
 # Admission is a local check (gates, a capacity read), so the bound is seconds; a slow model cannot hold it.
@@ -4816,9 +4888,10 @@ def _main(argv):
         collision = brief_collision(jobs, out_dir)
         if collision:
             raise JobError(collision)
-        ui_round_denial = ui_round.jobs_refusal(jobs) if ui_round else None
-        if ui_round_denial:
-            raise JobError(ui_round_denial)
+        import dispatch_size
+        why, problem = dispatch_size.launch_refusal(jobs)
+        if why or problem:
+            raise JobError(why or "the project's launch refusal could not run: " + problem)
         jobs = carry_acceptance(jobs, jobs_task(args.jobs), out_dir)
     except (JobError, model_registry.RegistryError) as err:
         return _refused(str(err))
@@ -4874,6 +4947,7 @@ def _main(argv):
         CACHE_TTL.clear()
         LAUNCH_WRITES.clear()
         SLOTS.clear()
+        REOPENS.clear()
         _LIVE.clear()
         _REPORTED_UNREADABLE.clear()
         refusal = None if args.refold or args.review_close else admission_refusal(jobs, data)

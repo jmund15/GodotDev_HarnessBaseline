@@ -18,6 +18,7 @@ from unittest import mock
 
 import pytest
 
+import _delete_rule
 import pre_bash_dispatch
 
 from _hook_call import copy_repo
@@ -869,6 +870,49 @@ def test_an_output_the_project_lists_goes_from_a_worktree_where_git_ignores_it(o
                     "rm -rf .claude/worktrees/w2/test-results-old",
                     "rm -rf .claude/worktrees/w2/logs/keep.jsonl"):
         assert bash(command, outputs_plant).denied, command
+
+
+case_blind = pytest.mark.skipif(os.path.normcase("A") == "A", reason="letter case names different files here")
+
+
+@case_blind
+@pytest.mark.parametrize("folder", ["Src2/Obj", "Été/Obj"])
+def test_tracked_work_in_a_mixed_case_output_still_denies(outputs_plant, folder):
+    """The guard lowercases the path it judges, and git's pathspecs compare case."""
+    write(outputs_plant, folder + "/Keep.cs", "x\n")
+    git(outputs_plant, "add", "-f", folder + "/Keep.cs")
+    assert bash("rm -rf " + folder, outputs_plant).denied
+
+
+@case_blind
+def test_an_inherited_literal_pathspec_setting_hides_no_work(outputs_plant, monkeypatch):
+    monkeypatch.setenv("GIT_LITERAL_PATHSPECS", "1")
+    write(outputs_plant, "Src2/Obj/Keep.cs", "x\n")
+    git(outputs_plant, "add", "-f", "Src2/Obj/Keep.cs")
+    assert bash("rm -rf Src2/Obj", outputs_plant).denied
+
+
+@case_blind
+def test_both_delete_paths_read_the_listed_outputs_without_case(outputs_plant):
+    write(outputs_plant, ".claude/skills/project_subsystems/adaptation.json",
+          json.dumps({"regenerable_ignored": ["test-results", "Dist-Staging"]}))
+    with open(outputs_plant / ".git" / "info" / "exclude", "a", encoding="utf-8", newline="\n") as fh:
+        fh.write("test-results/\ndist-staging/\n")
+    git(outputs_plant, "worktree", "add", "-q", "--detach", ".claude/worktrees/w3")
+    wt = outputs_plant / ".claude" / "worktrees" / "w3"
+    write(wt, "Test-Results/run/trace.zip", "x\n")
+    write(wt, "dist-staging/app.js", "x\n")
+    # the linked-worktree delete
+    for rel in ("Test-Results", "dist-staging"):
+        got = bash("rm -rf .claude/worktrees/w3/" + rel, outputs_plant)
+        assert got.kind == "allow", (rel, got.reason)
+    # the retired-worktree status
+    patterns = _delete_rule.project_patterns(outputs_plant)
+    status = "!! Test-Results/\n!! dist-staging/\n!! Test-Results-old/\n"
+    assert _delete_rule.losses(status, wt, patterns) == ["!! Test-Results-old/"]
+    write(wt, "Test-Results/Keep.txt", "x\n")
+    git(wt, "add", "-f", "Test-Results/Keep.txt")
+    assert bash("rm -rf .claude/worktrees/w3/Test-Results", outputs_plant).denied
 
 
 @pytest.mark.parametrize("command", ["rm -rf ~/peer", "rm -rf $HOME/peer", "rm -rf %USERPROFILE%/peer",

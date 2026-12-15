@@ -99,7 +99,7 @@ import model_registry
 luna = model_registry.resolve("luna")["limits"]["contextTokens"]
 e = json.load(open(sys.argv[6], encoding="utf-8"))
 checks = [
-    ("toolFrame recorded, null when undeclared", a.get("toolFrame") == "read-only" and b.get("toolFrame") is None),
+    ("toolFrame is never written, even when SC_TOOL_FRAME is set", "toolFrame" not in a and "toolFrame" not in b),
     ("permissionMode recorded", a.get("permissionMode") == "bypassPermissions" and b.get("permissionMode") == "auto"),
     ("maxOutputTokens recorded as an integer", a.get("maxOutputTokens") == 16000),
     ("maxOutputTokens present and null when the child keeps the client default", "maxOutputTokens" in b and b["maxOutputTokens"] is None),

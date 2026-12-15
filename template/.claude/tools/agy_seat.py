@@ -26,6 +26,8 @@ import threading
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "lib"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks"))
+import _bounded_run  # noqa: E402
 from json_schema_lite import validate  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from agy_workspace import READ_ONLY_SERVERS  # noqa: E402
@@ -210,9 +212,8 @@ def ungoverned_start(line, servers=READ_ONLY_SERVERS):
 
 def _kill_tree(proc):
     if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
-    else:
-        proc.kill()
+        _bounded_run.end_tree(proc.pid)
+    proc.kill()
 
 
 def _stamped(raw):

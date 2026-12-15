@@ -160,7 +160,7 @@ def attribute(lane_rows, runtime_rows, since, until, min_wait=5.0):
     """Each wait stage of at least `min_wait` s overlapping [since, until], with the leases holding what it waited for."""
     all_leases = leases(lane_rows) + leases(runtime_rows)
     holds = _holds(all_leases, until)
-    queued = [(l, s[1], s[2]) for l in all_leases if l.get('pool') == 'lane' and (l.get('ask') or {}).get('lanes') == 'all'
+    queued = [(l, s[1], s[2]) for l in all_leases if l.get('pool') == 'lane' and (l.get('ask') or {}).get('lanes') in ('all', 'every')
               for s in _stages(l)]
     result = []
     for lease in all_leases:

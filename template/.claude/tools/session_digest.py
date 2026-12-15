@@ -1646,7 +1646,7 @@ def replay_workflow_result(workflow_dir: Path) -> tuple[object, str | None]:
         return None, "local replay could not run: node is not on PATH"
     try:
         proc = subprocess.run([node, str(WORKFLOW_REPLAY), str(workflow_dir)], capture_output=True,
-                              text=True, encoding="utf-8", timeout=120, check=False)
+                              text=True, encoding="utf-8", timeout=120, check=False, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return None, f"local replay could not run: {exc}"
     if proc.returncode != 0:

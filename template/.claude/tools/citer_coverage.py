@@ -15,7 +15,10 @@ from functools import lru_cache
 import json
 from pathlib import Path
 import re
-import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
+import _git_run  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 BLOCKING = True
@@ -68,8 +71,8 @@ def coverage_reason(job, *, review=False, root=REPO, stage=None):
     if recorded and not body.startswith("<!-- lens brief:"):
         problems.append("raw prompt (no lens brief header)")
     for subject in dict.fromkeys(recorded):
-        run = subprocess.run(["git", "-C", str(root), "hash-object", str(subject)], capture_output=True, text=True)
-        if run.returncode or run.stdout.strip() not in recorded[subject]:
+        run = _git_run.run(["hash-object", str(subject)], prefix=("-C", str(root)), timeout=None)
+        if run.returncode or run.text.strip() not in recorded[subject]:
             problems.append(f"missing or stale sweep for {subject}")
     return f"citer coverage {label}: {'; '.join(problems)}. {REMEDY}" if problems else None
 

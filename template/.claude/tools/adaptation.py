@@ -63,6 +63,12 @@ default branch, with no proof run (empty: no runner), read by `/commit_push` ste
 (`<land branch>` and `<pushed sha>` filled in; empty: no watcher).
 `land_refresh` lists the tracked outputs a scope run refreshes (root-relative paths), which a project's lane land step
 commits in the lane before it rebases and does not count as uncommitted changes (empty: none).
+`job_wake` is a command whose `<run>` word is the run folder a finished job wrote into: `tools/watch_records.py` and
+`hooks/sidecar_watch_rearm.py` print its output under the job's wake (empty: no command, no lines).
+`launch_refusal` is a command whose `<jobs>` word is a JSON file `{"jobs": [...]}` of a launch's jobs: `tools/sidecar_fanout.py`
+refuses the launch and `tools/dispatch_size.py`'s preflight prints `preflight: unmet:` with the text it prints on stdout
+under exit 1; exit 0 is no refusal and any other end is a failed command (the launch refuses, the preflight says `not
+checked`) (empty: no refusal).
 `regenerable_ignored` lists the project's ignored build outputs that a delete of an orphaned or retired worktree may
 discard: paths from the worktree root, `fnmatch` patterns, a listed directory covering everything under it; read by
 `hooks/_delete_rule.py` from the project root it judges for (empty: only the shared caches and the ignored
@@ -70,6 +76,8 @@ discard: paths from the worktree root, `fnmatch` patterns, a listed directory co
 `worktree_create_tools` lists the script basenames a session runs as `python <tool> create <name> ...` to make the
 worktree `<root>/.claude/worktrees/<name>` (a tool that prints `error:` on every failure); the floor counts such a
 call as this session's creation of that worktree, read by `hooks/_own_worktree.py` (empty: only `git worktree add`).
+`heavy_operations` is the regexes naming a test or build runner; a sidecar brief that matches none is admitted at
+the light memory floors, and with no list every job is heavy (`tools/launch_memory.py`).
 `gate_cadence` is a job's cadence table; `tools/gate_cadence.py` owns its shape and validator, and a malformed
 table fails `get gate_cadence` (exit 1).
 `areas` is the ordered list of `[area, path prefix]` rows the census reads for size by area (`tools/mechanism_census.py`): a file
@@ -152,9 +160,12 @@ DEFAULTS: dict = {
     "index_prebuild": [],
     "usage_reset": {"weekday": "sunday", "hour": 13},
     "land_prefix": "",
+    "heavy_operations": [],
     "main_check": "",
     "land_watch": "",
     "land_refresh": [],
+    "job_wake": "",
+    "launch_refusal": "",
     "regenerable_ignored": [],
     "worktree_create_tools": [],
     "gate_cadence": {"slice": [], "merge": [], "close": [], "wide": []},
@@ -210,9 +221,12 @@ _TYPES: dict = {
     "index_prebuild": list,
     "usage_reset": dict,
     "land_prefix": str,
+    "heavy_operations": list,
     "main_check": str,
     "land_watch": str,
     "land_refresh": list,
+    "job_wake": str,
+    "launch_refusal": str,
     "regenerable_ignored": list,
     "worktree_create_tools": list,
     "gate_cadence": dict,
@@ -607,7 +621,7 @@ def main(argv=None) -> int:
             if problem:
                 raise OSError(problem)
             done = subprocess.run(argv, cwd=str(claude_dir.parent), capture_output=True,
-                                  text=True, encoding="utf-8", errors="replace")
+                                  text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
         except (OSError, ValueError, IndexError) as exc:
             print(f"adaptation: {entry} failed to start: {exc}", file=sys.stderr)
             continue

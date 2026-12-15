@@ -8,7 +8,7 @@ process, and cleanup terminates through the pinned handles, so a reused pid is n
 Cases: an orphaned Git grep blocked on a pipe is reaped at zero thresholds; a grep with a live
 parent survives; an orphaned non-search process (Git sleep) survives; default thresholds spare a
 small orphan; a second call inside the throttle window takes no snapshot; an unreadable process
-table is silent; pre_bash_dispatch, post_read_dispatch and post_edit_dispatch each surface a
+table is reported as a lost check once per window, after any reap already made; pre_bash_dispatch, post_read_dispatch and post_edit_dispatch each surface a
 planted reap in their own additionalContext; the registrations are UserPromptSubmit plus the
 anchored PostToolUse matcher (never `*`), both run through Git Bash, and the registered
 PreToolUse dispatcher denies a recursive grep through Git Bash.
@@ -196,7 +196,7 @@ def main():
         p, ctx = reaper(dict(zero2, HARNESS_REAPER_CACHE_DIR=os.path.join(tmp, "cache3")))
         check("the same orphan is reaped once the window is fresh", planted.wait_dead(o2["grep"]), ctx)
 
-        # --- unreadable process table is silent ---------------------------------------------------
+        # --- an unreadable process table is a lost check, never "nothing to reap" ------------------
         sys.path.insert(0, HOOKS)
         try:
             import runaway_scan_reaper as rsr
@@ -207,14 +207,22 @@ def main():
             def broken():
                 raise OSError("process table unreadable")
             rsr.snapshot = broken
-            saved_in, saved_out = sys.stdin, sys.stdout
-            sys.stdin, sys.stdout = io.StringIO('{"hook_event_name":"PostToolUse"}'), io.StringIO()
-            try:
-                code = rsr.main()
-                emitted = sys.stdout.getvalue()
-            finally:
-                sys.stdin, sys.stdout = saved_in, saved_out
-            check("an unreadable process table is silent and exits 0", code == 0 and emitted == "", emitted)
+
+            def run_main():
+                saved_in, saved_out = sys.stdin, sys.stdout
+                sys.stdin, sys.stdout = io.StringIO('{"hook_event_name":"PostToolUse"}'), io.StringIO()
+                try:
+                    return rsr.main(), sys.stdout.getvalue()
+                finally:
+                    sys.stdin, sys.stdout = saved_in, saved_out
+            code, emitted = run_main()
+            out = json.loads(emitted or "{}").get("hookSpecificOutput") or {}
+            check("an unreadable process table is reported as a lost check on additionalContext, exit 0, no decision",
+                  code == 0 and out.get("hookEventName") == "PostToolUse" and "permissionDecision" not in out
+                  and "[runaway-scan-reaper]" in out.get("additionalContext", "")
+                  and "process table unreadable" in out.get("additionalContext", ""), emitted)
+            code, emitted = run_main()
+            check("the next call inside the throttle window does not repeat the report", code == 0 and emitted == "", emitted)
 
             # --- cost: the throttled path reads no process table -----------------------------------
             throttled = rsr.throttled(os.path.join(tmp, "cache1"), rsr.throttle_sec(), time.time())
@@ -245,6 +253,32 @@ def main():
         finally:
             for k in ("HARNESS_REAPER_CACHE_DIR", "HARNESS_REAPER_MIN_PRIVATE_MB", "HARNESS_REAPER_MIN_CPU_SEC", "HARNESS_REAPER_ONLY_PIDS"):
                 os.environ.pop(k, None)
+
+        # --- a re-read that fails after one reap keeps that reap's line beside the lost check -------
+        a, b = plant_orphan(planted, usr_bin, tmp), plant_orphan(planted, usr_bin, tmp)
+        time.sleep(0.3)
+        rsr = __import__("importlib").reload(rsr)
+        real, reads = rsr.snapshot, []
+
+        def third_read_fails():
+            reads.append(1)
+            if len(reads) == 3:
+                raise OSError("process table unreadable")
+            return real()
+        rsr.snapshot = third_read_fails
+        os.environ.update({"HARNESS_REAPER_CACHE_DIR": os.path.join(tmp, "cache6"),
+                           "HARNESS_REAPER_MIN_PRIVATE_MB": "0", "HARNESS_REAPER_MIN_CPU_SEC": "0",
+                           "HARNESS_REAPER_ONLY_PIDS": "%d,%d" % (a["grep"], b["grep"])})
+        try:
+            lines = rsr.check({})
+        finally:
+            rsr.snapshot = real
+            for k in ("HARNESS_REAPER_CACHE_DIR", "HARNESS_REAPER_MIN_PRIVATE_MB", "HARNESS_REAPER_MIN_CPU_SEC",
+                      "HARNESS_REAPER_ONLY_PIDS"):
+                os.environ.pop(k, None)
+        check("the reap made before the failed re-read is still reported, then the lost check",
+              len(lines) == 2 and "killed orphaned search pid" in lines[0]
+              and "process table unreadable" in lines[1], lines)
 
         # --- cache root without CLAUDE_PROJECT_DIR: this checkout, never cwd -------------------------
         cenv = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PROJECT_DIR", "HARNESS_REAPER_CACHE_DIR")}

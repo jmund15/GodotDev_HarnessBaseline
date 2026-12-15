@@ -42,6 +42,7 @@ import cli_usage  # noqa: E402
 import gate_cadence  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "hooks"))
+import _git_run  # noqa: E402
 import _wide_runs  # noqa: E402
 
 CLAUDE_DIR = os.path.dirname(HERE)
@@ -80,9 +81,8 @@ def matches(path, patterns):
 
 
 def git_lines(*args):
-    done = subprocess.run(["git", "-C", ROOT, *args], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace")
-    return [line.strip().replace("\\", "/") for line in done.stdout.splitlines() if line.strip()]
+    done = _git_run.run(args, prefix=("-C", str(ROOT)), timeout=None)
+    return [line.strip().replace("\\", "/") for line in done.text.splitlines() if line.strip()]
 
 
 def collect(base):
