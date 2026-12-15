@@ -181,6 +181,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / ".claude" / "hooks"))
 import _msys  # noqa: E402
 import _hook_state  # noqa: E402
+import _win_home  # noqa: E402
 import _win_processes  # noqa: E402
 from _win_path import drive_path, native_path  # noqa: E402
 
@@ -336,7 +337,8 @@ def _cim_table(timeout=60):
     for exe in ("pwsh", "powershell"):
         try:
             r = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", ps],
-                               capture_output=True, text=True, errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+                               capture_output=True, text=True, errors="replace", timeout=timeout, stdin=subprocess.DEVNULL,
+                               env=_win_home.spawn_env())
         except Exception:
             continue
         if r.returncode != 0 or not (r.stdout or "").strip():

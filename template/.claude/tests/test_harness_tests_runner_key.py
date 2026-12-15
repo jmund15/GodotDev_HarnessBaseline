@@ -153,7 +153,7 @@ def case_an_edit_the_launch_world_depends_on_changes_the_key():
     for label, source in launcher.items():
         with patched(_ATTEMPT_SOURCE=write(source)):
             check("an edit to the child launcher's %s changes the key" % label, base is not None and fingerprint() != base)
-    helpers = ("_bounded_run.py", "_msys.py")
+    helpers = ("_bounded_run.py", "_msys.py", "_win_home.py")
     for edited in (None,) + helpers:
         helper = os.path.join(TMP, "helpers_%s" % edited)
         os.makedirs(helper, exist_ok=True)

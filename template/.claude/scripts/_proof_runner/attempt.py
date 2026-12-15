@@ -38,6 +38,7 @@ RECORDABLE = (".py", ".js", ".mjs")
 sys.path.insert(0, os.path.join(_CLAUDE_DIR, "hooks"))
 sys.path.insert(0, os.path.join(_CLAUDE_DIR, "tools"))
 import _msys  # noqa: E402
+import _win_home  # noqa: E402
 import adaptation  # noqa: E402
 from _bounded_run import ProcessTree  # noqa: E402
 
@@ -124,7 +125,6 @@ _CALLER_JOB_PREFIXES = ("GITHUB_", "RUNNER_", "ACTIONS_")
 # run of the same inputs. `_RUNNER_CLAUDE_DECLARED` is every `CLAUDE_*` name a proof may rely on, beside
 # `CLAUDE_CODE_EXECPATH`, which `run_proof` sets where the machine has the binary.
 _RUNNER_CLAUDE_DECLARED = ("CLAUDE_PROJECT_DIR",)
-_RUNNER_HOME_ENV = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME")
 _GIT_LOCAL_ENV_FALLBACK = (
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
     "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
@@ -546,7 +546,7 @@ def proof_env(temp_root, timeout, root=None, reuse_cases=None, *, pytest_lane=Fa
     home = os.path.join(temp_root, "home")
     os.makedirs(home, exist_ok=True)
     env["HARNESS_CALLER_HOME"] = os.path.expanduser("~")
-    env.update({name: home for name in _RUNNER_HOME_ENV})
+    env.update(_win_home.layout(home))
     env["GIT_CONFIG_GLOBAL"] = os.devnull
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     config = [("maintenance.auto", "false"), ("gc.auto", "0")]

@@ -299,11 +299,15 @@ def top_holders(count: int = 3) -> str:
     Get-Process, not `hooks/_win_processes.py`: that reader goes through each process's handle, which cannot open
     the system services that are often the largest holders."""
     import subprocess
+    hooks = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks")
+    if hooks not in sys.path:
+        sys.path.insert(0, hooks)
+    import _win_home
     script = ("Get-Process | Group-Object Name | ForEach-Object { '{0}|{1}|{2}' -f $_.Name, $_.Count, "
               "(($_.Group | Measure-Object PagedMemorySize64 -Sum).Sum) }")
     try:
         out = subprocess.run(["powershell.exe", "-NoProfile", "-Command", script], capture_output=True,
-                             text=True, timeout=30, stdin=subprocess.DEVNULL).stdout
+                             text=True, timeout=30, stdin=subprocess.DEVNULL, env=_win_home.spawn_env()).stdout
     except Exception:
         return ""
     rows = []
