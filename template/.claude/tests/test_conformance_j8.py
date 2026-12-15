@@ -39,7 +39,6 @@ class Conformance(unittest.TestCase):
     def test_rv6_consumers_and_full_task_schema(self):
         import escape_log
         import review_calibration
-        import task_record
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             skill = root / ".claude/skills/project_subsystems"
@@ -67,12 +66,6 @@ class Conformance(unittest.TestCase):
             findings = review_calibration._triage_rules([{"id": "optional", "triage": text, "paths": ["hook.py"]}], str(root / ".claude"))
             self.assertEqual(len(findings), 1)
             self.assertIn("reach local -> shared", findings[0]["evidence"])
-            with patch.dict(os.environ, {"HARNESS_TASK_RECORD_DIR": str(root / "tasks"),
-                                         "CLAUDE_PROJECT_DIR": str(root), "CLAUDE_CODE_SESSION_ID": "j8"}):
-                task_record.open_record("full", "j8", "full schema")
-                fields = dict(triage.parse_trailer(TRAILER + " reversibility=clean")[0], reach="shared", oracle=["gate"])
-                task_record.record_triage("full", fields, ["hook.py"], session_id="j8")
-                self.assertEqual(set(task_record.triage_for_session("j8")), set(triage.FIELDS))
 
     def test_v25_only_off_or_review_disarms(self):
         for text in ("/overnight", "/overnight   ",

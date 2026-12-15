@@ -63,9 +63,6 @@ def main():
     parity = load('login_parity_check')
     with tempfile.TemporaryDirectory() as tmp:
         check('login_parity_check.spawn', captured(lambda: parity.spawn([sys.executable, '-c', 'pass'], os.path.join(tmp, 'log.txt'))))
-    posture = load('budget_posture')
-    os.environ.pop('HARNESS_CAPACITY_WARM', None)
-    check('budget_posture.start_warm', captured(lambda: posture.start_warm(['anthropic'])))
     for f in FAILURES:
         print('  ' + f)
     return 1 if FAILURES else 0

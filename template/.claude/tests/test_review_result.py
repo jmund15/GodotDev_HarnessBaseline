@@ -989,6 +989,15 @@ class ContentReadsTests(unittest.TestCase):
             self.assertEqual(review_result.called_reads(self._stream(root, loop, partial), root, must_read=must), [])
             self.assertEqual(review_result.called_reads(self._stream(root, loop, self._numbered(self.DIFFS)), root), [])
 
+    def test_one_shell_call_that_reads_several_files_names_every_one(self):
+        """The command a sweep seat ran (wf_a7849ac0-4e0): one `cat` of three diffs behind a `cd`, paths scrubbed."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            names = ["subject-2.diff", "subject-3.diff", "subject-4.diff"]
+            command = 'cd %s && cat %s' % (root.as_posix(), " ".join(names))
+            stream = self._stream(root, command, "".join(self.DIFFS["subject-0.diff"] for _ in names))
+            self.assertEqual(sorted(review_result.called_paths(stream, root)), names)
+
     def test_a_blank_file_is_credited_by_a_call_that_names_it(self):
         """A file of blank lines leaves no content to match, so the call naming it is the fact its read leaves. Cut
         from a review seat that ran `cd inputs; wc -c doctrine-commits.md ...; cat doctrine-commits.md ...`

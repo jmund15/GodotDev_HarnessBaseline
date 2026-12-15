@@ -131,5 +131,5 @@ Print the artifact path, tracked/untracked totals, archive count, worktree resul
 
 ## Don'ts
 
-- Don't hand-edit `.claude/commands/worktree_prune.md` from this command; [`CLAUDE.core.md`](../CLAUDE.core.md) §10 owns baseline-tracked files.
+- Don't hand-edit `.claude/commands/worktree_prune.md` from this command; it is a shared file, and [`/sync_baseline`](sync_baseline.md) owns its changes.
 - Don't invent a "last swept" state file — archiving removes files from `.claude/plans/` directly, so re-runs only ever see what's left.

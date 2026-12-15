@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOK = os.path.join(HERE, "..", "hooks", "harness_shell_write_guard.py")
@@ -23,7 +24,7 @@ def run(command, tool="Bash", cwd=REPO, hook=HOOK):
     payload = {"session_id": "hswg0001", "tool_name": tool, "cwd": cwd,
                "tool_input": {"command": command}, "hook_event_name": "PreToolUse"}
     r = subprocess.run([sys.executable, hook], input=json.dumps(payload),
-                       capture_output=True, text=True, timeout=60)
+                       capture_output=True, text=True, timeout=60, env=dict(os.environ, CLAUDE_PROJECT_DIR=REPO))
     if r.returncode not in (0, 2) or "Traceback" in r.stderr:
         return CRASH, r.stderr
     out = (r.stdout or "").strip()
@@ -103,7 +104,127 @@ CODE_TEXT = (
     "EOF"
 )
 
-CASES = [
+RULE = ".claude/rules/x.md"
+PY = "from pathlib import Path\nPath('%s').write_text('y')" % RULE
+WRITE_SCRIPT = "cat > .claude/scratch/s.py <<'EOF'\n%s\nEOF\n" % PY
+WRITE_SHELL = "cat > .claude/scratch/s.sh <<'EOF'\necho y > %s\nEOF\n" % RULE
+
+# A variable the command itself settles does not move a path out of the checkout, and one it cannot settle does not
+# excuse a `.claude/` doctrine tail.
+VARIABLE_CASES = [
+    ("$CLAUDE_PROJECT_DIR", 'echo x > "$CLAUDE_PROJECT_DIR/%s"' % RULE, "Bash", DENY),
+    ("$PWD", 'echo x > "$PWD/%s"' % RULE, "Bash", DENY),
+    ("${PWD}", 'echo x > "${PWD}/%s"' % RULE, "Bash", DENY),
+    ("literal assignment", 'ROOT=%s; echo x > "$ROOT/%s"' % (REPO, RULE), "Bash", DENY),
+    ("git top level", 'echo x > "$(git rev-parse --show-toplevel)/%s"' % RULE, "Bash", DENY),
+    ("git top level held in a name", 'R=$(git rev-parse --show-toplevel); tee "$R/%s" <<<y' % RULE, "Bash", DENY),
+    ("git -C top level", 'cp .claude/scratch/n.md "$(git -C . rev-parse --show-toplevel)/%s"' % RULE, "Bash", DENY),
+    ("variable leaf below a literal doctrine dir", "f=x; echo x > .claude/rules/$f.md", "Bash", DENY),
+    ("unknown leaf below a literal doctrine dir", "echo x > .claude/rules/$1.md", "Bash", DENY),
+    ("unsettled root with a doctrine tail", 'echo x > "$SOMEWHERE/%s"' % RULE, "Bash", DENY),
+    ("loop variable root", 'for r in a b; do echo x > "$r/%s"; done' % RULE, "Bash", DENY),
+    ("python heredoc path the shell expands", "python3 - <<EOF\nopen('$PWD/%s','w')\nEOF" % RULE, "Bash", DENY),
+    ("PowerShell $PWD", 'Set-Content "$PWD/%s" y' % RULE, "PowerShell", DENY),
+    ("PowerShell $env:CLAUDE_PROJECT_DIR", '"y" > "$env:CLAUDE_PROJECT_DIR/%s"' % RULE, "PowerShell", DENY),
+    ("PowerShell literal assignment", '$r = "%s"; "y" > "$r/%s"' % (REPO, RULE), "PowerShell", DENY),
+    ("PowerShell unsettled root", '"y" > "$dest/%s"' % RULE, "PowerShell", DENY),
+    ("PowerShell temp variable is allowed", '"y" > "$env:TEMP/hswg/%s"' % RULE, "PowerShell", ALLOW),
+    ("mktemp fixture, quoted, is allowed", 'D="$(mktemp -d)"; printf x > "$D/%s"' % RULE, "Bash", ALLOW),
+    ("cd into a mktemp dir is allowed", 'D=$(mktemp -d); cd "$D" && printf x > %s' % RULE, "Bash", ALLOW),
+    ("mktemp template under temp is allowed",
+     'D=`mktemp -d /tmp/hswg.XXXX`; printf x > $D/%s' % RULE, "Bash", ALLOW),
+    ("TMPDIR with a default is allowed", 'printf x > "${TMPDIR:-/tmp}/r/%s"' % RULE, "Bash", ALLOW),
+    ("$TEMP is allowed", 'printf x > "$TEMP/r/%s"' % RULE, "Bash", ALLOW),
+    ("the user's own ~/.claude is allowed", 'printf x > "$HOME/.claude/CLAUDE.md"', "Bash", ALLOW),
+    ("top level of another directory is allowed",
+     'cd C:/elsewhere && echo x > "$(git rev-parse --show-toplevel)/%s"' % RULE, "Bash", ALLOW),
+    ("single mention of a variable write", "echo 'x > $PWD/%s' > .claude/scratch/n.txt" % RULE, "Bash", ALLOW),
+]
+
+# Every way a call runs a script it writes, or feeds code to an interpreter.
+SCRIPT_CASES = [
+    ("heredoc piped to python", "cat <<'EOF' | python3\n%s\nEOF" % PY, "Bash", DENY),
+    ("heredoc piped through tee", "tee .claude/scratch/s.py <<'EOF' | python3 -B\n%s\nEOF" % PY, "Bash", DENY),
+    ("heredoc in a group piped to python", "{ cat <<'EOF'; } | python3\n%s\nEOF" % PY, "Bash", DENY),
+    ("echo piped to python", 'echo "open(\'%s\',\'w\')" | python3' % RULE, "Bash", DENY),
+    ("interpreter flag before the script", WRITE_SCRIPT + "python3 -u .claude/scratch/s.py", "Bash", DENY),
+    ("flag with a value before the script", WRITE_SCRIPT + "python3 -X utf8 .claude/scratch/s.py", "Bash", DENY),
+    ("script on stdin", WRITE_SCRIPT + "python3 < .claude/scratch/s.py", "Bash", DENY),
+    ("script cat into python", WRITE_SCRIPT + "cat .claude/scratch/s.py | python3 -", "Bash", DENY),
+    ("here-string", 'python3 <<< "open(\'%s\',\'w\')"' % RULE, "Bash", DENY),
+    ("shell script with flags", WRITE_SHELL + "bash -eu .claude/scratch/s.sh", "Bash", DENY),
+    ("shell script sourced", WRITE_SHELL + "source .claude/scratch/s.sh", "Bash", DENY),
+    ("shell script run by path", WRITE_SHELL + "chmod +x .claude/scratch/s.sh; .claude/scratch/s.sh", "Bash", DENY),
+    ("heredoc piped to bash", "cat <<'EOF' | bash\necho y > %s\nEOF" % RULE, "Bash", DENY),
+    ("bash reads its heredoc", "bash <<'EOF'\necho y > %s\nEOF" % RULE, "Bash", DENY),
+    ("bash -lc inline", "bash -lc 'echo y > %s'" % RULE, "Bash", DENY),
+    ("a shell script writing scratch is allowed",
+     "bash <<'EOF'\nD=$(mktemp -d); echo y > \"$D/%s\"\nEOF" % RULE, "Bash", ALLOW),
+    ("data piped to a script is allowed", "cat <<'EOF' | python3 .claude/scratch/other.py\n%s\nEOF" % PY, "Bash", ALLOW),
+    ("data piped to a module is allowed", "cat <<'EOF' | python3 -m json.tool\n%s\nEOF" % PY, "Bash", ALLOW),
+    ("a written script passed as an argument is allowed",
+     WRITE_SCRIPT + "python3 -u .claude/scratch/other.py .claude/scratch/s.py", "Bash", ALLOW),
+    ("a written script only read is allowed", WRITE_SCRIPT + "cat .claude/scratch/s.py | wc -l", "Bash", ALLOW),
+    ("a module's heredoc is data", "python3 -m json.tool <<'EOF'\n%s\nEOF" % PY, "Bash", ALLOW),
+    ("a script appended to keeps its first part",
+     WRITE_SCRIPT + "echo '# done' >> .claude/scratch/s.py\npython3 .claude/scratch/s.py", "Bash", DENY),
+    ("a subshell piped to python", "( cat <<'EOF' ) | python3\n%s\nEOF" % PY, "Bash", DENY),
+    ("a mktemp fixture stays temp after a source",
+     'source ./env.sh; printf x > "$(mktemp -d)/%s"' % RULE, "Bash", ALLOW),
+]
+
+# Temp and scratch fixtures recorded calls build where the walk cannot read the shell: after a `source` or a `cd` that
+# may fail, and inside a script whose root is its own argument.
+FIXTURE_CASES = [
+    ("mktemp name in a sourcing bash -c is allowed",
+     "bash -c '. ./lib.sh\nt=\"$(mktemp -d)\"; printf x > \"$t/.claude/CLAUDE.md\"'", "Bash", ALLOW),
+    ("mktemp name after a source is allowed",
+     'source ./env.sh; t="$(mktemp -d)"; printf x > "$t/%s"' % RULE, "Bash", ALLOW),
+    ("scratch name held from $(pwd) after a cd is allowed",
+     "cd %s/.claude/worktrees/w; T=$(pwd)/.claude/scratch/t; : > $T/home/.claude/CLAUDE.md" % REPO, "Bash", ALLOW),
+    ("a written script rooted at its own argument is allowed",
+     "cat > .claude/scratch/s.sh <<'EOF'\nT=$1/plant\nprintf x > \"$T/%s\"\nEOF\nbash .claude/scratch/s.sh d" % RULE,
+     "Bash", ALLOW),
+    ("a literal root stays judged after a source", 'source ./env.sh; R=%s; echo x > "$R/%s"' % (REPO, RULE),
+     "Bash", DENY),
+    ("an unset named root in bash -c is judged", "bash -c 'echo y > \"$UNSET_ROOT/%s\"'" % RULE, "Bash", DENY),
+    ("an unset named root in a written script is judged",
+     "cat > .claude/scratch/s.sh <<'EOF'\necho y > \"$UNSET_ROOT/%s\"\nEOF\nbash .claude/scratch/s.sh" % RULE,
+     "Bash", DENY),
+    ("a positional root in bash -c is allowed", "bash -c 'echo y > \"$1/%s\"' _ /elsewhere" % RULE, "Bash", ALLOW),
+    ("a settled root inside a script is judged","bash <<'EOF'\necho y > \"$CLAUDE_PROJECT_DIR/%s\"\nEOF" % RULE,
+     "Bash", DENY),
+]
+
+PY_HEREDOC = "python3 - <<'EOF'\n%s\nEOF" % PY
+
+# The command word behind a reserved word or a wrapper, a script under a new name, and the two reads that must stay
+# strict: a copy's source and a name a later `read` sets.
+POSITION_CASES = [
+    ("interpreter under timeout", "timeout 60 " + PY_HEREDOC, "Bash", DENY),
+    ("versioned interpreter", "python3.12 - <<'EOF'\n%s\nEOF" % PY, "Bash", DENY),
+    ("interpreter after then", "if true; then %s\nfi" % PY_HEREDOC, "Bash", DENY),
+    ("copy after do", "for i in 1; do cp .claude/scratch/n.md %s; done" % RULE, "Bash", DENY),
+    ("copied script run", WRITE_SCRIPT + "cp .claude/scratch/s.py .claude/scratch/t.py; python3 .claude/scratch/t.py",
+     "Bash", DENY),
+    ("moved script run", WRITE_SCRIPT + "mv .claude/scratch/s.py .claude/scratch/t.py && python3 .claude/scratch/t.py",
+     "Bash", DENY),
+    ("unread copy source authors text", 'cp "$SOMEWHERE/%s" %s' % (RULE, RULE), "Bash", DENY),
+    ("outer name inside bash -c", 'ROOT=%s; bash -c "echo y > $ROOT/%s"' % (REPO, RULE), "Bash", DENY),
+    ("outer name inside a shell heredoc", "ROOT=%s; bash <<EOF\necho y > $ROOT/%s\nEOF" % (REPO, RULE), "Bash", DENY),
+    ("read replaces an earlier temp value", 'R=/tmp/z; read -r R < f; echo y > "$R/%s"' % RULE, "Bash", DENY),
+    ("outer temp name inside bash -c is allowed", 'D=$(mktemp -d); bash -c "echo y > $D/%s"' % RULE, "Bash", ALLOW),
+    ("copied script not run is allowed", WRITE_SCRIPT + "cp .claude/scratch/s.py .claude/scratch/t.py", "Bash", ALLOW),
+    ("command -v probe is allowed", "command -v python3 >/dev/null && echo ok", "Bash", ALLOW),
+    ("written module run with -m", "cat > m.py <<'EOF'\n%s\nEOF\npython3 -m m" % PY, "Bash", DENY),
+    ("written package module run with -m",
+     "cat > p/m.py <<'EOF'\n%s\nEOF\npython3 -B -mp.m" % PY, "Bash", DENY),
+    ("bash -n heredoc runs nothing", "bash -n <<'EOF'\necho y > %s\nEOF" % RULE, "Bash", ALLOW),
+    ("bash -n of a written script runs nothing", WRITE_SHELL + "bash -n .claude/scratch/s.sh", "Bash", ALLOW),
+    ("a script's own -n argument still runs it", WRITE_SHELL + "bash .claude/scratch/s.sh -n", "Bash", DENY),
+]
+
+CASES = VARIABLE_CASES + SCRIPT_CASES + FIXTURE_CASES + POSITION_CASES + [
     # The incident's shape and every other write form on a governed path.
     ("python heredoc write_text to a hook .py is allowed (harness code)", HEREDOC_WRITE, "Bash", ALLOW),
     ("python heredoc write_text to a skill .md is denied",
@@ -173,6 +294,29 @@ CASES = [
     ("helper writes a local bound to Path(param)", HELPER_ALIAS_WRITE, "Bash", DENY, REPO + "/.claude"),
     ("same helper writing scratch", HELPER_ALIAS_SCRATCH, "Bash", ALLOW, REPO + "/.claude"),
     ("joined path inside written code text", CODE_TEXT, "Bash", ALLOW, REPO + "/.claude"),
+    # O2 (report F2): a `.claude/<doctrine>` path outside this checkout and its registered worktrees is not this
+    # checkout's harness text; a resolved path is checked, and probe text is data.
+    ("absolute temp path outside the checkout is allowed",
+     "echo x > %s/hswg_probe/.claude/rules/x.md" % tempfile.gettempdir().replace("\\", "/"), "Bash", ALLOW),
+    ("fake home held from a variable is allowed",
+     "T=$(pwd)/.claude/scratch/trace; mkdir -p $T/home/.claude; : > $T/home/.claude/CLAUDE.md", "Bash", ALLOW),
+    ("mktemp fixture repo is allowed",
+     "D=$(mktemp -d) && mkdir -p $D/.claude/rules && printf x > $D/.claude/rules/harness_tooling.md",
+     "Bash", ALLOW),
+    ("relative scratch fixture is not doctrine",
+     "cd .claude/scratch/hook_cap_probe && mkdir -p rulescwd/.claude/rules && "
+     "cat > rulescwd/.claude/rules/probe.md <<'E'\nx\nE", "Bash", ALLOW),
+    ("probe script text naming a governed path is not a write",
+     "cat > .claude/scratch/units.py <<'EOF'\n"
+     "print(\"\\\"open('.claude/rules/x.md','w')\\\"\")\n"
+     "EOF\npython3 .claude/scratch/units.py", "Bash", ALLOW),
+    ("absolute path inside the checkout is denied", "echo x > C:/repo/.claude/rules/x.md", "Bash", DENY),
+    ("script written by heredoc and run in the same call is denied",
+     "cat > .claude/scratch/edit.py <<'EOF'\n"
+     "from pathlib import Path\n"
+     "Path('.claude/skills/x/SKILL.md').write_text('y')\n"
+     "EOF\n"
+     "python3 .claude/scratch/edit.py", "Bash", DENY),
 ]
 
 

@@ -20,10 +20,15 @@ is a reason, and one deny names them all:
 - a linked worktree is registered, unlocked, and its branch heads no open PR.
 `dangerous_shell_guard` adds the last condition: no live session works in it.
 
-A saved copy under the project's `.claude/scratch` the rule can verify stands in for a push (v1's
-`_saved_copy_holds`): a bundle named for the checkout that holds every commit no remote holds, and a tar holding the
-same files or a patch that reverses cleanly from its tree for every file the status would lose. It lets a scratch
-clone, a nested repository in a job's scratch output, or a retired worktree's unpushed HEAD go.
+A saved copy under the project's `.claude/scratch`, outside the delete, that the rule can verify stands in for a push
+(v1's `_saved_copy_holds`): a bundle named for the checkout that holds every commit no remote holds, every stash
+included, and a tar holding the same files or a patch that reverses cleanly from its tree for every file the status
+would lose. It lets a scratch clone, a nested repository in a job's scratch output, or a retired worktree's unpushed
+HEAD go.
+
+A reason over a repository ends with the step that removes it, as commands the floor itself allows: the copies to save
+(`_save_step`), or for a live linked worktree its removal with git (`remove_step`). A folder is judged repository by
+repository (`unsaved_repositories`), so one holding only clean pushed or saved repositories goes.
 
 A linked worktree this session provably created (`own`, proved by `_own_worktree.session_created_worktree`) keeps
 every condition but the status one, which reads `unstored_losses`: its ignored files go with it, and so does a dirty
@@ -316,9 +321,10 @@ def _names_no_commit(git_dir: Path) -> bool:
 
 def _is_stray_pointer(folder: Path) -> bool:
     """True when `folder`'s `.git` file names an admin directory that holds a `gitdir` record and git registers that
-    record to another path: the folder is no worktree of anyone's, so it holds no work git keeps for it and is judged
-    by its files. A pointer or admin directory that cannot be read, or one with no `gitdir` record (a submodule's
-    store), is not stray: the folder keeps the reading of a linked worktree."""
+    record to another path that still exists: the folder is a copy of that checkout's pointer and no worktree of
+    anyone's, so it is judged by its files. A pointer or admin directory that cannot be read, one with no `gitdir`
+    record (a submodule's store), or a recorded path that is gone (a worktree moved by hand) is not stray: the folder
+    keeps the reading of a linked worktree."""
     try:
         text = (folder / ".git").read_text(encoding="utf-8").strip()
         if not text.startswith("gitdir:"):
@@ -329,7 +335,7 @@ def _is_stray_pointer(folder: Path) -> bool:
     except (OSError, UnicodeDecodeError):
         return False
     recorded = recorded if recorded.is_absolute() else admin / recorded
-    return not _same_path(recorded.resolve(), (folder / ".git").resolve())
+    return recorded.exists() and not _same_path(recorded.resolve(), (folder / ".git").resolve())
 
 
 def _stray_folder_files(work_tree: Path, entry: str) -> list[str] | None:
@@ -353,11 +359,22 @@ def _stray_folder_files(work_tree: Path, entry: str) -> list[str] | None:
     return found
 
 
+class Stepped(str):
+    """A reason whose text already ends with the step that clears it. The type is the fact (a caller reads
+    `isinstance`, never the words), so a caller adding a generic step skips it and a path that spells "then retry"
+    still gets one."""
+
+
+def _carry(text: str, reason: str) -> str:
+    """`text` built from `reason`, stepped when `reason` is."""
+    return Stepped(text) if isinstance(reason, Stepped) else text
+
+
 def _session_folder(name: str, folder: bool) -> str | None:
     if name == ".git":
-        return "holds a git repository that is not a clean pushed clone"
+        return Stepped("holds a git repository that is not a clean pushed clone (move it outside what you delete, then retry)")
     if folder and ANY_SESSION_ID.search(name):
-        return "holds another session's output folder"
+        return Stepped("holds another session's output folder (move it outside what you delete, then retry)")
     return None
 
 
@@ -381,7 +398,7 @@ def scratch_problem(entry: str, root: Path | None = None, project_root: Path | N
         if reason:
             return reason
         if index == start == len(parts) - 1 and parts[start - 1] == "scratch" and (root is None or leaf_is_file):
-            return "is a loose file in the scratch folder, not a job output folder: move it into a folder under the main checkout's .claude/scratch/, then retry"
+            return Stepped("is a loose file in the scratch folder, not a job output folder: move it into a folder under the main checkout's .claude/scratch/, then retry")
     if root is None:
         return None
     top = root / entry
@@ -396,28 +413,21 @@ def scratch_problem(entry: str, root: Path | None = None, project_root: Path | N
                 dirs[:] = [d for d in dirs if not is_plant_exhaust(Path(here) / d)]
             if ".git" in files and _is_stray_pointer(Path(here)):
                 files = [name for name in files if name != ".git"]  # judged by its files, like any folder
-            if ".git" in files:
-                if project_root is not None and _saved_copy_holds(Path(here), project_root, root):
-                    dirs[:] = []
-                    continue
-                return rel + " holds a linked worktree, not a clean pushed clone" + _save_step(Path(here),
-                                                                                                project_root)
             if ".git" in dirs and _names_no_commit(Path(here) / ".git"):
                 dirs.remove(".git")
-            if ".git" in dirs:
-                why = clone_reasons(Path(here), project_root, root)
-                if not why:
-                    dirs[:] = []  # a clean clone's own ignored files were judged; do not descend
+            if ".git" in files or ".git" in dirs:
+                why = repository_problem(Path(here), project_root, root)
+                if why is None:
+                    dirs[:] = []  # a clean repository's own ignored files were judged; do not descend
                     continue
-                return rel + " holds a git repository that loses work: " + why[0] + _save_step(Path(here),
-                                                                                                 project_root)
+                return _carry(rel + " " + why, why)
             direct_scratch = rel.split("/")[-2:] == [".claude", "scratch"]
             for name, folder in [(d, True) for d in dirs] + [(f, False) for f in files]:
                 reason = _session_folder(name, folder)
                 if reason:
-                    return rel + "/" + name + " " + reason
+                    return _carry(rel + "/" + name + " " + reason, reason)
                 if direct_scratch and not folder:
-                    return rel + "/" + name + " is a loose file in the scratch folder, not a job output folder: move it into a folder under the main checkout's .claude/scratch/, then retry"
+                    return Stepped(rel + "/" + name + " is a loose file in the scratch folder, not a job output folder: move it into a folder under the main checkout's .claude/scratch/, then retry")
             for name in dirs:
                 if (Path(here) / name).is_symlink():
                     return rel + "/" + name + " is a link, so its contents cannot be judged"
@@ -451,7 +461,7 @@ def losses(status: str, root: Path, patterns: tuple[str, ...] = (), project_root
             problem = scratch_problem(entry, root, project_root)
             if problem is None and _scratch_start(parts) is not None:
                 continue
-            out.append(line + (" (" + problem + ")" if problem else ""))
+            out.append(_carry(line + " (" + problem + ")", problem) if problem else line)
             continue
         out.append(line)
     return out
@@ -529,10 +539,22 @@ def _changes(repo: Path, commits: list[str]) -> dict[str, dict[str, tuple[str, s
     return found
 
 
+def _merge_tree(repo: Path, *args: str) -> str | None:
+    """The tree a three-way merge of `args` writes (merge drivers included), or None on a conflict or a failed read."""
+    out = _git(["merge-tree", "--write-tree", *args], repo)
+    return out.split("\n", 1)[0].strip() if out else None
+
+
+def _has_tree(repo: Path, rev: str, tree: str | None) -> bool:
+    return bool(tree) and (_git(["rev-parse", rev + "^{tree}"], repo) or "").strip() == tree
+
+
 def _reapplied(repo: Path, ref: str, commit: str, parents: list[str], change: dict[str, tuple[str, str]]) -> bool:
-    """`commit` (with its `parents` and its `_changes` row) has a twin on `ref`: a commit that changed the same paths
-    with the same added and removed lines, on a different base. Candidates come from the commit's new-file blobs,
-    else from the changed path `ref` touched least."""
+    """`commit` (with its `parents` and its `_changes` row) has a twin on `ref`, on a different base: a commit that
+    changed the same paths with the same added and removed lines, or one whose tree is `commit` replayed onto its
+    parent, as a rebase writes it (the patch differs where the new base already had part of it, or a merge driver
+    placed a row beside other rows). Candidates come from the commit's new-file blobs, else from the changed path
+    `ref` touched least."""
     paths = set(change)
     if len(parents) != 1 or not paths:
         return False
@@ -551,10 +573,39 @@ def _reapplied(repo: Path, ref: str, commit: str, parents: list[str], change: di
         listing = _git(["rev-list", "--max-count=%d" % _REAPPLY_SCAN, ref, "--", min(counts)[1]], repo)
         candidates.update((listing or "").split())
     others = sorted(candidates - {commit})
-    mine = _patch_lines(repo, commit) if others else None
-    theirs = _changes(repo, others) if mine is not None else None
-    return theirs is not None and any(set(theirs.get(other, {})) == paths and _patch_lines(repo, other) == mine
-                                      for other in others)
+    theirs = _changes(repo, others) if others else None
+    if theirs is None:
+        return False
+    mine = _patch_lines(repo, commit)
+    if mine is not None and any(set(theirs.get(other, {})) == paths and _patch_lines(repo, other) == mine
+                                for other in others):
+        return True
+    # A merge or root commit has no `_changes` row, and a twin's paths never exceed the commit's.
+    return any(theirs.get(other) and set(theirs[other]) <= paths
+               and _has_tree(repo, other, _merge_tree(repo, "--merge-base=" + commit + "^", other + "^", commit))
+               for other in others)
+
+
+def commits_landed(repo: Path, tip: str, ref: str) -> bool:
+    """`ref` holds every commit of `tip` on its own, so dropping the last ref to `tip` loses no change: an ordinary
+    commit by its patch or a re-application (`_reapplied`), a two-parent merge by being the automatic merge of its
+    parents. No net-content tier, unlike `_landed_on`: a change the branch made and undid is still only here."""
+    unique = _git(["rev-list", "--parents", tip, "--not", ref], repo)
+    unpicked = None if unique is None else _git(
+        ["rev-list", "--cherry-pick", "--right-only", "--no-merges", ref + "..." + tip], repo)
+    if unpicked is None:
+        return False
+    left = unpicked.split()
+    own = _changes(repo, left)
+    if own is None:
+        return False
+    for commit, *parents in (line.split() for line in unique.splitlines()):
+        if len(parents) > 1:
+            if len(parents) != 2 or not _has_tree(repo, commit, _merge_tree(repo, *parents)):
+                return False
+        elif commit in left and not _reapplied(repo, ref, commit, parents, own.get(commit, {})):
+            return False
+    return True
 
 
 def _held_by_history(repo: Path, ref: str, paths: list[str]) -> bool:
@@ -606,9 +657,9 @@ def _landed_on(repo: Path, ref: str, tree: str | None = None, patches: bool = Tr
         return True
     if not paths:
         return False
-    merged = _git(["merge-tree", "--write-tree", ref, "HEAD"], repo)
+    merged = _merge_tree(repo, ref, "HEAD")
     want = (tree or _git(["rev-parse", ref + "^{tree}"], repo)) if merged else None
-    if merged and want and merged.split("\n", 1)[0].strip() == want.strip():
+    if merged and want and merged == want.strip():
         return True
     if _held_by_history(repo, ref, paths):
         return True
@@ -674,40 +725,106 @@ def _pushed(repo: Path, reasons: list[str], prefix: str = "", also: Path | None 
 
 # --- Standalone clones under scratch -------------------------------------------------------------------------------
 def clone_reasons(target: Path, project_root: Path | None = None, deleting: Path | None = None) -> list[str]:
-    """Why deleting the standalone clone at `target` loses work, or [] when it loses nothing: a saved copy under the
+    """Why deleting the repository at `target` loses work, or [] when it loses nothing: a saved copy under the
     project's `.claude/scratch` holds everything it would lose (`_saved_copy_holds`; `deleting` is the whole delete,
-    default `target`), or it is its own top level with one worktree, a remote unless it has no commit, a status
-    listing only regenerable entries, no stash, and no commit any ref or HEAD reaches that is off every
-    remote-tracking ref and absent from the store of every remote on this machine (`_held_by_local_remote`)."""
+    default `target`), it is a leftover checkout one store holds (`_orphan_verdict`), or it is a standalone clone that
+    loses nothing (`_clone_loss`). Each reason ends with the step that removes it."""
     if project_root is not None and _saved_copy_holds(target, project_root, deleting):
         return []
-    if not (target / ".git").is_dir():
+    if (target / ".git").is_dir():
+        why = _clone_loss(target, project_root, deleting)
+        return [] if why is None else [why]
+    if project_root is not None and _orphan_admin(target) is not None:
+        found: list[str] = []
+        return [] if _orphan_verdict(target, project_root.resolve(), found) else found
+    if not (target / ".git").is_file():
         return ["target is not a standalone clone (no .git directory)"]
+    step = remove_step(target)
+    if step:
+        return [Stepped("target is a linked worktree, not a standalone clone (remove it with git, which keeps its "
+                        "commits: %s; then retry)" % step)]
+    if _is_stray_pointer(target):
+        return [Stepped("target is not a standalone clone: its .git file names another checkout's git directory "
+                        "(delete that one file, then retry, and the folder is judged by its files)")]
+    return [Stepped("target is not a standalone clone (its .git is a file)"
+                    + _save_step(target, project_root, deleting))]
+
+
+def _clone_loss(target: Path, project_root: Path | None, deleting: Path | None) -> str | None:
+    """Why the standalone clone at `target` loses work, with its step, or None: it loses nothing when it is its own top
+    level with one worktree, a remote unless it has no commit, a status listing only regenerable entries, no stash, and
+    no commit any ref or HEAD reaches that is off every remote-tracking ref and absent from the store of every remote
+    on this machine (`_held_by_local_remote`)."""
+    unread = " (git cannot read it, so no copy can be verified: leave it and report it to your dispatcher or the owner)"
     top = _git(["rev-parse", "--show-toplevel"], target)
     try:
         if top is None or not _same_path(Path(top.strip()).resolve(strict=True), target):
-            return ["target is not its own repository root"]
+            return Stepped("target is not its own repository root" + unread)
     except OSError:
-        return ["target is not its own repository root"]
+        return Stepped("target is not its own repository root" + unread)
+
+    def lose(why: str) -> str:
+        return Stepped(why + _save_step(target, project_root, deleting))
+
     worktrees = _git(["worktree", "list", "--porcelain"], target)
     if worktrees is None or sum(1 for line in worktrees.splitlines() if line.startswith("worktree ")) != 1:
-        return ["clone has linked worktrees"]
+        return lose("clone has linked worktrees")
     remotes = _git(["remote"], target)
     if (not remotes or not remotes.strip()) and _git(["rev-list", "--all", "-n", "1"], target) != "":
-        return ["clone has no remote"]
+        return lose("clone has no remote")
     status = _git(["status", "--porcelain", "--untracked-files=all", "--ignored=matching"], target)
     if status is None:
-        return ["cannot read clone status"]
+        return Stepped("cannot read clone status" + unread)
     found = losses(status, target, project_root=project_root)
     if found:
-        return ["clone has local files or changes: " + found[0]]
+        return lose("clone has local files or changes: " + found[0])
     if _git(["stash", "list"], target) != "":
-        return ["clone has a stash"]
+        return lose("clone has a stash")
     off_remote = _git(["rev-list", "--all", "--not", "--remotes"], target)  # `--all` holds a detached HEAD
     if off_remote is None or (off_remote.strip() and not _held_by_local_remote(target, off_remote.split(),
                                                                              deleting or target)):
-        return ["clone has commits on no remote branch"]
-    return []
+        return lose("clone has commits on no remote branch")
+    return None
+
+
+def repository_problem(repo: Path, project_root: Path | None, deleting: Path) -> str | None:
+    """None when the delete of `deleting` loses nothing the repository at `repo` (a folder holding `.git`) keeps, else
+    why, with the step. A stray `.git` pointer keeps nothing: its folder is judged by its files."""
+    if not (repo / ".git").is_dir() and _is_stray_pointer(repo):
+        return None
+    why = clone_reasons(repo, project_root, deleting)
+    if not why:
+        return None
+    kind = ("holds a git repository that loses work: " if (repo / ".git").is_dir()
+            else "holds a linked worktree, not a clean pushed clone: ")
+    text = kind + "; ".join(why)
+    return Stepped(text) if all(isinstance(each, Stepped) for each in why) else text
+
+
+def unsaved_repositories(target: Path, project_root: Path, cap: int) -> list[str]:
+    """One `<repository> <why and step>` per repository at or below `target` whose delete loses work
+    (`repository_problem`), so one deny names every step. A tree of more than `cap` entries outside repositories is
+    not judged."""
+    found: list[str] = []
+    seen = 0
+    for here, dirs, files in os.walk(target, followlinks=False):
+        repo = Path(here)
+        if ".git" in dirs and _names_no_commit(repo / ".git"):
+            dirs.remove(".git")
+        if ".git" in dirs or ".git" in files:
+            why = repository_problem(repo, project_root, target)
+            if why is not None:
+                found.append(repo.as_posix() + " " + why)
+                dirs[:] = []
+                continue
+            if ".git" in dirs or not _is_stray_pointer(repo):
+                dirs[:] = []
+                continue
+        seen += len(dirs) + len(files)
+        if seen > cap:
+            return found + [target.as_posix() + " holds more entries than the floor searches for repositories: delete "
+                            "its subfolders one at a time, then it"]
+    return found
 
 
 def _held_by_local_remote(repo: Path, commits: list[str], deleting: Path) -> bool:
@@ -790,16 +907,60 @@ _SAVED_COPY_SUFFIXES = (".bundle", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2
 _SAVED_COPY_LEVELS = 3
 
 
-def _save_step(repo: Path, project_root: Path | None) -> str:
-    """The deny's next step for a repository `_saved_copy_holds` judges: a tar alone never saves a commit no remote
-    holds, so the step names the bundle for its commits and the tar for its files."""
+def _unique(repo: Path) -> str:
+    """`repo`'s folder name plus a digest of its path: two repositories of one name never share a saved copy."""
+    return "%s.%s" % (repo.name, hashlib.sha256(os.path.normcase(str(repo)).encode()).hexdigest()[:8])
+
+
+def _pointed_admin(folder: Path) -> Path | None:
+    """The directory `folder`'s `.git` file names, or None when it names none."""
+    try:
+        text = (folder / ".git").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not text.startswith("gitdir:"):
+        return None
+    admin = Path(text[len("gitdir:"):].strip())
+    return admin if admin.is_absolute() else folder / admin
+
+
+def remove_step(repo: Path) -> str | None:
+    """The commands that remove the live linked worktree at `repo` with git, keeping its commits, in order: a branch for
+    a detached HEAD no ref holds, its changes committed, then `git worktree remove`. None when `repo` is no live linked
+    worktree (its `.git` file names no `<git dir>/worktrees/<name>` that exists, or names one git registers elsewhere)."""
+    admin = _pointed_admin(repo)
+    if admin is None or admin.parent.name != "worktrees" or not admin.is_dir() or _is_stray_pointer(repo):
+        return None
+    where = repo.as_posix()
+    steps = []
+    held = (_git(["symbolic-ref", "-q", "HEAD"], repo) or "").strip()
+    if not held and _git(["rev-list", "HEAD", "--not", "--branches", "--tags", "--remotes"], repo) != "":
+        steps.append('`git -C "%s" switch -c keep/%s`' % (where, _unique(repo)))
+    status = _git(["status", "--porcelain", "--untracked-files=all", "--ignored=matching"], repo)
+    found = None if status is None else losses(status, repo)
+    if found is None or any(not line.startswith("!! ") for line in found):
+        steps.append("commit its changes")
+    if found and any(line.startswith("!! ") for line in found):
+        steps.append("move out the ignored files worth keeping (the removal deletes them)")
+    steps.append('`git -C "%s" worktree remove "%s"`' % (admin.parent.parent.as_posix(), where))
+    return ", then ".join(steps)
+
+
+def _save_step(repo: Path, project_root: Path | None, deleting: Path | None = None) -> str:
+    """The deny's next step for a repository `_saved_copy_holds` judges, in the order to run it: each linked worktree
+    removed, a ref for each older stash (a bundle carries refs alone), the bundle for its commits where it has any (a
+    tar alone never saves a commit no remote holds) and the tar of the whole folder for its files."""
     scratch = (project_root / ".claude" / "scratch").as_posix() if project_root else ".claude/scratch"
+    dest, where = "%s/%s" % (scratch, _unique(repo)), repo.as_posix()
     listing = _git(["worktree", "list", "--porcelain"], repo) or ""
-    more = (" Every linked worktree must lie inside the delete: bundle after its last commit (`--all` "
-            "carries each worktree's HEAD), and tar the whole folder so it holds every worktree's files."
-            if sum(1 for line in listing.splitlines() if line.startswith("worktree ")) > 1 else "")
-    return (' (save its commits: `git -C "%s" bundle create "%s/%s.bundle" --all`; and its uncommitted files as '
-            '"%s/%s.tar"; then retry.%s)' % (repo.as_posix(), scratch, repo.name, scratch, repo.name, more))
+    others = [Path(line[9:]) for line in listing.splitlines() if line.startswith("worktree ")][1:]
+    steps = [remove_step(spot) or '`git -C "%s" worktree prune`' % where for spot in others]
+    stashes = (_git(["log", "-g", "--format=%H", "refs/stash", "--"], repo) or "").split()
+    steps += ['`git -C "%s" update-ref refs/keep/stash%d "stash@{%d}"`' % (where, n, n) for n in range(1, len(stashes))]
+    if (_git(["rev-list", "--all", "-n", "1"], repo) or "").strip():
+        steps.append('`git -C "%s" bundle create "%s.bundle" --all`' % (where, dest))
+    steps.append('`tar -C "%s" -cf - . > "%s.tar"`' % (where, dest))
+    return " (save it, in this order: %s; then retry)" % ", then ".join(steps)
 
 
 def _saved_copies(project_root: Path, stem: str, target: Path) -> list[Path]:
@@ -913,7 +1074,7 @@ def _saved_copy_holds(target: Path, project_root: Path, deleting: Path | None = 
     patch covering exactly the target's changes that reverses cleanly from its tree. A clean tree has no file loss,
     so its refs decide it and no file copy is needed."""
     deleting = deleting or target
-    copies = _saved_copies(project_root, target.name, target)
+    copies = _saved_copies(project_root, target.name, deleting)  # a copy inside the delete dies with it
     bundles = [copy for copy in copies if copy.name.lower().endswith(".bundle")]
     copy_is_worktree = not (target / ".git").is_dir()
     if copy_is_worktree and not copies:
@@ -937,6 +1098,8 @@ def _saved_copy_holds(target: Path, project_root: Path, deleting: Path | None = 
             return False  # a linked worktree outside the delete keeps its own state
         # `--all` holds a detached HEAD and the stash beside every branch and tag
         required = (_git(["rev-list", "--all", "--not", "--remotes"], target) or "").split()
+        # an older stash sits on no ref, only in the stash's reflog, which no bundle of `--all` carries
+        required += (_git(["log", "-g", "--format=%H", "refs/stash", "--"], target) or "").split()
         for spot in linked:
             required += (_git(["rev-list", "HEAD", "--not", "--remotes"], spot) or "").split()
     if required and not any(_bundle_covers(target, bundle, required) for bundle in bundles):
@@ -1029,15 +1192,8 @@ def _bundle_preserves(project_root: Path, target: Path) -> bool:
 # --- Orphaned worktrees ----------------------------------------------------------------------------------------------
 def _orphan_admin(target: Path) -> Path | None:
     """The admin directory a worktree's `.git` file names, when that directory is gone, else None."""
-    try:
-        text = (target / ".git").read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
-        return None
-    if not text.startswith("gitdir:"):
-        return None
-    admin = Path(text[len("gitdir:"):].strip())
-    admin = admin if admin.is_absolute() else target / admin
-    return None if admin.exists() else admin
+    admin = _pointed_admin(target)
+    return None if admin is None or admin.exists() else admin
 
 
 def unstored_files(files: list[str], run) -> list[str] | None:
@@ -1176,9 +1332,10 @@ def _nested_loss(entry: str, work_tree: Path, root: Path | None) -> str | None:
     (`scratch_problem`; `root` is the project, None when the caller has none); any other is the owner's."""
     rel = entry.rstrip("/")
     if _scratch_start(rel.split("/")) is None:
-        return entry + " (a nested repository)"
+        return Stepped(entry + " (a nested repository: move it into %s/.claude/scratch/, then retry)" % (
+            root.as_posix() if root else "the main checkout"))
     problem = scratch_problem(rel, work_tree, root)
-    return None if problem is None else entry + " (" + problem + ")"
+    return None if problem is None else _carry(entry + " (" + problem + ")", problem)
 
 
 def _outside_stray_pointers(entries, work_tree: Path) -> list[str]:
@@ -1196,10 +1353,11 @@ def _outside_stray_pointers(entries, work_tree: Path) -> list[str]:
 def _unheld_files(git_dir: Path, work_tree: Path, root: Path, absent_index: Path,
                   patterns: tuple[str, ...] = (), own: bool = False) -> list[str]:
     """Every file under `work_tree` whose deletion loses content: a non-ignored file `git_dir`'s object store lacks,
-    an ignored file that is no regenerable entry, and a nested repository that holds work (`_nested_loss`, ignored or
-    not). `absent_index` names no file, so git reads an empty index and writes nothing. A `.gitignore` the checkout
-    lost is read from the store's HEAD (`_lost_ignore_rules`). A populated submodule is judged against `root`'s
-    `.git/modules/<path>` store."""
+    an ignored file outside the regenerable, listed or scratch entries whose content the store also lacks (with no
+    index, a tracked file an ignore rule matches is listed as ignored too), and a nested repository that holds work
+    (`_nested_loss`, ignored or not). `absent_index` names no file, so git reads an empty index and writes nothing.
+    A `.gitignore` the checkout lost is read from the store's HEAD (`_lost_ignore_rules`). A populated submodule is
+    judged against `root`'s `.git/modules/<path>` store."""
     env = {"GIT_DIR": str(git_dir), "GIT_WORK_TREE": str(work_tree), "GIT_INDEX_FILE": str(absent_index)}
 
     def run(args, stdin=None):
@@ -1222,6 +1380,7 @@ def _unheld_files(git_dir: Path, work_tree: Path, root: Path, absent_index: Path
     ignored = run(["ls-files", "--others", "--ignored", "--exclude-standard", *lost_rules, "-z"])
     if ignored is None:
         return found + ["(cannot list ignored files)"]
+    lost_ignored: list[str] = []
     for entry in _outside_stray_pointers(filter(None, ignored.split("\0")), work_tree):
         if any(entry == sub or entry.startswith(sub + "/") for sub in subs):
             continue
@@ -1230,7 +1389,14 @@ def _unheld_files(git_dir: Path, work_tree: Path, root: Path, absent_index: Path
         elif not (own or regenerable_when_ignored(entry.split("/")) or _listed(entry, patterns)
                   or _GODOT_IMPORT_TEMP.search(entry)
                   or (_scratch_start(entry.split("/")) is not None and scratch_problem(entry) is None)):
-            found.append(entry + _IGNORED_LOSS)
+            lost_ignored.append(entry)
+    if lost_ignored:
+        missing = unstored_files(lost_ignored, run)
+        if missing is None:
+            found.extend(entry + _IGNORED_LOSS for entry in lost_ignored)
+            found.append("(cannot read the object store)")
+        else:
+            found.extend(entry + _IGNORED_LOSS for entry in missing)
     listed = run(["ls-files", "--others", "--exclude-standard", *lost_rules, "-z"])
     if listed is None:
         return found + ["(cannot list files)"]
@@ -1477,10 +1643,10 @@ def _link_step(target: Path) -> str:
             % (target.name, target.as_posix()))
 
 
-class Unheld(str):
-    """A reason: no repository the floor can find holds most of the target's files. The type is the fact (a caller reads
-    `isinstance`, never the words), so a guard separates a folder with nothing of git's to lose from one that loses
-    work."""
+class Unheld(Stepped):
+    """A reason: no repository the floor can find holds most of the target's files, and it names the step that links
+    one. The type is the fact (a caller reads `isinstance`, never the words), so a guard separates a folder with
+    nothing of git's to lose from one that loses work."""
 
 
 def _no_store(target: Path, why: str) -> Unheld:
@@ -1518,10 +1684,10 @@ def _orphan_verdict(target: Path, root: Path, reasons: list[str]) -> bool | None
     found = _unheld_files(store, target, root, admin / "index", patterns)
     if not found:
         return True
-    reasons.append("orphaned worktree holds content git does not have: " + _format_losses(found)
-                   + " (save those files elsewhere or delete them, then retry"
-                   + ("; it was judged against %s, the store found for it: %s" % (store.as_posix(), _link_step(target))
-                      if found_by_search else "") + ")")
+    reasons.append(Stepped("orphaned worktree holds content git does not have: " + _format_losses(found)
+                           + " (save those files elsewhere or delete them, then retry"
+                           + ("; it was judged against %s, the store found for it: %s" % (store.as_posix(), _link_step(target))
+                              if found_by_search else "") + ")"))
     if any(loss.endswith(_IGNORED_LOSS) for loss in found):
         reasons.append(ORPHAN_OWNERSHIP)
     return False
@@ -1634,6 +1800,18 @@ OWNERSHIP_UNPROVEN = ("this session's transcript shows no literal, visible creat
                       "files and stored edits count as losses; without them it would be retired")
 
 
+def _local_step(found: list[str], root: Path, where: str = "") -> str:
+    """The step that clears `found` (status lines with their reasons): committing and pushing saves what git tracks or
+    can add, and an ignored entry (`!!`) has to leave the checkout. A line that already names its step keeps it."""
+    bare = [line for line in found if not isinstance(line, Stepped)]
+    steps = []
+    if any(not line.startswith("!! ") for line in bare):
+        steps.append("commit the changes%s and push them" % where)
+    if any(line.startswith("!! ") for line in bare):
+        steps.append("move the `!!` entries into %s/.claude/scratch/" % root.as_posix())
+    return " (%s, then retry)" % " and ".join(steps) if steps else ""
+
+
 def is_retired_worktree(token: str, cwd: str, project_root: str, reasons: list[str] | None = None,
                         own: bool = False) -> bool:
     """True only when `token` names a checkout of `project_root` whose deletion loses nothing (the module rule): a
@@ -1688,7 +1866,7 @@ def _retired(token: str, cwd: str, project_root: str, reasons: list[str], own: b
     patterns = project_patterns(root)
     found = unstored_losses(status, target, root) if own else losses(status, target, patterns, root)
     if found:
-        failed.append("worktree has local files or changes: " + _format_losses(found))
+        failed.append("worktree has local files or changes: " + _format_losses(found) + _local_step(found, root))
         if not own and not unstored_losses(status, target, root):
             failed.append(OWNERSHIP_UNPROVEN)  # the files are the loss only because creation is unproven
     _pushed(target, failed, local_default=True, preserved=lambda: _bundle_preserves(root, target))
@@ -1724,7 +1902,8 @@ def _retired(token: str, cwd: str, project_root: str, reasons: list[str], own: b
         _pushed(sub, failed, "submodule " + name + ": ", also=root / name)
         found = unstored_losses(sub_status, sub, root) if own else losses(sub_status, sub, patterns)
         if found:
-            failed.append("submodule " + name + " has local files or changes: " + _format_losses(found))
+            failed.append("submodule " + name + " has local files or changes: " + _format_losses(found)
+                          + _local_step(found, root, " in " + name))
     reasons.extend(failed)
     return not failed
 
@@ -1762,7 +1941,7 @@ def main(argv: list[str]) -> int:
     if not argv:
         print(main.__doc__)
         return 2
-    root = (os.environ.get("CLAUDE_PROJECT_DIR") or _git(["rev-parse", "--show-toplevel"], Path.cwd()) or ".").strip()
+    root = (os.environ.get("CLAUDE_PROJECT_DIR") or _checkout_root.harness_root()).strip()
     blocked = 0
     with _git_commit.memoized():
         for token in argv:

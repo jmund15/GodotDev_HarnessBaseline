@@ -788,12 +788,28 @@ def task_default_checks():
     """A spec with no `task` key takes the session's active record; `task: false` opts out; an explicit id wins."""
     default = Fixture()
     plant_record(default, "hsr", "prepsess", "Ships the default carry.")
+    from _logins import slug
+    store = default.home / ".claude" / "projects" / slug(str(default.root))
+    store.mkdir(parents=True, exist_ok=True)
+    (store / "prepsess.jsonl").write_text(json.dumps({
+        "type": "user", "uuid": "pu1", "timestamp": "2026-12-14T09:00:00Z",
+        "message": {"role": "user", "content": "Owner sentence for the default carry."}}) + "\n",
+        encoding="utf-8", newline="\n")
     proc = default.prepare(mode="explore", lenses=["exp-integration-surface"], engine=str(default.root / "engine.js"),
                            pins={"panel": PANEL}, efforts={"panel": EFFORT},
                            checker={"model": PANEL, "effort": EFFORTS[0]})
+    default_text = seat_briefs(default)
+    default_section = acceptance_section(default_text, "hsr")
+    pages = sorted(default.out.glob("owner_turns_*.md"))
     check("no task key: the env session's record is each seat brief's acceptance test",
-          proc.returncode == 0 and "Ships the default carry." in acceptance_section(seat_briefs(default), "hsr"),
-          (proc.stderr[-400:], seat_briefs(default)[-300:]))
+          proc.returncode == 0 and "Ships the default carry." in default_section,
+          (proc.stderr[-400:], default_text[-300:]))
+    check("prepare's brief carries the title and the owner turns written into the run directory",
+          proc.returncode == 0 and "Title: planted" in default_section and bool(pages)
+          and any("Owner sentence for the default carry." in p.read_text(encoding="utf-8") for p in pages)
+          and any(p.resolve().as_posix() in default_section for p in pages)
+          and ".claude/projects" not in default_text,
+          (proc.stderr[-400:], default_section[-500:], [p.name for p in pages]))
 
     session = Fixture()
     plant_record(session, "hsr", "sessX", "Ships the named session's carry.")

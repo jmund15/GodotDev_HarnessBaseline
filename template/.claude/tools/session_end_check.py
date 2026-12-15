@@ -25,6 +25,12 @@ whole-receipt hash still reads current. `--resume` names each stale receipt's de
 evidence (extra --input/--evidence paths join the set), re-binds its dependencies, keeps its phase,
 status, original reason and dependency stems, and appends {reason, at, changed} to `refreshes`. It
 refuses with no receipt, a blocked receipt, a dependency that is not current, or no change.
+--plan evaluates every gated predicate in one call, writes `plan.json` beside the receipts, records each
+false-predicate skip, and records each owner switch (`--no <switch> --quote "<the owner's words>"`) as a skip
+holding the quote and the owner turn that holds it (`task_record`'s owner-turn lookup). Only the owner switches a
+phase off: a switch outside `OWNER_SWITCHES`, a quote no owner turn of the session holds, or a delegate caller
+refuses the whole call and records nothing. An owner skip is never re-evaluated as stale. --stage final also
+prints each size past its recorded baseline (`load_census.over_baseline`) as a readout.
 """
 import argparse
 import hashlib
@@ -42,7 +48,6 @@ PHASES = [
     ("1   Session audit",         "session_audit",         True),
     ("2   Autolearn",             "autolearn",             True),
     ("3.6 Orchestration metrics", "orchestration_metrics", False),
-    ("3.7 Hot-set review",        "hot_set_review",        False),
     ("4   Sync subsystems",       "sync_subsystems",       False),
     ("5   Regression gate",       "regression_gate",       True),
     ("5.4 Roadmap atlas",         "roadmap_atlas",         False),
@@ -73,6 +78,29 @@ import worklog  # noqa: E402
 
 # Stems whose skip is decided by a `close_predicates.py` predicate; a skip with no stored predicate is invalid.
 GATED = frozenset(close_predicates.PREDICATES)
+
+# The phases the owner may switch off, by the word `/session_end --no-<word>` carries: each protects neither what
+# lands nor what the next session or the ladder reads, except the audit, which the owner alone may drop for a close. A half names the worklog sweep's completion half alone.
+OWNER_SWITCHES = {
+    "audit": ("session_audit",),
+    "autolearn": ("autolearn",),
+    "sync": ("sync_subsystems",),
+    "roadmap": ("roadmap_atlas", "update_roadmap"),
+    "prune": ("harness_prune",),
+    "worklog-completion": (),
+    "reindex": ("reindex_search",),
+}
+# The phases with no switch, and why: skipping one lands unreviewed or unverified work, or loses what the next
+# session or the ladder reads. Each still runs only when its predicate finds work.
+ALWAYS_RUN = {
+    "digest": "the digest always runs: the audit, autolearn and the recap read it",
+    "ratings": "the dispatch ratings always run: the ladder reads them",
+    "gate": "the regression gate always runs where its predicate says one is owed: it keeps unverified work from landing",
+    "worklog": "the worklog add-sweep always runs: it keeps a deferral the next session must find; "
+               "--no-worklog-completion skips only the completion half",
+    "commit": "commit, push and the state file always run: a close that skips them loses the session's work "
+              "for the next session",
+}
 
 # Anchored at a path boundary so a fragment embedded in prose or a doc path cannot match, and
 # phase_observations() skips any value that names a nested checkout — a peer checkout under
@@ -371,7 +399,7 @@ def current_predicates(stems, repo, sid, transcript):
 def stale_skips(receipts, stems, repo, sid, transcript):
     """The stems whose false-predicate skip no longer holds: the predicate is now true or null, or unreadable."""
     rechecked = sorted(stem for stem in stems if stem in GATED and isinstance(receipts.get(stem), dict)
-                       and receipts[stem].get('status') == 'skipped'
+                       and receipts[stem].get('status') == 'skipped' and not receipts[stem].get('owner')
                        and isinstance(receipts[stem].get('predicate'), dict)
                        and receipts[stem]['predicate'].get('value') is False)
     if not rechecked:
@@ -595,7 +623,8 @@ def render(path, sid, receipts=None, stage='precommit', repo=None):
             elif status == 'skipped' and stem in stale:
                 status = 'stale-skip'
         elif status == 'skipped' and mandatory and not (
-                stem == 'commit_push' and repo and unpublished_peer_sessions(repo, path)):
+                stem == 'commit_push' and repo and unpublished_peer_sessions(repo, path)
+                or isinstance(receipt, dict) and receipt.get('owner')):
             status = 'invalid-skip'
         # A commit receipt is complete only when the push landed; an unreadable count is not a push.
         if stem == 'commit_push' and status == 'completed' and repo and unpushed_commits(repo) != 0:
@@ -609,6 +638,108 @@ def render(path, sid, receipts=None, stage='precommit', repo=None):
             missing.append(label.strip())
             resume_label = resume_label or label
     return missing, resume_label
+
+
+def size_readout(repo, directory=None):
+    """One line per size past its recorded baseline (`load_census.over_baseline`): a readout the close report
+    prints, never a phase or a failure. An unreadable census reads unknown and names why. With `directory`, rows
+    past their baseline are also written to `sizes.json` there, the file `/session_audit --hot-set` reads."""
+    try:
+        import load_census
+        from pathlib import Path
+        report = load_census.build_report(Path(repo) / '.claude', profile_hooks_flag=False,
+                                          need_budget_hooks=True)
+        rows = load_census.over_baseline(report)
+    except Exception as error:  # noqa: BLE001 - a readout never fails the close
+        return ['sizes past their recorded baseline: unknown (%s)' % error]
+    lines = ['sizes past their recorded baseline: %d' % len(rows)]
+    if directory:
+        sizes = os.path.join(directory, 'sizes.json')
+        if rows:
+            os.makedirs(directory, exist_ok=True)
+            _write_receipt(sizes, {'rows': rows})
+        elif os.path.exists(sizes):
+            os.remove(sizes)
+    for row in rows:
+        files = ', '.join(row.get('files') or [])
+        if row.get('error'):
+            lines.append('  - %s: %s' % (row['budget'], row['error']))
+        else:
+            lines.append('  - %s: %s B, baseline %s B (+%s)%s' % (row['budget'], row['measured'], row['baseline'],
+                                                                 row['delta'], ' — ' + files if files else ''))
+    return lines
+
+
+def _owner_turn_holding(transcript, quote):
+    """The id of the last owner turn of `transcript` whose text holds `quote`, or None."""
+    import task_record
+    turns = task_record._owner_turns(transcript)
+    holders = task_record._condition_holders(turns or [], 'request', quote)
+    return holders[-1] if holders else None
+
+
+def plan_close(path, sid, repo, directory, switches, quote):
+    """(exit code, lines) for `--plan`: refuse every bad switch at once and record nothing, else evaluate every gated
+    predicate, write `plan.json`, record each false-predicate and owner skip, and list what runs."""
+    from _prompt_provenance import in_delegate
+    problems = []
+    for word in switches:
+        if word in ALWAYS_RUN:
+            problems.append('--no-%s: %s' % (word, ALWAYS_RUN[word]))
+        elif word not in OWNER_SWITCHES:
+            problems.append('--no-%s: no such switch' % word)
+    message_id = None
+    if any(word in OWNER_SWITCHES for word in switches):
+        if in_delegate({}, os.environ):
+            problems.append('a delegate cannot switch a phase off: only the owner does')
+        elif not (quote or '').strip():
+            problems.append('an owner switch needs --quote with the owner\'s words that asked for it')
+        else:
+            message_id = _owner_turn_holding(path, quote.strip())
+            if message_id is None:
+                problems.append('no owner turn of this session holds the --quote text')
+    if problems:
+        return 2, (['REFUSED plan: ' + problem for problem in problems]
+                   + ['accepts: --plan [--no <%s> ...] --quote "<the owner\'s words>"' % '|'.join(OWNER_SWITCHES),
+                      'example: session_end_check.py --session <id> --plan --no reindex --quote "skip the reindex"'])
+    predicates = current_predicates(sorted(GATED), repo, sid, path)
+    owned = {stem for word in switches for stem in OWNER_SWITCHES[word]}
+    owner = {'quote': quote.strip(), 'message_id': message_id} if switches else None
+    plan = {}
+    for _, stem, _ in PHASES:
+        row = {'predicate': (predicates or {}).get(stem)} if stem in GATED else {}
+        value = (row.get('predicate') or {}).get('value') if stem in GATED else True
+        row['action'] = 'owner-skip' if stem in owned else ('skip' if value is False else 'run')
+        if stem == 'worklog':
+            basis = (row.get('predicate') or {}).get('basis') or {}
+            row['halves'] = {'add': 'skip' if basis.get('add') is False else 'run',
+                             'completion': 'owner-skip' if 'worklog-completion' in switches
+                             else ('skip' if basis.get('completion') is False else 'run')}
+        plan[stem] = row
+    if owner:
+        plan['owner'] = owner
+    os.makedirs(directory, exist_ok=True)
+    _write_receipt(os.path.join(directory, 'predicates.json'), predicates or {})
+    plan_path = os.path.join(directory, 'plan.json')
+    _write_receipt(plan_path, plan)
+    existing = load_receipts(directory, sid)
+    lines = ['plan: ' + plan_path]
+    for label, stem, _ in PHASES:
+        row = plan[stem]
+        if row['action'] == 'run':
+            lines.append('  run %s (%s)%s' % (label, stem, ' halves %s' % json.dumps(row['halves']) if 'halves' in row else ''))
+            continue
+        if (existing.get(stem) or {}).get('status') in ('completed', 'blocked'):
+            lines.append('  kept %s (%s): an earlier attempt already recorded it %s' % (label, stem, existing[stem]['status']))
+            continue
+        reason = ('owner skip: ' + owner['quote']) if row['action'] == 'owner-skip' else \
+            str((row.get('predicate') or {}).get('predicate') or 'predicate false')
+        receipt = make_receipt(sid, stem, 'skipped', [plan_path], [], reason, predicate=row.get('predicate'))
+        if row['action'] == 'owner-skip':
+            receipt['owner'] = owner
+        _write_receipt(os.path.join(directory, stem + '.json'), receipt)
+        lines.append('  %s %s (%s): %s' % (row['action'], label, stem, reason))
+    return 0, lines
 
 
 def _write_receipt(target, receipt):
@@ -642,6 +773,11 @@ def main():
                     help='gated phases: the close_predicates.py output naming this stem; required to skip one')
     ap.add_argument('--current-inputs', metavar='PHASE',
                     help='retired: use review_ledger.py uncovered (session_end.md Phase 1)')
+    ap.add_argument('--plan', action='store_true',
+                    help='evaluate every gated predicate, record each skip, and list the phases that run')
+    ap.add_argument('--no', action='append', default=[], metavar='SWITCH', dest='switches',
+                    help='with --plan: a phase the owner switched off (%s)' % ', '.join(OWNER_SWITCHES))
+    ap.add_argument('--quote', help="with --no: the owner's words that asked for the switch")
     a = ap.parse_args()
 
     if a.current_inputs:
@@ -658,6 +794,13 @@ def main():
         print('REFUSED: --transcript requires matching exact session identity when supplied or recording.')
         return 2
     directory = a.receipts or os.path.join(a.repo, '.claude', 'scratch', 'session_end', sid)
+    if a.plan:
+        try:
+            rc, lines = plan_close(path, sid, a.repo, directory, a.switches, a.quote)
+        except (OSError, ValueError) as error:
+            rc, lines = 2, ['REFUSED plan: ' + str(error)]
+        print('\n'.join(lines))
+        return rc
     receipts = load_receipts(directory, sid)
     if a.refresh:
         try:
@@ -702,6 +845,7 @@ def main():
         changed, why = artifact_changes(a.repo, sid, path)
         print()
         print('\n'.join(shared_artifact_lines(a.repo, changed, why)))
+        print('\n'.join(size_readout(a.repo, directory)))
         print('\n'.join(worklog_session_lines(sid, a.repo)))
 
     print()

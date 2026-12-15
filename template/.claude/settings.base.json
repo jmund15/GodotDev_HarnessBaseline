@@ -182,7 +182,7 @@
         "hooks": [
           {
             "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/amend_delivery.py\"",
-            "timeout": 10,
+            "timeout": 600,
             "type": "command"
           }
         ],
@@ -282,7 +282,7 @@
         "hooks": [
           {
             "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/amend_delivery.py\"",
-            "timeout": 10,
+            "timeout": 600,
             "type": "command"
           }
         ]
@@ -293,7 +293,7 @@
         "hooks": [
           {
             "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/amend_delivery.py\"",
-            "timeout": 10,
+            "timeout": 600,
             "type": "command"
           }
         ]

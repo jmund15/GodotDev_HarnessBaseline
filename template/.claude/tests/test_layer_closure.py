@@ -138,6 +138,10 @@ def main():
     check("row_dependencies returns the path a fenced doc block cites", got == [fenced], got)
     got = dependencies({}, {row: "pure"}, row)
     check("row_dependencies is empty for a row with no file", got == [], got)
+    for marker in ("project", "universal"):
+        got = dependencies({row: "import helper\n", helper: "x = 1\n"}, {helper: "pure", row: marker}, row)
+        check(f"row_dependencies scans a row whose lock layer is `{marker}` (never shipped, not in the layer order) "
+              "and returns what it cites", got == [helper], got)
     width = ".claude/skills/orchestration/reference/review_width.md"
     fixture_copy = ".claude/tests/fixtures/evidence/r1/tree/" + width
     got = dependencies({doc_row: "See `orchestration` `reference/review_width.md` §Coverage.\n",

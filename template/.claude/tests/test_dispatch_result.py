@@ -501,6 +501,20 @@ _changed = consume(plant_consume("changed",'result\nchangedPaths: ["inside.txt",
 case("a returned changedPaths entry outside writeSet is flagged outside-writeSet",
      lambda: _changed[0] == 0 and any("outside.txt" in l and "outside-writeSet" in l for l in _changed[1].splitlines()))
 
+# A commitMessage line past line 30 of the report still surfaces: consume reads the whole report.
+os.makedirs(os.path.join(QUIET_ROOT, "msg"), exist_ok=True)
+with open(os.path.join(QUIET_ROOT, "msg", "commit.msg.txt"), "w", encoding="utf-8", newline="\n") as fh:
+    fh.write("feat(x): a message\n")
+_cm_body = "result\n" + "".join("filler %d\n" % i for i in range(40))
+_cm_found = consume(plant_consume("commitmsg", _cm_body + 'changedPaths: ["inside.txt"]\ncommitMessage: msg/commit.msg.txt\n',
+                                  {"check": [PY_OK], "writeSet": ["inside.txt"]})[0], "w1", "--root", QUIET_ROOT)
+_cm_missing = consume(plant_consume("commitmiss", _cm_body + 'changedPaths: ["inside.txt"]\ncommitMessage: msg/absent.msg.txt\n',
+                                    {"check": [PY_OK], "writeSet": ["inside.txt"]})[0], "w1", "--root", QUIET_ROOT)
+case("consume prints COMMIT_MESSAGE for a commitMessage line past line 30 of the report",
+     lambda: _cm_found[0] == 0 and "COMMIT_MESSAGE msg/commit.msg.txt" in _cm_found[1].splitlines())
+case("consume marks a named commit-message file that does not exist as missing",
+     lambda: "COMMIT_MESSAGE msg/absent.msg.txt missing" in _cm_missing[1].splitlines())
+
 _running = consume(plant_consume("running", "done\n", {"check": [PY_OK]}, status="running")[0], "w1")
 _stopped = consume(plant_consume("stopped", "done\n", {"check": [PY_OK]}, status="stopped")[0], "w1")
 case("a workflow run the host stopped is terminal, so its deliverable is consumed (not refused as not terminal)",

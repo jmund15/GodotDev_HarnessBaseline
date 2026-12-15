@@ -6,9 +6,9 @@ only a ledger note), verifies a --reason class when one is named, and refuses a 
 shared infra anywhere in the tree, and a kill it cannot record. Whether the owner ordered the stop is the
 auto-mode classifier's to judge, so no case here reads a stop verb, a keep word, a name or a transcript.
 
-The process table and the kill are planted, except case 20: it starts two short-lived children of
-its own (a dead-tagged launcher and its seat), runs the real `leftovers` listing over exactly
-those rows, and checks that both still run. Nothing here stops a process it did not start.
+The process table and the kill are planted, except where the OS read is the subject (13c, 14, 20). Those decide
+only on processes this proof starts, so other work on the machine changes no verdict.
+Nothing here stops a process it did not start.
 Run: python3 .claude/tests/test_reap.py
 """
 import atexit, io, json, os, re, shutil, subprocess, sys, tempfile, time, types
@@ -166,6 +166,7 @@ real = reap.process_table
 snapshot = real()
 rows = {p: snapshot[p] for p in wanted if p in snapshot}
 reap.process_table = lambda: dict(rows)
+reap.ps_text = lambda: "PID PPID WINPID\n"
 reap.PROJECTS_ROOT = Path(projects)
 reap.LEDGER = Path(ledger)
 out = io.StringIO()
@@ -186,8 +187,8 @@ def leftovers_stops_nothing():
     """Start a dead-tagged live launcher and its seat, run `reap.py leftovers` over exactly those
     two rows, and report whether both still run and the listing named both.
 
-    The children expire on their own (`sleep 40`); nothing here stops one. The harness spawns them
-    with `detach_options` so they get a hidden console."""
+    Each child waits on its stdin, so it lives exactly as long as this case holds the pipe; nothing here stops one.
+    The harness spawns them with `detach_options` so they get a hidden console."""
     sys.path.insert(0, str(HERE.parent / "hooks"))
     from _bounded_run import detach_options  # noqa: E402
 
@@ -200,31 +201,28 @@ def leftovers_stops_nothing():
         (projects / "C--x-{{PROJECT_NAME}}" / (name + ".jsonl")).write_text("{}\n", encoding="utf-8")
     script = td / "proof_sidecar.sh"
     # Absolute path: a launcher spawned outside Git Bash (the land runner's pwsh) has no /usr/bin on PATH.
-    script.write_text("/usr/bin/sleep 40\n", encoding="utf-8", newline="\n")
+    script.write_text("read -r _\n", encoding="utf-8", newline="\n")
     # The test session's own tags (this proof may run under a sidecar) would make it a launcher of
     # some other launch; only the two tags this case sets belong in these children.
     base = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "SIDECAR", "REAP_"))}
-    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    quiet = {"stdin": subprocess.PIPE, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     launcher = subprocess.Popen([reap.git_bash() or "bash", str(script)], **quiet,
                                 **detach_options({**base, "CLAUDE_CODE_SESSION_ID": dead,
                                                   "SIDECAR_LAUNCH_ID": launch}))
-    seat = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(40)"], **quiet,
+    seat = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], **quiet,
                             **detach_options({**base, "SIDECAR_PARENT_SESSION_ID": dead,
                                               "SIDECAR_LAUNCH_ID": launch}))
     pids = (launcher.pid, seat.pid)
-    # The CIM snapshot must see both before the listing runs; otherwise the case proves nothing.
-    deadline = time.time() + 15
-    table = {}
-    while time.time() < deadline:
-        table = REAL_PROCESS_TABLE()
-        if all(p in table for p in pids):
-            break
-        time.sleep(0.5)
     probe = td / "probe.py"
     probe.write_text(LEFTOVERS_PROBE, encoding="utf-8", newline="\n")
-    run = subprocess.run([sys.executable, str(probe), str(HERE.parent / "tools"), str(projects),
-                          str(td / "ledger.jsonl"), sid, "%d,%d" % pids],
-                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    try:
+        run = subprocess.run([sys.executable, str(probe), str(HERE.parent / "tools"), str(projects),
+                              str(td / "ledger.jsonl"), sid, "%d,%d" % pids],
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    finally:
+        for child in (launcher, seat):
+            child.stdin.close()
+            child.wait()
     try:
         data = json.loads(run.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -747,29 +745,32 @@ def main():
        len(planted) == 2, f"got {planted!r}")
 
     # 13c. the Windows table reads the Win32 snapshot first: a PowerShell CIM call costs 1 s or more, and every
-    #      launch and kill check reads the table. The live table must hold this very process, with its parent and
-    #      its command line, and spawn no CIM call.
+    #      launch and kill check reads the table. The walk is the OS's, so it is read live, and decided only on
+    #      processes known to be running: this one, children it holds open (the newest, so the walk reached the
+    #      end) and System (pid 4, which no user can open, so an unopenable process is still listed). A comparison
+    #      with a CIM listing failed on a busy machine.
     if sys.platform == "win32":
+        kids = [subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()", "reap-walk-%d" % i],
+                                 stdin=subprocess.PIPE) for i in range(3)]
         spawned = []
-        before = reap._cim_table()
         reap.subprocess.run = lambda *a, **k: spawned.append(a) or real_run(*a, **k)
-        t0 = time.time()
         try:
             live = REAL_PROCESS_TABLE()
         finally:
             reap.subprocess.run = real_run
-        after = reap._cim_table()
+            for kid in kids:
+                kid.stdin.close()
+                kid.wait()
         me = live.get(os.getpid(), {})
         ck("on Windows the process table reads the Win32 snapshot: this process, its parent and its command line",
            not spawned and me.get("ppid") == os.getppid() and os.path.basename(sys.argv[0]) in me.get("cmd", "")
            and me.get("start") and me.get("cpu") is not None,
            f"spawned {spawned!r}, row {me!r}")
-        # Every process CIM lists before and after the snapshot, under the same name, lived across it. A count
-        # comparison failed under a main check's process churn.
-        stable = {pid for pid, row in before.items() if after.get(pid, {}).get("name") == row["name"]}
-        missing = sorted(stable - set(live))
-        ck("the Win32 snapshot lists every process CIM lists both before and after it",
-           stable and not missing, f"{len(stable)} stable, missing {missing[:10]}")
+        rows = [live.get(kid.pid, {}) for kid in kids]
+        ck("the Win32 snapshot lists System and every child this case holds open, with its parent and command line",
+           4 in live and all(r.get("ppid") == os.getpid() and "reap-walk-%d" % i in r.get("cmd", "")
+                             for i, r in enumerate(rows)),
+           f"pid 4 listed {4 in live}, children {rows!r}")
 
     # 14. a native Windows process (Godot, python, dotnet) is invisible to MSYS /proc, so an orphan whose
     #     launcher died was unprovable and unreapable. Its environment block is read from its own PEB. This

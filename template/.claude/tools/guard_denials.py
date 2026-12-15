@@ -3,9 +3,10 @@
 Usage: python3 .claude/tools/guard_denials.py --roots DIR [DIR ...] [--cache FILE] [--days N] [--hooks DIR]
 
 A hook line is `hook <name> <tool> denials=N sessions=N repeat=N identical=N` for the denials of the last N days
-(every day without `--days`). The hook is the module that owns the deny text: `emitted_signatures` reads the
-deny strings out of the hooks' own source (`--hooks DIR`, this checkout's by default), so a reworded deny is
-followed with no table to keep. A denial in an older wording than that checkout's counts as `unattributed`.
+(every day without `--days`; a row with no readable day lies outside any window). The hook is the module that owns
+the deny text: `emitted_signatures` reads the deny strings out of the hooks' own source (`--hooks DIR`, this
+checkout's by default), so a reworded deny is followed with no table to keep. A denial in an older wording than
+that checkout's counts as `unattributed` unless `LEGACY_WORDINGS` names the earlier wording.
 `repeat` counts a hook's denials after its first in the same session; `identical` counts those whose call
 (tool and input) was already denied earlier in that session.
 """
@@ -44,18 +45,21 @@ SIGNATURES = [
     # 'gave no verdict (timed out)' / '(the response ended ...)' is a transient check failure, not a denial.
     ('classifier-no-verdict', re.compile(r'auto mode classifier gave no verdict for \w+: ')),
 ]
-CLIENT_CATEGORIES = ('classifier-denied', 'classifier-no-verdict')
+CLIENT_CATEGORIES = ('classifier-denied', 'classifier-no-verdict', 'sleep-wait')
 
 # What a hook's denial looks like in a transcript: `PreToolUse:Bash hook error: [<command>]: <deny text>`.
-HOOK_HEADER = re.compile(r'^\w+:\w+ hook error: (?:\[([^\]]*)\]: )?')
-_DENY_WORD = re.compile(r'\b(?:BLOCKED|DENIED|Blocked|denied)\b')
+HOOK_HEADER = re.compile(r'^\w+:[\w-]+ hook error: (?:\[([^\]]*)\]: )?')
+_DENY_WORD = re.compile(r'\b(?:blocked|denied|deny|refused|refuse|refuses|refusal|armed|rejected)\b', re.I)
 _HOLE = re.compile(r'%[-#0-9.]*[sdrfx]|\{[^{}]*\}')
 # A dispatcher runs many guards, so its name in a header attributes nothing.
 DISPATCHERS = frozenset(('pre_bash', 'pre_bash_dispatch', 'pre_edit_dispatch', 'post_edit_dispatch',
                          'pre_read_dispatch', 'post_read_dispatch', 'pre_workflow_dispatch', 'prompt_dispatch'))
-CACHE_VERSION = 2
+CACHE_VERSION = 4
 MIN_LITERAL = 14  # literal characters an opening needs before it can name a hook
 OPENING_LITERAL = 30  # literal characters an opening keeps at most, past the deny word
+# A hole right after the deny word needs more literal text before the wildcard stops, or a shared citation such as
+# "(CLAUDE.core.md §Shell Discipline" identifies every guard's refusal.
+OPENING_LITERAL_WITH_LEADING_HOLE = 48
 
 
 def default_roots():
@@ -111,22 +115,27 @@ def utc_day(timestamp):
 def _pattern(text):
     """(literal length, regex source) for a deny string's opening: its literal text escaped, each `%s` or `{x}`
     hole a short wildcard. The opening ends at the deny word, or at its OPENING_LITERAL-th literal character when
-    that comes later, so a reworded tail still matches. None when the opening holds too little literal text."""
+    that comes later, so a reworded tail still matches. A hole that follows the deny word keeps a longer literal
+    opening, so the wildcard does not leave a shared citation as the only text a match needs. None when the opening
+    holds too little literal text."""
     head = text.lstrip().split('\n', 1)[0][:120]
     word = _DENY_WORD.search(head)
-    cut, literal, last, parts = word.end() if word else len(head), 0, 0, []
-    for hole in _HOLE.finditer(head):
-        if hole.start() >= cut and literal + (hole.start() - last) >= OPENING_LITERAL:
+    cut = word.end() if word else len(head)
+    holes = list(_HOLE.finditer(head))
+    target = OPENING_LITERAL_WITH_LEADING_HOLE if holes and word and holes[0].start() >= cut else OPENING_LITERAL
+    literal, last, parts = 0, 0, []
+    for hole in holes:
+        if hole.start() >= cut and literal + (hole.start() - last) >= target:
             break
         parts.append(re.escape(head[last:hole.start()]))
         parts.append('.{0,2000}?')
         literal += hole.start() - last
         last = hole.end()
         cut = max(cut, last)
-    room = max(cut - last, OPENING_LITERAL - literal)
+    room = max(cut - last, target - literal)
     parts.append(re.escape(head[last:last + room]))
     literal += len(head[last:last + room])
-    if literal < MIN_LITERAL or not re.match(r'[A-Za-z\[`]', head):
+    if literal < MIN_LITERAL or not (re.match(r'[A-Za-z\[`/]', head) or _HOLE.match(head)):
         return None
     return literal, ''.join(parts)
 
@@ -169,21 +178,50 @@ def _read_signatures(folder, names):
                 built = _pattern(text)
                 if built:
                     owners.setdefault(built, set()).add(name[:-3])
+    def specificity(row):
+        literal, pattern, _who = row
+        return (-len(pattern.pattern.split('.{0,2000}?', 1)[0]), -literal)
     return sorted(((literal, re.compile(pattern, re.DOTALL), sorted(who))
-                   for (literal, pattern), who in owners.items()), key=lambda row: -row[0])
+                   for (literal, pattern), who in owners.items()), key=specificity)
+
+
+# Deny wordings older than the hooks' current source: the lookback window spans a rewording, and a cached or old
+# transcript still carries the earlier text. Tried after the source-derived signatures and before a header's script.
+LEGACY_WORDINGS = (
+    (re.compile(r'^Wide test run refused\b'), 'wide_test_guard'),
+    (re.compile(r'\brefused at launch\b'), 'sidecar_dispatch_context'),
+    (re.compile(r'^Sidecar launch outside the tier\b'), 'sidecar_dispatch_context'),
+    (re.compile(r'^Launch with literal -R and -l values\b'), 'sidecar_dispatch_context'),
+    (re.compile(r'^capacity admission refused\b'), 'sidecar_dispatch_context'),
+    (re.compile(r'\bis a floor guard and failed \(exit \d+\)'), 'pre_bash_dispatch'),
+    (re.compile(r'^BLOCKED wait: this caller'), 'foreground_wait_guard'),
+    (re.compile(r'The provider guard failed while checking'), 'pre_workflow_dispatch'),
+    (re.compile(r'^(?:args\.jobsFile|argsFile)\b'), 'pre_workflow_dispatch'),
+    (re.compile(r'^invalid tool profile:'), 'workflow_provider_guard'),
+    (re.compile(r'^\[file-size-block\]'), 'file_size_preblock'),
+    (re.compile(r'^\[bash-fidelity\]'), 'bash_backslash_fidelity'),
+    (re.compile(r'^\[model-name-guard\]'), 'model_name_guard'),
+    (re.compile(r'\btells its delegate to dispatch\b'), 'subagent_dispatch_guard'),
+    (re.compile(r"can't open file"), 'carrier-missing'),
+)
 
 
 def attribute(text, signatures):
-    """The hook a hook-error result belongs to, or None when `text` is no hook error: the owner of the longest
-    deny opening it starts with (owners joined by `+` when modules share one), else the script its own header
-    names when that is no dispatcher, else `unattributed`."""
+    """The hook a denial result belongs to, or None when `text` is no hook error: the owner of the most specific
+    deny opening it starts with (its literal prefix before any hole, then its literal count; owners joined by `+`
+    when modules share one), then a `LEGACY_WORDINGS` owner. A result with no hook-error header is attributed by
+    those alone; a hook-error header with no match falls back to the script its header names when that is no
+    dispatcher, else `unattributed`."""
     header = HOOK_HEADER.match(text)
-    if not header:
-        return None
-    body = text[header.end():]
+    body = text[header.end():] if header else text.lstrip()
     for _literal, pattern, who in signatures:
         if pattern.match(body):
             return '+'.join(who)
+    for pattern, who in LEGACY_WORDINGS:
+        if pattern.search(body[:SIGNATURE_WINDOW]):
+            return who
+    if not header:
+        return None
     scripts = re.findall(r'(\w+)\.py', header.group(1) or '')
     return scripts[-1] if scripts and scripts[-1] not in DISPATCHERS else 'unattributed'
 
@@ -224,7 +262,8 @@ def parse_file(path):
                     calls[key] = calls.get(key, 0) + 1
                     if item.get('is_error') is True:
                         text = flatten(item.get('content'))
-                        if HOOK_HEADER.match(text) or classify(text):
+                        if (HOOK_HEADER.match(text) or classify(text)
+                                or _DENY_WORD.search(text.lstrip()[:70])):
                             tool, fp = uses[item['tool_use_id']]
                             candidates.append({'day': day, 'session': session, 'ts': line.get('timestamp') or '',
                                                'tool': tool, 'fp': fp, 'head': text[:SIGNATURE_WINDOW]})
@@ -249,10 +288,15 @@ def window_start(days, now=None):
     return ((now or datetime.now(timezone.utc)) - timedelta(days=days - 1)).strftime('%Y-%m-%d')
 
 
+def in_window(day, since):
+    """True when `day` lies on or after a window's first day; a row with no readable day lies outside every window."""
+    return since is None or (day != 'unknown' and day >= since)
+
+
 def hook_report(rows, since=None):
     """Per (hook, tool), over the rows with a hook on or after `since`: denials, sessions, repeat, identical."""
     seen_hook, seen_call, table = set(), set(), {}
-    for row in sorted((r for r in rows if r.get('hook') and (since is None or r['day'] >= since)),
+    for row in sorted((r for r in rows if r.get('hook') and in_window(r['day'], since)),
                       key=lambda r: (r['ts'], r['session'])):
         entry = table.setdefault((row['hook'], row['tool']), {'denials': 0, 'sessions': set(), 'repeat': 0, 'identical': 0})
         entry['denials'] += 1
@@ -361,13 +405,13 @@ def main():
     found = scan(args.roots or default_roots(), cache_path=args.cache, hooks_dir=args.hooks)
     counts = {cat: 0 for cat, _ in SIGNATURES}
     for row in found['denials']:
-        if since is None or row['day'] >= since:
+        if in_window(row['day'], since):
             counts[row['cat']] += 1
     for cat, _ in SIGNATURES:
         print('%s %d' % (cat, counts[cat]))
     for row in hook_report(found['guards'], since):
         print('hook %(hook)s %(tool)s denials=%(denials)d sessions=%(sessions)d repeat=%(repeat)d identical=%(identical)d' % row)
-    print('calls %d' % sum(n for key, n in found['calls'].items() if since is None or key.split('|', 1)[0] >= since))
+    print('calls %d' % sum(n for key, n in found['calls'].items() if in_window(key.split('|', 1)[0], since)))
     print(json.dumps(found['coverage']))
 
 

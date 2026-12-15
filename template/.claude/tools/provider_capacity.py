@@ -530,10 +530,10 @@ def live_reading(spec, transport, cfg, runner=None):
 def routing_view(reading):
     """Reduce a normalized reading to its routing band and the window rows behind it, or None.
 
-    One reduction over two fetchers: `provider_bands.probe` reads live-first capacity and
-    `budget_posture.provider_band` reads the cache only, under the prompt hook's deadline. Both
-    then ask the same question — which band routes, and which window's pace that band came from —
-    so the rule lives here, beside the reading shape it reads.
+    One reduction over capacity readings: `provider_bands.probe` reads live-first capacity and the
+    CLI's plan view reads it through this same reduction. Both ask the same question — which band
+    routes, and which window's pace that band came from — so the rule lives here, beside the
+    reading shape it reads.
 
     Returns {"band", "binding", "routing"}: `binding` is the window that will actually stop work,
     `routing` the one whose band a routing comparison may weigh. A window the reading does not

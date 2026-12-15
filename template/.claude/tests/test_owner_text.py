@@ -95,6 +95,18 @@ FIXTURE = [
     # Appended last so the transcript-order cases above keep their line numbers.
     ("cross-session message",
      user('<cross-session-message from="peer">the owner said "%s"</cross-session-message>' % OWNER_WORDS, "u18")),
+    # Block form of the same mid-turn row, shaped on a captured live one: `prompt` is a list, with or without a
+    # pasted image beside the text.
+    ("queued_prompt (mid-turn)",
+     {"type": "attachment", "uuid": "u19",
+      "attachment": {"type": "queued_command", "commandMode": "prompt", "origin": {"kind": "human"},
+                     "prompt": [{"type": "text", "text": "keep the archive for retired models"}]}}),
+    ("queued_prompt (mid-turn)",
+     {"type": "attachment", "uuid": "u20",
+      "attachment": {"type": "queued_command", "commandMode": "prompt", "origin": {"kind": "human"},
+                     "prompt": [{"type": "image", "source": {"type": "base64", "data": "AA=="}},
+                                {"type": "text", "text": "this panel is clipped"},
+                                {"type": "text", "text": "and so is that one"}]}}),
     # Rows cut from the captured live transcript, in transcript order. The latest turn-starting row is the
     # command with args; the rows after it (its meta companion, two summaries, an empty-args /compact) start none.
     ("prompt", LIVE["owner_prompt"]),
@@ -151,12 +163,18 @@ def main():
         "u06": "prompt", "u07": "prompt", "u08": "command", "u09": "command", "u10": None,
         "u11": "answer", "u12": "tool_result", "u13": "prompt", "u14": "prompt", "u15": "prompt",
         "u17": "queued_prompt", "u18": "prompt",
+        "u19": "queued_prompt", "u20": "queued_prompt",
         LIVE["owner_prompt"]["uuid"]: "prompt", LIVE["ask_user_question_call"]["uuid"]: None,
         LIVE["answer_via_toolUseResult"]["uuid"]: "answer", LIVE["command_with_args"]["uuid"]: "command",
         LIVE["meta_arguments_companion"]["uuid"]: "meta_arguments",
         LIVE["compact_summary"]["uuid"]: "compact_summary",
         LIVE["compact_summary_session_id_variant"]["uuid"]: "compact_summary",
         LIVE["empty_args_command"]["uuid"]: "command"}))
+    cases.append(("a block-form queued prompt is its text blocks, one per line, without the image",
+                  (getattr(r["u20"], "text", None)) == "this panel is clipped\nand so is that one"))
+    image_only = {"type": "attachment", "uuid": "u91", "attachment": {
+        "type": "queued_command", "prompt": [{"type": "image", "source": {}}]}}
+    cases.append(("a queued image with no text is no owner row", ot.classify(image_only, 91) is None))
     cases.append(("index is the 1-based transcript line", [row.index for row in rows if row] ==
                   [i + 1 for i, row in enumerate(rows) if row]))
     cases.append(("meta and sidechain flags", r["u02"].meta and r["u03"].meta and r["u04"].sidechain
@@ -229,6 +247,9 @@ def main():
         if not label or label not in expected:
             continue
         s_cell, q_cell, t_cell = expected[label]
+        if row is None:
+            cases.append(("%s classifies [%s]" % (label, entry["uuid"]), False))
+            continue
         name = "%s [%s]" % (label, entry["uuid"])
         got = digest.get(row.index)
         s_ok = {"drop": got is None,
@@ -254,6 +275,7 @@ def main():
             return any(needle in text for text in quotes)
         cases.append(("an owner prompt is quotable", quoted("Ship the owner text parser.")))
         cases.append(("a mid-turn queued prompt is quotable", quoted("stop the two hung codex shells")))
+        cases.append(("a block-form mid-turn prompt is quotable", quoted("keep the archive for retired models")))
         cases.append(("an injection-prefixed prompt is quotable", quoted("Please keep going with the plan.")))
         cases.append(("a cross-session message quoting the owner's words does not lift",
                       not quoted(OWNER_WORDS)))

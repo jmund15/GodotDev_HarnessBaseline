@@ -49,14 +49,14 @@ def git(*args):
 
 
 def case1():
-    label = "1 hot_set_review carries no exception-form basis.error"
+    label = "1 the close's size readout reads the census without an error"
     try:
-        import close_predicates
-        out = close_predicates.evaluate(["hot_set_review"], close_predicates.Ctx(ROOT))
-        error = str((out["hot_set_review"].get("basis") or {}).get("error") or "")
+        import session_end_check
+        lines = session_end_check.size_readout(str(ROOT))
+        error = lines[0] if lines and "unknown" in lines[0] else ""
     except Exception as exc:  # noqa: BLE001
         error = f"{type(exc).__name__}: {exc}"
-    check(label, not re.match(r"^\w+(Error|Exception): ", error), error)
+    check(label, not error, error)
 
 
 def case2():

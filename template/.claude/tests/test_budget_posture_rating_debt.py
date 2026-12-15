@@ -17,9 +17,6 @@ import time
 
 # The hook's plan-usage sampler writes here, never to the real ~/.claude/usage_samples.jsonl.
 os.environ["HARNESS_USAGE_SAMPLES"] = os.path.join(tempfile.mkdtemp(prefix="bprd_samples_"), "samples.jsonl")
-# A cold capacity cache must not start a live probe from a proof (budget_posture.start_warm).
-os.environ["HARNESS_CAPACITY_WARM"] = "0"
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOKS = os.path.join(HERE, "..", "hooks")
 HOOK = os.path.join(HOOKS, "budget_posture.py")
@@ -56,7 +53,8 @@ def main():
     tmp = tempfile.mkdtemp(prefix="bprdtmp_")
     base_env = dict(os.environ, HARNESS_HOOK_STATE_DIR=state, TMP=tmp, TEMP=tmp, TMPDIR=tmp,
                     PYTHONIOENCODING="utf-8")
-    base_env.pop("CLAUDE_CODE_ENTRYPOINT", None)
+    for key in ("CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_TRANSPORT", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR"):
+        base_env.pop(key, None)
     write_capture(tmp, SID)
     cases = []
 

@@ -1168,11 +1168,18 @@ class LiteralValues:
       and knows nothing at all when it holds `eval`, `source` or `.`;
     - every point where the values become unknown (`_unknown`) keeps the names any path may have exported as
       unprovable, so a later git call reads them as unknown, never as absent.
+    A `gone` list answers "where does this command run" for a reader that is no loss floor: a `cd` to a directory
+    that exists is taken after an unmodeled command or a substitution body too, unless a command of the call names
+    that directory or a parent of it as removed or moved away (the write grammar, `_shell_writes`). The walk appends
+    each such directory to the list, and a caller walking a body of the call passes the same list on. A script that
+    removes a directory unnamed goes unseen, so a floor never passes one. A missing target stays as strict.
     `known` seeds values the caller already holds (a launcher's scoped environment), ahead of this process's
     environment. `PWD` starts at `cwd`; when
     that is unknown it is absent, and every relative `cd` or `$PWD` after it fails closed."""
 
-    def __init__(self, command, cwd=None, inherit_environment=True, known=None, call_meaning=None, crossing=()):
+    def __init__(self, command, cwd=None, inherit_environment=True, known=None, call_meaning=None, crossing=(),
+                 gone=None):
+        self._gone = gone  # None: strict. A list: the directories named as removed, None for one it cannot name
         self._crossing = frozenset(crossing or ())  # the offsets whose crossing a caller asks about (`crosses`)
         state = dict(known or {})
         state.pop(_CROSSED, None)  # a parent's history names the parent's offsets, never this text's
@@ -1258,7 +1265,7 @@ class LiteralValues:
         """`state` after a body the walk does not trust may have run: the body may have removed or replaced any path,
         the shell's own directory included, so the directory is no longer certain and a later `cd` may fail."""
         self._body_runs += 1
-        out = _forget(state, ("PWD",))
+        out = _forget(state, ("PWD",)) if self._gone is None else dict(state)
         out[_REMOVED] = True
         return out
 
@@ -1624,7 +1631,7 @@ class LiteralValues:
             merged[_CROSSED] = frozenset(crossed)
         if removed:
             merged[_REMOVED] = True
-        if body:
+        if body and self._gone is None:
             merged.pop("PWD", None)  # its body outlives the subshell on the filesystem
         return merged
 
@@ -1765,6 +1772,8 @@ class LiteralValues:
         effect = classify(node, state, self._meaning_at(state), self._text)
         if self._record:
             self._effects[node.segment.start] = effect
+        if self._gone is not None and effect.removes:
+            self._note_removed(node, state)
         outcome = self._apply(effect, state)
         return self._apply_body(node.segment, state, outcome)
 
@@ -1821,9 +1830,26 @@ class LiteralValues:
         moved["PWD"] = target
         # Existence is read when the guard runs, but an earlier command of the call may have removed the target:
         # then the cd fails and the shell stays where it was.
-        if state.get(_REMOVED):
+        if state.get(_REMOVED) and (self._gone is None or self._named_gone(target)):
             return moved, state
         return moved, (None if os.path.isdir(target) else state)  # a cd that fails leaves the directory
+
+    def _note_removed(self, node, state):
+        """Record each directory this command's own words name as removed or moved away."""
+        if _shell_writes is None:
+            return
+        readings = [literal_word(word, state) for word in node.segment.words[node.at:]]
+        _verb, targets = _shell_writes.program_writes(readings)
+        for target in targets or ():
+            if target.removed and target.subtree:  # a plain `rm` removes no directory
+                self._gone.append(None if target.path is None
+                                  else os.path.normcase(os.path.abspath(resolve_path(state.get("PWD", ""),
+                                                                                     target.path))))
+
+    def _named_gone(self, directory):
+        directory = os.path.normcase(os.path.abspath(directory))
+        return any(gone is None or directory == gone or directory.startswith(gone.rstrip("\\/") + os.sep)
+                   for gone in self._gone)
 
     def _target(self, head, operands, state):
         """The directory a `cd`/`pushd` names, or None when it is not one literal path."""
@@ -1863,7 +1889,8 @@ class LiteralValues:
             self._depth -= 1
 
 
-def literal_values(command, cwd=None, inherit_environment=True, known=None, meaning=None, crossing=()):
+def literal_values(command, cwd=None, inherit_environment=True, known=None, meaning=None, crossing=(),
+                   gone=None):
     """An order-aware view of `command`'s literal variables; `LiteralValues.at(offset)` reads them at a point.
 
     A reader proving what a call that already ran did passes `inherit_environment=False`: this process's
@@ -1871,7 +1898,7 @@ def literal_values(command, cwd=None, inherit_environment=True, known=None, mean
     `cwd` supplies them. `meaning` is the call-wide `Meaning` of the call `command` is a body of, so a body reads the
     names its parent redefines; None reads `command`'s own. `crossing` names the simple commands' offsets whose
     `crosses` a caller will ask; the walk keeps path history for those only."""
-    return LiteralValues(command, cwd, inherit_environment, known, meaning, crossing)
+    return LiteralValues(command, cwd, inherit_environment, known, meaning, crossing, gone)
 
 
 # -- what one word becomes ----------------------------------------------------------------------------------------------

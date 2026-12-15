@@ -17,6 +17,8 @@ All agents use the finding schema defined in [`orchestrator_action_protocol.md`]
 
 **Reporting Filter:** [`orchestrator_action_protocol.md`](orchestrator_action_protocol.md) §Reporting Filter owns it.
 
+Raise an owner finding as an ASK; [`orchestrator_action_protocol.md`](orchestrator_action_protocol.md) Step 4's scope rule holds the class's one definition.
+
 ---
 
 ## Agent Templates
@@ -90,7 +92,7 @@ admission: conditional
 preload: skills/architecture_philosophy/SKILL.md
 preload: skills/architecture_philosophy/reference/deletion_test.md
 
-Charter: judge plan conformance and executor design through the questions below.
+Charter: judge plan conformance and executor design and, at `/session_end`, the session against the owner's words, through the questions below.
 
 ```
 You are sa-architecture-sweep, auditing this session's DESIGNS (not line-level code quality — the sibling agents own that).
@@ -110,7 +112,10 @@ For each subject design (the orchestrator lists subjects and covered designs bel
 7. Can an author configure it from the project's authoring surface without reading code?
 8. When `{{SHORT_PLAN}}` below names a plan, does the landed file set, behaviour and test intent match that plan's Definition of Done and its pre-agreed seams, and does each seam serve its named consumers? Report a settled decision only when the landed result shows a defect, such as an unserved consumer. Report divergence from the approved plan and executor design the plan did not state, delegate `choices` included, as findings.
 
-Limit questions 5–7 to post-plan additions only when a real plan-check result supplied in context covered those questions across the planned subject. Otherwise ask them of applicable surfaces across the whole changed subject, even when `{{SHORT_PLAN}}` names a plan.
+9. When the context names the session's owner turns (the `/session_end` close review), judge the session against them as a whole, not only against a plan: for each goal, requirement and ruling in the owner's words, is it met, partial or not met, and what artifact proves it (a log path, or a command with its output; a claim with neither is a lead)? Did the process the session ran fit the work, against the sizing it stated? Did the session read past, narrow or drop anything the owner asked for?
+10. Which artifact did the session build (a script, a measurement, an extraction, an analysis) that a later session would redo? Name where it belongs as a helper or a kept result at the tool or state file that owns its subject.
+
+Questions 1–7 judge code and authored data; questions 8–10 apply to every subject, harness text included. Limit questions 5–7 to post-plan additions only when a real plan-check result supplied in context covered those questions across the planned subject. Otherwise ask them of applicable surfaces across the whole changed subject, even when `{{SHORT_PLAN}}` names a plan.
 
 Verdict each design IDEAL / ACCEPTABLE (name the trade) / SUPERIOR ALTERNATIVE EXISTS (describe the migration: target seam, files, effort S/M/L, and NOW vs when-the-next-consumer-appears — YAGNI honestly: a stated future direction counts, an imagined one does not).
 

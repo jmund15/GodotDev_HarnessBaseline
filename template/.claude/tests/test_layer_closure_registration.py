@@ -82,6 +82,10 @@ def main():
                   {H + "tool.py": "pure", base: "pure"})
     check("a CLI tool with no stdin payload handling has no finding", out == [], out)
 
+    spawn = "import subprocess\nsubprocess.run(['git'], capture_output=True, stdin=subprocess.DEVNULL)\n"
+    out = planted({H + "tool.py": spawn, base: settings()}, {H + "tool.py": "pure", base: "pure"})
+    check("a CLI tool that only names stdin to detach its child has no finding", out == [], out)
+
     out = planted({".claude/tools/t.py": HOOK, base: settings()}, {".claude/tools/t.py": "pure", base: "pure"})
     check("a non-hook script has no finding", out == [], out)
 

@@ -3269,6 +3269,62 @@ class RecordTests(RecordBase):
                             "checked": {"toolsUsed": ["Read"], "stoppedAt": "exhausted-leads"}}
                 self.assertEqual(self._sidecar(coverage), {"cq.C": expected})
 
+    # Cut from a real seat transcript (run wf_a7849ac0-4e0, an architecture sweep): one must-read diff as its Bash `cat`
+    # returned it. The blank last line is the diff's own, and the job's line count stops before it.
+    SHELL_SUBJECT = ".claude/scripts/_proof_runner/catalog.py"
+    SHELL_DIFF = (
+        ".claude/scripts/_proof_runner/catalog.py\n"
+        "diff --git a/.claude/scripts/_proof_runner/catalog.py b/.claude/scripts/_proof_runner/catalog.py\n"
+        "index d2173534e..18680dc21 100644\n"
+        "--- a/.claude/scripts/_proof_runner/catalog.py\n"
+        "+++ b/.claude/scripts/_proof_runner/catalog.py\n"
+        "@@ -611,6 +611,11 @@ class Catalog:\n"
+        "     def proofs_set(self):\n"
+        "         return set(self.proofs)\n"
+        " \n"
+        "+    def named(self, name):\n"
+        '+        """The repository paths of the proofs whose file name is `name`, excluded ones too."""\n'
+        "+        return sorted(p for p in dict.fromkeys(self.view.discover() + self.proofs + self.floor)\n"
+        "+                      if posixpath.basename(p) == name)\n"
+        "+\n"
+        " \n"
+        " def build_parser(repo_root):\n"
+        '     parser = argparse.ArgumentParser(description="Run harness proofs and stamp unchanged passing inputs.",\n'
+        "\n")
+
+    def test_a_seat_shown_a_must_read_diff_to_its_last_content_line_engages_its_file(self):
+        inputs, name = ".claude/scratch/pr1/inputs", "subject-3.diff"
+        self._write(self.SHELL_SUBJECT, "x\n")
+        self._write(inputs + "/" + name, self.SHELL_DIFF)
+        self._commit("C")
+        review_result = load_module(TOOLS / "review_result.py")
+        counted = load_module(TOOLS / "lens_briefs.py").line_count((self.repo / inputs / name).as_posix())
+        must_read = [{"path": inputs + "/" + name, "lines": counted}]
+        cd = "cd %s && " % (self.repo / inputs).as_posix()
+        head = "".join(self.SHELL_DIFF.splitlines(True)[:10])
+        for case, command, output, expected in (
+                ("cat", cd + "cat " + name, self.SHELL_DIFF, "clean"),
+                ("a chain the command parser cannot read", cd + "ls && cat " + name,
+                 name + "\n" + self.SHELL_DIFF, "clean"),
+                ("only the top of the diff", cd + "head -n 10 " + name, head, "incomplete")):
+            with self.subTest(case):
+                self.reset_ledger()
+                transcript = self.root / "seat.jsonl"
+                transcript.write_text("".join(json.dumps({"message": {"content": [block]}}) + "\n" for block in (
+                    {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": command}},
+                    {"type": "tool_result", "tool_use_id": "t1", "content": output})), encoding="utf-8")
+                reads = review_result.called_reads(transcript, self.repo, must_read)
+                coverage = {"label": "sa-seat", "mandates": ["cq.C"], "uncoveredMandates": [], "status": "completed",
+                            "valid": 0, "gaps": [], "mustReadEvidence": "observed",
+                            "mustReadSpans": review_result.must_read_spans(must_read, reads, self.repo),
+                            "checked": {"toolsUsed": ["Bash"], "stoppedAt": "exhausted-leads"}}
+                prepared = self.save({"counts": {}, "sources": [], "coverage": [coverage]}, "prepared.json")
+                result = self.record("--sidecar-result", str(prepared), "--files", self.SHELL_SUBJECT,
+                                     "--roster", str(self.roster(self.seat("sa-seat", ("cq.C",)))))
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                self.assertEqual([(r["outcome"], list(r["files"])) for r in self.rows()],
+                                 [(expected, [self.SHELL_SUBJECT])])
+
     def test_a_clipped_or_short_gap_list_engages_nothing(self):
         roster = self.roster(self.seat("seat-code-reviewer", ("cq.C", "cq.D")))
         for count, texts in ((2, ["one gap"]), (1, ["a long gap clipped by the bound …[+40 chars]"])):

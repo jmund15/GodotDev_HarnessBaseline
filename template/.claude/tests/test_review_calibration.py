@@ -109,8 +109,8 @@ def main():
             lambda: not [p for p in build(escapes=[escape()])["proposals"] if p["kind"] == "sensitivity-tag"])
 
     unrecorded = build(escapes=[escape(triage="unrecorded")])
-    guarded("triage-rule fires once for an unrecorded triage",
-            lambda: [p["kind"] for p in unrecorded["proposals"] if p["kind"] == "triage-rule"] == ["triage-rule"])
+    guarded("triage-rule: an escape with no recorded sizing fires none, since a drive's sizing is never recorded",
+            lambda: not [p for p in unrecorded["proposals"] if p["kind"] == "triage-rule"])
     recorded = escape(triage="reach=external reversibility=none design=settled grounding=verified oracle=gate size=one-context")
     guarded("triage-rule: a trailer at the top of the reach ladder fires none",
             lambda: not [p for p in build(escapes=[recorded])["proposals"] if p["kind"] == "triage-rule"])
@@ -153,9 +153,9 @@ def main():
     long_merge = [p for p in build(yield_rows=longer)["proposals"] if p["kind"] == "merge-seat"]
     guarded("merge-seat evidence names the flagged window and the reviews joined, not every row as zero",
             lambda: len(long_merge) == 1 and long_merge[0]["evidence"].startswith("the last 5 of 7 reviews carry unique 0"))
-    guarded("a null escape sha still yields a triage-rule proposal",
-            lambda: [p["kind"] for p in build(escapes=[escape(sha=None)])["proposals"] if p["kind"] == "triage-rule"]
-            == ["triage-rule"])
+    guarded("a null escape sha still builds its proposals",
+            lambda: [p["kind"] for p in build(escapes=[escape(sha=None, domain=["untagged"])])["proposals"]
+                     if p["kind"] == "sensitivity-tag"] == ["sensitivity-tag"])
     same_day = [seat("2026-09-10", "late", 1, timestamp="2026-09-10T12:00:00Z"),
                 seat("2026-09-10", "early", 1, timestamp="2026-09-10T08:00:00Z")]
     guarded("same-day rows that carry a timestamp order by it",

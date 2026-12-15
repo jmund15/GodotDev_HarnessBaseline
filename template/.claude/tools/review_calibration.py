@@ -186,19 +186,18 @@ def _triage_rules(escapes, claude):
     for row in escapes:
         text = row.get("triage")
         if text == escape_log.UNRECORDED:
-            why = "recorded triage: unrecorded"
-        else:
-            fields, _error = triage.parse_trailer("Triage: %s" % text)
-            if fields is None:
-                continue
-            try:
-                res = triage.derive(triage.planned_changes(row.get("paths") or []), triage.load_tags(claude))
-            except (OSError, ValueError):
-                continue
-            raised = triage.raises(fields, res)
-            if not raised:
-                continue
-            why = "; ".join(triage.describe(r) for r in raised)
+            continue
+        fields, _error = triage.parse_trailer("Triage: %s" % text)
+        if fields is None:
+            continue
+        try:
+            res = triage.derive(triage.planned_changes(row.get("paths") or []), triage.load_tags(claude))
+        except (OSError, ValueError):
+            continue
+        raised = triage.raises(fields, res)
+        if not raised:
+            continue
+        why = "; ".join(triage.describe(r) for r in raised)
         found.append({"kind": "triage-rule", "subject": str(row.get("id")),
                       "evidence": "escape %s (%s): %s" % (row.get("id"), str(row.get("sha") or "")[:8], why),
                       "action": "change the triage rule or tag that let this change through"})

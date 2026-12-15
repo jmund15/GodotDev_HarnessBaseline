@@ -16,15 +16,20 @@ wildcard segment. A brief that is absent, unreadable or declares no writeSet, an
 writes, add nothing. The brief itself is never writable,
 wherever it sits (spill dir, workdir, a declared dir, outside the checkout): the guard re-reads its writeSet on
 every call, so a child that could edit it would widen its own allowance. A job whose workdir is the main checkout is unaffected.
-A payload it cannot parse is denied. A Bash target it cannot resolve statically (variable, substitution, glob) is allowed.
+A Bash target it cannot resolve statically (variable, substitution, glob) is allowed.
+Every fault of the guard denies: a payload it cannot parse, a crash, a run past DEADLINE_S. The client runs the call
+of a hook it cancels, so the deadline sits under the armed row's timeout. A guard that never starts or does not parse
+is denied by that row's command (`scripts/lib/launch_settings.py`).
 Armed by lib/sidecar_common.sh as its own launcher row, never from a plugin registration; rule home: reference/sidecar_dispatch.md.
 Channel: exit 2 + stderr.
 """
+import faulthandler
 import json
 import os
 import posixpath
 import re
 import sys
+import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _git_options import leading
@@ -32,6 +37,8 @@ from _shell_walk import resolve_cd
 from _shell_writes import deleted_targets, segment_states, written_targets
 from _win_path import drive_path
 
+# Above the longest run the client ever cancelled here (112 s, on a loaded machine), below the armed row's timeout.
+DEADLINE_S = 120
 WRITE_TOOLS = ("Write", "Edit", "NotebookEdit")
 PATH_FIELDS = ("file_path", "notebook_path")
 GIT_WRITES = {"add", "rm", "mv", "commit", "reset", "checkout", "restore", "stash", "apply", "merge", "rebase",
@@ -185,4 +192,20 @@ def main():
     return 0
 
 
-sys.exit(main())
+def run():
+    """`main` under the deadline, every fault a deny. At the deadline the watchdog thread dumps the stack and exits 1,
+    which the armed command turns into a deny; it needs no interpreter lock, so a stuck match cannot hold it off."""
+    faulthandler.dump_traceback_later(DEADLINE_S, exit=True)
+    try:
+        return main()
+    except BaseException as exc:  # noqa: BLE001 - a floor guard denies on its own failure
+        traceback.print_exc()
+        sys.stderr.write("Denied: sidecar_workdir_guard failed (%s), so this call was not judged. Re-issue it; if it "
+                         "repeats, stop and report it.\n" % type(exc).__name__)
+        return 2
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+
+
+if __name__ == "__main__":
+    sys.exit(run())

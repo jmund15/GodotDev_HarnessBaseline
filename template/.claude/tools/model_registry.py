@@ -38,6 +38,8 @@ CLI:
                                                     the rows fit for the tier(s); the ladder cut to those tiers
     model_registry.py for-role fanout architect --from codex   ...as seen from another seat
                                                     [--json] prints that table as JSON; [--pay] adds the pay options
+    model_registry.py for-shape debugging [--from <transport>]   one work shape across tiers: each ladder row
+                                                    whose effort cell names it, with live plan room
     model_registry.py context-window <model> [--max]  print the effective default or max window
     model_registry.py max-output <model> [--max]    print the child's output cap: the row's maxOutputTokens,
                                                     at most a quarter of its effective window
@@ -1959,6 +1961,55 @@ def ladder_slice(tiers, path=None, data=None, only=None, doctrine=True):
     return "\n".join(out) + "\n"
 
 
+def for_shape_text(shape, data=None, seat=None, path=None, read=None, now=None):
+    """What `for-shape <shape>` prints: every ladder row whose `effort` cell names the work shape, across tiers, in
+    ladder order and never ranked, with the segments that name it, the `±` cell, cost, speed, the models that
+    cover it and each paying plan's live room. The match is the shape's literal words (`_names_term`), so the
+    rows it does not list are printed too: an unnamed shape never bars a row."""
+    data = data if data is not None else load()
+    path = path or ladder_path()
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError as err:
+        raise RegistryError(f"cannot read the role ladder at {path}: {err}")
+    cells = parse_ladder_rows(lines, ("model", "cost", "speed", "effort", "±"))
+    if not cells:
+        raise RegistryError(f"{path} has no Role guidance table with model, cost, speed, effort and ± columns")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import provider_bands                                                # noqa: E402
+    if seat is None:
+        seat = provider_bands.session_plan()
+    if seat not in data["transports"]:
+        raise RegistryError(f"unknown transport {seat!r}; registered: {', '.join(transports(data))}")
+    named, others = [], []
+    for row in cells:
+        segments = [s for s in row["effort"].split(" · ") if _names_term(s, (shape,))]
+        if segments:
+            named.append((row, " · ".join(segments)))
+        else:
+            others.append(_ladder_name(row["model"], data))
+    covered = [ladder_rows(row["model"], data) for row, _ in named]
+    models, plan_lines = provider_bands.model_plans(
+        list({m["id"]: m for rows in covered for m in rows}.values()), seat, data, read=read, now=now)
+    plans_by_id = {m["id"]: plans for m, plans in models}
+    out = [f'for-shape: "{shape}"; session plan {seat}. Ladder order, not ranked; a higher cost figure is cheaper, '
+           f'a higher speed figure faster.']
+    for (row, effort), rows in zip(named, covered):
+        listed = ", ".join(f"{m.get('alias') or m['id']} ({', '.join(plans_by_id[m['id']])})"
+                           for m in rows if m["id"] in plans_by_id)
+        out += [f"{row['model']} | cost {row['cost']} | speed {row['speed']}",
+                f"  effort: {effort}",
+                f"  ±: {row['±']}",
+                f"  models: {listed or 'none dispatchable now'}"]
+    if not named:
+        out.append("no effort cell names it")
+    if plan_lines:
+        out += ["live room:"] + ["  " + line for line in plan_lines]
+    out.append("Not named in an effort cell, never barred (judge by intel and the nearest named shape, "
+               f"{_ladder_repo_path(path)}): {', '.join(others) or 'none'}")
+    return "\n".join(out) + "\n"
+
+
 def canonical_tier(name):
     """`validation` folds onto `fanout`; anything else must be a tier name."""
     tier = _TIER_ALIASES.get(name, name)
@@ -3155,6 +3206,25 @@ def _cmd_for_role(argv):
     return 0
 
 
+def _cmd_for_shape(argv):
+    argv = list(argv)
+    seat = None
+    if "--from" in argv:
+        i = argv.index("--from")
+        seat = argv[i + 1] if i + 1 < len(argv) else ""
+        del argv[i:i + 2]
+    shape = " ".join(argv).strip()
+    if not shape or shape.startswith("--") or seat == "":
+        print("for-shape needs a work shape, and --from needs a transport name", file=sys.stderr)
+        print(refusal("for-shape <shape words> [--from <transport>]",
+                      "python3 .claude/tools/model_registry.py for-shape debugging"), file=sys.stderr, end="")
+        return 2
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.write(for_shape_text(shape, seat=seat))
+    return 0
+
+
 def _cmd_price(argv):
     if len(argv) not in (4, 5, 6):
         raise RegistryError("price needs: <model> <fresh> <cache_read> <output> [cache_write] [cache_write_1h]")
@@ -3758,6 +3828,7 @@ _COMMANDS = {
     "rail-tier": _cmd_rail_tier,
     "resolve": _cmd_resolve,
     "for-role": _cmd_for_role,
+    "for-shape": _cmd_for_shape,
     "price": _cmd_price,
     "launch-fields": _cmd_launch_fields,
     "plan-for-launcher": _cmd_plan_for_launcher,

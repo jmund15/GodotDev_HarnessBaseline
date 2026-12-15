@@ -11,8 +11,11 @@ by name or pattern (`pkill`, `killall`, `taskkill /IM` or /FI, `Stop-Process -Na
 KILL_GUARD_PROCESS_TABLE seam plants, and is refused when any match is protected. It is also refused when the table
 cannot be read or the pattern cannot be resolved (an invalid regex, a Where-Object or unparsed /FI filter, an
 `xargs kill` fed by anything but pgrep), or when the call does not name the pids it stops (a variable or a
-substitution operand, `_unnamed_pid_kills`). A kill whose every match is unprotected passes. Not covered:
-`.Kill()` and other in-language kills, and kills inside a script file the command runs.
+substitution operand, `_unnamed_pid_kills`). A kill whose every match is unprotected passes, and a signal to the
+shell's own pid (`$$`, `$BASHPID`) passes. An inline Python program (`-c`, a heredoc or here-string on its stdin) has
+each command it launches (`_shell_lex.python_commands`) judged as a command of the call; its other string literals
+are data (`_python_code_text`). Not covered: `.Kill()` and other in-language kills, a launched command the program
+computes, and kills inside a script file the command runs.
 
 TaskStop decides on facts it observes in the transcript, never on owner wording (a stop verb, a keep word, an
 AskUserQuestion answer): it passes a task whose completion notice is already there (it stops nothing) and an
@@ -35,12 +38,14 @@ A stop is irreversible and the display is lossy, so this gate fails CLOSED (inst
 section 16). Bash/PowerShell bypass, per target: `HARNESS_ALLOW_KILL=<pid> taskkill /PID <pid> /T /F`. It covers
 a PID only, never a name or pattern kill. TaskStop has no text override.
 """
+import io
 import json
 import os
 import re
 import subprocess
 import sys
 import time
+import tokenize
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _background_tasks  # noqa: E402
@@ -99,6 +104,8 @@ SCRIPT_REF_RE = re.compile(r"[^\s\"'|;&<>()=*?\[\]]+\.(?:sh|py|ps1|js|cmd|bat)(?
 # The process-table read runs inside HOOK_BUDGET_S below.
 TABLE_TIMEOUT_S = 10
 MAX_SCRIPT_BYTES = 512 * 1024
+# How deep a Python program launching a command that runs a Python program is followed.
+_MAX_LAUNCH_DEPTH = 4
 # Every PID lookup runs inside one budget, well under the floor's `pre_bash_dispatch.BUDGET_S`; a lookup the budget
 # cannot afford resolves nothing, so the kill fails closed instead of the hook timing out open.
 HOOK_BUDGET_S = 15.0
@@ -585,6 +592,90 @@ def _producer(n, segments):
     return _get_process_names([w.value for w in chain[0].words]) if len(chain) == 1 else None
 
 
+_SKIPPED_PYTHON_TOKENS = frozenset(token for token in (
+    tokenize.STRING, tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT,
+    tokenize.ENCODING, tokenize.ENDMARKER,
+    getattr(tokenize, "FSTRING_START", None), getattr(tokenize, "FSTRING_MIDDLE", None),
+    getattr(tokenize, "FSTRING_END", None)) if isinstance(token, int))
+
+
+def _python_code_text(program):
+    """A Python `-c` program's code tokens, string literals and comments dropped: its quoted data is not a kill
+    command it runs. A program the tokenizer cannot read runs nothing, so its code is empty."""
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(program).readline))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return ""
+    return " ".join(tok.string for tok in tokens if tok.type not in _SKIPPED_PYTHON_TOKENS)
+
+
+_PYTHON_C = re.compile(r"-[bBdEiIOPqsSuvx]*c")
+
+
+def _python_args(words):
+    """A Python stage's arguments, else None."""
+    verbs = _verbs(words)
+    return verbs[0][1] if verbs and _bare(verbs[0][0]) in ("python", "python3", "py") else None
+
+
+def _win32_scan_text(words):
+    """`words` for the Win32_Process text search; a Python `-c` program contributes its code tokens only."""
+    args = _python_args(words)
+    if args is None:
+        return " ".join(words)
+    out, i = [], 0
+    while i < len(args):
+        if _PYTHON_C.fullmatch(args[i]) and i + 1 < len(args):
+            out.append(_python_code_text(args[i + 1]))
+            i += 2
+        else:
+            out.append(args[i])
+            i += 1
+    return " ".join(out)
+
+
+def _program_source(args):
+    """("-c", program) or ("stdin", None) for where a Python stage with `args` reads its program; None when it runs a
+    script file or a module."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if _PYTHON_C.fullmatch(a):
+            return ("-c", args[i + 1]) if i + 1 < len(args) else None
+        if a == "-":
+            break
+        if not a.startswith("-") or a == "-m":
+            return None
+        i += 2 if a in ("-W", "-X") else 1
+    return "stdin", None
+
+
+def _inline_programs(segments):
+    """The Python programs the stages of one lexed body run inline: a `-c` argument, or the heredoc or here-string a
+    stage reads on stdin, its own or the one piped into it."""
+    for n, seg in enumerate(segments):
+        args = _python_args([w.value for w in seg.words])
+        source = _program_source(args) if args is not None else None
+        if source is None:
+            continue
+        if source[0] == "-c":
+            yield source[1]
+            continue
+        feeders = [seg] + ([segments[n - 1]] if n and segments[n - 1].op in ("|", "|&") else [])
+        yield from (hd.body for feeder in feeders for hd in feeder.heredocs)
+
+
+def _commands_run(cmd, depth=0):
+    """`cmd`, then each command an inline Python program in it launches, and theirs: every kill check reads each."""
+    yield cmd
+    if depth >= _MAX_LAUNCH_DEPTH:
+        return
+    for _kind, _text, segments, _depth in _shell_lex.walk(cmd):
+        for program in _inline_programs(segments):
+            for launched in _shell_lex.python_commands(program):
+                yield from _commands_run(launched, depth + 1)
+
+
 def _name_selectors(cmd):
     """[(label, predicate-or-None)] for every name- or pattern-addressed kill in the executing stages of `cmd`.
     None marks a form whose target set cannot be resolved."""
@@ -626,7 +717,7 @@ def _name_selectors(cmd):
             elif verb == "xargs" and k + 1 < len(chain) and chain[k + 1][0] in ("kill", "taskkill") \
                     and not any(v in ("pkill", "pgrep") for v in verbs):
                 out.append(("xargs kill fed by a pipeline", None))
-    joined = " ".join(word for _n, _s, words, _c in stages for word in words)
+    joined = " ".join(_win32_scan_text(words) for _n, _s, words, _c in stages)
     if re.search(r"win32_process", joined, re.I) and re.search(
             r"\bTerminate\b|Remove-(?:Cim|Wmi)(?:Instance|Object)", joined, re.I):
         filters = [words[k + 1] for _n, _s, words, _c in stages for k in range(len(words) - 1)
@@ -641,11 +732,13 @@ def _name_selectors(cmd):
 
 def _unnamed_pid_kills(cmd):
     """Labels of the kills whose pids the call does not name (K-XA, owner 2026-11-23): a `kill`, `taskkill /PID` or
-    `Stop-Process -Id` operand read from a variable or a substitution. `$!` (the call's own background job) and a
-    variable every assignment of which is `$!` (`PID=$!`), a `kill -0` probe and a pgrep/pidof substitution
-    (resolved by name in `_name_selectors`) are named."""
+    `Stop-Process -Id` operand read from a variable or a substitution. `$!` (the call's own background job), a
+    variable every assignment of which is `$!` (`PID=$!`), a shell's own pid (`$$`, `$BASHPID`: a self-signal stops
+    nothing else), a `kill -0` probe and a pgrep/pidof substitution (resolved by name in `_name_selectors`) are
+    named."""
     out = []
     jobs = _job_pid_aliases(cmd)
+    own = () if isinstance(cmd, _shell_lex.PowerShellText) else ("$$", "$BASHPID", "${BASHPID}")
     for _seg, words, _previous, _text in _stages(cmd):
         if _segment_verb(words) in READ_ONLY_VERBS | NAME_EXTRA_READERS:
             continue
@@ -660,7 +753,7 @@ def _unnamed_pid_kills(cmd):
                 operands = [args[i + 1] for i, a in enumerate(args[:-1]) if _shell_lex.ps_param(a, "id", 2)]
             else:
                 continue
-            if any(_unnamed(a, jobs) for a in operands):
+            if any(_unnamed(a, jobs, own) for a in operands):
                 out.append("%s %s" % (verb, " ".join(args)))
     return out
 
@@ -680,12 +773,12 @@ def _job_pid_aliases(cmd):
     return out
 
 
-def _unnamed(operand, jobs=frozenset()):
+def _unnamed(operand, jobs=frozenset(), own=()):
     """True when a pid operand is read from a variable or a substitution, other than `$!` (the call's own job), a
-    variable in `jobs` (a literal alias of `$!`) and a pgrep/pidof substitution (resolved by name in
-    `_name_selectors`)."""
+    variable in `jobs` (a literal alias of `$!`), the shell's own pid in `own` (`$$`, `$BASHPID`) and a pgrep/pidof
+    substitution (resolved by name in `_name_selectors`)."""
     alias = _VARIABLE.fullmatch(operand)
-    if operand == "$!" or not operand.startswith(("$", "`")) or (alias and alias.group(1) in jobs):
+    if operand == "$!" or operand in own or not operand.startswith(("$", "`")) or (alias and alias.group(1) in jobs):
         return False
     body = operand[2:] if operand.startswith("$(") else operand[1:] if operand.startswith("`") else ""
     return not re.match(r"\s*(?:pgrep|pidof)\b", body)
@@ -700,7 +793,7 @@ def _protected_reason(row, protected):
 
 
 def _name_kill_problems(cmd):
-    selectors = _name_selectors(cmd)
+    selectors = [s for command in _commands_run(cmd) for s in _name_selectors(command)]
     problems = ["  `%s`: the target set cannot be resolved. A kill is irreversible and an unresolved "
                 "pattern is an unread target." % label for label, pred in selectors if pred is None]
     live = [(label, pred) for label, pred in selectors if pred is not None]
@@ -727,7 +820,7 @@ def _pid_problems(cmd, env):
     problems = []
     deadline = _now() + _git_run.remaining(HOOK_BUDGET_S)
     protected = _protected()
-    for pid, is_kill in pid_forms(cmd):
+    for pid, is_kill in [form for command in _commands_run(cmd) for form in pid_forms(command)]:
         if pid in allowed:
             continue
         line = commandline(pid, msys_first=True, deadline=deadline) if is_kill else commandline(pid, deadline=deadline)
@@ -750,7 +843,7 @@ def verdict(cmd, env):
     pid_problems = _pid_problems(cmd, env)
     name_problems = _name_kill_problems(cmd) + [
         "  `%s`: the call does not name the pids it stops, so they cannot be read before it acts." % label
-        for label in _unnamed_pid_kills(cmd)]
+        for command in _commands_run(cmd) for label in _unnamed_pid_kills(command)]
     if not pid_problems and not name_problems:
         return None
     return ("BLOCKED kill (CLAUDE.core.md §Shell Discipline) — the target is not what a truncated shell list shows.\n"

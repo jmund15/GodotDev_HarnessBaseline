@@ -35,8 +35,8 @@ Registration: a shipped hook `.claude/hooks/<name>.py` must satisfy one of these
 - a reached hook names it through a CHAIN literal, an import, an `_optional_hooks.load` argument or a bare
   string naming the sibling, the forms dispatchers load members by.
 
-Two kinds are exempt: a `_` library, and a CLI tool, which is a source with no `stdin` because it handles no
-hook payload.
+Two kinds are exempt: a `_` library, and a CLI tool, which is a source that reads no `stdin` because it handles no
+hook payload (a `stdin=` keyword that detaches a child's stdin is no read).
 
 A script name resolves to the shipped files with that basename, else the unshipped ones; a package
 marker (`__init__.py`) names no file.
@@ -864,7 +864,7 @@ def registration_findings(tree: Tree, check: set[str] | None = None) -> list[Fin
                if any(ORDER[layer] <= ORDER[tree.layers[hooks[name]]] and name in names
                       for layer, (_, names) in settings.items())
                or any(ORDER[layer] <= ORDER[tree.layers[hooks[name]]] and name in names for layer, names in armed)}
-    if check is not None and all(name in reached or name.startswith("_") or "stdin" not in texts[name]
+    if check is not None and all(name in reached or name.startswith("_") or not _reads_stdin(texts[name])
                                  for name, rel in hooks.items() if rel in check):
         return []  # each checked hook is already registered or exempt; the import walk can only add to `reached`
     pending = list(reached)
@@ -880,13 +880,22 @@ def registration_findings(tree: Tree, check: set[str] | None = None) -> list[Fin
                 pending.append(name)
     findings = []
     for name, rel in sorted(hooks.items()):
-        if name in reached or name.startswith("_") or "stdin" not in texts[name] \
+        if name in reached or name.startswith("_") or not _reads_stdin(texts[name]) \
                 or (check is not None and rel not in check):
             continue
         layer = tree.layers[rel]
         searched = [path for lay, (path, _) in settings.items() if ORDER[lay] <= ORDER[layer]]
         findings.append(Finding(rel, "unregistered", f"layer {layer}; searched {', '.join(searched) or 'no shipped settings file'}"))
     return findings
+
+
+_STDIN_READ = re.compile(r"\bstdin\b(?!\s*=)")
+
+
+def _reads_stdin(text: str) -> bool:
+    """True when the source names stdin other than as a `stdin=` keyword: a hook reads its payload there, and
+    a spawn's `stdin=subprocess.DEVNULL` only detaches the child's."""
+    return bool(_STDIN_READ.search(text))
 
 
 def scan(root: Path, layers: dict[str, str], check: set[str] | None = None) -> list[Finding]:
@@ -919,7 +928,10 @@ def row_dependencies(root: Path, relpath: str, layers: dict[str, str] | None = N
         lock = json.loads((root / ".claude" / "baseline.lock.json").read_text(encoding="utf-8"))
         layers = consumer_layers(lock, pinned_manifest(root, lock))
         layers.setdefault(relpath, (lock.get("files", {}).get(relpath) or {}).get("layer") or LAYERS[0])
-    layers = {**layers, relpath: layers.get(relpath) or LAYERS[0]}
+    # A row's layer outside the order (`project`, a local row that never ships) ranks as the lowest: the rank only
+    # shapes the findings this call discards, never what the row cites.
+    own = layers.get(relpath)
+    layers = {**layers, relpath: own if own in ORDER else LAYERS[0]}
     if text is None:
         try:
             text = (root / relpath).read_text(encoding="utf-8")

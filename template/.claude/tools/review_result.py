@@ -494,6 +494,7 @@ def _successful_calls(stream_path):
 
 def called_paths(stream_path, toplevel=REPO):
     """The repo paths (`target_path`) that a transcript's successful calls name, or None when it is absent.
+    A shell call also names every file `_shell_reads` proves it printed, not only its last operand.
 
     A call is a `tool_use` of a `CALL_INPUTS` tool whose paired `tool_result` is not an error; a call with no
     result, an errored one and any other tool name none."""
@@ -501,6 +502,8 @@ def called_paths(stream_path, toplevel=REPO):
     if calls is None:
         return None
     out = {target_path(f"{name}:{given[CALL_INPUTS[name]]}", toplevel) for name, given, _ in calls}
+    out |= {target_path(f"Read:{path}", toplevel) for name, given, _ in calls if name.lower() in SHELL_TOOLS
+            for path, _ in _shell_reads(given["command"], toplevel)}
     out.discard("")
     return out
 
@@ -556,6 +559,15 @@ def called_reads(stream_path, toplevel=REPO, must_read=None):
             if path:
                 out.append((path, spans))
     return out
+
+
+def content_end(lines) -> int:
+    """The number of the last of `lines` that holds more than whitespace and closing brackets, 0 when none does.
+    A seat that read to there has read the file: the trailing lines carry nothing to review."""
+    end = len(lines)
+    while end and not lines[end - 1].strip(" \t\r])},;"):
+        end -= 1
+    return end
 
 
 def covers(spans, lines) -> bool:

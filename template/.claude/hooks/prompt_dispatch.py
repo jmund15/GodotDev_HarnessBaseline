@@ -77,6 +77,7 @@ CHAIN = (
     ("prompt_git_state_delta", 15),
     ("shell_census", 25),
     ("sidecar_watch_rearm", 5),
+    ("task_goal_prompt", 10),
     ("budget_posture", 15),
     ("overnight_ask_guard", 5),
     ("skill_load_marker", 5),
@@ -90,6 +91,7 @@ AUDIENCE = {
     "prompt_git_state_delta": "owner",   # drift between this session's typed prompts; a one-prompt child has none
     "shell_census": "owner",             # shells the owner's long-lived session left running
     "sidecar_watch_rearm": "any",        # reads task-notification envelopes, which are never typed
+    "task_goal_prompt": "any",           # the goal a wake's turn reports against; a wake is never typed
     "budget_posture": "owner",           # the quota line an orchestrating session reads before a fan-out
     "overnight_ask_guard": "owner",      # the owner's `/overnight off`; a delegate has no run to end
     "skill_load_marker": "any",          # records a typed `/name` skill load as state, text only for orchestration

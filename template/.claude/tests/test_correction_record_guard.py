@@ -144,6 +144,10 @@ def test_the_record_run_is_found_in_any_invocation_shape(state, command):
     "python3 .claude/tools/autolearn_outcomes.py record --help",  # usage: argparse prints and exits, writing no row
     "python3 .claude/tools/autolearn_outcomes.py record -h",
     "python3 .claude/tools/other.py record",
+    "python3 .claude/tools/autolearn_outcomes.py record --help",
+    "python3 .claude/tools/autolearn_outcomes.py record -h",
+    "python3 .claude/tools/autolearn_outcomes.py --help record",
+    "python3 .claude/tools/autolearn_outcomes.py -h record",
     "ls",
 ])
 def test_a_read_a_mention_and_a_scratch_ledger_pass_with_nothing_loaded(state, command):

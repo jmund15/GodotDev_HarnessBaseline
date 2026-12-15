@@ -2,7 +2,7 @@
 """Re-runnable proof for hooks/repeat_fix_notice.py.
 
 The hook decides on a file's own counted fix history (`mechanism_census.counted_fixes`) at the first edit of
-it in a compaction window: two or more counted fixes in the window name the file, its latest fix
+it in a compaction window: two or more counted fixes since the census's date name the file, its latest fix
 subjects and the clause's pointer. Each case plants a real git repository and a payload for the file.
 
     python3 .claude/tests/test_repeat_fix_notice.py
@@ -37,21 +37,20 @@ def git(repo, *args, date=None):
     return out.stdout.strip()
 
 
-def commit(repo, files, subject, days_ago=0):
+def commit(repo, files, subject, when=None):
     for rel, text in files.items():
         full = os.path.join(repo, rel)
         os.makedirs(os.path.dirname(full), exist_ok=True)
         with open(full, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
     git(repo, "add", "-A")
-    when = (NOW - datetime.timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
-    git(repo, "commit", "-q", "--allow-empty", "-m", subject, date=when)
+    git(repo, "commit", "-q", "--allow-empty", "-m", subject, date=when or NOW.strftime("%Y-%m-%dT%H:%M:%S+00:00"))
 
 
-def fixed(repo, rel, subjects, days_ago=0):
-    commit(repo, {rel: "base\n"}, "chore: base " + rel, days_ago=days_ago + 1)
+def fixed(repo, rel, subjects, when=None):
+    commit(repo, {rel: "base\n"}, "chore: base " + rel, when=when)
     for i, subject in enumerate(subjects):
-        commit(repo, {rel: "round %d\n" % i}, subject, days_ago=days_ago)
+        commit(repo, {rel: "round %d\n" % i}, subject, when=when)
 
 
 def payload(path, session, tool="Edit", **extra):
@@ -72,7 +71,10 @@ def main():
     scoped = ".claude/hooks/scoped.py"
     redone = ".claude/hooks/redone.py"
     proof = ".claude/tests/test_twice.py"
-    fixed(repo, old, ["fix(hooks): ancient one", "fix(hooks): ancient two"], days_ago=60)  # oldest first: git's --since stops at a skewed date
+    october = ".claude/hooks/october.py"
+    # Oldest first: git's --since stops at a skewed date.
+    fixed(repo, old, ["fix(hooks): ancient one", "fix(hooks): ancient two"], when="2026-08-01T12:00:00+00:00")
+    fixed(repo, october, ["fix(hooks): october one", "fix(hooks): october two"], when="2026-10-01T12:00:00+00:00")
     fixed(repo, twice, ["fix(hooks): first defect in twice", "fix(hooks): second defect in twice"])
     fixed(repo, once, ["fix(hooks): only defect"])
     fixed(repo, scoped, ["fix(review): a", "fix(audit): b", "fix(fold): c"])
@@ -88,7 +90,7 @@ def main():
 
     cases = []
     ctx = context(hook.process(payload(path(twice), "s-twice")))
-    cases.append(("a file with two counted fixes in the window is named with its fix subjects and the clause pointer",
+    cases.append(("a file with two counted fixes since the date is named with its fix subjects and the clause pointer",
                   twice in ctx and "second defect" in ctx and "first defect" in ctx and "mechanism_litmus" in ctx
                   and "2" in ctx))
     cases.append(("the same path again in the same window is silent",
@@ -108,22 +110,24 @@ def main():
         os.chdir(cwd)
     cases.append(("a repo-relative file_path reads the history from the checkout it resolves in", twice in relative))
     cases.append(("one counted fix is silent", hook.process(payload(path(once), "s-once")) is None))
-    cases.append(("fixes older than the window are not counted", hook.process(payload(path(old), "s-old")) is None))
+    cases.append(("fixes before the since-date are not counted", hook.process(payload(path(old), "s-old")) is None))
+    cases.append(("fixes after the since-date are counted however long ago",
+                  october in context(hook.process(payload(path(october), "s-october")))))
     cases.append(("review, audit and fold fixes count like any other", scoped in context(hook.process(payload(path(scoped), "s-scoped")))))
     cases.append(("a redesign commit with its plan restarts the count",
                   hook.process(payload(path(redone), "s-redone")) is None))
-    import mechanism_census as census  # the census owns the floor and the window; the hook follows them
-    floor, window = census.MIN_REPEAT_FIXES, census.DEFAULT_WINDOW_DAYS
+    import mechanism_census as census  # the census owns the floor and the date; the hook follows them
+    floor, since = census.MIN_REPEAT_FIXES, getattr(census, "FIX_SINCE", None)
     try:
         census.MIN_REPEAT_FIXES = 3
         raised = hook.process(payload(path(twice), "s-floor")) is None
         census.MIN_REPEAT_FIXES = floor
-        census.DEFAULT_WINDOW_DAYS = 90
+        census.FIX_SINCE = "2026-07-01"
         widened = old in context(hook.process(payload(path(old), "s-window")))
     finally:
-        census.MIN_REPEAT_FIXES, census.DEFAULT_WINDOW_DAYS = floor, window
+        census.MIN_REPEAT_FIXES, census.FIX_SINCE = floor, since
     cases.append(("the repeat floor is the census's", raised))
-    cases.append(("the fix window is the census's", widened))
+    cases.append(("the since-date is the census's", widened))
     cases.append(("a proof file is not a runtime harness file", hook.process(payload(path(proof), "s-proof")) is None))
     cases.append(("a path outside .claude is silent, whatever its history",
                   hook.process(payload(path("Scripts/Thing.cs"), "s-cs")) is None))

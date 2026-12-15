@@ -775,8 +775,8 @@ def plan_rows(data=None, read=None, now=None):
 
 
 def display_windows(capacity, now=None):
-    """Readable windows, worst band first and the tighter window first within a band; equal bands need
-    only one set of figures, the tighter window's.
+    """Readable windows, worst band first and the tighter window first within a band; every window keeps
+    its own row, so equal-band windows each print their own figures.
 
     Each row is the capacity's window plus `band`, `left` (quota left, a percent from 0 to 100) and
     `timeLeft` (window time left, a percent from 0 to 100, 100 when no reset is known).
@@ -809,8 +809,6 @@ def display_windows(capacity, now=None):
                               quota_bands.band_rank(w["band"])), w["_room"]))
     if rows and (capacity or {}).get("status") == "exhausted":
         rows[0]["band"] = quota_bands.EXHAUSTED_BAND
-    if rows and len({w["band"] for w in rows}) == 1:
-        rows = rows[:1]
     return rows
 
 
@@ -838,19 +836,43 @@ def reset_clause(window, now=None):
     return "resets " + reset_text(reset, now)
 
 
-def window_figures(window, now=None):
-    """One window's figures: `<name> <left>% left, <timeLeft>% to go`, plus its reset time when the band is
-    Hot or Exhausted. `window` carries `left` and `timeLeft` as percents from 0 to 100, `band`, `resetsAt`
-    and a name or `windowDurationMins`; a `display_windows` row has them all."""
+def resets_in_text(reset, now=None):
+    """How long until `reset`: `3d 12h`, `3h 26m`, `22h` or `42m`, rounded to the nearest minute."""
     now = time.time() if now is None else now
-    text = "%s %.0f%% left, %.0f%% to go" % (window_name(window), window["left"], window["timeLeft"])
-    clause = reset_clause(window, now)
-    return text + ", " + clause if clause else text
+    minutes = max(0, int(round((reset - now) / 60.0)))
+    days, rest = divmod(minutes, 1440)
+    hours, mins = divmod(rest, 60)
+    if days:
+        return "%dd %dh" % (days, hours) if hours else "%dd" % days
+    if hours:
+        return "%dh %dm" % (hours, mins) if mins else "%dh" % hours
+    return "%dm" % mins
+
+
+def window_figures(window, now=None):
+    """One window's figures: `<name> <band>: <used>% used, resets in <time>`. `window` carries `usedPercent`
+    as a percent from 0 to 100 (or `left`, its complement), `band`, `resetsAt` and a name or
+    `windowDurationMins`; a `display_windows` row has them all."""
+    now = time.time() if now is None else now
+    used = window.get("usedPercent")
+    if isinstance(used, bool) or not isinstance(used, (int, float)):
+        left = window.get("left")
+        used = 100.0 - left if isinstance(left, (int, float)) and not isinstance(left, bool) else 0.0
+    reset = provider_capacity._epoch(window.get("resetsAt"))
+    band = window.get("band")
+    if not band and reset is not None:
+        minutes = window.get("windowDurationMins") or 0
+        if minutes > 0:
+            _, band = quota_bands.compute_band(used, reset, minutes * 60, now)
+    if quota_bands.is_exhausted(used):
+        band = quota_bands.EXHAUSTED_BAND
+    text = "%s %s: %.0f%% used" % (window_name(window), band or "unknown", used)
+    return text + (", resets in " + resets_in_text(reset, now) if reset is not None else "")
 
 
 def plan_entry(plan, capacity, now=None, label=None):
-    """`<plan> (<label>) <band>: <figures>` for a plan's capacity reading: the worst window's band, then each
-    `display_windows` row's `window_figures` (`left` and `timeLeft` are percents from 0 to 100). The routing
+    """`<plan> (<label>): <window figures>` for a plan's capacity reading: each `display_windows` row's
+    `window_figures` (`usedPercent`, or `left` and `timeLeft`, are percents from 0 to 100). The routing
     window's figures carry `_unused_clause` when its projection reaches `USED_RESOLUTION`. A reading with no
     readable window is `band unknown`, naming the cold cache."""
     windows = display_windows(capacity, now)
@@ -858,10 +880,9 @@ def plan_entry(plan, capacity, now=None, label=None):
     if (capacity or {}).get("status") == "dispatch-floor":
         return provider_capacity.floor_refusal(capacity, now) + (" (%s)" % label if label else "")
     if not windows:
-        return heading + " band unknown (cache cold; preflight probes before spend)"
-    return "%s %s: %s" % (heading, windows[0]["band"],
-                           "; ".join(window_figures(w, now) + _unused_clause(plan, capacity, w, now)
-                                     for w in windows))
+        return heading + ": band unknown (cache cold; preflight probes before spend)"
+    return heading + ": " + "; ".join(window_figures(w, now) + _unused_clause(plan, capacity, w, now)
+                                      for w in windows)
 
 
 def _lead(row, capacity, now=None):
@@ -1012,6 +1033,55 @@ def _read_plans(names, data, read, now, live):
     return {name: plan_room(name, data, read, now) for name in names}
 
 
+def _route_plans(route, data):
+    """The plans that can place a job on `route` without spending dollars, their launcher on disk."""
+    transports = data.get("transports") or {}
+    return [name for name in model_registry.plans_of(route, data)
+            if (transports.get(name) or {}).get("costModel") in PLACED_COST_MODELS
+            and not model_registry.missing_launcher(name, data)]
+
+
+def model_plans(rows, session_plan, data, read=None, now=None):
+    """(models, lines) for registry `rows` as `session_plan` sees them: `models` is (row, plan names) for each
+    dispatchable row, where a marginal-usd row's plans read `pay per token`; `lines` is one live room line per
+    plan named. A dropped plan keeps its line with why, so a caller listing rows never loses one to room."""
+    now = time.time() if now is None else now
+    live = read is None
+    read = read or read_capacity
+    transports = data.get("transports") or {}
+    seat = model_registry.route_of(session_plan, data)
+    models, names = [], []
+    for row in rows:
+        if not model_registry.dispatchable(row, seat, data):
+            continue
+        if (transports.get(row.get("transport")) or {}).get("costModel") == "marginal-usd":
+            models.append((row, ["pay per token"]))
+            continue
+        plans = _route_plans(row["transport"], data)
+        if not plans:
+            continue
+        models.append((row, plans + (["cooling"] if _cooled(row) else [])))
+        names += [name for name in plans if name not in names]
+    captured = {}
+
+    def capture(name, _data=None):
+        captured[name] = read(name, data)
+        return captured[name]
+    rooms = _read_plans(names, data, capture, now, live)
+    lines = []
+    for got in registry_order([rooms[name] for name in names], data):
+        plan, why = got["transport"], got.get("why")
+        dropped = got.get("room") is None
+        if got.get("free") or got.get("unmetered") or (dropped and not why.startswith("exhausted")):
+            lines.append("plan %s %s" % (plan, why))
+            continue
+        entry = plan_entry(plan, captured.get(plan), now, "this session" if plan == session_plan else None)
+        age = got.get("age")
+        lines.append("plan %s%s%s" % (entry, ", %s" % why if dropped else "",
+                                      ", reading %d s old" % age if age is not None else ""))
+    return models, lines
+
+
 def _cooled(row):
     """True for a free-pool member cooling after a failed call (`free_pool.member_state`): its service refused it, as
     an exhausted window refuses a plan. An unreadable marker cools nothing."""
@@ -1098,9 +1168,7 @@ def tier_table(tier, session_plan, data=None, read=None, now=None, ladder=None, 
     for info in rows.values():
         route = info["row"]["transport"]
         if route not in route_plans:
-            route_plans[route] = [name for name in model_registry.plans_of(route, data)
-                                  if (transports.get(name) or {}).get("costModel") in PLACED_COST_MODELS
-                                  and not model_registry.missing_launcher(name, data)]
+            route_plans[route] = _route_plans(route, data)
     names = []
     for info in rows.values():
         for name in route_plans[info["row"]["transport"]]:

@@ -5,7 +5,7 @@ Hook: PreToolUse on Write|Edit — at the first edit of a runtime harness file, 
 
 `reference/mechanism_litmus.md` (*A fix re-asks the litmus*) routes a repeated fix into a redesign. The
 decision it informs is the edit, and the fact it needs is the file's own fix history, read from git when
-the edit happens: `mechanism_census.counted_fixes` counts the file's fix commits in the census window
+the edit happens: `mechanism_census.counted_fixes` counts the file's fix commits since `FIX_SINCE`
 (every fix counts; a redesign commit with its plan restarts the count). Two or
 more is a repeat (`mechanism_census.MIN_REPEAT_FIXES`, the census's own floor for listing a file). The notice reports facts only: the
 count, the newest fix subjects and the clause's pointer. Whether the clause binds this file (it binds the files the
@@ -54,13 +54,12 @@ def process(input_data):
     key = "repeat_fix_notice:" + normalize(path) + _agent_suffix(input_data.get("agent_id"))
     if not fire_once_since_compaction(input_data.get("session_id") or "", key):
         return None
-    fixes = mechanism_census.counted_fixes(root, "HEAD", "%d.days" % mechanism_census.DEFAULT_WINDOW_DAYS,
-                                          paths=(rel,))[0].get(rel, [])
+    fixes = mechanism_census.counted_fixes(root, "HEAD", mechanism_census.FIX_SINCE, paths=(rel,))[0].get(rel, [])
     if len(fixes) < mechanism_census.MIN_REPEAT_FIXES:
         return None
     subjects = "; ".join("%s %s" % (f["sha"], f["subject"][:SUBJECT_CAP]) for f in fixes[:SHOWN_SUBJECTS])
     return {"context": (
-        f"[repeat-fix] {rel} has {len(fixes)} counted fix commits in the last {mechanism_census.DEFAULT_WINDOW_DAYS} days, newest first: "
+        f"[repeat-fix] {rel} has {len(fixes)} counted fix commits, newest first: "
         f"{subjects}. Clause: reference/mechanism_litmus.md, A fix re-asks the litmus "
         "(binds the files the census lists as most-fixed)."
     )}

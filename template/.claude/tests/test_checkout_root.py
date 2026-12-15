@@ -128,6 +128,18 @@ class CheckoutRootTests(unittest.TestCase):
         self.assertIsNone(_checkout_root.repo_arg(argv))
         self.assertEqual(argv, ["guard.py", "--quiet"])
 
+    def test_in_checkout_holds_the_checkout_and_its_registered_worktrees(self):
+        import _checkout_root
+        outside = Path(self.temp.name) / "elsewhere"
+        self.assertTrue(_checkout_root.in_checkout(self.main / ".claude" / "rules" / "x.md", self.main))
+        self.assertTrue(_checkout_root.in_checkout(".claude/rules/x.md", self.main))
+        self.assertTrue(_checkout_root.in_checkout(self.linked / ".claude" / "rules" / "x.md", self.main))
+        self.assertTrue(_checkout_root.in_checkout(self.main / ".claude" / "rules" / "x.md", self.linked))
+        self.assertFalse(_checkout_root.in_checkout(outside / ".claude" / "rules" / "x.md", self.main))
+        self.assertFalse(_checkout_root.in_checkout(self.main / ".." / "elsewhere" / "CLAUDE.md", self.main))
+        self.assertFalse(_checkout_root.in_checkout("$T/.claude/rules/x.md", self.main))
+        self.assertFalse(_checkout_root.in_checkout("~/.claude/CLAUDE.md", self.main))
+
     def test_cli_prints_the_linked_main_root_in_posix_form(self):
         out = subprocess.run([sys.executable, str(HOOKS / "_checkout_root.py"), str(self.linked)],
                              capture_output=True, text=True, check=True).stdout.strip()

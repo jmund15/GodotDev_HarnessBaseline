@@ -1577,9 +1577,8 @@ def _frozen_input_artifacts(premise_commits: str, toplevel: Path | None) -> dict
 
 
 def _prose_harness_scope(files, subject_kind: str, cover) -> bool:
-    """A session or PR scope of harness paths none of which runs, below thorough rigor. Triage's
-    `candidate-lenses` admission (`execution_depth.md` §Candidate width) applies the same rule. Only these two
-    kinds read the request's rigor."""
+    """A session or PR scope of harness paths none of which runs, below thorough rigor: the code lenses have no
+    code subject there (`execution_depth.md` §Candidate width). Only these two kinds read the request's rigor."""
     if subject_kind not in ("session", "pr") or cover.request_rigor == "thorough":
         return False
     return _import("_claude_scope", CLAUDE_DIR / "hooks").is_prose_harness_scope(files)
@@ -2222,15 +2221,16 @@ def _must_read_entries(must_read_spans, toplevel):
 
 
 def _reads_whole(lines: list, entry: dict) -> bool:
-    """True when one span of the entry's `read` covers every line of the file as the ledger counts it, never as
-    the seat reported it."""
-    return any(start <= 1 and len(lines) <= end for start, end in entry.get("read") or [])
+    """True when one span of the entry's `read` covers the file from line 1 to its last line with content
+    (`review_result.content_end`), counted by the ledger, never as the seat reported it."""
+    last = _import("review_result").content_end(lines)
+    return any(start <= 1 and last <= end for start, end in entry.get("read") or [])
 
 
 def _must_read_engaged(must_read_spans, toplevel, hashes: dict | None = None) -> set:
     """The repo paths a seat reviewed through its must-read entries: a must-read file one span of whose `read`
-    lines covers every line, and in a must-read diff each `diff --git a/<path> b/<path>` section (its header
-    through the line before the next header) that one span covers."""
+    lines covers it whole (`_reads_whole`), and in a must-read diff each `diff --git a/<path> b/<path>` section
+    (its header through the last line with content before the next header) that one span covers."""
     engaged = set()
     for rel, lines, entry in _must_read_entries(must_read_spans, toplevel):
         headers = [(number, match.group(1)) for number, line in enumerate(lines, 1)
@@ -2239,7 +2239,8 @@ def _must_read_engaged(must_read_spans, toplevel, hashes: dict | None = None) ->
             engaged.add(rel)
         for index, (first, file) in enumerate(headers):
             last = headers[index + 1][0] - 1 if index + 1 < len(headers) else len(lines)
-            if any(start <= first and last <= end for start, end in entry.get("read") or []):
+            end_line = _import("review_result").content_end(lines[:last])
+            if any(start <= first and end_line <= end for start, end in entry.get("read") or []):
                 subject = _diff_subject(file, lines[first:last], hashes, toplevel)
                 if subject:
                     engaged.add(subject)

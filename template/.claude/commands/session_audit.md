@@ -1,6 +1,6 @@
 ---
 description: Review session changes, a named diff or the always-loaded guidance
-allowed-tools: Bash(python3 .claude/tools/lens.py:*), Bash(python3 .claude/tools/task_record.py:*), Bash(python3 .claude/tools/load_census.py:*), Bash(git show:*), Bash(git diff:*), Bash(git ls-files:*), Bash(git log:*), Bash(git cat-file:*), Bash(python3 .claude/tools/review_ledger.py:*), Bash(python3 .claude/tools/session_audit_inputs.py:*), Bash(python3 .claude/tools/post_check.py:*), Glob, Grep, Read, Write, Workflow
+allowed-tools: Bash(python3 .claude/tools/lens.py:*), Bash(python3 .claude/tools/task_record.py:*), Bash(python3 .claude/tools/load_census.py:*), Bash(python3 .claude/tools/deleted_origins.py:*), Bash(git show:*), Bash(git diff:*), Bash(git ls-files:*), Bash(git log:*), Bash(git cat-file:*), Bash(python3 .claude/tools/review_ledger.py:*), Bash(python3 .claude/tools/session_audit_inputs.py:*), Bash(python3 .claude/tools/post_check.py:*), Glob, Grep, Read, Write, Workflow
 ---
 
 Audit all code changes from this session for code smells, sub-optimal design, and substantive improvements. Delegates analysis to the seats of its seat map, running in parallel, then consolidates findings.
@@ -10,14 +10,14 @@ Audit all code changes from this session for code smells, sub-optimal design, an
 ## Arguments
 
 `/session_audit [<base>..<head> | --files <path>... | --files-from <file>] [--plan <path>] [--lens <name>...] [--task <id>] [--ignore-ledger]`
-`/session_audit --hot-set <predicate file>`
+`/session_audit --hot-set <sizes file>`
 
 - A range or a file list is the subject in place of the Session File Identification Procedure: a drive's delegates edit in worktrees and a resumed drive spans sessions. With neither, the subject is the session-owned files.
 - `--files-from <file>` names the same subject as `--files`, one repo-relative path per line; a list past the system's command-line limit (about 32 KB on Windows, which refuses it as `Argument list too long`) travels this way.
 - `--plan <path>` fills `sa-architecture-sweep`'s `{{SHORT_PLAN}}`. With `--task` and no `--plan`, run `python3 .claude/tools/task_record.py show <id>` and use the first plan path in `scope.files` (`.claude/plans/*.md` or a `short_plan.md`, including absolute spellings). If the record holds no plan, print this usage and refuse before scoping or dispatch. Standalone audits without `--task` retain optional `--plan`; without it the placeholder is the word `none`.
 - `--lens <name>...` restricts the roster to the named lenses and still reads the ledger. An unknown lens name prints this usage and dispatches nothing.
 - `--task <id>` is passed as `--task <id>` to the §1.5b `record` call and rides in `args.ledger.task` in Phase 3, so a drive's reviews list as one unit under `review_ledger.py rows --units`. A drive passes `--task`; `--plan` overrides the record's plan.
-- `--hot-set <predicate file>` (from `/session_end` Phase 3.7) reviews the always-loaded set as a whole, which no hunk review answered. Read [`session_audit_seats.md`](reference/session_audit_seats.md) §Hot-set mode for its subject, roster and placeholders.
+- `--hot-set <sizes file>` (the `sizes.json` `/session_end`'s final check writes beside its receipts when a size passed its recorded baseline) reviews the always-loaded set as a whole, which no hunk review answered. Read [`session_audit_seats.md`](reference/session_audit_seats.md) §Hot-set mode for its subject, roster and placeholders.
 - `--ignore-ledger` seats every lens the roster builds and passes `--ignore-ledger` to `plan` (the owner-named audit scope). With both flags, `--lens` picks the seats and `--ignore-ledger` skips coverage.
 
 ## Phase 1: Scope & Load
@@ -57,11 +57,16 @@ A hit is a critical parity finding only when its surrounding code shows unfinish
 
 ### 1.5b. Deleted-surface parity diff
 
-The ledger's `parity` mandate covers this deleted-surface check, not a behavioural baseline. Run the [Retired-code procedure](checklists/parity.md) over each session-changed file whose directory lost a file in the session diff. Any retired surface item it leaves unaccounted for is a critical parity finding. After the check, write the checked files to `.claude/scratch/session_audit_<sid8>_parity.txt`, one repo-relative path per line, and record it inline: `python3 .claude/tools/review_ledger.py record --stage candidate --subject session:<sid> --inline session_audit --mandate parity --outcome <findings|clean> --files-from <that file> [--task <id>]`.
+The ledger's `parity` mandate covers this deleted-surface check, not a behavioural baseline. Run the [Retired-code procedure](checklists/parity.md) over:
+
+- the deletion list: `python3 .claude/tools/deleted_origins.py <base>..<head>` for the session range, and for uncommitted changes `python3 .claude/tools/deleted_origins.py <base>.. --paths <session-owned paths>`. Read [`session_audit_parity.md`](reference/session_audit_parity.md) §Deletion list for its output shape.
+- each changed configuration entry inside a kept file: a hook registration and its arguments (`settings*.json`), a dispatcher's chain member, a config key (`adaptation.json`), a settings value.
+
+Read each listed file's history for why it exists (`git log --follow`, a publish commit's `Source:` hash, any plan or vault design its commits cite). Any retired surface item it leaves unaccounted for is a critical parity finding; a removal of a function the owner uses or asked for is an owner finding ([`orchestrator_action_protocol.md`](agents/orchestrator_action_protocol.md) Step 4), raised as an ASK. After the check, write the checked files to `.claude/scratch/session_audit_<sid8>_parity.txt`, one repo-relative path per line, and record it inline: `python3 .claude/tools/review_ledger.py record --stage candidate --subject session:<sid> --inline session_audit --mandate parity --outcome <findings|clean> --files-from <that file> [--task <id>]`.
 
 ### 1.5c. Gameplay-domain regression re-triage
 
-When session-changed files touch `Wizard/`, `UI/`, `VFX/` or `Prototype/` and the parity check found ANY drops, re-triage the subject with `oracle = runtime` or `owner` and write that to the task record (`task_record.py triage`): the project's objective playtest pre-screen then decides the probe or the owner's playtest.
+When session-changed files touch `Wizard/`, `UI/`, `VFX/` or `Prototype/` and the parity check found ANY drops, the work's oracle is now `runtime` or `owner`: report it as a finding that re-sizes the work's verification, and the project's objective playtest pre-screen then decides the probe or the owner's playtest.
 
 ### 1.5d. Report shape
 
@@ -75,11 +80,11 @@ If clean, log `Deleted-surface parity: no critical parity finding` and proceed t
 
 The parent assembles prompts and shared CONTEXT.
 
-**Missing-lane recovery:** salvage the engine spill/transcript first. Redispatch a missing lane only when salvage names a transient cause, through orchestration's legal route with its original template/model/effort. Under armed `/overnight`, this branch needs no second owner prompt. Save planned/returned IDs and terminal results to `.claude/scratch/session_audit_<sid8>_recovery.json`; denial, terminal unavailability, or the second same failure is blocked coverage, never clean.
+**Missing-lane recovery:** salvage the engine spill/transcript first; a denial, terminal unavailability or a second same failure is blocked coverage, never clean. [`session_audit_run.md`](reference/session_audit_run.md) §Missing-lane recovery holds the redispatch route and the recovery record.
 
 ### Seat Map
 
-`execution_depth.md` §Candidate width and §Mandate admission select the lenses. `lens_briefs.py` (§Ledger plan) materializes their templates; never `Read` [`session_audit_agents.md`](agents/session_audit_agents.md) whole.
+The invoking step's stated width (`execution_depth.md` §Candidate width says what each lens weighs) and §Mandate admission select the lenses. `lens_briefs.py` (§Ledger plan) materializes their templates; never `Read` [`session_audit_agents.md`](agents/session_audit_agents.md) whole.
 
 **Seat map** (`orchestration` §2 *Sizing the width*): one seat per admitted lens, and each fired conditional gets its own seat. Merge the lenses one reader can judge in one pass when `orchestration` §2's size or room rule says so; a merged seat's key joins its lens keys with `+`.
 
@@ -97,17 +102,7 @@ Add `sa-cross-unit` when `execution_depth.md` §Mandate admission admits it; `/s
 
 ### Shared Context Block
 
-Write `.claude/scratch/session_audit_<sid8>_context.md` containing:
-- The seat's file list from §1b, by path, each marked NEW or MODIFIED
-- The [Architecture Philosophy Skill](/.claude/skills/architecture_philosophy/SKILL.md)'s key rules, and the project's testing skill where its stack layer ships one
-- auto-memory gotchas for touched domains (single-keyword searches)
-
-Apply `execution_depth.md` §Mandate admission's checklist row before reading shared checklists. For each admitted lens, write only the sections whose checks apply to its changed surfaces to a scratch file, one per placeholder:
-- `/.claude/commands/checklists/code_quality.md`: C, D and S → `CHECKLIST_CDS` (`sa-design-semantics`), R and P → `CHECKLIST_RP` (`sa-robustness-performance`), I → `CHECKLIST_I` (`sa-intuitiveness-testability`).
-- `/.claude/commands/checklists/test_quality.md`: applicable sections below frontmatter → `TEST_QUALITY_CHECKLIST` (`sa-intuitiveness-testability`).
-
-An unused checklist placeholder's file holds `none`; architecture-, harness- and cross-unit-only rosters need neither checklist.
-`SHORT_PLAN`'s file holds the explicit or task-resolved plan path; include that plan in the architecture seat's must-read list. Without a plan in a standalone audit, it holds `none`. The triggers above name the files for `DESIGN_LIST`, `DOCTRINE_COMMITS`, `HARNESS_HUNKS` and `UNIT_LIST`.
+Before `prepare`, write `.claude/scratch/session_audit_<sid8>_context.md` (the seat file lists from §1b, the architecture rules, touched-domain memory gotchas and, under `/session_end`, the Phase 0 digest's prompt pages) and one scratch file per placeholder an admitted lens fills: its checklist sections, or `none`, and `SHORT_PLAN`'s plan path or `none`. [`session_audit_run.md`](reference/session_audit_run.md) §Shared context block lists the contents and maps each checklist section to its placeholder.
 
 **Ledger plan.** `prepare` composes the ledger plan, the harness freeze, each seat's must-read list, the fold snapshot and the engine args. Write `<run dir>/spec.json`:
 
@@ -139,7 +134,7 @@ python3 .claude/tools/lens_briefs.py prepare --spec <run dir>/spec.json --out <r
 
 ## Phase 3: Consolidate & Report
 
-The workflow already performed **Step 1** (lossless source ingestion and sorted/grouped views) of the [Orchestrator Action Protocol](agents/orchestrator_action_protocol.md). Consume the result per **Step 1.5** (the subject is a blob subject over the audit's files in the main checkout). Then run **Steps 2–4** (report, NOTE synthesis, FIX/ASK/PLAN execution under §Execute Actions) yourself.
+The consolidation already performed **Step 1** (lossless source ingestion and sorted/grouped views) of the [Orchestrator Action Protocol](agents/orchestrator_action_protocol.md). Consume the result per **Step 1.5** (the subject is a blob subject over the audit's files in the main checkout). Then run **Steps 2–4** (report, NOTE synthesis, FIX/ASK/PLAN execution under §Execute Actions) yourself.
 
 ### Report Format
 
@@ -179,5 +174,5 @@ Follow the protocol's Step 4, which owns the mechanics. Run on its own, present 
 
 - **Read-only until authorized.** Modify files only under §Execute Actions' authority.
 - **Substantive only.** Apply `orchestration` §8's finding filter.
-- **Seat the audit through the `review-fanout` workflow.** Do not perform it inline or re-spawn agents manually.
+- **Seat the audit through `prepare`** (§Ledger plan). Do not perform it inline or re-spawn agents manually.
 - **Report honestly.** The reporting filter is [orchestrator_action_protocol.md](agents/orchestrator_action_protocol.md); the evidence floor is `review_agents.md` §Evidence & Strength.

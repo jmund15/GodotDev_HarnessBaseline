@@ -1,0 +1,96 @@
+"""Prove hooks/task_goal_prompt.py: a prompt in a session with a task record gets the record's goal whole; any other
+prompt gets nothing."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import importlib.util
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+HOOK = os.path.join(HERE, "..", "hooks", "task_goal_prompt.py")
+TOOLS = os.path.join(HERE, "..", "tools")
+sys.path.insert(0, HERE)
+import _hook_call  # noqa: E402
+
+FAILURES = []
+
+
+def check(label, ok, detail=""):
+    print("%-4s %s" % ("ok" if ok else "FAIL", label))
+    if not ok:
+        FAILURES.append("%s :: %s" % (label, str(detail)[:400]))
+
+
+def load_task_record():
+    spec = importlib.util.spec_from_file_location("task_record_for_goal_prompt", os.path.join(TOOLS, "task_record.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="goal_prompt_") as root:
+        records = os.path.join(root, "tasks")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_CODE_")}
+        env.update(HARNESS_TASK_RECORD_DIR=records, CLAUDE_PROJECT_DIR=root)
+        drive = "drivesid-0000-0000-0000-000000000001"
+        saved = dict(os.environ)
+        os.environ.clear()
+        os.environ.update(env, CLAUDE_CODE_SESSION_ID=drive)
+        try:
+            tr = load_task_record()
+            tr.open_record("export", drive, "Ship the export feature")
+            tr.add_item("export", "requirement", "Export writes every format")
+            tr.add_item("export", "requirement", "Every suite stays fast")
+            tr.add_item("export", "exclusion", "No new guard")
+            tr.set_fields("export", phase="PHASE-MARK")
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+
+        wake = {"session_id": drive, "prompt": "<task-notification><status>completed</status></task-notification>"}
+        code, out, err, output = _hook_call.call(HOOK, wake, env=env)
+        context = (output or {}).get("additionalContext", "")
+        check("a wake in the driving session gets every requirement and exclusion",
+              code == 0 and all(t in context for t in ("Export writes every format", "Every suite stays fast",
+                                                         "No new guard")), (code, out, err))
+        check("the goal carries no drifting state", "PHASE-MARK" not in context, context)
+
+        typed = dict(wake, prompt="Goal progress?")
+        code, out, err, output = _hook_call.call(HOOK, typed, env=env)
+        check("an owner prompt in the driving session gets the goal too",
+              code == 0 and "Export writes every format" in (output or {}).get("additionalContext", ""), (out, err))
+
+        other = dict(wake, session_id="othersid-0000-0000-0000-000000000002")
+        code, out, err, output = _hook_call.call(HOOK, other, env=env)
+        check("a session with no record gets nothing", code == 0 and not output and out.strip() in ("", "{}"), out)
+
+        code, out, err, output = _hook_call.call(HOOK, {"prompt": "hi"}, env=env)
+        check("a payload with no session gets nothing", code == 0 and not output, out)
+
+        code, out, err, output = _hook_call.call(HOOK, "not json", env=env)
+        check("an unreadable payload exits 0 with nothing", code == 0 and not output, (code, out, err))
+
+        spawned = subprocess.run([sys.executable, HOOK], input=json.dumps(wake), capture_output=True, text=True,
+                                 encoding="utf-8", env=env, timeout=60)
+        check("the hook runs from its file and exits 0 with the goal",
+              spawned.returncode == 0 and "Every suite stays fast" in spawned.stdout, (spawned.returncode,
+                                                                                       spawned.stderr[-300:]))
+
+    spec = importlib.util.spec_from_file_location("pd_for_goal_prompt", os.path.join(HERE, "..", "hooks",
+                                                                                     "prompt_dispatch.py"))
+    pd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pd)
+    check("prompt_dispatch runs it for every prompt",
+          "task_goal_prompt" in [name for name, _ in pd.CHAIN] and pd.AUDIENCE.get("task_goal_prompt") == "any",
+          pd.CHAIN)
+
+    print("\n%d failure(s)" % len(FAILURES) if FAILURES else "\nall ok")
+    for f in FAILURES:
+        print("  " + f)
+    return 1 if FAILURES else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

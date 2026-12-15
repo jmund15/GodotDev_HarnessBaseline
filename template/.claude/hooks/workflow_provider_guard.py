@@ -830,13 +830,12 @@ def five_hour_rule(payload, pins, data, seat, owner=None, plan=None):
     now = time.time()
     figures = "5h quota unknown, window unknown"
     if reset and used is not None and _dispatch_checks.provider_bands is not None:
-        time_left = min(1.0, max(0.0, (reset - now) / quota_bands.FIVE_HOUR_SECONDS))
         used = min(100.0, max(0.0, used))
         _, band = quota_bands.compute_band(used, reset, quota_bands.FIVE_HOUR_SECONDS, now)
         band = "Exhausted" if quota_bands.is_exhausted(used) else band
         figures = _dispatch_checks.provider_bands.window_figures(
-            {"name": "five_hour", "left": 100 - used, "timeLeft": time_left * 100,
-             "band": band, "resetsAt": reset}, now)
+            {"name": "five_hour", "usedPercent": used, "band": band, "resetsAt": reset,
+             "windowDurationMins": quota_bands.FIVE_HOUR_SECONDS / 60}, now)
     if owner:
         _TRACE["fiveHourLifted"] = "owner override"
         return None, None

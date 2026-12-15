@@ -118,7 +118,7 @@ def member_state(alias, registry_path=None):
 
 
 def ready_text(registry_path=None):
-    """The posture clause: `free pool: <ready>/<members> ready`."""
+    """The overlap-free pool's ready line: `free pool: <ready>/<members> ready`."""
     ready, members = ready_count(registry_path)
     return f"free pool: {ready}/{len(members)} ready"
 

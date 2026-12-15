@@ -16,7 +16,7 @@ Two rewrites, both through `updatedInput`, never a permission decision:
    The notice names the copy that ran, the -Repo the call carries and the branch's code state (changed, unchanged,
    unknown), and repeats only for a route whose facts differ.
 2. In a subagent or a `claude -p` child, a foreground suite or build call stays in the foreground with the caller's
-   wait clamp as its timeout and an EXIT line, so its verdict returns in that call; a scope, batched or gate run, and
+   wait clamp as its timeout, so its verdict returns in that call; a scope, batched or gate run, and
    any run the caller backgrounded, runs in the background under the tool's ceiling. The orchestrator, a quick
    read-only flag and a mention pass untouched.
 
@@ -50,7 +50,6 @@ GATE_SCRIPT = GATE + ".ps1"
 NAMES = ("run_test_suite", "verify", GATE, "run_integration_batched")
 VERIFY_SUFFIX = "/.claude/scripts/" + "verify" + ".ps1"  # the suffix the router's notice names
 GUARD = "tres_nullstrip_guard"  # the guard this proof plants; a stem, never a shipped-file citation
-EXIT = '\necho "EXIT $?"'
 # The checkout's code the router and the gate read: copied into the proof's own repository, which is what it routes.
 HARNESS_FILES = (".claude/hooks", ".claude/scripts", ".claude/tools",
                  ".claude/skills/project_subsystems/adaptation.json")
@@ -507,7 +506,7 @@ def main():
     # --- 2. subagent / claude -p child: a suite or build waits in the foreground; a long run starts in the background ---
     # Waiting is a delegate's next step, so the run's own call returns its verdict: one turn, not a launch plus waits.
     # The caller's clamp bounds the call (a longer one returns to an expired prompt cache); a run still going there is
-    # moved to the background by the client, and the EXIT line ends that output file for run_wait.py.
+    # moved to the background by the client, which ends that output file with its own exit line for run_wait.py; the router rewrites no command for it.
     for label, cmd in (
             ("run_test_suite", "pwsh -NoProfile -File %s/.claude/scripts/run_test_suite.ps1 -Filter X -Label X" % MAIN),
             ("engine_run", "pwsh -NoProfile -File .claude/scripts/engine_run.ps1 --path . --import"),
@@ -517,10 +516,10 @@ def main():
         out = call(cmd, agent="agent-wf")
         check("a Workflow subagent's foreground %s call waits in the foreground at its clamp" % label,
               not backgrounded(out) and timeout_of(out) == CLAMP_MS
-              and rewritten(out) == cmd + EXIT, out)
+              and rewritten(out) == cmd, out)
         check("...with a line naming run_wait.py", "run_wait.py" in (out.get("additionalContext") or ""), out)
     # A scope, batched or gate run can outlast a moved command's 10 minutes, so it starts in the background; the wait
-    # guard ends a never-woken caller's background Bash call with the EXIT line run_wait.py ends on.
+    # client ends a never-woken caller's background Bash call's output file with the exit line run_wait.py ends on.
     for label, cmd in (
             ("verify", "pwsh -NoProfile -File %s/.claude/scripts/verify.ps1 -Scope AI" % MAIN),
             (GATE, "pwsh -NoProfile -File %s/.claude/scripts/%s" % (MAIN, GATE_SCRIPT)),
@@ -528,7 +527,7 @@ def main():
                                               % MAIN)):
         out = call(cmd, agent="agent-wf")
         check("a Workflow subagent's foreground %s call starts in the background" % label,
-              backgrounded(out) and rewritten(out) == cmd + EXIT, out)
+              backgrounded(out) and rewritten(out) == cmd, out)
         check("...with a line naming run_wait.py", "run_wait.py" in (out.get("additionalContext") or ""), out)
     out = call("dotnet test --filter Y", entrypoint="sdk-cli")
     check("a claude -p child's foreground dotnet test waits in the foreground at its clamp",
@@ -553,7 +552,7 @@ def main():
     out = call(cmd, agent="agent-wf")
     check("a subagent's worktree run is redirected to main and waits in the foreground",
           not backgrounded(out) and rewritten(out) == "pwsh -NoProfile -File %s/.claude/scripts/run_test_suite.ps1 -Repo "
-                                                      "%s -Filter X%s" % (MAIN, WT, EXIT), out)
+                                                      "%s -Filter X" % (MAIN, WT), out)
 
     # A `claude -p` child's client kills a background call at its own `timeout`, while the runner bounds its own life
     # (Get-SuiteRunBounds): the router gives every run it backgrounds the Bash tool's ceiling, so the runner's bound is
@@ -599,7 +598,7 @@ def main():
         out = call(cmd, **kw)
         ui = out.get("updatedInput")
         ok = "crash" not in out and "blocked" not in out and (
-            ui is None or (ui.get("command") == (cmd + EXIT if kw.get("background") else cmd)
+            ui is None or (ui.get("command") == cmd
                            and ui.get("run_in_background") == kw.get("background")))
         check("untouched: %s" % label, ok, out)
 

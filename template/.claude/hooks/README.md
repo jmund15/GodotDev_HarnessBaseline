@@ -14,7 +14,7 @@ command CLIs; each of those files documents itself in its docstring.
    `dangerous_shell_guard.py` (every delete and git loss check), `kill_guard.py` (stops; a TaskStop runs it alone),
    `baseline_classification_guard.py`, `unbounded_scan_guard.py`, `compound_cd_approver.py`,
    `sidecar_dispatch_context.py`, the four `--hook` commit guards, and last
-   `bash_backslash_fidelity.py`, which repairs the Bash tool's `\\` collapse on a recorded client) and
+   `bash_backslash_fidelity.py`, which keeps Git Bash from rewriting a slashed `ref:path` operand) and
    `pre_workflow_dispatch.py` (Workflow|Agent family: `subagent_dispatch_guard.py`,
    `workflow_script_lf_guard.py`, `dispatch_mechanism_guard.py`, `workflow_provider_guard.py`; it joins every member's deny into one reason) — each dispatcher
    imports its sub-hooks in-process. Other entry points:

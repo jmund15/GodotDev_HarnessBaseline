@@ -92,6 +92,13 @@ def flag(argv, f):
     return argv[argv.index(f) + 1] if f in argv else None
 
 
+def _guard_files(jobs):
+    """{label: whether the fan-out's single-flight `-C` file rides that job's argv} for jobs run together."""
+    planned = [plan(job) for job in jobs]
+    guarded = sf.add_concurrency_guard(planned, jobs, None, TMP)
+    return {label: any("single_flight_guard" in str(arg) for arg in argv) for label, argv, _out in guarded}
+
+
 # A route with a second plan (`planOf`): a job's `plan` key picks the paying plan's launcher.
 PLAN_DATA = {
     "transports": dict(DATA["transports"], **{
@@ -545,6 +552,15 @@ CASES = [
      lambda: refuses(dict(KJOB, kind="arm", baseBuiltins="Read,Grep"), "armDisclosure")),
     ("`armDisclosure` on any other kind is refused",
      lambda: refuses(dict(KJOB, kind="scout", armDisclosure="pointer"), "armDisclosure")),
+    ("an arm job at disclosure none plans -D none",
+     lambda: flag(plan(dict(KJOB, kind="arm", armDisclosure="none", baseBuiltins="Read"))[1], "-D") == "none"),
+    ("a run of several jobs hands the single-flight bar to a bare arm and to a scout, not to a none arm",
+     lambda: _guard_files([dict(KJOB, label="r-bare", kind="arm", armDisclosure="bare", baseBuiltins="Read"),
+                           dict(KJOB, label="r-none", kind="arm", armDisclosure="none", baseBuiltins="Read"),
+                           dict(KJOB, label="r-scout", kind="scout")])
+     == {"r-bare": True, "r-none": False, "r-scout": True}),
+    ("a none arm in a chain lane is refused, naming the lane",
+     lambda: refuses(dict(KJOB, kind="arm", armDisclosure="none", baseBuiltins="Read", _lane="A"), "lane")),
 
     # ---- `-e` against the TRANSPORT's effort vocabulary ---------------------------------------
     # The checked set is the transport's, not a row's own `converged`/`open` rungs: the ladder cell

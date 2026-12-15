@@ -18,11 +18,14 @@ Workflow record, a sidecar `-R` record or the writing session's transcript, neve
 `slice` upserts one row of the plan's ordered slices; a resumed drive reads these rows, and the `TaskCreate`
 board is only the owner's view of them.
 
-`triage` records the six work-triage fields (values and litmus: `tools/triage.py --help`). Reach and oracle are
-derived from `--paths` through the tag registry (required) and may not sit below that derived floor; a second call is a re-triage that
-needs `--reason` and records each changed field in the triage's `history`; the commit check reads the result through
-`triage_for_session`. Every write binds the record to the writer's session (`CLAUDE_CODE_SESSION_ID`): the session
-writing a record is driving it, so a drive picked up by a new session is re-injected at that session's compactions.
+The record holds no sizing: a drive states its sizing in its first report (`drive_spine.md` §Sizing), and a
+triage block a record written before that still holds is read only by `triage_for_session`. Every write binds the
+record to the writer's session (`CLAUDE_CODE_SESSION_ID`): the session writing a record is driving it, so a drive
+picked up by a new session is re-injected at that session's compactions. A delegate's write (`in_delegate`) binds
+nothing: a delegate works for the session driving the record, which keeps it.
+
+`goal_block` is the goal alone (title, requirements, exclusions), which `hooks/task_goal_prompt.py` prints at each
+prompt; `render_block` adds the drifting state (phase, next action, decisions, slices, jobs) for a compaction.
 
 `add ... decision --evidence-item '<json>'` checks each repeatable four-kind item through
 `verify_claims.check_claims` and refuses anything not VERIFIED. Items retain their add-time root and
@@ -35,28 +38,32 @@ commands are never executed.
     task_record.py open <task_id> --session <sid> --title <t> [--reset]
     task_record.py set <task_id> [--phase P] [--next N] [--owner O] [--files PATH ...]
                        [--rigor light|normal|thorough] [--mode fix-now|attended|unattended]
-    task_record.py add <task_id> requirement|exclusion|decision|artifact "<text>" [--evidence P ...]
+    task_record.py add <task_id> requirement|exclusion|decision|artifact "<text>" [--evidence P ...] [--provenance owner|approved|agent]
     task_record.py add <task_id> decision "<text>" --evidence-item '<json>' [--evidence-item '<json>' ...] [--supersedes <Dn> ...]
     task_record.py supersede <task_id> <Dn> --by <Dm>
     task_record.py job <task_id> --run RID --label L --source workflow|sidecar|session --state S
                        [--role architect|drafter|transcriber|executor|fold] [--subject PATH]... [--input PATH]...
     task_record.py slice <task_id> --id S --state pending|in_progress|completed
-    task_record.py triage <task_id> --reach R --reversibility V --design D --grounding G --oracle O[+O] --size S
-                          --paths P... [--kind decision|mechanical] [--outward TEXT...] [--reason TEXT]
     task_record.py condition <task_id> --kind urgency|request|spend --quote TEXT --effect TEXT [--until ISO]
     task_record.py show <task_id> | active --session <sid> | block <task_id> [--max-bytes N]
     task_record.py check <task_id> [--rerun]
-    task_record.py migrate-retriage [--apply]
 
 **One-call open.** `open --spec <spec.json>` opens the record, its requirements and exclusions, and its scope in one
-transaction; the spec's keys are `session`, `title`, `requirements[]`, `exclusions[]` and `scope{owner,files[]}`, and
-a `triage{fields,paths[],outward[]}` block is recorded when the spec carries one, else through `task_record.py triage`.
-The same spec on an existing record is a no-op; a different spec is refused (edit through `add`/`triage`). A bare
+transaction; the spec's keys are `session`, `title`, `requirements[]`, `exclusions[]` and `scope{owner,files[]}`.
+The same spec on an existing record is a no-op; a different spec is refused (edit through `add`/`set`). A bare
 `open` on an existing record needs `--reset`.
 
+Each requirement and exclusion carries its provenance: `owner` (a verbatim quote and the turn that holds it), `approved`
+(the owner approved an agent's proposal; its wording is never the owner's), or `agent`. An `owner` quote is looked up
+with the owner-turn lookup `condition` uses, across the record's source sessions, and stored with the turn's uuid,
+session, transcript and timestamp; a quote no owner turn holds stores as `agent`. `check` re-verifies each stored owner
+turn. A spec item is a string (provenance `agent`) or `{"text": "...", "provenance": "owner"|"approved"|"agent"}`.
+The record's `source_sessions` lists every session that opened or wrote it, and every session an owner quote came from.
+
 `task_for` and `acceptance_text` are the brief-building default: `lens_briefs` and `sidecar_fanout` write the session's
-record's requirements and exclusions into every brief they build, unless the caller passes `task: false` (or `--no-task`)
-or an explicit id.
+record's brief block (title, record path, requirements and exclusions with their provenance, and the owner turns of each
+source session written into the run directory) into every brief they build, unless the caller passes `task: false` (or
+`--no-task`) or an explicit id.
 
 `condition` records an owner deadline or an owner request to add or drop process. The tool finds the last
 owner turn of the caller's session (`CLAUDE_CODE_SESSION_ID`) whose text contains `--quote`, using
@@ -74,7 +81,6 @@ import hashlib
 import json
 import ntpath
 import os
-import re
 import subprocess
 import sys
 import time
@@ -100,8 +106,6 @@ ITEM_KINDS = {"requirement": "requirements", "exclusion": "exclusions", "decisio
 SHOW = "python3 .claude/tools/task_record.py show %s"
 SLICE_STATES = ("pending", "in_progress", "completed")
 FINISHED_JOB_STATES = {"done", "accepted", "failed", "discarded", "stopped", "cancelled", "rejected"}
-ADMISSION_KEEP = 20
-ADMISSION_FIELD_CHARS = 80
 
 
 class RecordTooLarge(Exception):
@@ -135,10 +139,11 @@ REPRODUCTION_REPLACEMENT = ('--reproduction is retired; use --evidence-item '
 
 CONDITION_KINDS = ("urgency", "request", "spend")
 SPEND_EFFECTS = ("lean", "normal")
-TRIAGE_ORDER = ("reach", "reversibility", "design", "grounding", "oracle", "size", "kind")
-SPEC_KEYS = ("session", "title", "requirements", "exclusions", "scope", "triage")
+PROVENANCES = ("owner", "approved", "agent")
+SPEC_KEYS = ("session", "title", "requirements", "exclusions", "scope")
 SPEC_ACCEPTS = ("accepts: open <task_id> --spec <spec.json> [--reset], spec keys session, title, "
-                "requirements[], exclusions[], scope{owner,files[]}; triage{fields,paths[],outward[]} optional")
+                "requirements[], exclusions[], scope{owner,files[]}; an item is a string or "
+                "{\"text\": \"...\", \"provenance\": \"owner|approved|agent\"}")
 SPEC_EXAMPLE = "example: python3 .claude/tools/task_record.py open my-task --spec .claude/scratch/my-task/spec.json"
 
 
@@ -267,6 +272,41 @@ def _strings(value, field=""):
             yield from _strings(item, field)
 
 
+def _item_rows(items):
+    """Normalized requirement/exclusion rows: a legacy plain string reads as an `agent` item."""
+    rows = []
+    for item in items or []:
+        if isinstance(item, str):
+            rows.append({"text": item, "provenance": "agent"})
+        elif isinstance(item, dict):
+            row = dict(item)
+            row["text"] = item.get("text", "")
+            row["provenance"] = item.get("provenance") or "agent"
+            rows.append(row)
+    return rows
+
+
+def _item_line(label, item):
+    prov = item.get("provenance") or "agent"
+    described = "owner, %s" % str(item["said_at"])[:10] if prov == "owner" and item.get("said_at") else prov
+    return "- %s (%s): %s" % (label, described, item.get("text", ""))
+
+
+def _source_sessions(rec):
+    seen = []
+    for sid in list(rec.get("source_sessions") or []) + [rec.get("session_id")]:
+        if isinstance(sid, str) and sid.strip() and sid not in seen:
+            seen.append(sid)
+    return seen
+
+
+def _note_source(state, session_id):
+    if isinstance(session_id, str) and session_id.strip():
+        sources = state.setdefault("source_sessions", [])
+        if isinstance(sources, list) and session_id not in sources:
+            sources.append(session_id)
+
+
 def _mutate(task_id, mutation, *, touch=True):
     """Apply `mutation(record)` under the lock; refuse (unchanged) when it adds a string over STRING_BYTES.
     `touch=False` is store maintenance: the write keeps the record's session binding and `updated` stamp.
@@ -294,8 +334,11 @@ def _mutate(task_id, mutation, *, touch=True):
                             "and record its path." % (task_id, len(text.encode("utf-8")), field, STRING_BYTES))
             return None
         writer = os.environ.get("CLAUDE_CODE_SESSION_ID")
-        if touch and writer and working.get("session_id") == bound:
+        if touch and writer and working.get("session_id") == bound and not in_delegate({}, os.environ):
+            if bound and bound != writer:
+                _note_source(working, bound)
             working["session_id"] = writer
+            _note_source(working, writer)
         if touch:
             working["updated"] = now()
         _spill_closed(task_id, working)
@@ -318,12 +361,13 @@ def open_record(task_id, session_id, title, owner=None, reset=False):
     stamp = now()
     rec = {"task_id": task_id, "session_id": session_id, "title": title, "opened": stamp, "updated": stamp,
            "requirements": [], "exclusions": [], "decisions": [], "scope": {"owner": owner, "files": []},
-           "phase": None, "active_jobs": [], "slices": [], "accepted_artifacts": [], "admissions": [], "next_action": None}
+           "phase": None, "active_jobs": [], "slices": [], "accepted_artifacts": [],
+           "source_sessions": [session_id] if session_id else [], "next_action": None}
 
     def mutation(state):
         if state.get("task_id") and not reset:
             raise OpenRefused("record %s is already open; --reset replaces it, an existing record is edited with "
-                              "`set`, `add` and `triage`, and one call from a spec is `open --spec`.\n%s\n%s"
+                              "`set` and `add`, and one call from a spec is `open --spec`.\n%s\n%s"
                               % (task_id, SPEC_ACCEPTS, SPEC_EXAMPLE))
         state.clear()
         state.update(rec)
@@ -338,15 +382,38 @@ def _string_list(value, name):
     return list(value)
 
 
+def _item_list(value, name):
+    if not isinstance(value, list):
+        raise _spec_refusal("spec key %s must be a list of strings or {text, provenance} objects" % name)
+    rows = []
+    for item in value:
+        if isinstance(item, str):
+            rows.append({"text": item, "provenance": "agent"})
+        elif (isinstance(item, dict) and set(item) <= {"text", "provenance"}
+              and isinstance(item.get("text"), str)
+              and item.get("provenance", "agent") in PROVENANCES):
+            rows.append({"text": item["text"], "provenance": item.get("provenance", "agent")})
+        else:
+            raise _spec_refusal("spec key %s: each entry is a string or "
+                                "{\"text\": \"...\", \"provenance\": \"owner|approved|agent\"}" % name)
+    return rows
+
+
+def _spec_item(item):
+    """The spec hash keeps plain-string hashes for agent items, so an older record's spec stays a no-op."""
+    return item["text"] if item.get("provenance", "agent") == "agent" else {
+        "text": item["text"], "provenance": item["provenance"]}
+
+
 def _validate_spec(spec):
-    """Normalize one spec object and derive its triage floor when the spec carries one; returns
-    (record fields, triage block or None). The record is opened without triage and records it through
-    `task_record.py triage`, so a spec that names none is complete."""
-    import triage
+    """Normalize one spec object into the record fields it opens."""
     if not isinstance(spec, dict):
         raise _spec_refusal("the spec must be a JSON object")
     extra = sorted(set(spec) - set(SPEC_KEYS))
-    missing = sorted(set(SPEC_KEYS) - {"triage"} - set(spec))
+    missing = sorted(set(SPEC_KEYS) - set(spec))
+    if "triage" in extra:
+        raise _spec_refusal("spec key triage is retired: state the sizing in the drive's first report "
+                            "(drive_spine.md §Sizing), never in the record")
     if extra:
         raise _spec_refusal("spec names unknown keys: %s" % ", ".join(extra))
     if missing:
@@ -360,58 +427,17 @@ def _validate_spec(spec):
         raise _spec_refusal("spec scope must be an object with exactly owner and files")
     if scope["owner"] is not None and not isinstance(scope["owner"], str):
         raise _spec_refusal("spec scope.owner must be a string or null")
-    record = {"session": spec["session"], "title": spec["title"],
-              "requirements": _string_list(spec["requirements"], "requirements"),
-              "exclusions": _string_list(spec["exclusions"], "exclusions"),
-              "owner": scope["owner"], "files": _string_list(scope["files"], "scope.files")}
-    triage_spec = spec.get("triage")
-    if triage_spec is None:
-        return record, None
-    if not isinstance(triage_spec, dict) or not set(triage_spec) <= {"fields", "paths", "outward"}:
-        raise _spec_refusal("spec triage must be an object with fields, paths and outward")
-    if not {"fields", "paths"} <= set(triage_spec):
-        raise _spec_refusal("spec triage needs fields and paths")
-    paths = _string_list(triage_spec["paths"], "triage.paths")
-    if not paths:
-        raise _spec_refusal("triage.paths is empty: the reach and oracle floor derives from the paths")
-    outward = _string_list(triage_spec.get("outward", []), "triage.outward")
-    triage_fields = triage_spec["fields"]
-    if not isinstance(triage_fields, dict):
-        raise _spec_refusal("spec triage.fields must be an object")
-    unknown = sorted(set(triage_fields) - set(TRIAGE_ORDER))
-    if unknown:
-        raise _spec_refusal("triage fields names unknown fields: %s" % ", ".join(unknown))
-    missing_fields = [name for name in TRIAGE_ORDER if name != "kind" and name not in triage_fields]
-    if missing_fields:
-        raise _spec_refusal("triage fields lacks: %s" % ", ".join(missing_fields))
-    fields = {}
-    for name in TRIAGE_ORDER:
-        if name not in triage_fields:
-            continue
-        value = triage_fields[name]
-        if name == "oracle":
-            values = parse_oracle(value) if isinstance(value, str) else _string_list(value, "triage.fields.oracle")
-            bad = [item for item in values if item not in triage.FIELDS["oracle"]]
-            if bad:
-                raise _spec_refusal("triage oracle has unknown values: %s" % ", ".join(bad))
-            fields[name] = set(values)
-            continue
-        choices = triage.FIELDS.get(name) or triage.OPTIONAL_FIELDS[name]
-        if not isinstance(value, str) or value not in choices:
-            value = triage.RETIRED.get(name, {}).get(value, value) if isinstance(value, str) else value
-            if value not in choices:
-                raise _spec_refusal("triage %s must be one of %s" % (name, ", ".join(choices)))
-        fields[name] = value
-    fields, derived = _derive_floor(fields, paths)
-    block = {"fields": fields, "paths": paths, "outward": outward, "derived": derived, "at": now()}
-    return record, block
+    return {"session": spec["session"], "title": spec["title"],
+            "requirements": _item_list(spec["requirements"], "requirements"),
+            "exclusions": _item_list(spec["exclusions"], "exclusions"),
+            "owner": scope["owner"], "files": _string_list(scope["files"], "scope.files")}
 
 
 def open_from_spec(task_id, spec_path, reset=False):
-    """Open and record a task record from a JSON spec, with a triage block when the spec carries one.
+    """Open and record a task record from a JSON spec.
 
     The same spec on an existing record is a no-op; a different spec is refused, because the record
-    already exists and `add`/`triage` are its edit routes. `--reset` replaces it."""
+    already exists and `add`/`set` are its edit routes. `--reset` replaces it."""
     try:
         with open(spec_path, encoding="utf-8") as fh:
             spec = json.load(fh)
@@ -419,33 +445,34 @@ def open_from_spec(task_id, spec_path, reset=False):
         raise _spec_refusal("cannot read spec %s: %s" % (spec_path, exc))
     except json.JSONDecodeError as exc:
         raise _spec_refusal("spec %s is not JSON: %s" % (spec_path, exc))
-    fields, triage_block = _validate_spec(spec)
-    spec_shape = {"session": fields["session"], "title": fields["title"], "requirements": fields["requirements"],
-                  "exclusions": fields["exclusions"], "scope": {"owner": fields["owner"], "files": fields["files"]}}
-    if triage_block:
-        spec_shape["triage"] = {"fields": triage_block["fields"], "paths": triage_block["paths"],
-                                "outward": triage_block["outward"]}
+    fields = _validate_spec(spec)
+    spec_shape = {"session": fields["session"], "title": fields["title"],
+                  "requirements": [_spec_item(item) for item in fields["requirements"]],
+                  "exclusions": [_spec_item(item) for item in fields["exclusions"]],
+                  "scope": {"owner": fields["owner"], "files": fields["files"]}}
     digest = hashlib.sha256(json.dumps(spec_shape, sort_keys=True, ensure_ascii=True).encode("utf-8")).hexdigest()
 
     def conflict():
         raise _spec_refusal("record %s is already open with a different spec; edit it with `task_record.py add` "
-                            "and `task_record.py triage` (a re-triage needs --reason), or replace it with --reset"
-                            % task_id)
+                            "and `task_record.py set`, or replace it with --reset" % task_id)
 
     existing = load(task_id)
     if existing and not reset:
         if existing.get("spec_sha256") == digest:
             return existing
         conflict()
+    resolved, found = _resolve_items(fields["requirements"] + fields["exclusions"],
+                                     rec={"session_id": fields["session"]}, session_id=fields["session"])
+    requirements = resolved[:len(fields["requirements"])]
+    exclusions = resolved[len(fields["requirements"]):]
+    sources = [fields["session"]] + [sid for sid in found if sid != fields["session"]]
     stamp = now()
     rec = {"task_id": task_id, "session_id": fields["session"], "title": fields["title"],
-           "opened": stamp, "updated": stamp, "requirements": fields["requirements"],
-           "exclusions": fields["exclusions"], "decisions": [],
+           "opened": stamp, "updated": stamp, "requirements": requirements,
+           "exclusions": exclusions, "decisions": [],
            "scope": {"owner": fields["owner"], "files": fields["files"]},
-           "phase": None, "active_jobs": [], "slices": [], "accepted_artifacts": [], "admissions": [],
-           "next_action": None, "spec_sha256": digest}
-    if triage_block:
-        rec["triage"] = triage_block
+           "phase": None, "active_jobs": [], "slices": [], "accepted_artifacts": [],
+           "source_sessions": sources, "next_action": None, "spec_sha256": digest}
 
     def mutation(state):
         if state.get("task_id") and not reset:
@@ -564,12 +591,17 @@ def supersede(task_id, old_id, by):
     return _mutate(task_id, mutation)
 
 
-def add_item(task_id, kind, text, evidence=None, reproduction=None, evidence_items=None, supersedes=None):
+def add_item(task_id, kind, text, evidence=None, reproduction=None, evidence_items=None, supersedes=None,
+             provenance="agent", session_id=None):
     field = ITEM_KINDS[kind]
     if reproduction is not None:
         raise EvidenceRefused(REPRODUCTION_REPLACEMENT)
     if supersedes and kind != "decision":
         raise EvidenceRefused("--supersedes is only for a decision")
+    if provenance not in PROVENANCES:
+        raise KeyError("provenance must be one of %s" % ", ".join(PROVENANCES))
+    if provenance != "agent" and kind not in ("requirement", "exclusion"):
+        raise EvidenceRefused("--provenance is only for a requirement or exclusion")
     context = None
     if evidence_items is not None:
         if kind != "decision":
@@ -581,6 +613,10 @@ def add_item(task_id, kind, text, evidence=None, reproduction=None, evidence_ite
         if verdict["verdict"] != "VERIFIED":
             raise EvidenceRefused("decision evidence %s: %s (reference/evidence_contract.md)"
                                   % (verdict["verdict"], _evidence_detail(verdict)))
+    resolved = None
+    if kind in ("requirement", "exclusion"):
+        resolved = _resolve_items([{"text": text, "provenance": provenance}], rec=load(task_id) or {},
+                                  session_id=session_id)[0][0]
 
     def mutation(state):
         _require(state, task_id)
@@ -593,6 +629,11 @@ def add_item(task_id, kind, text, evidence=None, reproduction=None, evidence_ite
                 _archive_superseded(state, task_id, old_id, row["id"])
             state.setdefault("decisions", []).append(row)
             return _decision_view(row)
+        if kind in ("requirement", "exclusion"):
+            state.setdefault(field, []).append(resolved)
+            if resolved["provenance"] == "owner":
+                _note_source(state, resolved["session_id"])
+            return resolved
         state.setdefault(field, []).append(text)
         return text
 
@@ -744,30 +785,6 @@ def add_job(task_id, run_id, label, source, state, role=None, subject=None, *, b
     return _mutate(task_id, mutation)
 
 
-def admissions_path(task_id, *, directory=None):
-    return os.path.join(record_dir() if directory is None else directory, task_id + ".admissions.jsonl")
-
-
-def record_admission(task_id, row):
-    """Record a triage.admits result. The full row spills to `<task_id>.admissions.jsonl`; the record keeps
-    the newest ADMISSION_KEEP rows with each string field cut to ADMISSION_FIELD_CHARS, so an admission
-    is never refused for size."""
-    full = dict(row)
-    summary = {k: v[:ADMISSION_FIELD_CHARS] if isinstance(v, str) else v for k, v in full.items()}
-
-    def mutation(state):
-        _require(state, task_id)
-        # bare-append: runs inside _mutate's record lock, so one writer is here at a time.
-        with open(admissions_path(task_id), "a", encoding="utf-8", newline="\n") as fh:
-            fh.write(json.dumps(full, ensure_ascii=True) + "\n")
-        rows = state.setdefault("admissions", [])
-        rows.append(summary)
-        del rows[:-ADMISSION_KEEP]
-        return full
-
-    return _mutate(task_id, mutation)
-
-
 def add_slice(task_id, slice_id, state):
     if state not in SLICE_STATES:
         raise KeyError("slice state %r is not one of %s" % (state, ", ".join(SLICE_STATES)))
@@ -817,7 +834,8 @@ def active(session_id, require=None, *, directory=None):
 
 
 def triage_for_session(session_id):
-    """The triage fields of the session's newest record that holds a triage, else None."""
+    """The triage fields of the session's newest record that still holds a triage block (one written before the
+    record stopped holding sizing), else None."""
     rec = active(session_id, require="triage")
     return (rec.get("triage") or {}).get("fields") if rec else None
 
@@ -833,87 +851,39 @@ def task_for(explicit, session=None):
     return rec.get("task_id") if rec else None
 
 
-def acceptance_text(task_id):
-    """The record's requirements and exclusions as a brief's acceptance test, under the heading every brief-building
-    tool writes (`lens_briefs`, `sidecar_fanout`). Raises RecordMissing when the record does not exist."""
+def _write_owner_turns(session_id, out_dir):
+    import session_digest
+    project = os.environ.get("CLAUDE_PROJECT_DIR") or harness_root()
+    return session_digest.write_owner_turn_pages(session_id, out_dir, project)
+
+
+def acceptance_text(task_id, out_dir=None):
+    """The record's brief block, under the heading every brief-building tool writes (`lens_briefs`,
+    `sidecar_fanout`): its title, record path, requirements and exclusions with their provenance, and,
+    when `out_dir` is given, the owner turns of each source session written there and named. Every
+    path it names is in the checkout or run directory, never a raw transcript. Raises RecordMissing
+    when the record does not exist."""
     rec = load(task_id)
     if not rec:
         raise RecordMissing("no task record %s under %s" % (task_id, record_dir()))
     lines = ["", "## Acceptance test (task %s)" % task_id,
-             "Judge the subject against each item below as well as your mandate. A subject that passes your checks "
-             "but misses one of these has a finding."]
-    lines += ["- Requirement: %s" % item for item in rec.get("requirements") or []]
-    lines += ["- Exclusion: %s" % item for item in rec.get("exclusions") or []]
-    if len(lines) == 3:
-        lines.append("- The record holds no requirement or exclusion yet.")
+             "Title: %s" % (rec.get("title") or "(no title)"),
+             "Record: `%s`" % Path(path_for(task_id)).resolve().as_posix()]
+    if out_dir is not None:
+        for sid in _source_sessions(rec):
+            pages = _write_owner_turns(sid, out_dir)
+            label = "Owner turns (session %s)" % sid[:8]
+            lines.append(label + (": " + ", ".join("`%s`" % path for path in pages) if pages else ": none readable"))
+    lines.append("Judge the subject against each item below as well as your mandate. A subject that passes your checks "
+                 "but misses one of these has a finding.")
+    items = [_item_line("Requirement", row) for row in _item_rows(rec.get("requirements"))]
+    items += [_item_line("Exclusion", row) for row in _item_rows(rec.get("exclusions"))]
+    lines += items or ["- The record holds no requirement or exclusion yet."]
     return "\n".join(lines) + "\n"
 
 
-def _claude_dir():
-    root = os.environ.get("CLAUDE_PROJECT_DIR")
-    return os.path.join(root, ".claude") if root else os.path.normpath(os.path.join(HERE, ".."))
-
-
-def parse_oracle(text):
-    import triage
-    try:
-        return triage.parse_oracle(text)
-    except ValueError as exc:
-        raise TriageRefused(str(exc))
-
-
-def _joined(value):
-    import triage
-    return triage._format_oracle(value) if isinstance(value, list) else value
-
-
-def _derive_floor(fields, paths):
-    """`(fields, derived)`: the fields with a sorted oracle, and the registry-derived block. Refuses fields
-    below the floor `paths` derive."""
-    import triage
-    fields = dict(fields, oracle=sorted(fields["oracle"]))
-    res = triage.derive(triage.planned_changes(paths), triage.load_tags(_claude_dir()))
-    low = [triage.describe(r) for r in triage.raises(dict(fields, oracle=frozenset(fields["oracle"])), res)]
-    if low:
-        raise TriageRefused("triage sits below the derived floor: " + "; ".join(low))
-    seen, matches = set(), []
-    for m in res.matches:
-        if (m.tag, m.path) not in seen:
-            seen.add((m.tag, m.path))
-            matches.append({"tag": m.tag, "path": m.path, "sets": m.sets, "conditional": m.conditional})
-    return fields, {"reach": res.reach, "oracle": sorted(res.oracle), "matches": matches}
-
-
-def record_triage(task_id, fields, paths, outward=None, reason=None, session_id=None):
-    """Store the six triage fields with the registry-derived block. Refuses an empty `paths` (no floor to derive),
-    a reach below the derived reach or an oracle set missing a value an unconditional match sets. A second call is a re-triage: it needs `reason`, records
-    each changed field in the triage's `history` and rebinds the record to `session_id`."""
-    if not paths:
-        raise TriageRefused("triage needs --paths: the reach and oracle floor derive from them")
-    fields, derived = _derive_floor(fields, paths)
-
-    def mutation(state):
-        _require(state, task_id)
-        old = (state.get("triage") or {}).get("fields")
-        if old is not None and not reason:
-            raise TriageRefused("task %s already has a triage; a re-triage needs --reason" % task_id)
-        history = list((state.get("triage") or {}).get("history") or [])
-        if old is not None:
-            for name in TRIAGE_ORDER:
-                before, after = _joined(old.get(name)), _joined(fields.get(name))
-                if before != after:
-                    history.append({"field": name, "before": before, "after": after, "reason": reason, "at": now()})
-        state["triage"] = {"fields": fields, "paths": list(paths or []), "outward": list(outward or []),
-                           "derived": derived, "at": now(), "history": history}
-        if session_id:
-            state["session_id"] = session_id
-        return state["triage"]
-
-    return _mutate(task_id, mutation)
-
-
-def _owner_turns(transcript):
-    """Condition projection: spoken prompts, picked answers and typed command arguments."""
+def _owner_turn_rows(transcript):
+    """(uuid, text, timestamp) for each owner turn of `transcript`, in order; None when unreadable."""
     import _owner_text
     try:
         with open(transcript, encoding="utf-8", errors="replace") as handle:
@@ -923,13 +893,70 @@ def _owner_turns(transcript):
     turns = []
     for index, line in enumerate(lines):
         try:
-            row = _owner_text.classify(json.loads(line), index + 1, raw=line)
+            entry = json.loads(line)
+            row = _owner_text.classify(entry, index + 1, raw=line)
             text = _owner_text.owner_turn_text(row)
         except Exception:
             continue
         if text:
-            turns.append((row.uuid, text))
+            stamp = entry.get("timestamp") if isinstance(entry, dict) else None
+            turns.append((row.uuid, text, stamp if isinstance(stamp, str) else None))
     return turns
+
+
+def _owner_turns(transcript):
+    """Condition projection: spoken prompts, picked answers and typed command arguments."""
+    turns = _owner_turn_rows(transcript)
+    return None if turns is None else [(uuid, text) for uuid, text, _stamp in turns]
+
+
+def _owner_transcript(session_id, project=None):
+    import session_digest
+    project = str(project or os.environ.get("CLAUDE_PROJECT_DIR") or harness_root())
+    return session_digest.owner_turn_transcript(project, session_id)
+
+
+def _resolve_items(items, rec=None, session_id=None):
+    """Resolve each requirement/exclusion row's provenance. An `owner` item stores the owner turn whose
+    turn text holds its quote (uuid, session, transcript and timestamp); a quote no owner turn holds
+    stores as `agent`. Returns (rows, sessions the quotes came from)."""
+    rec = rec or {}
+    ordered = []
+    for sid in [session_id, *(rec.get("source_sessions") or []), rec.get("session_id"),
+                os.environ.get("CLAUDE_CODE_SESSION_ID")]:
+        if isinstance(sid, str) and sid.strip() and sid not in ordered:
+            ordered.append(sid)
+    cache = {}
+    found = []
+
+    def lookup(text):
+        for sid in ordered:
+            if sid not in cache:
+                path = _owner_transcript(sid)
+                cache[sid] = (path, _owner_turn_rows(path) if path else None)
+            path, turns = cache[sid]
+            if not turns:
+                continue
+            for uuid, turn_text, stamp in reversed(turns):
+                if text in turn_text:
+                    return {"text": text, "provenance": "owner", "message_id": uuid, "session_id": sid,
+                            "transcript": str(path), "said_at": stamp}
+        return None
+
+    rows = []
+    for item in items:
+        text = item["text"] if isinstance(item, dict) else item
+        prov = item.get("provenance", "agent") if isinstance(item, dict) else "agent"
+        if prov == "owner":
+            hit = lookup(text)
+            if hit:
+                if hit["session_id"] not in found:
+                    found.append(hit["session_id"])
+                rows.append(hit)
+                continue
+            prov = "agent"
+        rows.append({"text": text, "provenance": prov})
+    return rows, found
 
 
 def _session_transcript(session_id):
@@ -1020,46 +1047,6 @@ def _condition_row(condition):
     return row
 
 
-_LEGACY_RETRIAGE = re.compile(r"re-triage: (\w+) (\S+) -> (\S+); (.*)\Z", re.S)
-
-
-def _legacy_retriage(decision):
-    """The history row a decision in the format `record_triage` wrote before `triage.history` holds, else None."""
-    m = _LEGACY_RETRIAGE.match(str(decision.get("text") or ""))
-    if not m or m.group(1) not in TRIAGE_ORDER:
-        return None
-    before, after = (None if v == "None" else v for v in m.group(2, 3))
-    return {"field": m.group(1), "before": before, "after": after, "reason": m.group(4), "at": decision.get("at")}
-
-
-def migrate_retriage(task_id, *, apply=False):
-    """Move a record's live legacy re-triage decisions into `triage.history`, ordered by `at`. Each moved row is
-    archived with `movedTo`, so its id stays taken and its evidence stays readable. A record with no triage keeps
-    its rows (`no_triage`). Without `apply` nothing is written. Retire this once no store holds such a row."""
-    def plan(state):
-        found = [d for d in state.get("decisions") or [] if isinstance(d, dict) and _legacy_retriage(d)]
-        has_triage = bool((state.get("triage") or {}).get("fields"))
-        return (found if has_triage else []), ([] if has_triage else found)
-
-    def mutation(state):
-        moved, _ = plan(state)
-        if moved:
-            triage = state["triage"]
-            triage["history"] = sorted(list(triage.get("history") or []) + [_legacy_retriage(d) for d in moved],
-                                       key=lambda h: h.get("at") or "")
-            state["decisions"] = [d for d in state["decisions"] if not any(d is m for m in moved)]
-            state.setdefault("archived", []).extend(dict(d, movedTo="triage.history") for d in moved)
-        return moved
-
-    rec = load(task_id)
-    if not rec:
-        raise KeyError("no record for %s" % task_id)
-    moved, no_triage = plan(rec)
-    if apply and moved:
-        moved = _mutate(task_id, mutation, touch=False)
-    return {"task": task_id, "moved": [d.get("id") for d in moved], "no_triage": [d.get("id") for d in no_triage]}
-
-
 def _apply_evidence_status(row, evidence):
     """MISSING when a path cannot be read, STALE when its hash moved; the first MISSING wins."""
     for ev in evidence:
@@ -1069,6 +1056,19 @@ def _apply_evidence_status(row, evidence):
             return
         if current != ev.get("sha256"):
             row.update(status="STALE", detail=ev.get("path"))
+
+
+def _item_provenance_row(row_id, kind, item):
+    """MISSING when the stored transcript cannot be read, UNRESOLVED when its turn no longer holds the
+    stored quote or uuid."""
+    row = {"id": row_id, "kind": kind, "status": "fresh", "detail": None}
+    turns = _owner_turns(item.get("transcript") or "")
+    if turns is None:
+        row.update(status="MISSING", detail=item.get("transcript"))
+    elif not any(uuid == item.get("message_id") and (item.get("text") or "\0") in text
+                 for uuid, text in turns):
+        row.update(status="UNRESOLVED", detail=item.get("message_id"))
+    return row
 
 
 def check_record(task_id, rerun=False):
@@ -1093,6 +1093,10 @@ def check_record(task_id, rerun=False):
         else:
             row["repro"] = "stored"
         rows.append(row)
+    for prefix, field, kind in (("R", "requirements", "requirement"), ("E", "exclusions", "exclusion")):
+        for index, item in enumerate(_item_rows(rec.get(field)), 1):
+            if item.get("provenance") == "owner":
+                rows.append(_item_provenance_row("%s%d" % (prefix, index), kind, item))
     rows += [_condition_row(c) for c in rec.get("conditions", [])]
     return rows
 
@@ -1116,6 +1120,23 @@ def _review_line(task_id):
         return None
 
 
+def _goal_lines(rec):
+    """One line per requirement and exclusion, each led by its `check_record` id (R1.., E1..), so a report can name
+    every one and a reader can see which it left out."""
+    return ([_item_line("R%d requirement" % i, row) for i, row in enumerate(_item_rows(rec.get("requirements")), 1)]
+            + [_item_line("E%d exclusion" % i, row) for i, row in enumerate(_item_rows(rec.get("exclusions")), 1)])
+
+
+def goal_block(task_id):
+    """The record's goal, whole: its title, then every requirement and exclusion with its provenance; '' when the
+    record is missing or states no goal."""
+    rec = load(task_id)
+    lines = _goal_lines(rec) if rec else []
+    if not lines:
+        return ""
+    return "\n".join(["[task-goal] %s: %s" % (task_id, rec.get("title") or "")] + lines)
+
+
 def render_block(task_id, max_bytes=BLOCK_BYTES):
     """The bounded injection text. Requirements and exclusions stay whole; decisions, slices and jobs
     are water-filled in that order; anything left out is named with the show command.
@@ -1129,9 +1150,6 @@ def render_block(task_id, max_bytes=BLOCK_BYTES):
         head.append("rigor: " + rec["rigor"])
     if rec.get("mode"):
         head.append("mode: " + rec["mode"])
-    triaged = (rec.get("triage") or {}).get("fields")
-    if triaged:
-        head.append("triage: " + " ".join("%s=%s" % (k, _joined(triaged[k])) for k in TRIAGE_ORDER if k in triaged))
     head += [_clip('- condition %s %s: %s (owner: "%s")' % (c.get("id"), c.get("kind"), c.get("effect"), c.get("quote")),
                    200) for c in rec.get("conditions", [])]
     review = _review_line(task_id)
@@ -1140,8 +1158,7 @@ def render_block(task_id, max_bytes=BLOCK_BYTES):
     files = (rec.get("scope") or {}).get("files") or []
     if files:
         head.append(_clip("- files: " + ", ".join(files), 400))
-    head += ["- requirement: %s" % r for r in rec.get("requirements", [])]
-    head += ["- exclusion: %s" % r for r in rec.get("exclusions", [])]
+    head += _goal_lines(rec)
     footer_worst = "omitted: 9999 decisions, 9999 slices, 9999 jobs. Full record: " + SHOW % task_id
     budget = max_bytes - size(head) - len(footer_worst.encode("utf-8")) - 2
     decisions = ["- %s [%s]: %s" % (d.get("id"), d["premise_check"], d.get("text", ""))
@@ -1177,6 +1194,8 @@ def main(argv=None):
     p.add_argument("--mode", choices=triage.MODES)
     p = sub.add_parser("add"); p.add_argument("task_id"); p.add_argument("kind", choices=sorted(ITEM_KINDS))
     p.add_argument("text"); p.add_argument("--evidence", nargs="*")
+    p.add_argument("--provenance", choices=PROVENANCES, default="agent",
+                   help="requirement or exclusion: owner (quote found in an owner turn), approved, or agent")
     p.add_argument("--evidence-item", action="append", help="decision evidence JSON; repeat for each item")
     p.add_argument("--supersedes", action="append", help="a live decision id this decision replaces; it moves to the archive")
     p.add_argument("--reproduction", help=argparse.SUPPRESS)
@@ -1191,15 +1210,6 @@ def main(argv=None):
     p = sub.add_parser("slice"); p.add_argument("task_id"); p.add_argument("--id", required=True)
     p.add_argument("--state", required=True)
     p = sub.add_parser("show"); p.add_argument("task_id")
-    p = sub.add_parser("triage"); p.add_argument("task_id")
-    for field in ("reach", "reversibility", "design", "grounding"):
-        p.add_argument("--" + field, required=True, choices=triage.FIELDS[field])
-    p.add_argument("--oracle", required=True)
-    p.add_argument("--size", required=True, choices=triage.FIELDS["size"],
-                   type=lambda v: triage.RETIRED["size"].get(v, v))
-    p.add_argument("--paths", nargs="*", default=[]); p.add_argument("--outward", nargs="*", default=[])
-    p.add_argument("--reason")
-    p.add_argument("--kind", choices=triage.OPTIONAL_FIELDS["kind"])
     p = sub.add_parser("condition"); p.add_argument("task_id")
     p.add_argument("--kind", required=True, choices=CONDITION_KINDS)
     p.add_argument("--quote", required=True); p.add_argument("--effect", required=True)
@@ -1207,7 +1217,6 @@ def main(argv=None):
     p = sub.add_parser("active"); p.add_argument("--session", required=True)
     p = sub.add_parser("block"); p.add_argument("task_id"); p.add_argument("--max-bytes", type=int, default=BLOCK_BYTES)
     p = sub.add_parser("check"); p.add_argument("task_id"); p.add_argument("--rerun", action="store_true")
-    p = sub.add_parser("migrate-retriage"); p.add_argument("--apply", action="store_true")
     a = ap.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8", errors="replace", newline="\n")
     try:
@@ -1234,8 +1243,9 @@ def main(argv=None):
                 items = [json.loads(item) for item in a.evidence_item] if a.evidence_item is not None else None
             except json.JSONDecodeError as exc:
                 raise EvidenceRefused("--evidence-item needs JSON: %s" % exc.msg)
-            print(json.dumps(add_item(a.task_id, a.kind, a.text, a.evidence,
-                                      evidence_items=items, supersedes=a.supersedes), indent=1))
+            print(json.dumps(add_item(a.task_id, a.kind, a.text, evidence=a.evidence,
+                                      evidence_items=items, supersedes=a.supersedes,
+                                      provenance=a.provenance), indent=1))
         elif a.cmd == "job":
             print(json.dumps(add_job(a.task_id, a.run, a.label, a.source, a.state, role=a.role,
                                      subject=a.subject, inputs=a.inputs), indent=1))
@@ -1247,13 +1257,6 @@ def main(argv=None):
                 print("no record for %s" % a.task_id, file=sys.stderr)
                 return 1
             print(json.dumps(_record_view(rec), indent=1))
-        elif a.cmd == "triage":
-            fields = {"reach": a.reach, "reversibility": a.reversibility, "design": a.design,
-                      "grounding": a.grounding, "oracle": parse_oracle(a.oracle), "size": a.size}
-            if a.kind is not None:
-                fields["kind"] = a.kind
-            print(json.dumps(record_triage(a.task_id, fields, a.paths, a.outward, a.reason,
-                                           os.environ.get("CLAUDE_CODE_SESSION_ID") or None), indent=1))
         elif a.cmd == "condition":
             print(json.dumps(record_condition(a.task_id, a.kind, a.quote, a.effect, until=a.until), indent=1))
         elif a.cmd == "active":
@@ -1268,18 +1271,6 @@ def main(argv=None):
                                                (" " + r["detail"]) if r.get("detail") else ""))
             bad = [r for r in rows if r["status"] != "fresh" or r.get("repro") in ("UNVERIFIED", "UNCHECKED")]
             return 1 if bad else 0
-        elif a.cmd == "migrate-retriage":
-            moved = 0
-            for name in sorted(os.listdir(record_dir())):
-                if not name.endswith(".json"):
-                    continue
-                got = migrate_retriage(name[:-5], apply=a.apply)
-                if got["moved"] or got["no_triage"]:
-                    moved += len(got["moved"])
-                    print("%s moved=%s no_triage=%s" % (got["task"], ",".join(got["moved"]) or "-",
-                                                         ",".join(got["no_triage"]) or "-"))
-            print("%s: %d row(s) %s to triage.history in %s" % ("applied" if a.apply else "dry run", moved,
-                                                              "moved" if a.apply else "would move", record_dir()))
     except RecordTooLarge as exc:
         print("REFUSED: %s" % exc, file=sys.stderr)
         return 1

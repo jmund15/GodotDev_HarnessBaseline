@@ -208,6 +208,73 @@ def ledger_id_cases(tmp, cases):
     cases.append(("a repeat line names the earlier row by its id", module.row_id(rows(r)[0]) in out))
 
 
+def held_cases(tmp, plain_row, cases):
+    """`record --held-if` stores the observation that would show a fix held, and `held --digest` lists the rows
+    carrying one that sit nearest a session's prompt and friction rows."""
+    f = os.path.join(tmp, "held.jsonl")
+
+    def rec(file, target, signal, *more):
+        return run(file, "record", "--date", "2026-11-01", "--session", "s1", "--target", target, "--signal", signal,
+                   "--recommended", "apply", "--outcome", "applied", "--reason", "x", "--fix", "text", *more)
+
+    def listed(out):
+        return [json.loads(l) for l in out.splitlines() if l.startswith("{")]
+
+    rc, _, _ = rec(f, "a.md", "alpha", "--held-if", "the owner stops asking for status")
+    cases.append(("record stores the held-if line",
+                  rc == 0 and [r.get("held_if") for r in rows(f)] == ["the owner stops asking for status"]))
+    rec(f, "b.md", "beta")
+    cases.append(("record without held-if keeps the prior row keys",
+                  any("held_if" not in r and set(r) == set(plain_row) | {"fix"} for r in rows(f))))
+    with open(f, "rb") as fh:
+        before = fh.read()
+    rc, _, err = rec(f, "c.md", "gamma", "--metric", "friction.a.b")
+    with open(f, "rb") as fh:
+        unchanged = fh.read() == before
+    cases.append(("--metric is refused with the accepts line, file unchanged",
+                  rc != 0 and "accepts:" in err and "--held-if" in err and unchanged))
+
+    with open(f, "a", encoding="utf-8") as fh:
+        print(json.dumps(dict(plain_row, target="old.md", metric="friction.c.d")), file=fh)
+    rec(f, "d.md", "delta")
+    _, out, _ = run(f, "history", "--target", "old.md")
+    cases.append(("a row that carries metric stays readable and survives a rewrite",
+                  [r["metric"] for r in listed(out)] == ["friction.c.d"]))
+
+    h = os.path.join(tmp, "nearest.jsonl")
+    rec(h, "p.md", "status reached owner late", "--held-if", "checkpoint reply carries standing")
+    rec(h, "q.md", "unrelated words", "--held-if", "worktree removal leaves submodule intact")
+    rec(h, "r.md", "zebra quartz", "--held-if", "giraffe obsidian lantern")
+    rec(h, "s.md", "checkpoint reply carries standing, no observation")
+    # A row recorded in the digest's own session shares words with its prompt, and is still omitted.
+    run(h, "record", "--date", "2026-11-01", "--session", "digest-session", "--target", "own.md",
+        "--signal", "checkpoint reply went late", "--recommended", "apply", "--outcome", "applied",
+        "--reason", "x", "--fix", "text", "--held-if", "checkpoint reply carries standing")
+    digest = os.path.join(tmp, "digest.json")
+    # The two row lists `session_digest.py` writes, trimmed to the fields a row's text lives in, and its session.
+    with open(digest, "w", encoding="utf-8") as fh:
+        json.dump({"session_id": "digest-session",
+                   "user_messages": [{"index": "9", "content": "did the checkpoint reply say the standing?"}],
+                   "friction": [{"index": "348", "tool": "Bash", "response": "",
+                                 "error": "fatal: worktree removal refused, submodule present"}]}, fh)
+    rc, out, _ = run(h, "held", "--digest", digest)
+    got = listed(out)
+    cases.append(("held lists the rows nearest a prompt row and a friction row, and omits one sharing nothing",
+                  rc == 0 and sorted(r["target"] for r in got) == ["p.md", "q.md"]))
+    cases.append(("held omits a row of the digest's own session, though it shares words with the prompt",
+                  "own.md" not in [r["target"] for r in got]))
+    cases.append(("each held row carries its id and its held-if",
+                  bool(got) and all(r["held_if"] and r["id"] == TOOL_MODULE.row_id(
+                      {k: v for k, v in r.items() if k != "id"}) for r in got)))
+    for i in range(TOOL_MODULE.REPEAT_SHOWN + 2):
+        rec(h, "n%d.md" % i, "checkpoint standing %d" % i, "--held-if", "reply carries it")
+    _, out, _ = run(h, "held", "--digest", digest)
+    cases.append(("held lists at most REPEAT_SHOWN rows", len(listed(out)) == TOOL_MODULE.REPEAT_SHOWN))
+    rc, _, err = run(h, "held", "--digest", os.path.join(tmp, "absent.json"))
+    cases.append(("an unreadable digest exits 1 and names it, never an empty listing",
+                  rc == 1 and "absent.json" in err))
+
+
 def main():
     cases = []
     tmp = tempfile.mkdtemp(prefix="autolearn_outcomes_")
@@ -221,22 +288,7 @@ def main():
         rc, _, _ = run(f, "record", *ROW)
         cases.append(("record appends one validated row", rc == 0 and len(rows(f)) == 1
                       and rows(f)[0]["outcome"] == "declined" and rows(f)[0]["recommended"] == "apply"))
-        metric = "friction.recursive-grep.sessions"
-        metric_file = os.path.join(extra, "metric.jsonl")
-        rc, _, _ = run(metric_file, "record", *ROW, "--metric", metric)
-        cases.append(("record stores metric", rc == 0 and rows(metric_file)[0].get("metric") == metric))
-        with open(metric_file, "rb") as fh:
-            before = fh.read()
-        rc, _, err = run(metric_file, "record", *ROW, "--metric", "bad/metric")
-        with open(metric_file, "rb") as fh:
-            unchanged = fh.read() == before
-        cases.append(("bad metric token is rejected and file unchanged",
-                      rc != 0 and "metric" in err and "bad/metric" in err and unchanged))
-        plain_file = os.path.join(extra, "plain.jsonl")
-        rc, _, _ = run(plain_file, "record", *ROW)
-        cases.append(("record without metric keeps the prior row keys",
-                      rc == 0 and "metric" not in rows(plain_file)[0]
-                      and set(rows(plain_file)[0]) == set(rows(f)[0])))
+        held_cases(extra, rows(f)[0], cases)
         rc, _, err = run(f, "record", *[("approved" if a == "declined" else a) for a in ROW])
         cases.append(("an outcome outside applied|declined is rejected, file unchanged",
                       rc != 0 and "outcome" in err and len(rows(f)) == 1))

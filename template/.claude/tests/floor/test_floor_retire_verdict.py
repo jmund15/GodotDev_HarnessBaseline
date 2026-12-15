@@ -51,6 +51,7 @@ READS = [
     (("status",), "status"),
     (("remote",), "remote"),
     (("stash", "list"), "stash"),
+    (("log", "-g", "--format=%H", "refs/stash"), "stash_refs"),
     (("log", "--all", "--format=%T"), "trees"),
     (("config", "-f", ".gitmodules", "-z"), "gitmodules"),
     (("config", "-f", ".gitmodules", "--list"), "gitmodules_list"),
@@ -63,7 +64,8 @@ READS = [
 ]
 CLEAN = {"listing": None, "default": "", "unpushed": "", "anycommit": "", "offremote": "",
          "toplevel": None, "common": None, "short": "abc\n", "head": "abc def\n", "verify": "", "status": "",
-         "remote": "origin\n", "stash": "", "trees": "", "gitmodules": "", "gitmodules_list": "", "stage": "",
+         "remote": "origin\n", "stash": "", "stash_refs": "", "trees": "", "gitmodules": "", "gitmodules_list": "",
+         "stage": "",
          "ignored": "", "ignored_in": "", "others": "", "contains": "", "parents": "", "picked": "", "ancestor": "",
          "tree": ""}
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -470,8 +472,27 @@ def test_an_owned_worktree_loses_only_what_the_object_store_lacks(plant, status,
     got, reasons = plant.judge(own=True)
     assert got is want, reasons
     if not want:
-        lost = {line[3:] for line in reasons[0].split(": ", 1)[1].split("; ")}
+        listed, step = reasons[0].split(": ", 1)[1].split(" (", 1)
+        lost = {line[3:] for line in listed.split("; ")}
         assert lost == ({"fresh.txt"} if "fresh.txt" in status else {"a.txt"}), reasons
+        assert step == "commit the changes and push them, then retry)", reasons  # the deny names the one step
+
+
+def test_a_loss_whose_path_reads_like_a_step_still_gets_its_step(plant):
+    """Whether a loss already names its step is a fact its producer states, never the words of its path."""
+    plant.write({"then retry.txt": "edited\n"})
+    plant.put("wt", status=" M then retry.txt\n")
+    got, reasons = plant.judge()
+    assert not got and "commit the changes" in said(reasons), reasons
+
+
+def test_a_loss_that_names_its_own_step_gets_no_second_one(plant):
+    plant.write({".claude/scratch/loose.txt": "x\n"})
+    plant.put("wt", status="!! .claude/scratch/loose.txt\n")
+    got, reasons = plant.judge()
+    assert not got, reasons
+    text = said(reasons)
+    assert "loose file" in text and text.count("then retry") == 1 and "move the `!!` entries" not in text, reasons
 
 
 def test_an_owned_worktree_denies_when_git_cannot_list_an_ignored_folder_it_must_search(plant):
@@ -748,11 +769,11 @@ def test_a_scratch_target_that_is_no_standalone_clone_keeps_the_delete(tmp_path)
     write(linked, ".git", "gitdir: /elsewhere/.git/worktrees/w\n")
     plain = plant.scratch / "rc_fix" / "plain_dir"
     write(plain, "evidence.txt")
-    for path in (linked, plain):
+    for path, says in ((linked, "gitdir:"), (plain, "not a standalone clone")):
         why = []
         with patch.object(rule, "_git", Git(plant)):
             assert not decided(rule.is_regenerable_clone, str(path), str(plant.root), str(plant.root), why)
-        assert "not a standalone clone" in why[0]
+        assert says in why[0], why
 
 
 @pytest.mark.parametrize("token", [".claude/scratch", "{scratch}", "{outside}", "{clean}/../clean",
@@ -1027,7 +1048,7 @@ def test_scratch_folders_holding_no_repository(floor, tmp_path, monkeypatch):
                           ("rm -rf .claude/scratch/peers/*", "deny"), ("rm -rf .claude/scratch/no_ids/*", "allow")):
         verdicts[command] = rm(command, floor)
         assert verdicts[command].kind == want, command
-    assert "push its commits to a remote" in verdicts["rm -rf .claude/scratch/unsaved_repo"].reason
+    assert "bundle create" in verdicts["rm -rf .claude/scratch/unsaved_repo"].reason
     peer_login(tmp_path, monkeypatch, ("peer-scratch", "5eed5eed-aaaa-4bbb-8ccc-000000000007", floor.scratch / "copytree"))
     assert "peer-scratch" in rm("rm -rf .claude/scratch/copytree", floor).reason
 

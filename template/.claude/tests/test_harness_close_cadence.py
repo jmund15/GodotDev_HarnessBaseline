@@ -687,7 +687,7 @@ class CloseRun(Fixture):
         self.destination = ('origin', 'feature')
         rc, out = self.close()
         self.assertEqual(rc, 0, out)
-        self.assertIn('git push origin %s:feature' % head, out)
+        self.assertIn('git push origin %s:refs/heads/feature' % head, out)
 
     def test_dirty_worktree_is_not_certified(self):
         self.plant()

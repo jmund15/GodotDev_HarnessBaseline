@@ -104,8 +104,9 @@ its `spillDir` is the default --out-dir, and an --out-dir naming another directo
 may use dispatch.js's names `promptPath`, `model` and `contextPath` for `promptFile`, `alias` and
 `contextFiles`; a job carrying both names of one field with different values refuses. dispatch.js
 fields this route has no use for (`readOnly`) are ignored; `agentType` refuses, like `shape` and
-`disclosure`: the `kind` sets them. A jobs file's top-level `task` names the record whose acceptance test every job
-carries; a file naming none carries none (`false` states it). A top-level `probe: true` (the boolean; any other
+`disclosure`: the `kind` sets them. A jobs file's top-level `task` names the record whose brief block
+(acceptance test, title, record path and the owner turns of each source session) every job carries;
+a file naming none carries none (`false` states it). A top-level `probe: true` (the boolean; any other
 value reads as absent) marks the run a benchmark: its inventory and a native split's Workflow args carry it, so the
 metrics collector counts its rows as probe rows, never as rating debt. Per job:
     label       required  attribution key; becomes `-l` and names the output files
@@ -126,7 +127,9 @@ metrics collector counts its rows as probe rows, never as rating debt. Per job:
                           tools, `-D`, `-G` and agent type. A job carrying `shape`, `disclosure` or
                           `agentType` refuses. The internal `arm` kind (the /pin_ab benchmark arms) and
                           `bench-review` (the offkey review benchmark seat) are the other fan-out kinds
-    armDisclosure         bare|pointer|full -> `-D`; kind `arm` only (an arm's disclosure is the experiment)
+    armDisclosure         bare|pointer|full|none -> `-D`; kind `arm` only (an arm's disclosure is the experiment).
+                          `none` is a text probe's reader: its brief and `contextFiles` alone. The fan-out adds no
+                          single-flight bar to it and refuses it in a chain lane
     tier                  the work's tier -> `-Q`: the pin must serve it. Omitted, the `kind` row's tier
                           (`guards/tool_profiles.json`) applies; an unknown tier refuses with the known list
     cacheTtl              5m|1h -> the child's prompt-cache lifetime (`SIDECAR_CACHE_TTL`; Anthropic seats only). Omitted,
@@ -214,7 +217,7 @@ that does not pay for the route (of any listed row), `rows` beside `alias` or `e
 launcher's, printed to stdout, naming every unfit job), and a resident seat whose certain reading (brief, context and must-read files, never a file the brief only names) is past its pin's usable window (the refusal names the job, its reading and its window; `dispatch_size.over_window_lines` owns the measure). Every exit before an inventory exists also writes its
 text, exit code and UTC time to `<out-dir>/launch-refused.txt`, which a launch that writes an inventory removes.
 A `--detach` run returns only once each first-wave job is printed `admitted`, `refused ... nothing ran`, `queued` or `undecided` (a `<label>.stream` written since the launch marks a job past every gate), and a child's capacity refusal moves the job to its next plan. Not decided here, because only the shell launcher owns them: an
-`armDisclosure` outside bare|pointer|full and `longContext` on a row with no long-context step (`sidecar_common.sh`).
+`armDisclosure` outside bare|pointer|full|none and `longContext` on a row with no long-context step (`sidecar_common.sh`).
 
 EXIT: 0 every job exited 0; under --review, coverage is complete and the post-check passed.
       1 a job failed, review coverage is partial (each failed seat prints an `uncovered:` line naming
@@ -638,16 +641,17 @@ def jobs_task(path):
 
 
 def carry_acceptance(jobs, task_value, out_dir):
-    """Carry the task record's acceptance test into every job: written once to `<out_dir>/acceptance_<id>.md`,
-    listed first in each job's contextFiles. A job whose prompt already holds the heading (a lens_briefs brief)
-    gets no second copy. No id (None or `false`) carries nothing: a jobs file's session is not its own."""
+    """Carry the task record's brief block into every job: written once to `<out_dir>/acceptance_<id>.md`,
+    with the owner turns of each source session written beside it, listed first in each job's contextFiles.
+    A job whose prompt already holds the heading (a lens_briefs brief) gets no second copy. No id (None or
+    `false`) carries nothing: a jobs file's session is not its own."""
     if not task_value:
         return jobs
     task = task_record.task_for(task_value)
     if not task:
         return jobs
     try:
-        text = task_record.acceptance_text(task)
+        text = task_record.acceptance_text(task, out_dir=out_dir)
     except task_record.RecordMissing as err:
         raise JobError(f"task {task}: {err}")
     os.makedirs(str(out_dir), exist_ok=True)
@@ -1331,6 +1335,7 @@ def admission_refusal(jobs, data, read=None, now=None, load=None):
 
 
 RETIRED_JOB_KEYS = ("shape", "disclosure", "agentType")
+CLEAN_READER = "none"  # the `armDisclosure` whose child is handed its brief and `contextFiles` and no harness text
 
 
 def check_job_kind(job, label):
@@ -1352,6 +1357,10 @@ def check_job_kind(job, label):
         raise JobError(f"job {label}: `armDisclosure` is for kind arm only; kind {kind!r} sets its own -D")
     if kind == "arm" and not job.get("armDisclosure"):
         raise JobError(f"job {label}: kind arm needs `armDisclosure` (the arm's -D)")
+    if job.get("armDisclosure") == CLEAN_READER and "_lane" in job:
+        raise JobError(f"job {label}: a `{CLEAN_READER}` reader gets its brief and `contextFiles` alone, and a chain "
+                       f"lane hands its job the lane guard and the earlier steps' position: put it in a flat jobs "
+                       f"list, outside `chains`")
     try:
         tool_profiles.resolve_kind(kind, route="fanout", walk_mcp=False, tier=job.get("tier"),
                                    base_builtins=["Read"] if kind == "arm" else None)
@@ -2147,11 +2156,15 @@ def concurrency_guard_text(writes):
 
 
 def add_concurrency_guard(planned, jobs, max_parallel, out_dir):
-    """`planned` with the guard's `-C` file inserted before each `-P` when the jobs run at once."""
+    """`planned` with the guard's `-C` file inserted before each `-P` when the jobs run at once. A clean reader
+    (`armDisclosure` none) keeps its argv: the bar is a delegate rail, and it reads nothing but its inputs."""
     if len(planned) < 2 or (max_parallel is not None and max_parallel < 2):
         return planned
     guarded = []
     for (label, argv, out_path), job in zip(planned, jobs):
+        if job.get("armDisclosure") == CLEAN_READER:
+            guarded.append((label, argv, out_path))
+            continue
         writes = bool(WRITE_BUILTINS & set(job_builtins(normalize_job(job))))
         path = Path(out_dir) / ("single_flight_guard%s.md" % ("" if writes else "_readonly"))
         with open(path, "w", encoding="utf-8", newline="\n") as fh:
@@ -4325,16 +4338,19 @@ def build_parser():
 
 
 def doctrine_refusal(argv):
-    """The dispatch-doctrine deny for this call, else None. A detached driver's launchers would print it to a
-    log the caller never reads, so `--detach` surfaces it in the foreground, where the caller's own Bash call
-    returns it. The launchers still run their own check."""
+    """The dispatch-doctrine deny for this call, else None. Every call that can start a seat or a fold author runs
+    it: the hook skips a jobs file the same call writes, and each child launcher skips an admitted fan-out's job.
+    With `--detach` it runs before detaching, because the driver's log is never read. A check that cannot run
+    refuses."""
     sys.path.insert(0, str(ROOT / "hooks"))
     try:
         import sidecar_dispatch_context
         return sidecar_dispatch_context.fanout_doctrine_refusal(
             [a for a in argv if a != "--detach"], os.getcwd())
-    except Exception:
-        return None  # the check could not run; each launcher still runs its own
+    except Exception as err:
+        return (f"Dispatch DENIED: the dispatch doctrine check could not run ({type(err).__name__}: {err}), so "
+                "nothing was dispatched. Fix that fault (hooks/sidecar_dispatch_context.py "
+                "`fanout_doctrine_refusal`), then re-issue the call.")
 
 
 def wide_run_refusal(jobs):
@@ -4883,7 +4899,8 @@ def _main(argv):
         out_dir.mkdir(parents=True, exist_ok=True)
         _LAUNCH["out_dir"] = out_dir
         _LAUNCH["jobs"] = os.path.abspath(args.jobs)
-        REFUSED = RefusedLaunch(out_dir, [j.get("label") for j in jobs])
+        # A close registered no launch, so its refusal writes no marker: one would drop the seats' earlier entries.
+        REFUSED = None if args.review_close else RefusedLaunch(out_dir, [j.get("label") for j in jobs])
         jobs = _drop_unfit_rows([normalize_job(j, data, shared_context) for j in jobs], data)
         collision = brief_collision(jobs, out_dir)
         if collision:
@@ -4907,7 +4924,7 @@ def _main(argv):
             return 2
         out_dir = refold_dir(out_dir)
     _LAUNCH["out_dir"] = out_dir
-    REFUSED = RefusedLaunch(out_dir, [job.get("label") for job in jobs])
+    REFUSED = None if args.review_close else RefusedLaunch(out_dir, [job.get("label") for job in jobs])
 
     try:
         if args.review and not args.refold:
@@ -4970,7 +4987,8 @@ def _main(argv):
         wide = wide_run_refusal(jobs)
         refusals += [text for text in (fit, over_window_refusal(size), wide) if text]
     doctrine = None
-    if args.detach and not args.dry_run:
+    # A dry run starts nothing, and a close without a fold author only consolidates.
+    if not args.dry_run and (not args.review_close or args.fold):
         doctrine = doctrine_refusal(argv if argv is not None else sys.argv[1:])
         refusals += [doctrine] if doctrine else []
     if refusals:
@@ -5080,12 +5098,6 @@ def _main(argv):
                         "servers), confirm none remain, then relaunch." % (DUPLICATE_LAUNCH_EXIT, duplicates),
                         DUPLICATE_LAUNCH_EXIT)
 
-    # The doctrine check runs before the claim: a launch it refuses ran nothing, so it leaves the out dir free
-    # for the corrected call.
-    if args.detach:
-        refusal = doctrine_refusal(argv if argv is not None else sys.argv[1:])
-        if refusal:
-            return _refused(refusal, stream=sys.stdout)
     if args.review and not args.refold and not args.review_close and not os.environ.get("SIDECAR_REVIEW_CLAIM"):
         token = str(uuid.uuid4())
         try:

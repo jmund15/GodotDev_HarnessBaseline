@@ -398,3 +398,70 @@ def test_for_role_text_cuts_for_the_session_it_is_given(mr, tmp_path, monkeypatc
     other, _ = mr.for_role_text(["executor"], seat="anthropic", session_id="ambient1")
     assert err is None
     assert not _doctrine_lines(held) and _doctrine_lines(other)
+
+
+# --- for-shape: one work shape across every tier ------------------------------------------------
+
+def _shape_ladder(tmp_path, rows):
+    head = "## Role guidance\n\n| model | cost | speed | effort | ± |\n|---|---|---|---|---|\n"
+    path = tmp_path / "shape_ladder.md"
+    path.write_text(head + "".join("| %s |\n" % " | ".join(r) for r in rows), encoding="utf-8")
+    return path
+
+
+def _window_read(name, _data=None):
+    return {"status": "available", "quota": {"routingWindow": "seven_day", "windows": [
+        {"name": "seven_day", "usedPercent": 40.0, "windowDurationMins": 10080, "resetsAt": 1000000 + 86400}]}}
+
+
+def _shape_text(mr, shape, path=None, read=_window_read):
+    return mr.for_shape_text(shape, seat="anthropic", path=path, read=read, now=1000000)
+
+
+def _listed(text):
+    return [line.split(" | ")[0] for line in text.splitlines() if " | cost " in line]
+
+
+def test_for_shape_lists_exactly_the_rows_whose_effort_cell_names_it_in_ladder_order(mr, tmp_path):
+    path = _shape_ladder(tmp_path, [
+        ("haiku", "10", "6", "`low` extraction · `high` Debugging a fault", "+ cheap"),
+        ("sonnet", "7", "7", "`medium` preview work", "- weak at debugging"),
+        ("opus", "5", "5", "`medium` running a session · `medium`–`xhigh` debugging", "+ strongest; - slow"),
+    ])
+    text = _shape_text(mr, "debugging", path)
+    assert _listed(text) == ["haiku", "opus"]            # ladder order, never ranked; a `±` mention lists nothing
+    assert "effort: `medium`–`xhigh` debugging" in text and "running a session" not in text
+    assert "±: + strongest; - slow" in text and "opus | cost 5 | speed 5" in text
+    assert "not named" in text.lower() and "sonnet" in text.lower().split("not named", 1)[1]
+    assert _listed(_shape_text(mr, "view", path)) == []   # a whole word: `preview` does not name `view`
+
+
+def test_for_shape_matches_hyphen_and_case_insensitively_on_the_live_ladder(mr):
+    rows = mr.parse_ladder_rows(mr.ladder_path().read_text(encoding="utf-8").splitlines(), ("model", "effort"))
+    expected = [r["model"] for r in rows if "tight-spec execution" in r["effort"]]
+    assert expected and len(expected) < len(rows)
+    assert _listed(_shape_text(mr, "Tight spec execution")) == expected
+
+
+def test_for_shape_states_live_room_and_keeps_a_row_whose_plan_is_exhausted(mr, tmp_path):
+    path = _shape_ladder(tmp_path, [("opus", "5", "5", "`high` debugging", "+ x")])
+    roomy = _shape_text(mr, "debugging", path)
+    assert "models: " in roomy and "(anthropic" in roomy and "  plan anthropic" in roomy
+    spent = _shape_text(mr, "debugging", path, read=lambda name, _data=None: {
+        "status": "exhausted", "quota": {"windows": []}})
+    assert _listed(spent) == ["opus"] and "exhausted" in spent
+
+
+def test_for_shape_cli_prints_and_refuses_an_empty_shape(mr, capsys, monkeypatch):
+    assert mr.main(["for-shape"]) == 2
+    assert "model_registry.py for-shape" in capsys.readouterr().err
+    monkeypatch.setattr(mr, "for_shape_text", lambda shape, seat=None, **_k: "shape=%s seat=%s\n" % (shape, seat))
+    assert mr.main(["for-shape", "plan", "review", "--from", "anthropic"]) == 0
+    assert capsys.readouterr().out == "shape=plan review seat=anthropic\n"
+
+
+def test_for_shape_refuses_a_drifted_table(mr, tmp_path):
+    path = tmp_path / "drift.md"
+    path.write_text("## Role guidance\n\n| model | strengths |\n|---|---|\n| opus | x |\n", encoding="utf-8")
+    with pytest.raises(mr.RegistryError):
+        _shape_text(mr, "debugging", path)

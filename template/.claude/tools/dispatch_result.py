@@ -101,6 +101,7 @@ _SEGMENT = re.compile(r"&&|\|\||[;|&\n`]|\$\(")
 _TEXT_COMMANDS = frozenset(("git", "grep", "egrep", "fgrep", "rg", "echo", "printf", "cat", "head", "tail", "wc", "ls"))
 _REAPER_LAUNCHERS = frozenset(("python", "python3", "py", "bash", "sh"))
 _RETURNED = re.compile(r"^\s*changedPaths:[ \t]*(.*?)\s*$", re.M)
+_COMMIT = re.compile(r"^\s*commitMessage:[ \t]*(.*?)\s*$", re.M)
 
 
 def deliverable_path(out_dir, label):
@@ -850,6 +851,8 @@ def _judge(root, label, origin, check_timeout, result):
     if task is None:
         for row in result["changed"]:
             row["outside"] = False
+    result["commit_messages"] = [{"path": p, "exists": (Path(work) / p).is_file()}
+                                 for p in _COMMIT.findall(text) if p]
     new = [row["path"] for row in result["changed"] if row["status"] in ("??", "!!")]
     tracked = [row["path"] for row in result["changed"] if row["status"] not in ("??", "!!", "unchanged")]
     diff = ""
@@ -904,11 +907,12 @@ def _consume(source, label, root, check_timeout, brief, result):
 
 
 def consume(source, label, root, check_timeout, brief=None):
-    """Consume one label of a Workflow run. Returns {digest, deliverable, checks, changed, diff, manifest,
-    refused}: `refused` names why nothing ran; `checks` rows are {n, verdict, command, tail}; `no_task` names why
+    """Consume one label of a Workflow run. Returns {digest, deliverable, checks, changed, commit_messages,
+    diff, manifest, refused}: `commit_messages` rows are {path, exists} for each `commitMessage:` line of the report; `refused` names why nothing ran; `checks` rows are {n, verdict, command, tail}; `no_task` names why
     no check ran when there is no task block to read (no brief, or a brief without one), else None."""
     result = {"digest": "", "deliverable": None, "checks": [], "changed": [], "diff": "", "manifest": None,
-              "manifest_refused": None, "refused": None, "no_task": None, "returned_unreadable": None}
+              "manifest_refused": None, "refused": None, "no_task": None, "returned_unreadable": None,
+              "commit_messages": []}
     try:
         return _consume(source, label, Path(root), check_timeout, brief, result)
     except Refused as exc:
@@ -949,6 +953,8 @@ def main_consume(argv):
             print(row["tail"])
     for row in res["changed"]:
         print(f"CHANGED {row['status']} {row['path']}" + (" outside-writeSet" if row["outside"] else ""))
+    for row in res["commit_messages"]:
+        print(f"COMMIT_MESSAGE {row['path']}" + ("" if row["exists"] else " missing"))
     print("DIFF")
     print(res["diff"])
     print(f"MANIFEST {res['manifest']}" if res["manifest"] else f"MANIFEST refused: {res['manifest_refused']}")

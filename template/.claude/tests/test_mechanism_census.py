@@ -592,8 +592,8 @@ def _most_fixed(repo):
     return {r["path"]: r["fixes"] for r in _census_inproc(repo)["reading"]["mostFixed"]}
 
 
-def _fix_hist(repo, paths, reading=None, days=30):
-    return _module().fix_history(repo, paths, "HEAD", days, reading)
+def _fix_hist(repo, paths, reading=None):
+    return _module().fix_history(repo, paths, "HEAD", reading)
 
 
 def case_top_five_percent_of_fixed_code_files():
@@ -685,17 +685,47 @@ def case_plan_cited_share_since_listing():
     assert hist["listed"] is True and hist["sinceListing"] == {"fixes": 3, "cited": 1}, hist
 
 
-def case_share_since_listing_reaches_past_the_window():
+def case_share_since_listing_is_counted_from_the_listing_date_not_the_since_date():
     x = ".claude/hooks/x.py"
     repo = _repo()
-    _git_fixture.history(repo, ({x: "base\n"}, "chore: base", NOW - datetime.timedelta(days=50)),
-             ({x: "a\n"}, "fix(hooks): old", NOW - datetime.timedelta(days=40)),
-             ({x: "b\n"}, "fix(hooks): newer", NOW - datetime.timedelta(days=10)))
-    listed_day = (NOW - datetime.timedelta(days=45)).date().isoformat()
-    reading = {"date": listed_day, "head": "0" * 40,
-               "mostFixed": [{"path": x, "fixes": 2, "listedSince": listed_day, "sinceListing": {"fixes": 0, "cited": 0}}]}
+    _git_fixture.history(repo, ({x: "base\n"}, "chore: base", datetime.datetime(2026, 8, 1, 12)),
+             ({x: "a\n"}, "fix(hooks): old", datetime.datetime(2026, 9, 1, 12)),
+             ({x: "b\n"}, "fix(hooks): newer", datetime.datetime(2026, 10, 1, 12)))
+    reading = {"date": "2026-08-15", "head": "0" * 40,
+               "mostFixed": [{"path": x, "fixes": 2, "listedSince": "2026-08-15", "sinceListing": {"fixes": 0, "cited": 0}}]}
     hist = _fix_hist(repo, [x], reading)[x]
     assert hist["count"] == 1 and hist["sinceListing"]["fixes"] == 2, hist
+
+
+def case_repeat_fixes_count_from_the_since_date_whatever_the_activity_window():
+    """The census runs here with `--days 30`; the counted fixes are dated by the since-date alone (D3)."""
+    x = ".claude/hooks/x.py"
+    repo = _repo()
+    _git_fixture.history(repo, ({x: "base\n"}, "chore: base", datetime.datetime(2026, 8, 1, 12)),
+             ({x: "a\n"}, "fix(hooks): before", datetime.datetime(2026, 9, 20, 23, 59)),
+             ({x: "b\n"}, "fix(hooks): first minute", datetime.datetime(2026, 9, 21, 0, 1)),
+             ({x: "c\n"}, "fix(hooks): later", datetime.datetime(2026, 10, 1, 12)))
+    assert _fix_hist(repo, [x])[x]["count"] == 2, _fix_hist(repo, [x])[x]
+    assert _most_fixed(repo) == {x: 2}, _most_fixed(repo)
+
+
+def case_a_fix_early_on_the_listing_day_counts_since_listing():
+    x = ".claude/hooks/x.py"
+    repo = _repo()
+    _git_fixture.history(repo, ({x: "base\n"}, "chore: base", datetime.datetime(2026, 10, 1, 12)),
+             ({x: "a\n"}, "fix(hooks): listing day", datetime.datetime(2026, 10, 2, 0, 0, 1)))
+    reading = {"date": "2026-10-02", "mostFixed": [{"path": x, "listedSince": "2026-10-02"}]}
+    hist = _fix_hist(repo, [x], reading)[x]
+    assert hist["sinceListing"]["fixes"] == 1, hist
+
+
+def case_a_commit_early_on_the_ruling_day_lists_the_item():
+    x = ".claude/hooks/x.py"
+    repo = _repo()
+    _git_fixture.history(repo, ({x: "base\n"}, "chore: base", datetime.datetime(2026, 10, 1, 12)),
+             ({x: "a\n"}, "fix(hooks): ruling day", datetime.datetime(2026, 10, 2, 0, 0, 1)))
+    found = _module().commits_since(repo, {x: "2026-10-02"})[x]
+    assert len(found) == 1, found
 
 
 def case_review_audit_fold_fixes_count():

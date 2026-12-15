@@ -163,14 +163,19 @@ def queued_owner_prompt(entry):
 
     A message sent while the model was working is recorded only as a `queue-operation` pair
     (enqueue, then remove with `reason: absorbed_mid_turn`) plus an `attachment` row of type
-    `queued_command` whose `prompt` is the text. None of those is a user-role row with a `message`
-    object, so every mid-turn owner message was invisible to `classify`."""
+    `queued_command` whose `prompt` is the text: a string, or a list of blocks whose `text` blocks are
+    joined one per line (a pasted image is no text). None of those is a user-role row with a `message`
+    object, so `classify` reads the attachment here."""
     if not isinstance(entry, dict) or entry.get("type") != "attachment":
         return None
     attachment = entry.get("attachment")
     if not isinstance(attachment, dict) or attachment.get("type") != "queued_command":
         return None
     prompt = attachment.get("prompt")
+    if isinstance(prompt, list):
+        prompt = "\n".join(block["text"] for block in prompt
+                           if isinstance(block, dict) and block.get("type") == "text"
+                           and isinstance(block.get("text"), str))
     return prompt if isinstance(prompt, str) and prompt.strip() else None
 
 

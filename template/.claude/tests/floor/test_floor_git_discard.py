@@ -8,6 +8,7 @@ A row is (fixture, command, expected kind, a token the deny names or None). Fixt
 built once per module.
 """
 import os
+import tempfile
 
 import pytest
 
@@ -650,3 +651,41 @@ def test_a_restore_after_a_cd_that_fails_is_judged_where_it_runs(plant, command)
     where every path is absent; the shell's failed `cd` leaves git in the checkout, so the restore discards there."""
     write(plant, "README.md", "unsaved edit\n")
     assert bash(command, plant).denied
+
+
+# --- O12 (report F13): destructive git in a repository under the machine's temp root outside this checkout and every
+# registered worktree is a throwaway probe repository, so the floor's discard checks do not apply to it. A repository
+# elsewhere outside the checkout (another project's, holding that session's unsaved work) and a registered worktree
+# of the checkout are judged as this checkout is.
+def test_git_discard_in_a_temp_probe_repository_outside_the_checkout_passes(tmp_path, sq):
+    outside = tmp_path / "outside"
+    copy_repo(sq, outside)
+    write(outside, "a.txt", "unsaved\n")
+    assert bash("cd %s && git reset --hard" % outside.as_posix(), sq).kind == "allow"
+    assert bash("git -C %s reset --hard" % outside.as_posix(), sq).kind == "allow"
+    assert bash("git -C %s checkout -- a.txt" % outside.as_posix(), sq).kind == "allow"
+
+
+@pytest.mark.parametrize("command", ["cd {r} && git reset --hard", "git -C {r} reset --hard",
+                                     "git -C {r} checkout -- a.txt", "git -C {r} restore a.txt"])
+def test_git_discard_in_an_external_repository_outside_the_temp_root_still_denies(tmp_path, sq, monkeypatch, command):
+    """Another project's repository (a sibling checkout holding a peer session's unsaved edit) is not a probe repo:
+    the temp root is a different directory here, so the repository outside this checkout is judged as this one is."""
+    guard_temp = tmp_path / "guard_temp"
+    guard_temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(guard_temp))
+    external = tmp_path / "other_project"
+    copy_repo(sq, external)
+    write(external, "a.txt", "unsaved\n")
+    got = bash(command.format(r=external.as_posix()), sq)
+    assert got.denied, got.reason
+
+
+def test_git_discard_in_a_registered_worktree_of_the_checkout_still_denies(tmp_path, sq):
+    main = tmp_path / "main"
+    copy_repo(sq, main)
+    linked = tmp_path / "linked"
+    git(main, "worktree", "add", "-q", str(linked), "-b", "containment-side")
+    write(linked, "a.txt", "unsaved\n")
+    got = bash("git -C %s reset --hard" % linked.as_posix(), main)
+    assert got.denied and "reset --hard" in got.reason

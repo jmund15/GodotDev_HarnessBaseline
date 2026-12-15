@@ -105,6 +105,52 @@ def test_merged_branch_allows(branches):
     assert run(branches, "git branch -D merged").kind == "allow"
 
 
+def land_rewritten(repo, lane_text):
+    """Branch `rewritten` changes two lines of `r.txt`; main holds the first already, then lands the second, so the
+    twin's patch differs from the branch's. `lane_text` is the branch's file."""
+    def commit(text, message):
+        (repo / "r.txt").write_text(text, encoding="utf-8", newline="\n")
+        git(repo, "add", "r.txt")
+        git(repo, "commit", "-qm", message)
+
+    commit("a\nb\nc\nd\ne\nf\ng\n", "r base")
+    git(repo, "checkout", "-q", "-b", "rewritten")
+    commit(lane_text, "two lines")
+    git(repo, "checkout", "-q", "main")
+    commit("A\nb\nc\nD\ne\nf\ng\n", "main holds the first line already")
+    commit("A\nb\nc\nD\ne\nf\nG\n", "two lines, landed")
+
+
+@pytest.mark.parametrize("lane_text,kind", [("A\nb\nc\nd\ne\nf\nG\n", "allow"),
+                                           ("A\nb\nC\nd\ne\nf\nG\n", "deny")])
+def test_a_rewritten_branch_allows_only_when_the_land_holds_all_of_it(branches, lane_text, kind):
+    land_rewritten(branches, lane_text)
+    assert run(branches, "git branch -D rewritten").kind == kind
+
+
+@pytest.mark.parametrize("own_change,kind", [(False, "allow"), (True, "deny")])
+def test_a_merge_commit_passes_only_when_it_adds_nothing_of_its_own(branches, own_change, kind):
+    """`git cherry` skips merges, so a change made in the merge itself has no patch to miss."""
+    git(branches, "checkout", "-q", "-b", "synced", "main")
+    (branches / "s.txt").write_text("s\n", encoding="utf-8")
+    git(branches, "add", "s.txt")
+    git(branches, "commit", "-qm", "branch work")
+    work = git(branches, "rev-parse", "HEAD").strip()
+    git(branches, "checkout", "-q", "main")
+    (branches / "m.txt").write_text("m\n", encoding="utf-8")
+    git(branches, "add", "m.txt")
+    git(branches, "commit", "-qm", "main work")
+    git(branches, "checkout", "-q", "synced")
+    git(branches, "merge", "-q", "--no-commit", "main")
+    if own_change:
+        (branches / "only.txt").write_text("only in the merge\n", encoding="utf-8")
+        git(branches, "add", "only.txt")
+    git(branches, "commit", "-qm", "sync")
+    git(branches, "checkout", "-q", "main")
+    git(branches, "cherry-pick", work)
+    assert run(branches, "git branch -D synced").kind == kind
+
+
 def test_tag_holding_the_tip_allows(branches):
     git(branches, "tag", "keep-tip", BRANCH)
     assert run(branches, "git branch -D %s" % BRANCH).kind == "allow"

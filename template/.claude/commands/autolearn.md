@@ -27,6 +27,14 @@ python3 .claude/tools/session_digest.py --digest-file <full-json> --evidence-pag
 python3 .claude/tools/session_digest.py --digest-file <full-json> --evidence-page friction --page <N>
 ```
 
+It also reads the held-if listing, the ledger rows nearest this session, and answers one question: does any row of this session show a listed `held_if` observation failing?
+
+```bash
+python3 .claude/tools/autolearn_outcomes.py held --digest <full-json>
+```
+
+A session row that does is a repeat signal for `/codify` and cites the listed row's `id`, because the fix recorded there did not hold.
+
 The digest rebuilds the whole session from the live transcript (append-only across compactions). JSON at
 `logs/session_digest_<sid8>.json`; older pre-compaction backups (`logs/pre_compact.json` and its summary companion) are
 the same schema and only needed if the live transcript is gone. Recovered command-argument rows follow the
@@ -72,7 +80,7 @@ Scan the session for:
 - Each row → `fixed` / `harness` (name the file and the edit shape: allow rule, hook fix, skill line, launcher flag) / `worklog` / `accepted: <class>: <why>` (`guard-working` | `outside` | `owner-held` | `one-off`). Friction that recurred in this digest, or that an earlier ledger row records (§Packet outcomes), routes to `harness` unless `/codify` §Step 0 rules no change; then it is `accepted` with the target's quoted text
 - Unlike corrections, friction needs no user words to count: the tool error is the signal
 
-**Fixed defects** — each commit this session made whose subject starts `fix` (`git log -F --grep='<this session's Claude-Session URL>' --format='%h %s'`) is a signal with no correction or friction row needed: `/codify` §Step 0 names the choice upstream of the defect, and the commit is its `Signal:` evidence.
+**Fixed defects** — each commit this session made whose subject starts `fix` (the `commits` of `python3 .claude/tools/close_predicates.py --scope --json <file>`, which `/session_end` Phase 1 already wrote, read with `git show -s --format='%h %s' <sha>...`; one session URL spans the sessions a `/clear` chains, so a grep of it over-reads) is a signal with no correction or friction row needed: `/codify` §Step 0 names the choice upstream of the defect, and the commit is its `Signal:` evidence.
 
 **Handed recommendations** — this session's `recorded` ledger rows (`python3 .claude/tools/autolearn_outcomes.py unswept --rows --session <this session's id>`) are signals with no correction or friction row needed, including each harness change the session handed over instead of asking (a retro's recommendation, a review's harness finding; `CLAUDE.interactive.md` §Corrections and surfaced work).
 
@@ -103,7 +111,7 @@ Proposals reach the owner as one packet (`CLAUDE.interactive.md` §Answering and
 
 Run each approved row's named executor (§Step 0). A `/codify` row runs its §Steps 6–7, satisfying its [Step 0 self-check](codify.md#step-0--does-it-already-exist) before landing, which lands the change and proves it fires. Commit as `chore(autolearn): <brief description>` and report what changed.
 
-Then record each packet row with `python3 .claude/tools/autolearn_outcomes.py record --date <YYYY-MM-DD> --session <id> --row <R#> --target <target> --signal <signal> --recommended <apply|choose> --outcome applied|declined --reason <text>`, with the owner's stated reason or `none given`. The tool rejects a malformed row and caps the file. A packet row marks this session's earlier `recorded` rows read, so the cross-session sweep does not run them through Steps 0–5 again; `--session` therefore carries the same id the handed rows carry.
+Then record each packet row with `python3 .claude/tools/autolearn_outcomes.py record --date <YYYY-MM-DD> --session <id> --row <R#> --target <target> --signal <signal> --recommended <apply|choose> --outcome applied|declined --reason <text>`, with the owner's stated reason or `none given`. An applied `/codify` row adds `--held-if <its Report's Held-if line>`. The tool rejects a malformed row and caps the file. A packet row marks this session's earlier `recorded` rows read, so the cross-session sweep does not run them through Steps 0–5 again; `--session` therefore carries the same id the handed rows carry.
 
 ## Cross-session sweep
 

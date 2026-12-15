@@ -3667,19 +3667,51 @@ def _uncommitted_inputs(repo_root, snapshot, proof, detail, here_status=None):
     return [], sorted(tried)
 
 
+def _named_proof(root, name):
+    """`(repository path, None)` of the one proof under `.claude/tests` whose file name is `name`, else `(None, why)`:
+    no proof holds it, or several do. The one resolver of a bare proof name (a main-check row's `name`) for `--also`
+    and `--proofs-for`."""
+    held = _open_catalog(root).named(name)
+    if len(held) == 1:
+        return held[0], None
+    return None, ("no proof named %s under .claude/tests" % name if not held else
+                  "%s names several proofs (%s); pass a path" % (name, ", ".join(held)))
+
+
 def _also_paths(root, names):
     """The proofs `also` names in the checkout `root`: a repo-relative path or a bare proof file name. A name
-    the revision has no file for prints one line and is skipped, so a row whose proof is gone cannot stop a close."""
+    the revision has no file for prints why and is skipped, so a row whose proof is gone cannot stop a close."""
     found = []
     for name in names:
         rel = _norm(name)
-        if not rel.startswith(".claude/tests/"):
-            rel = ".claude/tests/" + rel.rsplit("/", 1)[-1]
+        if not rel.startswith(".claude/tests/"):  # a bare name: the one proof any folder holds under that name
+            rel, why = _named_proof(root, rel.rsplit("/", 1)[-1])
+            if rel is None:
+                print("harness_tests: --also: " + why)
+                continue
         path = os.path.join(root, *rel.split("/"))
         if not os.path.isfile(path):
             print("harness_tests: --also names no proof at this revision: %s" % name)
         elif path not in found:
             found.append(path)
+    return found
+
+
+def _proof_paths(repo_root, names):
+    """`names` with each bare proof file name (a main-check row's `name`) replaced by its repository path, since a
+    selection matches paths: a bare name selects only the proofs that mention it, never the proof itself. A name with a
+    directory, or a file at the repository root, is a path already. A name no proof or several proofs hold prints why
+    and returns None: a run that selects some other proof reads as green on a red proof that never ran."""
+    found = []
+    for name in names:
+        if "/" in name.replace("\\", "/") or os.path.isfile(os.path.join(repo_root, name)):
+            found.append(name)
+            continue
+        path, why = _named_proof(repo_root, name)
+        if path is None:
+            print("harness_tests: " + why)
+            return None
+        found.append(path)
     return found
 
 
@@ -4169,6 +4201,9 @@ def main(argv=None):
         return run_close(args.repo, args.range_start or args.base, args.verbose, now=args.now,
                          ranged=bool(args.range_start), also=args.also or (), **extra)
     if args.proofs_for_paths:
+        args.proofs_for_paths = _proof_paths(args.repo, args.proofs_for_paths)
+        if args.proofs_for_paths is None:
+            return 2
         cache = _pass_cache(args.repo, args.proofs_for_paths)
         selected = select_for(args.repo, args.proofs_for_paths, view=cache.view if cache else None)
         if not selected:

@@ -61,7 +61,7 @@ _TALLY = r"(?:=+ )?(\d+ [a-z]+(?:, \d+ [a-z]+)*|no tests ran) in \d+(?:\.\d+)?s\
 PYTEST_END = re.compile("^" + _TALLY)
 SUMMARY_HEAD = re.compile(r"^=+ short test summary info =+$")
 # One line per failed test or errored file in that summary: `FAILED <path>::<test> - <why>`, `ERROR <path> - <why>`.
-PROOF_FAIL = re.compile(r"^(?:FAILED|ERROR) (\S+?)(?:::| - |$)")
+PROOF_FAIL = re.compile(r"^(?:FAILED|ERROR) (?!\()(\S+?)(?:::| - |$)")
 SHOWN = re.compile(r"^(?:::(?:step|pass|fail|lane|unavailable) |(?:FAILED|ERROR) |=+ short test summary info|%s)" % _TALLY)
 # What the verdict reads; a test run's progress and failure detail stay in the log.
 VERDICT_LINE = re.compile(r"^(?:::(?:fail|lane|unavailable) |(?:FAILED|ERROR) |=+ short test summary info|%s)" % _TALLY)
@@ -179,7 +179,7 @@ def exec_paths_of(worktree: Path) -> list[str]:
     return [path for path, mode in baseline_identity.file_modes(out).items() if mode == "100755"]
 
 
-def _counts(tally: str) -> dict:
+def tally_counts(tally: str) -> dict:
     """The counts a pytest closing line gives. `run` is every outcome, `fail` its failures and errors, `cannot_run` its
     skips; `xfailed` and `xpassed` are outcomes the test declared, so they pass."""
     n = {word: int(num) for num, word in re.findall(r"(\d+) ([a-z]+)", tally)}
@@ -217,7 +217,7 @@ def summarize(lines: list[str], expected: list[str]) -> dict:
             continue
         tally = PYTEST_END.match(line)
         if tally:
-            counts, in_summary = _counts(tally.group(1)), False
+            counts, in_summary = tally_counts(tally.group(1)), False
             continue
         closed = LANE_END.match(line)
         if closed:

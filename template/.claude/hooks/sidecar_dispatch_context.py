@@ -28,6 +28,10 @@ recognizer: a gate keyed on the narrow recognizer fails open for every shape it 
    brief. A direct launch declares no `runs`, so only its `-f` brief's `task` block is read; the brief's
    prose never is. `gate` is the one kind that may run one. `_dispatch_checks` `wide_run_refusal` owns
    the match.
+   Every relative path a check opens resolves from the directory the launch runs in (`_launch_state`). Where that is
+   unknown, the hook reads no relative file and the launch's own checks cover it: the launcher repeats this one for
+   a direct launch, and `sidecar_fanout.py` runs it for a fan-out. A brief or jobs file the same call writes is
+   judged on its post-write text by that launcher or `sidecar_fanout.py`, not here.
 1. PREFLIGHT (deny path). Direct launchers run `<launcher> --check [-m <alias>] [-A] [-U] [-W]`
    synchronously. A fan-out call has no launcher to check, so the hook uses
    `sidecar_fanout.admission_refusal` (`fanout_capacity_refusal`), confirming cached blocking readings
@@ -49,8 +53,9 @@ recognizer: a gate keyed on the narrow recognizer fails open for every shape it 
    children off a checked call. Direct receipts remain one-use. Runtime capacity checks still run for each
    fan-out launch. An unplanned child runs the current doctrine check. A fan-out whose jobs file the same call
    writes has no readable contract here: `sidecar_fanout.py --detach` runs `fanout_doctrine_refusal` in the
-   foreground over the file it can then read, refuses a job that declares a wide run there too, and each
-   launcher checks at runtime. `--status`, `--dry-run` and `--help` fan-out calls
+   foreground over the file it can then read, for the agent this hook recorded as the call's caller
+   (`remember_caller`: a subagent's own skill load counts, never its parent's), refuses a job that declares a
+   wide run there too, and each launcher checks at runtime. `--status`, `--dry-run` and `--help` fan-out calls
    dispatch nothing and get no output.
 3. APPROVAL. A validated fan-out or canonical direct launch gets `permissionDecision: allow`. A direct
    launch's `-G` must be a kind that writes nothing (`approving_gates._allowed_kinds`); shell compounds and
@@ -130,21 +135,81 @@ HOOK_BUDGET_SECONDS = 70.0
 _REFERENCE = re.compile(r"\$(?:\{\w+\}|\w+)")
 
 
-def _launch_state(cmd, cwd):
-    """(directory, names) the shell holds where `cmd`'s first launcher runs, read by the shell walk the floors read
-    (`_shell_walk.literal_values`, at the first top-level segment that names a launcher, else the end of the call).
-    The directory is None where the walk cannot name it; `names` holds only the literal variables the call itself
-    set, so a value the shell would inherit stays as written."""
+def _launch_places(cmd, cwd, known, kind, gone):
+    """(directory or None, the shell's values) for each place `cmd` runs a launcher of `kind`, bodies included."""
     import _shell_walk
-    from _shell_lex import lex
-    values = _shell_walk.literal_values(cmd, cwd, inherit_environment=False)
-    state = values.at(next((seg.start for seg in lex(cmd) if sidecar_argv.names_launcher(seg)), len(cmd)))
-    initial = values.at(-1)
-    names = {name: value for name, value in state.items()
+    values = _shell_walk.literal_values(cmd, cwd, inherit_environment=False, known=known, gone=gone)
+    for segment in values.segments:
+        direct, nested = sidecar_argv.launch_places(cmd[segment.start:segment.end], kind)
+        if not direct and not nested:
+            continue
+        state = values.at(segment.start)
+        here = state.get("PWD")
+        for moved in direct:
+            yield (None if moved else here), state
+        for body, inherits, moved in nested:
+            child = {key: value for key, value in state.items() if key != "PWD"} if inherits else None
+            yield from _launch_places(body, None if moved else here, child, kind, gone)
+
+
+def _launch_state(cmd, cwd, kind):
+    """(directory, names) the shell holds where `cmd`, run in `cwd`, runs its launchers of `kind` ('sidecar' or
+    'fanout'), read by the shell walk the floors read (`_shell_walk.literal_values`, with a `gone` list: a `cd` to an
+    existing directory is taken unless the call names it as removed). The directory is None, unknown, where the walk
+    cannot name it, cannot place every launch, or places two in different directories; a caller never substitutes
+    another one. `names` holds only the literal variables the call itself set, alike at every place, so a value the
+    shell would inherit stays as written."""
+    import _shell_walk
+    places = list(_launch_places(cmd, cwd, None, kind, []))
+    initial = _shell_walk.literal_values(cmd, cwd, inherit_environment=False).at(-1)
+    held = [{(name, value) for name, value in state.items()
              if isinstance(name, str) and name.isidentifier() and isinstance(value, str)
-             and name != "PWD" and initial.get(name) != value}
-    pwd = state.get("PWD")
-    return (pwd if isinstance(pwd, str) else None), names
+             and name != "PWD" and initial.get(name) != value} for _directory, state in places]
+    directories = {directory for directory, _state in places}
+    known = len(places) == sidecar_argv.launch_count(cmd, kind) and len(directories) == 1
+    return (directories.pop() if known else None), dict(set.intersection(*held) if held else ())
+
+
+def _from_launch(base, path):
+    """`path` as a launch running in `base` opens it. Raises where it is relative and `base` is unknown (None), so no
+    check reads another directory's file."""
+    import _shell_walk
+    full = _shell_walk.resolve_path(str(base or ""), str(path))
+    if not os.path.isabs(full):
+        raise ValueError("relative to an unknown launch directory: %s" % path)
+    return Path(full)
+
+
+def _launch_path(base, path):
+    """`path` as a launch running in `base` opens it, or None when it cannot be resolved."""
+    if not isinstance(path, str) or not path.strip():
+        return None
+    try:
+        return _from_launch(base, path)
+    except (OSError, ValueError):
+        return None
+
+
+def _written_paths(command, cwd):
+    """Normalized paths this shell call writes before it runs (`_dispatch_checks.written_paths`)."""
+    if _dispatch_checks is None:
+        return set()
+    try:
+        return _dispatch_checks.written_paths(command, cwd)
+    except Exception:
+        return set()
+
+
+def _path_written(path, written):
+    """True when `path` is one of the normalized paths in `written`."""
+    return (path is not None and bool(written)
+            and os.path.normcase(os.path.abspath(str(path))) in written)
+
+
+def _fanout_jobs_path(fanout, base):
+    """The jobs file path `fanout` opens in `base`, or None when the call names none or the directory is unknown."""
+    parsed = sidecar_argv.parse_fanout_args(fanout.args) if fanout is not None else None
+    return _launch_path(base, parsed[0]) if parsed and parsed[0] else None
 
 
 def _expanded(word, names):
@@ -172,7 +237,7 @@ def _expand_words(words, names):
 def _variable_tracking_value(command, args, root):
     # Apply only shell assignments before the launch. Loop variables intentionally stay unresolved:
     # the sidecar table may enumerate them, but this gate requires a literal per-job tracking value.
-    _cwd, names = _launch_state(command, root)
+    _cwd, names = _launch_state(command, root, "sidecar")
     flags = sidecar_argv.sidecar_flags(args)
     if any(
         isinstance(flags.get(flag), str)
@@ -195,37 +260,38 @@ def sidecar_launch(cmd):
     return None if inv is None or inv.args[:1] == ["--check"] else inv
 
 
-def fanout_launch(cmd, cwd=None):
+def fanout_launch(cmd, cwd=None, call_root=None):
     """The first executed `sidecar_fanout.py` Invocation in `cmd` that can dispatch jobs, or None.
-    `cwd` is where the call runs, for a `prepare` call's relative `--spec`."""
+    `cwd` is where the launch runs, for a `prepare` call's relative `--spec` ('' when unknown); `call_root` is where
+    the call runs, for the variables it sets."""
     for inv in sidecar_argv.launcher_invocations(cmd, cwd):
         if inv.kind != "fanout":
             continue
-        inv = _assigned(inv, cmd)
+        inv = _assigned(inv, cmd, call_root)
         if any(arg in NON_DISPATCHING_FANOUT_ARGS or arg.startswith("--status=") for arg in inv.args):
             continue
         return inv
     return None
 
 
-def _launch_root(cmd, call_root):
-    """(where the call's launchers run, the reason that could not be resolved). A `cd` or assignment before the
-    launch moves a `prepare` call's relative `--spec`/`--out`, so the jobs file the checks read is that
-    directory's (`_launch_state`); the caller asks only for a command that holds a launch."""
+def _launch_root(cmd, call_root, kind):
+    """(where the call's `kind` launchers run or None when unknown, the reason the walk could not run). A `cd` before
+    the launch moves every relative path it opens, so the checks read that directory's files (`_launch_state`); the
+    caller asks only for a command that holds a launch."""
     try:
-        return _launch_state(cmd, call_root)[0] or call_root, None
+        return _launch_state(cmd, call_root, kind)[0], None
     except Exception as exc:
-        return call_root, ("the launcher could not resolve where this call runs (%s: %s), so its jobs file cannot be "
+        return None, ("the launcher could not resolve where this call runs (%s: %s), so its jobs file cannot be "
                            "read; repair .claude/hooks/_shell_walk.py and rerun the launch"
                            % (type(exc).__name__, exc))
 
 
-def _assigned(inv, cmd):
+def _assigned(inv, cmd, call_root):
     """`inv` with each `$NAME` the command assigned before it replaced by its literal value. Without it a jobs
     path held in a shell variable reads as a missing file and every per-job check passes silently; an
     unassigned or substituted value stays as written (`_launch_state`)."""
     try:
-        _cwd, names = _launch_state(cmd, os.getcwd())
+        _cwd, names = _launch_state(cmd, call_root, inv.kind)
     except Exception:
         return inv
     if not names:
@@ -471,8 +537,7 @@ def _read_fanout(fanout, root):
     """(args, path, data, jobs, spill): the call's parsed arguments, jobs file, registry, normalized jobs
     and spill directory. Raises where `sidecar_fanout` refuses the call or its file."""
     args = sidecar_fanout.build_parser().parse_args(fanout.args)
-    path = Path(args.jobs)
-    path = path if path.is_absolute() else Path(root) / path
+    path = _from_launch(root, args.jobs)
     raw, shared, spill = sidecar_fanout.load_jobs(path)
     data = model_registry.load()
     return args, path, data, [sidecar_fanout.normalize_job(job, data, shared) for job in raw], spill
@@ -505,7 +570,7 @@ def fanout_capacity_refusal(fanout, root, deadline):
                 if allowed < 1:
                     return None
                 result = run_bounded([sys.executable, str(TOOLS / "provider_capacity.py"), transport],
-                                     allowed, cwd=root, env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+                                     allowed, cwd=root or str(TOOLS), env=dict(os.environ, PYTHONIOENCODING="utf-8"))
                 if result.returncode != 0:
                     return None
                 got = json.loads(result.stdout)
@@ -529,8 +594,7 @@ def fanout_contract(fanout, root):
         args, path, data, jobs, spill = _read_fanout(fanout, root)
         directory = sidecar_argv.fanout_out_dir(str(path), args.out_dir, spill,
                                                 sidecar_argv.fanout_repo(root, str(sidecar_fanout.REPO)))
-        directory = Path(directory)
-        directory = directory if directory.is_absolute() else Path(root) / directory
+        directory = _from_launch(root, directory)
         if getattr(args, "refold", False):
             directory = sidecar_fanout.refold_dir(directory)
         children = [] if getattr(args, "refold", False) else list(jobs)
@@ -564,7 +628,7 @@ def fanout_contract(fanout, root):
                 served += 1
                 contracts.append({"job": (str(job.get("label") or alias), alias, job.get("kind"), job.get("plan")),
                                   "tier": job.get("tier"), "pick": job.get("pick"),
-                                  "effort": effort, "plans": plans,
+                                  "effort": effort, "plans": plans, "jobsFile": str(path),
                                   "directory": os.path.normcase(os.path.abspath(directory))})
             if listed and not served:
                 raise ValueError("fan-out paying plan does not serve a listed row")
@@ -604,21 +668,17 @@ def launch_jobs(direct, fanout, root, contracts=None):
             for contract in (fanout_contract(fanout, root) if contracts is None else contracts)]
 
 
-def fanout_jobs_unwritten(fanout, cmd, root):
-    """True when the fan-out's jobs file does not exist where the launch will look (the command's own cwd after
-    its `cd` segments): whatever writes it in this call, this hook cannot read its jobs, so each job's launcher
-    runs the doctrine check once the file exists. A file nothing writes never launches."""
+def fanout_jobs_unwritten(fanout, root):
+    """True when this hook cannot find the fan-out's jobs file where the launch will look (`root`, its directory, or
+    None when unknown): the file is not written yet, or its relative path has no known directory. Each job's launcher
+    then runs the doctrine check once it reads it. A file nothing writes never launches."""
     parsed = sidecar_argv.parse_fanout_args(fanout.args) if fanout is not None else None
     if not parsed or not parsed[0]:
         return False
-    cwd = root
     try:
-        cwd = _launch_state(cmd, root)[0] or root
-    except Exception:
-        pass
-    path = Path(parsed[0])
-    path = path if path.is_absolute() else Path(cwd) / path
-    return not path.exists()
+        return not _from_launch(root, parsed[0]).exists()
+    except ValueError:
+        return True
 
 
 def written_tiers(direct, fanout, root, contracts=None):
@@ -703,41 +763,45 @@ def dispatch_checks(jobs, owner_labels=(), notes=None):
     return None
 
 
-def _brief_text(path, roots):
-    """The text of a job's brief, resolved from each of `roots` in order, or None when it cannot be read."""
+def _brief_text(path, base):
+    """The text of a job's brief as a launch in `base` opens it, or None when it cannot be read."""
     if not isinstance(path, str) or not path.strip():
         return None
-    candidates = [path] if os.path.isabs(path) else [os.path.join(base, path) for base in roots]
-    for full in candidates:
-        try:
-            with open(full, encoding="utf-8") as source:
-                return source.read()
-        except (OSError, UnicodeError):
-            continue
-    return None
+    try:
+        with open(_from_launch(base, path), encoding="utf-8") as source:
+            return source.read()
+    except (OSError, ValueError):
+        return None
 
 
-def wide_run_refusal(direct, fanout, root, call_root=None):
+def wide_run_refusal(direct, fanout, base, root, written=()):
     """The denial when a launched job's declared operations hold a wide test run, else None.
 
     A fan-out job hands its declared `runs` and its `promptFile` brief; a direct launch declares no `runs` and
-    hands its `-f` brief, resolved from the call's cwd then the project root. Only a brief's `task` block is
-    read. `_dispatch_checks.wide_run_refusals` owns the match and the joined denial, and a `gate` job passes."""
+    hands its `-f` brief, both opened from `base`, the launch's directory (None when unknown: only absolute paths
+    are read). Only a brief's `task` block is read. A brief the same call writes is not read here: the launcher
+    opens its post-write text (`written` holds the paths the call writes). `_dispatch_checks.wide_run_refusals`
+    owns the match and the joined denial, and a `gate` job passes."""
     if _dispatch_checks is None:
         return None
+    if fanout is not None and _path_written(_fanout_jobs_path(fanout, base), written):
+        return None  # the same call rewrites the jobs file: sidecar_fanout.py checks post-write text
     launched = []
     try:
         if direct is not None:
             flags = sidecar_argv.sidecar_flags(direct.args)
-            launched.append((str(flags.get("l") or flags.get("m") or "job"), flags.get("G"), None, flags.get("f")))
+            brief = flags.get("f")
+            if _path_written(_launch_path(base, brief), written):
+                return None
+            launched.append((str(flags.get("l") or flags.get("m") or "job"), flags.get("G"), None, brief))
         elif fanout is not None:
-            _args, _path, _data, jobs, _spill = _read_fanout(fanout, root)
+            _args, _path, _data, jobs, _spill = _read_fanout(fanout, base)
             launched = [(str(job.get("label") or "job"), job.get("kind"), _dispatch_checks.declared_runs(job),
-                         job.get("promptFile")) for job in jobs if isinstance(job, dict)]
+                         None if _path_written(_launch_path(base, job.get("promptFile")), written)
+                         else job.get("promptFile")) for job in jobs if isinstance(job, dict)]
     except (Exception, SystemExit):
         return None
-    roots = [base for base in (call_root, root) if base]
-    items = [(label, kind, runs, _brief_text(path, roots)) for label, kind, runs, path in launched]
+    items = [(label, kind, runs, _brief_text(path, base)) for label, kind, runs, path in launched]
     return _dispatch_checks.wide_run_refusals(items, root)
 
 
@@ -752,7 +816,7 @@ def checked_job(job):
     return pin
 
 
-def _write_intents(payload, fanout, root, contracts):
+def _write_intents(payload, contracts):
     """One launch intent per out dir this call's fan-out writes, naming the labels it launches. The fan-out
     claims its own call's intent by jobs file and labels (`sidecar_fanout.claim_launch_intent`), so its
     inventory names the call that launched it. A failed write leaves the join to the issue-time rule."""
@@ -760,7 +824,7 @@ def _write_intents(payload, fanout, root, contracts):
     if not call or not session or sidecar_fanout is None or not contracts:
         return
     try:
-        jobs_path = _read_fanout(fanout, root)[1]
+        jobs_path = Path(contracts[0]["jobsFile"])
         by_dir = {}
         for contract in contracts:
             by_dir.setdefault(contract["directory"], []).append(contract["job"][0])
@@ -810,7 +874,7 @@ def remember_checks(payload, direct, fanout, root, preflight, contracts=None):
     if fanout:
         receipts = []
         found = fanout_contract(fanout, root) if contracts is None else contracts
-        _write_intents(payload, fanout, root, found)
+        _write_intents(payload, found)
         for contract in found:
             label, alias, _kind, _plan = contract["job"][:4]
             observed, _ = table.sidecar_entries(payload, jobs=[{
@@ -945,6 +1009,9 @@ def launcher_launch(launcher, argv):
                                                    notes=pinned)
     for line in pinned:
         print(line, file=sys.stderr)
+    # The hook reads no relative brief when it cannot name the launch's directory; here it is this process's own.
+    if refusal is None and payload["session_id"] and not os.environ.get("SIDECAR_FANOUT_ID"):
+        refusal = wide_run_refusal(checked_direct, None, os.getcwd(), root)
     if (refusal is None and not checked and payload["session_id"]
             and not fanout_admitted(payload["session_id"], flags.get("R"))):
         refusal, fault = model_ladder_gate.doctrine_check(
@@ -970,23 +1037,73 @@ def launcher_launch(launcher, argv):
     return 0
 
 
+CALLERS_KEY = "fanout_callers"
+CALLER_FRESH_SECONDS = 600
+
+
+def _caller_key(fanout, base):
+    """The normalized jobs-file path a fan-out call opens from `base`: the one name the hook that admitted the call
+    and the fan-out process it started both derive, or None when the call names none or `base` is unknown."""
+    path = _fanout_jobs_path(fanout, base)
+    return os.path.normcase(os.path.abspath(str(path))) if path is not None else None
+
+
+def remember_caller(payload, fanout, base):
+    """Record who makes this fan-out call, for the process it starts. A subagent shares its parent's session id and
+    keeps its own skill-load marker (`_hook_state._agent_suffix`), and the client gives a Bash child no agent id, so
+    only this hook, which holds the payload, can name the caller. The newest record of a jobs file wins, so a main
+    thread call that follows a delegate's on the same file reads as the main thread. A failed write leaves the
+    fan-out judged as the main thread, the reading it had before this record."""
+    sid, key = payload.get("session_id"), _caller_key(fanout, base)
+    if not sid or not key:
+        return
+    import _hook_state
+    now = time.time()
+    agent = str(payload.get("agent_id") or "").strip()
+
+    def save(state):
+        kept = [r for r in state.get(CALLERS_KEY) or []
+                if isinstance(r, dict) and r.get("jobs") != key and now - r.get("at", 0) < CALLER_FRESH_SECONDS]
+        state[CALLERS_KEY] = kept + [{"jobs": key, "agent_id": agent, "at": now}]
+    _hook_state.update_json_locked(_hook_state.state_path(sid), save)
+
+
+def caller_agent(session_id, fanout, base):
+    """The agent id `remember_caller` recorded for this fan-out call's jobs file, "" for the main thread or when no
+    fresh record names one."""
+    key = _caller_key(fanout, base)
+    if not session_id or not key:
+        return ""
+    import _hook_state
+    records = _hook_state.read_json_salvage(_hook_state.state_path(session_id)).get(CALLERS_KEY) or []
+    now = time.time()
+    for record in reversed(records):
+        if isinstance(record, dict) and record.get("jobs") == key and now - record.get("at", 0) < CALLER_FRESH_SECONDS:
+            return str(record.get("agent_id") or "")
+    return ""
+
+
 def fanout_doctrine_refusal(fanout_args, root):
     """The doctrine deny for a fan-out call a detached driver would otherwise refuse out of the session's sight,
     else None. `sidecar_fanout.py --detach` calls it in the foreground, over the jobs file the call can now read
     (the hook cannot read one the same call writes), for the session `tracking_session` names: the one each
-    launcher checks. The deny carries the slice of the missing tiers and records them, so the re-issued call
-    passes in the foreground and in every child launcher."""
+    launcher checks, and for the agent the admitting hook recorded as the caller (`remember_caller`), whose own
+    skill load is the one that counts. The deny carries the slice of the missing tiers and records them, so the
+    re-issued call passes in the foreground and in every child launcher."""
     sid = tracking_session()
     if not sid:
         return None
     fanout = types.SimpleNamespace(args=list(fanout_args))
     contracts = fanout_contract(fanout, root)
     import dispatch_table
+    payload = {"session_id": sid, "transcript_path": dispatch_table._transcript(sid),
+               "cwd": str(root), "tool_name": "Bash", "tool_input": {"command": shlex.join([
+                   "python3", str(Path(root) / ".claude/tools/sidecar_fanout.py"), *fanout_args])}}
+    agent = caller_agent(sid, fanout, root)
+    if agent:
+        payload["agent_id"] = agent
     refusal, _fault = model_ladder_gate.doctrine_check(
-        {"session_id": sid, "transcript_path": dispatch_table._transcript(sid),
-         "cwd": str(root), "tool_name": "Bash", "tool_input": {"command": shlex.join([
-             "python3", str(Path(root) / ".claude/tools/sidecar_fanout.py"), *fanout_args])}},
-        tiers=lambda: launch_tiers(None, fanout, root, contracts), embed_slice=True)
+        payload, tiers=lambda: launch_tiers(None, fanout, root, contracts), embed_slice=True)
     if _fault and not refusal:
         print(_fault, file=sys.stderr)
     return refusal
@@ -1033,18 +1150,16 @@ def main():
     root = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     call_root = data.get("cwd") or os.getcwd()
     direct = sidecar_launch(cmd)
-    fanout = fanout_launch(cmd, call_root)
-    # A prepare call's jobs file is found only through the cwd its `cd` sets, so a missing spec there reads as no
-    # launch; only a call the launch reader sees run `prepare` pays the cwd resolution's import, since every Bash
-    # call runs this hook.
-    may_prepare = sidecar_argv.runs_prepare(cmd)
-    if not direct and not fanout and not may_prepare:
+    # Every Bash call runs this hook, so only a call the launch reader sees launching pays the directory's walk.
+    may_fanout = sidecar_argv.launch_count(cmd, "fanout")
+    if not direct and not may_fanout:
         return
-    launch_root, cwd_fault = _launch_root(cmd, call_root) if (fanout or may_prepare) else (call_root, None)
-    if fanout is None and may_prepare:
-        fanout = fanout_launch(cmd, launch_root)
-    if not direct and not fanout and cwd_fault is None:
+    launch_root, cwd_fault = _launch_root(cmd, call_root, "fanout") if may_fanout else (None, None)
+    # A `prepare` call's jobs file is found only through the directory its launch runs in.
+    fanout = fanout_launch(cmd, launch_root or "", call_root) if may_fanout else None
+    if not direct and not fanout and not (cwd_fault and sidecar_argv.runs_prepare(cmd)):
         return
+    direct_root = _launch_root(cmd, call_root, "sidecar")[0] if direct else None
     doctrine = None
 
     def deny(reason):
@@ -1060,9 +1175,13 @@ def main():
     if cwd_fault:
         deny(cwd_fault)
         return
-    contracts = fanout_contract(fanout, launch_root)
-    unwritten = fanout_jobs_unwritten(fanout, cmd, call_root)
-    doctrine, doctrine_fault = (None, None) if unwritten else \
+    if fanout:
+        remember_caller(data, fanout, launch_root)
+    written = _written_paths(cmd, call_root)
+    jobs_written = _path_written(_fanout_jobs_path(fanout, launch_root), written)
+    contracts = [] if jobs_written else fanout_contract(fanout, launch_root)
+    deferred = jobs_written or fanout_jobs_unwritten(fanout, launch_root)
+    doctrine, doctrine_fault = (None, None) if deferred else \
         model_ladder_gate.doctrine_check(data, tiers=lambda: launch_tiers(direct, fanout, root, contracts),
                                          embed_slice=True)
     if direct:
@@ -1076,15 +1195,15 @@ def main():
     if fit_refusal:
         deny(fit_refusal)
         return
-    wide_refusal = wide_run_refusal(direct, fanout, root, call_root)
+    wide_refusal = wide_run_refusal(direct, fanout, direct_root if direct else launch_root, root, written)
     if wide_refusal:
         deny(wide_refusal)
         return
-    capacity_refusal = fanout_capacity_refusal(fanout, launch_root, started + HOOK_BUDGET_SECONDS)
+    capacity_refusal = None if jobs_written else fanout_capacity_refusal(fanout, launch_root, started + HOOK_BUDGET_SECONDS)
     if capacity_refusal:
         deny(capacity_refusal)
         return
-    fanout_is_allowed = bool(fanout) and fanout_allowed(data)
+    fanout_is_allowed = bool(fanout) and not jobs_written and fanout_allowed(data)
 
     preflight_state = "skipped"
     if direct:
@@ -1096,7 +1215,7 @@ def main():
         deny(None)
         return
 
-    if not doctrine_fault and not unwritten:
+    if not doctrine_fault and not deferred:
         remember_checks(data, direct, fanout, root, preflight_state, contracts)
 
     output = {"hookEventName": "PreToolUse"}

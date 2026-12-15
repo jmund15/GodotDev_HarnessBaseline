@@ -212,9 +212,9 @@ def test_an_index_write_before_a_commit_that_skips_the_hook_denies(hooked, comma
 
 def test_a_head_move_before_an_amend_denies_even_when_hooked(hooked):
     """The commit-msg entry re-runs the stage-record and peer-revert checks, not the amend check, which read HEAD
-    before the command moved it."""
+    before the command moved it. The deny is the same-call index-write rule's: it names the earlier `git reset`."""
     got = bash("git reset -q --soft HEAD && git commit --amend -q -m x", hooked, session_id="s1")
-    assert got.denied, got.reason
+    assert got.denied and "`git reset`" in got.reason, got.reason
 
 
 # The port's hook re-ran only the stage-record and peer-revert checks (5ef496e `githooks/commit-msg`), so a lane still
@@ -755,6 +755,10 @@ P_ROWS = [
     ({}, "origin BASE:main", "allow", None),
     ({}, "origin %s:main" % ZERO, "deny", "cannot resolve push source"),
     ({}, "origin HEAD:refs/heads/feature/x", "deny", "BLOCKED harness push"),
+    # a value given as the next word is no remote and no refspec, however its option is spelled
+    (DECLARED, "--recurse-submodules on-demand origin HEAD:main", "allow", None),
+    (DECLARED, "-qo ci.skip origin HEAD:main", "allow", None),
+    (DECLARED, "--push-opt ci.skip origin HEAD:main", "allow", None),
 ]
 
 

@@ -13,6 +13,10 @@ Two forms of [`/sync_baseline`](../sync_baseline.md) that run from a baseline ch
 3. If it stops after migrating, finish from the consumer root with the checkout's engine: `pull --baseline-dir <checkout>`, then `compose`.
 4. Commit the result, then run **Check** in the consumer: its triage clears the remaining judgment rows until `check --strict` exits 0.
 
+**Push scan — once per baseline checkout you push from:**
+`python3 <checkout>/template/.claude/tools/baseline_identity.py install-push-hook --clone <checkout>`
+The sync engine installs it in its own cache clone. A checkout made by hand has none, so its pushes and commit messages leave unscanned.
+
 **Audit (maintainer-side separation health) — run against a baseline checkout:**
 
 This is the maintainer counterpart to `check`: `check` finds *consumer* drift; `audit` proves the *baseline itself* stays project-agnostic. Run it by hand after moving or adding template files.

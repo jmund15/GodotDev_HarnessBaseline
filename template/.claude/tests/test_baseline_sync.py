@@ -4831,6 +4831,24 @@ def test_closure_names_the_whole_chain_the_backlog_and_a_peer_commit_in_one_repo
         assert _branch_sha(root) == head
 
 
+def test_closure_prints_a_project_layer_dependency_and_does_not_walk_it() -> None:
+    with _fixture() as path:
+        rows = _dep_rows({"status": "local", "layer": "project", "manifest": False,
+                          "local": b"import dep_b\nh = 1\n"})
+        rows[_DEP_CITER]["judged"] = _judged_push(_DEP_CITES)
+        rows[_CLOSURE_B] = {"status": "local", "manifest": False, "local": b"b = 1\n"}
+        root, baseline, _r, _c = _v2_fixture(path, rows)
+        base = _head(root)
+        _write(root / _DEP_CITER, _DEP_CITES + b"More.\n")
+        head = _commit(root, "edit citer")
+        result = _run_baseline(root, baseline, "closure", _DEP_CITER, "--carry", f"{base}..{head}")
+        out = _out(result)
+        assert result.returncode == 0, out
+        lines = out.splitlines()
+        assert any(line.startswith("dependency:") and _DEP_HELPER in line and _DEP_CITER in line for line in lines), out
+        assert not any(line.startswith("dependency:") and _CLOSURE_B in line for line in lines), out
+
+
 def test_closure_prints_no_dependency_or_peer_line_for_a_clean_row() -> None:
     with _fixture() as path:
         root, baseline, peer, head = _closure_fixture(path, clean=True)
@@ -4950,6 +4968,14 @@ def test_unproven_tools_never_reads_a_frozen_fixture_copy_as_a_tool() -> None:
     with _fixture() as path:
         _write(path / frozen, b"x = 1\n")
         files = {frozen: {"status": "tracked", "layer": "pure"}}
+        assert engine.unproven_tools(path, files, list(files)) == []
+
+
+def test_unproven_tools_never_reads_a_deleted_tool_awaiting_its_delete_publish() -> None:
+    engine = _load_engine()
+    gone = ".claude/tools/gone_probe.py"
+    with _fixture() as path:
+        files = {gone: {"status": "tracked", "layer": "pure", "judged": {"verdict": "push", "deleted": "abc"}}}
         assert engine.unproven_tools(path, files, list(files)) == []
 
 
@@ -5834,6 +5860,7 @@ def main() -> int:
         test_unproven_tools_binds_every_tool_in_one_scan,
         test_unproven_tools_reads_a_loss_floor_row_as_the_proof_of_a_floor_module,
         test_unproven_tools_never_reads_a_frozen_fixture_copy_as_a_tool,
+        test_unproven_tools_never_reads_a_deleted_tool_awaiting_its_delete_publish,
         test_new_tool_with_a_row_less_proof_judged_push_in_this_call_publishes,
         test_candidates_lists_a_row_less_test_only_when_its_subject_ships,
         test_carry_refuses_a_new_tool_whose_proof_is_local,
@@ -6000,6 +6027,7 @@ def main() -> int:
         test_judge_push_refuses_a_local_dependency_even_when_the_baseline_copy_cites_it,
         test_judge_push_keeps_the_rule_for_a_citer_new_to_the_baseline,
         test_closure_names_the_whole_chain_the_backlog_and_a_peer_commit_in_one_report,
+        test_closure_prints_a_project_layer_dependency_and_does_not_walk_it,
         test_closure_prints_no_dependency_or_peer_line_for_a_clean_row,
         test_carry_refuses_a_row_whose_dependency_is_local,
         test_fetch_retries_a_connection_reset_then_succeeds,

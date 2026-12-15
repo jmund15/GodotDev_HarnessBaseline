@@ -222,7 +222,7 @@ def test_the_dispatcher_member_lists_place_the_observer_after_every_deny_and_bef
     bash = [(getattr(m, "__name__", ""), tuple(argv)) for m, argv in pre_bash_dispatch.HOOKS]
     at = bash.index(("reach_observer", ()))
     assert bash[at + 1:] == [("bash_backslash_fidelity", ("--rewrite",))], "only the rewrite follows the observer"
-    assert ("bash_backslash_fidelity", ("--deny",)) in bash[:at] and at > bash.index(("approving_gates", ()))
+    assert at > bash.index(("approving_gates", ()))
     edit = [name for name, _ in pre_edit_dispatch.CHAIN]
     assert edit.index("reach_observer") == edit.index("harness_edit_skill_reminder") + 1, edit
     flow = [getattr(m, "__name__", "") for m, _ in pre_workflow_dispatch.HOOKS]

@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
 """The paths a shell command writes, read from its text: one extractor for the guards that judge a write by where it lands.
 
-`written_targets(command, tool, cwd)` returns `Write(path, source, base, verb)` rows. `path` is the operand as typed,
-`base` the directory the command runs in after any earlier `cd`, so the caller resolves `path` against `base` and applies
-its own predicate (a governed harness file, the main checkout). `source` is the copied file of a `cp`/`mv`/`install`,
-or the blob path of a redirected `git show <rev>:<path>` / `git cat-file -p <rev>:<path>`; `verb` is the command word.
+`written_targets(command, tool, cwd)` returns `Write(path, source, base, verb, at, scope)` rows. `path` is the operand as
+typed, `base` the directory the command runs in after any earlier `cd`, so the caller resolves `path` against `base` and
+applies its own predicate (a governed harness file, the main checkout). `source` is the copied file of a
+`cp`/`mv`/`install`, or the blob path of a redirected `git show <rev>:<path>` / `git cat-file -p <rev>:<path>`; `verb` is
+the command word. `at` is the offset of the writing segment in the text it stands in, for a caller that reads the shell's
+values there: the command itself (`scope` None), or for a write inside shell code the call runs, `scope` = (that code, the
+directory it starts in).
 
 Forms `written_targets` reads: `>`/`>>` redirects, `tee`, `sed -i`/`perl -i`, `dd of=`, `truncate`, `touch`, `shred`,
-`cp`/`mv`/`install`/`ln` (destination, `-t`, `--target-directory`, a bundle), through `env`/`sudo`/`nice` wrappers, an
-interpreter's inline code (heredoc body, `-c`/`-e`/`-Command`: `open(<path>, 'w')`, `.write_text`, `shutil`/`os` copy and
-move, Node `writeFile*`, `[IO.File]::Write*`, the PowerShell cmdlets), and, for the PowerShell tool, the same cmdlets and
-redirects. It reports no removal: neither a remover's operand (`rm .claude/rules/x.md` yields no row) nor a move's
-source. A path computed at run time is not decidable from the text.
+`cp`/`mv`/`install`/`ln` (destination, `-t`, `--target-directory`, a bundle), behind a reserved word or a wrapper
+(`then`, `do`, `timeout 60`, `env`, `sudo`: `_shell_lex.command_index`), an interpreter's inline code (heredoc body,
+`-c`/`-e`/`-Command`: `open(<path>, 'w')`, `.write_text`, `shutil`/`os` copy and move, Node `writeFile*`,
+`[IO.File]::Write*`, the PowerShell cmdlets), and, for the PowerShell tool, the same cmdlets and redirects. An
+interpreter's code is its inline argument, else the script it names when this call wrote that script (flags skipped;
+`source`, a script run by its path and a copy of one too), else its stdin: its heredoc, here-string, `<` file or the
+pipe that feeds it. A shell's code is read as commands. It reports no removal: neither a remover's operand (`rm
+.claude/rules/x.md` yields no row) nor a move's source. A path computed at run time is not decidable from the text.
 
 `deleted_targets(command, cwd)` returns the same rows for what an inline python body deletes or moves away (os, shutil
 and Path removals, a rename's or replace's source), and for nothing else.
@@ -32,15 +38,17 @@ import posixpath
 import re
 import sys
 from collections import namedtuple
+from itertools import takewhile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _git_options import (CONFIG_READ_FLAGS, CONFIG_WRITE_FLAGS, GIT_OPTIONS, GLOBAL_FLAG, GLOBAL_VALUE,  # noqa: E402
                           NO_OPTIONS, RISKY, WORKTREE_OPTIONS, leading)
-from _shell_lex import executable_spans, lex, literal_launcher_body, options  # noqa: E402
+from _shell_lex import (_PYTHON, command_index, executable_spans, lex, literal_launcher_body,  # noqa: E402
+                        options)
 from _shell_walk import (_UNPROVABLE, _head, changed_environment, command_environment, leaves_paths,  # noqa: E402
-                         literal_word, moves_configuration, names_program, resolve_cd, writes_named_file)
+                         literal_word, moves_configuration, names_program, resolve_cd, resolve_path, writes_named_file)
 
-Write = namedtuple("Write", "path source base verb")
+Write = namedtuple("Write", "path source base verb at scope", defaults=(None, None))
 
 _UNRESOLVED = re.compile(r"[$`*?\[\]{}()~]")
 _INTERPRETERS = {"python", "python3", "py", "node", "perl", "ruby", "pwsh", "powershell", "bash", "sh"}
@@ -132,14 +140,55 @@ def _ps_targets(text):
     return found
 
 
-def _bound_targets(body, use_for, path_only=False):
+def _string_spans(text):
+    """(start, end) spans of the string literals in `text`, quotes included, so call-looking text a string merely
+    names is data. A `#` comment skips to the line end; an unclosed single-line quote ends at the newline."""
+    spans = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "#" and (i == 0 or text[i - 1] in " \t\n;("):
+            nl = text.find("\n", i)
+            i = n if nl < 0 else nl + 1
+        elif ch in "'\"`":
+            triple = text[i:i + 3]
+            if triple in ("'''", '"""'):
+                end = text.find(triple, i + 3)
+                end = n if end < 0 else end + 3
+            else:
+                j, end = i + 1, n
+                while j < n:
+                    if text[j] == "\\":
+                        j += 2
+                        continue
+                    if text[j] == ch:
+                        end = j + 1
+                        break
+                    if text[j] == "\n" and ch in "'\"":
+                        end = j
+                        break
+                    j += 1
+            spans.append((i, end))
+            i = end
+        else:
+            i += 1
+    return spans
+
+
+def _in_string(pos, spans):
+    return any(start <= pos < end for start, end in spans)
+
+
+def _bound_targets(body, use_for, path_only=False, spans=()):
     """The literal each name in `body` is bound to at one of its uses; `use_for(name)` is the regex of those uses.
     `path_only` keeps the names bound as `Path(<literal>)`, for a method a plain string also has."""
     targets = []
     bindings = [(m.start(), m.group(1), m.group("p")) for m in _BINDING.finditer(body)
-                if not path_only or re.search(r"=\s*Path\(", m.group(0))]
+                if not _in_string(m.start(), spans) and (not path_only or re.search(r"=\s*Path\(", m.group(0)))]
     for name in {b[1] for b in bindings}:
         for use in use_for(re.escape(name)).finditer(body):
+            if _in_string(use.start(), spans):
+                continue
             bound = [b for b in bindings if b[1] == name and b[0] < use.start()]
             if bound:
                 targets.append(bound[-1][2])
@@ -147,17 +196,23 @@ def _bound_targets(body, use_for, path_only=False):
 
 
 def _body_deletes(body):
-    targets = [m.group("p") for rx in _BODY_DELETES for m in rx.finditer(body)]
+    spans = _string_spans(body)
+    targets = [m.group("p") for rx in _BODY_DELETES for m in rx.finditer(body) if not _in_string(m.start(), spans)]
     targets += _bound_targets(body, lambda name: re.compile(
-        r"\b" + name + r"\.(?:unlink|rmdir|rename)\(|" + _DELETE_CALL + name + r"\s*[,)]"))
-    return targets + _bound_targets(body, lambda name: re.compile(r"\b" + name + r"\.replace\("), path_only=True)
+        r"\b" + name + r"\.(?:unlink|rmdir|rename)\(|" + _DELETE_CALL + name + r"\s*[,)]"), spans=spans)
+    return targets + _bound_targets(body, lambda name: re.compile(r"\b" + name + r"\.replace\("),
+                                    path_only=True, spans=spans)
 
 
 def _body_targets(body):
-    targets = [m.group("p") for rx in _BODY_WRITES for m in rx.finditer(body)]
+    spans = _string_spans(body)
+    targets = [m.group("p") for rx in _BODY_WRITES for m in rx.finditer(body) if not _in_string(m.start(), spans)]
     targets += _bound_targets(body, lambda name: re.compile(
-        r"\b" + name + r"\.write_(?:text|bytes)\(|open\(\s*" + name + r"\s*,\s*(?:mode\s*=\s*)?['\"][^'\"]*[wax+]"))
+        r"\b" + name + r"\.write_(?:text|bytes)\(|open\(\s*" + name
+        + r"\s*,\s*(?:mode\s*=\s*)?['\"][^'\"]*[wax+]"), spans=spans)
     for m in _DEF.finditer(body):
+        if _in_string(m.start(), spans):
+            continue
         func, params = m.group(1), [p.split("=")[0].strip() for p in m.group(2).split(",")]
         for index, name in enumerate(params):
             if not name:
@@ -170,6 +225,8 @@ def _body_targets(body):
             if not use.search(body, m.end()):
                 continue
             for call in re.finditer(r"(?<![\w.])" + re.escape(func) + r"\(", body[m.end():]):
+                if _in_string(m.end() + call.start(), spans):
+                    continue
                 args = body[m.end() + call.end():].split(")", 1)[0].split(",")
                 if index < len(args):
                     literal = re.match(r"\s*r?" + _Q + r"([^'\"`\n]+)\1\s*$", args[index])
@@ -754,16 +811,24 @@ def program_writes(words, *, code="", splits=None, leaves=None, path_set=False, 
     return verb, [] if (leaves if leaves is not None else leaves_paths(words[at], path_set)) else None
 
 
-def segment_states(command, cwd=""):
-    """(base, segment, words) for each simple command outside quoted data; `cd <path>` moves `base` and yields nothing."""
+def _segment_entries(command, cwd=""):
+    """(base, lexed segment, source text, words) for each simple command outside quoted data with `cd` tracked."""
     base = cwd
-    for _start, _end, segment in executable_spans(command):
+    text = str(command or "")
+    for seg in lex(text):
+        segment = text[seg.start:seg.end]
         words = _args(segment)
         verb, args = _verb(words)
         if verb == "cd" and args:
             if not _UNRESOLVED.search(args[-1]):
                 base = resolve_cd(base, args[-1])
             continue
+        yield base, seg, segment, words
+
+
+def segment_states(command, cwd=""):
+    """(base, segment, words) for each simple command outside quoted data; `cd <path>` moves `base` and yields nothing."""
+    for base, _seg, segment, words in _segment_entries(command, cwd):
         yield base, segment, words
 
 
@@ -779,18 +844,160 @@ def deleted_targets(command, cwd=""):
     return found
 
 
+# -- the code an interpreter runs ---------------------------------------------------------------------------------------
+_SHELLS = {"bash", "sh"}
+_SOURCERS = {"source", "."}
+# Per interpreter family: the options whose value is the next word, and the option that takes inline code.
+_VALUE_OPTIONS = {
+    "python": {"-W", "-X", "--check-hash-based-pycs"},
+    "node": {"-r", "--require", "--import", "--loader", "-C", "--conditions"},
+    "shell": {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"},
+    "perl": {"-I", "-M"},
+    "ruby": {"-I", "-r", "-C"},
+    "pwsh": {"-executionpolicy", "-ep", "-ex", "-version", "-workingdirectory", "-wd", "-outputformat", "-inputformat",
+             "-windowstyle"},
+}
+_CODE_OPTION = {
+    "python": re.compile(r"-[bBdEhiIOPqRsSuvx]*c$"),
+    "node": re.compile(r"(?:-e|-p|--eval|--print)$"),
+    "shell": re.compile(r"-[a-zA-Z]*c$"),
+    "perl": re.compile(r"-[a-zA-Z0-9]*[eE]$"),
+    "ruby": re.compile(r"-e$"),
+    "pwsh": re.compile(r"-(?:c|command)$", re.IGNORECASE),
+}
+_FAMILY = {"python": "python", "python3": "python", "py": "python", "node": "node", "bash": "shell", "sh": "shell",
+           "perl": "perl", "ruby": "ruby", "pwsh": "pwsh", "powershell": "pwsh"}
+# A segment that closes a compound: what it pipes on is what the commands inside it printed.
+_CLOSERS = {"", "}", "done", "fi", "esac"}
+_GROUP_PIPE = re.compile(r"\s*\)\s*\|(?!\|)")  # a `( )` whose output is piped on; the pipe is no segment's `op`
+
+
+def _program_source(verb, args):
+    """Where the interpreter `verb` takes its program from over `args`: ("inline", code), ("script", path),
+    ("stdin", None), or ("module", name) for `python -m`, whose stdin is data."""
+    family = _FAMILY[verb]
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        following = args[i + 1] if i + 1 < len(args) else ""
+        option = arg.lower() if family == "pwsh" else arg
+        if arg == "-":
+            return "stdin", None
+        if arg == "--":
+            return ("script", following) if following else ("stdin", None)
+        if family == "pwsh" and option in ("-file", "-f"):
+            return ("stdin", None) if following in ("", "-") else ("script", following)
+        if _CODE_OPTION[family].match(arg):
+            return ("stdin", None) if family == "pwsh" and following == "-" else ("inline", following)
+        module = re.match(r"-[bBdEhiIOPqRsSuvx]*m(.*)", arg) if family == "python" else None
+        if module:
+            return "module", module.group(1) or following
+        if family == "shell" and re.match(r"-[a-bd-zA-Z]*s[a-bd-zA-Z]*$", arg):
+            return "stdin", None
+        if option in _VALUE_OPTIONS[family]:
+            i += 2
+        elif arg.startswith("-") or (family == "shell" and arg.startswith("+")):
+            i += 1
+        else:
+            return "script", arg
+    return "stdin", None
+
+
+def _body_key(base, path):
+    return os.path.normcase(os.path.normpath(resolve_path(base, path)))
+
+
+def _stdin_text(seg, base, bodies, piped):
+    """What the lexed `seg` reads on stdin, as far as the call's own text holds it: its heredocs, a here-string, a `<`
+    file this call wrote, else what the pipe before it carries."""
+    own = [hd.body for hd in seg.heredocs]
+    for redirect in seg.redirects:
+        if redirect.target is None:
+            continue
+        if redirect.op == "<<<":
+            own.append(redirect.target.value)
+        elif redirect.op == "<":
+            own.append(bodies.get(_body_key(base, redirect.target.value), ""))
+    return "\n".join(own) if own else piped
+
+
+def _output_text(verb, args, stdin, base, bodies):
+    """What a command prints, as far as the call's own text holds it: `echo`/`printf` their words, `cat` the files it
+    names that this call wrote, an interpreter nothing the text holds, and any other command what it reads."""
+    if verb in ("echo", "printf"):
+        return " ".join(a for a in args if not re.match(r"-[neE]+$", a))
+    if verb == "cat":
+        files = [a for a in args if not a.startswith("-")]
+        if files:
+            return "\n".join(bodies.get(_body_key(base, a), "") for a in files)
+    return "" if verb in _INTERPRETERS else stdin
+
+
 def written_targets(command, tool="Bash", cwd=""):
     """The `Write` rows for `command`, in the forms the module docstring lists."""
     if tool == "PowerShell":
         return [Write(p, None, cwd, "") for line in _lines(command)
                 for p in _ps_targets(line) + list(_redirect_targets(line))]
+
     found = []
-    for base, segment, words in segment_states(command, cwd):
-        verb, args = _verb(words)
+    bodies = {}  # resolved path -> the text this command writes there, for a script it runs later
+    piped, printed = "", []  # what the pipe into the next segment carries, and everything printed so far
+    group_end = None  # where the last segment ended, when a `)` closed it
+    for base, seg, segment, words in _segment_entries(command, cwd):
+        if group_end is not None and _GROUP_PIPE.match(str(command), group_end):
+            piped = "\n".join(printed)
+        group_end = seg.end if seg.op == ")" else None
+        argv = words[command_index(words, through=("sudo",)):]  # past `then`, `do`, `timeout 60`, `env X=1`
+        if argv and _PYTHON.fullmatch(_base(argv[0])):
+            argv = ["python3", *argv[1:]]
+        verb, args = (_base(argv[0]), argv[1:]) if argv else ("", [])
         blob = _git_blob_source(args) if verb == "git" else None
-        found += [Write(p, blob, base, verb) for p in _redirect_targets(segment)]
-        _program, targets = program_writes(words, code=command if "<<" in command else "")
-        found += [Write(t.path, t.source, base, verb) for t in targets or () if not t.removed and t.path is not None]
+        redirects = list(_redirect_targets(segment))
+        found += [Write(p, blob, base, verb, seg.start) for p in redirects]
+        stdin = _stdin_text(seg, base, bodies, piped)
+        code = "\n".join(hd.body for hd in seg.heredocs)
+        shell_code = None  # code this segment runs as shell commands
+        if verb in _INTERPRETERS:
+            kind, value = _program_source(verb, args)
+            if kind == "script":
+                code = bodies.get(_body_key(base, value), "")
+            elif kind == "stdin":
+                code = stdin
+            elif kind == "module":  # its code when this call wrote it; what it reads is data
+                code = bodies.get(_body_key(base, value.replace(".", "/") + ".py"), "")
+            elif kind == "inline" and not any(a in _INLINE_FLAGS for a in args):
+                code = value  # a bundled flag (`-lc`); `program_writes` reads the word after an exact one itself
+            dry = any(re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", a) for a in takewhile(lambda a: a.startswith("-"), args))
+            if verb in _SHELLS and not dry:  # `-n` reads the program and runs nothing
+                shell_code = value if kind == "inline" else code
+        else:
+            program = argv[0] if argv else ""
+            script = args[0] if verb in _SOURCERS and args else program if "/" in program else None
+            body = bodies.get(_body_key(base, script), "") if script else ""
+            if re.match(r"#!.*python", body):
+                found += [Write(p, None, base, verb, seg.start) for p in _body_targets(body)]
+            else:
+                shell_code = body
+        _program, targets = program_writes(argv, code=code)
+        rows = [Write(t.path, t.source, base, verb, seg.start) for t in targets or ()
+                if not t.removed and t.path is not None]
+        found += rows
+        if verb in _COPIERS:  # a script this call wrote keeps its text under its new name
+            bodies.update({_body_key(base, row.path): bodies[_body_key(base, row.source)] for row in rows
+                           if row.source and _body_key(base, row.source) in bodies})
+        if shell_code:
+            found += [w if w.scope else w._replace(scope=(shell_code, base))
+                      for w in written_targets(shell_code, "Bash", base)]
+        output = _output_text(verb, args, stdin, base, bodies)
+        if output:
+            appended = {r.target.value for r in seg.redirects if r.op in (">>", "&>>") and r.target is not None}
+            for dest in redirects + [w.path for w in rows if verb == "tee"]:
+                key = _body_key(base, dest)
+                bodies[key] = "%s\n%s" % (bodies.get(key, ""), output) if dest in appended else output
+        printed.append(output)
+        piped = ""
+        if seg.op in ("|", "|&"):
+            piped = "\n".join(printed) if verb in _CLOSERS else output
     return found
 
 

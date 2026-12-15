@@ -1060,6 +1060,8 @@ class BaselineLinuxSource(StageCase):
         if args[:2] == ['run', 'list']:
             return 0, json.dumps(plan.get('runs', [])), ''
         if args[:2] == ['run', 'view']:
+            if plan.get('log_unreadable'):
+                return 1, '', 'gh: HTTP 500'
             return 0, Path(plan['log']).read_text(encoding='utf-8', errors='replace'), ''
         if args[:1] == ['api']:
             return 0, plan.get('message', '') + '\n', ''
@@ -1083,24 +1085,58 @@ class BaselineLinuxSource(StageCase):
     def source(self):
         return self.state['sources']['baselineLinux']
 
-    def test_two_proof_level_fail_lines_become_two_linux_rows(self):
+    RED_PROOFS = ('test_bash_length_guard.py', 'test_bounded_run_timing.py', 'test_sample_held.ps1',
+                  'test_sidecar_usage_limit.sh')
+
+    def land_proofs(self, names=RED_PROOFS):
+        self.land('the proofs exist here', **{'.claude__tests__' + name: 'print("ok")\n' for name in names})
+
+    def edited_log(self, edit):
+        """The captured run's log with `edit(line)` applied to each line; a None drops the line."""
+        log = Path(self.aux.name) / 'edited.log'
+        lines = (edit(line) for line in fixture_lines('baseline_linux_failed.log'))
+        log.write_text(''.join(line + '\n' for line in lines if line is not None), encoding='utf-8')
+        return log
+
+    def test_the_captured_red_run_becomes_one_linux_row_per_failed_proof(self):
         self.plant_baseline(log=FIXTURES / 'baseline_linux_failed.log')
-        self.land('pin the baseline', **{'.claude__notes.md': 'a\n', '.claude__tests__test_case_pool.py': 'print("ok")\n',
-                                         '.claude__tests__test_baseline_linux_preview.py': 'print("ok")\n'})
+        self.land_proofs()
         rc, out = self.run_planted('r1')
-        rows = self.linux_rows()
-        self.assertEqual(sorted(r['name'] for r in rows), ['test_baseline_linux_preview.py', 'test_case_pool.py'],
-                         out)
-        self.assertEqual({(r['kind'], r['commit'], r['session'], r['cause'], r['clearedAt']) for r in rows},
+        rows = {r['name']: r for r in self.linux_rows()}
+        self.assertEqual(sorted(rows), list(self.RED_PROOFS), out)
+        self.assertEqual({(r['kind'], r['commit'], r['session'], r['cause'], r['clearedAt']) for r in rows.values()},
                          {('proof', BASELINE_SHA, 'sess-linux', None, None)}, out)
-        self.assertTrue(all(r['firstLine'] for r in rows), out)
+        self.assertIn('FAIL route', rows['test_bash_length_guard.py']['firstLine'], 'the row names the failing case')
         self.assertEqual((self.source()['status'], self.source()['pendingSha']), ('ok', None), out)
 
     def test_a_red_proof_the_tip_does_not_track_opens_no_linux_row(self):
         self.plant_baseline(log=FIXTURES / 'baseline_linux_failed.log')
-        self.land('pin the baseline', **{'.claude__notes.md': 'a\n', '.claude__tests__test_case_pool.py': 'print("ok")\n'})
+        self.land_proofs(['test_bounded_run_timing.py'])
         rc, out = self.run_planted('r1')
-        self.assertEqual([r['name'] for r in self.linux_rows()], ['test_case_pool.py'], out)
+        self.assertEqual([r['name'] for r in self.linux_rows()], ['test_bounded_run_timing.py'], out)
+
+    def assert_unreadable(self, log, rows, **plan):
+        self.plant_baseline(log=log, **plan)
+        self.land_proofs()
+        rc, out = self.run_planted('r1')
+        self.assertEqual(self.source()['status'], 'unreadable', out)
+        self.assertTrue(self.source()['reason'], out)
+        self.assertEqual(sorted(r['name'] for r in self.linux_rows()), rows, out)
+
+    def test_a_summary_naming_fewer_proofs_than_pytest_counted_is_unreadable(self):
+        """The names read still open rows."""
+        self.assert_unreadable(
+            self.edited_log(lambda l: None if 'test_sidecar_usage_limit.sh::proof' in l else l),
+            ['test_bash_length_guard.py', 'test_bounded_run_timing.py', 'test_sample_held.ps1'])
+
+    def test_a_summary_in_an_unknown_form_is_unreadable(self):
+        self.assert_unreadable(self.edited_log(lambda l: l.replace('short test summary info', 'failures, briefly')), [])
+
+    def test_a_red_run_whose_log_names_no_proof_is_unreadable(self):
+        self.assert_unreadable(self.edited_log(lambda l: l if 'lane result' in l else None), [])
+
+    def test_a_red_run_whose_log_cannot_be_fetched_is_unreadable(self):
+        self.assert_unreadable(FIXTURES / 'baseline_linux_failed.log', [], log_unreadable=True)
 
     def test_a_windows_pass_of_the_same_proof_leaves_the_linux_row_open(self):
         self.plant_baseline(log=FIXTURES / 'baseline_linux_failed.log',
@@ -1112,40 +1148,26 @@ class BaselineLinuxSource(StageCase):
         rows = self.linux_rows()
         self.assertEqual([(r['name'], r['clearedAt']) for r in rows], [('test_case_pool.py', None)], out)
 
-    def test_a_later_run_showing_one_proof_passing_clears_that_row_and_leaves_the_other(self):
-        log = Path(self.aux.name) / 'later.log'
-        passed = ('template\tUNKNOWN STEP\t2026-11-17T01:00:00.0000000Z OK 1.1s '
-                  '/home/runner/work/GodotDev_HarnessBaseline/GodotDev_HarnessBaseline/template/.claude/tests/'
-                  'test_baseline_linux_preview.py\n')
-        log.write_text(passed + ''.join(
-            l + '\n' for l in fixture_lines('baseline_linux_failed.log') if 'FAIL 6.8s' in l), encoding='utf-8')
+    def test_a_later_green_run_clears_the_linux_rows(self):
         later = 'b' * 40
-        self.plant_baseline(sha=later, log=log,
-                            runs=[{'databaseId': 9, 'headSha': later, 'status': 'completed',
-                                   'conclusion': 'failure', 'event': 'push'}])
+        self.plant_baseline(sha=later, runs=[{'databaseId': 9, 'headSha': later, 'status': 'completed',
+                                              'conclusion': 'success', 'event': 'push'}])
         self.land('the baseline moved on', **{'.claude__notes.md': 'a\n'})
-        self.seed_state(self.base, rows=[self.row('test_baseline_linux_preview.py', platform='linux', commit='a' * 40),
-                                          self.row('test_case_pool.py', platform='linux', commit='a' * 40)])
+        self.seed_state(self.base, rows=[self.row('test_case_pool.py', platform='linux', commit='a' * 40)])
         rc, out = self.run_planted('r1')
-        rows = {r['name']: r for r in self.linux_rows()}
-        self.assertEqual(rows['test_baseline_linux_preview.py']['clearedBy'], later, out)
-        self.assertTrue(rows['test_baseline_linux_preview.py']['clearedAt'], out)
-        self.assertIsNone(rows['test_case_pool.py']['clearedAt'], out)
+        self.assertEqual([r['clearedBy'] for r in self.linux_rows()], [later], out)
+        self.assertEqual(self.source()['status'], 'ok', out)
 
-    def test_absence_from_a_later_runs_log_never_clears_a_row(self):
-        """A lane that never ran its proofs lists nothing in the later log: absence is not a pass, so the row stays."""
-        log = Path(self.aux.name) / 'partial.log'
-        log.write_text(''.join(
-            l + '\n' for l in fixture_lines('baseline_linux_failed.log') if 'FAIL 6.8s' in l), encoding='utf-8')
+    def test_a_later_red_run_that_does_not_name_a_proof_leaves_its_row_open(self):
+        """A lane that never ran a proof does not name it either: absence is not a pass."""
         later = 'c' * 40
-        self.plant_baseline(sha=later, log=log,
+        self.plant_baseline(sha=later, log=FIXTURES / 'baseline_linux_failed.log',
                             runs=[{'databaseId': 11, 'headSha': later, 'status': 'completed',
                                    'conclusion': 'failure', 'event': 'push'}])
         self.land('the baseline moved on', **{'.claude__notes.md': 'a\n'})
-        self.seed_state(self.base, rows=[self.row('test_baseline_linux_preview.py', platform='linux', commit='a' * 40)])
+        self.seed_state(self.base, rows=[self.row('test_case_pool.py', platform='linux', commit='a' * 40)])
         rc, out = self.run_planted('r1')
-        rows = {r['name']: r for r in self.linux_rows()}
-        self.assertIsNone(rows['test_baseline_linux_preview.py']['clearedAt'], out)
+        self.assertEqual([r['clearedAt'] for r in self.linux_rows()], [None], out)
 
     def test_an_in_progress_run_sets_pending_and_writes_no_row(self):
         self.plant_baseline(log=FIXTURES / 'baseline_linux_failed.log',
@@ -2209,9 +2231,10 @@ class RangeClose(CatalogCase):
     nightly full pass (`close --full`) proves the whole tree and the pending range with its owed gate."""
 
     def ran(self):
-        """The targets of the close's parallel pass: its args file's lines, or the folder it names."""
-        target = self.close_cmds[0][-1]
-        return Path(target[1:]).read_text(encoding='utf-8').splitlines() if target.startswith('@') else [target]
+        """The targets of the close's parallel pass: its targets file's lines, or the folder it names."""
+        *_, option, folder = self.close_cmds[0]
+        flag, _, listing = option.partition('=')
+        return Path(listing).read_text(encoding='utf-8').splitlines() if flag == '--harness-targets' else [folder]
 
     def printed_rows(self):
         self.git('fetch', '-q', 'origin', '+refs/heads/main-check-state:' + main_check.STATE_REF)
@@ -2282,9 +2305,12 @@ class RangeClose(CatalogCase):
         self.assertEqual((state['checkedTo'], state['full']['checkedTo']), (self.base, self.base), out)
 
     def test_a_nightly_pass_at_a_tip_already_proved_in_full_runs_nothing_and_writes_nothing(self):
+        """Every stage the workflow runs (`main_check_full.yml`: close, then gate and finalize under `if: always()`),
+        each ending 0: a failed gate step fails the job though finalize ends 0."""
         before = self.remote_ref('main-check-state')
-        rc, out = self.whole_run('n1', '--full', stages=('close', 'finalize'))
-        self.assertEqual(rc, 0, out)
+        outs = [self.stage(name, 'n1', *(('--full',) if name == 'close' else ())) for name in ('close', 'gate', 'finalize')]
+        out = self.last_out = '\n'.join(o[1] for o in outs)
+        self.assertEqual([o[0] for o in outs], [0, 0, 0], out)
         self.assertEqual(self.__dict__.get('close_cmds', []), [], out)
         self.assertEqual(self.remote_ref('main-check-state'), before, out)
 
@@ -2371,15 +2397,52 @@ class FullWorkflowFile(unittest.TestCase):
 
 
 class SelectedPasses(unittest.TestCase):
-    """A range pass's pytest commands: its selection goes through an args file, its serial proofs run alone only when
-    it selected one, and an empty selection runs no pass."""
+    """A range pass's pytest commands: they name the tests folder once and carry the selection in a targets file, so
+    collection does not grow with the selection; serial proofs run alone only when it selected one, and an empty
+    selection runs no pass."""
 
-    def test_a_selection_runs_through_an_args_file_and_its_serial_proofs_alone(self):
+    def test_a_selection_names_the_tests_folder_once_and_carries_its_proofs_in_a_file(self):
         (command, _), (serial, _) = main_check.pytest_passes(
             'folder', {'test_b.py': 'alone'}, '3', ['.claude/tests/test_a.py', '.claude/tests/test_b.py'])
-        targets = '@' + main_check.targets_path('folder')
-        self.assertEqual((command[-1], serial[-1]), (targets, targets))
+        tail = ['--harness-targets=' + main_check.targets_path('folder'), '.claude/tests']
+        self.assertEqual((command[-2:], serial[-2:]), (tail, tail))
+        self.assertEqual([a for a in command[1:] + serial[1:] if a.startswith('@') or a.endswith('.py')], [])
         self.assertIn('--harness-serial', serial)
+
+    def test_the_built_pass_asks_the_bridge_about_each_selected_proof_once_and_no_other(self):
+        """The command as built, over a planted repository holding this conftest: collection work follows the
+        selection, never the selection times the folder."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, run_folder = Path(tmp) / 'repo', Path(tmp) / 'run'
+            tests = repo / '.claude' / 'tests'
+            tests.mkdir(parents=True)
+            run_folder.mkdir()
+            shutil.copy(HERE / 'conftest.py', tests / 'conftest.py')
+            names = ['test_a.py', 'test_b.py', 'test_c.py', 'test_unselected.py']
+            for name in names:
+                (tests / name).write_text("if __name__ == '__main__':\n    pass\n", encoding='utf-8', newline='\n')
+            proofs = ['.claude/tests/' + name for name in names[:3]]
+            Path(main_check.targets_path(str(run_folder))).write_text(
+                ''.join(p + '\n' for p in proofs), encoding='utf-8', newline='\n')
+            (Path(tmp) / 'count_asks.py').write_text(
+                'import os\n'
+                'from _proof_runner import attempt\n'
+                '_real = attempt.pytest_native\n'
+                'def _counted(path):\n'
+                "    with open(os.environ['PLANT_ASKS'], 'a', encoding='utf-8') as fh:\n"
+                "        print(os.path.basename(str(path)), file=fh)\n"
+                '    return _real(path)\n'
+                'attempt.pytest_native = _counted\n', encoding='utf-8', newline='\n')
+            path = [os.environ.get('HARNESS_READ_RECORDER'), tmp]
+            path += [str(HERE.parent / part) for part in ('scripts', 'tools', 'hooks')]
+            asks = Path(tmp) / 'asks.txt'
+            env = {k: v for k, v in os.environ.items() if k not in ('HARNESS_PROOF_TIMEOUT_S', 'PYTEST_ADDOPTS')}
+            env.update(PYTHONPATH=os.pathsep.join(p for p in path if p), PLANT_ASKS=str(asks))
+            (command, _), = main_check.pytest_passes(str(run_folder), {}, '0', proofs)
+            done = subprocess.run(command + ['--collect-only', '-p', 'count_asks'], cwd=str(repo), env=env,
+                                  capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=240)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual(sorted(asks.read_text(encoding='utf-8').split()), names[:3])
 
     def test_no_selected_serial_proof_means_no_serial_pass_and_no_selection_means_no_pass(self):
         self.assertEqual(len(main_check.pytest_passes('folder', {'test_b.py': 'alone'}, '3', ['.claude/tests/test_a.py'])), 1)

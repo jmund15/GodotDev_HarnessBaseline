@@ -243,7 +243,7 @@ class RowTests(unittest.TestCase):
         _got, text = self.table({"anthropic": reading("anthropic"),
                                  "anthropic-console": reading("anthropic-console"),
                                  "go": reading("go"), "ds": None}, tiers=("executor", "fanout"))
-        self.assertEqual(text.count("  plan anthropic "), 1)
+        self.assertEqual(text.count("  plan anthropic:"), 1)
         self.assertEqual(text.count("  plan anthropic-console"), 1)
         for alias in ("big", "small"):
             self.assertEqual(len([line for line in text.splitlines()

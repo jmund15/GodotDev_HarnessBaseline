@@ -320,12 +320,40 @@ def _prepares(segment, script_index):
             and segment[script_index + 1:script_index + 2] == ['prepare'])
 
 
-def _program_words(command):
+def launch_places(command, kind):
+    """(direct, nested): where `command` itself runs a launcher of `kind` ('sidecar', or 'fanout' with `prepare`),
+    and the bodies it runs, for a reader that follows each place's directory. `direct` holds one bool per launch,
+    True where a wrapper option before it moves its directory (`env -C`). `nested` holds `(body, inherits, moved)`
+    per substitution, `eval` or `bash -c` body, `inherits` False for a child shell that gets only the environment."""
+    nested, direct = [], []
+    for segment, index in _program_words(command, nested):
+        script = os.path.basename(segment[index].replace('\\', '/')).lower()
+        if (script.endswith('_sidecar.sh') if kind == 'sidecar'
+                else script == 'sidecar_fanout.py' or _prepares(segment, index)):
+            direct.append(_moves_directory(segment[:index]))
+    return direct, nested
+
+
+def launch_count(command, kind):
+    """How many places `command` runs a launcher of `kind`, its bodies included."""
+    direct, nested = launch_places(command, kind)
+    return len(direct) + sum(launch_count(body, kind) for body, _inherits, _moved in nested)
+
+
+def _moves_directory(words):
+    return any(word.startswith(('-C', '--chdir')) for word in words)
+
+
+def _program_words(command, nested=None):
     """(segment tokens, index of the program or script word it runs) per executed segment `launcher_invocations`
-    reads, substitution, `eval` and `bash -c` bodies included."""
+    reads, substitution, `eval` and `bash -c` bodies included. A `nested` list takes those bodies instead, as
+    `launch_places` describes them."""
     command, substituted = command_substitutions(strip_heredocs(command, quoted_only=True), '${SUBST}')
     for body in substituted:
-        yield from _program_words(body)
+        if nested is None:
+            yield from _program_words(body)
+        else:
+            nested.append((body, True, False))
     for raw_segment in shell_segments(command):
         segment = strip_redirections(raw_segment)
         index = 0
@@ -338,7 +366,10 @@ def _program_words(command):
         executable = os.path.basename(segment[index].replace('\\', '/')).lower()
         body = literal_launcher_body(segment, index)
         if body is not None:
-            yield from _program_words(body.body)
+            if nested is None:
+                yield from _program_words(body.body)
+            else:
+                nested.append((body.body, not body.scoped, _moves_directory(segment[:index])))
             continue
         script_index = index
         if _PYTHON.fullmatch(executable):
@@ -362,7 +393,8 @@ def prepare_fanout_args(args, cwd=None):
     (`<out>/jobs_<prefix>.json`, or `<out>/jobs.json` for delegate mode), so every reader of a fan-out call reads
     the prepare call as the launch it makes; the `--fold-*` and `--ledger-*` flags the spec adds are not here.
     Explore and delegate runs launch no `--review` pass; every other mode is a `--review` run over the out dir.
-    A relative `--spec` or `--out` resolves against `cwd`, where the call runs."""
+    A relative `--spec` or `--out` resolves against `cwd`, where the call runs; None is this process's directory, and
+    '' an unknown one, from which only absolute paths can be read."""
     spec_path = out = None
     index = 0
     while index < len(args):
@@ -378,7 +410,7 @@ def prepare_fanout_args(args, cwd=None):
                 out = value
             continue
         index += 1
-    if not spec_path or not out:
+    if not spec_path or not out or (cwd == '' and not (os.path.isabs(spec_path) and os.path.isabs(out))):
         return None
     if cwd:
         join = lambda p: p if os.path.isabs(p) else os.path.join(cwd, p).replace('\\', '/')

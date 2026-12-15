@@ -140,25 +140,6 @@ CASES += [
 ]
 
 
-def _bp_named_attrs():
-    """Every `budget_posture.<name>` attribute the tool's source names."""
-    tree = ast.parse(open(TOOL, encoding="utf-8").read())
-    return sorted({node.attr for node in ast.walk(tree)
-                   if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
-                   and node.value.id == "budget_posture"})
-
-
-def _bp_missing_attrs():
-    """Those of them the hook module does not actually export. Empty is the only pass."""
-    import importlib.util
-    sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
-    spec = importlib.util.spec_from_file_location("bp_vts", os.path.join(HERE, "..", "hooks",
-                                                                        "budget_posture.py"))
-    bp = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(bp)
-    return [name for name in _bp_named_attrs() if not hasattr(bp, name)]
-
-
 def _tool_run(transport):
     """(rc, stdout, stderr) for one read-only `--transport <plan>` run of the tool.
 
@@ -185,21 +166,12 @@ def tool_run_line(i):
 
 
 CASES += [
-    # `budget_posture.sidecar_available()` was deleted (e614306d8) and this tool kept calling it, so
-    # every run died with an AttributeError at the posture surface -- a verification tool that
-    # verified nothing. The attribute it names now must exist on the hook.
-    ("every budget_posture attribute the tool names exists on the hook it imports",
-     lambda: bool(_bp_named_attrs()) and _bp_missing_attrs() == []),
-    ("...and the posture surface it reads is the hook's own off-quota advertisement, not something "
-     "that merely exists",
-     lambda: "other_quota_bits" in _bp_named_attrs()),
     # The end-to-end half: the wiring above has to survive import, reload and the live registry.
     # Whether each surface agrees is live plan state (an exhausted allowance fails `--check`), so the
     # case asserts the run completes (exit 0 agree, 1 disagree), never that every check passes.
     ("a Console plan run prints its checks to the end, instead of raising on the way in",
      lambda: tool_run_line(0) in (0, 1) and "checks passed" in tool_run_line(1)
-     and "AttributeError" not in tool_run_line(2) and "Traceback" not in tool_run_line(2)
-     and "posture" in tool_run_line(1)),
+     and "AttributeError" not in tool_run_line(2) and "Traceback" not in tool_run_line(2)),
     # A read-only run that rewrote the file in text mode turned every LF into CRLF on Windows.
     ("...and leaves the registry's bytes unchanged",
      lambda: tool_run_line(0) is not None and REGISTRY_BYTES == [True]),

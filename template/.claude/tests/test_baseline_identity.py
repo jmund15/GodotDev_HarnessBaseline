@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -39,6 +41,7 @@ def _load_identity():
 
 
 identity = _load_identity()
+sys.path.insert(0, str(IDENTITY.parent))  # `baseline_sync`, for the push cases
 
 # ---------------------------------------------------------------------------
 # Fragment-built planted tokens (see module docstring: no literal match here).
@@ -620,6 +623,148 @@ def test_collect_type_names_reads_record_struct_name_and_skips_comment_lines() -
     assert names == ["PlantedPlainClass", "PlantedRecordStruct"], names
 
 
+# ---------------------------------------------------------------------------
+# The pre-push scan: real `git push` through the installed hooks.
+# ---------------------------------------------------------------------------
+
+_SESSION_URL = "https://claude.ai/code/" + "session_" + "0" * 24
+_MACHINE_USER = "plant" + "eduser"
+
+
+def _push_env() -> dict:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(HOME="/home/" + _MACHINE_USER, USERPROFILE="C:/Users/" + _MACHINE_USER,
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def _push(clone: Path, *args: str) -> tuple[int, str]:
+    proc = subprocess.run(["git", "push", *args], cwd=clone, env=_push_env(),
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def _commit(clone: Path, files: dict, message: str) -> None:
+    for rel, text in files.items():
+        target = clone / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8", newline="\n")
+    _git(clone, "add", "-A")
+    _git(clone, "commit", "-q", "-m", message)
+
+
+def _identify(clone: Path) -> None:
+    _git(clone, "config", "user.name", "fixture")
+    _git(clone, "config", "user.email", "fixture@example.invalid")
+
+
+def _shared_fixture(path: Path) -> tuple[Path, Path]:
+    """A shared bare remote holding the digest list, and the clone `ensure_baseline` makes of it for a consumer."""
+    import baseline_sync
+
+    seed = path / "seed"
+    _init_repo(seed)
+    _commit(seed, {"tools/identity_digests.json": json.dumps(_digests_doc(_fixture_profile())),
+                   "notes.md": "clean\n"}, "seed")
+    remote = path / "remote.git"
+    _init_repo(remote, bare=True)
+    _git(seed, "push", "-q", str(remote), "main")
+    root = path / "consumer"
+    _init_repo(root)
+    baseline_sync.ensure_baseline({"baseline_repo": str(remote)}, root, None).close()
+    clone = root / ".claude" / ".cache" / "baseline-repo"
+    _identify(clone)
+    _git(clone, "checkout", "-q", "main")
+    return remote, clone
+
+
+def test_push_from_the_shared_clone_blocks_an_added_line_and_names_it() -> None:
+    with _fixture() as path:
+        _remote, clone = _shared_fixture(path)
+        _commit(clone, {"docs/a.md": f"one\ntwo {_ABBREV} three\n"}, "add doc")
+        rc, out = _push(clone, "origin", "HEAD:refs/heads/topic")
+        assert rc != 0 and "docs/a.md:2" in out, (rc, out)
+
+
+def test_push_blocks_a_line_a_later_commit_removed() -> None:
+    with _fixture() as path:
+        _remote, clone = _shared_fixture(path)
+        _commit(clone, {"a.md": f"{_ABBREV}\n"}, "leak")
+        _commit(clone, {"a.md": "clean\n"}, "remove it")
+        rc, out = _push(clone, "origin", "HEAD:refs/heads/topic")
+        assert rc != 0 and "a.md:1" in out, (rc, out)
+
+
+def test_push_blocks_a_commit_message_naming_the_machine_user_or_a_session() -> None:
+    for planted in (f"see /c/Users/{_MACHINE_USER}/x", f"by {_MACHINE_USER}",
+                    "Claude-Session: " + _SESSION_URL):
+        with _fixture() as path:
+            _remote, clone = _shared_fixture(path)
+            _commit(clone, {"a.md": "more\n"}, "subject\n\n" + planted)
+            rc, out = _push(clone, "origin", "HEAD:refs/heads/topic")
+            assert rc != 0 and "message:3" in out, (planted, rc, out)
+
+
+def test_push_blocks_a_new_file_path_and_a_tag_message() -> None:
+    with _fixture() as path:
+        _remote, clone = _shared_fixture(path)
+        _git(clone, "tag", "-a", "v1", "-m", f"cut {_ABBREV}")
+        rc, out = _push(clone, "origin", "v1")
+        assert rc != 0 and "message:1" in out, (rc, out)
+        _commit(clone, {f"{_CONCATENATION}.md": "clean\n"}, "add file")
+        rc, out = _push(clone, "origin", "HEAD:refs/heads/topic")
+        assert rc != 0 and f"{_CONCATENATION}.md" in out, (rc, out)
+
+
+def test_push_allows_clean_commits_a_merge_of_public_history_and_a_delete() -> None:
+    with _fixture() as path:
+        remote, clone = _shared_fixture(path)
+        other = path / "other"
+        _git(path, "clone", "-q", str(remote), str(other))
+        _identify(other)
+        # Already public: pushed past the hook, so a merge of it must not be charged again.
+        _commit(other, {"old.md": f"{_ABBREV}\n"}, "old public line")
+        _git(other, "push", "-q", "origin", "main")
+        _commit(clone, {"mine.md": "clean\n"}, "mine")
+        _git(clone, "fetch", "-q", "origin", "main")
+        _git(clone, "merge", "-q", "--no-edit", "origin/main")
+        rc, out = _push(clone, "origin", "HEAD:refs/heads/topic")
+        assert rc == 0, out
+        rc, out = _push(clone, "origin", ":refs/heads/topic")
+        assert rc == 0, out
+
+
+def test_push_fails_closed_without_a_digest_list() -> None:
+    with _fixture() as path:
+        _remote, clone = _shared_fixture(path)
+        _git(clone, "rm", "-q", "tools/identity_digests.json")
+        _git(clone, "commit", "-q", "-m", "drop list")
+        _git(clone, "update-ref", "-d", "refs/remotes/origin/main")
+        rc, out = _push(clone, "origin", "HEAD:refs/heads/topic")
+        assert rc != 0 and "identity_digests.json" in out, (rc, out)
+
+
+def test_consumer_hook_scans_only_a_push_to_the_shared_repo() -> None:
+    claude = IDENTITY.parents[1]
+    with _fixture() as path:
+        own, shared = path / "own.git", path / "shared.git"
+        _init_repo(own, bare=True)
+        _init_repo(shared, bare=True)
+        root = path / "consumer"
+        _init_repo(root)
+        for rel in ("tools/baseline_identity.py", "githooks/pre-push"):
+            (root / ".claude" / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(claude / rel, root / ".claude" / rel)
+        os.chmod(root / ".claude" / "githooks" / "pre-push", 0o755)
+        _commit(root, {".claude/baseline.lock.json": json.dumps({"baseline_repo": str(shared)}),
+                       "a.md": f"{_PROJECT_NAME} {_ABBREV}\n"}, "project history")
+        _git(root, "config", "core.hooksPath", ".claude/githooks")
+        rc, out = _push(root, str(own), "HEAD:refs/heads/main")
+        assert rc == 0, out
+        rc, out = _push(root, str(shared), "HEAD:refs/heads/main")
+        assert rc != 0 and "identity_digests.json" in out, (rc, out)
+
+
 def main() -> int:
     cases = [
         test_scan_changed_hits_abbreviation,
@@ -654,6 +799,13 @@ def main() -> int:
         test_pinned_template_tokens_reads_the_source_it_is_given_and_opens_no_other,
         test_scan_changed_hits_a_stored_digest_the_live_profile_lacks,
         test_build_profile_for_repo_carries_the_stored_digests_at_the_pin,
+        test_push_from_the_shared_clone_blocks_an_added_line_and_names_it,
+        test_push_blocks_a_line_a_later_commit_removed,
+        test_push_blocks_a_commit_message_naming_the_machine_user_or_a_session,
+        test_push_blocks_a_new_file_path_and_a_tag_message,
+        test_push_allows_clean_commits_a_merge_of_public_history_and_a_delete,
+        test_push_fails_closed_without_a_digest_list,
+        test_consumer_hook_scans_only_a_push_to_the_shared_repo,
     ]
     failures = []
     for case in cases:

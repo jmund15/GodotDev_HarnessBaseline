@@ -46,15 +46,21 @@ def pass_in_dispatch(payload):
     return bool(in_delegate(payload, os.environ) and PASS_IN_DISPATCH.search(first_prompt(payload) or ""))
 
 
+def writes_ledger(segment):
+    """True when the segment runs the ledger script's record command outside a scratch ledger and not as a help read."""
+    if not runs_script(segment, "autolearn_outcomes.py", flag="record"):
+        return False
+    if runs_script(segment, "autolearn_outcomes.py", flag="--file"):
+        return False
+    return not any(runs_script(segment, "autolearn_outcomes.py", flag=flag) for flag in ("--help", "-h"))
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
         command = (payload.get("tool_input") or {}).get("command")
         if (payload.get("tool_name") not in ("Bash", "PowerShell") or not isinstance(command, str)
-                or not any(runs_script(segment, "autolearn_outcomes.py", flag="record")
-                           and not any(runs_script(segment, "autolearn_outcomes.py", flag=exempt)
-                                       for exempt in ("--file", "--help", "-h"))
-                           for _left, _right, segment in executable_spans(command))):
+                or not any(writes_ledger(segment) for _left, _right, segment in executable_spans(command))):
             return 0
         session, agent = payload.get("session_id") or "", payload.get("agent_id") or ""
         import _checkout_root

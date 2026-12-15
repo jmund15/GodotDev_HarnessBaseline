@@ -337,6 +337,126 @@ def test_cli_missing_root_is_reported_as_a_gap():
     S.check(coverage['gaps'] and coverage['files'] == 0, 'test_cli_missing_root_is_reported_as_a_gap', done.stdout)
 
 
+def test_the_days_window_excludes_unknown_day_rows():
+    rows = [{'hook': 'h', 'tool': 'Bash', 'day': 'unknown', 'session': 's', 'ts': '', 'fp': 'f'},
+            {'hook': 'h', 'tool': 'Bash', 'day': '2026-11-25', 'session': 't', 'ts': '2026-11-25', 'fp': 'g'}]
+    since = gd.window_start(30, gd.datetime(2026, 11, 25, 12, 0, tzinfo=gd.timezone.utc))
+    rep = gd.hook_report(rows, since)
+    S.check(rep == [{'hook': 'h', 'tool': 'Bash', 'denials': 1, 'sessions': 1, 'repeat': 0, 'identical': 0}],
+            'test_the_days_window_excludes_unknown_day_rows: hook_report drops unknown days', repr(rep))
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = os.path.join(tmp, 'projects', 'p')
+        os.makedirs(folder)
+        rows = [
+            {'type': 'assistant', 'sessionId': 'sU',
+             'message': {'content': [{'type': 'tool_use', 'id': 'u1', 'name': 'Bash',
+                                      'input': {'command': 'x'}}]}},
+            {'type': 'user', 'sessionId': 'sU',
+             'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'u1', 'is_error': True,
+                                      'content': 'BLOCKED foreground wait loop: x'}]}},
+        ]
+        with open(os.path.join(folder, 'sU.jsonl'), 'w', encoding='utf-8', newline='\n') as fh:
+            fh.writelines(json.dumps(r) + '\n' for r in rows)
+        done = _cli('--roots', os.path.join(tmp, 'projects'), '--days', '3')
+    lines = done.stdout.splitlines()
+    S.check('wait-loop 0' in lines and 'calls 0' in lines,
+            'test_the_days_window_excludes_unknown_day_rows: cli counts no unknown day in --days',
+            repr(lines[:3] + lines[-2:]))
+
+
+def test_the_deny_word_filter_reads_refused_armed_blocked_and_denied_wordings():
+    with tempfile.TemporaryDirectory() as tmp:
+        hooks = plant_hooks(os.path.join(tmp, 'hooks'), {
+            'wide_guard': 'DENY = "Wide test run refused: %s -- %s."\n',
+            'armed_guard': 'DENY = "/overnight is armed — no one is here to answer."\n',
+            'blocked_guard': 'DENY = "The loss floor blocked the call."\n',
+            'denied_guard': 'DENY = "Denied: %s is in the main checkout"\n',
+        })
+        signatures = gd.emitted_signatures(hooks)
+        cases = [
+            ('Wide test run refused: python3 -m pytest -- x.', 'wide_guard'),
+            ('/overnight is armed — no one is here to answer.', 'armed_guard'),
+            ('The loss floor blocked the call.', 'blocked_guard'),
+            ('Denied: x is in the main checkout', 'denied_guard'),
+        ]
+        got = [(text[:22], gd.attribute(text, signatures)) for text, _who in cases]
+    S.check(got == [(text[:22], who) for text, who in cases],
+            'test_the_deny_word_filter_reads_refused_armed_blocked_and_denied_wordings', repr(got))
+
+
+def test_the_most_specific_signature_attributes_and_a_loose_leading_hole_does_not():
+    loose = 'DENY = "BLOCKED %s (CLAUDE.core.md §Shell Discipline: unreachable commits would be lost) — "\n'
+    with tempfile.TemporaryDirectory() as tmp:
+        hooks = plant_hooks(os.path.join(tmp, 'hooks'), {
+            'dangerous_shell_guard': loose,
+            'kill_guard': 'DENY = "BLOCKED kill (CLAUDE.core.md §Shell Discipline) — the target is not what a '
+                          'truncated shell list shows."\n',
+            'pre_bash_dispatch': 'DENY = "BLOCKED call (CLAUDE.core.md §Shell Discipline) — the loss floor took '
+                                 'too long."\n',
+        })
+        signatures = gd.emitted_signatures(hooks)
+    kill = DISPATCHED + 'BLOCKED kill (CLAUDE.core.md §Shell Discipline) — the target is not what a truncated shell list shows.'
+    floor = DISPATCHED + 'BLOCKED call (CLAUDE.core.md §Shell Discipline) — the loss floor took too long.'
+    own = DISPATCHED + ('BLOCKED `git branch -D` (CLAUDE.core.md §Shell Discipline: unreachable commits would be '
+                        'lost) — force-deleting `x` would lose commits: y.')
+    other = DISPATCHED + 'BLOCKED other (CLAUDE.core.md §Shell Discipline) — some reason'
+    got = (gd.attribute(kill, signatures), gd.attribute(floor, signatures),
+           gd.attribute(own, signatures), gd.attribute(other, signatures))
+    S.check(got == ('kill_guard', 'pre_bash_dispatch', 'dangerous_shell_guard', 'unattributed'),
+            'test_the_most_specific_signature_attributes_and_a_loose_leading_hole_does_not', repr(got))
+
+
+def test_a_headerless_permission_decision_deny_is_attributed_to_its_hook():
+    with tempfile.TemporaryDirectory() as tmp:
+        hooks = plant_hooks(os.path.join(tmp, 'hooks'), {'widget_guard': WIDGET_GUARD})
+        plant_transcript(tmp, 'sH', [('2026-11-20T10:00:00Z', 'Bash', {'command': 'x'},
+                                      'BLOCKED widget a1 (rules/x.md): put it down', True)])
+        found = gd.scan([os.path.join(tmp, 'projects')], hooks_dir=hooks)
+    S.check([(row['hook'], row['tool']) for row in found['guards']] == [('widget_guard', 'Bash')],
+            'test_a_headerless_permission_decision_deny_is_attributed_to_its_hook', repr(found['guards']))
+
+
+def test_an_older_deny_wording_is_attributed_to_its_hook():
+    with tempfile.TemporaryDirectory() as tmp:
+        signatures = gd.emitted_signatures(plant_hooks(os.path.join(tmp, 'hooks'), {}))
+    cases = [
+        (DISPATCHED + 'A brief orders a wide run, refused at launch — `x`: `pytest` is wide.',
+         'sidecar_dispatch_context'),
+        (DISPATCHED + "BLOCKED wait: this caller's foreground loop waits total 31 minutes.",
+         'foreground_wait_guard'),
+        ('PreToolUse:Read hook error: [python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/pre_read_dispatch.py"]: '
+         '[file-size-block] big', 'file_size_preblock'),
+        ('PreToolUse:Bash hook error: [bash-fidelity] The probe must be the whole command.', 'bash_backslash_fidelity'),
+        ('PreToolUse:Workflow hook error: The provider guard failed while checking this Workflow call',
+         'pre_workflow_dispatch'),
+    ]
+    got = [gd.attribute(text, signatures) for text, _who in cases]
+    S.check(got == [who for _text, who in cases],
+            'test_an_older_deny_wording_is_attributed_to_its_hook', repr(got))
+
+
+def test_a_deny_on_a_hyphenated_mcp_tool_is_counted():
+    text = ('PreToolUse:mcp__plugin_semantic-search_semantic-search__search hook error: '
+            '[python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/pre_read_dispatch.py"]: BLOCKED widget a1 (rules/x.md): put it down')
+    tool = 'mcp__plugin_semantic-search_semantic-search__search'
+    with tempfile.TemporaryDirectory() as tmp:
+        plant_transcript(tmp, 'sM', [('2026-11-20T10:00:00Z', tool, {'query': 'x'}, text, True)])
+        found = gd.scan([os.path.join(tmp, 'projects')],
+                        hooks_dir=plant_hooks(os.path.join(tmp, 'hooks'), {'widget_guard': WIDGET_GUARD}))
+    S.check([(row['hook'], row['tool']) for row in found['guards']] == [('widget_guard', tool)],
+            'test_a_deny_on_a_hyphenated_mcp_tool_is_counted', repr(found['guards']))
+
+
+def test_a_client_sleep_block_is_labelled_client():
+    with tempfile.TemporaryDirectory() as tmp:
+        plant_transcript(tmp, 'sC', [('2026-11-20T10:00:00Z', 'Bash', {'command': 'x'},
+                                      '<tool_use_error>Blocked: sleep 60 followed by: ls', True)])
+        found = gd.scan([os.path.join(tmp, 'projects')], hooks_dir=plant_hooks(os.path.join(tmp, 'hooks'), {}))
+    S.check(any(row['hook'] == 'client' and row['tool'] == 'Bash' for row in found['guards'])
+            and any(row['cat'] == 'sleep-wait' for row in found['denials']),
+            'test_a_client_sleep_block_is_labelled_client', repr(found['guards']))
+
+
 if __name__ == '__main__':
     for name, fn in list(globals().items()):
         if name.startswith('test_') and callable(fn):

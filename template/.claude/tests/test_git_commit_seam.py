@@ -5,6 +5,7 @@ imports. Each case plants a bypass shape that used to slip past at least one gua
     python3 .claude/tests/test_git_commit_seam.py
 """
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -14,6 +15,8 @@ import tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks"))
 import _git_commit as gc  # noqa: E402
 import _shell_walk as sw  # noqa: E402
+from _git_options import GIT_OPTIONS  # noqa: E402
+from _shell_lex import options  # noqa: E402
 
 
 def git(repo, *args):
@@ -39,127 +42,175 @@ def make_repo():
 _WORKTREES = []
 
 
+def _record(cases, label, compute):
+    """One case on its own: an exception is that row's crash, named in its label, and the rest still run.
+    `label` is a string, or a callable evaluated after `compute` for a case that reports a value it computed."""
+    try:
+        ok = bool(compute())
+    except Exception as exc:
+        shown = label() if callable(label) else label
+        cases.append(("%s [CRASH %s: %s]" % (shown, type(exc).__name__, exc), False))
+    else:
+        cases.append((label() if callable(label) else label, ok))
+
+
 def _run():
     cases = []
     cwd = "/work"
 
     # --- detection ---------------------------------------------------------------
-    found = gc.git_invocations('git -C "$S2_UNKNOWN_REPO" restore file.txt', cwd)
-    cases.append(('case_unresolved_target_is_conservative_and_borrows_no_evidence',
-                  len(found) == 1 and found[0].sub == 'restore' and found[0].rest == ['file.txt']
-                  and getattr(found[0], 'cwd', None) is None and not getattr(found[0], 'git_env', None)))
+    def _unresolved_target():
+        found = gc.git_invocations('git -C "$S2_UNKNOWN_REPO" restore file.txt', cwd)
+        return (len(found) == 1 and found[0].sub == 'restore' and found[0].rest == ['file.txt']
+                and getattr(found[0], 'cwd', None) is None and not getattr(found[0], 'git_env', None))
+    _record(cases, 'case_unresolved_target_is_conservative_and_borrows_no_evidence', _unresolved_target)
 
-    found = gc.git_invocations("cat <<'EOF'\ngit restore file.txt\nEOF\n"
-                               "printf '%s' 'git checkout -- file.txt'; git status", cwd)
-    cases.append(('case_heredoc_and_readonly_mentions_do_not_match',
-                  [call.sub for call in found] == ['status']))
+    def _heredoc_mentions():
+        found = gc.git_invocations("cat <<'EOF'\ngit restore file.txt\nEOF\n"
+                                   "printf '%s' 'git checkout -- file.txt'; git status", cwd)
+        return [call.sub for call in found] == ['status']
+    _record(cases, 'case_heredoc_and_readonly_mentions_do_not_match', _heredoc_mentions)
 
     # F1: the subcommand role is assigned on the resolved words, so a commit behind a variable is judged as one.
-    found = gc.commit_invocations("S=commit; git $S -m x", cwd)
-    cases.append(("a subcommand the walk reads names the git subcommand it runs",
-                  len(found) == 1 and found[0].sub == "commit"))
+    def _subcommand_from_variable():
+        found = gc.commit_invocations("S=commit; git $S -m x", cwd)
+        return len(found) == 1 and found[0].sub == "commit"
+    _record(cases, "a subcommand the walk reads names the git subcommand it runs", _subcommand_from_variable)
 
     # F7: a Git selector's read value is normalised once with `resolve_path`: a `~` it still carries is the literal
     # directory `~` under the repository, never HOME again.
-    selector_repo = make_repo()
-    found = gc.git_invocations("git --git-dir='~/x' status", selector_repo)
-    want = os.path.normcase(os.path.abspath(os.path.join(selector_repo, "~", "x")))
-    cases.append(("a git selector keeps a literal tilde relative to the repository",
-                  len(found) == 1 and os.path.normcase(found[0].git_env.get("GIT_DIR", "")) == want))
+    def _selector_tilde():
+        selector_repo = make_repo()
+        found = gc.git_invocations("git --git-dir='~/x' status", selector_repo)
+        want = os.path.normcase(os.path.abspath(os.path.join(selector_repo, "~", "x")))
+        return len(found) == 1 and os.path.normcase(found[0].git_env.get("GIT_DIR", "")) == want
+    _record(cases, "a git selector keeps a literal tilde relative to the repository", _selector_tilde)
 
     # A `;`-joined cd moves the shell only into a directory that exists: a missing one fails and leaves it.
-    drift = tempfile.mkdtemp(prefix="gcseam_drift_")
-    _REPOS_TO_CLEAN.append(drift)
-    os.makedirs(os.path.join(drift, 'child', 'inner'))
-    found = gc.git_invocations("cd child; bash -c 'cd inner; git -C leaf -C .. status'; git status", drift)
-    cases.append(('case_multiple_dash_C_and_cwd_drift',
-                  [os.path.normpath(call.cwd or '') for call in found] == [
-                      os.path.normpath(os.path.join(drift, 'child', 'inner')),
-                      os.path.normpath(os.path.join(drift, 'child'))]))
+    def _cwd_drift():
+        drift = tempfile.mkdtemp(prefix="gcseam_drift_")
+        _REPOS_TO_CLEAN.append(drift)
+        os.makedirs(os.path.join(drift, 'child', 'inner'))
+        found = gc.git_invocations("cd child; bash -c 'cd inner; git -C leaf -C .. status'; git status", drift)
+        return [os.path.normpath(call.cwd or '') for call in found] == [
+            os.path.normpath(os.path.join(drift, 'child', 'inner')),
+            os.path.normpath(os.path.join(drift, 'child'))]
+    _record(cases, 'case_multiple_dash_C_and_cwd_drift', _cwd_drift)
 
-    found = gc.commit_invocations("cat > m <<'EOF'\ngit commit -am x\nEOF\ngit status", cwd)
-    cases.append(("a `git commit` inside a heredoc body is not an invocation", found == []))
+    _record(cases, "a `git commit` inside a heredoc body is not an invocation",
+            lambda: gc.commit_invocations("cat > m <<'EOF'\ngit commit -am x\nEOF\ngit status", cwd) == [])
 
-    found = gc.commit_invocations("git add -A && git commit -F msg -- .claude", cwd)
-    cases.append(("a real commit after && is found with its rest",
-                  len(found) == 1 and found[0].sub == "commit" and found[0].rest == ["-F", "msg", "--", ".claude"]))
+    def _commit_after_and_and():
+        found = gc.commit_invocations("git add -A && git commit -F msg -- .claude", cwd)
+        return (len(found) == 1 and found[0].sub == "commit"
+                and found[0].rest == ["-F", "msg", "--", ".claude"])
+    _record(cases, "a real commit after && is found with its rest", _commit_after_and_and)
 
-    found = gc.commit_invocations('git -C "/repo/wt" commit -m x', cwd)
-    cases.append(("-C retargets the repo", found and found[0].cwd.replace("\\", "/") == "/work/repo/wt"
-                  or (found and found[0].cwd.replace("\\", "/").endswith("/repo/wt"))))
+    def _dash_c_retargets():
+        found = gc.commit_invocations('git -C "/repo/wt" commit -m x', cwd)
+        return bool(found and (found[0].cwd.replace("\\", "/") == "/work/repo/wt"
+                               or found[0].cwd.replace("\\", "/").endswith("/repo/wt")))
+    _record(cases, "-C retargets the repo", _dash_c_retargets)
 
-    found = gc.commit_invocations("cd /elsewhere && git commit -m x", cwd)
-    cases.append(("a preceding cd retargets the repo",
-                  found and found[0].cwd.replace("\\", "/").endswith("/elsewhere")))
+    def _cd_retargets():
+        found = gc.commit_invocations("cd /elsewhere && git commit -m x", cwd)
+        return bool(found and found[0].cwd.replace("\\", "/").endswith("/elsewhere"))
+    _record(cases, "a preceding cd retargets the repo", _cd_retargets)
 
-    found = gc.commit_invocations("HARNESS_ALLOW_X=1 git commit -m x", cwd)
-    cases.append(("inline env prefix is captured", found and found[0].inline_env.get("HARNESS_ALLOW_X") == "1"))
+    def _inline_env():
+        found = gc.commit_invocations("HARNESS_ALLOW_X=1 git commit -m x", cwd)
+        return bool(found and found[0].inline_env.get("HARNESS_ALLOW_X") == "1")
+    _record(cases, "inline env prefix is captured", _inline_env)
 
     # One program-position reader (`_head`): a `command`/`builtin` prefix runs its operand, so the git call is real.
-    found = gc.git_invocations("command git status", cwd)
-    cases.append(("a `command` prefix runs its operand: the git call is found",
-                  [call.sub for call in found] == ["status"]))
-    found = gc.git_invocations("builtin git status", cwd)
-    cases.append(("a `builtin` prefix runs its operand: the git call is found",
-                  [call.sub for call in found] == ["status"]))
+    def _command_prefix():
+        found = gc.git_invocations("command git status", cwd)
+        return [call.sub for call in found] == ["status"]
+    _record(cases, "a `command` prefix runs its operand: the git call is found", _command_prefix)
+
+    def _builtin_prefix():
+        found = gc.git_invocations("builtin git status", cwd)
+        return [call.sub for call in found] == ["status"]
+    _record(cases, "a `builtin` prefix runs its operand: the git call is found", _builtin_prefix)
 
     # One reader for the shell code a command runs (`_shell_lex.bodies`): a trap's action, `watch` and a
     # PowerShell command string are walked like `eval` and `bash -c`. Their cwd and environment cannot be proved.
     for command in ("trap 'git commit -m x' EXIT", "trap -- 'git commit -am x' EXIT",
                     "watch -n 5 git commit -m x", 'pwsh -Command "git commit -m x"'):
-        found = gc.commit_invocations(command, cwd)
-        cases.append(("a commit inside %r is found and opaque" % command.split()[0],
-                      len(found) == 1 and found[0].sub == "commit" and found[0].cwd is None))
+        def _opaque_body(command=command):
+            found = gc.commit_invocations(command, cwd)
+            return len(found) == 1 and found[0].sub == "commit" and found[0].cwd is None
+        _record(cases, "a commit inside %r is found and opaque" % command.split()[0], _opaque_body)
 
-    found = gc.commit_invocations("git merge feature && git cherry-pick abc123", cwd)
-    cases.append(("merge and cherry-pick are commit-like", [f.sub for f in found] == ["merge", "cherry-pick"]))
+    def _merge_and_cherry_pick():
+        found = gc.commit_invocations("git merge feature && git cherry-pick abc123", cwd)
+        return [f.sub for f in found] == ["merge", "cherry-pick"]
+    _record(cases, "merge and cherry-pick are commit-like", _merge_and_cherry_pick)
 
-    found = gc.commit_invocations("GIT_INDEX_FILE=i git commit -F msg 2>&1 | tail -4", cwd)
-    cases.append(("`2>&1` is a redirect, not a separator or a pathspec",
-                  len(found) == 1 and found[0].rest == ["-F", "msg"]
-                  and found[0].git_env.get("GIT_INDEX_FILE") == "i"))
+    def _redirect_merged():
+        found = gc.commit_invocations("GIT_INDEX_FILE=i git commit -F msg 2>&1 | tail -4", cwd)
+        return (len(found) == 1 and found[0].rest == ["-F", "msg"]
+                and found[0].git_env.get("GIT_INDEX_FILE") == "i")
+    _record(cases, "`2>&1` is a redirect, not a separator or a pathspec", _redirect_merged)
 
     for shape in ("> out.log", ">out.log", "2>/dev/null", "&> log", ">> log 2>&1", "< /dev/null"):
-        found = gc.commit_invocations("git commit -m x %s" % shape, cwd)
-        cases.append(("redirect `%s` is not a pathspec" % shape, found and found[0].rest == ["-m", "x"]))
+        def _redirect_shape(shape=shape):
+            found = gc.commit_invocations("git commit -m x %s" % shape, cwd)
+            return bool(found and found[0].rest == ["-m", "x"])
+        _record(cases, "redirect `%s` is not a pathspec" % shape, _redirect_shape)
 
-    found = gc.commit_invocations("git commit -F - <<'EOF'\nmsg\nEOF", cwd)
-    cases.append(("a heredoc operator is not a pathspec", found and found[0].rest == ["-F", "-"]))
+    def _heredoc_operator():
+        found = gc.commit_invocations("git commit -F - <<'EOF'\nmsg\nEOF", cwd)
+        return bool(found and found[0].rest == ["-F", "-"])
+    _record(cases, "a heredoc operator is not a pathspec", _heredoc_operator)
 
-    found = gc.commit_invocations('git commit -m "a > b" -- p', cwd)
-    cases.append(("a quoted `>` stays in its argument", found and found[0].rest == ["-m", "a > b", "--", "p"]))
+    def _quoted_gt():
+        found = gc.commit_invocations('git commit -m "a > b" -- p', cwd)
+        return bool(found and found[0].rest == ["-m", "a > b", "--", "p"])
+    _record(cases, "a quoted `>` stays in its argument", _quoted_gt)
 
-    found = gc.commit_invocations("git status & git commit -m x", cwd)
-    cases.append(("a bare `&` still separates commands", found and found[0].rest == ["-m", "x"]))
+    def _bare_ampersand():
+        found = gc.commit_invocations("git status & git commit -m x", cwd)
+        return bool(found and found[0].rest == ["-m", "x"])
+    _record(cases, "a bare `&` still separates commands", _bare_ampersand)
 
-    found = gc.commit_invocations("if true; then git commit -m x; fi", cwd)
-    cases.append(("a git call on the same line as `then` is read", len(found) == 1 and found[0].rest == ["-m", "x"]))
-    found = gc.commit_invocations("for i in 1; do git commit -m x; done", cwd)
-    cases.append(("a git call on the same line as `do` is read", len(found) == 1 and found[0].rest == ["-m", "x"]))
-    found = gc.commit_invocations("{ git commit -m x; }", cwd)
-    cases.append(("a git call on the same line as `{` is read", len(found) == 1))
+    def _same_line_then():
+        found = gc.commit_invocations("if true; then git commit -m x; fi", cwd)
+        return len(found) == 1 and found[0].rest == ["-m", "x"]
+    _record(cases, "a git call on the same line as `then` is read", _same_line_then)
 
-    found = gc.commit_invocations('git log --grep="git commit -am"', cwd)
-    cases.append(("a quoted mention inside another git command is not a commit", found == []))
+    def _same_line_do():
+        found = gc.commit_invocations("for i in 1; do git commit -m x; done", cwd)
+        return len(found) == 1 and found[0].rest == ["-m", "x"]
+    _record(cases, "a git call on the same line as `do` is read", _same_line_do)
+
+    def _same_line_brace():
+        found = gc.commit_invocations("{ git commit -m x; }", cwd)
+        return len(found) == 1
+    _record(cases, "a git call on the same line as `{` is read", _same_line_brace)
+
+    _record(cases, "a quoted mention inside another git command is not a commit",
+            lambda: gc.commit_invocations('git log --grep="git commit -am"', cwd) == [])
 
     # Live misfire 2026-09-14: a quoted `|` split `rg -c 'git stash|git checkout --|git restore'`
     # into a `git checkout --` segment, and the git guard denied a read-only search.
-    cases.append(("a separator inside single quotes does not split a segment",
-                  list(gc.segments("rg -c 'git stash|git checkout --|git restore' f.txt"))
-                  == ["rg -c 'git stash|git checkout --|git restore' f.txt"]))
-    cases.append(("a separator inside double quotes does not split a segment",
-                  list(gc.segments('grep "a && git reset --hard" f && git status'))
-                  == ['grep "a && git reset --hard" f', "git status"]))
-    cases.append(("an unquoted pipe still splits a segment",
-                  list(gc.segments("echo a | git checkout -- x")) == ["echo a", "git checkout -- x"]))
-    cases.append(("an unbalanced quote falls back to splitting every separator",
-                  list(gc.segments("echo 'a | git checkout -- x")) == ["echo 'a", "git checkout -- x"]))
-    cases.append(("a backslash-newline continues the commit line, so every pathspec after it is read",
-                  [f.rest for f in gc.commit_invocations("git commit -F m -- a \\\n  b", cwd)] == [["-F", "m", "--", "a", "b"]]))
-    cases.append(("a backslash-newline continuation leaves no lone backslash pathspec",
-                  "\\" not in [w for f in gc.commit_invocations("git commit -F m -- a \\\n  b", cwd) for w in f.rest]))
+    _record(cases, "a separator inside single quotes does not split a segment",
+            lambda: list(gc.segments("rg -c 'git stash|git checkout --|git restore' f.txt"))
+            == ["rg -c 'git stash|git checkout --|git restore' f.txt"])
+    _record(cases, "a separator inside double quotes does not split a segment",
+            lambda: list(gc.segments('grep "a && git reset --hard" f && git status'))
+            == ['grep "a && git reset --hard" f', "git status"])
+    _record(cases, "an unquoted pipe still splits a segment",
+            lambda: list(gc.segments("echo a | git checkout -- x")) == ["echo a", "git checkout -- x"])
+    _record(cases, "an unbalanced quote falls back to splitting every separator",
+            lambda: list(gc.segments("echo 'a | git checkout -- x")) == ["echo 'a", "git checkout -- x"])
+    _record(cases, "a backslash-newline continues the commit line, so every pathspec after it is read",
+            lambda: [f.rest for f in gc.commit_invocations("git commit -F m -- a \\\n  b", cwd)]
+            == [["-F", "m", "--", "a", "b"]])
+    _record(cases, "a backslash-newline continuation leaves no lone backslash pathspec",
+            lambda: "\\" not in [w for f in gc.commit_invocations("git commit -F m -- a \\\n  b", cwd)
+                                 for w in f.rest])
 
-    import shlex
     # A `;`-joined `cd child` moves the shell only where `child` exists.
     launch_cwd = tempfile.mkdtemp(prefix="gcseam_launch_")
     _REPOS_TO_CLEAN.append(launch_cwd)
@@ -167,108 +218,167 @@ def _run():
     launchers = ("bash -c", "sh -c", "bash -lc", "bash -o pipefail -c", "eval")
     for launcher in launchers:
         body = 'cd child; export GIT_INDEX_FILE=alt.index; git -C deeper commit -m x'
-        found = gc.commit_invocations(launcher + ' ' + shlex.quote(body), launch_cwd)
-        cases.append((launcher + ' finds the commit and its body cwd/env',
-                      len(found) == 1 and found[0].cwd == sw.resolve_cd(sw.resolve_cd(launch_cwd, 'child'), 'deeper')
-                      and found[0].git_env == {'GIT_INDEX_FILE': 'alt.index'}))
-        cases.append((launcher + ' read-only body commits nothing',
-                      gc.commit_invocations(launcher + ' ' + shlex.quote('git status --short'), launch_cwd) == []))
-    found = gc.commit_invocations("export GIT_INDEX_FILE=outer; env -u GIT_INDEX_FILE -C child bash -c 'git commit -m x'", launch_cwd)
-    cases.append(('env launcher cwd/unset selects the body context',
-                  len(found) == 1 and found[0].cwd == sw.resolve_cd(launch_cwd, 'child')
-                  and found[0].git_env == {'GIT_INDEX_FILE': None}))
-    found = gc.commit_invocations("IDX=outer; bash -c 'GIT_INDEX_FILE=$IDX git commit -m x'", launch_cwd)
-    cases.append(('a non-exported variable is not inherited by a shell',
-                  len(found) == 1 and found[0].git_env == {'GIT_INDEX_FILE': sw._UNPROVABLE}))
-    found = gc.commit_invocations("export GIT_INDEX_FILE=outer; bash -c 'git commit -m x'", launch_cwd)
-    cases.append(('a shell body inherits exported git env',
-                  len(found) == 1 and found[0].git_env == {'GIT_INDEX_FILE': 'outer'}))
-    found = gc.commit_invocations("GIT_INDEX_FILE=inner bash -c 'git commit -m x'; git commit -m y", launch_cwd)
-    cases.append(('a shell inline env does not leak back to its parent',
-                  len(found) == 2 and found[0].git_env == {'GIT_INDEX_FILE': 'inner'} and found[1].git_env == {}))
-    found = gc.commit_invocations("bash -c 'cd child; export GIT_INDEX_FILE=inner'; git commit -m x", launch_cwd)
-    cases.append(('a child shell cwd/export does not leak back',
-                  len(found) == 1 and found[0].cwd == launch_cwd and found[0].git_env == {}))
-    found = gc.commit_invocations("eval 'cd child; export GIT_INDEX_FILE=inner'; git commit -m x", launch_cwd)
-    cases.append(('eval cwd/export changes persist in its parent',
-                  len(found) == 1 and found[0].cwd == sw.resolve_cd(launch_cwd, 'child')
-                  and found[0].git_env == {'GIT_INDEX_FILE': 'inner'}))
-    cases.append(('bash -n body executes no commit',
-                  gc.commit_invocations("bash -nc 'git commit -m x'", launch_cwd) == []))
+        def _launcher_body(launcher=launcher, body=body):
+            found = gc.commit_invocations(launcher + ' ' + shlex.quote(body), launch_cwd)
+            return (len(found) == 1
+                    and found[0].cwd == sw.resolve_cd(sw.resolve_cd(launch_cwd, 'child'), 'deeper')
+                    and found[0].git_env == {'GIT_INDEX_FILE': 'alt.index'})
+        _record(cases, launcher + ' finds the commit and its body cwd/env', _launcher_body)
+        _record(cases, launcher + ' read-only body commits nothing',
+                lambda launcher=launcher: gc.commit_invocations(
+                    launcher + ' ' + shlex.quote('git status --short'), launch_cwd) == [])
+
+    def _env_launcher():
+        found = gc.commit_invocations(
+            "export GIT_INDEX_FILE=outer; env -u GIT_INDEX_FILE -C child bash -c 'git commit -m x'", launch_cwd)
+        return (len(found) == 1 and found[0].cwd == sw.resolve_cd(launch_cwd, 'child')
+                and found[0].git_env == {'GIT_INDEX_FILE': None})
+    _record(cases, 'env launcher cwd/unset selects the body context', _env_launcher)
+
+    def _non_exported_variable():
+        found = gc.commit_invocations("IDX=outer; bash -c 'GIT_INDEX_FILE=$IDX git commit -m x'", launch_cwd)
+        return len(found) == 1 and found[0].git_env == {'GIT_INDEX_FILE': sw._UNPROVABLE}
+    _record(cases, 'a non-exported variable is not inherited by a shell', _non_exported_variable)
+
+    def _inherited_export():
+        found = gc.commit_invocations("export GIT_INDEX_FILE=outer; bash -c 'git commit -m x'", launch_cwd)
+        return len(found) == 1 and found[0].git_env == {'GIT_INDEX_FILE': 'outer'}
+    _record(cases, 'a shell body inherits exported git env', _inherited_export)
+
+    def _inline_env_no_leak():
+        found = gc.commit_invocations("GIT_INDEX_FILE=inner bash -c 'git commit -m x'; git commit -m y", launch_cwd)
+        return (len(found) == 2 and found[0].git_env == {'GIT_INDEX_FILE': 'inner'}
+                and found[1].git_env == {})
+    _record(cases, 'a shell inline env does not leak back to its parent', _inline_env_no_leak)
+
+    def _child_export_no_leak():
+        found = gc.commit_invocations("bash -c 'cd child; export GIT_INDEX_FILE=inner'; git commit -m x", launch_cwd)
+        return len(found) == 1 and found[0].cwd == launch_cwd and found[0].git_env == {}
+    _record(cases, 'a child shell cwd/export does not leak back', _child_export_no_leak)
+
+    def _eval_export_persists():
+        found = gc.commit_invocations("eval 'cd child; export GIT_INDEX_FILE=inner'; git commit -m x", launch_cwd)
+        return (len(found) == 1 and found[0].cwd == sw.resolve_cd(launch_cwd, 'child')
+                and found[0].git_env == {'GIT_INDEX_FILE': 'inner'})
+    _record(cases, 'eval cwd/export changes persist in its parent', _eval_export_persists)
+
+    _record(cases, 'bash -n body executes no commit',
+            lambda: gc.commit_invocations("bash -nc 'git commit -m x'", launch_cwd) == [])
 
     fold_repo = make_repo()
     for launcher in launchers:
         command = launcher + ' ' + shlex.quote('git add a.txt && git commit -m x')
-        folded = gc.fold_tracked_adds(command, fold_repo)
-        calls = gc.commit_invocations(folded or command, fold_repo)
-        cases.append((launcher + ' folds tracked add inside its body',
-                      folded is not None and len(calls) == 1 and calls[0].rest == ['-m', 'x', '--', 'a.txt']))
+        def _folds_in_body(launcher=launcher, command=command):
+            folded = gc.fold_tracked_adds(command, fold_repo)
+            calls = gc.commit_invocations(folded or command, fold_repo)
+            return (folded is not None and len(calls) == 1
+                    and calls[0].rest == ['-m', 'x', '--', 'a.txt'])
+        _record(cases, launcher + ' folds tracked add inside its body', _folds_in_body)
 
-    dynamic = 'bash -c "git add a.txt && git commit -m $MESSAGE"'
-    cases.append(('folding does not move outer double-quoted expansion into a child shell',
-                  gc.fold_tracked_adds(dynamic, fold_repo) is None))
-    found = gc.commit_invocations('IDX=outer; bash -c "GIT_INDEX_FILE=$IDX git commit -m x"', cwd)
-    cases.append(('a known outer double-quoted expansion resolves before launching the shell',
-                  len(found) == 1 and found[0].git_env == {'GIT_INDEX_FILE': 'outer'}))
+    _record(cases, 'folding does not move outer double-quoted expansion into a child shell',
+            lambda: gc.fold_tracked_adds('bash -c "git add a.txt && git commit -m $MESSAGE"', fold_repo) is None)
+
+    def _outer_expansion_resolves():
+        found = gc.commit_invocations('IDX=outer; bash -c "GIT_INDEX_FILE=$IDX git commit -m x"', cwd)
+        return len(found) == 1 and found[0].git_env == {'GIT_INDEX_FILE': 'outer'}
+    _record(cases, 'a known outer double-quoted expansion resolves before launching the shell',
+            _outer_expansion_resolves)
 
     # --- rewrite coordinates ---------------------------------------------------------
-    command = "echo before; git -c core.editor=x commit -m direct"
-    call, = gc.commit_invocations(command, cwd)
-    cases.append(('direct invocation carries its outer source offset and empty body path',
-                  getattr(call, 'subcommand_end', None) == command.index('commit') + len('commit')
-                  and getattr(call, 'body_path', None) == ()))
-    command = 'bash -c "sh -c \'git commit -m nested\'"; git commit -m direct'
-    nested, direct = gc.commit_invocations(command, cwd)
-    path = getattr(nested, 'body_path', None)
-    cases.append(('nested invocation carries enclosing source word spans and quote styles',
-                  getattr(nested, 'subcommand_end', None) == command.index('commit') + len('commit')
-                  and path is not None and [(w.start, w.end, w.quote) for w in path] == [
-                      (command.index('"'), command.index('"', command.index('"') + 1) + 1, '"'),
-                      (command.index("'"), command.index("'", command.index("'") + 1) + 1, "'")]
-                  and getattr(direct, 'subcommand_end', None) == command.rindex('commit') + len('commit')
-                  and getattr(direct, 'body_path', None) == ()))
-    command = "bash -c 'git com'\"mit -m nested\"; git commit -m direct"
-    nested, direct = gc.commit_invocations(command, cwd)
-    cases.append(('unsafe body has no rewrite coordinates without losing the later direct offset',
-                  getattr(nested, 'subcommand_end', 'missing') is None
-                  and getattr(nested, 'body_path', 'missing') is None
-                  and getattr(direct, 'subcommand_end', None) == command.rindex('commit') + len('commit')))
+    def _direct_offset():
+        command = "echo before; git -c core.editor=x commit -m direct"
+        call, = gc.commit_invocations(command, cwd)
+        return (getattr(call, 'subcommand_end', None) == command.index('commit') + len('commit')
+                and getattr(call, 'body_path', None) == ())
+    _record(cases, 'direct invocation carries its outer source offset and empty body path', _direct_offset)
 
-    legacy = gc.CommitInvocation(direct.sub, direct.rest, direct.cwd, direct.inline_env,
-                                 direct.git_env, direct.assignments)
-    cases.append(('rewrite metadata defaults preserve legacy construction and equality',
-                  legacy.subcommand_end is None and legacy.body_path is None and legacy == direct))
+    def _nested_offsets():
+        command = 'bash -c "sh -c \'git commit -m nested\'"; git commit -m direct'
+        nested, direct = gc.commit_invocations(command, cwd)
+        path = getattr(nested, 'body_path', None)
+        return (getattr(nested, 'subcommand_end', None) == command.index('commit') + len('commit')
+                and path is not None and [(w.start, w.end, w.quote) for w in path] == [
+                    (command.index('"'), command.index('"', command.index('"') + 1) + 1, '"'),
+                    (command.index("'"), command.index("'", command.index("'") + 1) + 1, "'")]
+                and getattr(direct, 'subcommand_end', None) == command.rindex('commit') + len('commit')
+                and getattr(direct, 'body_path', None) == ())
+    _record(cases, 'nested invocation carries enclosing source word spans and quote styles', _nested_offsets)
+
+    def _unsafe_body_offsets():
+        command = "bash -c 'git com'\"mit -m nested\"; git commit -m direct"
+        nested, direct = gc.commit_invocations(command, cwd)
+        return (getattr(nested, 'subcommand_end', 'missing') is None
+                and getattr(nested, 'body_path', 'missing') is None
+                and getattr(direct, 'subcommand_end', None) == command.rindex('commit') + len('commit'))
+    _record(cases, 'unsafe body has no rewrite coordinates without losing the later direct offset',
+            _unsafe_body_offsets)
+
+    def _legacy_construction():
+        direct = gc.commit_invocations("bash -c 'git com'\"mit -m nested\"; git commit -m direct", cwd)[1]
+        legacy = gc.CommitInvocation(direct.sub, direct.rest, direct.cwd, direct.inline_env,
+                                     direct.git_env, direct.assignments)
+        return legacy.subcommand_end is None and legacy.body_path is None and legacy == direct
+    _record(cases, 'rewrite metadata defaults preserve legacy construction and equality', _legacy_construction)
 
     # --- parse_commit_args ------------------------------------------------------------
-    cases.append(("-am reads as -a + -m <msg>", gc.parse_commit_args(["-am", "x"]) == (True, False, [])))
-    cases.append(("--amend is read", gc.parse_commit_args(["--amend", "--no-edit"]) == (False, True, [])))
-    cases.append(("pathspec after -- is read", gc.parse_commit_args(["-F", "m", "--", "a", "b"]) == (False, False, ["a", "b"])))
+    _record(cases, "-am reads as -a + -m <msg>",
+            lambda: gc.parse_commit_args(["-am", "x"]) == (True, False, []))
+    _record(cases, "--amend is read",
+            lambda: gc.parse_commit_args(["--amend", "--no-edit"]) == (False, True, []))
+    _record(cases, "pathspec after -- is read",
+            lambda: gc.parse_commit_args(["-F", "m", "--", "a", "b"]) == (False, False, ["a", "b"]))
 
     # --- staged_paths / incoming_paths against a real repo ------------------------------
     repo = make_repo()
     with open(os.path.join(repo, "a.txt"), "a") as fh:
         fh.write("dirty\n")
-    paths, err = gc.staged_paths([], repo)
-    cases.append(("empty index, plain commit -> no paths", paths == set() and err is None))
-    paths, _ = gc.staged_paths(["-a", "-m", "x"], repo)
-    cases.append(("-a includes the dirty tracked file", paths == {"a.txt"}))
-    paths, _ = gc.staged_paths(["--amend", "--no-edit"], repo)
-    cases.append(("--amend republishes HEAD's paths", "a.txt" in paths))
-    paths, err = gc.staged_paths([], tempfile.mkdtemp(prefix="gcseam_norepo_"))
-    cases.append(("git failure reports the failing subcommand", paths is None and "diff --cached" in err))
+
+    def _empty_index():
+        paths, err = gc.staged_paths([], repo)
+        return paths == set() and err is None
+    _record(cases, "empty index, plain commit -> no paths", _empty_index)
+
+    def _include_dirty():
+        paths, _ = gc.staged_paths(["-a", "-m", "x"], repo)
+        return paths == {"a.txt"}
+    _record(cases, "-a includes the dirty tracked file", _include_dirty)
+
+    def _amend_paths():
+        paths, _ = gc.staged_paths(["--amend", "--no-edit"], repo)
+        return "a.txt" in paths
+    _record(cases, "--amend republishes HEAD's paths", _amend_paths)
+
+    def _git_failure():
+        paths, err = gc.staged_paths([], tempfile.mkdtemp(prefix="gcseam_norepo_"))
+        return paths is None and "diff --cached" in err
+    _record(cases, "git failure reports the failing subcommand", _git_failure)
+
     with open(os.path.join(repo, "b.txt"), "w") as fh:
         fh.write("staged elsewhere\n")
     git(repo, "add", "b.txt")
-    paths, _ = gc.staged_paths(["-m", "x", "--", "a.txt"], repo)
-    cases.append(("pathspec-only commit publishes only its pathspec", paths == {"a.txt"}))
-    paths, _ = gc.staged_paths(["-i", "-m", "x", "--", "a.txt"], repo)
-    cases.append(("-i adds the index to the pathspec", paths == {"a.txt", "b.txt"}))
+
+    def _pathspec_only():
+        paths, _ = gc.staged_paths(["-m", "x", "--", "a.txt"], repo)
+        return paths == {"a.txt"}
+    _record(cases, "pathspec-only commit publishes only its pathspec", _pathspec_only)
+
+    def _include_index():
+        paths, _ = gc.staged_paths(["-i", "-m", "x", "--", "a.txt"], repo)
+        return paths == {"a.txt", "b.txt"}
+    _record(cases, "-i adds the index to the pathspec", _include_index)
+
     with open(os.path.join(repo, "spec.txt"), "w") as fh:
         fh.write("a.txt\n")
-    paths, _ = gc.staged_paths(["-m", "x", "--pathspec-from-file=spec.txt"], repo)
-    cases.append(("--pathspec-from-file is read as the pathspec", paths == {"a.txt"}))
-    paths, err = gc.staged_paths(["-m", "x", "--pathspec-from-file=-"], repo)
-    cases.append(("--pathspec-from-file=- cannot be read -> failure", paths is None and "pathspec-from-file" in err))
+
+    def _pathspec_file():
+        paths, _ = gc.staged_paths(["-m", "x", "--pathspec-from-file=spec.txt"], repo)
+        return paths == {"a.txt"}
+    _record(cases, "--pathspec-from-file is read as the pathspec", _pathspec_file)
+
+    def _pathspec_file_stdin():
+        paths, err = gc.staged_paths(["-m", "x", "--pathspec-from-file=-"], repo)
+        return paths is None and "pathspec-from-file" in err
+    _record(cases, "--pathspec-from-file=- cannot be read -> failure", _pathspec_file_stdin)
 
     # --- S4: staged_paths' pathspec scope -- fixes the known defect where another session's
     # staged files block or stale a pathspec commit -------------------------------------
@@ -280,19 +390,26 @@ def _run():
         fh.write("mine\n")
     git(repo2, "add", "mine.txt")
 
-    paths, _ = gc.staged_paths(["-m", "x", "--", "mine.txt"], repo2)
-    cases.append(("S4: a pathspec commit excludes another staged file",
-                  paths == {"mine.txt"}))
-    cases.append(("S4: an added file outside .claude/ still appears here -- this seam does not "
-                  "judge SCOPE, only the committed set; the guard judges .claude/ scope",
-                  "mine.txt" in paths))
+    def _s4_excludes():
+        paths, _ = gc.staged_paths(["-m", "x", "--", "mine.txt"], repo2)
+        return paths == {"mine.txt"}
+    _record(cases, "S4: a pathspec commit excludes another staged file", _s4_excludes)
 
-    paths, _ = gc.staged_paths(["-i", "-m", "x", "--", "mine.txt"], repo2)
-    cases.append(("S4: -i keeps the whole index despite the pathspec",
-                  paths == {"mine.txt", "other.txt"}))
-    paths, _ = gc.staged_paths(["--include", "-m", "x", "--", "mine.txt"], repo2)
-    cases.append(("S4: --include is the same flag as -i",
-                  paths == {"mine.txt", "other.txt"}))
+    def _s4_reports_added():
+        paths, _ = gc.staged_paths(["-m", "x", "--", "mine.txt"], repo2)
+        return "mine.txt" in paths
+    _record(cases, "S4: an added file outside .claude/ still appears here -- this seam does not "
+                   "judge SCOPE, only the committed set; the guard judges .claude/ scope", _s4_reports_added)
+
+    def _s4_keeps_index():
+        paths, _ = gc.staged_paths(["-i", "-m", "x", "--", "mine.txt"], repo2)
+        return paths == {"mine.txt", "other.txt"}
+    _record(cases, "S4: -i keeps the whole index despite the pathspec", _s4_keeps_index)
+
+    def _s4_include_alias():
+        paths, _ = gc.staged_paths(["--include", "-m", "x", "--", "mine.txt"], repo2)
+        return paths == {"mine.txt", "other.txt"}
+    _record(cases, "S4: --include is the same flag as -i", _s4_include_alias)
 
     git(repo, "checkout", "-q", "-b", "feature")
     with open(os.path.join(repo, ".claude", "hooks", "h.py") if os.makedirs(os.path.join(repo, ".claude", "hooks"), exist_ok=True) is None else "", "w") as fh:
@@ -300,20 +417,50 @@ def _run():
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "feature hook")
     git(repo, "checkout", "-q", "master") if subprocess.run(["git", "rev-parse", "--verify", "master"], cwd=repo, capture_output=True).returncode == 0 else git(repo, "checkout", "-q", "main")
-    paths, _ = gc.incoming_paths("merge", ["feature"], repo)
-    cases.append(("merge <branch> reports the branch's changed paths", ".claude/hooks/h.py" in paths))
-    paths, _ = gc.incoming_paths("merge", ["--no-commit", "feature"], repo)
-    cases.append(("merge --no-commit reports nothing (the later commit is judged)", paths == set()))
-    paths, _ = gc.incoming_paths("cherry-pick", ["feature"], repo)
-    cases.append(("cherry-pick <rev> reports the rev's paths", ".claude/hooks/h.py" in paths))
+
+    def _merge_paths():
+        paths, _ = gc.incoming_paths("merge", ["feature"], repo)
+        return paths is not None and ".claude/hooks/h.py" in paths
+    _record(cases, "merge <branch> reports the branch's changed paths", _merge_paths)
+    _record(cases, "merge --no-commit reports nothing (the later commit is judged)",
+            lambda: gc.incoming_paths("merge", ["--no-commit", "feature"], repo)[0] == set())
+
+    def _cherry_pick_paths():
+        paths, _ = gc.incoming_paths("cherry-pick", ["feature"], repo)
+        return paths is not None and ".claude/hooks/h.py" in paths
+    _record(cases, "cherry-pick <rev> reports the rev's paths", _cherry_pick_paths)
+
     for flags in (["-F", "msg.txt"], ["--file", "msg.txt"], ["-m", "a message"], ["-s", "ort"],
                   ["--strategy", "ort"], ["-X", "theirs"], ["--strategy-option", "theirs"]):
-        paths, failed = gc.incoming_paths("merge", flags + ["feature"], repo)
-        cases.append(("merge %s <value> <branch> reads the branch, not the option's value" % flags[0],
-                      failed is None and paths is not None and ".claude/hooks/h.py" in paths))
-    paths, failed = gc.incoming_paths("revert", ["-m", "1", "feature"], repo)
-    cases.append(("revert -m <parent> <rev> reads the rev, not the mainline number",
-                  failed is None and paths is not None and ".claude/hooks/h.py" in paths))
+        def _merge_option(flags=flags):
+            paths, failed = gc.incoming_paths("merge", flags + ["feature"], repo)
+            return failed is None and paths is not None and ".claude/hooks/h.py" in paths
+        _record(cases, "merge %s <value> <branch> reads the branch, not the option's value" % flags[0],
+                _merge_option)
+
+    def _revert_mainline():
+        paths, failed = gc.incoming_paths("revert", ["-m", "1", "feature"], repo)
+        return failed is None and paths is not None and ".claude/hooks/h.py" in paths
+    _record(cases, "revert -m <parent> <rev> reads the rev, not the mainline number", _revert_mainline)
+
+    # A lone `-` is git's `@{-1}`, the previous branch: `git merge -`, `git cherry-pick -` and `git revert -` act on it.
+    dash_repo = make_repo()
+    origin_branch = subprocess.run(["git", "symbolic-ref", "--short", "HEAD"], cwd=dash_repo,
+                                   capture_output=True, text=True, check=True).stdout.strip()
+    git(dash_repo, "checkout", "-q", "-b", "prevbranch")
+    os.makedirs(os.path.join(dash_repo, ".claude", "hooks"), exist_ok=True)
+    with open(os.path.join(dash_repo, ".claude", "hooks", "dash.py"), "w") as fh:
+        fh.write("h = 1\n")
+    git(dash_repo, "add", "-A")
+    git(dash_repo, "commit", "-q", "-m", "previous branch change")
+    git(dash_repo, "checkout", "-q", origin_branch)
+    for sub in ("merge", "cherry-pick", "revert"):
+        def _dash_ref(sub=sub):
+            paths, failed = gc.incoming_paths(sub, ["-"], dash_repo)
+            return failed is None and paths is not None and ".claude/hooks/dash.py" in paths
+        _record(cases, "git %s - reads the previous branch's paths" % sub, _dash_ref)
+    _record(cases, "a lone - resolves as the previous branch ref",
+            lambda: gc.ref_resolves("merge", ["-"], dash_repo))
 
     # round 8 F7: each subcommand's own option row says which words carry a value, so `-s` is cherry-pick's signoff
     # (no value) but merge's strategy (one), and `--mainline` and `--cleanup` take theirs
@@ -322,43 +469,88 @@ def _run():
                        ("cherry-pick", ["-s"]), ("cherry-pick", ["--cleanup", "strip", "-x"]),
                        ("cherry-pick", ["--strategy", "ort"]), ("revert", ["--mainline", "1"]),
                        ("revert", ["-s", "--cleanup", "strip"])):
-        paths, failed = gc.incoming_paths(sub, flags + ["feature"], repo)
-        cases.append(("%s %s <branch> reads the branch" % (sub, " ".join(flags)),
-                      failed is None and paths is not None and ".claude/hooks/h.py" in paths))
+        def _subcommand_option(sub=sub, flags=flags):
+            paths, failed = gc.incoming_paths(sub, flags + ["feature"], repo)
+            return failed is None and paths is not None and ".claude/hooks/h.py" in paths
+        _record(cases, "%s %s <branch> reads the branch" % (sub, " ".join(flags)), _subcommand_option)
 
-    cases.append(("merge <branch> resolves as a ref", gc.ref_resolves("merge", ["--cleanup", "strip", "feature"], repo)))
-    cases.append(("a cherry-pick's mainline value is no ref", not gc.ref_resolves("cherry-pick", ["-m", "1"], repo)))
-    cases.append(("the ref a revert names is the one created",
-                  gc.ref_names_created({"feature"}, "revert", ["--mainline", "1", "feature"])
-                  and not gc.ref_names_created({"1"}, "revert", ["--mainline", "1", "feature"])))
+    _record(cases, "merge <branch> resolves as a ref",
+            lambda: gc.ref_resolves("merge", ["--cleanup", "strip", "feature"], repo))
+    _record(cases, "a cherry-pick's mainline value is no ref",
+            lambda: not gc.ref_resolves("cherry-pick", ["-m", "1"], repo))
+
+    def _revert_ref_created():
+        return (gc.ref_names_created({"feature"}, "revert", ["--mainline", "1", "feature"])
+                and not gc.ref_names_created({"1"}, "revert", ["--mainline", "1", "feature"]))
+    _record(cases, "the ref a revert names is the one created", _revert_ref_created)
+
     # round 8 F8: the invocation's third item is the prefix assignments with git's own flags on top, each built once
-    cases.append(("git's repository flags and -c ride the invocation's environment",
-                  gc.git_invocation("A=1 git -c a.b=c --git-dir d --work-tree w status")[2]
-                  == {"A": "1", "GIT_CONFIG_PARAMETERS": "'a.b=c'", "GIT_DIR": "d", "GIT_WORK_TREE": "w"}))
-    cases.append(("a plain call sets nothing", gc.git_invocation("git -C x status")[2] == {}))
+    _record(cases, "git's repository flags and -c ride the invocation's environment",
+            lambda: gc.git_invocation("A=1 git -c a.b=c --git-dir d --work-tree w status")[2]
+            == {"A": "1", "GIT_CONFIG_PARAMETERS": "'a.b=c'", "GIT_DIR": "d", "GIT_WORK_TREE": "w"})
+    _record(cases, "a plain call sets nothing",
+            lambda: gc.git_invocation("git -C x status")[2] == {})
+
+    # refs_created and the push plan read operands through each subcommand's option table, so a value is no operand
+    for sub, rest, want in (("fetch", ["--depth", "1", "origin"], {"origin/"}),
+                            ("fetch", ["-j", "4", "origin"], {"origin/"}),
+                            ("fetch", ["--dep", "1", "origin", "main:side"], {"side"}),
+                            ("branch", ["-u", "origin/main"], set()),
+                            ("tag", ["-m", "msg", "v1"], {"v1"})):
+        _record(cases, "%s %s creates %s" % (sub, " ".join(rest), sorted(want)),
+                lambda sub=sub, rest=rest, want=want: gc.refs_created(sub, rest) == want)
+
+    # The class, against git's own grammar: `git <sub> -h` shows `--name <v>` for a value that may be the next word
+    # and `--name[=<v>]` for an attached one only.
+    for sub in ("fetch", "push", "pull"):
+        wrong = []
+        def _option_grammar(sub=sub, wrong=wrong):
+            usage = subprocess.run(["git", sub, "-h"], capture_output=True, text=True, cwd=repo).stdout
+            rows = re.findall(r"^\s+(?:-(\w), )?--(?:\[no-\])?([\w-]+)( <| \(|\[=)", usage, re.M)
+            for short, name, shape in rows:
+                want = ["V", "R"] if shape == "[=" else ["R"]
+                wrong += [word for word in ["--" + name] + (["-" + short] if short else [])
+                          if options([word, "V", "R"], *GIT_OPTIONS[sub]).operands != want]
+            return bool(rows) and not wrong
+        _record(cases, lambda sub=sub, wrong=wrong:
+                "git %s -h: every option takes its value as git does (wrong: %s)" % (sub, wrong),
+                _option_grammar)
 
     # --- bypass_declared ----------------------------------------------------------------
     os.environ.pop("HARNESS_X_TEST", None)
-    cases.append(("bypass: inline VAR=1", gc.bypass_declared({"HARNESS_X_TEST": "1"}, "HARNESS_X_TEST")))
-    cases.append(("bypass: absent -> False", not gc.bypass_declared({}, "HARNESS_X_TEST")))
+    _record(cases, "bypass: inline VAR=1",
+            lambda: gc.bypass_declared({"HARNESS_X_TEST": "1"}, "HARNESS_X_TEST"))
+    _record(cases, "bypass: absent -> False", lambda: not gc.bypass_declared({}, "HARNESS_X_TEST"))
     os.environ["HARNESS_X_TEST"] = "1"
-    cases.append(("bypass: hook env VAR=1", gc.bypass_declared({}, "HARNESS_X_TEST")))
+    _record(cases, "bypass: hook env VAR=1", lambda: gc.bypass_declared({}, "HARNESS_X_TEST"))
 
     # --- the command's GIT_* environment ----------------------------------------------
     # A commit through another index (`GIT_INDEX_FILE=<f> git commit`, or an earlier `export`)
     # publishes THAT index. Guards that read the default index judged content the commit never had.
-    found = gc.commit_invocations("export GIT_INDEX_FILE=/tmp/alt.index && git commit -m x", cwd)
-    git_env = getattr(found[0], "git_env", {}) if found else {}
-    cases.append(("an exported GIT_INDEX_FILE reaches a later commit", git_env.get("GIT_INDEX_FILE") == "/tmp/alt.index"))
-    found = gc.commit_invocations("GIT_INDEX_FILE=/tmp/alt.index git commit -m x", cwd)
-    git_env = getattr(found[0], "git_env", {}) if found else {}
-    cases.append(("an inline GIT_INDEX_FILE is part of the commit's git env", git_env.get("GIT_INDEX_FILE") == "/tmp/alt.index"))
-    found = gc.commit_invocations("export GIT_INDEX_FILE=/tmp/alt.index; unset GIT_INDEX_FILE; git commit -m x", cwd)
-    git_env = getattr(found[0], "git_env", None) if found else None
-    cases.append(("unset GIT_INDEX_FILE clears it for a later commit", git_env == {"GIT_INDEX_FILE": None}))
-    found = gc.commit_invocations("export HARNESS_ALLOW_X=1 && git commit -m x", cwd)
-    cases.append(("a non-git export is neither git env nor an inline bypass",
-                  found and getattr(found[0], "git_env", None) == {} and found[0].inline_env == {}))
+    def _exported_index():
+        found = gc.commit_invocations("export GIT_INDEX_FILE=/tmp/alt.index && git commit -m x", cwd)
+        git_env = getattr(found[0], "git_env", {}) if found else {}
+        return git_env.get("GIT_INDEX_FILE") == "/tmp/alt.index"
+    _record(cases, "an exported GIT_INDEX_FILE reaches a later commit", _exported_index)
+
+    def _inline_index():
+        found = gc.commit_invocations("GIT_INDEX_FILE=/tmp/alt.index git commit -m x", cwd)
+        git_env = getattr(found[0], "git_env", {}) if found else {}
+        return git_env.get("GIT_INDEX_FILE") == "/tmp/alt.index"
+    _record(cases, "an inline GIT_INDEX_FILE is part of the commit's git env", _inline_index)
+
+    def _unset_index():
+        found = gc.commit_invocations(
+            "export GIT_INDEX_FILE=/tmp/alt.index; unset GIT_INDEX_FILE; git commit -m x", cwd)
+        git_env = getattr(found[0], "git_env", None) if found else None
+        return git_env == {"GIT_INDEX_FILE": None}
+    _record(cases, "unset GIT_INDEX_FILE clears it for a later commit", _unset_index)
+
+    def _non_git_export():
+        found = gc.commit_invocations("export HARNESS_ALLOW_X=1 && git commit -m x", cwd)
+        return bool(found and getattr(found[0], "git_env", None) == {} and found[0].inline_env == {})
+    _record(cases, "a non-git export is neither git env nor an inline bypass", _non_git_export)
+
     alt_repo = make_repo()
     alt_index = os.path.join(alt_repo, "alt.index")
     alt_env = dict(os.environ, GIT_INDEX_FILE=alt_index)
@@ -366,65 +558,84 @@ def _run():
     with open(os.path.join(alt_repo, "alt_only.txt"), "w") as fh:
         fh.write("alt\n")
     subprocess.run(["git", "add", "alt_only.txt"], cwd=alt_repo, env=alt_env, check=True, capture_output=True)
-    try:
-        paths, _ = gc.staged_paths([], alt_repo, env={"GIT_INDEX_FILE": alt_index})
-    except TypeError:
-        paths = None
-    cases.append(("staged_paths reads the index the command names", paths == {"alt_only.txt"}))
-    paths, _ = gc.staged_paths([], alt_repo)
-    cases.append(("staged_paths without it still reads the default index", paths == set()))
-    found = gc.commit_invocations('IDX=/tmp/alt.index && GIT_INDEX_FILE="$IDX" git commit -m x', cwd)
-    cases.append(("a once-assigned literal variable expands into the git env",
-                  found and found[0].git_env.get("GIT_INDEX_FILE") == "/tmp/alt.index"))
-    paths, problem = gc.staged_paths([], alt_repo, env={"GIT_INDEX_FILE": "$IDX"})
-    cases.append(("an unexpandable index fails instead of reading an empty index",
-                  paths is None and "not a literal path" in (problem or "")))
-    paths, problem = gc.staged_paths([], alt_repo, env={"GIT_INDEX_FILE": os.path.join(alt_repo, "none.index")})
-    cases.append(("a missing index fails instead of reading an empty index",
-                  paths is None and "does not exist" in (problem or "")))
+
+    def _staged_named_index():
+        try:
+            paths, _ = gc.staged_paths([], alt_repo, env={"GIT_INDEX_FILE": alt_index})
+        except TypeError:
+            paths = None
+        return paths == {"alt_only.txt"}
+    _record(cases, "staged_paths reads the index the command names", _staged_named_index)
+
+    def _staged_default_index():
+        paths, _ = gc.staged_paths([], alt_repo)
+        return paths == set()
+    _record(cases, "staged_paths without it still reads the default index", _staged_default_index)
+
+    def _assigned_literal_variable():
+        found = gc.commit_invocations('IDX=/tmp/alt.index && GIT_INDEX_FILE="$IDX" git commit -m x', cwd)
+        return bool(found and found[0].git_env.get("GIT_INDEX_FILE") == "/tmp/alt.index")
+    _record(cases, "a once-assigned literal variable expands into the git env", _assigned_literal_variable)
+
+    def _unexpandable_index():
+        paths, problem = gc.staged_paths([], alt_repo, env={"GIT_INDEX_FILE": "$IDX"})
+        return paths is None and "not a literal path" in (problem or "")
+    _record(cases, "an unexpandable index fails instead of reading an empty index", _unexpandable_index)
+
+    def _missing_index():
+        paths, problem = gc.staged_paths([], alt_repo, env={"GIT_INDEX_FILE": os.path.join(alt_repo, "none.index")})
+        return paths is None and "does not exist" in (problem or "")
+    _record(cases, "a missing index fails instead of reading an empty index", _missing_index)
 
     # --- commit_message: the message a commit carries, read through the same parser ------------
     def message(rest, cwd="/work"):
         return gc.commit_message(rest, cwd)
 
-    cases.append(("commit_message joins repeated -m as paragraphs",
-                  message(["-m", "subject", "-m", "Triage: reach=local"]) == "subject\n\nTriage: reach=local"))
-    cases.append(("commit_message reads --message=<text> and an attached -m<text>",
-                  message(["--message=one"]) == "one" and message(["-mtwo"]) == "two"))
-    cases.append(("commit_message reads the -m of a combined -am",
-                  message(["-am", "combined"]) == "combined"))
+    _record(cases, "commit_message joins repeated -m as paragraphs",
+            lambda: message(["-m", "subject", "-m", "Triage: reach=local"])
+            == "subject\n\nTriage: reach=local")
+    _record(cases, "commit_message reads --message=<text> and an attached -m<text>",
+            lambda: message(["--message=one"]) == "one" and message(["-mtwo"]) == "two")
+    _record(cases, "commit_message reads the -m of a combined -am",
+            lambda: message(["-am", "combined"]) == "combined")
+
     msg_repo = tempfile.mkdtemp(prefix="gcmsg_")
     with open(os.path.join(msg_repo, "msg.txt"), "w", encoding="utf-8") as fh:
         fh.write("from file\n\nTriage: reach=shared\n")
-    cases.append(("commit_message reads -F <file> relative to the commit's cwd",
-                  (message(["-F", "msg.txt"], msg_repo) or "").startswith("from file")
-                  and "Triage: reach=shared" in (message(["--file=msg.txt"], msg_repo) or "")))
-    cases.append(("commit_message reads --trailer as a trailer line",
-                  message(["-m", "s", "--trailer", "Triage: reach=local"]) == "s\n\nTriage: reach=local"
-                  and message(["-m", "s", "--trailer", "Reviewed-by=Z"]) == "s\n\nReviewed-by: Z"))
-    cases.append(("commit_message is None for -F - (stdin)", message(["-F", "-"]) is None))
-    cases.append(("commit_message is None for an editor commit", message([]) is None and message(["-a"]) is None))
-    cases.append(("commit_message is None for an unreadable -F file", message(["-F", "absent.txt"], msg_repo) is None))
+    _record(cases, "commit_message reads -F <file> relative to the commit's cwd",
+            lambda: (message(["-F", "msg.txt"], msg_repo) or "").startswith("from file")
+            and "Triage: reach=shared" in (message(["--file=msg.txt"], msg_repo) or ""))
+    _record(cases, "commit_message reads --trailer as a trailer line",
+            lambda: message(["-m", "s", "--trailer", "Triage: reach=local"]) == "s\n\nTriage: reach=local"
+            and message(["-m", "s", "--trailer", "Reviewed-by=Z"]) == "s\n\nReviewed-by: Z")
+    _record(cases, "commit_message is None for -F - (stdin)", lambda: message(["-F", "-"]) is None)
+    _record(cases, "commit_message is None for an editor commit",
+            lambda: message([]) is None and message(["-a"]) is None)
+    _record(cases, "commit_message is None for an unreadable -F file",
+            lambda: message(["-F", "absent.txt"], msg_repo) is None)
 
     # --- in_project: the one home for "does this commit belong to this project" -------------------
     # `triage_commit_check` gates on it; a second copy would drift.
-    def in_project(cwd, root):
-        return gc.in_project(cwd, root)
+    def in_project(cwd_path, root):
+        return gc.in_project(cwd_path, root)
 
     own = make_repo()
     os.makedirs(os.path.join(own, "sub"))
-    cases.append(("in_project: the project's own root is in the project", in_project(own, own) is True))
-    cases.append(("in_project: a subdirectory of the project is in the project",
-                  in_project(os.path.join(own, "sub"), own) is True))
+    _record(cases, "in_project: the project's own root is in the project",
+            lambda: in_project(own, own) is True)
+    _record(cases, "in_project: a subdirectory of the project is in the project",
+            lambda: in_project(os.path.join(own, "sub"), own) is True)
     foreign = make_repo()
-    cases.append(("in_project: another repo is not the project", in_project(foreign, own) is False))
-    cases.append(("in_project: a directory that is no repo is not the project",
-                  in_project(tempfile.mkdtemp(prefix="gcseam_norepo_"), own) is False))
-    wt = os.path.join(own, "..", "gcseam_wt%s" % os.path.basename(own))
-    git(own, "worktree", "add", "-q", os.path.abspath(wt))
-    _WORKTREES.append((own, os.path.abspath(wt)))
-    cases.append(("in_project: a linked worktree shares the project's common dir",
-                  in_project(os.path.abspath(wt), own) is True))
+    _record(cases, "in_project: another repo is not the project", lambda: in_project(foreign, own) is False)
+    _record(cases, "in_project: a directory that is no repo is not the project",
+            lambda: in_project(tempfile.mkdtemp(prefix="gcseam_norepo_"), own) is False)
+
+    def _linked_worktree_project():
+        wt = os.path.join(own, "..", "gcseam_wt%s" % os.path.basename(own))
+        git(own, "worktree", "add", "-q", os.path.abspath(wt))
+        _WORKTREES.append((own, os.path.abspath(wt)))
+        return in_project(os.path.abspath(wt), own) is True
+    _record(cases, "in_project: a linked worktree shares the project's common dir", _linked_worktree_project)
 
     # --- repository-selecting globals: the commit targets the repo they name, not the caller's cwd --------
     own, foreign = own.replace("\\", "/"), foreign.replace("\\", "/")
@@ -441,13 +652,19 @@ def _run():
             ("a relative --git-dir under -C", "git -C %s --git-dir=.git commit -m x" % own, foreign, True),
             ("--git-dir naming a foreign repo from the project cwd",
              "git --git-dir=%s commit -m x" % foreign_git, own, False)):
-        inv = targeted(command, base)
-        got = inv is not None and gc.in_project(inv.cwd, own, inv.git_env)
-        cases.append(("in_project follows %s (got %r)" % (label, got), got is expected))
-    inv = targeted("git --git-dir=%s --work-tree=%s commit -m x" % (own_git, own), foreign)
-    cases.append(("--work-tree travels in git_env beside --git-dir",
-                  inv is not None and inv.git_env.get("GIT_WORK_TREE") == own
-                  and inv.git_env.get("GIT_DIR") == own_git))
+        got = {}
+        def _targeted(command=command, base=base, expected=expected, got=got):
+            inv = targeted(command, base)
+            got["value"] = inv is not None and gc.in_project(inv.cwd, own, inv.git_env)
+            return got["value"] is expected
+        _record(cases, lambda label=label, got=got: "in_project follows %s (got %r)" % (label, got.get("value")),
+                _targeted)
+
+    def _work_tree_travels():
+        inv = targeted("git --git-dir=%s --work-tree=%s commit -m x" % (own_git, own), foreign)
+        return (inv is not None and inv.git_env.get("GIT_WORK_TREE") == own
+                and inv.git_env.get("GIT_DIR") == own_git)
+    _record(cases, "--work-tree travels in git_env beside --git-dir", _work_tree_travels)
 
     # --- memoized: one dispatch reads one repo state, so a repeated read-only query runs once ---------
     spawned = []
@@ -468,40 +685,44 @@ def _run():
 
     memoized = getattr(gc, "memoized", None)
     if memoized is None:
-        cases.append(("memoized: _git_commit offers a per-dispatch query cache", False))
+        _record(cases, "memoized: _git_commit offers a per-dispatch query cache", lambda: False)
     else:
         def twice_inside():
             with memoized():
                 first = gc.run_git(["rev-parse", "HEAD"], own)
                 second = gc.run_git(["rev-parse", "HEAD"], own)
                 assert first and first == second
-        cases.append(("memoized: a repeated read-only query inside the block runs git once", spawns(twice_inside) == 1))
-        cases.append(("memoized: outside the block every query runs git",
-                      spawns(lambda: [gc.run_git(["rev-parse", "HEAD"], own) for _ in range(2)]) == 2))
+        _record(cases, "memoized: a repeated read-only query inside the block runs git once",
+                lambda: spawns(twice_inside) == 1)
+        _record(cases, "memoized: outside the block every query runs git",
+                lambda: spawns(lambda: [gc.run_git(["rev-parse", "HEAD"], own) for _ in range(2)]) == 2)
 
         def other_env():
             with memoized():
                 gc.run_git(["rev-parse", "HEAD"], own)
                 gc.run_git(["rev-parse", "HEAD"], own, {"GIT_INDEX_FILE": os.path.join(own, ".git", "index")})
-        cases.append(("memoized: a query under another git environment runs again", spawns(other_env) == 2))
+        _record(cases, "memoized: a query under another git environment runs again",
+                lambda: spawns(other_env) == 2)
 
         def writes():
             with memoized():
                 gc.run_git(["tag", "-f", "memo-probe"], own)
                 gc.run_git(["tag", "-f", "memo-probe"], own)
-        cases.append(("memoized: a command outside the read-only set always runs", spawns(writes) == 2))
+        _record(cases, "memoized: a command outside the read-only set always runs",
+                lambda: spawns(writes) == 2)
 
         fresh = getattr(gc, "fresh", None)
         invalidate = getattr(gc, "invalidate", None)
         if fresh is None or invalidate is None:
-            cases.append(("memoized: _git_commit offers fresh() and invalidate()", False))
+            _record(cases, "memoized: _git_commit offers fresh() and invalidate()", lambda: False)
         else:
             def invalidated():
                 with memoized():
                     gc.run_git(["rev-parse", "HEAD"], own)
                     gc.invalidate()
                     gc.run_git(["rev-parse", "HEAD"], own)
-            cases.append(("memoized: invalidate() drops every answer the block held", spawns(invalidated) == 2))
+            _record(cases, "memoized: invalidate() drops every answer the block held",
+                    lambda: spawns(invalidated) == 2)
 
             def invalidated_nested():
                 with memoized():
@@ -510,50 +731,60 @@ def _run():
                         gc.run_git(["rev-parse", "HEAD"], own)
                         gc.invalidate()
                     gc.run_git(["rev-parse", "HEAD"], own)
-            cases.append(("memoized: invalidate() drops an outer block's answer from inside a fresh() block",
-                          spawns(invalidated_nested) == 3))
+            _record(cases, "memoized: invalidate() drops an outer block's answer from inside a fresh() block",
+                    lambda: spawns(invalidated_nested) == 3)
 
         def options_first():
             with memoized():
                 gc.run_git(["-c", "core.quotepath=off", "diff", "--name-only", "HEAD"], own)
                 gc.run_git(["-c", "core.quotepath=off", "diff", "--name-only", "HEAD"], own)
-        cases.append(("memoized: a read-only subcommand after -c options is still cached", spawns(options_first) == 1))
+        _record(cases, "memoized: a read-only subcommand after -c options is still cached",
+                lambda: spawns(options_first) == 1)
 
         def env_overlays():
             with memoized():
                 a = gc.run_git(["rev-parse", "--git-dir"], own, {"GIT_DIR": os.path.join(foreign, ".git")})
                 b = gc.run_git(["rev-parse", "--git-dir"], own)
                 return a, b
-        a_top, b_top = env_overlays()
-        cases.append(("memoized: case_memo_key_separates_env_overlays -- another GIT_DIR never shares an answer",
-                      a_top is not None and b_top is not None
-                      and a_top.strip() != b_top.strip()))
 
-        linked = tempfile.mkdtemp(prefix="gcseam_linked_")
-        shutil.rmtree(linked)
-        git(own, "worktree", "add", "-q", "--detach", linked)
-        _WORKTREES.append((own, linked))
-        with memoized():
-            main_top = gc.run_git(["rev-parse", "--show-toplevel"], own)
-            linked_top = gc.run_git(["rev-parse", "--show-toplevel"], linked)
-        cases.append(("memoized: case_memo_key_separates_linked_worktrees",
-                      main_top and linked_top
-                      and os.path.normcase(os.path.realpath(main_top.strip())) != os.path.normcase(os.path.realpath(linked_top.strip()))))
+        def _memo_env_overlays():
+            a_top, b_top = env_overlays()
+            return (a_top is not None and b_top is not None
+                    and a_top.strip() != b_top.strip())
+        _record(cases, "memoized: case_memo_key_separates_env_overlays -- another GIT_DIR never shares an answer",
+                _memo_env_overlays)
 
-        cases.append(("memoized: case_memo_never_caches_a_non_read_only_subcommand",
-                      spawns(writes) == 2))
+        def _memo_linked_worktrees():
+            linked = tempfile.mkdtemp(prefix="gcseam_linked_")
+            shutil.rmtree(linked)
+            git(own, "worktree", "add", "-q", "--detach", linked)
+            _WORKTREES.append((own, linked))
+            with memoized():
+                main_top = gc.run_git(["rev-parse", "--show-toplevel"], own)
+                linked_top = gc.run_git(["rev-parse", "--show-toplevel"], linked)
+            return (main_top and linked_top
+                    and os.path.normcase(os.path.realpath(main_top.strip()))
+                    != os.path.normcase(os.path.realpath(linked_top.strip())))
+        _record(cases, "memoized: case_memo_key_separates_linked_worktrees", _memo_linked_worktrees)
 
-        import inspect
-        import dangerous_shell_guard as _floor_git  # noqa: E402
-        cases.append(("memoized: case_commit_msg_entry_is_never_memoized",
-                      "memoized" not in inspect.getsource(_floor_git.commit_msg_check) and gc._memo is None))
+        _record(cases, "memoized: case_memo_never_caches_a_non_read_only_subcommand",
+                lambda: spawns(writes) == 2)
 
-    soft_empty = gc.run_git(["config", "--get", "no.such.key"], own)
-    cases.append(("run_git: a nonzero exit is None", soft_empty is None))
-    cases.append(("run_git: an empty success is '' not None", gc.run_git(["tag", "-l", "no-such-tag"], own) == ""))
-    cases.append(("run_git: a missing cwd is None", gc.run_git(["rev-parse", "HEAD"], os.path.join(own, "nope")) is None))
-    cases.append(("run_git: a None value in the overlay unsets the variable",
-                  gc.run_git(["rev-parse", "--git-dir"], own, {"GIT_DIR": None}) == ".git\n"))
+        def _commit_msg_entry_is_never_memoized():
+            import inspect
+            import dangerous_shell_guard as _floor_git  # noqa: E402
+            return "memoized" not in inspect.getsource(_floor_git.commit_msg_check) and gc._memo is None
+        _record(cases, "memoized: case_commit_msg_entry_is_never_memoized",
+                _commit_msg_entry_is_never_memoized)
+
+    _record(cases, "run_git: a nonzero exit is None",
+            lambda: gc.run_git(["config", "--get", "no.such.key"], own) is None)
+    _record(cases, "run_git: an empty success is '' not None",
+            lambda: gc.run_git(["tag", "-l", "no-such-tag"], own) == "")
+    _record(cases, "run_git: a missing cwd is None",
+            lambda: gc.run_git(["rev-parse", "HEAD"], os.path.join(own, "nope")) is None)
+    _record(cases, "run_git: a None value in the overlay unsets the variable",
+            lambda: gc.run_git(["rev-parse", "--git-dir"], own, {"GIT_DIR": None}) == ".git\n")
 
     mixed = make_repo()
     for name in ("b.txt", "c.txt"):
@@ -566,22 +797,27 @@ def _run():
             fh.write("two\n")
     git(mixed, "add", "b.txt")
     include = ["-i", "--", "a.txt"]
-    cases.append(("commit_source: -i with every other staged path equal to its working copy reads the worktree",
-                  gc.commit_source(include, mixed) == "worktree"))
+    _record(cases, "commit_source: -i with every other staged path equal to its working copy reads the worktree",
+            lambda: gc.commit_source(include, mixed) == "worktree")
     with open(os.path.join(mixed, "b.txt"), "a") as fh:
         fh.write("three\n")
-    cases.append(("commit_source: -i with another staged path that differs from its working copy is unreadable",
-                  gc.commit_source(include, mixed) is None))
-    cases.append(("commit_source: without a repo to read the legacy answer stands",
-                  gc.commit_source(include) == "worktree"))
-    cases.append(("commit_source: a commit with no -i is judged on its own rule beside the same dirty file",
-                  gc.commit_source(["--", "a.txt"], mixed) == "worktree" and gc.commit_source(["-m", "x"], mixed) == "index"))
+    _record(cases, "commit_source: -i with another staged path that differs from its working copy is unreadable",
+            lambda: gc.commit_source(include, mixed) is None)
+    _record(cases, "commit_source: without a repo to read the legacy answer stands",
+            lambda: gc.commit_source(include) == "worktree")
+    _record(cases, "commit_source: a commit with no -i is judged on its own rule beside the same dirty file",
+            lambda: gc.commit_source(["--", "a.txt"], mixed) == "worktree"
+            and gc.commit_source(["-m", "x"], mixed) == "index")
     with open(os.path.join(mixed, "spec.txt"), "w") as fh:
         fh.write("a.txt\n")
-    cases.append(("index_sourced_paths: -i takes from the index only the paths its --pathspec-from-file does not name",
-                  gc.index_sourced_paths(["-i", "--pathspec-from-file=spec.txt"], mixed, None, ["a.txt", "b.txt"]) == {"b.txt"}
-                  and gc.index_sourced_paths(["-m", "x"], mixed, None, ["a.txt"]) == {"a.txt"}
-                  and gc.index_sourced_paths(["--", "a.txt"], mixed, None, ["b.txt"]) == set()))
+
+    def _index_sourced_paths():
+        return (gc.index_sourced_paths(["-i", "--pathspec-from-file=spec.txt"], mixed, None, ["a.txt", "b.txt"])
+                == {"b.txt"}
+                and gc.index_sourced_paths(["-m", "x"], mixed, None, ["a.txt"]) == {"a.txt"}
+                and gc.index_sourced_paths(["--", "a.txt"], mixed, None, ["b.txt"]) == set())
+    _record(cases, "index_sourced_paths: -i takes from the index only the paths its --pathspec-from-file does not name",
+            _index_sourced_paths)
 
     reverted = make_repo()
     with open(os.path.join(reverted, "a.txt"), "a") as fh:
@@ -589,8 +825,8 @@ def _run():
     git(reverted, "add", "a.txt")
     with open(os.path.join(reverted, "a.txt"), "w") as fh:
         fh.write("a\n")
-    cases.append(("commit_source: -i whose only staged path is its pathspec path, reverted in the worktree, reads the worktree",
-                  gc.commit_source(["-i", "--", "a.txt"], reverted) == "worktree"))
+    _record(cases, "commit_source: -i whose only staged path is its pathspec path, reverted in the worktree, reads the worktree",
+            lambda: gc.commit_source(["-i", "--", "a.txt"], reverted) == "worktree")
 
     unborn = tempfile.mkdtemp(prefix="gcseam_unborn_")
     _REPOS_TO_CLEAN.append(unborn)
@@ -599,55 +835,77 @@ def _run():
     with open(os.path.join(unborn, ".claude", "commands", "x.md"), "w") as fh:
         fh.write("x\n")
     git(unborn, "add", "-A")
-    cases.append(("a pathspec commit in a repo with no HEAD reads its staged path, not a failed diff",
-                  gc.staged_paths(["-m", "x", "--", ".claude/commands/x.md"], unborn) == ({".claude/commands/x.md"}, None)))
-    cases.append(("an index commit in a repo with no HEAD reads its staged path",
-                  gc.staged_paths(["-m", "x"], unborn) == ({".claude/commands/x.md"}, None)))
+    _record(cases, "a pathspec commit in a repo with no HEAD reads its staged path, not a failed diff",
+            lambda: gc.staged_paths(["-m", "x", "--", ".claude/commands/x.md"], unborn)
+            == ({".claude/commands/x.md"}, None))
+    _record(cases, "an index commit in a repo with no HEAD reads its staged path",
+            lambda: gc.staged_paths(["-m", "x"], unborn) == ({".claude/commands/x.md"}, None))
 
     # VC1: an `env -C`/`--chdir` operand and a launcher argv word read as the one word bash passes, or not at all.
     spaced = tempfile.mkdtemp(prefix="gcseam split ")
     _REPOS_TO_CLEAN.append(spaced)
-    found = gc.commit_invocations('X="%s"; env -C $X bash -c "git commit -m x"' % spaced, cwd)
-    cases.append(("an env -C operand bash splits leaves the launched body's directory unknown",
-                  len(found) == 1 and found[0].cwd is None))
-    found = gc.commit_invocations('X="%s"; env --chdir="$X" bash -c "git commit -m x"' % spaced, cwd)
-    cases.append(("a quoted env --chdir operand names the launched body's directory",
-                  len(found) == 1 and found[0].cwd is not None
-                  and os.path.normcase(os.path.abspath(found[0].cwd)) == os.path.normcase(os.path.abspath(spaced))))
-    found = gc.commit_invocations('C="git -C /peer commit -m x"; bash -c $C', cwd)
-    cases.append(("a launcher body word bash splits is no body the seam reads as one",
-                  all(call.cwd is None for call in found)))
-    found = gc.commit_invocations("bash -c 'git -C /peer commit -m $X'", cwd)
-    cases.append(("a single-quoted launcher body stays literal text",
-                  len(found) == 1 and found[0].read_rest == ['-m', None]
-                  and found[0].raw_rest == ['-m', '$X']))
+
+    def _split_env_c():
+        found = gc.commit_invocations('X="%s"; env -C $X bash -c "git commit -m x"' % spaced, cwd)
+        return len(found) == 1 and found[0].cwd is None
+    _record(cases, "an env -C operand bash splits leaves the launched body's directory unknown", _split_env_c)
+
+    def _quoted_env_chdir():
+        found = gc.commit_invocations('X="%s"; env --chdir="$X" bash -c "git commit -m x"' % spaced, cwd)
+        return (len(found) == 1 and found[0].cwd is not None
+                and os.path.normcase(os.path.abspath(found[0].cwd)) == os.path.normcase(os.path.abspath(spaced)))
+    _record(cases, "a quoted env --chdir operand names the launched body's directory", _quoted_env_chdir)
+
+    def _split_body_word():
+        found = gc.commit_invocations('C="git -C /peer commit -m x"; bash -c $C', cwd)
+        return all(call.cwd is None for call in found)
+    _record(cases, "a launcher body word bash splits is no body the seam reads as one", _split_body_word)
+
+    def _literal_body():
+        found = gc.commit_invocations("bash -c 'git -C /peer commit -m $X'", cwd)
+        return (len(found) == 1 and found[0].read_rest == ['-m', None]
+                and found[0].raw_rest == ['-m', '$X'])
+    _record(cases, "a single-quoted launcher body stays literal text", _literal_body)
 
     # VC16: a body the seam walks reads the names its parent redefines, as the top level does.
     shadowed = tempfile.mkdtemp(prefix="gcseam_vc16_")
     _REPOS_TO_CLEAN.append(shadowed)
-    found = gc.commit_invocations('cd() { builtin cd /; }; X=$(cd "%s" && git commit -m m)' % shadowed, cwd)
-    cases.append(("a substitution body's commit reads the parent's redefined cd as unread",
-                  len(found) == 1 and found[0].cwd is None))
+
+    def _shadowed_body():
+        found = gc.commit_invocations('cd() { builtin cd /; }; X=$(cd "%s" && git commit -m m)' % shadowed, cwd)
+        return len(found) == 1 and found[0].cwd is None
+    _record(cases, "a substitution body's commit reads the parent's redefined cd as unread", _shadowed_body)
 
     # F5: a body the seam resolves from a variable is walked under the parent's meaning plus its own redefinitions.
     body = 'alias cd=:; cd /tmp; git commit -m m'
-    found = gc.commit_invocations('B=%s; bash -c "$B"' % shlex.quote(body), cwd)
-    cases.append(("a resolved launcher body reads the name its own text redefines",
-                  len(found) == 1 and found[0].cwd is None))
+
+    def _resolved_body(body=body):
+        found = gc.commit_invocations('B=%s; bash -c "$B"' % shlex.quote(body), cwd)
+        return len(found) == 1 and found[0].cwd is None
+    _record(cases, "a resolved launcher body reads the name its own text redefines", _resolved_body)
+
     body = 'cd /tmp; git commit -m m'
-    found = gc.commit_invocations('B=%s; bash -c "$B"' % shlex.quote(body), cwd)
-    cases.append(("the plain resolved launcher body control still reads its directory",
-                  len(found) == 1 and found[0].cwd is not None))
+
+    def _plain_resolved_body(body=body):
+        found = gc.commit_invocations('B=%s; bash -c "$B"' % shlex.quote(body), cwd)
+        return len(found) == 1 and found[0].cwd is not None
+    _record(cases, "the plain resolved launcher body control still reads its directory", _plain_resolved_body)
 
     # F6: `$(pwd)` runs the program `pwd`; a function, alias or PATH write in the call can make it run other code.
-    found = gc.commit_invocations('pwd() { echo /peer; }; git -C "$(pwd)" commit -m x', cwd)
-    cases.append(("a $(pwd) the call can redefine names no repository",
-                  len(found) == 1 and found[0].cwd is None))
-    found = gc.commit_invocations('PATH=/x; git -C "$(pwd)" commit -m x', cwd)
-    cases.append(("a PATH the call writes leaves $(pwd) unread", len(found) == 1 and found[0].cwd is None))
-    found = gc.commit_invocations('git -C "$(pwd)" commit -m x', cwd)
-    cases.append(("the plain $(pwd) control still reads the shell's directory",
-                  len(found) == 1 and found[0].cwd is not None))
+    def _redefined_pwd():
+        found = gc.commit_invocations('pwd() { echo /peer; }; git -C "$(pwd)" commit -m x', cwd)
+        return len(found) == 1 and found[0].cwd is None
+    _record(cases, "a $(pwd) the call can redefine names no repository", _redefined_pwd)
+
+    def _path_written_pwd():
+        found = gc.commit_invocations('PATH=/x; git -C "$(pwd)" commit -m x', cwd)
+        return len(found) == 1 and found[0].cwd is None
+    _record(cases, "a PATH the call writes leaves $(pwd) unread", _path_written_pwd)
+
+    def _plain_pwd():
+        found = gc.commit_invocations('git -C "$(pwd)" commit -m x', cwd)
+        return len(found) == 1 and found[0].cwd is not None
+    _record(cases, "the plain $(pwd) control still reads the shell's directory", _plain_pwd)
 
     failures = [label for label, ok in cases if not ok]
     for label, ok in cases:

@@ -34,6 +34,20 @@ LEDGER_GRANTED = ('commands/session_audit.md', 'commands/review_pr.md', 'command
                   'commands/architecture_brainstorm_redteam.md')
 SNAPSHOT_COMMANDS = ('architecture_brainstorm_redteam', 'plan_check', 'pr_pipeline',
                      'review_pr', 'session_audit', 'structure_audit', 'rule_consistency')
+ROUND_STOP_OWNER = 'later_rounds.md'
+ROUND_LOOP_COMMANDS = ('commands/review_pr.md', 'commands/pr_pipeline.md')
+
+
+def round_stop_errors(texts):
+    """A command whose flow re-reviews a fix after a fix round cites its one stop rule owner,
+    `later_rounds.md`; the owner states the rule, every command points at it."""
+    errors = []
+    for rel in ROUND_LOOP_COMMANDS:
+        if rel not in texts:
+            continue  # a profile lane ships only its own commands; an absent command is not this proof's subject
+        if ROUND_STOP_OWNER not in texts[rel]:
+            errors.append(rel + ': does not cite ' + ROUND_STOP_OWNER)
+    return errors
 
 
 def grant_errors(texts):
@@ -98,6 +112,16 @@ class NativeCallerContracts(unittest.TestCase):
 
     def test_ledger_callers_and_post_check_commands_hold_their_grants(self):
         self.assertEqual(grant_errors(command_sources()), [])
+
+    def test_commands_that_re_review_a_fix_cite_the_one_stop_rule(self):
+        texts = command_sources()
+        self.assertEqual(round_stop_errors(texts), [])
+        for rel in ROUND_LOOP_COMMANDS:
+            if rel not in texts:
+                continue
+            stripped = texts[rel].replace(ROUND_STOP_OWNER, 'the review')
+            self.assertNotEqual(round_stop_errors(dict(texts, **{rel: stripped})),
+                                [], 'a command that drops its stop citation is reported')
 
     def test_the_grant_check_fires_on_a_stripped_or_added_grant(self):
         texts = command_sources()

@@ -185,6 +185,19 @@ def main():
     got, _ = edit(HARNESS, env, session="hesr0009")
     cases.append(("a subagent's load does not pass its parent", got == DENY))
 
+    # The parent's reminder and notes are not in a subagent's context, so the once-per-window latches are its own.
+    # The parent edits twice: a note cut to its home line for room is whole, and latched, on the second edit.
+    mark_skill_loaded(tmp, "hesragt1")
+    mark_skill_loaded(tmp, "hesragt1", agent="agentsub04")
+    edit(LADDER, env, session="hesragt1")
+    edit(LADDER, env, session="hesragt1")
+    got, reason = edit(LADDER, env, session="hesragt1", agent="agentsub04")
+    cases.append(("a subagent gets the reminder its parent already got", "`premises` block" in reason))
+    cases.append(("a subagent gets the editing note its parent already got", "/ladder_ingest" in reason))
+    edit(LADDER, env, session="hesragt1", agent="agentsub04")
+    got, _ = edit(LADDER, env, session="hesragt1", agent="agentsub04")
+    cases.append(("the subagent's later edit in its window is silent", got == ALLOW))
+
     compact_start(env)
     got, reason = edit(HARNESS, env)
     cases.append(("a compaction drops the skill from context, so the gate denies again", got == DENY))
@@ -400,6 +413,8 @@ def main():
     cases.append(("build_reminder carries the commit's premises duty to the editor who commits next",
                   "`premises` block" in hook.build_reminder(HARNESS)
                   and "reference/evidence_contract.md" in hook.build_reminder(HARNESS)))
+    cases.append(("build_reminder tells a writer whose dispatcher commits to write the whole message to a file it names",
+                  ".msg.txt" in hook.build_reminder(HARNESS) and "commitMessage:" in hook.build_reminder(HARNESS)))
     cases.append(("build_reminder carries the other half of the doctrine-commit rule: a thin or reasoned basis binds",
                   all(token in hook.build_reminder(HARNESS) for token in ("basis: thin", "basis: reasoned"))))
 

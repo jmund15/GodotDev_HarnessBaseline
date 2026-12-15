@@ -19,18 +19,20 @@ Blocks, each judged on the resolved target and never on the command's wording:
   `find <roots> -delete` is judged as `rm -rf <roots>`. A target the floor sees no loss in, but no repository holds
   (`_delete_rule.Unheld`: untracked files outside every checkout), passes to the runtime's consent check when the
   payload's `permission_mode` is `auto` (the classifier) or `default` (the prompt), becomes an `ask` when a
-  `permissions.allow` rule for the delete program would skip that check (`_skips_runtime_check`), and denies with the
+  `permissions.allow` rule would skip that check for every delete in the call (`_approving_rules`), and denies with the
   dispatcher as the next step in any other mode (`_consent_for`). A loss it observes always denies, whatever the mode,
   with the agent's step: unsaved git work, a peer's folder or worktree, the project and every folder above it, a
   repository outside scratch, a path it cannot read. A drive format denies in every mode.
 - Git discards (`verdict`): `reset --hard` outside a clean worktree this session created, `clean -f`, a checkout or
   restore that overwrites an edit git holds nowhere else (outside this session's own worktrees), force-push,
+  judged in every repository except a throwaway probe repository (`_probe_repository`: outside this checkout and its
+  registered worktrees and strictly under the OS temp dir); another project's repository is judged as this one is,
   `branch -D` of a branch no other ref holds (and `branch -M/-C/-f` onto such a branch), `switch -f`,
   `push --delete`/`:ref`/`--mirror`, `clean` without `-f` where `clean.requireForce=false`, `update-ref -d` of a
   ref no other ref holds, `stash drop` of an entry no ref holds, `stash clear`, `reflog expire`/`delete`,
   `gc --prune` and `filter-*`. The sites whose loss the floor cannot read (`Case.unread`: force-push, `push --delete`,
   `clean`, `stash clear`, `reflog`, `gc --prune`, `filter-*`) take the delete's consent route (`_consent_for`, keyed on
-  `git <subcommand>`); the sites that observe their loss deny in every mode. A call inside a shell launcher body
+  the call as spelled); the sites that observe their loss deny in every mode. A call inside a shell launcher body
   borrows no worktree ownership.
 - The harness push close (`harness_push_verdict`, v1's floor guard): where the project declares no
   `adaptation.json` `main_check`, an outgoing harness commit must be the one a green close proved, with its base and
@@ -54,6 +56,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 from collections import namedtuple
 import sys
 from dataclasses import dataclass
@@ -64,9 +67,10 @@ _HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _HOOKS_DIR not in sys.path:
     sys.path.insert(0, _HOOKS_DIR)
 from _shell_lex import (OPAQUE_WRAPPERS, POWERSHELLS, SHELLS, PowerShellText, base, cmd_switches, command_index,  # noqa: E402
-                        command_words, executable_spans, executable_text, lex, options, ps_param, simples, walk)
-from _delete_rule import (ANY_SESSION_ID, _NOT_A_WORKTREE, _UNSAFE_PATH_CHARS, Unheld, empty_leftover,  # noqa: E402
-                          holds_only_ignored_output, holds_only_listed_output, is_regenerable_clone,
+                        command_words, executable_spans, executable_text, lex, options, ps_param, rule_matches, simples,
+                        walk, _ENV_ASSIGNMENT, _RESERVED, _WRAPPERS)
+from _delete_rule import (ANY_SESSION_ID, _NOT_A_WORKTREE, _UNSAFE_PATH_CHARS, Unheld, commits_landed,  # noqa: E402
+                          empty_leftover, holds_only_ignored_output, holds_only_listed_output, is_regenerable_clone, remove_step, unsaved_repositories,
                           is_plant_exhaust, is_proof_plant, is_retired_worktree, names_ignored_output,
                           project_data, project_patterns, regenerable_segments, worktree_unstored)
 from _own_worktree import session_created_worktree  # noqa: E402
@@ -82,7 +86,7 @@ from _git_options import GIT_OPTIONS, leading  # noqa: E402
 from _commit_scope import (publication, publishes_index, stage_record_base, stage_record_path,  # noqa: E402
                            writes_index)
 from _git_commit import bypass_declared, ref_names_created, ref_resolves, refs_created, unexpanded_hint  # noqa: E402
-from _checkout_root import worktree_chain  # noqa: E402
+from _checkout_root import in_checkout, nearest_checkout, worktree_chain  # noqa: E402
 from _shell_writes import _PROGRAMS, _RECURSIVE, git_config_form  # noqa: E402
 import _git_run  # noqa: E402
 from _transcript_calls import Call, Result, session_events  # noqa: E402
@@ -353,28 +357,31 @@ def _peer_working_in(target: str, transcript_path: str | None) -> str | None:
     return None
 
 
-def _removable_scratch_entry(token: str, target: str, cwd: str | None, transcript_path: str | None = None,
+def _removable_scratch_entry(target: str, transcript_path: str | None = None,
                              reasons: list[str] | None = None) -> bool:
-    """A scratch entry that is no regenerable clone (a copy, a study's output) loses nothing git holds when it
-    contains no git repository and no registered worktree: a repository there may hold commits on no remote.
+    """A scratch entry that is no regenerable clone (a copy, a study's output) loses nothing git holds when it holds no
+    registered worktree and every repository in it is one whose delete loses nothing
+    (`_delete_rule.unsaved_repositories`, whose reasons name each repository's step).
     A folder another session's id names is that session's output, not this one's to delete."""
     peer = _peer_session_folder(target, transcript_path)
     if peer:
         if reasons is not None:
-            reasons.append('it is or holds another session\'s folder (%s)' % peer)
+            reasons.append('it is or holds another session\'s folder (%s): leave that folder and delete the other '
+                           'entries by name' % peer)
         return False
     held = [wt for wt in _registered_worktrees() if wt == _norm(target) or _strictly_under(wt, _norm(target))]
     if held:
         if reasons is not None:
-            reasons.append('a registered worktree lies inside it (%s): retire that worktree first' % held[0])
+            step = remove_step(Path(held[0]))
+            reasons.append('a registered worktree lies inside it (%s): remove it with git first%s'
+                           % (held[0], ': %s; then retry' % step if step else ''))
         return False
     if _holds_git(target):
-        if reasons is not None:
-            clone: list[str] = []
-            is_regenerable_clone(token, cwd or _project_root(), _project_root(), clone)
-            reasons.append('it holds a git repository whose work is not shown to be saved (%s): push its commits to a remote, then '
-                           'delete it' % (clone[0] if clone else 'not a clean pushed clone'))
-        return False
+        found = unsaved_repositories(Path(target), Path(_project_root()), _GIT_WALK_CAP)
+        if found:
+            if reasons is not None:
+                reasons.append('it holds git work not shown to be saved: ' + '; '.join(found))
+            return False
     return True
 
 
@@ -419,7 +426,7 @@ def _is_regenerable_target(token: str, cwd: str | None, transcript_path: str | N
             if reasons is not None:
                 reasons.append('it is not a literal path, so it can match another session\'s folder')
             return False
-        return _removable_scratch_entry(token, target, cwd, transcript_path, reasons)
+        return _removable_scratch_entry(target, transcript_path, reasons)
     own = session_created_worktree(target, transcript_path)
     return is_retired_worktree(token, cwd or root, root, reasons=reasons, own=own)
 
@@ -815,10 +822,9 @@ def _target_problem(value: str, here: str, transcript_path: str | None) -> tuple
         if not _is_regenerable_target(value, here, transcript_path, reasons):
             return LOSS, ' %s is not retired: %s.' % (value, '; '.join(reasons))
     elif _strictly_under(target, scratch):
-        clone_reasons: list[str] = []
-        if not (is_regenerable_clone(value, here, _project_root(), clone_reasons)
+        if not (is_regenerable_clone(value, here, _project_root())
                 or _is_regenerable_target(value, here, transcript_path, reasons)):
-            return LOSS, ' %s is not removable: %s; %s.' % (value, clone_reasons[0], reasons[0])
+            return LOSS, ' %s is not removable: %s.' % (value, '; '.join(reasons))
     elif os.path.isfile(os.path.join(target, '.git')):
         if not _is_regenerable_target(value, here, transcript_path, reasons):
             return LOSS, ' %s is not removable: %s.' % (value, '; '.join(dict.fromkeys(reasons)))
@@ -875,13 +881,16 @@ _SETTINGS_RULE = re.compile(r"^(Bash|PowerShell)(?:\((.*)\))?$", re.S)
 
 def _allow_rules() -> tuple[list[str], bool]:
     """`(rules, readable)`: every `permissions.allow` entry of the project's and the user's `settings.json` and
-    `settings.local.json`; `readable` is False when one that exists cannot be parsed. Settings a command-line flag or
-    a managed file adds are not on disk, so no rule here shows them."""
+    `settings.local.json`, the user's under `CLAUDE_CONFIG_DIR` where set, else `~/.claude`; `readable` is False when
+    one that exists cannot be parsed. Settings a command-line flag or a managed file adds are not on disk, so no rule
+    here shows them."""
     rules, readable = [], True
-    for folder in dict.fromkeys((_project_root(), os.path.expanduser("~"))):
+    # A stdlib read, not `tools/_logins.py`: the floor's verdict must not fail with a fault there.
+    user = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    for folder in dict.fromkeys((os.path.join(_project_root(), ".claude"), user)):
         for name in ("settings.json", "settings.local.json"):
             try:
-                with open(os.path.join(folder, ".claude", name), encoding="utf-8") as fh:
+                with open(os.path.join(folder, name), encoding="utf-8") as fh:
                     allow = (json.load(fh).get("permissions") or {}).get("allow") or []
             except FileNotFoundError:
                 continue
@@ -895,41 +904,91 @@ def _allow_rules() -> tuple[list[str], bool]:
     return rules, readable
 
 
-def _rule_covers(rule_words: list[str], call_words: list[str]) -> bool:
-    """A rule's words and the call's agree as far as both go: the program, then its subcommand (`git push`). A rule
-    option word (`git -C * push *`) may stand where the call's subcommand does, so it counts as covering."""
-    for index, (want, got) in enumerate(zip(rule_words, call_words)):
-        if not (fnmatchcase(got, base(want) if index == 0 else want) or (index and want.startswith("-"))):
-            return False
-    return True
+# How the client matches an allow rule (code.claude.com/docs/en/permissions §Wildcard patterns, §Wrappers, §Exec
+# wrappers and `find` actions, §PowerShell; permission-modes §How the classifier evaluates actions): a `*` is any text
+# of the whole subcommand, past a fixed set of wrappers and assignments.
+_STRIPPED_WRAPPERS = frozenset(("builtin", "command", "nice", "noglob", "nohup", "stdbuf", "time", "timeout"))
+_REMOVE_ITEM_NAMES = next(row.names for row in DELETES if row.key == "remove-item")
+_FIND_ACTIONS = frozenset(("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls",
+                           "-files0-from"))
 
 
-def _skips_runtime_check(tool: str, names) -> bool:
-    """True when a `permissions.allow` rule approves a call before the runtime's consent check sees it (the client
-    resolves an allow rule first, and `rm` is no rule it drops in auto mode), or when the rules cannot be read. `names`
-    are the call's leading words (`rm`, `git push`). A rule covers the tool whole (`Bash`, `Bash(*)`), opens with a
-    wildcard, or names the program and, where the call has one, its subcommand (`Bash(rm *)`, `Bash(git push *)`)."""
+def _client_readings(words):
+    """`words` (one subcommand, as spelled) and each form left after what the client strips from its front: reserved
+    words, assignments, its wrappers with their options, and a flagless `xargs`. The client strips only assignments it
+    knows are safe and publishes no list, so every one is stripped: a doubt reads as approved."""
+    readings, at = [words], 0
+    while at < len(words):
+        word = words[at]
+        if word in _RESERVED or _ENV_ASSIGNMENT.match(word):
+            at += 1
+        elif word in _STRIPPED_WRAPPERS and words[at + 1:at + 2] != ["-v"]:
+            value_options, positionals = _WRAPPERS.get(word) or (frozenset(), 0)
+            at += 1
+            while at < len(words) and words[at].startswith("-") and words[at] != "-":
+                at += 2 if words[at] in value_options else 1
+            at += positionals
+        elif word == "xargs" and not "".join(words[at + 1:at + 2]).startswith("-"):
+            at += 1
+        else:
+            break
+        readings.append(words[at:])
+    return [reading for reading in readings if reading]
+
+
+def _rule_covers(body, words, tool: str, auto: bool, acting_find: bool) -> bool:
+    """True when the rule whose parenthesised text is `body` (None: a bare tool name) pre-approves the subcommand
+    `words`. On entering `auto` the client drops a rule that approves arbitrary code: the whole tool, one opening with
+    a wildcard, one that is a wrapper and a wildcard. No wildcard rule approves a `find` that runs, writes or
+    deletes. PowerShell matches without case, an alias as its cmdlet."""
+    body = (body or "*").replace("\\(", "(").replace("\\)", ")").strip()
+    if body.endswith(":*"):  # the client reads `:*` as a trailing ` *` before it drops or matches a rule
+        body = body[:-2] + " *"
+    if body == "*":
+        return not auto
+    if auto and (body.startswith("*") or body.endswith(" *") and body[:-2] in _STRIPPED_WRAPPERS | {"xargs"}):
+        return False
+    if acting_find and "*" in body:
+        return False
+    text, flags = " ".join(words), 0
+    if tool == "PowerShell":
+        flags = re.I
+        body, text = (" ".join(["remove-item" if head.lower() in _REMOVE_ITEM_NAMES else head, *tail])
+                      for head, *tail in (body.split(" "), text.split(" ")))
+    return rule_matches(body, text, flags)
+
+
+def _approving_rules(mode, tool: str, calls) -> list[str] | None:
+    """The `permissions.allow` rules under which the client runs every one of `calls` (each a subcommand's words as
+    spelled) before its consent check sees it, or None when one of them has no such rule: the client then checks the
+    command. Rules that cannot be read count as approving."""
     rules, readable = _allow_rules()
     if not readable:
-        return True
-    for rule in rules:
-        found = _SETTINGS_RULE.match(rule.strip())
-        if not found or found.group(1) != tool:
-            continue
-        words = [word for word in re.split(r"[\s:]+", (found.group(2) or "").strip()) if word]
-        if not words or words[0] == "*" or any(_rule_covers(words, name.split()) for name in names):
-            return True
-    return False
+        return ["a settings file the guard cannot parse"]
+    approving = []
+    for words in calls:
+        readings = _client_readings(words)
+        acting_find = any(base(reading[0]) == "find" and _FIND_ACTIONS.intersection(reading) for reading in readings)
+        for rule in rules:
+            found = _SETTINGS_RULE.match(rule.strip())
+            if found and found.group(1) == tool and any(
+                    _rule_covers(found.group(2), reading, tool, mode == "auto", acting_find) for reading in readings):
+                approving.append(rule.strip())
+                break
+        else:
+            return None
+    return list(dict.fromkeys(approving))
 
 
-def _consent_for(mode, tool: str, names) -> str:
-    """Who judges an action whose loss the floor cannot read (a delete of files no repository holds, a push that
-    rewrites a remote): "runtime" (the classifier in `auto`, the prompt in `default`), "ask" (an allow rule skips that
-    check, so this hook forces the owner's prompt), or "none" (no check runs after this hook). `names` are the call's
-    leading words, the part an allow rule matches."""
+def _consent_for(mode, tool: str, calls) -> tuple[str, list[str]]:
+    """`(who, rules)`: who judges an action whose loss the floor cannot read (a delete of files no repository holds, a
+    push that rewrites a remote): "runtime" (the classifier in `auto`, the prompt in `default`), "ask" (the allow
+    `rules` skip that check, so this hook forces the owner's prompt), or "none" (no check runs after this hook).
+    `calls` are the words of each subcommand that takes the action, as spelled."""
     if mode not in _CONSENT_MODES:
-        return "none"
-    return "ask" if _skips_runtime_check(tool, names) else "runtime"
+        return "none", []
+    rules = _approving_rules(mode, tool, calls)
+    return ("runtime", []) if rules is None else ("ask", rules)
 
 
 def check_bash_command(command: str, cwd: str | None = None, transcript_path: str | None = None,
@@ -964,14 +1023,14 @@ def _check_bash_command(command, cwd, transcript_path, mode, tool):
         kind, text = problem
         if kind != UNHELD:
             return "deny", row.message + _CITE + text
-        names = {name for each in DELETES if each.tree and each.key in found for name in each.names}
-        consent = _consent_for(mode, tool, names)
+        calls = [[word.raw for word in seg.words] for each, _depth, seg, _k in _deletes(command, cwd) if each.tree]
+        consent, rules = _consent_for(mode, tool, calls)
         if consent == "runtime":
             continue
         if consent == "ask":
             return "ask", ("Delete %s? No repository holds these files, so git cannot restore them. Your permission "
-                           "rules approve `%s` without a prompt, so this guard asks you to confirm."
-                           % (text, "`, `".join(sorted(names))))
+                           "rules approve this without a prompt (`%s`), so this guard asks you to confirm."
+                           % (text, "`, `".join(rules)))
         return "deny", (row.message + _CITE + " %s holds files no repository holds, and " % text + _NO_CHECK % _mode_name(mode)
                         + ": report the target to your dispatcher.")
     return None, ""
@@ -1810,10 +1869,10 @@ def _branch_delete(rest):
 
 def _branch_deletion_problems(names, flags, cwd, git_env=None):
     """Why `branch -D` would lose a commit: one line per unmet branch, empty when it loses none. A branch is safe
-    when it is a `scratch/<name>` session fixture, when every commit `git cherry` finds is already applied to HEAD
-    or to origin/HEAD (a squash-merged or cherry-picked branch, which `-d` refuses), or when a ref outside the
-    deleted set (a remote-tracking ref, a tag, `refs/preserve/`) holds its tip. Any other flag, a missing branch or
-    a failed git call is a problem."""
+    when it is a `scratch/<name>` session fixture, when HEAD or origin/HEAD holds every one of its commits
+    (`_delete_rule.commits_landed`: a cherry-picked or rebase-landed branch, which `-d` refuses; never read through
+    a redirected repository), or when a ref outside the deleted set (a remote-tracking ref, a tag, `refs/preserve/`)
+    holds its tip. Any other flag, a missing branch or a failed git call is a problem."""
     if not cwd or not names:
         return ["no branch is named, or the repository cannot be read"]
     problems = ["flag `%s` is not one `branch -D` is judged with" % a
@@ -1821,6 +1880,10 @@ def _branch_deletion_problems(names, flags, cwd, git_env=None):
     bases = ["HEAD"] + (["refs/remotes/origin/HEAD"]
                         if run_git(["rev-parse", "--verify", "-q", "refs/remotes/origin/HEAD"], cwd, git_env) else [])
     doomed = {"refs/heads/" + n for n in names}
+    redirected = any((git_env or {}).get(k) for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR",
+                                                      "GIT_OBJECT_DIRECTORY"))
+    top = None if redirected else run_git(["rev-parse", "--show-toplevel"], cwd, git_env)
+    root = Path((top or "").strip() or cwd)
     for name in names:
         tip = run_git(["rev-parse", "--verify", "-q", "refs/heads/" + name], cwd, git_env)
         if tip is None or not tip.strip():
@@ -1828,8 +1891,7 @@ def _branch_deletion_problems(names, flags, cwd, git_env=None):
             continue
         if name.startswith("scratch/"):
             continue
-        if any(out is not None and not any(line.startswith("+") for line in out.splitlines())
-               for out in (run_git(["cherry", base, "refs/heads/" + name], cwd, git_env) for base in bases)):
+        if not redirected and any(commits_landed(root, tip.strip(), base) for base in bases):
             continue
         holders = run_git(["for-each-ref", "--contains", tip.strip(), "--format=%(refname)"], cwd, git_env)
         if not any(ref and ref not in doomed for ref in (holders or "").splitlines()):
@@ -1955,15 +2017,19 @@ def _checkout_denial(d, ev):
 
 
 def _restore_denial(d, ev):
-    if d.bulk:
-        retry = "then name the saved files, not a directory or glob: `git restore <file> [<file>...]`."
-    elif {"W", "worktree"} & _git_opts("restore", d.flags).flags:
+    parsed = _git_opts("restore", d.flags)
+    if {"W", "worktree"} & parsed.flags:
+        head = "with `--worktree`/`-W`"
         retry = "then run it without `--worktree`/`-W` (restore's default), naming the saved files."
-    elif "-s" in d.flags:
-        retry = "then spell the source `--source=<ref>` and name the saved files."
+    elif "s" in parsed.flags or "source" in parsed.values:
+        head = "without `--staged`"
+        retry = ("then spell the source `--source=<ref>` and name the saved files." if "-s" in d.flags
+                 else "then rerun this command in its own call: the guard reads the tree before any part of a call runs.")
     else:
-        retry = "then rerun this command in its own call: the guard reads the tree before any part of a call runs."
-    return ("BLOCKED `git restore` without `--staged` (CLAUDE.core.md §Shell Discipline: an unsaved edit would be lost) — "
+        head = "as a bare restore"
+        retry = ("then name the saved files, not a directory or glob: `git restore <file> [<file>...]`." if d.bulk
+                 else "then rerun this command in its own call: the guard reads the tree before any part of a call runs.")
+    return ("BLOCKED `git restore` %s (CLAUDE.core.md §Shell Discipline: an unsaved edit would be lost) — " % head +
             "discards uncommitted worktree edits, which may be another session's; leave another session's edit "
             "to that session. To discard your own edit, " + _SAVE_FIRST + retry)
 
@@ -2144,14 +2210,16 @@ CASES = (
          "depends on. Run `git gc` without `--prune`.", unread=True),
     Case(lambda sub, rest, cwd: Discard(sub) if sub in ("filter-branch", "filter-repo") else None,
          lambda d, ev: "BLOCKED `git %s` " % d.action + _UNREAD_LOSS + "rewrites every commit in place, invalidating "
-         "all existing clones and hashes.", unread=True),
+         "all existing clones and hashes. Make the change as a new commit.", unread=True),
 )
 
 
-def verdict(args, cwd=None, git_env=None, transcript_path=None, mode=None, tool="Bash"):
+def verdict(args, cwd=None, git_env=None, transcript_path=None, mode=None, tool="Bash", spelled=(), judged=None):
     """A block message for one git invocation, or None; an `Ask` where the owner's prompt must answer. `cwd` is the
     repo the call targets; without it a checkout/restore discard is judged unsafe. `mode` and `tool` are the payload's:
-    a discard whose loss the floor cannot read passes where the runtime judges consent (`_consent_for`)."""
+    a discard whose loss the floor cannot read passes where the runtime judges consent (`_consent_for`). `spelled` is
+    the words of the subcommand the client runs, as written: what an allow rule matches. `judged` answers whether the
+    floor judges this call: False only for a throwaway probe repository, where a discard passes."""
     if not args:
         return None
     sub, rest = args[0], tuple(args[1:])
@@ -2159,18 +2227,21 @@ def verdict(args, cwd=None, git_env=None, transcript_path=None, mode=None, tool=
         d = case.parse(sub, rest, cwd)
         if d is None:
             continue
+        if judged is not None and not judged():
+            return None
         ev = case.facts(d, cwd, git_env, transcript_path) if case.facts else Evidence()
         if case.passes and case.passes(ev):
             return None
         text = case.denial if isinstance(case.denial, str) else case.denial(d, ev)
         if not case.unread:
             return text
-        consent = _consent_for(mode, tool, ("git " + sub,))
+        consent, rules = _consent_for(mode, tool, [list(spelled) or ["git", sub, *rest]])
         if consent == "runtime":
             return None
         if consent == "ask":
             return Ask("Run `git %s` (%s)? The floor cannot read what this loses, and your permission rules approve "
-                       "`git %s` without a prompt, so this guard asks you to confirm." % (sub, d.action, sub))
+                       "it without a prompt (`%s`), so this guard asks you to confirm."
+                       % (sub, d.action, "`, `".join(rules)))
         return text + " If the owner asked for this, %s: report the call to your dispatcher." % (
             _NO_CHECK % _mode_name(mode))
     return None
@@ -2719,20 +2790,11 @@ def _push_plan(rest, root, git_env, push_range):
     a delete),
     and `([], wide)` for one `push.default=nothing` leaves with no refspec. The one push parse: the outgoing range,
     the close it is read against, the same-call ref check and the acted-ref reader all read these records."""
-    if "--dry-run" in rest or "-n" in rest or "--delete" in rest or "-d" in rest:
+    parsed = _git_opts("push", rest)
+    # A long name counts only spelled in full: a prefix read as a dry run or a delete would skip the close.
+    if parsed.flags & {"n", "d"} or parsed.exact & {"dry-run", "delete"}:
         return None
-    operands, remote, option = [], None, None
-    for arg in rest:
-        if option:
-            if option == "--repo":
-                remote = arg
-            option = None
-        elif arg in ("--repo", "--receive-pack", "--exec", "--push-option", "-o"):
-            option = arg
-        elif arg.startswith("--repo="):
-            remote = arg.partition("=")[2]
-        elif not arg.startswith("-"):
-            operands.append(arg)
+    operands, remote = list(parsed.operands), (parsed.values.get("repo") or [None])[-1]
     branch = (run_git(["branch", "--show-current"], root, git_env) or "").strip()
 
     def config(key):
@@ -2896,12 +2958,35 @@ def _names_git(command, cwd=None):
                for segment in segments for word in _readings(segment, values))
 
 
+def _probe_repository(target):
+    """True when the repository holding `target` sits strictly under the OS temp dir and is neither this project nor
+    a worktree registered to it: the throwaway class `_is_regenerable_or_scratch` already lets go (D-TT). No
+    repository found, or one outside the temp dir, reads False, so the floor judges it."""
+    top = nearest_checkout(target)
+    if top is None:
+        return False
+    try:
+        repo, temp = _norm(top), _norm(tempfile.gettempdir())
+    except OSError:
+        return False
+    return _strictly_under(repo, temp) and not any(
+        repo == held or _strictly_under(held, repo) or _strictly_under(repo, held)
+        for held in [_norm(_project_root())] + _registered_worktrees())
+
+
 def git_verdict(command, cwd, transcript_path=None, session_id=None, mode=None, tool="Bash"):
     """The first git loss in `command`, or None; an `Ask` when only the owner's prompt is missing and no call in the
     command denies. A call inside a shell launcher body (`bash -c`, `eval`, ...) borrows no worktree ownership; its
     resolved repository facts still count."""
     if not _names_git(command, cwd):
         return None
+    session_start = cwd or _project_root()
+
+    def judges_discards(target):
+        """True when the floor's discard checks apply to `target`: everything but a throwaway probe repository
+        (`_probe_repository`). A repository outside this checkout elsewhere on disk holds another session's work."""
+        return in_checkout(target, session_start) or not _probe_repository(target)
+
     cwd = cwd or "."
     born = set()  # repos this same command creates with `git init`
     initialized = set()  # existing repos outside this project the command runs `git init` on
@@ -2914,7 +2999,7 @@ def git_verdict(command, cwd, transcript_path=None, session_id=None, mode=None, 
         launched = call.body_path is None or len(call.body_path) > 0
         owner_transcript = None if launched else transcript_path
         if target is None:
-            message = verdict(args, None, git_env, None, mode, tool)
+            message = verdict(args, None, git_env, None, mode, tool, call.spelled)
             if isinstance(message, Ask):
                 asking, message = asking or message, None
             if not message and _unproved_publish(args) and not _keeps_local_changes(call.sub, call.rest):
@@ -2935,7 +3020,8 @@ def git_verdict(command, cwd, transcript_path=None, session_id=None, mode=None, 
                 initialized.add(init[1])
             continue
         # One resolved view for every verdict, never the raw text for some subcommands and readings for others (F1).
-        message = verdict(read, target, git_env, owner_transcript, mode, tool)
+        message = verdict(read, target, git_env, owner_transcript, mode, tool, call.spelled,
+                          judged=lambda: judges_discards(target))
         if isinstance(message, Ask):
             asking, message = asking or message, None
         if not message and args[0] == "push" and key not in born:

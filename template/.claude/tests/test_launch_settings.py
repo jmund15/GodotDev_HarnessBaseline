@@ -42,7 +42,7 @@ class SettingsProof(unittest.TestCase):
         # Sourcing sets SC_WORKDIR to the cwd; a linked-worktree cwd would add the launcher's workdir guard.
         return subprocess.run([git_bash(), "-c", 'source "$1"; SC_ROOT="$6"; SC_WORKDIR=""; export BENCH_ARM="$5" BENCH_RULER_SCOPE="$5"; SC_SHAPE="$2" SC_PROMPT_FILE="$3" sc_settings_with_bench_guard "$4"',
                                "_", lib.as_posix(), shape, prompt, json.dumps(base), armed, root.as_posix()],
-                              env=env, capture_output=True, text=True), base
+                              env=env, capture_output=True, text=True, cwd=str(root)), base
 
     def test_project_rows_and_absent_plugin(self):
         with tempfile.TemporaryDirectory(prefix="sidecar_adaptation_") as tmp:
@@ -69,7 +69,7 @@ class SettingsProof(unittest.TestCase):
             self.assertEqual(result["model"], "planted")
             command = groups[1]["hooks"][0]["command"]
             ran = subprocess.run([git_bash(), "-c", command], capture_output=True, text=True)
-            self.assertEqual((ran.returncode, ran.stdout), (0, Path("a brief's path").resolve().as_posix()))
+            self.assertEqual((ran.returncode, ran.stdout), (0, (root / "a brief's path").resolve().as_posix()))
             plugin_root = subprocess.run([git_bash(), "-c", groups[2]["hooks"][0]["command"]], capture_output=True, text=True)
             self.assertEqual(Path(plugin_root.stdout).resolve(), root.parent.resolve())
             # A plugin's own value reaches its row through the environment, so the pure module names no plugin.
@@ -230,6 +230,37 @@ class ChildGuardsProof(unittest.TestCase):
             (Path(tmp) / ".claude").mkdir()
             (Path(tmp) / ".claude/settings.json").write_text("{}", encoding="utf-8")
             self.assertEqual(len(self.floor_rows(self.merge(Path(tmp)))), 1)
+
+
+class AmendRegistrationProof(unittest.TestCase):
+    """An author child runs the amendment hook once per event: the client dedupes only identical command strings, so a
+    launcher row beside the checkout's own doubles the process per tool call."""
+    ROW = {"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/amend_delivery.py"'}
+
+    def launcher_events(self, checkout):
+        """The events the launcher's root registers the hook on, for an author child of `checkout` (a settings dict)."""
+        with tempfile.TemporaryDirectory(prefix="sidecar_amend_") as tmp:
+            (Path(tmp) / ".claude").mkdir()
+            (Path(tmp) / ".claude/settings.json").write_text(json.dumps(checkout), encoding="utf-8")
+            proc = subprocess.run([sys.executable, str(CLAUDE / "scripts/lib/launch_settings.py"), "", str(CLAUDE),
+                                   "author", str(Path(tmp) / "brief.md"), tmp, "", "", "", ""], capture_output=True, text=True, cwd=tmp)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            merged = json.loads(proc.stdout.strip() or "{}")
+            return [event for event in ("PreToolUse", "Stop") for row in merged.get("hooks", {}).get(event, [])
+                    for hook in row["hooks"] if "amend_delivery.py" in hook["command"]]
+
+    def registers(self, timeout):
+        row = {"hooks": [dict(self.ROW, timeout=timeout)]}
+        return {"hooks": {"PreToolUse": [dict(row, matcher="*")], "Stop": [row]}}
+
+    def test_a_checkout_that_registers_the_hook_gets_no_second_copy(self):
+        self.assertEqual(self.launcher_events(self.registers(600)), [])
+
+    def test_a_checkout_without_it_gets_it_from_the_launcher_root(self):
+        self.assertEqual(self.launcher_events({}), ["PreToolUse", "Stop"])
+
+    def test_a_checkout_with_a_shorter_bound_still_gets_the_launcher_row(self):
+        self.assertEqual(self.launcher_events(self.registers(10)), ["PreToolUse", "Stop"])
 
 
 if __name__ == "__main__":

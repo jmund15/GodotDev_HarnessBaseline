@@ -1,16 +1,17 @@
 # Work triage
 
-Triage every piece of work before choosing its path. Triage records the observable fields below, and the rows under
-§What each element weighs say what each one costs. The sizing decides process depth (`drive_spine.md` §Sizing): a
-command keeps its mandate catalog (what each lens checks), and this file says what each element and conditional
-mandate weighs.
+Triage every piece of work before choosing its path: read it by the fields below, and the rows under §What each
+element weighs say what each one costs. The sizing is your judgment, stated in the first report (`drive_spine.md`
+§Sizing), and it decides process depth: a command keeps its mandate catalog (what each lens checks), and this file
+says what each element and conditional mandate weighs. No table admits or refuses a stage, because a computed
+pipeline runs a full process on a one-line fix and a thin one on a small change that reaches far.
 
 ## Fields
 
-Reach and oracle are computed from paths through the sensitivity tags: the planned paths at triage, and the staged
-diff at commit. Reach takes the highest value any tag sets; oracle holds every value set, and each value admits its own
-rows. A changed file in `load_census.py`'s standing census, including its `@` imports, derives standing reach.
-The agent may raise reach and add oracle values, never lower or remove them. The other fields are judged.
+`triage.py lookup` derives reach and oracle from paths through the sensitivity tags. Reach takes the highest value
+any tag sets; oracle holds every value set. A changed file in `load_census.py`'s standing census, including its `@`
+imports, derives standing reach. The derived values are facts printed beside the sizing, and a sizing below one says
+why. The other fields are judged.
 
 | Field | Values | Litmus |
 |---|---|---|
@@ -20,7 +21,7 @@ The agent may raise reach and add oracle values, never lower or remove them. The
 | Design | settled · open | settled: an approved design doc or plan (the owner's approval of a concrete design in the conversation counts), a known root cause, or one pattern the codebase already uses for this. Design stays open while any owner fork on it is open |
 | Grounding | verified · assumed | assumed: a load-bearing fact the plan relies on was not verified first-party this session. A rich brief carries a fact only after it is verified |
 | Oracle | gate · new-test · runtime · owner | runtime: only an engine boot, live launch, client run or integration run can show it. owner: feel, taste or look |
-| Size | one-context · milestones · parts | Decides decomposition, the plan file and the record. It bounds the fast path and never sets depth by itself. parts: some milestone cannot be planned concretely until earlier work lands, because its plan needs an outcome (a playtest, a measurement, a landed contract), or the whole cannot be planned and reviewed as one plan. Otherwise milestones, or one-context when one sitting carries it. Decide size at triage after grounding, or as the architect pass's output after the simpler-path question; a later stage changes it only through §Re-triage, as `drive_spine.md` H2's promotion does |
+| Size | one-context · milestones · parts | Decides decomposition, the plan file and the record. It bounds the fast path and never sets depth by itself. parts: some milestone cannot be planned concretely until earlier work lands, because its plan needs an outcome (a playtest, a measurement, a landed contract), or the whole cannot be planned and reviewed as one plan. Otherwise milestones, or one-context when one sitting carries it. Decide size after grounding, or as the architect pass's output after the simpler-path question; a later stage changes it through §Re-triage, as `drive_spine.md` H2's promotion does |
 
 Size counts plan files. A Part is one plan, with one plan check, one approval and one drive; a roadmap orders two or
 more Parts. A milestone is a checkpoint inside one plan where the drive reports. A slice is one test-first change
@@ -56,27 +57,17 @@ The registry is the `sensitivity_tags` key of the project's adaptation file, whi
 `python3 .claude/tools/triage.py lookup <paths>` prints what planned paths set, with each conditional tag listed as
 "applies if". `triage.py check-registry` exits 1 on an invalid entry, and an invalid entry never matches.
 
-## Recording the triage
+## Stating the sizing
 
-Record the triage with `python3 .claude/tools/task_record.py triage <task_id> --reach R --reversibility V --design D
---grounding G --oracle O[+O] --size S --paths P... [--kind decision|mechanical] [--outward TEXT...]`.
-`triage.py sentences (--staged | --rev R)` shows the diff's added and removed doctrine sentences before the kind call.
-- It runs the tag lookup over `--paths` and stores the derived block with the fields.
-- It refuses a recorded reach below the derived reach, or an oracle set missing a value a tag sets.
-- `--outward` lists the planned outward actions (a PR body or comment edit, a vault write), which set reversibility by
-  §Reversibility.
-- `task_record.py block` prints the recorded `triage:` line.
+State the sizing in the first report (`drive_spine.md` §Sizing), with `python3 .claude/tools/triage.py lookup
+<planned paths>` printed beside it; under `/overnight` it goes into the overnight record. The task record holds no
+sizing, so a later stage or the close review reads it from that report. Name the planned outward actions (a PR body
+or comment edit, a vault write) there, since they set reversibility by §Reversibility. `triage.py sentences
+(--staged | --rev R)` shows a diff's added and removed doctrine sentences before you judge its kind. On the fast path
+the reply that starts the work states the sizing in one line.
 
-On the fast path the commit trailer is the record. Put one `Triage:` line in the `-F` scratch message using
-`triage.py --help`'s grammar; reversibility and kind are optional and validated when supplied.
-`Triage: reach=local design=settled grounding=verified oracle=gate+new-test size=one-context kind=decision`.
-The last `Triage:` line counts. Declare local, shared or external reach; standing is computed.
-
-A command that sizes work reads the recorded fields and collects only the facts the record lacks.
-
-A session triage reaches a commit's `Triage:` trailer only when the commit message writes it: `hooks/triage_commit_check.py` would append it but is unwired, and no commit check prints anything. The candidate review re-derives the path-derivable fields of the commits it covers (`triage.py rederive`) and flags any
-recorded value below the derived one. Read the condition rows from `task_record.py check <task_id>` and flag any
-condition that fails to resolve or that a delegate recorded. Interpret decision rows under
+The close review judges whether the process fit the work. Read the condition rows from `task_record.py check
+<task_id>` and flag any condition that fails to resolve or that a delegate recorded. Interpret decision rows under
 [Task decisions](../../reference/evidence_contract.md#task-decisions).
 
 ## Admission
@@ -100,13 +91,13 @@ Each element's depth is the sizing's call (`drive_spine.md` §Sizing), except a 
 | Harness guard change | the matched set or verdict changes; RED-first scope and runtime probes follow `rules/harness_tooling.md` §Every guard has a re-runnable proof | `rules/harness_tooling.md` |
 | Integration verification | oracle = runtime, or reach = external | `drive_spine.md` §Stages Verify |
 | Objective pre-screen | oracle = owner, before each owner-acceptance step | the project's agent playtest command |
-| Candidate review | read rigor through §Conditions Rigor, reach, change kind, size and gate result through §Candidate width; run only when width is not `none`, once the unit is stable at drive close or `/session_end` Phase 1. Skip mandates the review ledger covers | `/session_audit`, from `drive_close.md` §Close and `/session_end` Phase 1 |
-| Harness-quality review seat | `decision` only; read rigor through §Conditions Rigor. At `light`, only standing reach; at `normal`, standing reach and, for size ≥ milestones, reach ≥ shared; at `thorough`, every decision. Never for `mechanical` | `/session_audit` |
+| Candidate review | the unit is stable at drive close or `/session_end` Phase 1 and changed something; its width is the sizing's call, weighed through §Candidate width against the rigor (§Conditions Rigor). Skip mandates the review ledger covers | `/session_audit`, from `drive_close.md` §Close and `/session_end` Phase 1 |
+| Harness-quality review seat | a `decision` change to harness text, weighed against how far it reaches (standing text reaches every session) and the rigor (§Conditions Rigor); a `mechanical` change carries no decision to judge | `/session_audit` |
 | Later round after a fold | a revision that meets `later_rounds.md`'s blast-radius criterion | `orchestration` §2 *Later rounds* |
 | Premises block | the change rests on a claim (a cause, count or ruling); verified by `verify_claims.py` when a reviewer or command runs it (floor) | `reference/evidence_contract.md` §Load-bearing premises |
 | Instruction-quality load and focused audit | a `decision` edit to a rule, guard or model-facing string (floor) | `instruction_quality` §5 |
 | Owner acceptance | oracle = owner | the owner's playtest or review |
-| Owner approval | the action is of the none class, whether or not the triage record names reversibility (floor) | §Reversibility |
+| Owner approval | the action is of the none class, whether or not the sizing names reversibility (floor) | §Reversibility |
 
 A plan file exists because conversation context dies at compaction. A plan the Plan file row does not admit stays in
 the conversation, and fast-path work needs none.
@@ -121,7 +112,7 @@ Settled, mechanical or cheaply reversible work goes straight to execution. An ad
 
 ### Candidate width
 
-`triage.admits("candidate-lenses", ...)` returns the width. Admission is policy: a scope of harness paths (`.claude/**`, `CLAUDE.md`, `MEMORY.md`) none of which runs gets `none` below thorough, since prose and tool-written ledgers have no code subject; a changed script, proof, hook, settings file or data a tool reads (`_claude_scope.is_executable_harness_path`) or any production path keeps the sizing below, and the review ledger owes the same scope no candidate pair. A mechanical change under a green gate whose size is one-context or reach is local gets `none`, no candidate review, below thorough; gate unknown counts as not green. Thorough gets `all`, the command's full roster with its conditional mandates admitted below. Every other change gets `sized`: it carries `sa-architecture-sweep` (plan conformance and executor design), and the session adds each of `sa-design-semantics`, `sa-robustness-performance` and `sa-intuitiveness-testability` whose risk the change carries, against the rigor bar in `orchestration` reference `review_width.md`'s size rule, and reports the lenses and why.
+The width is the session's call, stated with one reason per lens. Weigh what the change can break and what already showed it works. The code lenses (`sa-design-semantics`, `sa-robustness-performance`, `sa-intuitiveness-testability`) have no subject in harness prose or tool-written ledgers, so a scope of harness paths none of which runs carries none of them below thorough, and the review ledger owes that scope no code pair. A changed script, proof, hook, settings file or data a tool reads (`_claude_scope.is_executable_harness_path`) and any production path is code. Add each code lens whose risk the change carries, against the rigor bar in `orchestration` reference `review_width.md`'s size rule; a mechanical change a fresh gate verified may carry none of them below thorough, and a gate whose result you have not checked verified nothing. Thorough runs the command's full roster with its conditional mandates admitted below. `sa-architecture-sweep` (plan conformance, executor design and, at `/session_end`, the session against the owner's words) runs at every review that runs.
 
 ### Mandate admission
 
@@ -135,8 +126,8 @@ table holds when each conditional one runs.
 | `/architecture_brainstorm_redteam` | `rt-vision` | the design is user-, player- or designer-facing (mechanics, feel, content, UI, authoring surfaces), or a task requirement names a quality the design's users must get |
 | `/idea_brainstorm_fanout` | the fan-out Diverge | design = open, and the cluster's design axis has orthogonal sub-shapes a single pass under-populates |
 | `/research` | Shape B | the question rests on an external fact with grounding = assumed and reach ≥ shared or design = open; the fact is version-contested, or first-party and community sources are expected to disagree; or a Shape A answer came back unclear or contested, which is a re-triage |
-| `/session_audit` | `sa-architecture-sweep` | at drive close, whenever §Candidate width admits review (`sized` or `all`); otherwise design = open, reach ≥ shared, a new authored surface, or the invoking step names it, subject to the Candidate review row |
-| `/session_audit` | `sa-harness-quality` | the change adds or changes a decision in standing or shared harness text, or rigor through §Conditions Rigor is thorough; apply the Harness-quality review seat row's kind, size, reach and light-run limits |
+| `/session_audit` | `sa-architecture-sweep` | at drive close and `/session_end`, whenever the candidate review runs; otherwise design = open, reach ≥ shared, a new authored surface, or the invoking step names it, subject to the Candidate review row |
+| `/session_audit` | `sa-harness-quality` | the change adds or changes a decision in standing or shared harness text, or rigor through §Conditions Rigor is thorough; apply the Harness-quality review seat row's kind, reach and rigor weighing |
 | `/session_audit` | `sa-cross-unit` | at `/session_end`, the session landed work no single review saw together: `review_ledger.py whole-scope` returns `wholeScope: false` for the session's files |
 | `/pr_ready` | the parity and API lenses | the change holds code or authored data; a meta-only change holds no input for them |
 | `/session_audit` and the review commands | the code-quality and test-quality checklists | an admitted review changes code or tests those checklist items check; load only the applicable sections |
@@ -166,12 +157,12 @@ Triage the item's other fields from its own facts.
 ## Paths are outputs
 
 The fast path is local, clean, settled, verified, one context, with a gate or new-test oracle: failing test, fix,
-gate, commit with its trailer, in session. The standard, designed and Parts paths follow from the sizing.
+gate, commit, in session. The standard, designed and Parts paths follow from the sizing.
 Each milestone of a plan is triaged again, and the drive reports to the owner at each milestone boundary, not per task, and continues.
 
 ## Re-triage
 
-Re-triage when a fact changes, with `task_record.py triage --reason`:
+Re-triage when a fact changes: the next report states the new sizing and the fact that moved it.
 - a premise fails verification;
 - the diff leaves the declared scope or touches a tagged path;
 - an owner design decision changes a field, such as a fork answered toward external reach;

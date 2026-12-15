@@ -809,7 +809,8 @@ def test_an_advisory_on_an_allow_is_not_a_changed_row():
 
 def test_the_judge_row_names_the_call_and_omits_the_session_by_default():
     call = floor_replay.Call("echo hi", "/repo", "/t.jsonl", "s1")
-    assert json.loads(floor_replay._judge_row(call, False)) == {"command": "echo hi", "cwd": "/repo"}
+    assert json.loads(floor_replay._judge_row(call, False)) == {"command": "echo hi", "cwd": "/repo",
+                                                                "permission_mode": "auto"}
     row = json.loads(floor_replay._judge_row(call, True))
     assert (row["transcript_path"], row["session_id"]) == ("/t.jsonl", "s1")
     assert "index" not in row
@@ -1241,3 +1242,69 @@ def test_git_read_targeting_another_worktree_reads_that_worktrees_index_and_repo
     report = floor_replay.replay_report(calls, old, new, floor_replay.normalised_facts(repo, fixture=fixture))
     assert "calls reading a live index: 2" in report, report
     assert "calls reading the run-start index: 1" in report, report
+
+
+def planted_mode_tree(root, verdicts):
+    """A `.claude`-shaped directory whose `pre_bash_dispatch.decide` answers by the payload's `permission_mode`:
+    `verdicts[mode]` is the kind a call gets in that mode (a payload with no mode takes `none`)."""
+    hooks = root / "hooks"
+    hooks.mkdir(parents=True)
+    add_git_run(hooks)
+    (hooks / "pre_bash_dispatch.py").write_text(
+        "VERDICTS = %r\n"
+        "def decide(payload):\n"
+        "    kind = VERDICTS.get(payload.get('permission_mode') or 'none', 'allow')\n"
+        "    if kind == 'allow':\n"
+        "        return {}\n"
+        "    return {'hookSpecificOutput': {'permissionDecision': kind, 'permissionDecisionReason': 'in ' + str(payload.get('permission_mode'))}}\n"
+        % verdicts, encoding="utf-8")
+    return root
+
+
+def mode_row(mode):
+    return {"type": "user", "permissionMode": mode, "message": {"role": "user", "content": "a prompt"}}
+
+
+def test_extract_reads_each_calls_recorded_mode_from_its_own_transcript(tmp_path):
+    """A transcript's `permissionMode` rows set the mode of the calls after them (a later row changes it), and none
+    recorded yet leaves the call with no mode: another transcript's mode never reaches it."""
+    store = tmp_path / "store"
+    store.mkdir()
+    first = [row("echo before", "/repo"), mode_row("default"), row("echo default", "/repo"), mode_row("plan"),
+             row("echo plan", "/repo")]
+    (store / "a.jsonl").write_text("".join(json.dumps(one) + "\n" for one in first), encoding="utf-8")
+    (store / "b.jsonl").write_text(json.dumps(row("echo other", "/repo")) + "\n", encoding="utf-8")
+    modes = {call.command: call.mode for call in floor_replay.extract([store]).calls}
+    assert modes == {"echo before": None, "echo default": "default", "echo plan": "plan", "echo other": None}
+
+
+def test_the_same_command_in_two_modes_is_two_calls(tmp_path):
+    store = tmp_path / "store"
+    store.mkdir()
+    rows = [row("rm -rf x", "/repo"), mode_row("default"), row("rm -rf x", "/repo")]
+    (store / "a.jsonl").write_text("".join(json.dumps(one) + "\n" for one in rows), encoding="utf-8")
+    assert [call.mode for call in floor_replay.extract([store]).calls] == [None, "default"]
+
+
+def test_each_call_is_judged_in_the_mode_it_ran_in_and_in_auto_when_none_is_recorded(tmp_path):
+    """The verdict depends on the mode (the floor's consent route does), so a replay that sent no mode judged every
+    call on the no-mode branch and never showed what `auto` decides."""
+    before = planted_mode_tree(tmp_path / "before", {"auto": "ask", "default": "deny"})
+    after = planted_mode_tree(tmp_path / "after", {"auto": "deny", "default": "deny"})
+    calls = [floor_replay.Call("rm -rf x", "/repo", None, None, "default"), floor_replay.Call("rm -rf y", "/repo", None, None)]
+    old, new = floor_replay.judge_trees([before, after], calls)
+    assert [(result.kind, result.reason) for result in old] == [("deny", "in default"), ("ask", "in auto")]
+    assert [(result.kind, result.reason) for result in new] == [("deny", "in default"), ("deny", "in auto")]
+    assert [row["call"].command for row in floor_replay.changed_rows(calls, old, new)] == ["rm -rf y"]
+
+
+def test_the_report_header_states_the_modes_judged_and_the_allow_rules_no_judge_reads(tmp_path):
+    tree = planted_mode_tree(tmp_path / "tree", {})
+    calls = [floor_replay.Call("a", "/repo", None, None, "default"), floor_replay.Call("b", "/repo", None, None),
+             floor_replay.Call("c", "/repo", None, None, "auto")]
+    results = floor_replay.judge_tree(tree, calls)
+    report = floor_replay.replay_report(calls, results, results, [])
+    assert "permission_mode: recorded for 2 of 3 calls (auto 1, default 1); the other 1 judge in auto" in report
+    assert "coverage: allow rules in the user's settings" in report and "are not read by either judge" in report
+    header = report.split("\ncalls ", 1)[0]
+    assert "coverage: launcher-side gates" in header and "are not replayed" in header

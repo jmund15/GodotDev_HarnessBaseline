@@ -23,6 +23,9 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# The hook resolves the skill and ladder paths from CLAUDE_PROJECT_DIR. The proof plants the checkout it tests, so the
+# caller's value (unset, or another checkout's) never changes which text a case reads.
+os.environ["CLAUDE_PROJECT_DIR"] = os.path.abspath(os.path.join(HERE, "..", ".."))
 HOOKS = os.path.join(HERE, "..", "hooks")
 MOD = os.path.join(HOOKS, "session_model_rails.py")
 sys.path.insert(0, HOOKS)

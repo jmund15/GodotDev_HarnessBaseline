@@ -26,7 +26,7 @@ The other five keys are required; the last `Triage:` line of a message counts:
     grounding      verified | assumed
     oracle         one or more of gate | new-test | runtime | owner, joined by +, or none
     size           one-context | milestones | parts   (retired multi-part and programme still parse)
-    kind           decision | mechanical (optional; current() defaults to decision)
+    kind           decision | mechanical (optional)
 
 Standing reach is derived from load_census's standing files and imports, never declared.
 `sentences (--staged | --rev R)` prints changed doctrine sentences using sentence_diff.
@@ -34,7 +34,8 @@ Standing reach is derived from load_census's standing files and imports, never d
 Callers read one shape: `derive(changes, tags)` over `planned_changes`, `changes_from_index` or
 `changes_from_commit`; `raises(fields, result)` compares reach and oracle, the path-derivable fields.
 `domain_keys(paths, claude_dir)` is the tag-name domain an escape row and a review yield row key on.
-Triage may raise reach and add oracle values, never lower or remove them.
+The tool prints facts and admits nothing: a drive states its sizing by judgment beside what `lookup` derives
+(`drive_spine.md` §Sizing), and a sizing below a derived value says why.
 """
 from __future__ import annotations
 
@@ -44,7 +45,7 @@ from pathlib import Path
 import os
 import re
 import sys
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _HOOKS = os.path.normpath(os.path.join(HERE, "..", "hooks"))
@@ -55,7 +56,6 @@ import _git_commit  # noqa: E402
 import cli_usage  # noqa: E402
 import _hook_state  # noqa: E402
 from _checkout_root import harness_root  # noqa: E402
-from _claude_scope import is_prose_harness_scope  # noqa: E402
 
 FIELDS = {
     "reach": ("local", "shared", "external"),
@@ -154,23 +154,6 @@ class Result:
     invalid: list
 
 
-@dataclass
-class Fields:
-    reach: str = "local"
-    oracle: frozenset = frozenset()
-    kind: str = "decision"
-    size: str = "one-context"
-    paths: tuple = ()
-
-
-@dataclass
-class Admission:
-    admitted: bool
-    width: str | None
-    reason: str
-
-
-CHECKS = ("harness-quality-seat", "candidate-lenses", "premises", "iq-audit")
 RIGORS = ("light", "normal", "thorough")
 MODES = ("fix-now", "attended", "unattended")
 
@@ -200,8 +183,7 @@ def rigor(task_id: str | None = None, root: Path | None = None, session_id: str 
         if level not in RIGORS:
             raise ValueError("unknown rigor %r" % level)
         return level
-    paths = ((record.get("triage") or {}).get("paths")
-             or (record.get("scope") or {}).get("files") or [])
+    paths = (record.get("scope") or {}).get("files") or []
     defaults = adaptation.get(root / ".claude", "rigor_defaults")
     if not paths:
         output = _git_commit.run_git(["status", "--porcelain=v1", "-z", "--untracked-files=all"], str(root))
@@ -261,49 +243,6 @@ def mode(task_id: str | None = None, root: Path | None = None, session_id: str |
         return "unattended" if overnight_ask_guard.armed(str(root), session) else "attended"
     except ValueError:
         return "attended"
-
-
-def admits(check: str, fields: Fields, rigor: str, *, gate_green: bool | None = None,
-           task_id: str | None = None) -> Admission:
-    """Scaled admission, owned by `execution_depth.md` §What each element weighs. Invalid inputs are errors."""
-    for name, value, allowed in (("check", check, CHECKS), ("rigor", rigor, RIGORS),
-                                 ("reach", fields.reach, REACH_ORDER),
-                                 ("kind", fields.kind, OPTIONAL_FIELDS["kind"]),
-                                 ("size", fields.size, FIELDS["size"])):
-        if value not in allowed:
-            raise ValueError("unknown %s %r" % (name, value))
-    if gate_green is not None and not isinstance(gate_green, bool):
-        raise ValueError("gate_green must be True, False or None")
-    decision = fields.kind == "decision"
-    small = fields.size == "one-context"
-    if check == "harness-quality-seat":
-        admitted = decision and (rigor == "thorough" or fields.reach == "standing"
-                                 or (not small and rigor == "normal" and REACH_RANK[fields.reach] >= REACH_RANK["shared"]))
-        adm = Admission(admitted, None, "decision at the size/rigor reach threshold" if admitted
-                        else "mechanical or below the size/rigor reach threshold")
-    elif check == "candidate-lenses":
-        if rigor != "thorough" and is_prose_harness_scope(fields.paths):
-            width, reason = "none", "harness prose and data have no code subject below thorough"
-        elif rigor == "thorough":
-            width, reason = "all", "thorough runs the full candidate roster"
-        elif not decision and gate_green is True and (small or fields.reach == "local"):
-            width, reason = "none", "mechanical change under a green gate"
-        else:
-            width, reason = "sized", "the session sizes the lenses from the change against the %s bar" % rigor
-        adm = Admission(width != "none", width, reason)
-    elif check == "premises":
-        from harness_edit_skill_reminder import is_doctrine_path
-        admitted = decision and any(is_doctrine_path(path) for path in fields.paths)
-        adm = Admission(admitted, None, "decision doctrine path; claims determine the block contents" if admitted
-                        else "mechanical or no doctrine path")
-    else:
-        adm = Admission(decision, None, "decision edit" if decision else "mechanical edit")
-    if task_id is not None:
-        import task_record
-        task_record.record_admission(task_id, {"check": check, "admitted": adm.admitted, "width": adm.width,
-                                               "rigor": rigor, "reach": fields.reach, "kind": fields.kind,
-                                               "size": fields.size})
-    return adm
 
 
 @dataclass
@@ -826,54 +765,6 @@ def rederive(repo, rev_range, tags):
     return flagged
 
 
-def current(root: Path, *, rev: str | None = None, staged: bool = False,
-            task_id: str | None = None) -> Fields:
-    """Trailer, then task triage, then derived fields. The diff can only raise reach and oracle."""
-    import task_record
-    root = Path(root).resolve()
-    recorded = None
-    if rev:
-        sha = _git_commit.run_git(["rev-parse", "--verify", rev + "^{commit}"], str(root))
-        if not sha:
-            raise OSError("cannot resolve commit %s" % rev)
-        sha = sha.strip()
-        message = _git_commit.run_git(["log", "-1", "--format=%B", sha], str(root))
-        if message is None:
-            raise OSError("cannot read commit %s" % sha)
-        recorded, error = parse_trailer(message)
-        if error:
-            raise ValueError("Triage: " + error)
-        if recorded is None:
-            recorded = _task_triage(root, sha)
-        changes = changes_from_commit(str(root), sha)
-    elif staged:
-        paths, error = _git_commit.staged_paths([], str(root))
-        if paths is None:
-            raise OSError("cannot read index: %s" % error)
-        changes = changes_from_index(str(root), paths, {}, [])
-    else:
-        changes = []
-    if recorded is None and (task_id or not rev):
-        directory = Path(task_record.record_dir(root))
-        if task_id:
-            record = task_record._hook_state.read_json_salvage(str(directory / (task_id + ".json")))
-        else:
-            session = os.environ.get("CLAUDE_CODE_SESSION_ID")
-            records = [task_record._hook_state.read_json_salvage(str(p)) for p in directory.glob("*.json")]
-            records = [r for r in records if session and task_record._session_key(r.get("session_id"))
-                       == task_record._session_key(session) and r.get("triage")]
-            record = max(records, key=lambda r: r.get("updated") or "", default={})
-        recorded = (record.get("triage") or {}).get("fields")
-        if not rev and not staged:
-            changes = planned_changes((record.get("triage") or {}).get("paths") or [])
-    res = derive(changes, load_tags(root / ".claude"), root=root)
-    recorded = recorded or {}
-    reach = max((recorded.get("reach", "local"), res.reach), key=REACH_RANK.__getitem__)
-    return Fields(reach, frozenset(recorded.get("oracle") or ()) | res.oracle,
-                  recorded.get("kind", "decision"), recorded.get("size", "milestones"),
-                  tuple(c.path for c in changes))
-
-
 def sentences(root: Path, *, rev: str | None = None, staged: bool = False) -> list:
     """Added and removed doctrine sentences, using the shared sentence_diff."""
     import sentence_diff
@@ -1029,14 +920,6 @@ def main(argv=None):
     source.add_argument("--staged", action="store_true")
     source.add_argument("--rev")
     p.add_argument("--repo", default=None, help="default: the harness root the cwd lies in")
-    p = sub.add_parser("admits", help="compute a scaled check's admission")
-    p.add_argument("check", choices=CHECKS)
-    source = p.add_mutually_exclusive_group(required=True)
-    source.add_argument("--staged", action="store_true")
-    source.add_argument("--rev")
-    source.add_argument("--task")
-    p.add_argument("--json", action="store_true")
-    p.add_argument("--gate-green", action=argparse.BooleanOptionalAction, default=None)
     p = sub.add_parser("rigor", help="print the drive rigor in force, or record it with --set")
     p.add_argument("--task", help="task id; without it, this session's record")
     p.add_argument("--set", dest="set_level", choices=RIGORS, help="record this level")
@@ -1053,21 +936,6 @@ def main(argv=None):
         return _cmd_rigor(args)
     if args.cmd == "mode":
         return _cmd_mode(args)
-    if args.cmd == "admits":
-        import task_record
-        try:
-            root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or harness_root())
-            fields = current(root, rev=args.rev, staged=args.staged, task_id=args.task)
-            adm = admits(args.check, fields, rigor(args.task, root), gate_green=args.gate_green, task_id=args.task)
-        except (OSError, ValueError, KeyError, task_record.RecordTooLarge) as exc:
-            print("error: %s" % exc, file=sys.stderr)
-            return 1
-        if args.json:
-            print(json.dumps(asdict(adm)))
-        else:
-            print("%s: %s%s — %s" % (args.check, "admitted" if adm.admitted else "not admitted",
-                                     " width=" + adm.width if adm.width else "", adm.reason))
-        return 0
     if args.cmd == "sentences":
         for row in sentences(Path(args.repo or harness_root()), rev=args.rev, staged=args.staged):
             print(row["path"])

@@ -59,7 +59,6 @@ __all__ = [
     "update_json_locked",
     "state_path",
     "fire_once",
-    "fire_once_machine",
     "fire_once_since_compaction",
     "spent_mark",
     "unspend",
@@ -303,23 +302,6 @@ def fire_once(session_id, key, on_failure=True):
     `on_failure` is the answer when the state cannot be written; a caller whose firing denies passes None.
     """
     return _fire_once_under(session_id, key, _ONCE_KEY, on_failure)
-
-
-def fire_once_machine(key):
-    """Claim `<client-version>:<platform>` once across sessions; retire other versions."""
-    path = os.path.join(state_dir(), "machine.json")
-    version = key.rsplit(":", 1)[0]
-
-    def claim(state):
-        fired = state.get(_ONCE_KEY)
-        fired = fired if isinstance(fired, dict) else {}
-        first = not fired.get(key)
-        state[_ONCE_KEY] = {k: v for k, v in fired.items() if k.rsplit(":", 1)[0] == version}
-        state[_ONCE_KEY][key] = True
-        return first
-
-    written, first = update_json_locked(path, claim)
-    return bool(first) if written else True
 
 
 def _agent_suffix(agent_id):
