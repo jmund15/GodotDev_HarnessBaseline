@@ -7347,6 +7347,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_sidecar_common_report_path.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_sidecar_common_start.py",
       "layer": "pure",
       "sync": "auto"

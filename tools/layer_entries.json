@@ -1122,6 +1122,7 @@
     ".claude/tests/test_sidecar_capacity_gate.sh": "pure",
     ".claude/tests/test_sidecar_common_amend.py": "pure",
     ".claude/tests/test_sidecar_common_registration.py": "pure",
+    ".claude/tests/test_sidecar_common_report_path.py": "pure",
     ".claude/tests/test_sidecar_common_start.py": "pure",
     ".claude/tests/test_sidecar_completion.py": "pure",
     ".claude/tests/test_sidecar_detach.sh": "pure",

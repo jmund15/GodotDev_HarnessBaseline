@@ -81,12 +81,6 @@ when any `preflight: unmet:` line printed and 0 otherwise (2 is a usage or unrea
 that chains the fan-out behind it (`dispatch_size.py <file> && sidecar_fanout.py <file> --detach`) stops before a
 call the fan-out would refuse. `/delegate` runs the two as separate calls and reads the lines, so there the exit
 code refuses nothing on its own; a `preflight: not checked` line is no unmet precondition and refuses nothing.
-
-`attribution_lines(spec)` prints after the preflight, as `advisory:` lines that never refuse and never change the go: one per
-job whose brief holds a sentence that names a decision as the owners' ("the owners' ... rule/pick/choice, "owners' call/lock", "owners
-picked/chose/decided/locked", "your rule") with no owner source id in that same sentence (a U-id, a thread or
-message id, a `[date kind source]` ledger entry, a session id, a full date, a cited `.md` or `.jsonl` record). An earlier agent's decision reaches a job as a
-claim (`orchestration` §4); this names the sentence that dresses one as the owners'.
 """
 from __future__ import annotations
 
@@ -1040,24 +1034,6 @@ def preflight_lines(spec, root=None, session_id=None, transcript_path=None) -> l
     return ["preflight: clean: every launch precondition is met"]
 
 
-_OWNER = r"\bowners?(?:['’]s?)?"
-_GAP = r"(?:(?!(?:per|for|of|to|in|on|and|or|that|is|are|as|call|calls|lock|locks)\b)[\w-]+\s+){0,2}"
-_ATTRIBUTION = re.compile(
-    r"%s\s+%s(?:rules?|rulings?|decisions?|picks?|choices?)\b" % (_OWNER, _GAP)
-    + r"|\bowners['’]s?\s+%s(?:calls?|locks?)\b" % _GAP
-    + r"|%s\s+(?:picked|chose|decided|locked|ruled)\b" % _OWNER
-    + r"|\byour\s+(?:rule|decision)\b"
-    + r"|\bowner-(?:decided|locked)\b", re.I)
-_OWNER_SOURCE = re.compile(
-    r"\bU\d{3,6}\b"
-    r"|\[\d{4}-\d\d-\d\d\s+[a-z]+\s+[^\]\n]+\]"
-    r"|\b[MT](?=[0-9a-f]*\d)[0-9a-f]{7,}(?:-\d+)?\b"
-    r"|\b(?=[0-9a-f]*\d)[0-9a-f]{8}\b"
-    r"|\brec-\d+\b|\b\d{4}-\d\d-\d\d\b|\.(?:md|jsonl)\b", re.I)
-_SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
-ATTRIBUTION_SHOWN = 3
-
-
 def _brief_texts(job: dict, root: Path) -> list:
     texts = [job["prompt"]] if isinstance(job.get("prompt"), str) else []
     for key in ("promptPath", "promptFile"):
@@ -1070,33 +1046,6 @@ def _brief_texts(job: dict, root: Path) -> list:
             except OSError:
                 continue
     return texts
-
-
-def unsourced_attributions(text: str) -> list:
-    """Each sentence of `text` that names a decision as the owners' and holds no owner source id."""
-    return [s.strip() for s in _SENTENCE.split(text)
-            if _ATTRIBUTION.search(s) and not _OWNER_SOURCE.search(s)]
-
-
-def attribution_lines(spec, root=None) -> list:
-    """One `advisory:` line per job whose brief holds a sentence that attributes a decision to the owners with no
-    owner source id (a U-id, a thread or message id, a ledger entry) in that sentence. Advisory: it prints and
-    never refuses; a spec that holds no job list prints nothing."""
-    root = Path(root) if root else _project_root()
-    try:
-        jobs = _jobs_of(spec)
-    except ValueError:
-        return []
-    out = []
-    for index, job in enumerate(jobs):
-        found = [s for text in _brief_texts(job, root) for s in unsourced_attributions(text)]
-        if found:
-            label = job.get("label") or "job%d" % (index + 1)
-            shown = "; ".join('"%s"' % (s if len(s) <= 140 else s[:137] + "...") for s in found[:ATTRIBUTION_SHOWN])
-            out.append("advisory: job `%s` brief names a decision as the owners' with no owner source id in the "
-                       "sentence (%d): %s; cite its U-id, thread id or ledger entry, or brief it as an earlier "
-                       "agent's claim" % (label, len(found), shown))
-    return out
 
 
 def _job_tier(job: dict, by_kind: dict):
@@ -1222,8 +1171,6 @@ def main(argv=None) -> int:
             print(fact)
         preflight = preflight_lines(spec, session_id=os.environ.get("CLAUDE_CODE_SESSION_ID"))
         for fact in preflight:
-            print(fact)
-        for fact in attribution_lines(spec):
             print(fact)
     except (OSError, ValueError) as exc:
         print("dispatch_size: %s" % exc, file=sys.stderr)

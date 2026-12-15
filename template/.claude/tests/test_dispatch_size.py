@@ -1340,42 +1340,5 @@ class PreflightTests(Plant):
         self.assertFalse(any(line.startswith("preflight: clean") for line in lines), lines)
 
 
-class AttributionTests(Plant):
-    BARE = "The owners' map rule: ticking or finishing a task never repacks the map (src/features/map/focus.ts line 178)."
-
-    def flags(self, body):
-        job = {"label": "j1", "promptPath": self.text("p.md", body), "model": "opus", "effort": "high"}
-        return dispatch_size.attribution_lines([job], root=self.root)
-
-    def test_a_decision_attributed_to_the_owners_without_a_source_id_is_flagged(self):
-        lines = self.flags(self.BARE + "\n")
-        self.assertEqual(len(lines), 1, lines)
-        self.assertTrue(lines[0].startswith("advisory: "), lines)
-        self.assertIn("j1", lines[0])
-
-    def test_the_same_sentence_with_an_owner_source_id_is_not_flagged(self):
-        for source in ("(U16365)", "(thread M9c4f2a10-0042)", "[2026-10-26 decision playtest-mvp2]"):
-            body = self.BARE.replace("(src/features/map/focus.ts line 178)", source)
-            self.assertEqual(self.flags(body + "\n"), [], source)
-
-    def test_an_id_in_another_sentence_does_not_cover_the_attribution(self):
-        self.assertEqual(len(self.flags("See U16365. " + self.BARE + "\n")), 1)
-
-    def test_a_sentence_with_no_attribution_is_not_flagged(self):
-        self.assertEqual(self.flags("Decided from facts in the job: the brief sizes the read.\nLock the file first.\n"), [])
-
-    def test_main_prints_the_advisory_and_still_exits_zero(self):
-        path = os.path.join(self.root, "jobs.json")
-        with open(path, "w", encoding="utf-8") as fh:
-            json.dump({"jobs": [{"label": "j1", "promptPath": self.text("p.md", self.BARE + "\n"),
-                                 "model": "opus", "effort": "high"}]}, fh)
-        env = dict(os.environ, HARNESS_HOOK_STATE_DIR=self.root)
-        env.pop("CLAUDE_CODE_SESSION_ID", None)
-        done = subprocess.run([sys.executable, os.path.join(TOOLS, "dispatch_size.py"), path], capture_output=True,
-                              text=True, encoding="utf-8", stdin=subprocess.DEVNULL, cwd=self.root, env=env)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertTrue(any(line.startswith("advisory: ") for line in done.stdout.splitlines()), done.stdout)
-
-
 if __name__ == "__main__":
     unittest.main()

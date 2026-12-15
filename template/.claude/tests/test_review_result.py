@@ -989,6 +989,26 @@ class ContentReadsTests(unittest.TestCase):
             self.assertEqual(review_result.called_reads(self._stream(root, loop, partial), root, must_read=must), [])
             self.assertEqual(review_result.called_reads(self._stream(root, loop, self._numbered(self.DIFFS)), root), [])
 
+    def test_a_blank_file_is_credited_by_a_call_that_names_it(self):
+        """A file of blank lines leaves no content to match, so the call naming it is the fact its read leaves. Cut
+        from a review seat that ran `cd inputs; wc -c doctrine-commits.md ...; cat doctrine-commits.md ...`
+        (wf_dd3d7ca2) over a one-newline doctrine-commits.md."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "doctrine-commits.md").write_text("\n", encoding="utf-8")
+            (root / "subject-0.diff").write_text(self.DIFFS["subject-0.diff"], encoding="utf-8")
+            must = [{"path": str(root / "doctrine-commits.md"), "lines": 1},
+                    {"path": str(root / "subject-0.diff"), "lines": 5}]
+            named = 'cd "%s"; wc -c doctrine-commits.md; cat doctrine-commits.md subject-0.diff' % root
+            reads = review_result.called_reads(self._stream(root, named, "\n" + self.DIFFS["subject-0.diff"]), root,
+                                               must_read=must)
+            self.assertEqual(sorted(path for path, _ in reads),
+                             sorted(review_result.target_path("Read:" + e["path"], root) for e in must))
+            unnamed = 'cd "%s"; cat subject-0.diff' % root
+            reads = review_result.called_reads(self._stream(root, unnamed, self.DIFFS["subject-0.diff"]), root,
+                                               must_read=must)
+            self.assertEqual([path for path, _ in reads], [review_result.target_path("Read:" + must[1]["path"], root)])
+
     def test_a_parsed_shell_read_keeps_its_own_spans_and_a_failed_call_credits_nothing(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
