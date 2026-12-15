@@ -28,7 +28,10 @@ removal. Overhead is fixed in how mechanisms are built, never by building none.
 **Placement.** Block before only a floor loss (L1) or a change live in every session before any land. Where the
 project has a main check, run every other check after the land, off every session's wait, with the same proofs and
 gate. What makes a floor is the loss it guards, not a judgment that other work is easy to revert: no check is
-skipped or thinned for being reversible.
+skipped or thinned for being reversible. A verdict in the owner-finding class goes to the owner by
+`commands/agents/orchestrator_action_protocol.md` Step 4's scope rule, which holds the class's one definition; an
+approved decision is in the class to the reach that decision's reason and stated scope set. The piece is still
+weighed, since the owner's words are evidence of intent, not a script, and Placement never demotes it on its own.
 
 **Exit.** A commit that adds a mechanism names its L1 failure and the observation that retires it, in its message.
 

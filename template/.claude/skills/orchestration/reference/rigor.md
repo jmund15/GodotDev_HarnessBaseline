@@ -39,4 +39,4 @@ A finding's optional `minRigor` is the lowest level whose row admits it, and it 
 | Later rounds | `skills/orchestration/reference/later_rounds.md` | Only units answering counting findings owe a round; which of them get a seat is `later_rounds.md`'s criterion, at every rigor. |
 | Fold and protocol | `commands/agents/review_fold.md`, `commands/agents/orchestrator_action_protocol.md` | The disposition set gains `below bar: noted`; APPROVE needs no counting actionable finding. |
 | Review engines | `skills/orchestration/SKILL.md` | `review_fanout.js`, `review_result.py` and `post_check.py` carry `minRigor` through merges. Every fold route states the bar in a `Bar:` line and stamps each finding's `counts` at it (`finding_bar.counts`), except the offer-apply fold in the bullet above, which omits it. `post_check.py` reports `rigor` and `belowBar`. |
-| `/session_end` Phase 1 | `commands/session_end.md` | Candidate width and the harness seat read rigor through the project's admission rules; the audit applies the bar. |
+| `/session_end` Phase 1 | `commands/session_end.md` | The stated audit width weighs rigor; the audit applies the bar. |

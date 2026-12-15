@@ -259,9 +259,9 @@ def test_a_deny_that_can_follow_the_observer_in_pre_bash_leaves_the_carried_unit
     import pre_bash_dispatch
     plant = carry_plant(3)
     post_edit_context(plant)
-    names = ("reach_observer", "bash_backslash_fidelity")
+    names = ("bash_length_guard", "reach_observer", "bash_backslash_fidelity")
     chain = tuple((module, argv) for module, argv in pre_bash_dispatch.HOOKS if module.__name__ in names)
-    command = "python3 .claude/tools/bash_fidelity_probe.py 'a' 'b'; echo done"
+    command = "echo " + "x" * 8200
     code, out, _err = pre_bash_dispatch.dispatch(_bash_raw(plant, command), hooks=chain)
     hso = json.loads(out)["hookSpecificOutput"]
     assert hso.get("permissionDecision") == "deny", hso

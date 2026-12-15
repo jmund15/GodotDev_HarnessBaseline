@@ -365,6 +365,10 @@ that n=1 per arm on one prompt supports a hypothesis, never a model ranking.
 `ladderClause` is one clause for a ± cell on the affected ladder row, stating what the
 model TENDS to do — never what it did in this run. "exhaustive over a diff, slow" is a
 tendency; "found 26 defects on the 5-lens audit" is a run description and is rejected.
+It states an actual strength or weakness that changes a pick, on a kind of work an
+orchestrator can recognize before it dispatches. How a deliverable looked (its format or
+sections) is neither. One run supports "can", never "often" or "always". `overall` names
+the model the clause is about.
 No numbers, no dates, no arm counts, no wall-clock, no reference to this comparison, no effort level.
 If nothing here would recur, return an empty `ladderClause` and say why in `doesNotShow`
 — an ingest that adds no clause is a correct outcome, not a failed one.

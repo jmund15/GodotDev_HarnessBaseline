@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-baseline_identity.py -- one consumer-side identity scanner, two modes.
+baseline_identity.py -- one identity scanner for the shared repo: diff, tree and push.
 
 A "profile" is the plaintext, consumer-side set of tokens that must never leak into
 the public baseline repo: lock substitution values, `identity.abbreviations`,
@@ -8,7 +8,7 @@ PascalCase/camelCase concatenations of those, home-path shapes derived from
 `USERPROFILE`/`HOME`, topology tokens (subsystem ids/paths and declared type names),
 and `content_nouns`. `build_profile()` builds it from already-loaded inputs.
 
-Two scan modes share one extraction pass over each line:
+Every mode shares one extraction pass over each line, which also flags a Claude session link:
 
   scan_changed(diff_text, profile)   compares extracted candidates against the
                                       PLAINTEXT profile directly. Added diff lines
@@ -20,6 +20,9 @@ Two scan modes share one extraction pass over each line:
                                       Every line of every `git ls-files` entry. Runs
                                       in the (public) baseline repo, which must never
                                       hold a consumer's plaintext values.
+
+  pre-push [--shared] REMOTE URL      the git hook mode: scans what a push to the shared repo would send.
+                                      `install-push-hook --clone <dir>` wires a clone of the shared repo.
 
 `digest --out <file>` builds this consumer's profile from its own repo and writes
 (or replaces) its source entry in a digests file, so a public repo can carry hashes
@@ -231,6 +234,7 @@ _WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*")
 # each joined run whole.
 _JOINED_RUN_RE = re.compile(r"[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)+")
 _PATH_RE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+")
+_SESSION_RE = re.compile(r"claude\.ai/code/session_[A-Za-z0-9]{20,}")  # a real id; fixtures use short ones
 _HOME_RE = re.compile(
     r"(?:[A-Za-z]:[\\/]Users[\\/]|/(?:[A-Za-z]/)?Users/|/home/)[^\\/\s\"']+"
 )
@@ -339,6 +343,8 @@ def _scan_line(path: str, line_no: int, content: str, digest_sets: dict) -> list
     for tok in _HOME_RE.findall(content):
         if _digest_full(tok) in digest_sets.get("home", ()):
             hits.append(_make_hit(path, line_no, "home", tok, content))
+    for tok in _SESSION_RE.findall(content):
+        hits.append(_make_hit(path, line_no, "session", tok, content))
     return hits
 
 
@@ -351,16 +357,21 @@ _NEW_FILE_RE = re.compile(r"^\+\+\+ (?:b/(.+)|/dev/null)$")
 _NO_HEADER_PATH = "<diff with no file header>"
 
 
+def _digest_sets(profile: dict) -> dict:
+    digest_sets = {kind: set(v) for kind, v in digest_kinds(profile).items()}
+    # The baseline's stored digests (`build_profile_for_repo`) are what the publish audit scans against.
+    for kind, values in (profile.get("stored_digests") or {}).items():
+        digest_sets.setdefault(kind, set()).update(values)
+    return digest_sets
+
+
 def scan_changed(diff_text: str, profile: dict) -> list:
     """Scan only added lines of a unified diff against the plaintext `profile`.
 
     Reuses `_scan_line`'s digest comparison against a digest set built from the
     plaintext profile in-process, so both scan modes share one matching engine.
     """
-    digest_sets = {kind: set(v) for kind, v in digest_kinds(profile).items()}
-    # The baseline's stored digests (`build_profile_for_repo`) are what the publish audit scans against.
-    for kind, values in (profile.get("stored_digests") or {}).items():
-        digest_sets.setdefault(kind, set()).update(values)
+    digest_sets = _digest_sets(profile)
     hits: list = []
     path = None
     line_no = None
@@ -727,9 +738,155 @@ def cmd_digest(
     return 0
 
 
+# ---------------------------------------------------------------------------
+# The pre-push scan: every commit a push would add to the shared repo, scanned before it leaves the machine.
+# The shared clone's hook passes `--shared` (`install_push_hook`); a consumer's `githooks/pre-push` does not, and
+# scans only a push whose URL is the lock's `baseline_repo`. It tests what the repo's own CI tests (the pushed
+# digest list) plus what CI never sees: this machine's user, session links, commit and tag messages, and lines a
+# later commit of the same push removes.
+# ---------------------------------------------------------------------------
+
+_PUSH_HOOK_DIR = "harness-hooks"
+
+
+def _push_git(args: list, stdin: str | None = None, check: bool = True, cwd: Path | None = None) -> str | None:
+    proc = subprocess.run(
+        ["git", "-c", "core.quotePath=false", *args], cwd=cwd, input=None if stdin is None else stdin.encode("utf-8"),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+    )
+    if proc.returncode != 0:
+        if not check:
+            return None
+        raise IdentityError(f"git {' '.join(args)} failed: {proc.stderr.decode('utf-8', 'replace').strip()}")
+    return proc.stdout.decode("utf-8", errors="replace")
+
+
+def _repo_key(url: str) -> str:
+    """One spelling for a repository URL: https, ssh and scp forms of one repo compare equal."""
+    key = url.strip().replace("\\", "/").lower().rstrip("/").removesuffix(".git")
+    key = re.sub(r"^[a-z+]+://(?:[^/@]*@)?", "", key)
+    return re.sub(r"^[^/@:]+@([^/:]+):", r"\1/", key)
+
+
+def _is_shared_url(url: str, repo_root: Path) -> bool:
+    try:
+        lock = json.loads((repo_root / ".claude" / "baseline.lock.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    shared = lock.get("baseline_repo")
+    return bool(shared) and _repo_key(str(shared)) == _repo_key(url)
+
+
+def _push_digests(remote: str, tips: list) -> dict:
+    """The digest list of the pushed commit, else of the remote's main: the list the repo's own audit scans."""
+    for rev in [*tips, f"refs/remotes/{remote}/main"]:
+        raw = _push_git(["show", f"{rev}:{STORED_DIGESTS_RELPATH}"], check=False)
+        if raw is None:
+            continue
+        where = f"{rev}:{STORED_DIGESTS_RELPATH}"
+        try:
+            doc = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise IdentityError(f"identity digests file unparseable: {where}: {exc}") from exc
+        return _digest_sets_from_doc(doc, where)
+    raise IdentityError(
+        f"neither the pushed commit nor {remote}/main holds {STORED_DIGESTS_RELPATH}; "
+        "push to the shared repo from a clone of it (baseline_sync.py worktree)"
+    )
+
+
+def _commit_hits(sha: str, profile: dict) -> list:
+    """`[(where, Hit)]` for one outgoing commit: message, new paths, added lines."""
+    where = f"commit {sha[:10]}"
+    found = [(where, hit) for hit in _text_hits(f"{where} message", _push_git(["log", "-1", "--format=%B", sha]), profile)]
+    # A merge is charged only with what its resolution added: its other lines arrive with their own commits.
+    show = ["show", "--format=", "--diff-merges=remerge", "--no-ext-diff", "--no-textconv",
+            "--src-prefix=a/", "--dst-prefix=b/"]
+    for path in _push_git([*show, "--name-only", "--diff-filter=ACR", sha]).splitlines():
+        found += [(f"{where} file name", hit) for hit in _text_hits(path, path, profile)]
+    found += [(where, hit) for hit in scan_changed(_push_git([*show, "-p", sha]), profile)]
+    return found
+
+
+def _text_hits(label: str, text: str, profile: dict) -> list:
+    digest_sets = _digest_sets(profile)
+    return [hit for number, line in enumerate(text.splitlines(), 1)
+            for hit in _scan_line(label, number, line, digest_sets)]
+
+
+def cmd_pre_push(remote: str, url: str, updates: str, repo_root: Path | None, shared: bool) -> int:
+    """git's pre-push contract: `<local ref> <local sha> <remote ref> <remote sha>` lines; exit 1 stops the push."""
+    if not shared and not _is_shared_url(url, repo_root or Path.cwd()):
+        return 0
+    rows = [line.split() for line in updates.splitlines() if line.strip()]
+    rows = [row for row in rows if set(row[1]) != {"0"}]  # a deletion sends nothing
+    if not rows:
+        return 0
+    profile = {"home": build_profile(home_users=_home_users())["home"],
+               "stored_digests": _push_digests(remote, [row[1] for row in rows])}
+    found: list = []
+    commits: dict = {}
+    for _local_ref, local_sha, remote_ref, remote_sha in rows:
+        found += [("ref name", hit) for hit in _text_hits(remote_ref, remote_ref, profile)]
+        if _push_git(["cat-file", "-t", local_sha]).strip() == "tag":
+            where = f"tag {local_sha[:10]}"
+            message = _push_git(["cat-file", "tag", local_sha]).partition("\n\n")[2]
+            found += [(where, hit) for hit in _text_hits(f"{where} message", message, profile)]
+        # What the remote already holds is public and is not rescanned.
+        public = [f"--remotes={remote}"]
+        if _push_git(["cat-file", "-e", f"{remote_sha}^{{commit}}"], check=False) is not None:
+            public.append(remote_sha)
+        commits.update(dict.fromkeys(_push_git(["rev-list", local_sha, "--not", *public]).split()))
+    for sha in commits:
+        found += _commit_hits(sha, profile)
+    if not found:
+        return 0
+    print("identity scan BLOCKED this push: owner identity would reach the public shared repo.", file=sys.stderr)
+    for where, hit in found:
+        commit = "" if hit.path.startswith(where) else f", {where}"
+        print(f"  {hit.path}:{hit.line} ({hit.token_kind}{commit}): {hit.excerpt}", file=sys.stderr)
+    print("Take each one out of the commit that carries it (amend or rebuild that commit; a later commit "
+          "leaves it in history), then push again.", file=sys.stderr)
+    return 1
+
+
+def install_push_hook(clone: Path, engine: Path) -> None:
+    """Make every push from the shared-repo clone at `clone`, its linked worktrees included, run `pre-push --shared`
+    through `engine`. Raises `IdentityError` when the clone already runs other hooks, which this would replace."""
+    common = clone / ".git"
+    if not common.is_dir():
+        common = Path(_push_git(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=clone).strip())
+    hooks = common.resolve() / _PUSH_HOOK_DIR
+    script = (
+        "#!/bin/sh\n"
+        "# Written by baseline_identity.install_push_hook: scans every push from this clone for owner identity.\n"
+        f'exec "{Path(sys.executable).as_posix()}" "{engine.resolve().as_posix()}" pre-push --shared "$@"\n'
+    ).encode("utf-8")
+    hook = hooks / "pre-push"
+    config = (common / "config").read_text(encoding="utf-8", errors="replace")
+    if hook.is_file() and hook.read_bytes() == script and _PUSH_HOOK_DIR in config:
+        return
+    current = (_push_git(["config", "--local", "--get", "core.hooksPath"], check=False, cwd=clone) or "").strip()
+    if current and Path(current) != hooks:
+        raise IdentityError(f"{clone} sets core.hooksPath to {current}; unset it so the push scan can install")
+    hooks.mkdir(parents=True, exist_ok=True)
+    hook.write_bytes(script)
+    hook.chmod(0o755)
+    _push_git(["config", "core.hooksPath", hooks.as_posix()], cwd=clone)
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Consumer-side identity scanner for the harness baseline.")
+    ap = argparse.ArgumentParser(description="Identity scanner for the harness baseline.")
     sub = ap.add_subparsers(dest="command", required=True)
+
+    push_ap = sub.add_parser("pre-push", help="git pre-push hook: scan what the push would send")
+    push_ap.add_argument("remote")
+    push_ap.add_argument("url")
+    push_ap.add_argument("--shared", action="store_true", help="this clone is the shared repo's")
+    push_ap.add_argument("--repo-root", default=None, help="consumer root holding the lock (default: cwd)")
+
+    install_ap = sub.add_parser("install-push-hook", help="scan every push from a clone of the shared repo")
+    install_ap.add_argument("--clone", required=True)
 
     digest_ap = sub.add_parser("digest", help="replace this consumer's source entry in a digests file")
     digest_ap.add_argument("--out", required=True, help="digests file to update")
@@ -750,6 +907,16 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     args = ap.parse_args(argv)
+    if args.command in ("pre-push", "install-push-hook"):
+        try:
+            if args.command == "install-push-hook":
+                install_push_hook(Path(args.clone).resolve(), Path(__file__))
+                return 0
+            return cmd_pre_push(args.remote, args.url, sys.stdin.read(),
+                                Path(args.repo_root) if args.repo_root else None, args.shared)
+        except (IdentityError, OSError) as exc:
+            print(f"identity scan could not run, so nothing was pushed: {exc}", file=sys.stderr)
+            return 1
     if args.command == "digest":
         repo_root = Path(args.repo_root).resolve() if args.repo_root else _load_baseline_sync().project_root()
         try:

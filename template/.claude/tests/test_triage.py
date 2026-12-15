@@ -416,8 +416,6 @@ def empty_task_oracle():
         got = triage.rederive(root, "HEAD", triage.load_tags(claude))
         check("rederive flags an oracle above an empty task trailer instead of skipping it",
               len(got) == 1 and got[0][0] == sha and [(r.field, r.derived) for r in got[0][1]] == [("oracle", "new-test")], got)
-        current = triage.current(Path(root), rev=sha)
-        check("empty task oracle preserves recorded kind and size", (current.kind, current.size) == ("mechanical", "parts"), current)
         line = "Triage: reach=local design=settled grounding=verified oracle=none size=parts"
         git(root, "commit", "--amend", "-qm", "recorded\n\n" + line)
         got = triage.rederive(root, "HEAD", triage.load_tags(claude))
@@ -499,7 +497,7 @@ def live_registry():
           and "runtime" not in live(ch("Tools/x/a.cs", file_text="public partial class A {}")).oracle)
 
 
-def test_current_kind_and_standing(tmp_path, monkeypatch):
+def test_standing_reach_and_kind_trailer(tmp_path, monkeypatch):
     from pathlib import Path
     import load_census
     if not hasattr(load_census, "_import_rows"):  # this checkout's census lists no `@` imports, so none is standing
@@ -516,52 +514,19 @@ def test_current_kind_and_standing(tmp_path, monkeypatch):
     git(root, "commit", "-qm", "seed")
     core.write_text("Use the new rule.\n", encoding="utf-8")
     git(root, "add", ".")
-    monkeypatch.setenv("HARNESS_TASK_RECORD_DIR", str(root / "records"))
-    fields = triage.current(root, staged=True)
-    assert fields.reach == "standing"
-    assert fields.kind == "decision"
-    assert fields.size == "milestones"
+    tags = triage.load_tags(str(root / ".claude"))
+    staged = triage.changes_from_index(str(root), [".claude/CLAUDE.core.md"], {}, [])
+    assert triage.derive(staged, tags, root=root).reach == "standing"
     line = "Triage: reach=local design=settled grounding=verified oracle=gate size=one-context"
     parsed, error = triage.parse_trailer(line + " kind=mechanical")
     assert error is None and parsed["kind"] == "mechanical"
     assert triage.parse_trailer(line.replace("reach=local", "reach=standing"))[0] is None
     assert triage.parse_trailer(line + " kind=unknown")[0] is None
     git(root, "commit", "-qm", "mechanical\n\n" + line + " kind=mechanical")
-    fields = triage.current(root, rev="HEAD")
-    assert (fields.kind, fields.reach) == ("mechanical", "standing")
+    assert triage.derive(triage.changes_from_commit(str(root), "HEAD"), tags, root=root).reach == "standing"
     assert triage.sentences(root, rev="HEAD") == [{
         "path": ".claude/CLAUDE.core.md", "added": ["Use the new rule."], "removed": ["Keep the old rule."]}]
     assert "kind=mechanical" in triage.trailer_text(parsed)
-
-
-def test_current_record_precedence(tmp_path, monkeypatch):
-    import task_record
-    claude_dir_with(str(tmp_path), [])
-    git(tmp_path, "init", "-q")
-    git(tmp_path, "config", "user.email", "t@t")
-    git(tmp_path, "config", "user.name", "t")
-    (tmp_path / "notes.txt").write_text("old\n", encoding="utf-8")
-    git(tmp_path, "add", ".")
-    git(tmp_path, "commit", "-qm", "seed")
-    (tmp_path / "notes.txt").write_text("new\n", encoding="utf-8")
-    git(tmp_path, "add", ".")
-    monkeypatch.setenv("HARNESS_TASK_RECORD_DIR", str(tmp_path / "records"))
-    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "current-test")
-    task_record.open_record("task", "current-test", "Task")
-    fields = dict(reach="external", reversibility="clean", design="settled", grounding="verified",
-                  oracle=["gate"], size="parts", kind="mechanical")
-    task_record.record_triage("task", fields, ["notes.txt"])
-    assert triage.current(tmp_path, staged=True).size == "parts"
-    assert triage.current(tmp_path, task_id="task").kind == "mechanical"
-    git(tmp_path, "commit", "-qm", "plain")
-    sha = git(tmp_path, "rev-parse", "HEAD").strip()
-    task_record.add_item("task", "artifact", sha)
-    assert triage.current(tmp_path, rev=sha).kind == "mechanical"
-    line = "Triage: reach=local design=settled grounding=verified oracle=gate size=one-context"
-    git(tmp_path, "commit", "--allow-empty", "-qm", "trailer\n\n" + line)
-    assert triage.current(tmp_path, rev="HEAD").kind == "decision"
-    assert triage.current(tmp_path, rev="HEAD").reach == "local"
 
 
 def test_an_unknown_revision_is_refused_with_the_shape_and_an_example(tmp_path, _monkeypatch):
@@ -571,7 +536,7 @@ def test_an_unknown_revision_is_refused_with_the_shape_and_an_example(tmp_path, 
     git(tmp_path, "commit", "-q", "--allow-empty", "-m", "seed")
     tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "triage.py")
     for argv in (["rederive", "nosuch..HEAD", "--repo", str(tmp_path)], ["rederive", "nosuch", "--repo", str(tmp_path)],
-                 ["sentences", "--rev", "nosuch", "--repo", str(tmp_path)], ["admits", triage.CHECKS[0], "--rev", "nosuch"]):
+                 ["sentences", "--rev", "nosuch", "--repo", str(tmp_path)]):
         done = subprocess.run([sys.executable, tool] + argv, capture_output=True, text=True, cwd=str(tmp_path),
                               env=dict(os.environ, CLAUDE_PROJECT_DIR=str(tmp_path)))
         assert done.returncode == 2 and "accepts: " in done.stderr and "example: " in done.stderr \
@@ -594,7 +559,7 @@ def main():
     from types import SimpleNamespace
     from unittest.mock import patch
     for case in (test_rigor_recorded_level, test_rigor_record_and_defaults,
-                 test_current_kind_and_standing, test_current_record_precedence,
+                 test_standing_reach_and_kind_trailer,
                  test_an_unknown_revision_is_refused_with_the_shape_and_an_example):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ):
             try:

@@ -349,8 +349,10 @@ def tool_bash():
 
 def test_a_pwd_substitution_reads_the_string_bash_prints():
     """F14: `$(pwd)` yields the string bash's `pwd` prints, not the native cwd spelling the hook receives; the
-    plain `$PWD` control keeps the walk's own spelling for path normalisation."""
-    here = str(Path.cwd()).replace("\\", "/")
+    plain `$PWD` control keeps the walk's own spelling for path normalisation. The directory is one no checkout
+    location changes: Git Bash mounts the OS temp dir at `/tmp` and prints a path under it that way, a spelling the
+    walk does not model, so a cwd-based case failed in any checkout under the temp dir."""
+    here = os.environ["SystemRoot"].replace("\\", "/") if os.name == "nt" else "/usr"
     printed = subprocess.run([tool_bash(), "-c", 'cd "$1" && pwd', "bash", here],
                              capture_output=True, text=True, check=True).stdout.strip()
     state = dict(WORD_STATE, PWD=here)
@@ -1669,6 +1671,9 @@ def test_a_subshell_or_skipped_assignment_never_names_the_git_checkout(command, 
                          ids=["sequence", "and", "or_after_false", "if", "subshell"])
 def test_a_certain_assignment_still_names_the_git_checkout(command):
     assert held_at(command % "/own/wt2", "/w", "W", marker="git -C") == "/own/wt2", command
+    import _git_commit as seam
+    calls = seam.git_invocations(command % "/own/wt2", "/w")
+    assert calls and all(same(call.cwd, "/own/wt2") for call in calls), [call.cwd for call in calls]
 
 
 @pytest.mark.parametrize("use", ('"$W"', '"${W}"'))
@@ -1677,6 +1682,11 @@ def test_a_variable_assigned_after_the_git_call_does_not_name_its_repo(use, monk
     monkeypatch.delenv("W", raising=False)
     assert held_at('git -C %s commit -m change; W=/own/wt2' % use, "/w", "W", marker="git -C") is None
     assert held_at('W=/own/wt2; git -C %s commit -m change' % use, "/w", "W", marker="git -C") == "/own/wt2"
+    import _git_commit as seam
+    before = seam.commit_invocations('git -C %s commit -m change; W=/own/wt2' % use, "/w")
+    after = seam.commit_invocations('W=/own/wt2; git -C %s commit -m change' % use, "/w")
+    assert before and all(call.cwd is None for call in before), [call.cwd for call in before]
+    assert after and all(same(call.cwd, "/own/wt2") for call in after), [call.cwd for call in after]
 
 
 @pytest.mark.parametrize("command", ['cd $NOPE_X; echo $(git restore .)', 'cd $NOPE_X; git restore .',
@@ -1716,10 +1726,34 @@ def test_a_git_export_outside_the_commits_shell_never_reaches_it(command):
     """A GIT_* export reaches a commit only from the shell that runs the commit: a subshell, a background list and a
     skipped `||` alternative hand it nothing."""
     assert _exports_at(command) == {}
+    import _git_commit as seam
+    calls = seam.git_invocations(command, "/w")
+    assert calls and all(call.git_env == {} for call in calls), [call.git_env for call in calls]
 
 
 def test_an_unconditional_git_export_still_reaches_the_commit():
-    assert _exports_at("export GIT_INDEX_FILE=/alt.index; git commit -m x") == {"GIT_INDEX_FILE": "/alt.index"}
+    command = "export GIT_INDEX_FILE=/alt.index; git commit -m x"
+    assert _exports_at(command) == {"GIT_INDEX_FILE": "/alt.index"}
+    import _git_commit as seam
+    calls = seam.git_invocations(command, "/w")
+    assert calls and calls[0].git_env == {"GIT_INDEX_FILE": "/alt.index"}, [call.git_env for call in calls]
+
+
+@pytest.mark.parametrize("command", [
+    "[ -f a ] && export GIT_INDEX_FILE; GIT_INDEX_FILE=/alt.index; git commit -m x",
+    'export "$PE_UNSET_NAME"; git commit -m x',
+], ids=["exported_on_one_path", "unreadable_name"])
+def test_an_export_the_walk_cannot_be_sure_of_reads_unprovable(command):
+    """A value every path holds but only one exports, or an export of a name the walk cannot read, is neither a
+    certain export nor none: an absent GIT_INDEX_FILE would read as the default index."""
+    assert _exports_at(command).get("GIT_INDEX_FILE") == walk._UNPROVABLE
+
+
+def test_a_held_value_is_not_an_export_until_every_path_exports_it():
+    """`_git_env_at` on a state that holds the value while only some path exported the name, which the walk's own
+    joins do not produce today: certainty of the export, never presence of the value, decides."""
+    state = {walk._EXPORTS: (frozenset({"GIT_INDEX_FILE"}), {}), "GIT_INDEX_FILE": "/alt.index"}
+    assert walk._git_env_at(state) == {"GIT_INDEX_FILE": walk._UNPROVABLE}
 
 
 # A point the walk cannot read (a sourced file, an unresolved program word, an `eval` of a value, a DEBUG trap, a
@@ -1746,21 +1780,33 @@ def test_a_known_git_export_stays_unprovable_after_a_point_the_walk_cannot_read(
 
 def test_a_function_definition_alone_leaves_the_export_provable():
     """VC6/S5: a definition runs nothing, so a body the walk cannot read is no unread point until it is called."""
-    assert _exports_at("export GIT_INDEX_FILE=/alt.index; f() { $1; }; git commit -m x")["GIT_INDEX_FILE"] \
-        == "/alt.index"
-    assert _exports_at("export GIT_INDEX_FILE=/alt.index; f() { $1; }; f; git commit -m x")["GIT_INDEX_FILE"] \
-        == walk._UNPROVABLE
+    defined = "export GIT_INDEX_FILE=/alt.index; f() { $1; }; git commit -m x"
+    called = "export GIT_INDEX_FILE=/alt.index; f() { $1; }; f; git commit -m x"
+    assert _exports_at(defined)["GIT_INDEX_FILE"] == "/alt.index"
+    assert _exports_at(called)["GIT_INDEX_FILE"] == walk._UNPROVABLE
+    import _git_commit as seam
+    calls = seam.git_invocations(defined, "/w")
+    assert calls and calls[-1].git_env["GIT_INDEX_FILE"] == "/alt.index", [call.git_env for call in calls]
+    calls = seam.git_invocations(called, "/w")
+    assert calls and calls[-1].git_env["GIT_INDEX_FILE"] == walk._UNPROVABLE, [call.git_env for call in calls]
 
 
 def test_a_sourced_files_own_export_is_unprovable_too():
     """The call cannot read a sourced file, so a GIT_* name it never exported is no more provable than one it did."""
-    assert _exports_at("source ./env.sh; git commit -m x")["GIT_INDEX_FILE"] == walk._UNPROVABLE
+    command = "source ./env.sh; git commit -m x"
+    assert _exports_at(command)["GIT_INDEX_FILE"] == walk._UNPROVABLE
+    import _git_commit as seam
+    calls = seam.git_invocations(command, "/w")
+    assert calls and calls[-1].git_env["GIT_INDEX_FILE"] == walk._UNPROVABLE, [call.git_env for call in calls]
 
 
 def test_allexport_leaves_the_index_a_commit_publishes_unprovable():
     """N2: `set -a` exports every later assignment, so the index a later commit reads is not the default one."""
-    assert _exports_at("set -a; GIT_INDEX_FILE=/alt.index; git -C /r commit -m x")["GIT_INDEX_FILE"] \
-        == walk._UNPROVABLE
+    command = "set -a; GIT_INDEX_FILE=/alt.index; git -C /r commit -m x"
+    assert _exports_at(command)["GIT_INDEX_FILE"] == walk._UNPROVABLE
+    import _git_commit as seam
+    calls = seam.git_invocations(command, "/w")
+    assert calls and calls[-1].git_env.get("GIT_INDEX_FILE") == walk._UNPROVABLE, [call.git_env for call in calls]
 
 
 def _overlay(command, marker="git", inherit=True, changed=False):

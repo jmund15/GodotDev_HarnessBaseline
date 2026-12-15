@@ -24,9 +24,10 @@ Do not infer style from a folder name. Read the machine-readable subsystem regis
 ### Tier 1 — mechanical
 
 **R1. Folder casing matches the declared project convention**
-- Project-owned system folders use one consistent convention, normally `PascalCase` for C# Godot projects.
-- Infrastructure folders use their established lowercase names, such as `addons/`, `logs/`, and `script_templates/`.
-- A consumer may replace the project-folder convention here; the audit applies the stated value.
+- Project-owned folders use the registry `conventions.project_folder_case` value, normally `PascalCase`
+  for C# Godot projects.
+- Infrastructure folders named by `conventions.reserved_paths` keep their established lowercase names,
+  such as `addons/`, `logs/`, and `script_templates/`.
 
 **R2. File casing follows extension convention**
 - `.cs`: `PascalCase`.
@@ -34,15 +35,17 @@ Do not infer style from a folder name. Read the machine-readable subsystem regis
 
 **R3. Keep the project root free of loose artifacts**
 
-Allowed: build/engine manifests, top-level subsystem and infrastructure folders, `README.md`,
-`LICENSE`, and `CHANGELOG.md`.
+Allowed: build and engine manifests and root files the engine manifest names, top-level subsystem and
+infrastructure folders, `README*`, `LICENSE*`, and `CHANGELOG*`. Any other root file is reported.
 
-Forbidden: `*.old`, `*.bak`, `tmp*`, `*-cwd`, `nul`, generated reports, loose `.tscn`/`.tres`,
-and plan drafts that belong in the project's design-doc or `.claude/plans/` store.
+Forbidden shapes include `*.old`, `*.bak`, `tmp*`, `*-cwd`, `nul`, generated reports, loose
+`.tscn`/`.tres`, and plan drafts that belong in the project's design-doc or `.claude/plans/` store.
 
-**R4. Tests live under `Tests/`**
-- `*Test.cs`, `*TestSuite.cs`, and `*Tests.cs` live under `Tests/Logic/`, `Tests/Integration/`, or `Tests/Sanity/`.
-- Shared test support lives under `Tests/Framework/`.
+**R4. Tests live under the test tree**
+- `*Test.cs`, `*TestSuite.cs`, and `*Tests.cs` live under `<tests_root>/Logic/`, `<tests_root>/Integration/`,
+  or `<tests_root>/Sanity/`, or a test folder `adaptation.json` `ungated_test_dirs` declares;
+  `adaptation.json` `tests_root` names the test tree.
+- Shared test support lives under `<tests_root>/Framework/`.
 
 **R5. Scene-attached scripts have companion `.cs.uid` files**
 
@@ -61,8 +64,10 @@ Every `.cs` referenced as an `ext_resource` in a scene/resource has a sibling `.
 
 #### Folder → namespace aliases
 
-Justified exceptions come from `adaptation.json` `structure_exceptions` — each `{path, reason}`.
-Prefer renaming the folder or namespace over adding one.
+Exceptions come from `adaptation.json` `structure_exceptions` — each row `{path, rule, reason}`.
+An R13 row may add `namespace`: the namespace that folder's files declare instead of the derived
+value; an R13 row without it silences R13 on that path. Prefer renaming the folder or namespace over
+adding one.
 
 | Folder root | Namespace root | Why renaming is not viable |
 |---|---|---|

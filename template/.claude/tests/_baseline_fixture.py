@@ -188,6 +188,8 @@ def write_baseline_stubs(work: Path) -> None:
     without a real baseline checkout."""
     write(work / "tools" / "gen_manifest.py", STUB_GEN_MANIFEST)
     write(work / "tools" / "audit_baseline.py", STUB_AUDIT_BASELINE)
+    # The clone's push scan refuses a shared repo with no digest list, as the real audit does.
+    write(work / "tools" / "identity_digests.json", b'{"version": 1, "sources": []}\n')
     write(work / "template" / ".claude" / "scripts" / "harness_tests.py", STUB_HARNESS_TESTS)
 
 

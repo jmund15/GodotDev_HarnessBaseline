@@ -68,6 +68,9 @@ Usage:
   orchestration_metrics.py --session <id> --rollup [--json out.json]
                                                 price the whole session: orchestrator O, every dispatch attempt D<n>,
                                                 proofs P, totals T, waste X; never archive
+  orchestration_metrics.py --job-time <stream or transcript jsonl>...
+                                                split each job's wall time into model turns versus each tool
+                                                category; never archive
 """
 import argparse, glob, hashlib, itertools, json, os, re, statistics, sys, time, zlib
 from contextlib import contextmanager
@@ -1318,7 +1321,8 @@ RATE_EXAMPLE = ("python3 .claude/tools/orchestration_metrics.py --rate wf_1:revi
 # The root parser serves every mode, so its shape is the mode list; RATE_ACCEPTS would name another
 # mode's flags on every error outside --rate.
 MODES_ACCEPTS = ("--rollup | --rate LABEL OUTCOME | --rate-batch FILE | --pending | --run RUN_ID | "
-                 "--pricier-pins [DAYS] | --ignore-run RUN_ID | --manifest-seed JSON | --sidecar-all | --all-time")
+                 "--pricier-pins [DAYS] | --ignore-run RUN_ID | --manifest-seed JSON | --sidecar-all | --all-time | "
+                 "--job-time JSONL...")
 MODES_EXAMPLE = "python3 .claude/tools/orchestration_metrics.py --rollup"
 REVIEW_INVALID_SHARE_MAX = 0.25
 
@@ -3892,6 +3896,99 @@ def proofs_row(sid, o_row):
     return row
 
 
+JOB_TIME_LONGEST = 8
+_JOB_TIME_BASH = (
+    (re.compile(r'floor_replay'), 'Bash:replay'),
+    (re.compile(r'floor_time'), 'Bash:timing'),
+    (re.compile(r'run_wait\.py'), 'Bash:wait'),
+    (re.compile(r'runfloor\.sh|machine_slots\.py run|unittest|pytest|harness_tests|vitest|playwright|'
+                r'npm (run )?test|verify\.ps1|e2e'), 'Bash:tests'),
+    (re.compile(r'(^|[;&|]\s*)git\b|git -C'), 'Bash:git'),
+)
+
+
+def job_time_category(name, tool_input):
+    """The bucket one tool call's gap lands in: a non-Bash call keeps its tool name; a Bash call
+    reads its command for replay, timing, wait, tests or git, else other, matched in that order."""
+    if name != 'Bash':
+        return name
+    command = (tool_input or {}).get('command', '') or ''
+    for pattern, bucket in _JOB_TIME_BASH:
+        if pattern.search(command):
+            return bucket
+    return 'Bash:other'
+
+
+def job_time_split(path):
+    """Split one sidecar job's wall time from its stream or transcript JSONL (`None` when the path
+    cannot be read). Method: every gap between consecutive timestamped user/assistant rows goes to
+    the LATER row's kind: an assistant row -> `model`, a tool_result row -> the category of the tool
+    call it answers (`job_time_category`). A file's buckets sum to its span. Malformed lines and rows
+    without a timestamp are skipped; no timestamped rows leaves span 0 and no buckets."""
+    calls, rows = {}, []
+    try:
+        handle = open(path, encoding='utf-8', errors='replace')
+    except OSError:
+        return None
+    with handle:
+        for line in handle:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict) or row.get('type') not in ('assistant', 'user'):
+                continue
+            stamp = transcript_usage.parse_ts(row.get('timestamp'))
+            if stamp is None:
+                continue
+            content = (row.get('message') or {}).get('content') or []
+            if isinstance(content, str):
+                content = []
+            kind = 'model'
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                if block.get('type') == 'tool_use':
+                    tool_input = block.get('input') or {}
+                    calls[block.get('id')] = (job_time_category(block.get('name'), tool_input),
+                                              str(tool_input.get('command', ''))[:140])
+                if block.get('type') == 'tool_result':
+                    kind = ('tool', block.get('tool_use_id'))
+            rows.append((stamp, kind))
+    rows.sort(key=lambda item: item[0])
+    buckets, counts, longest = {}, {}, []
+    for (a, _), (b, kind) in zip(rows, rows[1:]):
+        gap = b - a
+        if kind == 'model':
+            buckets['model'] = buckets.get('model', 0.0) + gap
+        else:
+            category, command = calls.get(kind[1], ('unknown', ''))
+            buckets[category] = buckets.get(category, 0.0) + gap
+            counts[category] = counts.get(category, 0) + 1
+            longest.append((gap, category, command))
+    span = rows[-1][0] - rows[0][0] if rows else 0.0
+    return dict(path=path, span=span, buckets=buckets, counts=counts, longest=longest)
+
+
+def report_job_time(paths):
+    """Print each job stream's wall-time split: span, each bucket's minutes, share and call count,
+    and the longest calls. Returns 1 for a missing or unreadable file, 0 otherwise."""
+    for path in paths:
+        split = job_time_split(path)
+        if split is None:
+            w('REFUSED: no such job stream: %s' % path)
+            return 1
+        w('== %s' % path)
+        w('span %.0f min' % (split['span'] / 60.0))
+        for name, secs in sorted(split['buckets'].items(), key=lambda item: item[1], reverse=True):
+            share = 100.0 * secs / split['span'] if split['span'] else 0.0
+            w('  %-14s %7.1f min %5.1f%%  n=%s' % (name, secs / 60.0, share, split['counts'].get(name, '')))
+        w('  longest calls:')
+        for gap, category, command in sorted(split['longest'], reverse=True)[:JOB_TIME_LONGEST]:
+            w('   %5.1f min %-12s %r' % (gap / 60.0, category, command))
+    return 0
+
+
 def _wall_split(buckets):
     split = dict(orchestrator=0.0, dispatches=0.0, proofs=0.0, owner=0.0, away=0.0, other=0.0)
     for name, secs in buckets.items():
@@ -4161,6 +4258,9 @@ def build_parser():
     ap.accepts, ap.example = MODES_ACCEPTS, MODES_EXAMPLE
     ap.add_argument('--rollup', action='store_true',
                     help='price the whole session (orchestrator, dispatches, proofs, waste); never archives')
+    ap.add_argument('--job-time', nargs='+', metavar='JSONL',
+                    help="split each job stream or transcript's wall time into model turns versus each tool "
+                         'category; never archives')
     ap.add_argument('--json', metavar='PATH', help='with --rollup: also write the machine form here')
     ap.add_argument('--session')
     ap.add_argument('--archive', action='store_true',
@@ -4222,6 +4322,9 @@ def build_parser():
 
 def main():
     a = build_parser().parse_args()
+
+    if a.job_time:
+        return report_job_time(a.job_time)
 
     if a.pricier_pins is not None:
         return report_pricier_pins(a.pricier_pins)

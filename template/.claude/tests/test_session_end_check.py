@@ -98,15 +98,26 @@ sys.exit(checker.main())
 """
 
 
-def run(args, now=None, calls=None):
+def run(args, now=None, calls=None, env=None):
     transcript = Path(args[args.index('--transcript') + 1])
     args += ['--session', transcript.stem,
              '--receipts', str(transcript.parent / (transcript.stem + '.receipts')),
              '--repo', str(transcript.parent)]
     r = subprocess.run([sys.executable, '-B', "-X", "utf8", "-c", SEAM_LAUNCH, TOOL,
                         json.dumps(now or {}), str(calls or '')] + args,
-                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+                       capture_output=True, text=True, encoding="utf-8", timeout=60, env=env)
     return r.returncode, r.stdout
+
+
+def owner_env(**extra):
+    """The caller's environment with no delegate marker: a close the owner's own session runs."""
+    env = {k: v for k, v in os.environ.items() if k not in ('CLAUDE_CODE_SIDECAR', 'CLAUDE_CODE_ENTRYPOINT')}
+    env.update(extra)
+    return env
+
+
+def owner_turn(uuid, text):
+    return {"type": "user", "uuid": uuid, "message": {"role": "user", "content": text}}
 
 
 def line_with(out, needle):
@@ -648,21 +659,134 @@ def main():
                                  {stem: True})[1], "(" + stem + ")")
             check("%s re-evaluates its false skip when input appears" % stem,
                   "[stale-skip]" in line, detail=line)
-        check("hot_set_review is gated and not mandatory",
-              any(stem == "hot_set_review" and not mandatory for _, stem, mandatory in checker.PHASES)
-              and "hot_set_review" in checker.GATED)
+        check("the hot-set review is no phase and no gated stem: sizes are a readout",
+              all(stem != "hot_set_review" for _, stem, _ in checker.PHASES) and "hot_set_review" not in checker.GATED)
 
     with tempfile.TemporaryDirectory() as tmp:
         blocked_sid = "blok0000-0000-0000-0000-000000000005"
         blocked_path = write_transcript(tmp, ALL_MANDATORY_LINES, sid=blocked_sid)
         write_receipts(tmp, blocked_sid)
         evidence = Path(tmp) / "fixture-evidence.json"
-        blocked = checker.make_receipt(blocked_sid, "hot_set_review", "blocked", [str(evidence)], [str(evidence)],
-                                       "review seat unavailable")
-        (Path(tmp) / (blocked_sid + ".receipts") / "hot_set_review.json").write_text(json.dumps(blocked))
+        blocked = checker.make_receipt(blocked_sid, "sync_subsystems", "blocked", [str(evidence)], [str(evidence)],
+                                       "registry unreadable")
+        (Path(tmp) / (blocked_sid + ".receipts") / "sync_subsystems.json").write_text(json.dumps(blocked))
         rc, out = run(["--transcript", blocked_path])
-        check("a blocked hot_set_review does not fail the close",
-              rc == 0 and "[blocked]" in line_with(out, "hot_set_review"), detail=out[-500:])
+        check("a blocked phase that is not mandatory does not fail the close",
+              rc == 0 and "[blocked]" in line_with(out, "(sync_subsystems)"), detail=out[-500:])
+
+    # --- --plan: one call evaluates every predicate and records each skip; only the owner switches a phase off ---
+    with tempfile.TemporaryDirectory() as tmp:
+        plan_sid = "plan0000-0000-0000-0000-000000000007"
+        said = "skip autolearn and the reindex tonight"
+        plan_path = write_transcript(tmp, ALL_MANDATORY_LINES + [owner_turn("u-owner", said)], sid=plan_sid)
+        receipts = Path(tmp) / (plan_sid + ".receipts")
+
+        def plan(*extra, now=None, env=None):
+            return run(["--transcript", plan_path, "--plan", *extra], now, env=env or owner_env())
+
+        for word in ("digest", "commit"):
+            rc, out = plan("--no", word, "--quote", said)
+            check("--no %s is refused with its reason and records nothing" % word,
+                  rc == 2 and ("--no-%s:" % word) in out and not receipts.exists(), detail=out[-400:])
+        rc, out = plan("--no", "commit", "--no", "colour", "--quote", said)
+        check("a refusal names every refused switch at once",
+              rc == 2 and "commit" in out and "colour" in out and "accepts:" in out, detail=out[-400:])
+        rc, out = plan("--no", "commit", "--no", "reindex", "--quote", "words the owner never said")
+        check("a refused switch and an unheld quote are named in one refusal",
+              rc == 2 and "--no-commit:" in out and "owner turn" in out, detail=out[-400:])
+        rc, out = plan("--no", "autolearn", "--quote", "words the owner never said")
+        check("an owner switch whose quote no owner turn holds is refused",
+              rc == 2 and not receipts.exists(), detail=out[-400:])
+        rc, out = plan("--no", "autolearn", "--quote", said, env=owner_env(CLAUDE_CODE_SIDECAR="1"))
+        check("a delegate cannot switch a phase off", rc == 2 and not receipts.exists(), detail=out[-400:])
+        rc, out = plan("--no", "autolearn")
+        check("an owner switch with no --quote is refused", rc == 2 and not receipts.exists(), detail=out[-400:])
+
+        rc, out = plan("--no", "audit", "--quote", "words the owner never said")
+        check("the audit switch needs the owner's quote like any other", rc == 2 and not receipts.exists(), detail=out[-400:])
+
+        now = {stem: True for stem in checker.GATED}
+        now["sync_subsystems"] = False
+        rc, out = plan("--no", "autolearn", "--no", "reindex", "--quote", said, now=now)
+        check("--plan with owner switches exits 0", rc == 0, detail=out[-600:])
+        stored = {p.stem: json.loads(p.read_text()) for p in receipts.glob("*.json")} if receipts.exists() else {}
+        check("a false predicate is recorded as its skip, with the predicate",
+              stored.get("sync_subsystems", {}).get("status") == "skipped"
+              and stored["sync_subsystems"].get("predicate", {}).get("value") is False, detail=repr(stored.get("sync_subsystems")))
+        owner = stored.get("autolearn", {}).get("owner") or {}
+        check("an owner switch is recorded as a skip holding the quote and the owner turn",
+              stored.get("autolearn", {}).get("status") == "skipped" and owner.get("quote") == said
+              and owner.get("message_id") == "u-owner" and stored.get("reindex_search", {}).get("status") == "skipped",
+              detail=repr(stored.get("autolearn")))
+        in_body = Path(tmp) / "in-body-input.txt"
+        in_body.write_text("checked")
+        rc_body, out_body = run(["--transcript", plan_path, "--record", "regression_gate", "--status", "skipped",
+                                 "--input", str(in_body), "--predicate", str(receipts / "predicates.json"),
+                                 "--reason", "only harness prose changed; no code gate is owed"], now, env=owner_env())
+        check("the plan writes predicates.json, which a phase that skips in its body records against",
+              rc_body == 0, detail=out_body[-300:])
+        (receipts / "regression_gate.json").unlink(missing_ok=True)
+        check("a phase whose predicate holds and no owner switched records nothing and is listed to run",
+              "regression_gate" not in stored and "run" in line_with(out, "regression_gate"), detail=out[-600:])
+        line = line_with(run(["--transcript", plan_path, "--resume"], now, env=owner_env())[1], "(autolearn)")
+        check("an owner skip reads skipped and is never re-evaluated as stale", "[skipped]" in line, detail=line)
+        done = checker.make_receipt(plan_sid, "sync_subsystems", "completed", [str(in_body)], [str(in_body)], "ran")
+        (receipts / "sync_subsystems.json").write_text(json.dumps(done))
+        plan(now=now)
+        check("a second plan call keeps a phase an earlier attempt completed",
+              json.loads((receipts / "sync_subsystems.json").read_text()).get("status") == "completed")
+        rc, out = plan("--no", "worklog-completion", "--quote", said, now=now)
+        planned = json.loads((receipts / "plan.json").read_text()) if (receipts / "plan.json").exists() else {}
+        check("the worklog completion switch skips only that half; the add-sweep still runs",
+              rc == 0 and "worklog" not in {p.stem for p in receipts.glob("*.json")} - {"plan"}
+              and (planned.get("worklog") or {}).get("halves", {}).get("completion") == "owner-skip"
+              and (planned.get("worklog") or {}).get("halves", {}).get("add") == "run", detail=repr(planned.get("worklog")))
+        check("the audit switch is an owner switch, not an always-run phase",
+              "audit" in checker.OWNER_SWITCHES and "audit" not in checker.ALWAYS_RUN)
+        rc_a, out_a = plan("--no", "audit", "--quote", said, now=now)
+        audit_receipt = json.loads((receipts / "session_audit.json").read_text()) if (receipts / "session_audit.json").exists() else {}
+        check("--no audit records the audit as skipped by the owner, with the quote and the owner turn",
+              rc_a == 0 and audit_receipt.get("status") == "skipped"
+              and (audit_receipt.get("owner") or {}).get("quote") == said
+              and (audit_receipt.get("owner") or {}).get("message_id") == "u-owner"
+              and "owner skip" in audit_receipt.get("reason", ""), detail=out_a[-400:])
+        audit_line = line_with(run(["--transcript", plan_path, "--resume", "--stage", "final"], now, env=owner_env())[1], "(session_audit)")
+        check("an owner-skipped audit reads skipped, not invalid-skip", "[skipped]" in audit_line, detail=audit_line)
+        (receipts / "session_audit.json").unlink(missing_ok=True)
+        rc_b, out_b = plan(now=now)
+        check("a plan without the switch leaves the audit to run and records no skip for it",
+              rc_b == 0 and not (receipts / "session_audit.json").exists() and "run" in line_with(out_b, "session_audit"),
+              detail=out_b[-400:])
+        bare = checker.make_receipt(plan_sid, "session_audit", "skipped", [str(receipts / "plan.json")], [], "nothing to audit")
+        (receipts / "session_audit.json").write_text(json.dumps(bare))
+        audit_line = line_with(run(["--transcript", plan_path, "--resume", "--stage", "final"], now, env=owner_env())[1], "(session_audit)")
+        check("an audit skipped with no owner switch still fails the close as an invalid skip",
+              "[invalid-skip]" in audit_line, detail=audit_line)
+        (receipts / "session_audit.json").unlink(missing_ok=True)
+
+    # --- sizes: a readout at final, and the rows `/session_audit --hot-set` reads ---
+    with tempfile.TemporaryDirectory() as tmp:
+        rows = [{"budget": "standing_bytes", "measured": 120, "baseline": 100, "delta": 20,
+                 "files": [".claude/CLAUDE.md"], "baselineCommit": "abc"}]
+
+        class Census:
+            def build_report(self, root, profile_hooks_flag=False, need_budget_hooks=False):
+                return {}
+
+            def over_baseline(self, report):
+                return rows
+
+        with patch.dict(sys.modules, {"load_census": Census()}):
+            lines = checker.size_readout(tmp, tmp)
+        written = Path(tmp) / "sizes.json"
+        check("the size readout lists each size past its baseline and writes its rows for --hot-set",
+              len(lines) == 2 and "standing_bytes" in lines[1] and written.exists()
+              and json.loads(written.read_text()).get("rows") == rows, detail=repr(lines))
+        rows = []
+        with patch.dict(sys.modules, {"load_census": Census()}):
+            lines = checker.size_readout(tmp, tmp)
+        check("no size past its baseline writes no rows file", lines[0].endswith(": 0") and not written.exists(),
+              detail=repr(lines))
 
     # --- --current-inputs: retired in favour of the review ledger ---
     with tempfile.TemporaryDirectory() as tmp:

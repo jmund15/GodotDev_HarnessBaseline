@@ -308,6 +308,11 @@ def main():
     cases.append(("a red lane's counts come from pytest's closing line, a collection error counting as a failure",
                   by_lane["template"]["counts"] == {"run": 6, "pass": 4, "fail": 2, "cannot_run": 0}
                   and by_lane["root"]["counts"] == {"run": 3, "pass": 2, "fail": 1, "cannot_run": 0}))
+    nested = blp.summarize(["=========================== short test summary info ============================",
+                            "FAILED .claude/tests/test_red.py::proof - test_red.py: fail", "FAILED (2)",
+                            "FAILED (failures=1, skipped=1)", "::lane pure 1s"], ["pure"])
+    cases.append(("a unittest count line inside a failure's message names no proof",
+                  nested["lanes"][0]["failed_proofs"] == ["test_red.py"]))
     cases.append(("a lane the workflow declares but the log never closes is incomplete, never green",
                   blp.summarize(green_lines, lane_names + ["ghost"])["status"] == "incomplete"
                   and blp.summarize([], lane_names)["status"] == "incomplete"))

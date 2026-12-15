@@ -1,0 +1,4 @@
+#!/bin/sh
+# Installed by `git config core.hooksPath .claude/githooks`. Scans a push from this checkout to the shared harness repo
+# for owner identity; a push to any other remote passes. Body: .claude/tools/baseline_identity.py pre-push.
+exec python3 "$(dirname "$0")/../tools/baseline_identity.py" pre-push "$@"

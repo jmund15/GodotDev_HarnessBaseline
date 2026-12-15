@@ -1307,6 +1307,21 @@
       "planCapUSD": {"monthly": 60}
     },
     {
+      "id": "go/deepseek-flash-1017",
+      "input": ["text", "image"],
+      "alias": "go-flash1017",
+      "transport": "go",
+      "apiMode": "messages",
+      "limits": {"contextTokens": 1000000, "maxOutputTokens": 384000, "concurrency": null},
+      "label": "deepseek-flash (Go, 1017)", "family": "flash", "version": "DeepSeek-V4.1-Flash-1017", "lifecycle": "retired", "order": 236, "costRank": 1, "prior": "mid",
+      "status": {"state": "unavailable", "reason": "Retired version: Go's deepseek-v4.1-flash serves DeepSeek V4.1 Flash 1214 (opencode models catalog, release_date 2026-12-14). Registered so Go cells recorded with modelVersion DeepSeek-V4.1-Flash-1017 keep their own identity; not a dispatch target."},
+      "roles": [],
+      "effort": {"evidence": "unmeasured"},
+      "authTier": "open",
+      "gate": {"minBand": "Surplus"},
+      "planCapUSD": {"monthly": 60}
+    },
+    {
       "id": "go/deepseek-flash",
       "input": ["text", "image"],
       "alias": "go-deepseek-flash",
@@ -1314,7 +1329,7 @@
       "upstreamId": "deepseek-v4.1-flash",
       "label": "deepseek-flash (Go)",
       "family": "flash",
-      "version": "DeepSeek-V4.1-Flash-1017",
+      "version": "DeepSeek-V4.1-Flash-1214",
       "lifecycle": "current",
       "order": 174,
       "costRank": 1,

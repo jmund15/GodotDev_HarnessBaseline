@@ -26,6 +26,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from pathlib import Path
@@ -420,6 +421,21 @@ def test_a_row_main_holds_beside_its_own_edit_merges_to_nothing(lanes):
     lanes.commit("merged_elsewhere", {"lock.txt": "A\nB\nROW\nC\nD\nE\n"}, "branch adds a row")
     lanes.commit("main", {"lock.txt": "A\nB\nROW\nC\nD\nE2\n"}, "main adds the row and edits E")
     assert lanes.pushed("merged_elsewhere")[0]
+
+
+def test_a_rewrite_whose_patch_differs_is_held_by_its_replayed_tree(lanes):
+    """A rebasing land drops the part of a commit its new base already has (or a merge driver reshapes a row), so the
+    twin's patch differs while its tree is exactly the commit replayed. A lane with one line more is not held."""
+    lanes.commit("main", {"r.txt": "a\nb\nc\nd\ne\nf\ng\n"}, "r base")
+    lanes.lane("rewritten")
+    lanes.lane("short")
+    lanes.commit("main", {"r.txt": "A\nb\nc\nD\ne\nf\ng\n"}, "main holds the first line already")
+    lanes.commit("main", {"r.txt": "A\nb\nc\nD\ne\nf\nG\n"}, "rewritten, landed")
+    lanes.commit("main", {"r.txt": "A\nb\nc\nD\ne\nf\nG2\n"}, "main moves on")
+    lanes.commit("rewritten", {"r.txt": "A\nb\nc\nd\ne\nf\nG\n"}, "rewritten")
+    lanes.commit("short", {"r.txt": "A\nb\nC\nd\ne\nf\nG\n"}, "short")
+    assert lanes.pushed("rewritten")[0]
+    assert not lanes.pushed("short")[0]
 
 
 @pytest.mark.parametrize("vanish,want", [("local default", True), ("remote default", False)])
@@ -1187,3 +1203,72 @@ def test_a_worktree_the_session_added_is_owned_only_when_git_says_it_is_a_linked
     transcript = transcript_of(tmp_path, path, world.root)
     assert _own_worktree.session_created_worktree(str(path), str(transcript))
     assert not _own_worktree.session_created_worktree(str(world.root), str(transcript))
+
+
+def test_a_pointer_whose_recorded_checkout_is_gone_keeps_the_delete(world, tmp_path):
+    """A worktree moved by hand: its admin record names a path that no longer exists, so it may be the live one."""
+    wt = world.wt("stray_moved")
+    src = seeded(world.base, "nest_src_moved", {"n.txt": "n\n"})
+    first = wt / ".claude" / "scratch" / "job" / "first"
+    git(src, "worktree", "add", "-q", "-b", "moved_work", str(first))
+    moved = first.with_name("moved")
+    first.rename(moved)
+    write(moved, "n.txt", "uncommitted\n")
+    got, reasons = world.retired(wt)
+    assert not got and "linked worktree" in said(reasons), reasons
+
+
+# --- A deny that names a loss names a step, and the step clears it -----------------------------------------------------
+def test_the_local_files_deny_names_steps_that_clear_it(world):
+    wt = world.wt("step_dirty")
+    write(wt, "a.txt", "edited\n")
+    write(wt, ".env.local")
+    got, reasons = world.retired(wt)
+    assert not got and "push" in said(reasons) and ".claude/scratch" in said(reasons), reasons
+    git(wt, "commit", "-qam", "work")
+    git(wt, "push", "-q", "origin", "HEAD:refs/heads/step_dirty")
+    (wt / ".env.local").rename(world.scratch / "step_dirty.env")
+    got, reasons = world.retired(wt)
+    assert got, reasons
+
+
+def test_the_submodule_local_files_deny_names_a_step(world):
+    wt = world.wt("step_sub")
+    git(wt, *SUB, "submodule", "update", "-q", "--init")
+    write(wt, "Sub/n.txt")
+    got, reasons = world.retired(wt)
+    assert not got and any("Sub" in why and "push" in why for why in reasons), reasons
+
+
+def test_a_nested_repository_deny_names_a_step_that_clears_it(world):
+    wt = world.wt("step_nested")
+    seeded(wt, "vendored", {"v.txt": "v\n"})
+    got, reasons = world.retired(wt, own=True)
+    assert not got and ".claude/scratch" in said(reasons), reasons
+    (wt / "vendored").rename(world.scratch / "step_vendored")
+    got, reasons = world.retired(wt, own=True)
+    assert got, reasons
+
+
+def test_a_scratch_clone_s_loss_deny_names_the_bundle_and_the_bundle_clears_it(at, clones):
+    token = os.path.relpath(clones["ahead"], at.root).replace("\\", "/")
+    got = rm("rm -rf " + token, at)
+    assert got.denied and "bundle" in got.reason, got.reason
+    bundle = at.scratch / "saved" / (clones["ahead"].name + ".bundle")
+    bundle.parent.mkdir(exist_ok=True)
+    git(clones["ahead"], "bundle", "create", str(bundle), "--all")
+    try:
+        assert rm("rm -rf " + token, at).kind == "allow"
+    finally:
+        bundle.unlink()
+
+
+def test_a_saved_tar_of_a_registered_worktrees_files_does_not_let_it_go(world):
+    """`worktrees.md`: a tar or patch stands in for files only in a nested repository, and a tar alone in a submodule
+    whose admin directory is gone. A worktree's own files are saved by a commit and its push, so no copy is consulted for them."""
+    wt = world.wt("step_tar")
+    write(wt, "a.txt", "edited\n")
+    with tarfile.open(world.scratch / "step_tar.tar", "w") as tar:
+        tar.add(wt / "a.txt", arcname="a.txt")
+    got, reasons = world.retired(wt)
+    assert not got and "commit the changes" in said(reasons), reasons

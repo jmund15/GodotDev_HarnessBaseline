@@ -7,7 +7,7 @@ therefore reported by six surfaces, and six surfaces are six chances to disagree
 do not, in BOTH states, so the guarantee is checked rather than hoped for.
 
 Run it after editing any of: external_models.json, model_registry.py, deepseek_sidecar.sh,
-budget_posture.py, session_model_rails.py, CLAUDE.md, orchestration/SKILL.md.
+session_model_rails.py, CLAUDE.md, orchestration/SKILL.md.
 
     python3 .claude/tools/verify_transport_status.py            # check current state only
     python3 .claude/tools/verify_transport_status.py --both     # flip through both states and restore
@@ -83,19 +83,11 @@ def surfaces(state):
     out["sidecar_check_rc"] = rc
     out["sidecar_check_txt"] = txt
 
-    # Hooks are re-imported per call: both read the registry at call time, and a module-level cache
+    # Hooks are re-imported per call: they read the registry at call time, and a module-level cache
     # would make this test pass while the live hook reported a stale state.
     import importlib
-    import budget_posture
     import session_model_rails
-    importlib.reload(budget_posture)
     importlib.reload(session_model_rails)
-    # The posture's roster-wide advertisement is the plan-quota rows it would print, so the question
-    # is asked of the function the line is composed from. `sidecar_available()` -- deleted by
-    # e614306d8, whose replacement `currency_clause` was itself retired by 0674cf31c when the line
-    # stopped naming a pick -- was the last one-line query of the roster; the row builder below is
-    # what is left that answers "does the line name an off-quota currency?".
-    out["posture_advertises_off_quota"] = bool(budget_posture.other_quota_bits(TRANSPORT))
     return out
 
 
@@ -112,24 +104,10 @@ def assert_state(state):
         for alias in sorted(m["alias"] for m in model_registry.models_for(ROUTE)):
             rc, _txt = sh(["-m", alias, "probe"])
             check(f"[{state}] dispatch -m {alias} exits 7", rc == 7, f"exit {rc}")
-        # The advisory surfaces STOP ADVERTISING it rather than explaining it. An option that cannot
-        # be chosen costs attention every turn it is described.
-        #
-        # The posture clause answers a ROSTER-WIDE question -- is there any off-quota route at all --
-        # so suspending one transport drops it only when nothing else claims a role. This check used
-        # to assert the clause disappears whenever THIS transport goes out, which was indistinguishable
-        # from the roster-wide question while deepseek was the only row and became a false failure the
-        # moment a second transport landed.
-        others = [m for m in model_registry.available_models() if m["transport"] != ROUTE]
-        check(f"[{state}] posture clause tracks the ROSTER, not this transport",
-              s["posture_advertises_off_quota"] == bool(others),
-              f"advertises={s['posture_advertises_off_quota']}, other available={[m['id'] for m in others]}")
     else:
         check(f"[{state}] sidecar --check exits 0", s["sidecar_check_rc"] == 0,
               f"exit {s['sidecar_check_rc']}")
         check(f"[{state}] sidecar --check says OK", "OK (" in s["sidecar_check_txt"])
-        check(f"[{state}] posture line advertises the off-quota roster again",
-              s["posture_advertises_off_quota"])
 
 
 def assert_no_prescribed_substitute():

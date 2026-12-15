@@ -654,6 +654,55 @@ def main(only: int | None = None) -> int:
         proc = _run_dispatch(str(repo28b), 'git commit -m m -- .claude/baseline.lock.json', env)
         check("28b: dropping a local row outside never_ship (file exists) -> deny", _classify(proc), "DENY", proc)
 
+    @section
+    def _s29():
+        # --- 29: a fault in the guard denies, and the deny names the file that raised: the broken module is often a
+        # shared parser, not this guard, and it blocks every shell call until it is repaired.
+        import baseline_classification_guard as guard
+
+        def planted_parser_fault(command, cwd):
+            raise IndexError('planted parser fault')
+
+        real, guard.commit_invocations = guard.commit_invocations, planted_parser_fault
+        try:
+            proc = _run_dispatch(str(_make_consumer_repo()), 'git status', env)
+        finally:
+            guard.commit_invocations = real
+        check("29: a crash inside the guard denies the call", 'DENY' if proc.returncode == 2 else 'ALLOW', 'DENY', proc)
+        cases.append(("29: the denial names the file that raised",
+                      os.path.basename(__file__) in proc.stderr, proc.stderr[:500]))
+
+    @section
+    def _s30():
+        # --- 30: a lock the commit would publish that cannot be read denies and names the lock, while the
+        # working copy is fine: not JSON, no object, no row table.
+        for label, broken in (("not JSON", "<<<<<<< ours\n"), ("an array", "[1]\n"),
+                              ("rows that are no table", '{"files": [1]}\n')):
+            repo30 = _make_consumer_repo()
+            lock_path = repo30 / ".claude" / "baseline.lock.json"
+            good = lock_path.read_text(encoding="utf-8")
+            _write(lock_path, broken)
+            _git(repo30, "add", "-A")
+            _write(lock_path, good.replace('"main"', '"other"'))  # not HEAD's text, which reads as a peer revert
+            proc = _run_dispatch(str(repo30), 'git commit -m x', env)
+            check("30: a staged lock that is %s denies" % label, _classify(proc), "DENY", proc)
+            cases.append(("30: the denial of %s names the lock" % label, "baseline.lock.json" in proc.stderr,
+                          proc.stderr[:500]))
+
+    @section
+    def _s31():
+        # --- 31: HEAD holds a lock that does not parse: the commit that repairs it has no rows to drop --------
+        repo31 = _make_consumer_repo()
+        lock_path = repo31 / ".claude" / "baseline.lock.json"
+        good = lock_path.read_text(encoding="utf-8")
+        for label, broken in (("not JSON", "{not json"), ("not an object", "[1]\n")):
+            _write(lock_path, broken)
+            _git(repo31, "add", "-A")
+            _git(repo31, "commit", "-q", "-m", "broken " + label)
+            _write(lock_path, good)
+            proc = _run_dispatch(str(repo31), 'git commit -m fix -- .claude/baseline.lock.json', env)
+            check("31: repairing a HEAD lock that is %s -> allow" % label, _classify(proc), "ALLOW", proc)
+
     if only is not None:
         sections[only]()
         emit_section(cases)

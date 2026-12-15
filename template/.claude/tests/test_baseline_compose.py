@@ -588,23 +588,16 @@ def main() -> int:
 
     # 14. The shipped base and every shipped overlay allow no form of `git push`, so a push reaches the
     #     auto-mode classifier; the everyday git forms stay allowed. Matching follows the documented Bash
-    #     rule shape: `:*` equals a trailing ` *`, `*` matches any text, and a trailing ` *` also matches
-    #     the bare command.
+    #     rule shape, which the floor's consent route reads through the same `_shell_lex.rule_matches`.
     import re as _re
+    claude_dir = _TOOLS_DIR.parent
+    sys.path.insert(0, str(claude_dir / "hooks"))
+    from _shell_lex import rule_matches  # noqa: E402
 
     def bash_rule_matches(rule, command):
         m = _re.fullmatch(r"Bash\((.*)\)", rule)
-        if not m:
-            return False
-        pattern = m.group(1)
-        if pattern.endswith(":*"):
-            pattern = pattern[:-2] + " *"
-        rx = ".*".join(_re.escape(part) for part in pattern.split("*"))
-        if pattern.endswith(" *") and pattern.count("*") == 1:
-            rx = _re.escape(pattern[:-2]) + "(?: .*)?"
-        return _re.fullmatch(rx, command, _re.S) is not None
+        return bool(m) and rule_matches(m.group(1), command)
 
-    claude_dir = _TOOLS_DIR.parent
     shipped_base = json.loads((claude_dir / "settings.base.json").read_text(encoding="utf-8"))
     shipped_overlays = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(claude_dir.glob("settings.*.json"))
                         if p.name not in ("settings.base.json", "settings.project.json", "settings.local.json")]

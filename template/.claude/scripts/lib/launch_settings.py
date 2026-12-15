@@ -32,6 +32,23 @@ class SettingsError(Exception):
 
 _ENV_PLACEHOLDER = re.compile(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}")
 
+# Seconds the amendment hook may run, matching the composed settings' rows: the client drops a cancelled hook's
+# output, and on a loaded machine a process start alone has taken minutes.
+AMEND_BOUND = 600
+
+
+def _registers_amend(workdir, event):
+    """True when the checkout's own settings run the amendment hook at `event` with at least AMEND_BOUND."""
+    for name in ("settings.json", "settings.local.json"):
+        try:
+            rows = json.loads((Path(workdir) / ".claude" / name).read_text(encoding="utf-8"))["hooks"][event]
+            if any("hooks/amend_delivery.py" in hook.get("command", "") and hook.get("timeout", 0) >= AMEND_BOUND
+                   for row in rows for hook in row.get("hooks", [])):
+                return True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+    return False
+
 
 def _expand_env(command, env):
     """`{env:VAR}` -> the shell-quoted value of `env[VAR]` (empty when unset)."""
@@ -44,6 +61,7 @@ def merge(base_json, root, shape="", prompt_file="", workdir="", record="", prog
     unreadable plugin that this launch does not need. Raises SettingsError for one it does need."""
     base = json.loads(base_json) if base_json.strip() else {}
     root = Path(root).resolve()
+    child_dir = workdir or os.getcwd()
     if prompt_file:
         prompt = Path(prompt_file).resolve().as_posix()
         command = 'python3 "%s" --prompt-file "%s"' % (
@@ -85,11 +103,14 @@ def merge(base_json, root, shape="", prompt_file="", workdir="", record="", prog
                 row = {"hooks": [{"type": "command", "command": command, "timeout": 15}]}
                 rows_.append({"matcher": matcher, **row} if matcher else row)
         # The author prompt promises amendment delivery; the child's own checkout may predate the hook, so the
-        # launcher's root supplies it. Its receipts dedupe a second registration from the checkout's settings.
+        # launcher's root supplies it. A checkout that registers it gets no second copy: the client dedupes only
+        # identical command strings, so both would start on every tool call.
         if shape == "author":
             command = 'python3 "%s"' % (root / "hooks/amend_delivery.py").as_posix()
             for event, matcher in (("PreToolUse", "*"), ("Stop", None)):
-                row = {"hooks": [{"type": "command", "command": command, "timeout": 10}]}
+                if _registers_amend(child_dir, event):
+                    continue
+                row = {"hooks": [{"type": "command", "command": command, "timeout": AMEND_BOUND}]}
                 base.setdefault("hooks", {}).setdefault(event, []).append({"matcher": matcher, **row} if matcher else row)
     sys.path.insert(0, (root / "tools").as_posix())
     import adaptation, tool_profiles
@@ -106,9 +127,13 @@ def merge(base_json, root, shape="", prompt_file="", workdir="", record="", prog
             warnings.append("plugin %s unreadable (%s): its hook rows are not merged." % (name, plugin.error))
     # The launcher's own row: a child in a linked worktree may write only its workdir, spill dir, brief's writeSet
     # and the paths its jobs file declares (`{env:SC_JOB_WRITES}`, set by the fan-out for that job).
-    builtin = {"matcher": "Write|Edit|NotebookEdit|Bash", "when": {"SC_MAIN_ROOT": None},
+    # It is a floor guard, and the client runs the call of a hook that exits neither 0 nor 2 or that it cancels: the
+    # command denies the first, and the timeout leaves a loaded machine's process start and the guard's own deadline room.
+    builtin = {"matcher": "Write|Edit|NotebookEdit|Bash", "when": {"SC_MAIN_ROOT": None}, "timeout": 600,
                "command": "python3 {root}/hooks/sidecar_workdir_guard.py {workdir} {main_root} {spill_dir} "
-                          "{prompt} {env:SC_JOB_WRITES}"}
+                          "{prompt} {env:SC_JOB_WRITES} || { [ $? = 2 ] || echo 'Denied: sidecar_workdir_guard did "
+                          "not finish, so this call was not judged. Re-issue it; if it repeats, stop and report it.' "
+                          ">&2; exit 2; }"}
     rows = [builtin] + [row for row in (rows if isinstance(rows, list) else [])
                         if not (isinstance(row, dict) and "sidecar_workdir_guard.py" in str(row.get("command", "")))]
     env = dict(os.environ, SC_SHAPE=shape, SC_PROMPT_FILE=prompt_file)
@@ -134,7 +159,7 @@ def merge(base_json, root, shape="", prompt_file="", workdir="", record="", prog
             command = command.replace("{" + key + "}", shlex.quote(value))
         base.setdefault("hooks", {}).setdefault("PreToolUse", []).append({
             "matcher": row["matcher"],
-            "hooks": [{"type": "command", "command": command, "timeout": 10}],
+            "hooks": [{"type": "command", "command": command, "timeout": row["timeout"] if row is builtin else 10}],
         })
     # A child never runs with fewer delegate guards than its dispatcher: the loss floor's one entry (hooks/pre_bash.py, which
     # carries the wait clamp) comes from the launcher's root unless the child's own checkout registers it. The hook finds
@@ -147,7 +172,7 @@ def merge(base_json, root, shape="", prompt_file="", workdir="", record="", prog
             except OSError:
                 pass
         return False
-    if not _registers_floor(workdir or os.getcwd()):
+    if not _registers_floor(child_dir):
         base.setdefault("hooks", {}).setdefault("PreToolUse", []).append({
             "matcher": "Bash|PowerShell|Monitor|TaskStop",
             "hooks": [{"type": "command", "command": 'python3 "%s"' % (root / "hooks/pre_bash.py").as_posix(), "timeout": 75}]})

@@ -21,6 +21,7 @@ Both Close-doc readers default `<dir>` to `<VAULT_ROOT>/DevProjects/<PROJECT_NAM
 from `baseline.lock.json` substitutions.
 `--archive-closed <dir>` moves each session's docs to <dir>/archive/ once none holds an open,
 malformed or unreadable row and none of its sessions is armed and still running; it never overwrites an archived file.
+`--arm` also opens a task record holding the goal as its one requirement unless the session holds one; a failure there never unarms.
 Invalid state and hook errors fail open for AskUserQuestion but fail closed for CLI state changes.
 Proof: tests/test_overnight_ask_guard.py.
 """
@@ -386,6 +387,26 @@ def arm(goal, root=None):
     except OSError:
         pass
     print(f"ARMED {path}")
+    _open_goal_record(goal, sid)
+
+
+def _open_goal_record(goal, sid):
+    """An armed run is a long run, so its goal lives in a task record, which the per-prompt goal line and the
+    compaction re-injection read. A session already holding one keeps it; a failure is reported and never unarms."""
+    tools = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    try:
+        import task_record
+        if task_record.active(sid):
+            return
+        task_id = "overnight-" + sid[:8].lower()
+        task_record.open_record(task_id, sid, "/overnight: " + goal.splitlines()[0][:150])
+        task_record.add_item(task_id, "requirement", goal, provenance="owner")
+        print(f"TASK RECORD {task_id} opened with the armed goal as its one requirement "
+              f"(python3 .claude/tools/task_record.py show {task_id})")
+    except Exception as exc:
+        print(f"TASK RECORD not opened: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
 def _owner_body(text):

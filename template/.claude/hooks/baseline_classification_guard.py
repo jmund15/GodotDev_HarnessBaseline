@@ -24,8 +24,10 @@ A call whose repository the parser cannot prove (an unexpanded `-C`, a call behi
 carries no cwd and is not judged here: git run for it would read the hook process's own repository,
 an unrelated one. `dangerous_shell_guard` denies every such publish (`UNPROVED_TARGET`).
 
-Fail-closed: `main()` catches every exception, including a `baseline.lock.json` the JSON
-parser cannot read, and denies rather than allow an unverified lock through.
+Fail-closed: a `baseline.lock.json` that cannot be read denies, whether it is the working copy or
+the copy the commit would publish. A HEAD copy that cannot be read holds no row to lose, so the
+commit that repairs it passes. A crash is left to raise: `pre_bash_dispatch` denies the call for a
+`FAIL_CLOSED` member and prints the traceback, which names the broken file (often a shared parser).
 `pre_bash_dispatch.py` wraps the IMPORT of this module in its own try/except: a broken guard
 that cannot even import registers a stub that denies every `git commit` and names the import
 error, so a broken guard can never fail open.
@@ -79,6 +81,15 @@ def _committed_lock_text(rest: list, cwd: str, root: str, env: dict | None = Non
     return (new_text, None) if new_text is not None else (None, "show :" + lock)
 
 
+def _lock_doc(text: str) -> dict | None:
+    """The parsed lock, or `None` when `text` is not a JSON object whose `files` is an object."""
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return None
+    return doc if isinstance(doc, dict) and isinstance(doc.get("files") or {}, dict) else None
+
+
 def _repeated_lock_rows(new_text: str) -> list:
     """Row keys the committed lock text holds more than once. `json.loads` keeps the last copy
     silently, so a text merge that re-adds a row a peer committed elsewhere passes every parsed check."""
@@ -108,7 +119,9 @@ def _dropped_lock_rows(rest: list, cwd: str, root: str, env: dict | None = None)
         if not (listed or "").strip():
             return [], None  # no HEAD, or HEAD has no lock: nothing to drop
         return None, "show HEAD:" + lock
-    head_doc, new_doc = json.loads(head_text), json.loads(new_text)
+    head_doc, new_doc = _lock_doc(head_text), _lock_doc(new_text)
+    if head_doc is None:
+        return [], None
     head_rows, new_rows = head_doc.get("files") or {}, new_doc.get("files") or {}
     pin_moved = head_doc.get("synced_commit") != new_doc.get("synced_commit")
     never_ship = tuple(new_doc.get("never_ship") or ())
@@ -143,6 +156,9 @@ def _judge_commit(rest: list, cwd: str, env: dict | None = None) -> str | None:
         )
 
     lock_text, failed_cmd = _committed_lock_text(rest, cwd, root, env)
+    if lock_text and _lock_doc(lock_text) is None:
+        return ("BLOCKED git commit -- the .claude/baseline.lock.json this commit would publish is not a JSON object "
+                "holding a `files` object. Fix it, stage it, then commit.")
     repeated = _repeated_lock_rows(lock_text) if lock_text else []
     if repeated:
         lines = ["BLOCKED git commit -- baseline.lock.json holds these row keys more than once:"]
@@ -166,7 +182,7 @@ def _judge_commit(rest: list, cwd: str, env: dict | None = None) -> str | None:
     return None
 
 
-def _run() -> int:
+def main() -> int:
     raw = sys.stdin.read()
     try:
         payload = json.loads(raw)
@@ -189,18 +205,6 @@ def _run() -> int:
 
 # A floor guard: pre_bash_dispatch blocks the call when it crashes.
 FAIL_CLOSED = True
-
-
-def main() -> int:
-    try:
-        return _run()
-    except (Exception, SystemExit) as exc:  # fail CLOSED -- an unhandled crash must not allow
-        print(
-            "BLOCKED git commit -- baseline_classification_guard crashed (%s: %s). "
-            "Fix the guard before committing to .claude/." % (type(exc).__name__, exc),
-            file=sys.stderr,
-        )
-        return 2
 
 
 if __name__ == "__main__":

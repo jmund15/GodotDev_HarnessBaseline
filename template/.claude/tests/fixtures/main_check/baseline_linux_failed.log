@@ -1,29 +1,39 @@
-# source: gh run view --log-failed for PR #128's run 43975263475 on the shared baseline repo (owner login scrubbed),
-# captured live to .claude/scratch/f5/failed.log; lines 246-272 (the `template` job) only, verbatim.
-template	UNKNOWN STEP	2026-11-16T23:13:04.2889443Z FAIL 1.3s /home/runner/work/GodotDev_HarnessBaseline/GodotDev_HarnessBaseline/template/.claude/tests/test_baseline_linux_preview.py
-template	UNKNOWN STEP	2026-11-16T23:13:04.2890878Z     | FAIL the snapshot lives under $HOME, never /tmp (delete guards admit temp paths)
-template	UNKNOWN STEP	2026-11-16T23:13:04.2892000Z     | ok   a green run removes its own tree and the trees of runs that ended, so none is left
-template	UNKNOWN STEP	2026-11-16T23:13:04.2892931Z     | ok   a real all-green preview log summarizes green with five lanes and their seconds
-template	UNKNOWN STEP	2026-11-16T23:13:04.2893959Z     | ok   a real red preview log names each red lane, its failed step and its failed proof
-template	UNKNOWN STEP	2026-11-16T23:13:04.2894953Z     | ok   a lane the workflow declares but the log never closes is incomplete, never green
-template	UNKNOWN STEP	2026-11-16T23:13:04.2896109Z     | ok   recorded green output exits 0 and prints one ::result line with status green
-template	UNKNOWN STEP	2026-11-16T23:13:04.2897247Z     | ok   --lanes runs only the named lanes: no other lane is copied or run
-template	UNKNOWN STEP	2026-11-16T23:13:04.2898068Z     | ok   --lanes naming a lane the workflow lacks exits 3
-template	UNKNOWN STEP	2026-11-16T23:13:04.2898918Z     | ok   recorded red output exits 1 and its ::result names the red lanes
-template	UNKNOWN STEP	2026-11-16T23:13:04.2899904Z     | ok   a nonzero exit with no ::fail line is a preview that could not run: exit 3, never a red verdict
-template	UNKNOWN STEP	2026-11-16T23:13:04.2900894Z     | ok   no WSL exits 4 and ::result says unavailable with the reason
-template	UNKNOWN STEP	2026-11-16T23:13:04.2901726Z     | ok   --help prints usage and exits 0; it is never read as a journal id
-template	UNKNOWN STEP	2026-11-16T23:13:04.2902547Z     | ok   an unknown flag exits 2 with usage, never read as a journal id
-template	UNKNOWN STEP	2026-11-16T23:13:04.2903402Z     | ok   each run owns its WSL directory: two previews never share one
-template	UNKNOWN STEP	2026-11-16T23:13:04.2904289Z     | ok   a green run removes its own directory; a red one keeps it for inspection
-template	UNKNOWN STEP	2026-11-16T23:13:04.2905481Z     | ok   a tree whose run ended is swept while a live peer's is kept, and the shared slot dir is not
-template	UNKNOWN STEP	2026-11-16T23:13:04.2906377Z     | ok   preflight names the tool a machine lacks and exits 4, before any copy
-template	UNKNOWN STEP	2026-11-16T23:13:04.2907501Z     | ok   run for real in a HOME with no ci-tools, preflight exits 4 and prints ::unavailable
-template	UNKNOWN STEP	2026-11-16T23:13:04.2908737Z     | ok   without preflight the script carries no tool check
-template	UNKNOWN STEP	2026-11-16T23:13:04.2909560Z     | 
-template	UNKNOWN STEP	2026-11-16T23:13:04.2910073Z     | 56/57 cases pass
-template	UNKNOWN STEP	2026-11-16T23:13:04.2911512Z FAIL 6.8s /home/runner/work/GodotDev_HarnessBaseline/GodotDev_HarnessBaseline/template/.claude/tests/test_case_pool.py
-template	UNKNOWN STEP	2026-11-16T23:13:04.2912893Z     | FAIL case_slow_a: KeyError: 'POOL_SPANS'
-template	UNKNOWN STEP	2026-11-16T23:13:04.2913769Z     | FAIL case_slow_b: KeyError: 'POOL_SPANS'
-template	UNKNOWN STEP	2026-11-16T23:13:04.2914625Z     | FAIL case_slow_c: KeyError: 'POOL_SPANS'
-template	UNKNOWN STEP	2026-11-16T23:13:04.2915655Z     | FAIL case_slow_d: KeyError: 'POOL_SPANS'
+# source: gh run view 47474945213 --log on the shared baseline repo (push run), captured live; lines kept verbatim
+# from the pure-coding, template and baseline jobs (each FAILED entry's message cut short). No owner values in them;
+# one proof is renamed test_sample_held.ps1, because a proof here may not name a file of a higher layer.
+pure-coding	UNKNOWN STEP	2026-12-05T03:45:13.7120879Z ##[group]Run set -euo pipefail
+pure-coding	UNKNOWN STEP	2026-12-05T03:53:03.9403524Z =========================== short test summary info ============================
+pure-coding	UNKNOWN STEP	2026-12-05T03:53:03.9404168Z FAILED .claude/tests/test_sidecar_usage_limit.sh::proof - test_sidecar_usage_limit.sh: fail
+pure-coding	UNKNOWN STEP	2026-12-05T03:53:03.9404786Z provider usage limit — firing proof
+pure-coding	UNKNOWN STEP	2026-12-05T03:53:03.9405222Z   PASS  A1 a rejected allowance stops the child (rc=10, before its own end)
+pure-coding	UNKNOWN STEP	2026-12-05T03:53:03.9424511Z   PASS  G3 a clean exit, or a failure that names no auth error, writes no marker
+pure-coding	UNKNOWN STEP	2026-12-05T03:53:03.9425124Z   FAIL  G5 a stream that merely quotes the phrase, with no auth result, writes no marker
+pure-coding	UNKNOWN STEP	2026-12-05T03:53:03.9428025Z provider usage limit: 36 passed, 1 failed
+pure-coding	UNKNOWN STEP	2026-12-05T03:53:03.9428603Z FAILED .claude/tests/test_bash_length_guard.py::proof - test_bash_length_guard.py: fail
+pure-coding	UNKNOWN STEP	2026-12-05T03:53:03.9429130Z ok   deny: quoted heredoc past the limit
+pure-coding	UNKNOWN STEP	2026-12-05T03:53:03.9436252Z FAIL route: native lane-review agent lacks Write: expected (write, parts)=(False, True), got (True, True): "BLOCKED Bash command (CLAUDE.core.md §Shell Discipline): it is 8192 characters, and the Bash tool cuts a command past 8191, so it would run short or fail. Write the program to a file under .claude/scratch/ with the Write tool, then run that file. Without the Write tool, append the content to a file under .claude/scratch/ in parts, each Bash call under 8191 characters (`cat >> <file> <<'EOF'` ... `"
+pure-coding	UNKNOWN STEP	2026-12-05T03:53:03.9442557Z 14/16 cases passed
+pure-coding	UNKNOWN STEP	2026-12-05T03:53:03.9443073Z FAILED .claude/tests/test_bounded_run_timing.py::proof - test_bounded_run_timing.py: fail
+pure-coding	UNKNOWN STEP	2026-12-05T03:53:03.9443540Z F.s..
+pure-coding	UNKNOWN STEP	2026-12-05T03:53:03.9444802Z FAIL: test_a_git_bash_grandchild_does_not_outlive_the_trees_end (__main__.BoundedRunTimingTests.test_a_git_bash_grandchild_does_not_outlive_the_trees_end)
+pure-coding	UNKNOWN STEP	2026-12-05T03:53:03.9449422Z AssertionError: False is not true : a Git Bash grandchild outlived the tree's end
+pure-coding	UNKNOWN STEP	2026-12-05T03:53:03.9450701Z FAILED (failures=1, skipped=1)
+pure-coding	UNKNOWN STEP	2026-12-05T03:53:03.9451137Z 3 failed, 4466 passed, 50 skipped in 466.70s (0:07:46)
+pure-coding	UNKNOWN STEP	2026-12-05T03:53:04.0374841Z ##[error]Process completed with exit code 1.
+template	UNKNOWN STEP	2026-12-05T03:45:11.9974128Z ##[group]Run python3 -m pytest -n auto -q --durations=20 template/.claude/tests
+template	UNKNOWN STEP	2026-12-05T03:59:41.0463123Z =========================== short test summary info ============================
+template	UNKNOWN STEP	2026-12-05T03:59:41.0463743Z FAILED template/.claude/tests/test_bash_length_guard.py::proof - test_bash_length_guard.py: fail
+template	UNKNOWN STEP	2026-12-05T03:59:41.0464271Z ok   deny: quoted heredoc past the limit
+template	UNKNOWN STEP	2026-12-05T03:59:41.0470880Z FAIL route: native lane-review agent lacks Write: expected (write, parts)=(False, True), got (True, True): "BLOCKED Bash command (CLAUDE.core.md §Shell Discipline): it is 8192 characters, and the Bash tool cuts a command past 8191, so it would run short or fail. Write the program to a file under .claude/scratch/ with the Write tool, then run that file. Without the Write tool, append the content to a file under .claude/scratch/ in parts, each Bash call under 8191 characters (`cat >> <file> <<'EOF'` ... `"
+template	UNKNOWN STEP	2026-12-05T03:59:41.0476647Z 14/16 cases passed
+template	UNKNOWN STEP	2026-12-05T03:59:41.0477171Z FAILED template/.claude/tests/test_bounded_run_timing.py::proof - test_bounded_run_timing.py: fail
+template	UNKNOWN STEP	2026-12-05T03:59:41.0478910Z FAIL: test_a_git_bash_grandchild_does_not_outlive_the_trees_end (__main__.BoundedRunTimingTests.test_a_git_bash_grandchild_does_not_outlive_the_trees_end)
+template	UNKNOWN STEP	2026-12-05T03:59:41.0483488Z AssertionError: False is not true : a Git Bash grandchild outlived the tree's end
+template	UNKNOWN STEP	2026-12-05T03:59:41.0484656Z FAILED (failures=1, skipped=1)
+template	UNKNOWN STEP	2026-12-05T03:59:41.0485246Z FAILED template/.claude/tests/test_sample_held.ps1::proof - test_sample_held.ps1: fail
+template	UNKNOWN STEP	2026-12-05T03:59:41.0485860Z   FAIL  U5 setup: the detached child's own walk reaches no session
+template	UNKNOWN STEP	2026-12-05T03:59:41.0511743Z FAILED (2)
+template	UNKNOWN STEP	2026-12-05T03:59:41.0512059Z 3 failed, 4571 passed, 44 skipped in 867.88s (0:14:27)
+template	UNKNOWN STEP	2026-12-05T03:59:41.1743821Z ##[error]Process completed with exit code 1.
+baseline	UNKNOWN STEP	2026-12-05T03:59:46.8070035Z lane result: failure
+baseline	UNKNOWN STEP	2026-12-05T03:59:46.8090470Z ##[error]Process completed with exit code 1.

@@ -6,6 +6,7 @@ redirected there. Writes nothing outside it.
 
     python3 .claude/tests/test_amend_delivery.py
 """
+import itertools
 import json
 import os
 import re
@@ -89,19 +90,76 @@ relay_transcript(os.path.join(WF2, "agent-a4.jsonl"), "use " + LINE % (ROOT + "/
 relay_transcript(os.path.join(WF2, "agent-a5.jsonl"), "ask questions again", "Do the work, no amendment.")
 
 
-def run(payload):
+def client(job_tx, out, call=None, takes=True):
+    """What the client logs in the job's transcript after a hook run, record shapes cut from captured ones, values
+    trimmed. A run it takes: the hook's text (`hook_additional_context` before the call's result, or a stop's
+    `hook_blocking_error`). A run it cancels (`takes=False`): the call's result alone, with no trace of the text."""
+    try:
+        said_ = json.loads(out)
+    except ValueError:
+        said_ = {}
+    rows = []
+    if takes and said_.get("decision") == "block":
+        rows.append({"type": "attachment", "attachment": {
+            "type": "hook_blocking_error", "hookName": "Stop", "toolUseID": "u-stop", "hookEvent": "Stop",
+            "blockingError": {"blockingError": said_["reason"], "command": "python3 amend_delivery.py"}}})
+    elif takes and said_:
+        rows.append({"type": "attachment", "attachment": {
+            "type": "hook_additional_context", "content": [said_["hookSpecificOutput"]["additionalContext"]],
+            "hookName": "PreToolUse:Read", "toolUseID": call, "hookEvent": "PreToolUse"}})
+    if call:
+        rows.append({"type": "user", "message": {"role": "user", "content": [
+            {"tool_use_id": call, "type": "tool_result", "content": "ok"}]}})
+    with open(job_tx, "a", encoding="utf-8", newline="\n") as fh:
+        fh.write("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
+
+
+def run(payload, env_brief=None):
     env = dict(os.environ, HARNESS_HOOK_STATE_DIR=STATE)
+    env.pop("CLAUDE_CODE_SIDECAR_PROMPT_FILE", None)
+    if env_brief:
+        env["CLAUDE_CODE_SIDECAR_PROMPT_FILE"] = env_brief
     r = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True, text=True,
                        encoding="utf-8", timeout=30, env=env)
     return r.returncode, r.stdout, r.stderr
 
 
-def pre(tx, session="sc-1", agent=None, cwd=ROOT, tool="Read"):
+CALLS = itertools.count(1)
+
+
+def job_log(tx, agent):
+    """The job's own transcript: a sidecar child's `tx`, a Workflow agent's under either planted run."""
+    if not agent:
+        return tx
+    own = os.path.join(os.path.dirname(AGENT_TX), "agent-%s.jsonl" % agent)
+    return own if os.path.isfile(own) else os.path.join(WF2, "agent-%s.jsonl" % agent)
+
+
+def pre(tx, session="sc-1", agent=None, cwd=ROOT, tool="Read", takes=True, call=None, logs=True):
+    """One tool call: the hook runs, then the client logs what it did with the output (`logs=False`: not yet)."""
+    call = call or "toolu_%d" % next(CALLS)
     payload = {"session_id": session, "transcript_path": tx, "cwd": cwd, "hook_event_name": "PreToolUse",
-               "tool_name": tool, "tool_input": {}}
+               "tool_name": tool, "tool_input": {}, "tool_use_id": call}
     if agent:
         payload.update(agent_id=agent, agent_type="workflow-subagent")
-    return run(payload)
+    rc, out, err = run(payload)
+    if logs:
+        client(job_log(tx, agent), out, call, takes)
+    return rc, out, err
+
+
+def stop(tx, session="sc-1", active=False, takes=True):
+    rc, out, err = run({"session_id": session, "transcript_path": tx, "cwd": ROOT, "hook_event_name": "Stop",
+                        "stop_hook_active": active})
+    client(tx, out, takes=takes)
+    return rc, out, err
+
+
+def said(out):
+    try:
+        return json.loads(out)
+    except ValueError:
+        return {}
 
 
 def context(out):
@@ -177,7 +235,7 @@ check("a relative amendment path resolves against the job's cwd",
 # ---- parallel tool calls deliver once ------------------------------------------------------------------------------
 write(AMEND, "Amendment three: parallel.\n")
 outs = []
-threads = [threading.Thread(target=lambda: outs.append(pre(SIDECAR_TX))) for _ in range(4)]
+threads = [threading.Thread(target=lambda: outs.append(pre(SIDECAR_TX, logs=False))) for _ in range(4)]
 [t.start() for t in threads]
 [t.join() for t in threads]
 check("parallel tool calls of one job deliver one revision once",
@@ -200,29 +258,19 @@ check("the inline part ends on a whole line before the continuation line",
 
 # ---- Stop side ------------------------------------------------------------------------------------------------------
 write(AMEND, "Amendment four: written after the last tool call.\n")
-rc, out, err = run({"session_id": "sc-1", "transcript_path": SIDECAR_TX, "cwd": ROOT, "hook_event_name": "Stop",
-                    "stop_hook_active": False})
-try:
-    stop = json.loads(out)
-except ValueError:
-    stop = {}
+rc, out, err = stop(SIDECAR_TX)
 check("a job cannot end with an amendment it was never given: Stop blocks with the full text",
-      rc == 0 and stop.get("decision") == "block" and "written after the last tool call." in stop.get("reason", ""),
-      out + err)
+      rc == 0 and said(out).get("decision") == "block"
+      and "written after the last tool call." in said(out).get("reason", ""), out + err)
 
-rc, out, err = run({"session_id": "sc-1", "transcript_path": SIDECAR_TX, "cwd": ROOT, "hook_event_name": "Stop",
-                    "stop_hook_active": True})
+rc, out, err = stop(SIDECAR_TX, active=True)
 check("once the stop delivered it, the next stop passes", rc == 0 and out.strip() == "", out + err)
 
 rc, out, err = run({"session_id": "orch-1", "transcript_path": ORCH_TX, "cwd": ROOT, "hook_event_name": "SubagentStop",
                     "agent_id": "a1", "agent_transcript_path": AGENT_TX, "stop_hook_active": False})
-try:
-    stop = json.loads(out)
-except ValueError:
-    stop = {}
 check("a Workflow agent's SubagentStop blocks on an undelivered revision with its full text",
-      rc == 0 and stop.get("decision") == "block" and "written after the last tool call." in stop.get("reason", ""),
-      out + err)
+      rc == 0 and said(out).get("decision") == "block"
+      and "written after the last tool call." in said(out).get("reason", ""), out + err)
 
 rc, out, err = run({"session_id": "p-1", "transcript_path": PLAIN_TX, "cwd": ROOT, "hook_event_name": "Stop"})
 check("a job with no amendment stops freely", rc == 0 and out.strip() == "", out + err)
@@ -231,6 +279,58 @@ os.remove(AMEND)
 rc, out, err = run({"session_id": "orch-1", "transcript_path": ORCH_TX, "cwd": ROOT, "hook_event_name": "SubagentStop",
                     "agent_id": "a2", "agent_transcript_path": AGENT2_TX})
 check("a removed amendment blocks nothing", rc == 0 and out.strip() == "", out + err)
+
+# ---- a delivery the client cancelled (a timed-out hook: its output is dropped) ---------------------------------
+def lost_job(name, text):
+    """A fresh job and its amendment: (transcript, session, amendment path)."""
+    brief = os.path.join(ROOT, name, "brief.md").replace("\\", "/")
+    write(brief + ".amend.md", text)
+    return transcript(os.path.join(ROOT, name, name + ".jsonl"), LINE % (brief + ".amend.md")), name, brief + ".amend.md"
+
+
+def reads_delivered(amend):
+    """What the parent is told, asked in a fresh process."""
+    r = subprocess.run([sys.executable, "-c",
+                        "import sys; sys.path.insert(0, sys.argv[1]); import amend_delivery as a; "
+                        "print(a.text_sha(open(sys.argv[2], encoding='utf-8').read()) in a.delivered_shas(sys.argv[2]))",
+                        os.path.join(CLAUDE, "hooks"), amend],
+                       capture_output=True, text=True, timeout=30, env=dict(os.environ, HARNESS_HOOK_STATE_DIR=STATE))
+    return {"True": True, "False": False}.get(r.stdout.strip(), r.stderr)
+
+
+tx, job, amend = lost_job("cut", "Cut amendment.\n")
+rc, out, err = pre(tx, session=job, takes=False)
+check("a delivery the client cancelled never reads as delivered", reads_delivered(amend) is False, out + err)
+rc, out, err = pre(tx, session=job)
+check("the job's next tool call delivers the cancelled amendment again", "Cut amendment." in context(out), out + err)
+check("once the client takes it, the parent reads it delivered", reads_delivered(amend) is True)
+rc, out, err = pre(tx, session=job)
+check("and it is not repeated after that", rc == 0 and out.strip() == "", out + err)
+
+tx, job, amend = lost_job("last", "Last-call amendment.\n")
+pre(tx, session=job)
+check("a job that makes no later call still reads delivered when its transcript holds the text",
+      reads_delivered(amend) is True)
+
+tx, job, amend = lost_job("par", "Parallel amendment.\n")
+rc, out, err = pre(tx, session=job, call="toolu_pa", logs=False)
+rc2, out2, err2 = pre(tx, session=job, call="toolu_pb", logs=False)
+check("a call made before the first call's result is logged does not deliver twice",
+      "Parallel amendment." in context(out) and out2.strip() == "", out2 + err2)
+
+tx, job, amend = lost_job("cutlast", "Cut on the last call.\n")
+pre(tx, session=job, takes=False)
+rc, out, err = stop(tx, session=job)
+check("a delivery cancelled on the last tool call blocks the stop with the text",
+      said(out).get("decision") == "block" and "Cut on the last call." in said(out).get("reason", ""), out + err)
+
+tx, job, amend = lost_job("cutstop", "Cut at stop.\n")
+stop(tx, session=job, takes=False)
+rc, out, err = stop(tx, session=job, active=True, takes=False)
+check("a stop block the client cancelled blocks again", said(out).get("decision") == "block", out + err)
+rc, out, err = stop(tx, session=job, active=True, takes=False)
+check("a job is not held at its stop for ever: it passes, and the amendment reads undelivered",
+      rc == 0 and out.strip() == "" and reads_delivered(amend) is False, out + err)
 
 # ---- receipts the parent reads -------------------------------------------------------------------------------------
 sys.path.insert(0, os.path.join(CLAUDE, "hooks"))
@@ -257,16 +357,10 @@ write(SEAT_BRIEF, "# Task\n")
 
 
 def seat(event, env_brief=SEAT_BRIEF):
-    env = dict(os.environ, HARNESS_HOOK_STATE_DIR=STATE)
-    env.pop("CLAUDE_CODE_SIDECAR_PROMPT_FILE", None)
-    if env_brief:
-        env["CLAUDE_CODE_SIDECAR_PROMPT_FILE"] = env_brief
     payload = {"session_id": "agy-c1", "transcript_path": "", "cwd": ROOT, "hook_event_name": event}
     if event == "PreToolUse":
         payload.update(tool_name="Read", tool_input={})
-    r = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True, text=True,
-                       encoding="utf-8", timeout=30, env=env)
-    return r.returncode, r.stdout, r.stderr
+    return run(payload, env_brief)
 
 
 rc, out, err = seat("PreToolUse")

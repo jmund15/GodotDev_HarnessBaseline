@@ -297,6 +297,8 @@ shift "$SC_SHIFT"
 [ "${1:-}" != '--' ] || shift
 sc_read_prompt "$@"
 sc_validate_enums
+# This seat always puts its own preamble before the brief, so it cannot deliver a reader the brief and its inputs alone.
+[ "$SC_DISCLOSURE" != none ] || sc_die 2 "-D none is not served on this seat: it prefaces every brief with its own preamble (a clean reader runs on a Claude-client launcher)"
 case "${SC_STALL_SEC:-}" in ''|*[!0-9]*) sc_die 2 "-Z needs a whole number of seconds" ;; esac
 
 oc_precheck

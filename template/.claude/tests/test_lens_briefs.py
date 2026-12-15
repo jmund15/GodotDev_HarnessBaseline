@@ -384,7 +384,7 @@ FIX_JOB_MAP = """# Plan
 
 
 def planted_fix_repo(root):
-    """A git repo with one fix commit to `.claude/tools/mechanism_census.py`; the fix is inside the census window."""
+    """A git repo with one fix commit to `.claude/tools/mechanism_census.py`; the fix is after the census's since-date."""
     repo = root / "repo"
     (repo / ".claude" / "tools").mkdir(parents=True)
 

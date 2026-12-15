@@ -48,8 +48,7 @@ A missing part, a basis other than `thin` or `reasoned`, an unknown source or an
              ts) of review-ledger rows
     yield    archived Workflow seat rows           mandate (key in `mandates`), seat, model
                                                    (`author_model`), domain (member)
-    tasks    task records, by `opened`             reach, reversibility, design, grounding, oracle
-                                                   (member), size
+    tasks    task records, by `opened`             rigor, mode, path (fnmatch over `scope.files`)
 
 An absent source counts zero and is reported `absent`; a source that exists and cannot be read in full, a
 corrupt row included, is undecidable. A fired evidence marker is due at one: its author already chose the count.
@@ -114,7 +113,7 @@ EVIDENCE_FIELDS = {
     "escape": ("path", "mandate", "model", "tier", "domain", "writer"),
     "ledger": ("mandate", "stage", "model", "seat", "outcome"),
     "yield": ("mandate", "seat", "model", "domain"),
-    "tasks": ("reach", "reversibility", "design", "grounding", "oracle", "size"),
+    "tasks": ("rigor", "mode", "path"),
 }
 FENCED = re.compile(r"^[ \t]*```.*?^[ \t]*```[ \t]*$", re.S | re.M)
 INLINE_CODE = re.compile(r"`[^`\n]*`|<!--.*?-->", re.S)
@@ -458,11 +457,9 @@ def _yield_id(row):
     return "%s:%s" % (row.get("run"), row.get("label"))
 
 
-def _task_field(name):
-    def read(row):
-        fields = (row.get("triage") or {}).get("fields")
-        return fields.get(name) if isinstance(fields, dict) else None
-    return read
+def _task_files(row):
+    files = (row.get("scope") or {}).get("files") if isinstance(row.get("scope"), dict) else None
+    return files if isinstance(files, list) else []
 
 
 def _plain(key):
@@ -487,8 +484,9 @@ EVIDENCE_SOURCES = {
                         "model": lambda r, v: r.get("author_model") == v,
                         "domain": lambda r, v: _member(r.get("domain"), v)}},
     "tasks": {"load": _load_tasks, "date": lambda r: _day(r.get("opened")), "id": _plain("task_id"),
-              "match": {name: (lambda r, v, n=name: _member(_task_field(n)(r), v))
-                        for name in EVIDENCE_FIELDS["tasks"]}},
+              "match": {"rigor": lambda r, v: r.get("rigor") == v,
+                        "mode": lambda r, v: r.get("mode") == v,
+                        "path": lambda r, v: any(fnmatch.fnmatchcase(p, v) for p in _task_files(r))}},
 }
 
 

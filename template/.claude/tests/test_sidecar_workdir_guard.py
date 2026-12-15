@@ -10,10 +10,15 @@ Each case pipes a PreToolUse payload into the guard armed with (workdir, main ch
           literal lands in the main checkout is denied; reads, workdir/spill/temp writes, quoted mentions and
           unresolvable targets are allowed
   merge   sc_settings_with_bench_guard registers the guard on the three write tools, expanded with the launcher's values
+  faults  a floor guard denies on its own failure: a payload it cannot read, a run that never ends (stdin held open
+          past a deadline set in the case), an armed command that exits with neither 0 nor 2; the client's timeout,
+          which would let the call run, outlasts the guard's own deadline
     python3 .claude/tests/test_sidecar_workdir_guard.py      0 pass, 1 failure
 """
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -115,6 +120,10 @@ def main():
         ck('deny an unparseable payload (floor guard fails closed)', r.returncode == 2, (r.returncode, r.stderr))
         rc, err = run(work, main_root, spill, 'Write', main_root / 'a.py', field='other')
         ck('allow a payload with no path field', rc == 0, (rc, err))
+        r = subprocess.run([sys.executable, str(GUARD), str(work), str(main_root), str(spill)],
+                           input=json.dumps({'tool_name': 'Bash', 'tool_input': 'echo x'}),
+                           capture_output=True, text=True, encoding='utf-8', timeout=60)
+        ck('deny a payload the guard crashes on', r.returncode == 2, (r.returncode, r.stderr[-300:]))
 
         M, W, S, O = main_root.as_posix(), work.as_posix(), spill.as_posix(), outside.as_posix()
 
@@ -287,7 +296,6 @@ def main():
         r.stderr += repr(ex)
     ck('merge registers the guard once', len(rows) == 1, (r.stdout[:300], r.stderr[:200]))
     if rows:
-        import re
         m = rows[0]['matcher']
         ck('matcher covers Write, Edit, NotebookEdit, Bash only',
            all(re.fullmatch(m, t) for t in ('Write', 'Edit', 'NotebookEdit', 'Bash')) and not re.fullmatch(m, 'Read'), m)
@@ -315,6 +323,56 @@ def main():
        len(commands) == 1 and brief.as_posix() in commands[0].replace(chr(92), '/'), (commands, r.stderr[:200]))
     ck("merge hands the guard the job's declared writes",
        len(commands) == 1 and 'job.return.md' in commands[0], (commands, r.stderr[:200]))
+    if len(commands) == 1:
+        hooks = [h for e in json.loads(r.stdout)['hooks']['PreToolUse'] for h in e['hooks']
+                 if 'sidecar_workdir_guard.py' in h['command']]
+        faults(commands[0], hooks[0].get('timeout'), repo, linked)
+
+
+def armed(command, script, payload, hold=False):
+    """The exit code of the armed hook `command` with `script` in the guard's place, run as the client runs it. `hold`
+    keeps stdin open, so the run ends only by the guard's own bound."""
+    command, swapped = re.subn(r'python3 \S*sidecar_workdir_guard\.py',
+                               lambda _: 'python3 ' + shlex.quote(Path(script).as_posix()), command)
+    assert swapped == 1, command
+    p = subprocess.Popen([bash_exe(), '-c', command], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+    if not hold:
+        p.communicate(json.dumps(payload).encode(), timeout=60)
+        return p.returncode
+    try:
+        return p.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        return 'still running'
+    finally:
+        p.stdin.close()
+        p.wait(timeout=60)
+
+
+def faults(command, client_timeout, repo, linked):
+    def write(path):
+        return {'tool_name': 'Write', 'cwd': str(CLAUDE), 'tool_input': {'file_path': str(path), 'content': 'x'}}
+
+    deadline = re.search(r'^DEADLINE_S = (\d+)', GUARD.read_text(encoding='utf-8'), re.M)
+    ck("the client's timeout outlasts the guard's own deadline",
+       bool(deadline) and isinstance(client_timeout, int) and client_timeout > int(deadline.group(1)),
+       (client_timeout, deadline and deadline.group(1)))
+    ck('armed command allows a workdir write', armed(command, GUARD, write(linked / 'a.py')) == 0)
+    ck('armed command denies a main write', armed(command, GUARD, write(repo / 'a.py')) == 2)
+    with tempfile.TemporaryDirectory() as tmp:
+        dead = Path(tmp, 'dead.py')
+        dead.write_text('raise SystemExit(66)\n', encoding='utf-8')
+        rc = armed(command, dead, write(linked / 'a.py'))
+        ck('armed command denies when the guard does not run', rc == 2, rc)
+        broken = Path(tmp, 'broken.py')
+        broken.write_text('def (\n', encoding='utf-8')
+        rc = armed(command, broken, write(linked / 'a.py'))
+        ck('armed command denies when the guard does not parse', rc == 2, rc)
+        slow = Path(tmp, 'slow.py')
+        slow.write_text('import sys\nsys.path.insert(0, %r)\nimport sidecar_workdir_guard as guard\n'
+                        'guard.DEADLINE_S = 0.5\nsys.exit(guard.run())\n' % str(CLAUDE / 'hooks'), encoding='utf-8')
+        rc = armed(command, slow, None, hold=True)
+        ck('armed command denies a run that outlasts the deadline', rc == 2, rc)
 
 
 main()

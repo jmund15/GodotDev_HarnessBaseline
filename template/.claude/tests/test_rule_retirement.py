@@ -405,13 +405,15 @@ def evidence_cases():
 
         tasks = os.path.join(base, "tasks")
         write(os.path.join(tasks, "a.json"), json.dumps({"task_id": "a", "opened": "2026-07-01T00:00:00Z",
-              "triage": {"fields": {"reach": "shared", "oracle": ["gate", "new-test"], "size": "milestones"}}}))
+              "rigor": "thorough", "mode": "unattended", "scope": {"owner": None, "files": ["core/engine.py"]}}))
         write(os.path.join(tasks, "b.json"), json.dumps({"task_id": "b", "opened": "2026-07-02T00:00:00Z",
-              "triage": {"fields": {"reach": "local", "oracle": ["gate"], "size": "one-context"}}}))
+              "rigor": "light", "scope": {"owner": None, "files": ["side/helper.py"]},
+              "triage": {"fields": {"reach": "shared"}}}))
         write(os.path.join(tasks, "c.json"), json.dumps({"task_id": "c", "opened": "2019-07-02T00:00:00Z",
-              "triage": {"fields": {"reach": "shared", "oracle": ["gate"], "size": "one-context"}}}))
+              "rigor": "thorough", "scope": {"owner": None, "files": ["core/old.py"]}}))
         write(os.path.join(tasks, "a.archive.jsonl"), "{}\n")
-        for filt, expect in ((None, 2), ("reach:shared", 1), ("oracle:new-test", 1), ("size:one-context", 1)):
+        for filt, expect in ((None, 2), ("rigor:thorough", 1), ("mode:unattended", 1), ("path:core/*", 1),
+                             ("path:side/*", 1)):
             when = "tasks " + (filt + " " if filt else "") + "since:2026-01-01 >= 1"
             _proc, data = evidence_run(base, marker(when), tasks_dir=tasks)
             check("tasks filter %s counts %d" % (filt, expect),
@@ -429,7 +431,8 @@ def evidence_cases():
             "empty negation path": marker("escape path:! since:2026-01-01 >= 1"),
             "empty negation ledger": marker("ledger stage:! since:2026-01-01 >= 1"),
             "empty negation yield": marker("yield domain:! since:2026-01-01 >= 1"),
-            "empty negation tasks": marker("tasks oracle:! since:2026-01-01 >= 1"),
+            "empty negation tasks": marker("tasks rigor:! since:2026-01-01 >= 1"),
+            "a retired tasks sizing field": marker("tasks reach:shared since:2026-01-01 >= 1"),
             "N of 0": marker("escape since:2026-01-01 >= 0"),
             "N not a number": marker("escape since:2026-01-01 >= many"),
             "since not a real date": marker("escape since:2026-13-45 >= 1"),

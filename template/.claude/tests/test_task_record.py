@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "..", "tools", "task_record.py")
@@ -143,6 +144,170 @@ def test_spend_condition_binds_the_verified_turn_not_a_later_paste(tmp_path, mon
     assert condition["message_id"] == owner["uuid"], condition
 
 
+def _owner_row_tmp(uuid, text, stamp="2026-12-14T10:00:00Z"):
+    return {"type": "user", "uuid": uuid, "timestamp": stamp,
+            "message": {"role": "user", "content": text}}
+
+
+def _plant_owner_transcript(cfg, proj, sid, rows):
+    import session_digest
+    path = Path(cfg) / "projects" / session_digest.slug(str(proj)) / (sid + ".jsonl")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8", newline="\n")
+    return path
+
+
+def test_requirement_provenance(tmp_path, monkeypatch):
+    """An `owner` requirement stores the turn holding its quote; a quote no owner turn holds stores
+    as `agent`; `check` re-verifies it; a spec carries the same provenance."""
+    tr = load()
+    monkeypatch.setenv("HARNESS_TASK_RECORD_DIR", str(tmp_path / "records"))
+    monkeypatch.delenv("CLAUDE_CODE_SIDECAR", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
+    proj, cfg, sid = tmp_path / "proj", tmp_path / "cfg", "prov-sess-0001"
+    proj.mkdir()
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(proj))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", sid)
+    quote = "Keep the review beside execution"
+    transcript = _plant_owner_transcript(cfg, proj, sid, [
+        _owner_row_tmp("u0", "start the work"),
+        _owner_row_tmp("u1", quote + ", please"),
+    ])
+    tr.open_record("prov", sid, "Provenance")
+    owner = tr.add_item("prov", "requirement", quote, provenance="owner")
+    assert owner["provenance"] == "owner", owner
+    assert owner["message_id"] == "u1" and owner["session_id"] == sid, owner
+    assert owner["said_at"] == "2026-12-14T10:00:00Z", owner
+    assert owner["transcript"] == str(transcript), owner
+    missing = tr.add_item("prov", "exclusion", "a quote no owner turn holds", provenance="owner")
+    assert missing["provenance"] == "agent" and "message_id" not in missing, missing
+    approved = tr.add_item("prov", "requirement", "an agent proposal the owner approved",
+                           provenance="approved")
+    assert approved == {"text": "an agent proposal the owner approved", "provenance": "approved"}, approved
+    rows = {r["id"]: r for r in tr.check_record("prov")}
+    assert rows.get("R1", {}).get("status") == "fresh" and "R2" not in rows, rows
+    transcript.write_text(json.dumps(_owner_row_tmp("u1", "the words changed")) + "\n", encoding="utf-8")
+    rows = {r["id"]: r for r in tr.check_record("prov")}
+    assert rows["R1"]["status"] == "UNRESOLVED", rows
+    transcript.unlink()
+    rows = {r["id"]: r for r in tr.check_record("prov")}
+    assert rows["R1"]["status"] == "MISSING", rows
+    transcript = _plant_owner_transcript(cfg, proj, sid, [_owner_row_tmp("u2", "Ship it exactly")])
+    spec = tmp_path / "spec-prov.json"
+    spec.write_text(json.dumps({
+        "session": sid, "title": "Spec provenance",
+        "requirements": [{"text": "Ship it exactly", "provenance": "owner"},
+                         {"text": "typed but never said", "provenance": "owner"},
+                         "plain requirement",
+                         {"text": "approved thing", "provenance": "approved"}],
+        "exclusions": [{"text": "Ship it exactly", "provenance": "owner"}],
+        "scope": {"owner": None, "files": []}}), encoding="utf-8")
+    r = cli("open", "spec-prov", "--spec", str(spec), cwd=str(tmp_path), env=dict(os.environ))
+    rec = tr.load("spec-prov") or {}
+    reqs = rec.get("requirements") or []
+    assert r.returncode == 0, r.stderr
+    assert reqs[0].get("provenance") == "owner" and reqs[0].get("message_id") == "u2", reqs
+    assert reqs[1].get("provenance") == "agent" and "message_id" not in reqs[1], reqs
+    assert reqs[2].get("provenance") == "agent" and reqs[3].get("provenance") == "approved", reqs
+    assert (rec.get("exclusions") or [{}])[0].get("provenance") == "owner", rec.get("exclusions")
+    bad = tmp_path / "spec-bad.json"
+    bad.write_text(json.dumps({"session": sid, "title": "Bad",
+                               "requirements": [{"text": "x", "provenance": "made-up"}],
+                               "exclusions": [], "scope": {"owner": None, "files": []}}), encoding="utf-8")
+    r = cli("open", "spec-bad", "--spec", str(bad), cwd=str(tmp_path), env=dict(os.environ))
+    assert r.returncode == 1 and tr.load("spec-bad") is None, (r.returncode, r.stderr)
+
+
+def test_a_delegate_write_keeps_the_drive_binding(tmp_path, monkeypatch):
+    """A delegate writes a record for the session driving it: its write leaves the drive's binding, so the drive's
+    record still comes back to the driving session (2026-11-30: a repair delegate's write unbound `hsr`)."""
+    tr = load()
+    monkeypatch.setenv("HARNESS_TASK_RECORD_DIR", str(tmp_path / "records"))
+    drive, child = "drive-sess-aaaa", "child-sess-bbbb"
+    for marker, value in (("CLAUDE_CODE_SIDECAR", "1"), ("CLAUDE_CODE_ENTRYPOINT", "sdk-cli")):
+        task = "deleg-" + marker.lower()
+        monkeypatch.delenv("CLAUDE_CODE_SIDECAR", raising=False)
+        monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", drive)
+        tr.open_record(task, drive, "a drive with a delegate")
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", child)
+        monkeypatch.setenv(marker, value)
+        tr.add_item(task, "decision", "the delegate's repair")
+        rec = tr.load(task)
+        assert rec["session_id"] == drive and child not in rec.get("source_sessions", []), (marker, rec)
+        assert (tr.active(drive) or {}).get("task_id") == task and tr.active(child) is None, marker
+
+
+def test_goal_block_is_the_goal_only(tmp_path, monkeypatch):
+    """The goal block carries the record's title, every requirement and every exclusion whole, and none of the
+    state that drifts (phase, next action, decisions, jobs)."""
+    tr = load()
+    monkeypatch.setenv("HARNESS_TASK_RECORD_DIR", str(tmp_path / "records"))
+    monkeypatch.delenv("CLAUDE_CODE_SIDECAR", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "goal-sess-aaaa")
+    tr.open_record("goal-task", "goal-sess-aaaa", "Ship the export feature")
+    reqs = ["Export writes every format " + "x" * 900, "Every suite stays fast", "Built surgically"]
+    for text in reqs:
+        tr.add_item("goal-task", "requirement", text)
+    tr.add_item("goal-task", "exclusion", "No new guard")
+    tr.add_item("goal-task", "decision", "DECISION-TEXT-MARK")
+    tr.set_fields("goal-task", phase="PHASE-MARK", next_action="NEXT-MARK")
+    block = tr.goal_block("goal-task")
+    for text in ["Ship the export feature", "No new guard"] + reqs:
+        assert text in block, (text, block)
+    for mark in ("DECISION-TEXT-MARK", "PHASE-MARK", "NEXT-MARK"):
+        assert mark not in block, (mark, block)
+    ids = [row["id"] for row in tr.check_record("goal-task") if row["kind"] in ("requirement", "exclusion")] or \
+        ["R1", "R2", "R3", "E1"]
+    for ident, text in zip(ids, reqs + ["No new guard"]):
+        line = next(l for l in block.splitlines() if text in l)
+        assert re.match(r"- %s\b" % ident, line), (ident, line)
+    assert tr.goal_block("no-such-task") == ""
+
+
+def test_source_sessions_and_brief_block(tmp_path, monkeypatch):
+    """Every session that opens or writes a record is a source session; the brief block names the
+    title, the record path and the owner-turns pages written into the run directory, never a raw
+    transcript path."""
+    tr = load()
+    records = tmp_path / "records"
+    monkeypatch.setenv("HARNESS_TASK_RECORD_DIR", str(records))
+    monkeypatch.delenv("CLAUDE_CODE_SIDECAR", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
+    proj, cfg = tmp_path / "proj", tmp_path / "cfg"
+    proj.mkdir()
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(proj))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+    sid_a, sid_b = "source-sess-aaaa", "source-sess-bbbb"
+    t_a = _plant_owner_transcript(cfg, proj, sid_a, [_owner_row_tmp("u1", "Owner said this goal in session A")])
+    _plant_owner_transcript(cfg, proj, sid_b, [_owner_row_tmp("u2", "Owner said more in session B")])
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", sid_a)
+    tr.open_record("brief-task", sid_a, "Owner words drive the goal")
+    assert tr.load("brief-task").get("source_sessions") == [sid_a]
+    row = tr.add_item("brief-task", "requirement", "Owner said this goal in session A", provenance="owner")
+    assert row["provenance"] == "owner", row
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", sid_b)
+    tr.set_fields("brief-task", next_action="continue in B")
+    rec = tr.load("brief-task")
+    assert rec.get("source_sessions") == [sid_a, sid_b] and rec.get("session_id") == sid_b, rec
+    tr.add_item("brief-task", "exclusion", "no new guard")
+    out = tmp_path / "run"
+    text = tr.acceptance_text("brief-task", out_dir=out)
+    assert "## Acceptance test (task brief-task)" in text, text
+    assert "Title: Owner words drive the goal" in text, text
+    assert "Record: " in text and Path(tr.path_for("brief-task")).resolve().as_posix() in text, text
+    assert "- Requirement (owner, 2026-12-14): Owner said this goal in session A" in text, text
+    assert "- Exclusion (agent): no new guard" in text, text
+    pages = sorted(out.glob("owner_turns_*.md"))
+    assert len(pages) == 2 and any("session A" in p.read_text(encoding="utf-8") for p in pages) \
+        and any("session B" in p.read_text(encoding="utf-8") for p in pages), [p.name for p in pages]
+    for page in pages:
+        assert page.resolve().as_posix() in text, (page, text)
+    assert str(t_a) not in text and str(t_a.parent) not in text and str(cfg) not in text, text
+
+
 def test_rigor_cli(tmp_path, monkeypatch):
     monkeypatch.setenv("HARNESS_TASK_RECORD_DIR", str(tmp_path / "records"))
     env = dict(os.environ, CLAUDE_PROJECT_DIR=str(tmp_path))
@@ -171,86 +336,28 @@ def test_mode_cli(tmp_path, monkeypatch):
     assert load().load("mode")["mode"] == "unattended"
 
 
-def test_optional_kind_cli(tmp_path, monkeypatch):
-    monkeypatch.setenv("HARNESS_TASK_RECORD_DIR", str(tmp_path / "records"))
-    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(tmp_path))
-    assert cli("open", "kind", "--session", "kind-session", "--title", "Kind", cwd=tmp_path, env=env).returncode == 0
-    args = ("triage", "kind", "--reach", "local", "--reversibility", "clean", "--design", "settled",
-            "--grounding", "verified", "--oracle", "gate", "--size", "one-context", "--paths", "notes.txt")
-    r = cli(*args, "--kind", "mechanical", cwd=tmp_path, env=env)
-    assert r.returncode == 0, r.stderr
-    assert json.loads(r.stdout)["fields"]["kind"] == "mechanical"
-    r = cli(*args, "--kind", "decision", "--reason", "new rule", cwd=tmp_path, env=env)
-    assert r.returncode == 0, r.stderr
-    tr = load()
-    assert [(h["field"], h["before"], h["after"]) for h in tr.load("kind")["triage"]["history"]] == [
-        ("kind", "mechanical", "decision")]
-    assert "kind=decision" in tr.render_block("kind")
-    r = cli(*tuple("standing" if a == "local" else a for a in args), cwd=tmp_path, env=env)
-    assert r.returncode != 0 and "invalid choice" in r.stderr
-
-
-def test_migrate_retriage_moves_legacy_rows_to_history(tmp_path, monkeypatch):
-    """A record written before triage.history held re-triages as decisions. Rows cut from the live store
-    (review-cadence D1, x4-self-review D4, navtools-1029 D17, trimmed)."""
+def test_the_record_holds_no_sizing_and_nothing_refuses_one(tmp_path, monkeypatch):
+    """The sizing is stated in the drive's first report (drive_spine.md §Sizing), never recorded: no triage
+    command, no triage spec key, no derived floor that refuses, and a legacy triage block is not re-injected."""
     records = tmp_path / "records"
     monkeypatch.setenv("HARNESS_TASK_RECORD_DIR", str(records))
-    records.mkdir()
-    legacy = {
-        "task_id": "legacy", "session_id": "other-session", "updated": "2026-10-01T05:16:34.040926Z",
-        "triage": {"fields": {"reach": "shared", "size": "milestones", "kind": "decision"}, "paths": ["a.md"],
-                   "outward": [], "derived": {"reach": "local", "oracle": [], "matches": []},
-                   "at": "2026-10-01T03:05:10.365635Z"},
-        "decisions": [
-            {"id": "D1", "evidence": [], "at": "2026-09-30T19:23:57.712905Z",
-             "text": "re-triage: size one-context -> milestones; S12 now carries the routing-by-size change"},
-            {"id": "D2", "text": "a premise", "evidence": [], "at": "2026-09-30T20:00:00.000000Z",
-             "evidence_items": [{"file": "a.md", "quote": "x"}], "evidence_root": str(tmp_path)},
-            {"id": "D3", "evidence": [], "at": "2026-09-30T21:00:00.000000Z",
-             "text": "re-triage: kind None -> decision; plan drafted and verified: 12 files retired"},
-            {"id": "D4", "text": "re-triage: kind decision -> None; the owner approved the plan.", "evidence": [],
-             "at": "2026-09-30T22:00:00.000000Z", "evidence_items": [{"owner": "Approve", "task": "legacy"}],
-             "evidence_root": str(tmp_path)},
-            {"id": "D5", "evidence": [], "at": "2026-09-30T23:00:00.000000Z",
-             "text": "re-triage: scope widened to the vault; no field changed"},
-        ],
-    }
-    path = records / "legacy.json"
-    path.write_text(json.dumps(legacy), encoding="utf-8")
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "migrating-session")
-    tr = load()
-    before = path.read_bytes()
-    dry = tr.migrate_retriage("legacy")
-    assert dry["moved"] == ["D1", "D3", "D4"], dry
-    assert path.read_bytes() == before, "a dry run writes nothing"
-    assert not (records / "legacy.archive.jsonl").exists()
-
-    assert tr.migrate_retriage("legacy", apply=True)["moved"] == ["D1", "D3", "D4"]
-    rec = tr.load("legacy")
-    assert [d["id"] for d in rec["decisions"]] == ["D2", "D5"], "a premise and a non-format row stay decisions"
-    assert [(h["field"], h["before"], h["after"], h["reason"], h["at"]) for h in rec["triage"]["history"]] == [
-        ("size", "one-context", "milestones", "S12 now carries the routing-by-size change",
-         "2026-09-30T19:23:57.712905Z"),
-        ("kind", None, "decision", "plan drafted and verified: 12 files retired", "2026-09-30T21:00:00.000000Z"),
-        ("kind", "decision", None, "the owner approved the plan.", "2026-09-30T22:00:00.000000Z")]
-    assert rec["session_id"] == "other-session" and rec["updated"] == legacy["updated"], \
-        "store maintenance neither rebinds nor re-stamps another session's record"
-    archived = tr.archived_rows("legacy")
-    assert [(r["id"], r.get("movedTo")) for r in archived] == [(i, "triage.history") for i in ("D1", "D3", "D4")]
-    assert archived[2]["evidence_items"] == legacy["decisions"][3]["evidence_items"], "the archive keeps the items"
-    assert tr.add_item("legacy", "decision", "next")["id"] == "D6", "a moved id stays taken"
-    assert tr.migrate_retriage("legacy", apply=True)["moved"] == [], "a second run moves nothing"
-
-    bare = {"task_id": "bare", "decisions": [dict(legacy["decisions"][0])]}
-    (records / "bare.json").write_text(json.dumps(bare), encoding="utf-8")
-    got = tr.migrate_retriage("bare", apply=True)
-    assert got["moved"] == [] and got["no_triage"] == ["D1"], got
-    assert tr.load("bare")["decisions"] == bare["decisions"]
-
     env = dict(os.environ, CLAUDE_PROJECT_DIR=str(tmp_path))
-    r = cli("migrate-retriage", cwd=tmp_path, env=env)
-    assert r.returncode == 0, r.stderr
-    assert "bare" in r.stdout and "dry run" in r.stdout
+    assert cli("open", "sized", "--session", "sized-session", "--title", "Sized", cwd=tmp_path, env=env).returncode == 0
+    r = cli("triage", "sized", "--reach", "local", "--reversibility", "clean", "--design", "settled",
+            "--grounding", "verified", "--oracle", "gate", "--size", "one-context", "--paths", "notes.txt",
+            cwd=tmp_path, env=env)
+    assert r.returncode != 0 and "invalid choice" in r.stderr, (r.returncode, r.stderr)
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"session": "s", "title": "t", "requirements": [], "exclusions": [],
+                                "scope": {"owner": None, "files": ["a.py"]},
+                                "triage": {"fields": {"reach": "local"}, "paths": ["a.py"]}}), encoding="utf-8")
+    r = cli("open", "spec-sized", "--spec", str(spec), cwd=tmp_path, env=env)
+    assert r.returncode != 0 and "triage" in r.stderr, (r.returncode, r.stderr)
+    tr = load()
+    assert tr.load("spec-sized") is None
+    tr._mutate("sized", lambda state: state.update(triage={"fields": {"reach": "shared"}, "paths": ["a.py"]}))
+    assert "triage:" not in tr.render_block("sized")
+    assert cli("migrate-retriage", cwd=tmp_path, env=env).returncode != 0
 
 
 def _size_bound_record(tmp_path, monkeypatch, task_id):
@@ -270,7 +377,7 @@ def test_a_string_past_the_block_is_refused_naming_its_field(tmp_path, monkeypat
     except tr.RecordTooLarge as exc:
         refusal = str(exc)
     assert refusal and "requirements" in refusal, refusal
-    assert tr.load("dump")["requirements"] == ["kept"]
+    assert tr.load("dump")["requirements"] == [{"text": "kept", "provenance": "agent"}]
 
 
 def test_a_record_grows_by_rows_without_a_total_cap(tmp_path, monkeypatch):
@@ -318,7 +425,7 @@ def task_for_checks():
             text = tr.acceptance_text("hsr")
             check("acceptance_text: heads the section with the task id", "## Acceptance test (task hsr)" in text, text)
             check("acceptance_text: lists each requirement and exclusion",
-                  "- Requirement: ships the carry" in text and "- Exclusion: no new guard" in text, text)
+                  "- Requirement (agent): ships the carry" in text and "- Exclusion (agent): no new guard" in text, text)
             try:
                 tr.acceptance_text("no-such-task")
                 refused = False
@@ -337,10 +444,13 @@ def rebind_checks():
     """A session that writes a record is driving it: any write binds the record to the writer's
     CLAUDE_CODE_SESSION_ID, so a picked-up drive's record comes back at the new session's compactions."""
     tr = load()
-    saved = {k: os.environ.get(k) for k in ("HARNESS_TASK_RECORD_DIR", "CLAUDE_CODE_SESSION_ID")}
+    markers = ("CLAUDE_CODE_SIDECAR", "CLAUDE_CODE_ENTRYPOINT")
+    saved = {k: os.environ.get(k) for k in ("HARNESS_TASK_RECORD_DIR", "CLAUDE_CODE_SESSION_ID") + markers}
     old_sid, new_sid = "aaaaaaaa-0000-0000-0000-000000000001", "bbbbbbbb-0000-0000-0000-000000000002"
     with tempfile.TemporaryDirectory() as fixture:
         os.environ["HARNESS_TASK_RECORD_DIR"] = os.path.join(fixture, "tasks")
+        for marker in markers:
+            os.environ.pop(marker, None)
         try:
             os.environ["CLAUDE_CODE_SESSION_ID"] = old_sid
             tr.open_record("drive", old_sid, "a drive picked up by a new session")
@@ -397,7 +507,8 @@ def main():
     from pathlib import Path
     from types import SimpleNamespace
     from unittest.mock import patch
-    for case in (test_optional_kind_cli, test_migrate_retriage_moves_legacy_rows_to_history, test_rigor_cli, test_mode_cli, test_condition_command_args,
+    for case in (test_the_record_holds_no_sizing_and_nothing_refuses_one, test_requirement_provenance,
+                 test_source_sessions_and_brief_block, test_rigor_cli, test_mode_cli, test_condition_command_args,
                  test_condition_quote_restores_git_bash_path_rewrite,
                  test_condition_command_args_refuses_non_owner,
                  test_spend_condition_binds_the_verified_turn_not_a_later_paste,
@@ -730,120 +841,18 @@ def main():
     check("12 concurrent adds through the lock all survive", len(tr.load("t-lock")["requirements"]) == 12,
           len(tr.load("t-lock")["requirements"]))
 
-    # triage: six fields plus the registry-derived block, refused when lowered, rebound per session
+    # a record written before the record stopped holding sizing: triage_for_session still reads its block
     proj = os.path.join(root, "proj")
-    skill = os.path.join(proj, ".claude", "skills", "project_subsystems")
-    os.makedirs(skill)
-    with open(os.path.join(skill, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
-        json.dump({"sensitivity_tags": [
-            {"id": "guard", "paths": ["hooks/**"], "sets": {"reach": "shared", "oracle": "new-test"}, "source": "t:1"},
-            {"id": "wire", "paths": ["**/*.tscn"], "hunk": "^\\[node", "sets": {"oracle": "runtime"},
-             "probe": "launch it", "source": "t:2"}]}, fh)
-
-    def tri_env(session):
-        return dict(os.environ, CLAUDE_PROJECT_DIR=proj, CLAUDE_CODE_SESSION_ID=session)
-
-    def triage_cli(task, session, reach="shared", oracle="gate+new-test", size="one-context",
-                   paths=("hooks/a.py", "a.tscn"), extra=()):
-        return cli("triage", task, "--reach", reach, "--reversibility", "clean", "--design", "settled",
-                   "--grounding", "verified", "--oracle", oracle, "--size", size, "--paths", *paths, *extra,
-                   cwd=root, env=tri_env(session))
-
-    def for_session(session):
-        return tr.triage_for_session(session)
-
-    def stored(name):
-        return (((tr.load("tri-1") or {}).get("triage") or {}).get("fields") or {}).get(name)
-
-    tr.open_record("tri-1", session_id="sess-one-aaaa", title="Triage")
-    r = triage_cli("tri-1", "sess-one-aaaa", extra=("--outward", "edit the PR body"))
-    got = (tr.load("tri-1") or {}).get("triage") or {}
-    check("triage stores the six fields", r.returncode == 0 and got.get("fields", {}).get("reach") == "shared"
-          and got["fields"].get("size") == "one-context"
-          and sorted(got["fields"].get("oracle", [])) == ["gate", "new-test"]
-          and got["fields"].get("reversibility") == "clean", (r.stderr, got))
-    derived = got.get("derived") or {}
-    check("triage stores the derived block: reach, oracle and the matches, a conditional one marked",
-          derived.get("reach") == "shared" and derived.get("oracle") == ["new-test"]
-          and any(m.get("tag") == "guard" and not m.get("conditional") for m in derived.get("matches", []))
-          and any(m.get("tag") == "wire" and m.get("conditional") for m in derived.get("matches", [])), derived)
-    check("triage stores the planned paths, the outward actions and a stamp",
-          got.get("paths") == ["hooks/a.py", "a.tscn"] and got.get("outward") == ["edit the PR body"]
-          and got.get("at"), got)
-    r = triage_cli("tri-1", "sess-one-aaaa", reach="local")
-    check("a recorded reach below the derived reach is refused, naming field and tag",
-          r.returncode == 1 and "reach" in r.stderr and "guard" in r.stderr and "Traceback" not in r.stderr, r.stderr)
-    r = triage_cli("tri-1", "sess-one-aaaa", oracle="gate", extra=("--reason", "x"))
-    check("an oracle set missing a derived value is refused, naming the value and the tag",
-          r.returncode == 1 and "new-test" in r.stderr and "guard" in r.stderr, r.stderr)
-    check("a refused triage leaves the stored fields unchanged",
-          stored("reach") == "shared")
-    r = triage_cli("tri-1", "sess-one-aaaa", size="milestones")
-    check("a re-triage without --reason exits non-zero and changes nothing",
-          r.returncode != 0 and stored("size") == "one-context",
-          (r.returncode, r.stderr))
-    r = triage_cli("tri-1", "sess-one-aaaa", size="milestones", extra=("--reason", "the diff grew"))
-    hist = ((tr.load("tri-1") or {}).get("triage") or {}).get("history") or []
-    check("a re-triage records the field, old, new and reason in the triage history",
-          r.returncode == 0 and [(h.get("field"), h.get("before"), h.get("after"), h.get("reason")) for h in hist]
-          == [("size", "one-context", "milestones", "the diff grew")], (r.stderr, hist))
-    rows = tr.check_record("tri-1")
-    check("a re-triage writes no decision, so check leaves every row fresh",
-          not tr.load("tri-1").get("decisions") and all(r["status"] == "fresh" for r in rows), rows)
-    check("the re-triage stored the new field", stored("size") == "milestones")
-    check("triage_for_session returns the fields of the session's record",
-          (for_session("sess-one-aaaa") or {}).get("reach") == "shared",
-          for_session("sess-one-aaaa"))
-    r = triage_cli("tri-1", "sess-two-bbbb", size="milestones", extra=("--reason", "resumed in a new session"))
-    check("a triage from a second session rebinds the record to it",
-          r.returncode == 0 and (tr.load("tri-1") or {}).get("session_id") == "sess-two-bbbb"
-          and (for_session("sess-two-bbbb") or {}).get("size") == "milestones"
-          and for_session("sess-one-aaaa") is None, (r.stderr, tr.load("tri-1").get("session_id")))
+    os.makedirs(proj)
+    tr.open_record("legacy-tri", session_id="sess-one-aaaa", title="Legacy triage")
+    tr._mutate("legacy-tri", lambda state: state.update(triage={"fields": {"reach": "shared", "size": "milestones"},
+                                                                 "paths": ["hooks/a.py"]}), touch=False)
+    check("triage_for_session returns a legacy block's fields for its session",
+          (tr.triage_for_session("sess-one-aaaa") or {}).get("reach") == "shared",
+          tr.triage_for_session("sess-one-aaaa"))
     tr.open_record("tri-none", session_id="sess-three-cccc", title="No triage")
     check("triage_for_session is None when the session's record holds no triage",
-          for_session("sess-three-cccc") is None and for_session("nobody") is None)
-    blk = tr.render_block("tri-1")
-    lines = [l for l in blk.splitlines() if l.startswith("triage:")]
-    check("block prints one triage: line with the six values", len(lines) == 1 and all(
-        k in lines[0] for k in ("reach=shared", "reversibility=clean", "design=settled", "grounding=verified",
-                                "oracle=gate+new-test", "size=milestones")), blk)
-    tr.open_record("tri-empty", session_id="empty-oracle", title="Empty oracle")
-    r = triage_cli("tri-empty", "empty-oracle", reach="local", oracle="none", paths=("notes.txt",))
-    check("task preview prints oracle=none for an empty oracle",
-          r.returncode == 0 and "oracle=none" in tr.render_block("tri-empty"), (r.stderr, tr.render_block("tri-empty")))
-    r = triage_cli("tri-empty", "empty-oracle", reach="local", oracle="gate", paths=("notes.txt",),
-                   extra=("--reason", "add gate"))
-    check("re-triage names the empty oracle as none",
-          r.returncode == 0 and any(h["field"] == "oracle" and h["before"] == "none" and h["after"] == "gate"
-                                    for h in tr.load("tri-empty")["triage"]["history"]), r.stderr)
-
-    tr.open_record("tri-retired", session_id="sess-four-dddd", title="Retired size")
-    r = triage_cli("tri-retired", "sess-four-dddd", size="multi-part")
-    got_size = (((tr.load("tri-retired") or {}).get("triage") or {}).get("fields") or {}).get("size")
-    check("a retired --size value records as its replacement, the reading triage.py gives old trailers",
-          r.returncode == 0 and got_size == "milestones", (r.returncode, r.stderr[-300:], got_size))
-    tr.open_record("tri-nopaths", session_id="sess-one-aaaa", title="No paths")
-    r = cli("triage", "tri-nopaths", "--reach", "local", "--reversibility", "clean", "--design", "settled",
-            "--grounding", "verified", "--oracle", "gate", "--size", "one-context", cwd=root, env=tri_env("sess-one-aaaa"))
-    check("a triage with no --paths is refused, not recorded against an empty floor",
-          r.returncode == 1 and r.stderr.startswith("REFUSED:") and "paths" in r.stderr
-          and not (tr.load("tri-nopaths") or {}).get("triage"), (r.returncode, r.stderr))
-    try:
-        tr.record_triage("tri-1", {"reach": "shared", "reversibility": "clean", "design": "settled",
-                                   "grounding": "verified", "oracle": ["gate", "new-test"], "size": "milestones"},
-                         ["hooks/a.py"])
-        kind = "no error"
-    except tr.TriageRefused:
-        kind = "TriageRefused"
-    except KeyError:
-        kind = "KeyError"
-    check("a re-triage without a reason raises TriageRefused, not KeyError", kind == "TriageRefused", kind)
-    r = triage_cli("tri-1", "sess-one-aaaa", reach="local")
-    check("the floor refusal says the derived floor, not the previous record",
-          "below the derived" in r.stderr, r.stderr)
-    r = triage_cli("never-opened", "sess-one-aaaa")
-    check("triage on a task never opened is refused, not a traceback",
-          r.returncode == 1 and r.stderr.startswith("REFUSED:") and "Traceback" not in r.stderr, r.stderr)
+          tr.triage_for_session("sess-three-cccc") is None and tr.triage_for_session("nobody") is None)
 
     # conditions: an owner deadline or request, bound to the owner turn whose text holds the quote
     cfg = os.path.join(root, "cfg")
@@ -947,22 +956,17 @@ def main():
     check("check prints DELEGATE and exits 1",
           r.returncode == 1 and re.search(r"^DELEGATE\s+C1", r.stdout, re.M) is not None, (r.returncode, r.stdout))
 
-    tr.open_record("cond-5", session_id=sid, title="Retriage")
+    tr.open_record("cond-5", session_id=sid, title="Block")
     plant([owner_row("u1", quote)])
-    triage_cli("cond-5", sid)
     cond_cli(task="cond-5")
-    r = triage_cli("cond-5", sid, size="milestones", extra=("--reason", "the diff grew"))
+    tr.set_fields("cond-5", phase="execute")
     kept = stored_conditions("cond-5")
-    check("a re-triage keeps the recorded conditions",
-          r.returncode == 0 and bool(kept) and kept[0].get("id") == "C1", (r.stderr[:200], kept))
+    check("a later write keeps the recorded conditions", bool(kept) and kept[0].get("id") == "C1", kept)
     blk_lines = tr.render_block("cond-5").splitlines()
-    idx = [i for i, line in enumerate(blk_lines) if line.startswith("triage:")]
-    check("block prints the condition line right after the triage: line",
-          bool(idx) and idx[0] + 1 < len(blk_lines)
-          and blk_lines[idx[0] + 1] == '- condition C1 urgency: review runs beside execution (owner: "%s")' % quote,
-          blk_lines)
+    check("block prints the condition line in its head",
+          '- condition C1 urgency: review runs beside execution (owner: "%s")' % quote in blk_lines[:3], blk_lines)
     check("a record with no condition renders no condition line",
-          "condition" not in tr.render_block("tri-1"))
+          "condition" not in tr.render_block("tri-none"))
     r = cond_cli(kind="deadline", task="cond-5")
     check("an unknown kind is refused by the CLI", r.returncode != 0)
 
@@ -1132,55 +1136,17 @@ def main():
     bad = cli("slice", "sl-1", "--id", "S3", "--state", "bogus", cwd=root, env=dict(os.environ))
     check("the slice CLI refuses an unknown state", bad.returncode != 0)
 
-    tr.open_record("adm-1", session_id="s1", title="Admissions")
-    planted = dict(check="candidate-lenses", admitted=True, width="sized", rigor="normal", reach="local",
-                   kind="decision", size="x" * (tr.STRING_BYTES + 200))
-    refusal = None
-    try:
-        tr.record_admission("adm-1", planted)
-    except tr.RecordTooLarge as exc:
-        refusal = str(exc)
-    check("an oversized admission is recorded, not refused", refusal is None, refusal)
-    check("the record keeps an oversized admission field cut to ADMISSION_FIELD_CHARS",
-          len(tr.load("adm-1")["admissions"][0]["size"]) == tr.ADMISSION_FIELD_CHARS)
-    spill = os.path.join(root, "adm-1.admissions.jsonl")
-    spilled = []
-    if os.path.exists(spill):
-        with open(spill, encoding="utf-8") as fh:
-            spilled = [json.loads(line) for line in fh if line.strip()]
-    check("the spill file holds the full oversized admission", spilled == [planted], spilled[:1])
-    refused_at = []
-    for i in range(300):
-        try:
-            tr.record_admission("adm-1", dict(check="iq-audit", admitted=bool(i % 2), width=None, rigor="normal",
-                                              reach="local", kind="decision", size="one-context"))
-        except tr.RecordTooLarge:
-            refused_at.append(i)
-    check("300 admissions are never refused", not refused_at, refused_at[:3])
-    stored = tr.load("adm-1")
-    check("the record keeps only the newest 20 admission summaries", len(stored["admissions"]) == 20,
-          len(stored["admissions"]))
-    spilled_count = sum(1 for line in open(spill, encoding="utf-8") if line.strip()) if os.path.exists(spill) else 0
-    check("the spill file keeps every admission", spilled_count == 301, spilled_count)
-
-    # one-call open: the whole record, its requirements, scope and triage land in one transaction
+    # one-call open: the whole record, its requirements and scope land in one transaction
     repo_root = Path(__file__).resolve().parents[2]
     spec_proj = os.path.join(root, "spec_proj")
     spec_skill = os.path.join(spec_proj, ".claude", "skills", "project_subsystems")
     os.makedirs(spec_skill)
-    with open(os.path.join(spec_skill, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
-        json.dump({"sensitivity_tags": [
-            {"id": "tool", "paths": [".claude/tools/**"], "sets": {"reach": "shared", "oracle": "new-test"},
-             "source": "t:3"}]}, fh)
     repo_env = dict(os.environ, CLAUDE_PROJECT_DIR=spec_proj)
 
     def spec_file(name, **over):
         spec = {"session": "s-spec", "title": "Spec-opened task",
                 "requirements": ["ship the one-call open"], "exclusions": ["no six-call shell batch"],
-                "scope": {"owner": None, "files": [".claude/tools/example.py"]},
-                "triage": {"fields": {"reach": "shared", "reversibility": "clean", "design": "settled",
-                                      "grounding": "verified", "oracle": ["new-test"], "size": "milestones"},
-                           "paths": [".claude/tools/example.py"], "outward": []}}
+                "scope": {"owner": None, "files": [".claude/tools/example.py"]}}
         spec.update(over)
         path = os.path.join(root, name)
         with open(path, "w", encoding="utf-8", newline="\n") as fh:
@@ -1192,13 +1158,9 @@ def main():
     rec = tr.load("spec-1") or {}
     check("open --spec opens, records requirements, exclusions and scope in one call",
           out.returncode == 0 and rec.get("session_id") == "s-spec" and rec.get("title") == "Spec-opened task"
-          and rec.get("requirements") == ["ship the one-call open"]
-          and rec.get("exclusions") == ["no six-call shell batch"]
+          and rec.get("requirements") == [{"text": "ship the one-call open", "provenance": "agent"}]
+          and rec.get("exclusions") == [{"text": "no six-call shell batch", "provenance": "agent"}]
           and rec.get("scope", {}).get("files") == [".claude/tools/example.py"], out.stderr)
-    tri = rec.get("triage") or {}
-    check("open --spec records the triage block with its derived floor",
-          tri.get("fields", {}).get("oracle") == ["new-test"] and tri.get("paths") == [".claude/tools/example.py"]
-          and (tri.get("derived") or {}).get("reach") == "shared", tri)
 
     malformed = os.path.join(root, "spec-malformed.json")
     with open(malformed, "w", encoding="utf-8", newline="\n") as fh:
@@ -1213,14 +1175,6 @@ def main():
     check("a spec missing required keys is refused and writes nothing",
           out.returncode != 0 and "scope" in out.stderr and tr.load("spec-missing") is None, out.stderr)
 
-    low = spec_file("spec-low.json", triage={"fields": {
-        "reach": "local", "reversibility": "clean", "design": "settled", "grounding": "verified",
-        "oracle": ["new-test"], "size": "milestones"},
-        "paths": [".claude/tools/example.py"], "outward": []})
-    out = cli("open", "spec-floor", "--spec", low, cwd=root, env=repo_env)
-    check("an invalid derived floor is refused and writes nothing",
-          out.returncode != 0 and "floor" in out.stderr and tr.load("spec-floor") is None, out.stderr)
-
     before = json.dumps(tr.load("spec-1"), sort_keys=True)
     out = cli("open", "spec-1", "--spec", good, cwd=root, env=repo_env)
     check("an identical retry is a no-op",
@@ -1232,7 +1186,7 @@ def main():
     out = cli("open", "spec-1", "--spec", other, cwd=root, env=repo_env)
     rec = tr.load("spec-1") or {}
     check("a conflicting retry is refused with prior decisions intact",
-          out.returncode != 0 and "triage" in out.stderr and "add" in out.stderr
+          out.returncode != 0 and "set" in out.stderr and "add" in out.stderr
           and [d.get("text") for d in rec.get("decisions", [])] == ["keep the single entry"], (out.stderr, rec))
 
     out = cli("open", "spec-1", "--session", "s-new", "--title", "Plain", cwd=root, env=repo_env)
@@ -1261,7 +1215,7 @@ def main():
         with open(example_path, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
         out = cli("open", "spec-from-example", "--spec", example_path, cwd=root, env=repo_env)
-        check("the drive_spine.md spec example opens a record without a triage spec",
+        check("the drive_spine.md spec example opens a record",
               out.returncode == 0 and tr.load("spec-from-example") is not None, out.stderr)
 
     main_repo = os.path.join(root, "linked-main")

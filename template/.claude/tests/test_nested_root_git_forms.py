@@ -22,6 +22,7 @@ sys.path.insert(0, str(TOOLS.parent / "hooks"))
 import _checkout_root
 import citers
 import close_predicates
+import deleted_origins
 import drift_scan
 import escape_log
 import mechanism_census
@@ -341,14 +342,41 @@ class DefaultRoot(unittest.TestCase):
         self.in_each_layout(lambda root: self.assertEqual(Path(task_record.record_dir()).resolve(),
                                                           root / ".claude/logs/tasks"))
 
+    def test_deleted_origins_defaults_to_the_harness_root(self):
+        os.environ.pop("CLAUDE_PROJECT_DIR", None)
+        self.in_each_layout(lambda root: self.assertEqual(deleted_origins.default_root().resolve(), root))
+
+
+class NestedRootDeletion(unittest.TestCase):
+    def test_a_deleted_path_lists_root_relative_with_its_origin(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        top = Path(tmp.name) / "repo"
+        root = top / "template"
+        (root / ".claude/rules").mkdir(parents=True)
+        (root / ".claude/keep.md").write_text("keep\n", encoding="utf-8")
+        (root / ".claude/rules/a.md").write_text("".join(f"line {i}\n" for i in range(25)), encoding="utf-8")
+        git(top, "init", "-q", "-b", "main")
+        git(top, "add", "-A")
+        git(top, "commit", "-q", "-m", "add rules", "-m", "why it exists")
+        base = git(top, "rev-parse", "HEAD")
+        (root / ".claude/rules/a.md").unlink()
+        git(top, "add", "-A")
+        git(top, "commit", "-q", "-m", "cut rule")
+        out = deleted_origins.render(base, "HEAD", root=root)
+        self.assertIn("- .claude/rules/a.md", out)
+        self.assertIn("why it exists", out)
+        self.assertNotIn("template/", out)
+
 
 # A tool or script reaches the cwd only for a reason named here, at the number of sites the reason covers, so a new
 # default-root read in a listed file still fails. Every other cwd read is a default root, which is
 # `CLAUDE_PROJECT_DIR` or `_checkout_root.harness_root()` (a shell's cwd drifts into subdirectories).
 CWD_READS = {
-    "scripts/lib/launch_settings.py": (1, "a child named no workdir runs in the launch cwd, so that project's own settings say whether it already registers the floor hook"),
+    "scripts/lib/launch_settings.py": (1, "a child named no workdir runs in the launch cwd, so that project's own settings say whether it already registers the floor and amendment hooks"),
     "tools/baseline_sync.py": (1, "project_root is the baseline family's own walk: a pull proof's checkout carries tools/ without hooks/"),
     "tools/index_commit.py": (1, "git index plumbing: its paths are relative to the git toplevel"),
+    "tools/baseline_identity.py": (1, "git runs a pre-push hook at the pushing repository's top level, so the cwd is the repository whose push it judges"),
     "tools/dispatch_size.py": (1, "the base for relative paths a caller wrote in a dispatch spec"),
     "tools/floor_replay.py": (1, "a `_git_run.run` read made with no cwd runs git in the process's cwd, so the index substitution resolves its target from there"),
     "tools/dispatch_take.py": (1, "the process cwd is the fact a retirement check judges"),

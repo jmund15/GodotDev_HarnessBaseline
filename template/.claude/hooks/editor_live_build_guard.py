@@ -45,7 +45,7 @@ def _live_roots_override():
 
 def _godot_running():
     try:
-        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=10).stdout
+        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL).stdout
     except (OSError, subprocess.SubprocessError):
         return True
     return "godot" in out.lower()
@@ -63,7 +63,7 @@ def _is_live(root):
     probe = f". '{script}'; @(Get-LiveEditor -Checkout '{root}').Count"
     try:
         out = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", probe],
-                             capture_output=True, text=True, timeout=30).stdout.strip().splitlines()
+                             capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL).stdout.strip().splitlines()
         return int(out[-1]) > 0
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return True

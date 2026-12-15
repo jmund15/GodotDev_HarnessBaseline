@@ -393,6 +393,74 @@ def owner_prompts(path: Path, *, on_assistant=None) -> list[dict]:
     return merge_recovered_prompts(state["messages"], state["meta"] + state["answers"])
 
 
+def owner_turn_transcript(project_dir, session_id):
+    """The transcript of `session_id` (exact id, else a unique prefix) among `project_dir`'s checkouts'
+    stores, or None when none holds it or more than one does."""
+    if not isinstance(session_id, str) or not session_id.strip():
+        return None
+    stores = project_dirs(str(project_dir))
+    for prefix in (False, True):
+        hits = store_transcripts(stores, session_id, prefix=prefix)
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            return None
+    return None
+
+
+OWNER_PAGE_CHARS = 30_000
+
+
+def owner_turn_pages(path, page_chars=OWNER_PAGE_CHARS):
+    """One transcript's substantive owner turns (`owner_prompts` + `is_substantive_owner_prompt`),
+    oldest first, as Markdown page bodies: one `- [U<index> <timestamp>] <turn>` bullet per turn with
+    its text whole. A page holds consecutive turns that fit in `page_chars`; a single longer turn gets
+    its own page and is never cut."""
+    path = Path(path)
+    if not path.is_file():
+        return []
+    pages, current, used = [], [], 0
+    for row in owner_prompts(path):
+        if not is_substantive_owner_prompt(row):
+            continue
+        content = (row.get("content") or "").strip()
+        if not content:
+            continue
+        tag = "U%s" % row.get("index") if row.get("index") is not None else "turn"
+        block = "- [%s %s] %s" % (tag, row.get("timestamp") or "", content)
+        if current and used + len(block) + 2 > page_chars:
+            pages.append("\n\n".join(current))
+            current, used = [], 0
+        current.append(block)
+        used += len(block) + 2
+    if current:
+        pages.append("\n\n".join(current))
+    return pages
+
+
+def write_owner_turn_pages(session_id, out_dir, project_dir=None, *, page_chars=OWNER_PAGE_CHARS):
+    """Write `session_id`'s owner turns into `out_dir` as `owner_turns_<session>_p<N>.md` pages and
+    return their absolute POSIX paths; empty when the transcript is absent or holds no owner turn.
+    `project_dir` defaults to the harness root. The transcript path is never written or returned."""
+    project = str(project_dir or os.environ.get("CLAUDE_PROJECT_DIR") or harness_root())
+    transcript = owner_turn_transcript(project, session_id)
+    if transcript is None:
+        return []
+    pages = owner_turn_pages(transcript, page_chars)
+    if not pages:
+        return []
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    stem = re.sub(r"[^A-Za-z0-9._-]", "_", session_id)[:36]
+    written = []
+    for number, body in enumerate(pages, 1):
+        path = out / ("owner_turns_%s_p%d.md" % (stem, number))
+        text = "# Owner turns — session %s (page %d of %d)\n\n%s\n" % (session_id, number, len(pages), body)
+        path.write_text(text, encoding="utf-8", newline="\n")
+        written.append(path.resolve().as_posix())
+    return written
+
+
 def last_owner_timestamp(messages: list[dict]) -> str | None:
     """The timestamp of the owner's last substantive prompt: the line the agent's own work is counted from."""
     stamps = [m["timestamp"] for m in messages if is_substantive_owner_prompt(m) and m.get("timestamp")]

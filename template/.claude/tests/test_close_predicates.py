@@ -159,17 +159,6 @@ def session_repo(repo):
     return str(Path(repo) / "transcript" / f"{SID}.jsonl")
 
 
-class StubCensus:
-    def __init__(self, rows=(), errors=(), unmeasured=()):
-        self.rows, self.errors, self.unmeasured = list(rows), list(errors), list(unmeasured)
-
-    def build_report(self, root, profile_hooks_flag=False, need_budget_hooks=False):
-        return {"source_errors": self.errors, "prompt_hooks_unmeasured": self.unmeasured}
-
-    def over_baseline(self, report):
-        return self.rows
-
-
 class StubMetrics:
     def __init__(self, session_dir="sd", runs=(), sidecar=()):
         self.session_dir, self.runs, self.sidecar = session_dir, runs, sidecar
@@ -302,56 +291,6 @@ class PredicateTests(unittest.TestCase):
             self.assertIs(run("orchestration_metrics", self.repo)["value"], False)
             cp._load_tool = lambda name: StubMetrics(None)
             self.assertIsNone(run("orchestration_metrics", self.repo)["value"])
-        finally:
-            cp._load_tool = original
-
-    def test_hot_set_review_true_false_null(self):
-        original = cp._load_tool
-        try:
-            rows = [{"budget": "standing_bytes", "files": [".claude/CLAUDE.md"]}]
-            cp._load_tool = lambda name: StubCensus(rows)
-            row = run("hot_set_review", self.repo)
-            self.assertIs(row["value"], True)
-            self.assertEqual(row["basis"]["rows"], rows)
-            cp._load_tool = lambda name: StubCensus()
-            self.assertIs(run("hot_set_review", self.repo)["value"], False)
-            cp._load_tool = lambda name: StubCensus(errors=["missing standing file"])
-            self.assertIsNone(run("hot_set_review", self.repo)["value"])
-            cp._load_tool = lambda name: StubCensus(unmeasured=["prompt_member.py"])
-            row = run("hot_set_review", self.repo)
-            self.assertIsNone(row["value"])
-            self.assertEqual(row["basis"]["prompt_hooks_unmeasured"], ["prompt_member.py"])
-            cp._load_tool = lambda name: StubCensus(rows, unmeasured=["prompt_member.py"])
-            self.assertIs(run("hot_set_review", self.repo)["value"], True)
-        finally:
-            cp._load_tool = original
-
-    def test_hot_set_review_a_census_error_is_reported_as_its_own_error(self):
-        """`over_baseline` raises no not-configured state any more; an unrelated failure must reach the
-        predicate's null basis as itself, not as an AttributeError from the removed except clause."""
-        class RaisingCensus(StubCensus):
-            def over_baseline(self, report):
-                raise ValueError("budget map is corrupt")
-
-        original = cp._load_tool
-        try:
-            cp._load_tool = lambda name: RaisingCensus()
-            row = run("hot_set_review", self.repo)
-        finally:
-            cp._load_tool = original
-        self.assertIsNone(row["value"])
-        self.assertIn("ValueError", row["basis"]["error"])
-        self.assertNotIn("NotConfigured", row["basis"]["error"])
-
-    def test_hot_set_review_true_for_an_oversized_body_row_and_its_gate_text_names_it(self):
-        original = cp._load_tool
-        try:
-            rows = [{"budget": "oversized_body", "measured": 25_000, "baseline": 24_576, "delta": 424,
-                     "files": [".claude/skills/big/SKILL.md"]}]
-            cp._load_tool = lambda name: StubCensus(rows)
-            row = run("hot_set_review", self.repo)
-            self.assertIs(row["value"], True)
-            self.assertEqual(row["basis"]["rows"], rows)
         finally:
             cp._load_tool = original
 

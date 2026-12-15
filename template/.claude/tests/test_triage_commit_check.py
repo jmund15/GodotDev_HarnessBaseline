@@ -82,11 +82,15 @@ def record(session, reach="shared"):
     env = dict(ENV, CLAUDE_CODE_SESSION_ID=session)
     subprocess.run([sys.executable, TASK_RECORD, "open", session, "--session", session, "--title", session],
                    capture_output=True, text=True, encoding="utf-8", env=env, check=True)
-    done = subprocess.run([sys.executable, TASK_RECORD, "triage", session, "--reach", reach, "--reversibility",
-                           "clean", "--design", "settled", "--grounding", "verified", "--oracle", "gate+new-test",
-                           "--size", "milestones", "--paths", "hook.py", "notes.md"],
-                          capture_output=True, text=True, encoding="utf-8", env=env)
-    assert done.returncode == 0, done.stderr
+    # A record written before the record stopped holding sizing carries this block; no tool writes one now.
+    path = os.path.join(RECORDS, session + ".json")
+    with open(path, encoding="utf-8") as fh:
+        rec = json.load(fh)
+    rec["triage"] = {"fields": {"reach": reach, "reversibility": "clean", "design": "settled", "grounding": "verified",
+                                "oracle": ["gate", "new-test"], "size": "milestones"},
+                     "paths": ["hook.py", "notes.md"]}
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(rec, fh)
 
 
 MESSAGE_FILE = os.path.join(TMP, "message.txt").replace("\\", "/")

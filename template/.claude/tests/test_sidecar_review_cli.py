@@ -82,12 +82,22 @@ def reply(description):
         "gaps": []}}
 
 
+def stub_doctrine():
+    """Meet the dispatch doctrine, which the running session may not have loaded (test_sidecar_fanout_detach.py owns
+    that gate); returns the undo."""
+    patcher = patch.object(fanout, "doctrine_refusal", return_value=None)
+    patcher.start()
+    return patcher.stop
+
+
 class SidecarReviewCliTests(unittest.TestCase):
     def setUp(self):
         # The duplicate-launch guard lists every process on the machine (~1 s); test_sidecar_duplicate_launch owns it.
         patcher = patch.object(fanout, "duplicate_launches", return_value="")
         patcher.start()
         self.addCleanup(patcher.stop)
+        unstub_doctrine = stub_doctrine()
+        self.addCleanup(unstub_doctrine)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.out = Path(self.tmp.name)
@@ -292,6 +302,15 @@ class SidecarReviewCliTests(unittest.TestCase):
         report = json.loads((self.out / "post_check.json").read_text(encoding="utf-8"))
         self.assertEqual((code, report["status"], report["counts"]["VERIFIED"]), (0, "pass", 0))
 
+    def test_a_close_without_a_fold_launches_nothing_and_meets_no_doctrine(self):
+        self.run_review()
+        for name in ("review.json", "review_sources.json", "review_verdicts.json", "post_check.json"):
+            (self.out / name).unlink(missing_ok=True)
+        with patch.object(fanout, "close_panel", return_value=0) as close, \
+             patch.object(fanout, "doctrine_refusal", return_value="Dispatch DENIED: planted") as check:
+            code, _review = self.run_review(extra=("--review-close",))
+        self.assertEqual((code, close.call_count, check.call_count), (0, 1, 0))
+
     def test_a_doctrine_refused_detach_leaves_the_out_dir_free_for_its_corrected_relaunch(self):
         jobs = [{"label": "one", "kind": "reviewer", "mandates": ["plc-instruction-quality"],
                  "contextFiles": [str(ROOT / ".claude/CLAUDE.md")], "mustRead": [CLAUDE_MD]}]
@@ -466,6 +485,8 @@ class SidecarFoldCliTests(unittest.TestCase):
         patcher = patch.object(fanout, "duplicate_launches", return_value="")
         patcher.start()
         self.addCleanup(patcher.stop)
+        unstub_doctrine = stub_doctrine()
+        self.addCleanup(unstub_doctrine)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
@@ -620,6 +641,21 @@ class SidecarFoldCliTests(unittest.TestCase):
             self.assertEqual(json.loads((new / "fold_digest.json").read_text())["status"], "pass")
             self.assertEqual(json.loads((new / "post_check.json").read_text())["status"], "pass")
 
+    def test_a_fold_author_launch_meets_the_doctrine_without_detach(self):
+        seats = {"one": [plan_finding(self.plans[0])]}
+        self.run_fold(seats, 1, author="crash")
+        for flag in ("--refold", "--review-close"):
+            if flag == "--review-close":  # a close runs over an out dir no earlier close finished
+                for name in ("review.json", "review_sources.json", "review_verdicts.json", "fold_digest.json",
+                             "post_check.json", "fold_jobs.json"):
+                    (self.out / name).unlink(missing_ok=True)
+            with self.subTest(flag), patch.object(fanout, "doctrine_refusal",
+                                                  return_value="Dispatch DENIED: planted") as check:
+                code, _digest, err = self.run_fold(seats, 1, extra=(flag,))
+                self.assertEqual((code, check.call_count, self.launched), (2, 1, []), (flag, err))
+        # A marker would name the seats' labels and drop the entries their own launch registered.
+        self.assertEqual(list(self.out.glob("fanout-*.refused.json")), [], "a refused close wrote a refusal marker")
+
     def test_refold_dry_run_plans_authors_without_dispatching(self):
         seats = {"one": [plan_finding(self.plans[0])]}
         self.run_fold(seats, 1, author="crash")
@@ -646,26 +682,8 @@ class SidecarFoldCliTests(unittest.TestCase):
                 spawned.append(spawn.call_args)
                 return code
 
-        # The dispatch-doctrine gate a --detach call now runs (sidecar_fanout.doctrine_refusal) is not under
-        # test here: its own proof is test_sidecar_fanout_detach.py. Mark the doctrine loaded in a throwaway
-        # session state, as that proof does.
-        sid, state_dir = "refold_detach", tempfile.mkdtemp(prefix="refold_state_")
-        saved = {k: os.environ.get(k) for k in ("HARNESS_HOOK_STATE_DIR", "CLAUDE_CODE_SESSION_ID",
-                                                "SIDECAR_DISPATCH_OWNER")}
-        os.environ["HARNESS_HOOK_STATE_DIR"], os.environ["CLAUDE_CODE_SESSION_ID"] = state_dir, sid
-        os.environ.pop("SIDECAR_DISPATCH_OWNER", None)
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        import _hook_call
-        _hook_call.arm_doctrine(sid, state_dir)
-        try:
-            with patch.object(fanout, "detach_driver", side_effect=driver):
-                code, _digest, err = self.run_fold(seats, 1, extra=("--refold", "--detach"))
-        finally:
-            for key, value in saved.items():
-                if value is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = value
+        with patch.object(fanout, "detach_driver", side_effect=driver):
+            code, _digest, err = self.run_fold(seats, 1, extra=("--refold", "--detach"))
         self.assertEqual(code, 0, err)
         self.assertEqual(self.launched, [])
         self.assertIn("--refold", spawned[0].args[0])

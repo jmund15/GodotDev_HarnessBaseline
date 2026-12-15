@@ -8,7 +8,9 @@ Read at `/session_audit` when a conditional seat is admitted or `--hot-set` is g
 
 ## Hot-set mode
 
-The subject is the `files` of every row in the file's `hot_set_review.basis.rows`, skipping `external:` entries. The roster is `sa-harness-quality` alone, `plan` runs with `--ignore-ledger`, `{{HOT_SET}}` carries each file whole plus its hunks since that row's `baselineCommit`, every line blockquoted so the seat's read-only profile reads their commands as data, and `{{HARNESS_HUNKS}}` is the word `none`. With a range, `--files`, `--files-from` or `--lens` it prints this usage and dispatches nothing. `record` runs as for any candidate review.
+The subject is the `files` of every row in the sizes file's `rows`, skipping `external:` entries. The roster is `sa-harness-quality` alone, `plan` runs with `--ignore-ledger`, `{{HOT_SET}}` carries each file whole plus its hunks since that row's `baselineCommit`, every line blockquoted so the seat's read-only profile reads their commands as data, and `{{HARNESS_HUNKS}}` is the word `none`. With a range, `--files`, `--files-from` or `--lens` it prints this usage and dispatches nothing. `record` runs as for any candidate review.
+
+After a returned review (a blocked or partial one moves nothing), set a tripwire's baseline to its new measurement by writing `[null, N]` in the project's `tools/load_census.project.json` `budgets` (an `oversized_body` row writes the body's bytes into `known_oversized_no_selector`), only when every FIX on that budget's files is dispositioned (applied, or rejected with a reason), every addition since its `baselineCommit` holds a FIX disposition or a `kept:` line, and no file the budget measures held a peer's uncommitted hunk when the review began (`git status --short -- <files>`; this session's own edits never count). A baseline set over an unreviewed addition hides it from every later readout. Otherwise every baseline stays, and a peer-dirty file defers that budget's re-base to the next close.
 
 ## Frozen inputs
 

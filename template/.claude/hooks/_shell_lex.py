@@ -19,8 +19,11 @@
                                   bundle or the next word, unique long prefixes, `--name=value`, options after
                                   operands, `--`; the index of each value's word and of each operand. The one
                                   reader of a program's option table (`_shell_writes._PROGRAMS`, `_git_options`)
+    python_commands(program)   -> [str]  the shell command of each process a Python program's launch call starts
     ps_param(word, name)       -> bool  a PowerShell parameter spelled by any prefix, `-Name:value` included
     cmd_switches(words)        -> set   cmd.exe switches: `/S`, `//S` (Git Bash), `/F/S/Q`, `-S` for a tool taking `-`
+    rule_matches(body, text)   -> bool  the client's wildcard match of an allow rule's parenthesised text against one
+                                  subcommand's text
 
 A word's `value` is what the shell passes (quotes removed, escapes applied; a substitution stays as its source text,
 so a reader sees it is not literal), `text` keeps backslashes (a Windows path), `raw` is the source, and `quoting`
@@ -31,9 +34,11 @@ it; its `$(...)` still runs when the delimiter is unquoted. PowerShell text (a `
 reader is the shell or `Invoke-Expression` that runs it (none: data); a `$(...)` in `@"..."@` runs. An unterminated quote is a literal character, so a malformed
 command still splits at every separator and can only over-block. Stdlib only.
 """
+import ast
 import os
 import re
-from collections import namedtuple
+import shlex
+from collections import Counter, namedtuple
 
 # `quoting`: one character per character of `value`, how the shell quoted it: `u` unquoted (split, globbed, brace- and
 # tilde-expanded), `d` inside double quotes (expanded, never split), `s` literal (single quotes, `$'...'`, a backslash).
@@ -996,6 +1001,72 @@ def walk(command, kind=None, depth=0):
             yield from walk(body, body_kind, depth + 1)
 
 
+# -- what a Python program launches -------------------------------------------------------------------------------
+_PYTHON_LAUNCHERS = {"subprocess": frozenset(("run", "Popen", "call", "check_call", "check_output", "getoutput",
+                                              "getstatusoutput")),
+                     "os": frozenset(("system", "popen"))}
+
+
+def python_commands(program):
+    """The shell command of each process `program` (Python source) starts through `subprocess` or `os.system` /
+    `os.popen`, in `ast.walk` order: a literal command string or argv list, or a name the program binds once to one.
+    A computed command, `os.exec*`/`os.spawn*` and `asyncio` are unread. A string handed to anything else is data, and
+    so is all of a program that does not parse."""
+    try:
+        tree = ast.parse(program)
+    except (SyntaxError, ValueError):
+        return []
+    modules, functions, stores, assigned = {}, set(), Counter(), {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update((alias.asname or alias.name, alias.name) for alias in node.names
+                           if alias.name in _PYTHON_LAUNCHERS)
+        elif isinstance(node, ast.ImportFrom) and node.module in _PYTHON_LAUNCHERS:
+            functions.update(alias.asname or alias.name for alias in node.names
+                             if alias.name in _PYTHON_LAUNCHERS[node.module])
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            stores[node.id] += 1
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            assigned[node.targets[0].id] = node.value
+
+    def literal(node, seen=()):
+        if isinstance(node, ast.Name):
+            if node.id in seen or stores[node.id] != 1 or node.id not in assigned:
+                return None
+            return literal(assigned[node.id], seen + (node.id,))
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return [literal(item, seen) for item in node.elts]
+        try:
+            return ast.literal_eval(node)
+        except (ValueError, TypeError, SyntaxError):
+            return None
+
+    def launchers(owner):
+        """The launch functions of the module `owner` names: an imported name or `__import__("os")`."""
+        if isinstance(owner, ast.Name):
+            return _PYTHON_LAUNCHERS.get(modules.get(owner.id), ())
+        if isinstance(owner, ast.Call) and isinstance(owner.func, ast.Name) and owner.func.id == "__import__" \
+                and owner.args and isinstance(owner.args[0], ast.Constant):
+            return _PYTHON_LAUNCHERS.get(owner.args[0].value, ())
+        return ()
+
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        call = node.func
+        direct = isinstance(call, ast.Name) and call.id in functions
+        if not (direct or (isinstance(call, ast.Attribute) and call.attr in launchers(call.value))):
+            continue
+        arg = node.args[0] if node.args else next((key.value for key in node.keywords if key.arg == "args"), None)
+        value = literal(arg) if arg is not None else None
+        if isinstance(value, list) and all(isinstance(word, str) for word in value):
+            value = shlex.join(value)
+        if isinstance(value, str):
+            found.append(value)
+    return found
+
+
 # -- option readers -----------------------------------------------------------------------------------------------
 def options(args, short_values="", long=(), long_values=(), aliases=None, short_optional=""):
     """Options(flags, exact, values, operands, where, operand_at) of a GNU/git-style argument list.
@@ -1063,6 +1134,18 @@ def ps_param(word, name, minimum=1):
         return False
     typed = word[1:].split(":", 1)[0].lower()
     return len(typed) >= minimum and name.startswith(typed)
+
+
+def rule_matches(body, text, flags=0):
+    """True when the allow rule whose parenthesised text is `body` matches the subcommand `text` the way the client
+    does: `:*` is a trailing ` *`, `*` is any text, and a trailing ` *` also matches the bare command. The one reader
+    of that shape: the guard's consent route and the proof of the shipped allow rows both call it."""
+    if body.endswith(":*"):
+        body = body[:-2] + " *"
+    pattern = ".*".join(map(re.escape, body.split("*")))
+    if body.endswith(" *") and body.count("*") == 1:
+        pattern = re.escape(body[:-2]) + "(?: .*)?"
+    return re.fullmatch(pattern, text, flags | re.S) is not None
 
 
 def cmd_switches(args, dash=False):

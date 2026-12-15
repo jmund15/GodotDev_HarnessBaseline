@@ -19,9 +19,6 @@ import sys
 import tempfile
 import time
 
-# A cold capacity cache must not start a live probe from a proof (budget_posture.start_warm).
-os.environ["HARNESS_CAPACITY_WARM"] = "0"
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import _hook_call  # noqa: E402
@@ -209,6 +206,7 @@ def main():
     env.pop("CLAUDE_CODE_ENTRYPOINT", None)
     env.pop("CLAUDE_CODE_TRANSPORT", None)
     env.pop("ANTHROPIC_BASE_URL", None)
+    env.pop("CLAUDE_CONFIG_DIR", None)
     cases = []
     for label, source in (
         ("the proof helper rejects an abnormal exit", "raise SystemExit(7)"),
@@ -225,28 +223,29 @@ def main():
     write_capture(tmp, SID, 40.0)                 # pressure 0.80 -> Surplus
     out = prompt(env)
     cases.append(("the first prompt emits the posture",
-                  "[budget-posture]" in out and "Surplus" in out))
-    cases.append(("the emitted NEVER clause cites its home", "orchestration §5" in out))
-    cases.append(("a cache-free machine reads every plan cold, whatever the real cache holds",
-                  "codex unknown" in out))
+                  "[budget-posture]" in out and "7d Surplus: 40% used" in out
+                  and "resets in 3d 12h" in out))
+    cases.append(("the pace line carries no provider rows or routing advice",
+                  "codex" not in out and "orchestration §5" not in out and "free pool" not in out))
 
-    # The plan rooms reach the session before its first dispatch: no dispatch, no transcript, still speaks.
+    # The pace line reaches the session before its first dispatch: no dispatch, no transcript, still speaks.
     write_capture(tmp, "bpc00020", 40.0)
     out = prompt_bare(env, "bpc00020")
-    cases.append(("the first prompt of a session that has dispatched nothing carries the plan rooms",
-                  "[budget-posture]" in out and "(this session) Surplus: 7d" in out and "left" in out))
+    cases.append(("the first prompt of a session that has dispatched nothing carries the pace line",
+                  "[budget-posture]" in out and "anthropic (this session): 7d Surplus: 40% used" in out
+                  and "left" not in out))
     cases.append(("and that line is deduped on the next prompt", prompt_bare(env, "bpc00020") == ""))
     write_windows(tmp, "bpc00021", 40.0, 95.0, time.time())
     out = prompt_bare(env, "bpc00021")
-    cases.append(("a hot 5-hour window states the one-native-job rule and where the next job goes",
-                  "one native job at a time" in out and "the next waits for it or goes to a row on another plan" in out))
+    cases.append(("a hot 5-hour window shows its own pace band beside the week",
+                  "5h Hot: 95% used, resets in 1h" in out and "7d Surplus: 40% used" in out))
 
     cases.append(("an unchanged posture is silent on the next prompt", prompt(env) == ""))
     cases.append(("and stays silent — no turn-count heartbeat", prompt(env) == ""))
 
     write_capture(tmp, SID, 60.0)                 # pressure 1.20 -> Ahead
     out = prompt(env)
-    cases.append(("a band change re-emits", "Ahead" in out))
+    cases.append(("a band change re-emits", "7d Ahead: 60% used" in out))
 
     compact_start(env)
     out = prompt(env)
@@ -263,7 +262,7 @@ def main():
                                    "seven_day": {"used_percentage": 100.0, "resets_at": now + 3600}}}, fh)
     out = prompt(env, session="bpc00005")
     cases.append(("a 100%-used week reads Exhausted, never a pace band",
-                  "(this session) Exhausted:" in out and "(this session) On pace" not in out and "(this session) Surplus" not in out))
+                  "7d Exhausted: 100% used" in out and "7d On pace" not in out and "7d Surplus" not in out))
 
     cli_rc, cli_out = cli_run(env, ["--band", "--pressure", "--five-hour", "--session", "bpc00005"])
     cases.append(("the CLI agrees with the spent-week posture instead of reporting On pace",
@@ -274,8 +273,8 @@ def main():
                                    "seven_day": {"used_percentage": 99.0,
                                                  "resets_at": now + 22 * 3600}}}, fh)
     out = prompt(env, session="bpc00006")
-    cases.append(("99% used with 22 hours left warns Hot before the live refusal",
-                  "(this session) Hot: 7d 1% left" in out and "99.0% used" in out))
+    cases.append(("99% used with 22 hours left reads Hot",
+                  "7d Hot: 99% used, resets in 22h" in out))
     cli_rc, cli_out = cli_run(env, ["--band", "--pressure", "--five-hour", "--session", "bpc00006"])
     parts = cli_out.strip().split("\t")
     try:
@@ -294,24 +293,8 @@ def main():
     stale = prompt(env, session="bpc00007")
     cli_rc, cli_out = cli_run(env, ["--band", "--session", "bpc00007"])
     cases.append(("a stale spent week cannot claim Exhausted while the short window is valid",
-                  "(this session) Exhausted" not in stale and cli_rc == 3
+                  "7d Exhausted" not in stale and "5h" in stale and cli_rc == 3
                   and cli_out.strip() == "unknown"))
-
-    session = "bpc00008"
-    path = os.path.join(tmp, "cc-cachestat-%s.json" % session)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump({"rate_limits": {"captured_at": now,
-                                   "seven_day": {"used_percentage": 98.9,
-                                                 "resets_at": now + 3600}}}, fh)
-    before_floor = prompt(env, session=session)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump({"rate_limits": {"captured_at": now + 1,
-                                   "seven_day": {"used_percentage": 99.0,
-                                                 "resets_at": now + 3600}}}, fh)
-    at_floor = prompt(env, session=session)
-    cases.append(("crossing 98.9 to 99% re-emits the live-preflight warning",
-                  "On pace" in before_floor and "99%" in at_floor
-                  and "preflight" in at_floor and prompt(env, session=session) == ""))
 
     # Negative: no telemetry to read at all.
     empty = tempfile.mkdtemp(prefix="bpcnone_")

@@ -554,6 +554,49 @@ def carries_acceptance_first():
     return with_planted_record(body)
 
 
+def carries_title_record_path_and_owner_turns():
+    """The carried block names the title, the record path and the owner-turns page written into the
+    run directory beside it, never a raw transcript path."""
+    import task_record
+    from _logins import slug
+    work = tempfile.mkdtemp(dir=TMP)
+    proj = os.path.join(work, "proj")
+    cfg = os.path.join(work, "cfg")
+    os.makedirs(proj)
+    store = os.path.join(cfg, "projects", slug(proj))
+    os.makedirs(store)
+    sentence = "Owner sentence carried beside the acceptance test."
+    transcript = os.path.join(store, TASK_SID + ".jsonl")
+    with open(transcript, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps({"type": "user", "uuid": "bu1", "timestamp": "2026-12-14T09:00:00Z",
+                             "message": {"role": "user", "content": sentence}}) + "\n")
+    saved = {k: os.environ.get(k) for k in ("HARNESS_TASK_RECORD_DIR", "CLAUDE_CODE_SESSION_ID",
+                                            "CLAUDE_PROJECT_DIR", "CLAUDE_CONFIG_DIR")}
+    os.environ["HARNESS_TASK_RECORD_DIR"] = os.path.join(work, "tasks")
+    os.environ["CLAUDE_CODE_SESSION_ID"] = TASK_SID
+    os.environ["CLAUDE_PROJECT_DIR"] = proj
+    os.environ["CLAUDE_CONFIG_DIR"] = cfg
+    try:
+        task_record.open_record("hsr", TASK_SID, "Carried title")
+        task_record.add_item("hsr", "requirement", "ships the carry")
+        task_record.add_item("hsr", "exclusion", "no new guard")
+        out_dir = os.path.join(work, "out")
+        jobs = sf.carry_acceptance(carry_jobs(work), "hsr", out_dir)
+        text = open(os.path.join(out_dir, "acceptance_hsr.md"), encoding="utf-8").read()
+        pages = sorted(p for p in os.listdir(out_dir) if p.startswith("owner_turns_") and p.endswith(".md"))
+        return ("Title: Carried title" in text and "Record: " in text and bool(pages)
+                and any(sentence in open(os.path.join(out_dir, p), encoding="utf-8").read() for p in pages)
+                and any(os.path.join(out_dir, p).replace("\\", "/") in text for p in pages)
+                and transcript not in text and ".claude/projects" not in text
+                and jobs[0]["contextFiles"][0] == os.path.join(out_dir, "acceptance_hsr.md"))
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 def skips_a_brief_that_holds_the_heading():
     def body(work):
         jobs = sf.carry_acceptance(carry_jobs(work), "hsr", os.path.join(work, "out"))
@@ -619,6 +662,8 @@ def run_prints_the_carry_line():
 
 
 case("a task record's acceptance test becomes each job's first context file", carries_acceptance_first)
+case("the carried block holds the title, record path and owner-turns page, never a raw transcript path",
+     carries_title_record_path_and_owner_turns)
 case("a job whose prompt already holds the acceptance heading gets no second copy", skips_a_brief_that_holds_the_heading)
 case("a jobs file with task false carries no acceptance test", opt_out_carries_nothing)
 case("a jobs file naming a task with no record refuses by name", explicit_id_without_record_refuses)

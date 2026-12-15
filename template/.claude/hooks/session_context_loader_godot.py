@@ -338,7 +338,8 @@ def verify_build(root: Path) -> str:
     try:
         result = subprocess.run(
             ["dotnet", "build", "--nologo", "-v", "q"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=STEP_TIMEOUT_S, cwd=str(root)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=STEP_TIMEOUT_S, cwd=str(root),
+            stdin=subprocess.DEVNULL,
         )
         # Parse error/warning counts from last lines
         output = result.stdout + result.stderr
@@ -414,7 +415,8 @@ def _cmd_exists(cmd: str) -> bool:
     try:
         result = subprocess.run(
             ["which", cmd] if platform.system() != "Windows" else ["where", cmd],
-            capture_output=True, timeout=5
+            capture_output=True, timeout=5,
+            stdin=subprocess.DEVNULL,
         )
         return result.returncode == 0
     except Exception:
@@ -434,7 +436,7 @@ def _install_cloud_toolchain(root: Path) -> str:
         started = time.time()
         try:
             result = subprocess.run(["bash", str(script)], capture_output=True, text=True, encoding="utf-8",
-                                    errors="replace", timeout=CLOUD_SETUP_TIMEOUT_S, cwd=str(root))
+                                    errors="replace", timeout=CLOUD_SETUP_TIMEOUT_S, cwd=str(root), stdin=subprocess.DEVNULL)
         except (subprocess.TimeoutExpired, OSError) as exc:
             return f"FAILED: cloud-setup.sh did not finish ({type(exc).__name__})"
         adopt_cloud_dotnet()
@@ -466,7 +468,7 @@ def run_cloud_setup(root: Path) -> str:
     docs = root / ".claude" / "scripts" / "godot_docs_cache.sh"
     if docs.exists():
         try:
-            subprocess.run(["bash", str(docs)], capture_output=True, timeout=DOCS_CACHE_TIMEOUT_S, cwd=str(root))
+            subprocess.run(["bash", str(docs)], capture_output=True, timeout=DOCS_CACHE_TIMEOUT_S, cwd=str(root), stdin=subprocess.DEVNULL)
         except (subprocess.TimeoutExpired, OSError):
             pass
     return status

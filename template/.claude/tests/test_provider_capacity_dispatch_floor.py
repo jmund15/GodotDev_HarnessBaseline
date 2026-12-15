@@ -89,16 +89,8 @@ class FloorTests(unittest.TestCase):
 
     def test_posture_floor(self):
         import budget_posture as posture
-        with patch.object(capacity, 'cached', return_value=reading()):
-            self.assertEqual(posture.provider_band('anthropic'), 'Dispatch floor')
-            self.assertIn('99% dispatch floor', posture.provider_entry('anthropic', now=NOW))
-        self.assertIsNotNone(posture.spend_line({'mode': 'normal'}, 'Dispatch floor'))
-    def test_posture_sort(self):
-        import budget_posture as posture
-        with patch.object(bands, 'plan_quota_transports', return_value=['anthropic-secondary', 'go']), patch.object(
-            posture, 'provider_band', side_effect=lambda name: 'Dispatch floor' if name == 'anthropic-secondary' else 'Hot'
-        ):
-            self.assertEqual(posture.other_quota_bits('anthropic')[0]['name'], 'go')
+        self.assertIn('99% dispatch floor', bands.plan_entry('anthropic', reading(), NOW))
+        self.assertIsNone(posture.spend_line({'mode': 'normal'}))
 
     def test_expired_floor_fallback(self):
         value = reading()

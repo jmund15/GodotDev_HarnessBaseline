@@ -290,8 +290,6 @@ HOOKS = (
     (harness_shell_write_guard, ()),
     (sidecar_dispatch_context, ()),
     (approving_gates, ()),
-    # The fidelity probe's deny is the chain's last deny: the observer records the units it delivers, so none follows it.
-    (bash_backslash_fidelity, ("--deny",)),
     # After the last deny and before the rewrite: it logs a launch or worktree retire the chain admitted, silently.
     (reach_observer, ()),
     # Last: it rewrites the command through updatedInput, so every deny above must win first.

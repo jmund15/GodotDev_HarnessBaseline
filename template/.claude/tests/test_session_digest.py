@@ -311,6 +311,41 @@ def main():
                     if ".claude-secondary" not in str(exc):
                         fails.append(f"{why}: refusal must name the stores searched: {exc}")
 
+    # Owner turns for a brief: substantive owner prompts paged, each turn whole, written into the
+    # run directory without naming the raw transcript.
+    with tempfile.TemporaryDirectory() as d:
+        sid = "abcd8888-1111-2222-3333-444444444444"
+        proj = Path(d) / "proj"
+        proj.mkdir()
+        cfg = Path(d) / "cfg"
+        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(cfg)}):
+            store = sd.projects_dir(str(proj))
+            store.mkdir(parents=True, exist_ok=True)
+            transcript = store / (sid + ".jsonl")
+            long_turn = "first " + "x" * 400 + " last"
+            transcript.write_text("\n".join([
+                user_row("short owner prompt"),
+                user_row("<command-name>/clear</command-name>"),
+                user_row(long_turn),
+                assistant_row("assistant reply is not an owner turn"),
+            ]) + "\n", encoding="utf-8")
+            pages = sd.owner_turn_pages(transcript, page_chars=200)
+            if (len(pages) != 2 or "short owner prompt" not in pages[0] or long_turn not in pages[1]
+                    or any("assistant reply" in p for p in pages)):
+                fails.append(f"owner_turn_pages wrong: {pages}")
+            out = Path(d) / "run"
+            try:
+                written = sd.write_owner_turn_pages(sid, out, str(proj), page_chars=200)
+            except AttributeError as exc:
+                written = None
+                fails.append(f"write_owner_turn_pages missing: {exc}")
+            if written is not None and (len(written) != 2 or not all(Path(p).is_file() for p in written)
+                    or str(transcript) in "".join(Path(p).read_text(encoding="utf-8") for p in written)
+                    or out.resolve().as_posix() not in written[0]):
+                fails.append(f"write_owner_turn_pages wrong: {written}")
+            if written is not None and sd.write_owner_turn_pages("no-such-session", out, str(proj)) != []:
+                fails.append("a missing session transcript writes no owner page")
+
     for f in fails:
         print("FAIL", f)
     print("test_session_digest: %d checks, %d fail" % (39, len(fails)))

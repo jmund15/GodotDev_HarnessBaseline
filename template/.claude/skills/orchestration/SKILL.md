@@ -74,7 +74,7 @@ A brief states its own task first, then context, purpose, the expected write set
 - A long writing job (an `author`) writes each unit as it settles, never in one final write; no brief forbids that, and a read-only job returns its report as its final message instead. A Workflow result is a bounded preview (a tally from it undercounts); get the full set per `reference/result_retrieval.md`.
 - The return contract: the deliverable at the path the brief names plus a digest, and without a named path the final message is the deliverable. Native writable jobs can use the engine's `spillDir` (repo-relative, under `.claude/scratch/`); jobs without Write return inline. A result the parent parses by script returns as fenced JSON Lines blocks, checked per that reference.
 - A job over enumerable items returns one checklist line per item, done with evidence or not done with its blocker.
-- A delegate that writes returns a `choices` block, `changedPaths` instead of a commit in the shared checkout, an `offers` block, and a `reach` block when it changes gated code (`reference/writer_returns.md`).
+- A delegate that writes returns a `choices` block, `changedPaths` instead of a commit in the shared checkout (plus, for a doctrine edit, the commit message as a file you commit with `-F`), an `offers` block, and a `reach` block when it changes gated code (`reference/writer_returns.md`).
 
 Debugging lanes gather discriminating evidence before fixes, especially after a failed fix. An executor's brief orders only runs sized by its change. A run sized by the product or a corpus (the gate, a whole suite or spec file, a second project or mode, a full replay or timing run, all-state renders) is the dispatcher's, once at merge or close, since the job idles through it and merge reruns it. A findings or claims job's post-check follows §8.
 
@@ -102,7 +102,7 @@ The fan-out picks each job's paying plan. A job's `plan` override, a pay-per-tok
 
 Read the complete `for-role` listing before claiming no row serves. State a deliberate budget override before use, and never swap a model merely to get a green exit.
 
-When the posture line reports `5h used faster than its time`, run one native job at a time; in a Surplus band, offer report-only backlog jobs at the close of the task, never new work in flight. Read `reference/budget_posture.md` for the owner override and the offer's detail.
+When the posture line's `5h` window reads `Ahead` or `Hot`, run one native job at a time; in a Surplus band, offer report-only backlog jobs at the close of the task, never new work in flight. Read `reference/budget_posture.md` for the owner override and the offer's detail.
 
 Keep quality floors while cutting cost: remove redundant work first, then adjust effort or tier on evidence. A tier follows its work shape in the ladder's role definitions, in every quota band.
 
@@ -122,7 +122,7 @@ Write a new Workflow script only where no existing engine fits: literal metadata
 
 ## 10. Goal Tracking and Context Checkpointing (long-horizon runs)
 
-A long run (a drive, an `/overnight` or `/goal` run, any task with a record) is steered by its goal's requirements, never its plan's step list. At each checkpoint (a job's return, a compaction, a finished slice, a wait on jobs) judge each task-record requirement met, partial or not met against current evidence; the unmet ones are the next work, and closeout starts only when every requirement is met or an owner fork blocks it. Read `reference/checkpointing.md` for the task state kept across compactions.
+A long run (a drive, an `/overnight` or `/goal` run, any task with a record) is steered by its goal's requirements, never its plan's step list. At each checkpoint (a job's return, a compaction, a finished slice, a wait on jobs) judge each task-record requirement met, partial or not met against current evidence; the unmet ones are the next work. That reading steers the work and never closes the drive: closeout starts when every requirement reads met or blocked by an owner fork, and the close review judges each requirement against the owner's words. Read `reference/checkpointing.md` for the task state kept across compactions.
 
 ## 11. Dispatch Doctrine (efficiency-to-quality)
 

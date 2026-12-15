@@ -661,6 +661,13 @@ class StubSeat(StubFixture):
         self.assertFalse(self.calls(), "refusal spawned the CLI")
         self.assertTrue(self.assert_durable(path, 2)["is_error"])
 
+    def test_a_none_reader_is_refused_because_the_seat_always_prefaces_its_brief(self):
+        path = self.record("refused-none")
+        result = self.run_sidecar("-R", path, "-G", "arm", "-D", "none", "-t", "Read", "-f", native(self.brief))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("-D none", result.stderr)
+        self.assertFalse(self.calls(), "refusal spawned the CLI")
+
     def test_the_seat_refuses_an_effort_its_cli_has_no_variant_flag_for(self):
         # The unserved-variant refusal is `catalog_error`'s decision (SeatDecisions.test_catalog_verdicts) and
         # reaches the caller on the catalog path `test_a_persistent_catalog_lock_refuses_before_spend` proves.

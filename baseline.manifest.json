@@ -1342,6 +1342,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/commands/reference/session_audit_run.md",
+      "layer": "coding",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/commands/reference/session_audit_seats.md",
       "layer": "coding",
       "sync": "auto"
@@ -1448,6 +1453,11 @@
     },
     {
       "path": ".claude/commands/reference/workstation_setup_defender.md",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/commands/reference/workstation_setup_git_config.md",
       "layer": "pure",
       "sync": "auto"
     },
@@ -1584,6 +1594,11 @@
     {
       "path": ".claude/githooks/pre-merge-commit",
       "layer": "godot",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/githooks/pre-push",
+      "layer": "pure",
       "sync": "auto"
     },
     {
@@ -2298,6 +2313,11 @@
     },
     {
       "path": ".claude/hooks/task_brief_facts.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/hooks/task_goal_prompt.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -3822,6 +3842,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/_planted_table.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/_platform_skip.py",
       "layer": "pure",
       "sync": "auto"
@@ -4777,6 +4802,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/floor/test_floor_delete_steps.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/floor/test_floor_entry.py",
       "layer": "pure",
       "sync": "auto"
@@ -5167,11 +5197,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_bash_fidelity_probe.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tests/test_bash_length_guard.py",
       "layer": "pure",
       "sync": "auto"
@@ -5184,6 +5209,11 @@
     {
       "path": ".claude/tests/test_below_normal_shell.py",
       "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_boot_artifact.py",
+      "layer": "godot",
       "sync": "auto"
     },
     {
@@ -5202,17 +5232,7 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_budget_posture_blocking_cold.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tests/test_budget_posture_cadence.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/test_budget_posture_dispatch_cache.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -5463,6 +5483,11 @@
     },
     {
       "path": ".claude/tests/test_delegate_prepare.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_deleted_origins.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -7737,6 +7762,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_structure_check.py",
+      "layer": "godot",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_subagent_compaction_rail.py",
       "layer": "pure",
       "sync": "auto"
@@ -7778,6 +7808,11 @@
     },
     {
       "path": ".claude/tests/test_task_brief_facts.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_task_goal_prompt.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -8357,8 +8392,8 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tools/bash_fidelity_probe.py",
-      "layer": "pure",
+      "path": ".claude/tools/boot_artifact.py",
+      "layer": "godot",
       "sync": "auto"
     },
     {
@@ -8398,6 +8433,11 @@
     },
     {
       "path": ".claude/tools/delegate_prepare.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tools/deleted_origins.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -8884,6 +8924,11 @@
     {
       "path": ".claude/tools/stream_events.py",
       "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tools/structure_check.py",
+      "layer": "godot",
       "sync": "auto"
     },
     {

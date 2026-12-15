@@ -28,7 +28,7 @@ marketplace clone in the route's login declares (the marketplace entry's `versio
 `plugin.json`), read after `claude plugin marketplace update` under each login, at most once per
 REFRESH_SECONDS (the time is kept in `<route login>/sync_plan_config.state.json`). A plugin whose
 marketplace declares no version is updated on every login at each refresh, and between refreshes its
-logins must hold one version.
+logins must hold the same files; their snapshot labels may differ.
   - A login without the plugin runs `claude plugin install`; one below target `claude plugin update`,
     under CLAUDE_CONFIG_DIR=<login> (unset for `~/.claude`). A refusal that asks for
     `--accept-command` prints one BLOCKED-ON-USER line; the tool never supplies it.

@@ -867,6 +867,13 @@ def _open_source(lock: dict, root: Path, baseline_dir: str | None) -> BaselineSo
                 path = cache
                 _clone_no_checkout(repo, path)
             pinned = _resolve_default(path, repo, ref)
+            # Author worktrees share this clone's config, so a direct push from any of them is scanned.
+            engine = root / ".claude/tools/baseline_identity.py"
+            try:
+                baseline_identity.install_push_hook(
+                    path, engine if engine.is_file() else Path(baseline_identity.__file__))
+            except (OSError, baseline_identity.IdentityError) as exc:
+                raise BaselineError(f"could not install the shared repo's push scan: {exc}") from exc
     return BaselineSource(path, pinned, _BatchReader(path, pinned))
 
 
@@ -1912,9 +1919,10 @@ def _proves_at_layer(files: dict, tool: str, proof: str) -> bool:
 
 def unproven_tools(root: Path, files: dict, candidates: list[str]) -> list[str]:
     """The shipped (tracked or forked) tool rows among `candidates` with no shipped proof bound to them at or
-    below their own layer."""
+    below their own layer. A tool whose file is gone awaits its delete publish and needs no proof."""
     tools = [rel for rel in candidates
-             if _TOOL_RELPATH.search(rel) and rel in files and _entry_status(files[rel]) in ("tracked", "forked")]
+             if _TOOL_RELPATH.search(rel) and rel in files and _entry_status(files[rel]) in ("tracked", "forked")
+             and (root / rel).is_file()]
     bound = _bound_proofs(root, tools)
     return [tool for tool in tools if not any(_proves_at_layer(files, tool, proof) for proof in bound[tool])]
 
@@ -2348,7 +2356,8 @@ def _since_baseline_copy(root: Path, source: BaselineSource, lock: dict, relpath
 
 def v2_closure(root: Path, relpaths: list[str], carry: str | None, baseline_dir: str | None = None) -> int:
     """Print, once and from static reads only, what publishing `relpaths` pulls in: each dependency consumers would
-    not receive and the row that cites it, transitively; the push-judged rows outside that set; and per row the commits
+    not receive and the row that cites it, transitively (a `project` row is printed but never walked: it ships to
+    no consumer, so what it cites reaches none); the push-judged rows outside that set; and per row the commits
     since its baseline copy that `carry` (BASE..HEAD) does not cover."""
     _validate_relpaths(relpaths)
     lock = load_lock(root)
@@ -2371,7 +2380,8 @@ def v2_closure(root: Path, relpaths: list[str], carry: str | None, baseline_dir:
             for dep, state in states.items():
                 if dep not in pulled and dep not in named:
                     pulled[dep] = (state, row)
-                    queue.append(dep)
+                    if files[dep].get("layer") != "project":  # a project row never ships, so what it cites reaches no consumer
+                        queue.append(dep)
         outside: set[str] = set()
         if carry:
             base, head = carry.split("..", 1)

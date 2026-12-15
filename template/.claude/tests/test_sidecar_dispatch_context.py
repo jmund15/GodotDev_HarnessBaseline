@@ -27,7 +27,6 @@ import importlib.util
 import io
 import json
 import os
-import shutil
 import subprocess
 import types
 import sys
@@ -37,6 +36,7 @@ from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import _capacity_fixtures  # noqa: E402
 import _hook_call  # noqa: E402
 import _settings_probe  # noqa: E402
 import _transport_fixture  # noqa: E402
@@ -175,14 +175,12 @@ def compact_start(env, session=SID):
     _hook_call.compact_start(COMPACT_START, env, session)
 
 
-def rooms_cache(folder, shares):
+def rooms_cache(folder, shares, data):
     """A fresh provider-capacity cache: {transport: (used %, fraction of the week left)} per plan."""
-    sys.path.insert(0, os.path.join(REPO, "tools"))
-    import model_registry
     import time
     now = time.time()
     blob = {}
-    for name, cfg in (model_registry.load().get("transports") or {}).items():
+    for name, cfg in (data.get("transports") or {}).items():
         if cfg.get("costModel") != "plan-quota" or name not in shares:
             continue
         used, left = shares[name]
@@ -200,11 +198,109 @@ def rooms_cache(folder, shares):
     return path
 
 
+CURRENCY_LADDER = """# Model Ladder
+
+## Role definitions
+
+| tier | work shape |
+|---|---|
+| `orchestrator` | scoping, dispatching and review |
+| `architect` | solution design |
+| `executor` | implementation and verification |
+| `fanout` | read-heavy and mechanical work |
+| `scout` | locate and extract |
+
+## Role guidance
+
+| model | strengths | evidence | intel | deleg | speed | cost | billing | taste | effort | ± |
+|---|---|---|---|---|---|---|---|---|---|---|
+| alpha | implementation | bench | 5 | 4 | 5 | 2 | Anthropic · plan | 5 | `medium` | + fixture; − fixture |
+| beta | implementation | bench | 5 | 4 | 5 | 5 | Anthropic · plan | 5 | `medium` | + fixture; − fixture |
+| gamma | implementation and fan-out | bench | 5 | 4 | 5 | 4 | OpenCode Go · plan | 5 | `medium` | + fixture; − fixture |
+| delta | mechanical fan-out | bench | 3 | 2 | 6 | 3 | OpenCode Go · plan | 5 | `low` | + fixture; − fixture |
+| epsilon | implementation | bench | 4 | 3 | 4 | 1 | DeepSeek · pay-as-you-go | 5 | `medium` | + fixture; − fixture |
+"""
+
+
+def _fixture_row(mid, alias, transport, family, roles, order, **extra):
+    """A validated registry model row over the fixture price, for plant_currency_world and its extensions."""
+    row = {"id": mid, "alias": alias, "transport": transport, "label": alias, "family": family,
+           "version": mid, "lifecycle": "current", "order": order, "costRank": order, "prior": "mid",
+           "roles": roles, "effort": {"evidence": "see-ladder"}, "input": ["text"],
+           "price": {"cacheHitPer1M": 0.1, "cacheMissPer1M": 1.0, "outputPer1M": 2.0,
+                     "currency": "USD", "asOf": "2026-01-01", "source": "fixture"},
+           "limits": {"contextTokens": 200000, "maxOutputTokens": 32000},
+           "authTier": "open", "gate": {"minBand": "Surplus"}}
+    row.update(extra)
+    return row
+
+
+def _fixture_plan(cmd, launcher, config_dir=None, cost_model="plan-quota"):
+    """A validated registry transport row for plant_currency_world and its extensions; `cmd` None adds no probe."""
+    cfg = {"imageRoute": {"state": "unverified"}, "launcher": launcher, "costModel": cost_model,
+           "status": {"state": "available"}, "_limitsSource": "fixture"}
+    if cmd:
+        cfg["capacityProbe"] = {"command": "python", "args": [cmd], "kind": "quota", "timeoutSeconds": 20}
+    else:
+        cfg["capacityUnsupported"] = {"reason": "fixture transport declares no capacity probe"}
+    if config_dir:
+        cfg["configDir"] = config_dir
+    return cfg
+
+
+def plant_currency_world(root, extra_models=(), extra_transports=None):
+    """Write a self-contained registry and ladder under `root/.claude/reference` and return
+    (registry_path, ladder_path, data). `HARNESS_MODEL_REGISTRY` then also resolves `ladder_path()` beside it,
+    so cases planted through this helper read no live registry or ladder content. `extra_models` and
+    `extra_transports` extend the world for a case group that needs more rows on the same planted files."""
+    sys.path.insert(0, os.path.join(REPO, "tools"))
+    import model_registry
+    reference = os.path.join(root, ".claude", "reference")
+    os.makedirs(reference, exist_ok=True)
+    os.makedirs(os.path.join(root, ".claude", "scratch"), exist_ok=True)
+    data = {
+        "revision": 1, "reviewGroups": {},
+        "transports": {
+            "anthropic": _fixture_plan(".claude/scripts/anthropic_capacity_probe.py",
+                                       ".claude/scripts/anthropic_sidecar.sh",
+                                       os.path.join(root, "login-anthropic")),
+            "anthropic-secondary": dict(_fixture_plan(".claude/scripts/anthropic_capacity_probe.py",
+                                                      ".claude/scripts/anthropic_secondary_sidecar.sh",
+                                                      os.path.join(root, "login-anthropic-secondary")),
+                                        planOf="anthropic"),
+            "go": _fixture_plan(".claude/scripts/go_quota_probe.py", ".claude/scripts/opencode_sidecar.sh"),
+            "deepseek": {"imageRoute": {"state": "unverified"}, "launcher": ".claude/scripts/deepseek_sidecar.sh",
+                         "costModel": "marginal-usd",
+                         "capacityProbe": {"command": "python", "args": [".claude/scripts/deepseek_balance_probe.py"],
+                                           "kind": "balance", "timeoutSeconds": 15},
+                         "status": {"state": "available"}, "_limitsSource": "fixture"},
+        },
+        "models": [
+            _fixture_row("host-exec", "hostexec", "anthropic", "alpha", ["executor"], 1),
+            _fixture_row("host-exec-b", "hostexecb", "anthropic", "beta", ["executor"], 2),
+            _fixture_row("go-exec", "goexec", "go", "gamma", ["executor", "fanout"], 3),
+            _fixture_row("go-fan-only", "gofanonly", "go", "delta", ["fanout"], 4),
+            _fixture_row("paid-exec", "paidexec", "deepseek", "epsilon", ["executor"], 5),
+        ],
+    }
+    if extra_transports:
+        data["transports"].update(extra_transports)
+    data["models"].extend(extra_models)
+    registry = os.path.join(reference, "external_models.json")
+    ladder = os.path.join(reference, "model_ladder_evidence.md")
+    with open(registry, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(data, fh)
+    with open(ladder, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(CURRENCY_LADDER)
+    return registry, ladder, model_registry.load(path=registry)
+
+
 def currency_cases(tmp, ok, env):
     """[(label, ok)] for tier fit on the sidecar route, and for the silence of an admitted launch against
     planted rooms where the job's plan spends faster than its window (the rooms are `[budget-posture]`'s)."""
     import model_registry
-    data = model_registry.load()
+    root = os.path.join(tmp, "currency-root")
+    planted_registry, ladder, data = plant_currency_world(root)
     rows = {m["alias"]: m for m in model_registry.available_models(data)}
 
     def serving(transport, want, refuse=()):
@@ -214,35 +310,18 @@ def currency_cases(tmp, ok, env):
 
     go_exec = serving("go", ["executor"])
     go_fan_only = serving("go", ["fanout"], refuse=["executor"])
-    planted_registry = None
-    if go_fan_only is None:
-        # The live Go plan may claim every tier on one row; plant a fanout-only Go row so the deny case runs.
-        # The guard reads a family's ladder row, so the family needs its own row and no claiming row may share it.
-        claimed = {m.get("family") for m in rows.values() if model_registry.entry_tiers(m)}
-        ladder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "reference", "model_ladder_evidence.md")
-        with open(ladder, encoding="utf-8") as fh:
-            laddered = {line.split("|")[1].strip() for line in fh if line.startswith("| ")}
-        spare = next((a for a, m in sorted(rows.items()) if m["transport"] == "go"
-                      and not model_registry.entry_tiers(m) and m.get("family") in laddered - claimed), None)
-        if spare:
-            data = json.loads(json.dumps(data))
-            next(m for m in data["models"] if m["alias"] == spare)["roles"] = ["fanout"]
-            planted_registry = os.path.join(tmp, "fanout_only_registry.json")
-            with open(planted_registry, "w", encoding="utf-8", newline="\n") as fh:
-                json.dump(data, fh)
-            go_fan_only = spare
     host_exec = serving("anthropic", ["executor"])
     paid_exec = next((a for a, m in sorted(rows.items()) if "executor" in model_registry.entry_tiers(m)
                       and model_registry.cost_model_for(m["transport"], data) == "marginal-usd"), None)
-    cases = [("the live registry has the rows the currency cases need",
-              all((go_exec, go_fan_only, host_exec, paid_exec)))]
+    cases = [("the planted registry has the rows the currency cases need",
+              all((go_exec, go_fan_only, host_exec, paid_exec))
+              and model_registry.cost_model_for(rows[host_exec]["transport"], data) == "plan-quota")]
     if not cases[0][1]:
         return cases
     cache = rooms_cache(tmp, {"anthropic": (22, 6.1 / 7), "anthropic-secondary": (60, 6.1 / 7), "go": (30, 6.3 / 7),
-                               "codex": (77, 5.1 / 7)})
-    cenv = dict(env, PROVIDER_CAPACITY_CACHE=cache, CLAUDE_CODE_TRANSPORT="anthropic")
-    if planted_registry:
-        cenv["HARNESS_MODEL_REGISTRY"] = planted_registry
+                               "codex": (77, 5.1 / 7)}, data=data)
+    cenv = dict(env, CLAUDE_PROJECT_DIR=root, HARNESS_MODEL_REGISTRY=planted_registry,
+                PROVIDER_CAPACITY_CACHE=cache, CLAUDE_CODE_TRANSPORT="anthropic")
 
     def launch(alias, shape, session):
         return run("bash %s -G %s -m %s -f brief.md" % (ok, shape, alias), cenv, session=session)
@@ -274,7 +353,7 @@ def currency_cases(tmp, ok, env):
     marked = json.loads(json.dumps(data))
     row = next(m for m in marked["models"] if m["alias"] == go_exec)
     row["probation"] = [{"tier": "executor", "text": "planted mark", "evidenceRef": "fixture"}]
-    registry = os.path.join(tmp, "probation_registry.json")
+    registry = os.path.join(root, ".claude", "reference", "probation_registry.json")
     with open(registry, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(marked, fh)
     on_probation = run("bash %s -G reviewer -m %s -f brief.md" % (ok, go_exec),
@@ -282,7 +361,7 @@ def currency_cases(tmp, ok, env):
     cases.append(("a sidecar pin the owner marked for its shape's tier is admitted with no probation line",
                   on_probation.get("permissionDecision") != "deny" and late_advice(on_probation) == []
                   and "planted mark" not in on_probation.get("additionalContext", "")))
-    costs = model_registry.ladder_costs(data)
+    costs = model_registry.ladder_costs(data, path=ladder)
     ranked = sorted((costs[m["id"]], a) for a, m in rows.items() if m["transport"] == "anthropic"
                     and "executor" in model_registry.entry_tiers(m) and costs.get(m["id"]) is not None)
     if len(ranked) >= 2 and ranked[0][0] < ranked[-1][0]:
@@ -290,12 +369,11 @@ def currency_cases(tmp, ok, env):
         cases.append(("a pricier executor pin is admitted with no cheaper-claimants line",
                       late_advice(launch(dear, "author", "sdccheap1")) == []))
     else:
-        cases.append(("the live ladder has two anthropic executor rows at different costs", False))
+        cases.append(("the planted ladder has two anthropic executor rows at different costs", False))
     paid = launch(paid_exec, "reviewer", "sdccur03")
     cases.append(("a pay-per-token launch while a fit plan still has quota is admitted with no currency line",
                   paid.get("permissionDecision") != "deny" and late_advice(paid) == []))
 
-    root = env["CLAUDE_PROJECT_DIR"]
     scratch = os.path.join(root, ".claude", "scratch")
     os.makedirs(scratch, exist_ok=True)
     prompt = os.path.join(scratch, "fan_prompt.md")
@@ -362,18 +440,21 @@ def currency_cases(tmp, ok, env):
 def plan_cases(tmp):
     """[(label, ok)] for seam 6: a launch or fan-out job carries its paying plan into the checks.
 
-    In-process, against the live registry with `anthropic-secondary` forced available and a planted
-    capacity cache on which the primary is roomier; `set_deadline` bars every live capacity read."""
-    import copy
+    In-process, against a planted registry and ladder under the case root with `anthropic-secondary`
+    available and a planted capacity cache on which the primary is roomier; `set_deadline` bars every
+    live capacity read."""
     import time
     import model_registry
-    forced = copy.deepcopy(model_registry.load())
-    forced["transports"]["anthropic-secondary"]["status"] = {"state": "available"}
-    host_exec = next(m["alias"] for m in model_registry.available_models(forced)
-                     if m["transport"] == "anthropic" and "executor" in model_registry.entry_tiers(m))
-    wrapper = forced["transports"]["anthropic-secondary"]["launcher"]
-    cache = rooms_cache(tmp, {"anthropic": (22, 6.1 / 7), "anthropic-secondary": (60, 6.1 / 7)})
     root = os.path.join(tmp, "plan-root")
+    registry_path, _ladder, data = plant_currency_world(
+        root,
+        extra_transports={"codex": _fixture_plan(".claude/scripts/codex_capacity_probe.py",
+                                                 ".claude/scripts/codex_proxy_sidecar.sh")},
+        extra_models=[_fixture_row("codex-exec", "codexexec", "codex", "gamma", ["executor"], 6)])
+    host_exec = next(m["alias"] for m in model_registry.available_models(data)
+                     if m["transport"] == "anthropic" and "executor" in model_registry.entry_tiers(m))
+    wrapper = data["transports"]["anthropic-secondary"]["launcher"]
+    cache = rooms_cache(tmp, {"anthropic": (22, 6.1 / 7), "anthropic-secondary": (60, 6.1 / 7)}, data)
     scratch = os.path.join(root, ".claude", "scratch")
     os.makedirs(scratch, exist_ok=True)
     prompt = os.path.join(scratch, "plan_prompt.md")
@@ -386,9 +467,10 @@ def plan_cases(tmp):
     env = {k: v for k, v in os.environ.items()
            if k not in ("CLAUDE_CODE_TRANSPORT", "CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL")}
     env["PROVIDER_CAPACITY_CACHE"] = cache
+    env["HARNESS_MODEL_REGISTRY"] = registry_path
+    env["CLAUDE_PROJECT_DIR"] = root
     cases = []
-    with patch.dict(os.environ, env, clear=True), patch.object(model_registry, "load",
-                                                                lambda *_a, **_k: forced):
+    with patch.dict(os.environ, env, clear=True):
         sidecar._dispatch_checks.set_deadline(time.monotonic())
         try:
             direct = sidecar.sidecar_launch("bash %s -G reviewer -m %s -f brief.md -l wrap1" % (wrapper, host_exec))
@@ -398,7 +480,7 @@ def plan_cases(tmp):
             cases.append(("a wrapper launch whose shape implies no tier it fails is not refused, and builds no advisory",
                           sidecar.dispatch_checks(jobs) is None))
             with patch.dict(os.environ, {"PROVIDER_CAPACITY_CACHE": rooms_cache(
-                    tmp, {"anthropic": (10, 0.3), "anthropic-secondary": (60, 6.1 / 7)})}):
+                    tmp, {"anthropic": (10, 0.3), "anthropic-secondary": (60, 6.1 / 7)}, data)}):
                 spare = sidecar.dispatch_checks(jobs)
             cases.append(("...whatever the plans' rooms: the check returns a refusal or None, never lines",
                           spare is None))
@@ -419,7 +501,7 @@ def plan_cases(tmp):
             bare = sidecar.launch_jobs(None, sidecar.fanout_launch(
                 "python3 .claude/tools/sidecar_fanout.py %s" % bare_path.replace("\\", "/")), root)
             with patch.dict(os.environ, {"PROVIDER_CAPACITY_CACHE": rooms_cache(
-                    tmp, {"anthropic": (80, 0.5), "anthropic-secondary": (5, 0.5)})}):
+                    tmp, {"anthropic": (80, 0.5), "anthropic-secondary": (5, 0.5)}, data)}):
                 bare_refusal = sidecar.dispatch_checks(bare)
             cases.append(("a fan-out job naming no plan carries none: the fan-out picks the roomiest plan",
                           bool(bare) and bare[0][3] is None and bare_refusal is None))
@@ -430,15 +512,15 @@ def plan_cases(tmp):
                    "workdir": ".", "transport": "anthropic", "plan": "anthropic-secondary"}
             with patch.object(sidecar, "_regular_project_file", lambda *_a: True):
                 cases.append(("a fan-out job with `plan` stays auto-approvable",
-                              sidecar._safe_fanout_job(job, root, forced) is True))
+                              sidecar._safe_fanout_job(job, root, data) is True))
                 cases.append(("...but not with a plan that does not pay for its route",
-                              sidecar._safe_fanout_job(dict(job, plan="codex"), root, forced) is False))
+                              sidecar._safe_fanout_job(dict(job, plan="codex"), root, data) is False))
                 cases.append(("...and `transport` naming a plan still fails agreement",
                               sidecar._safe_fanout_job(dict(job, transport="anthropic-secondary"),
-                                                       root, forced) is False))
+                                                       root, data) is False))
                 # A `rows` job lists every row that meets its bar: each row is a legal pin, and the job is as
                 # auto-approvable and as tier-checkable as the one-alias job it replaces.
-                other = next(m["alias"] for m in model_registry.available_models(forced)
+                other = next(m["alias"] for m in model_registry.available_models(data)
                              if m["transport"] == "anthropic" and m["alias"] != host_exec)
                 rows_job = {"label": "rows-a", "rows": {host_exec: "medium", other: "low"}, "promptFile": prompt,
                             "kind": "scout", "wakeWith": "grp"}
@@ -468,7 +550,7 @@ def plan_cases(tmp):
                               rows_tiers is not None and rows_tiers == sidecar.launch_tiers(None, alias_fan, root)))
                 cases.append(("a `rows` job on a plan that serves none of its rows reads no contract",
                               sidecar.fanout_contract(fan_of(dict(rows_job, plan="codex")), root) == []))
-                codex_exec = next(m["alias"] for m in model_registry.available_models(forced)
+                codex_exec = next(m["alias"] for m in model_registry.available_models(data)
                                   if m["transport"] == "codex" and "executor" in model_registry.entry_tiers(m))
                 mixed_rows_job = dict(rows_job, rows={host_exec: "medium", codex_exec: "low"},
                                       plan="anthropic-secondary")
@@ -479,24 +561,24 @@ def plan_cases(tmp):
                               and mixed_contracts[0]["job"][1] == host_exec
                               and mixed_contracts[0]["effort"] == "medium"))
                 cases.append(("a named plan approves a rows job when it serves at least one row",
-                              sidecar._safe_fanout_job(mixed_plain, root, forced) is True))
+                              sidecar._safe_fanout_job(mixed_plain, root, data) is True))
                 cases.append(("a `rows` job approves like an alias job",
-                              sidecar._safe_fanout_job(plain, root, forced) is True))
+                              sidecar._safe_fanout_job(plain, root, data) is True))
                 cases.append(("...not with `alias` beside `rows`",
-                              sidecar._safe_fanout_job(dict(plain, alias=host_exec), root, forced) is False))
+                              sidecar._safe_fanout_job(dict(plain, alias=host_exec), root, data) is False))
                 cases.append(("...not with `effort` beside `rows`",
-                              sidecar._safe_fanout_job(dict(plain, effort="medium"), root, forced) is False))
+                              sidecar._safe_fanout_job(dict(plain, effort="medium"), root, data) is False))
                 cases.append(("...not with a row the registry does not know",
                               sidecar._safe_fanout_job(dict(plain, rows={host_exec: "medium", "no-such-row": None}),
-                                                       root, forced) is False))
+                                                       root, data) is False))
                 cases.append(("...not with a row effort outside the safe set",
                               sidecar._safe_fanout_job(dict(plain, rows={host_exec: "turbo"}),
-                                                       root, forced) is False))
+                                                       root, data) is False))
                 cases.append(("...not with an empty `rows` object",
-                              sidecar._safe_fanout_job(dict(plain, rows={}), root, forced) is False))
+                              sidecar._safe_fanout_job(dict(plain, rows={}), root, data) is False))
                 cases.append(("a job naming neither `alias` nor `rows` does not approve",
                               sidecar._safe_fanout_job({k: v for k, v in alias_job.items() if k != "alias"},
-                                                       root, forced) is False))
+                                                       root, data) is False))
         finally:
             sidecar._dispatch_checks.set_deadline(None)
     return cases
@@ -809,6 +891,23 @@ def test_the_launcher_checks_the_doctrine_for_a_launch_no_hook_checked(monkeypat
     assert calls == ["launch01"], calls
 
 
+def test_the_launcher_refuses_a_wide_run_in_the_brief_it_opens(tmp_path, monkeypatch):
+    """The hook reads no relative brief when it cannot name the launch's directory; the launcher runs in it."""
+    sys.path.insert(0, HOOKS)
+    import dispatch_table
+    monkeypatch.setattr(dispatch_table, "sidecar_entries", lambda payload: ([{"id": "x"}], []))
+    monkeypatch.setattr(dispatch_table, "register_sidecars", lambda *args, **kwargs: None)
+    monkeypatch.setattr(sidecar, "tracking_session", lambda: "launch01")
+    monkeypatch.setattr(sidecar, "take_checks", lambda *args: (True, True))
+    monkeypatch.setattr(sidecar._dispatch_checks, "wide_run_refusals",
+                        lambda items, root: next(("WIDE" for _l, _k, _r, text in items if text and "verify" in text), None))
+    monkeypatch.delenv("SIDECAR_FANOUT_ID", raising=False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "brief.md").write_text('```task\n{"check": ["npm run verify"]}\n```\n', encoding="utf-8")
+    launcher = os.path.join(REPO, "scripts", "anthropic_sidecar.sh")
+    assert sidecar.launcher_launch(launcher, ["-m", "fake", "-f", "brief.md", "-G", "author"]) == 2
+
+
 def test_the_launcher_keeps_a_pause_refusals_exit_code(monkeypatch, capsys):
     # A spent allowance (10) or a peak window (11) is a pause its caller waits out; any other refusal is 2.
     sys.path.insert(0, HOOKS)
@@ -846,16 +945,19 @@ def checked_fanout(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "fold0001")
     monkeypatch.delenv("SIDECAR_DISPATCH_OWNER", raising=False)
     monkeypatch.setattr(sidecar, "run_preflight", lambda *a: ("skipped", None))
-    data = json.loads(json.dumps(model_registry.load()))
-    data["transports"]["anthropic-secondary"]["status"] = {"state": "available"}
-    bad = next(row for row in data["models"] if row.get("alias") == "haiku")
-    bad["roles"], bad["supplementary"] = ["fanout"], []
-    monkeypatch.setattr(model_registry, "load", lambda *a, **k: data)
-    registry_path = tmp_path / "registry.json"
-    registry_path.write_text(json.dumps(data), encoding="utf-8")
+    registry_path, _ladder, data = plant_currency_world(
+        str(tmp_path),
+        extra_models=[
+            _fixture_row("claude-alpha-fixture", "alpha-worker", "anthropic", "zeta",
+                         ["architect", "executor", "fanout", "scout"], 6),
+            _fixture_row("claude-beta-fixture", "beta-worker", "anthropic", "eta",
+                         ["orchestrator", "architect", "executor"], 7),
+            _fixture_row("claude-gamma-fixture", "gamma-worker", "anthropic", "theta", ["fanout"], 8,
+                         supplementary=[]),
+        ])
     monkeypatch.setenv("HARNESS_MODEL_REGISTRY", str(registry_path))
     monkeypatch.setenv("HARNESS_SIDECAR_PREFLIGHT", "0")
-    jobs = [{"label": "pc-plc-test-readiness", "alias": "sonnet", "effort": "medium",
+    jobs = [{"label": "pc-plc-test-readiness", "alias": "alpha-worker", "effort": "medium",
              "kind": "reviewer", "promptFile": str(tmp_path / "pc_plc-test-readiness.md")}]
     Path(jobs[0]["promptFile"]).write_text("Review the test readiness.\n", encoding="utf-8")
     path = tmp_path / "jobs.json"
@@ -866,7 +968,7 @@ def checked_fanout(tmp_path, monkeypatch):
         (out / (label + "_prompt.md")).write_text("Review the test readiness.\n", encoding="utf-8")
     command = shlex.join(["python3", ".claude/tools/sidecar_fanout.py", str(path),
                           "--review", "--out-dir", str(out), "--max-parallel", "1",
-                          "--fold-alias", "sonnet", "--fold-effort", "medium",
+                          "--fold-alias", "alpha-worker", "--fold-effort", "medium",
                           "--fold-subject", ".::snap_a.json::.claude/plans/a.md",
                           "--fold-subject", ".::snap_b.json::.claude/plans/b.md"])
 
@@ -890,7 +992,7 @@ def checked_fanout(tmp_path, monkeypatch):
     def compact():
         _hook_state.clear_compaction_keys("fold0001")
 
-    def launch(label="review-fold-1", plan="anthropic", attempt=1, alias="sonnet", directory=None,
+    def launch(label="review-fold-1", plan="anthropic", attempt=1, alias="alpha-worker", directory=None,
                effort="medium"):
         # Launcher/alias/prompt prefixes cut from plan_check_60e59a75/run/fanout-driver.log [dispatch].
         directory = directory or out
@@ -905,7 +1007,7 @@ def checked_fanout(tmp_path, monkeypatch):
         launcher = model_registry.transport_meta(plan, data)["launcher"]
         result = checked_run([sys.executable, HOOK, "--launcher", launcher, *argv],
                              capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                             env=dict(os.environ), timeout=30)
+                             env=dict(os.environ), timeout=30, cwd=str(tmp_path))
         sys.stderr.write(result.stderr)
         return result.returncode
 
@@ -925,7 +1027,7 @@ def test_checked_fanout_survives_compaction(checked_fanout, capsys, label, plan,
     assert launch(label, plan, attempt) == 0, capsys.readouterr().err
 
 
-@pytest.mark.parametrize("change", [{"alias": "opus"}, {"label": "unplanned"},
+@pytest.mark.parametrize("change", [{"alias": "beta-worker"}, {"label": "unplanned"},
                                    {"effort": "high"}, {"directory": "elsewhere"}])
 def test_unplanned_fanout_child_still_checks_current_doctrine(checked_fanout, capsys, change):
     check, compact, launch, _path, out = checked_fanout
@@ -954,7 +1056,7 @@ def test_direct_launch_receipt_remains_one_use(checked_fanout, capsys):
     _check, compact, launch, _path, out = checked_fanout
     arm_slice(dict(os.environ), "fold0001", ["executor"])
     (out / "brief.md").write_text("Review the test readiness.\n", encoding="utf-8")
-    command = shlex.join(["bash", ".claude/scripts/anthropic_sidecar.sh", "-m", "sonnet", "-e", "medium",
+    command = shlex.join(["bash", ".claude/scripts/anthropic_sidecar.sh", "-m", "alpha-worker", "-e", "medium",
                           "-G", "author", "-l", "review-fold-1", "-f", str(out / "brief.md"),
                           "-R", str(out / "review-fold-1.record.json")])
     assert _deny_reason({"tool_name": "Bash", "session_id": "fold0001", "cwd": str(out.parent),
@@ -969,6 +1071,7 @@ def test_direct_launch_receipt_remains_one_use(checked_fanout, capsys):
 def test_fanout_receipts_resolve_paths_at_the_calls_cwd(checked_fanout, monkeypatch, capsys, spill):
     _check, compact, launch, path, out = checked_fanout
     doctrine_root = path.parent / "doctrine-root"
+    plant_currency_world(str(doctrine_root))
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(doctrine_root))
     arm_ladder(dict(os.environ), "fold0001")
     arm_skill(dict(os.environ), "fold0001")
@@ -978,7 +1081,7 @@ def test_fanout_receipts_resolve_paths_at_the_calls_cwd(checked_fanout, monkeypa
         out = path.parent / "tool-root" / "spill"
     command = ("python3 .claude/tools/sidecar_fanout.py jobs.json "
                + ("" if spill else "--out-dir run ") + "--review "
-               "--fold-alias sonnet --fold-effort medium --fold-subject .::snap.json::a.md")
+               "--fold-alias alpha-worker --fold-effort medium --fold-subject .::snap.json::a.md")
     assert _deny_reason({"tool_name": "Bash", "session_id": "fold0001", "cwd": str(path.parent),
                          "tool_input": {"command": command}}) is None
     compact()
@@ -1074,7 +1177,7 @@ def test_fold_requires_executor_doctrine_even_with_only_survey_seats(checked_fan
     jobs[0]["kind"] = "scout"
     path.write_text(json.dumps(jobs), encoding="utf-8")
     arm_slice(dict(os.environ), "fold0001", ["fanout"])
-    assert "for-role executor" in check(loaded=False)
+    assert "executor" in (check(loaded=False) or "")
 
 
 def test_a_dry_run_held_in_a_shell_variable_launches_nothing_and_needs_no_doctrine(checked_fanout):
@@ -1106,7 +1209,58 @@ def test_fanout_attempt_receipt_cannot_be_consumed_twice(checked_fanout, capsys)
 
 def test_fold_pin_is_tier_checked_at_hook_time(checked_fanout):
     check, _compact, _launch, _path, _out = checked_fanout
-    assert "review-fold-1" in (check(suffix=" --fold-alias haiku") or "")
+    assert "review-fold-1" in (check(suffix=" --fold-alias gamma-worker") or "")
+
+
+def test_a_jobs_file_the_call_rewrites_is_judged_on_its_post_write_text(checked_fanout):
+    """The hook cannot see a jobs file a compound call writes after PreToolUse: it defers the file's checks to
+    sidecar_fanout.py, which reads the post-write text; an unrewritten file still gets the stale tier refusal."""
+    _check, _compact, _launch, _path, out = checked_fanout
+    root = out.parent
+    seat = root / ".claude" / "scratch" / "kbcap"
+    seat.mkdir(parents=True)
+    (seat / "brief.md").write_text("Review.\n", encoding="utf-8")
+    jobs_rel = ".claude/scratch/kbcap/jobs.json"
+    stale = [{"label": "kb", "alias": "gamma-worker", "effort": "low", "kind": "reviewer",
+              "promptFile": ".claude/scratch/kbcap/brief.md"}]
+    (root / jobs_rel).write_text(json.dumps(stale), encoding="utf-8")
+    arm_slice(dict(os.environ), "fold0001", ["executor"])
+    launch = "python3 .claude/tools/sidecar_fanout.py %s --out-dir .claude/scratch/kbcap/out" % jobs_rel
+    rewrite = ("python3 - <<'EOF'\nimport json\nf='%s'\n"
+               "json.dump(%r, open(f,'w',encoding='utf-8'), indent=1)\nEOF\n" % (jobs_rel, [dict(stale[0], alias="alpha-worker")]))
+
+    def reason(command):
+        return _deny_reason({"tool_name": "Bash", "session_id": "fold0001", "cwd": str(root),
+                             "tool_input": {"command": command}})
+    assert reason(rewrite + launch) is None
+    stale_deny = reason(launch)
+    assert stale_deny and "not among the" in stale_deny, stale_deny
+
+
+def test_a_direct_launch_brief_the_call_rewrites_is_checked_after_the_write(tmp_path, monkeypatch):
+    """A brief written and launched in one call: the hook reads the stale brief, so the wide-run check defers to
+    the launcher, which opens the post-write brief; a launch without the rewrite is still refused."""
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", os.path.dirname(REPO))
+    monkeypatch.setenv("HARNESS_HOOK_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(sidecar, "run_preflight", lambda *a: ("skipped", None))
+    monkeypatch.setattr(sidecar.model_ladder_gate, "doctrine_check",
+                        lambda payload, tiers=None, embed_slice=False: (None, None), raising=False)
+    scripts = tmp_path / ".claude" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "ok_sidecar.sh").write_text(OK_LAUNCHER, encoding="utf-8")
+    wide_task = '```task\n{"check": ["python3 -m pytest"], "writeSet": ["x.md"]}\n```\n'
+    narrow_task = '```task\n{"check": ["python3 -m pytest .claude/tests/test_x.py"], "writeSet": ["x.md"]}\n```\n'
+    (tmp_path / "brief.md").write_text("# Task\n" + wide_task, encoding="utf-8")
+    rewrite = ("python3 - <<'EOF'\np='brief.md'\n"
+               "open(p,'w',encoding='utf-8',newline='\\n').write(%r)\nEOF\n" % ("# Task\n" + narrow_task))
+    launch = "bash .claude/scripts/ok_sidecar.sh -m fake -f brief.md"
+
+    def reason(command):
+        return _deny_reason({"tool_name": "Bash", "session_id": "brief001", "cwd": str(tmp_path),
+                             "tool_input": {"command": command}})
+    assert reason(rewrite + launch) is None
+    stale_deny = reason(launch)
+    assert stale_deny and "wide test run" in stale_deny, stale_deny
 
 
 def fixture():
@@ -1123,9 +1277,13 @@ def fixture():
         reference = source.read()
     with open(os.path.join(reference_dir, "sidecar_dispatch.md"), "w", encoding="utf-8") as target:
         target.write(reference)
-    shutil.copy(os.path.join(REPO, "reference", "model_ladder_evidence.md"), reference_dir)
-    env = dict(_transport_fixture.hook_env(), HARNESS_HOOK_STATE_DIR=tmp, CLAUDE_PROJECT_DIR=project,
-               CLAUDE_PROJECTS_ROOT=os.path.join(tmp, "projects"))
+    registry_path, _ladder, data = plant_currency_world(project)
+    cache_path = _capacity_fixtures.write_capacity_cache(
+        os.path.join(tmp, "provider_capacity.json"), data)
+    env = dict(_transport_fixture.hook_env(PROVIDER_CAPACITY_CACHE=cache_path),
+               HARNESS_HOOK_STATE_DIR=tmp, CLAUDE_PROJECT_DIR=project,
+               CLAUDE_PROJECTS_ROOT=os.path.join(tmp, "projects"),
+               HARNESS_MODEL_REGISTRY=registry_path)
     env.pop("HARNESS_SIDECAR_PREFLIGHT", None)
     # This proof may itself run inside a sidecar child, and `hook_env` copies the whole environment.
     # The seat it plants is the PARENT session's, so the child's launch signals go: left in, the
@@ -1478,7 +1636,7 @@ def _build_fanout_fixture(fx):
     with open(prompt, "w", encoding="utf-8") as fh:
         fh.write("review\n")
     jobs = os.path.join(scratch, "jobs.json")
-    base_job = {"label": "audit", "alias": "muse", "promptFile": prompt,
+    base_job = {"label": "audit", "alias": "fanout-worker", "promptFile": prompt,
                 "kind": "scout", "workdir": ".", "transport": "opencode"}
 
     def write_jobs(**changes):
@@ -1491,9 +1649,23 @@ def _build_fanout_fixture(fx):
     with open(outside_early, "w", encoding="utf-8") as fh:
         fh.write("outside\n")
     write_jobs()
-    # The fixture job's alias must be available whatever the live roster says.
-    planted_registry = _transport_fixture.available_transport(tmp, "opencode")
-    fanout_env = dict(env, CLAUDE_PROJECT_DIR=fanout_root, HARNESS_MODEL_REGISTRY=planted_registry)
+    # The fixture's job rides its own planted registry, whatever the live roster says.
+    planted_registry, _ladder, fanout_data = plant_currency_world(
+        fanout_root,
+        extra_transports={"opencode": _fixture_plan(
+            None, ".claude/scripts/opencode_sidecar.sh", cost_model="free")},
+        extra_models=[
+            _fixture_row("fanout-worker-fixture", "fanout-worker", "opencode", "delta", ["fanout"], 6,
+                         price={"cacheHitPer1M": 0.0, "cacheMissPer1M": 0.0, "outputPer1M": 0.0,
+                                "currency": "USD", "asOf": "2026-01-01", "source": "fixture"},
+                         gate={"minBalanceUSD": 0}),
+            _fixture_row("plan-worker-fixture", "plan-worker", "anthropic", "zeta",
+                         ["orchestrator", "architect", "executor"], 7),
+        ])
+    fanout_cache = _capacity_fixtures.write_capacity_cache(
+        os.path.join(tmp, "fanout_provider_capacity.json"), fanout_data)
+    fanout_env = dict(env, CLAUDE_PROJECT_DIR=fanout_root, HARNESS_MODEL_REGISTRY=planted_registry,
+                      PROVIDER_CAPACITY_CACHE=fanout_cache)
     fanout_cmd = ("python3 .claude/tools/sidecar_fanout.py .claude/scratch/jobs.json "
                   "--out-dir .claude/scratch/results")
     return {"fanout_root": fanout_root, "scratch": scratch, "jobs": jobs, "base_job": base_job,
@@ -1538,7 +1710,7 @@ def group_fanout_approval(fx):
         with open(jobs, "w", encoding="utf-8") as fh:
             json.dump(spec, fh)
 
-    new_job = {"label": "audit", "model": "muse", "promptPath": prompt,
+    new_job = {"label": "audit", "model": "fanout-worker", "promptPath": prompt,
                "kind": "scout", "workdir": ".", "transport": "opencode"}
     write_raw([new_job])
     new_list = run(fanout_cmd, fanout_env, session="sdcnew01")
@@ -1551,17 +1723,17 @@ def group_fanout_approval(fx):
     write_raw({"jobs": [new_job], "contextPath": outside_early})
     cases.append(("a wrapper whose shared context lies outside the project falls through",
                   run(fanout_cmd, fanout_env, session="sdcnew03").get("permissionDecision") is None))
-    write_raw([dict(new_job, alias="opus")])
+    write_raw([dict(new_job, alias="plan-worker")])
     cases.append(("a conflicting alias/model pair falls through like a malformed file",
                   run(fanout_cmd, fanout_env, session="sdcnew04").get("permissionDecision") is None))
-    write_raw([dict(new_job, alias="muse")])
+    write_raw([dict(new_job, alias="fanout-worker")])
     agreeing = run(fanout_cmd, fanout_env, session="sdcnew05")
     cases.append(("an agreeing alias/model pair is approved as the old-name file is",
                   (agreeing.get("permissionDecision"), agreeing.get("permissionDecisionReason")) == old_decision))
-    write_jobs(alias="opus", transport="anthropic", kind="reviewer")
+    write_jobs(alias="plan-worker", transport="anthropic", kind="reviewer")
     cases.append(("plan-quota jobs use the same approval path",
                   run(fanout_cmd, fanout_env, session="sdc00014").get("permissionDecision") == "allow"))
-    write_jobs(alias="opus", transport="anthropic", kind="author")
+    write_jobs(alias="plan-worker", transport="anthropic", kind="author")
     cases.append(("author jobs retain the child auto-permission gate",
                   run(fanout_cmd, fanout_env, session="sdc00015").get("permissionDecision") == "allow"))
     write_jobs(pick="cell", spec="tight")
@@ -2055,6 +2227,190 @@ GROUPS = (group_launch_helpers, group_preflight, group_doctrine,
           group_approval,
           group_fanout_approval, group_ladder_gate, group_advisory_context, group_worktree_budget,
           group_background, group_context, group_reports, group_real_channel)
+
+
+_FAN = "python3 .claude/tools/sidecar_fanout.py jobs.json --detach"
+_SEAT = "bash .claude/scripts/x_sidecar.sh -m f -f b.md"
+# (name, command, kind, where it runs: a key of the planted directories, or None for "cannot say")
+_LAUNCH_DIRS = (
+    ("cd after sed -i", "sed -i s/x/y/ f; cd {a}; FAN", "fanout", "a"),
+    ("cd after an unmodeled program, on its own line", "git status\ncd {a}\nFAN", "fanout", "a"),
+    ("relative cd after sed -i", "sed -i s/x/y/ f; cd a; FAN", "fanout", "a"),
+    ("a non-recursive rm removes no directory", "rm -f x.log; cd a; FAN", "fanout", "a"),
+    ("a substitution cannot move the shell", "echo $(git rev-parse HEAD); FAN", "fanout", "root"),
+    ("cd after a substitution", "X=$(git rev-parse HEAD); cd a; FAN", "fanout", "a"),
+    ("a reader that only names the launcher", "cat .claude/tools/sidecar_fanout.py; cd a && FAN", "fanout", "a"),
+    ("a direct launch before the fan-out", "SEAT; cd a && FAN", "fanout", "a"),
+    ("the fan-out after the direct launch", "SEAT; cd a && FAN", "sidecar", "root"),
+    ("inside bash -c", 'bash -c "cd {a} && FAN"', "fanout", "a"),
+    ("inside eval", "eval 'cd {a} && FAN'", "fanout", "a"),
+    ("inside a substitution", "out=$(cd {a} && FAN)", "fanout", "a"),
+    ("inside a subshell", "(cd {a} && FAN)", "fanout", "a"),
+    ("bash -c after a cd", 'cd {a} && bash -c "FAN"', "fanout", "a"),
+    ("a target that only && reaches", "cd {missing} && FAN", "fanout", "missing"),
+    ("a target that may not exist", "cd {missing}; FAN", "fanout", None),
+    ("a wrapper that moves the program", "env -C {a} FAN", "fanout", None),
+    ("a substituted target", 'cd "$(cat d)" && FAN', "fanout", None),
+    ("the previous directory", "cd - && FAN", "fanout", None),
+    ("a sourced file", "source env.sh; FAN", "fanout", None),
+    ("a target the call removed", "rm -rf a; cd a; FAN", "fanout", None),
+    ("a target the call moved away", "mv a c; cd a; FAN", "fanout", None),
+    ("a parent the call removed", "rm -r a; cd a/deep; FAN", "fanout", None),
+    ("a removal the call cannot name", 'rm -rf "$D"; cd a; FAN', "fanout", None),
+    ("a removal inside a substitution", "echo $(rm -rf a); cd a; FAN", "fanout", None),
+    ("two launches in two directories", "FAN; cd a && FAN", "fanout", None),
+)
+
+
+@pytest.mark.parametrize("command,kind,expected", [case[1:] for case in _LAUNCH_DIRS],
+                         ids=[case[0] for case in _LAUNCH_DIRS])
+def test_a_launch_directory_is_the_one_the_launch_runs_in_or_unknown(tmp_path, command, kind, expected):
+    """A wrong directory makes every check read another file, so a reading that cannot say says None."""
+    (tmp_path / "a" / "deep").mkdir(parents=True)
+    places = {"root": tmp_path, "a": tmp_path / "a", "missing": tmp_path / "missing"}
+    command = command.replace("FAN", _FAN).replace("SEAT", _SEAT).format(
+        a=places["a"].as_posix(), missing=places["missing"].as_posix())
+    got = sidecar._launch_state(command, str(tmp_path), kind)[0]
+    where = lambda path: None if path is None else os.path.normcase(os.path.abspath(path))
+    assert where(got) == where(places.get(expected)), command
+
+
+@pytest.mark.parametrize("command,checked", [
+    ('cd "$(cat d)" && FAN', False),
+    ("cat .claude/tools/sidecar_fanout.py; cd seat && FAN", True),
+    ("sed -i s/x/y/ f; cd seat; FAN", True),
+], ids=["unknown directory reads no file", "reader before the cd", "cd after sed -i"])
+def test_the_doctrine_gate_reads_the_jobs_file_of_the_launch_directory(tmp_path, monkeypatch, command, checked):
+    """Unknown: the call's own directory holds a `jobs.json` the launch may never open, so no check may read it.
+    Known: only the launch's directory holds the file, so a deny proves it was read there."""
+    _doctrine_planted(monkeypatch, tmp_path)
+    (tmp_path / "seat").mkdir()
+    ((tmp_path / "seat" if checked else tmp_path) / "jobs.json").write_text('{"jobs": []}', encoding="utf-8")
+    denied = _deny_reason({"tool_name": "Bash", "session_id": "whereis1", "cwd": str(tmp_path),
+                           "tool_input": {"command": command.replace("FAN", _FAN)}})
+    assert bool(denied and "DOCTRINE-UNMET" in denied) is checked, denied
+
+
+@pytest.mark.parametrize("command,refused", [
+    ("cd seat && SEAT", True), ("cd seat && bash -c 'SEAT'", True), ('cd "$(cat d)" && SEAT', False),
+], ids=["brief in the launch directory", "brief behind bash -c", "unknown directory"])
+def test_a_direct_launch_reads_its_brief_from_the_launch_directory(tmp_path, command, refused):
+    """The launcher opens a relative `-f` from where it runs; the call's own directory holds another `b.md`."""
+    (tmp_path / "seat").mkdir()
+    task = '```task\n{"check": ["npm run verify"], "writeSet": ["x.md"]}\n```\n'
+    (tmp_path / "seat" / "b.md").write_text(task, encoding="utf-8")
+    (tmp_path / "b.md").write_text("brief" if refused else task, encoding="utf-8")
+    command = command.replace("SEAT", _SEAT)
+    direct = sidecar.sidecar_launch(command)
+    base = sidecar._launch_state(command, str(tmp_path), "sidecar")[0]
+    with patch.object(sidecar._dispatch_checks, "wide_run_refusals",
+                      lambda items, root: next(("WIDE" for _l, _k, _r, text in items if text and "verify" in text), None)):
+        assert (sidecar.wide_run_refusal(direct, None, base, str(tmp_path)) == "WIDE") is refused
+
+
+AGENT = "a5f74fca19ffd72ae"
+PEER_AGENT = "a0b1c2d3e4f5a6b7c"
+_JOBS_WRITE = "cat > jobs.json <<'EOF'\n{\"jobs\": []}\nEOF\n"
+_FANOUT_CALL = "python3 .claude/tools/sidecar_fanout.py jobs.json --detach"
+
+
+def _caller_world(tmp_path, monkeypatch, session):
+    """A planted project whose session holds the ladder (full Read) and no skill load; the process runs as the Bash
+    child of `session`, as `sidecar_fanout.py --detach` does. `fanout_contract` reads no registry, so the ladder
+    read decides the tiers and the skill alone is under test."""
+    state = tmp_path / "state"
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+    monkeypatch.setenv("HARNESS_HOOK_STATE_DIR", str(state))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
+    monkeypatch.delenv("SIDECAR_DISPATCH_OWNER", raising=False)
+    monkeypatch.setattr(sidecar, "run_preflight", lambda *args: ("skipped", None))
+    monkeypatch.setattr(sidecar, "fanout_contract", lambda fanout, root: [])
+    arm_ladder({"HARNESS_HOOK_STATE_DIR": str(state), "CLAUDE_PROJECT_DIR": str(tmp_path)}, session)
+
+
+def _load_skill(tmp_path, session, agent_id=""):
+    import _hook_state
+    import _compaction_record
+    _hook_state.mark_skill_in_context(
+        session, "orchestration", agent_id=agent_id,
+        digest=_compaction_record.skill_file_digest("orchestration", str(tmp_path)))
+
+
+def _fanout_call(tmp_path, session, agent_id="", deferred=True, jobs="jobs.json"):
+    """(the PreToolUse hook's deny reason or None, the fan-out process's own doctrine refusal or None) for one
+    Bash call from `session`'s main thread, or from the subagent `agent_id`; the payload carries the keys the client
+    sends a subagent's tool call."""
+    payload = {"session_id": session, "transcript_path": str(tmp_path / "t.jsonl"), "cwd": str(tmp_path),
+               "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "toolu_01caller",
+               "tool_input": {"command": ((_JOBS_WRITE if deferred else "") + _FANOUT_CALL).replace("jobs.json", jobs)}}
+    if agent_id:
+        payload.update(agent_id=agent_id, agent_type="general-purpose")
+    if deferred:
+        (tmp_path / jobs).unlink(missing_ok=True)
+    else:
+        (tmp_path / jobs).write_text('{"jobs": []}', encoding="utf-8")
+    hook = _deny_reason(payload)
+    previous = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        refusal = sidecar.fanout_doctrine_refusal([jobs], str(tmp_path))
+    finally:
+        os.chdir(previous)
+    return hook, refusal
+
+
+@pytest.mark.parametrize("deferred", [True, False], ids=["jobs file the call writes", "jobs file present"])
+def test_a_delegates_own_skill_load_credits_its_fanout_launch(tmp_path, monkeypatch, deferred):
+    """A subagent shares its parent's session id and keeps its own load marker. The fan-out process learns who calls
+    from the hook that admitted the call; read as the main thread, a delegate that loaded the current SKILL.md was
+    denied for the parent's marker."""
+    _caller_world(tmp_path, monkeypatch, "caller01")
+    _load_skill(tmp_path, "caller01", AGENT)
+    hook, refusal = _fanout_call(tmp_path, "caller01", AGENT, deferred)
+    assert hook is None and refusal is None, (hook, refusal)
+
+
+@pytest.mark.parametrize("deferred", [True, False], ids=["jobs file the call writes", "jobs file present"])
+def test_a_parents_skill_load_never_credits_a_delegates_fanout_launch(tmp_path, monkeypatch, deferred):
+    _caller_world(tmp_path, monkeypatch, "caller02")
+    _load_skill(tmp_path, "caller02")
+    hook, refusal = _fanout_call(tmp_path, "caller02", AGENT, deferred)
+    assert refusal and 'Skill(skill="orchestration")' in refusal, refusal
+    assert deferred or (hook and 'Skill(skill="orchestration")' in hook), hook
+
+
+def test_a_delegates_skill_load_never_credits_the_main_threads_fanout_launch(tmp_path, monkeypatch):
+    _caller_world(tmp_path, monkeypatch, "caller03")
+    _load_skill(tmp_path, "caller03", AGENT)
+    hook, refusal = _fanout_call(tmp_path, "caller03")
+    assert refusal and 'Skill(skill="orchestration")' in refusal, (hook, refusal)
+    _load_skill(tmp_path, "caller03")
+    assert _fanout_call(tmp_path, "caller03") == (None, None)
+
+
+def test_the_latest_hook_seen_caller_of_a_jobs_file_is_the_one_the_fanout_reads(tmp_path, monkeypatch):
+    """Two callers meet one session's state: a delegate's record never outlives the main thread's next call on the
+    same jobs file, and never reaches another jobs file."""
+    _caller_world(tmp_path, monkeypatch, "caller04")
+    _load_skill(tmp_path, "caller04", AGENT)
+    assert _fanout_call(tmp_path, "caller04", AGENT) == (None, None)
+    _hook, refusal = _fanout_call(tmp_path, "caller04")
+    assert refusal, "the main thread's call was credited with the delegate's load"
+    _hook, other = _fanout_call(tmp_path, "caller04", PEER_AGENT, jobs="other.json")
+    assert other, "a peer delegate was credited with a load it never made"
+    assert _fanout_call(tmp_path, "caller04", AGENT) == (None, None)
+
+
+def test_a_sidecar_session_is_judged_on_its_own_loads_not_its_parents(tmp_path, monkeypatch):
+    """A sidecar `claude -p` child is its own session: its payload has no `agent_id` and its own session id."""
+    _caller_world(tmp_path, monkeypatch, "parent01")
+    _load_skill(tmp_path, "parent01")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sidecar1")
+    arm_ladder({"HARNESS_HOOK_STATE_DIR": str(tmp_path / "state"), "CLAUDE_PROJECT_DIR": str(tmp_path)}, "sidecar1")
+    hook, refusal = _fanout_call(tmp_path, "sidecar1")
+    assert refusal and 'Skill(skill="orchestration")' in refusal, (hook, refusal)
+    _load_skill(tmp_path, "sidecar1")
+    assert _fanout_call(tmp_path, "sidecar1") == (None, None)
 
 
 def main():

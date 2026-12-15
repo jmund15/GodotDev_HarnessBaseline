@@ -24,7 +24,7 @@ Pair it with `/goal <same text>` so the Stop hook blocks an early exit. This com
 python3 .claude/hooks/overnight_ask_guard.py --arm "<goal>"
 ```
 
-Writes `.claude/scratch/overnight/active-<session-id>.json` atomically. The hook checks the payload's session identity and the marker's goal and timestamp; only that session's valid marker denies questions. The arming message tells the owner the goal and what completes it, in plain words; an internal label never reaches the owner. Done: `--status` reports `armed: true` and the exact goal. Other sessions' markers and anonymous legacy state stay untouched.
+Writes `.claude/scratch/overnight/active-<session-id>.json` atomically and, unless the session holds a task record, opens one with the goal as its one requirement; add the goal's other requirements to it with `task_record.py add`, because Step 4 judges each. The hook checks the payload's session identity and the marker's goal and timestamp; only that session's valid marker denies questions. The arming message tells the owner the goal and what completes it, in plain words; an internal label never reaches the owner. Done: `--status` reports `armed: true` and the exact goal. Other sessions' markers and anonymous legacy state stay untouched.
 
 ## Step 2 — Decide or park (the one rule)
 

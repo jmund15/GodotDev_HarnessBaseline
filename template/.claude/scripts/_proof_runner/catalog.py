@@ -611,6 +611,11 @@ class Catalog:
     def proofs_set(self):
         return set(self.proofs)
 
+    def named(self, name):
+        """The repository paths of the proofs whose file name is `name`, excluded ones too."""
+        return sorted(p for p in dict.fromkeys(self.view.discover() + self.proofs + self.floor)
+                      if posixpath.basename(p) == name)
+
 
 def build_parser(repo_root):
     parser = argparse.ArgumentParser(description="Run harness proofs and stamp unchanged passing inputs.",

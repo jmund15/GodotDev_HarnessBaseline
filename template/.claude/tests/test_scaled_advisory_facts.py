@@ -1,47 +1,14 @@
-"""S16/S30b-L5 proofs for hooks/_hook_state.py, hooks/bash_backslash_fidelity.py,
-hooks/run_call_router.py and hooks/skill_load_marker.py.
+"""S16/S30b-L5 proofs for hooks/_hook_state.py, hooks/run_call_router.py and hooks/skill_load_marker.py.
 """
-import json
-import subprocess
 import sys
 from pathlib import Path
 
 HOOKS = Path(__file__).resolve().parents[1] / 'hooks'
 sys.path.insert(0, str(HOOKS))
 import _hook_state as state
-import bash_backslash_fidelity as fidelity
 import foreground_wait_guard
 import run_call_router as router
 import skill_load_marker as marker
-
-
-def test_machine_once_serializes_processes_and_retires_old_versions(tmp_path, monkeypatch):
-    monkeypatch.setenv('HARNESS_HOOK_STATE_DIR', str(tmp_path))
-    code = (f'import sys; sys.path.insert(0, {str(HOOKS)!r}); import _hook_state; '
-            'print(_hook_state.fire_once_machine("1:win32"))')
-    children = [subprocess.Popen([sys.executable, '-c', code], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True) for _ in range(2)]
-    answers = []
-    for child in children:
-        out, err = child.communicate(timeout=20)
-        assert child.returncode == 0, err
-        answers.append(out.strip())
-    assert sorted(answers) == ['False', 'True']
-    assert state.fire_once_machine('1:linux')
-    assert state.fire_once_machine('2:win32')
-    saved = json.loads((tmp_path / 'machine.json').read_text())
-    assert set(saved['fired_once']) == {'2:win32'}
-
-
-def test_fidelity_fact_is_machine_wide_and_survives_compaction(tmp_path, monkeypatch):
-    monkeypatch.setenv('HARNESS_HOOK_STATE_DIR', str(tmp_path))
-    monkeypatch.setattr(fidelity, 'client_version', lambda _: 'new')
-    monkeypatch.setattr(fidelity, 'lookup', lambda _: None)
-    monkeypatch.setattr(fidelity, 'newest_on_platform', lambda: None)
-    payload = {'tool_name': 'Bash', 'session_id': 'first', 'tool_input': {'command': r"printf 'x\\y'"}}
-    assert fidelity.evaluate(payload)['additionalContext']
-    state.clear_compaction_keys('first')
-    assert fidelity.evaluate(dict(payload, session_id='second')) is None
 
 
 def test_delegate_foreground_run_advice_once_per_compaction(tmp_path, monkeypatch):

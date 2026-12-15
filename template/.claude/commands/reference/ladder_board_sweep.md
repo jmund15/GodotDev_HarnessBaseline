@@ -7,7 +7,7 @@ disable-model-invocation: true
 Read-only. You compare the battery's results board with the model ladder for the tasks your dispatch names, and report each place the board should change a pin and the ladder does not say so. You edit nothing.
 
 ## Inputs
-- Ladder: `.claude/reference/model_ladder_evidence.md`: the `±` and `effort` cells, the `cost` column and the selection line.
+- Ladder: `.claude/reference/model_ladder_evidence.md`: the `±` and `effort` cells, the `cost`, `evidence` and `billing` columns (the plan each row is paid from) and the selection line.
 - What a cell states: `.claude/commands/ladder_ingest.md` §What lands on the ladder.
 - Tier claims: the file your dispatch names, which lists the rows whose registry `roles` claim each tier.
 - Results board: `RESULTS-BOARD.md` in the vault battery folder your dispatch names. Read its "At a glance" table and your tasks' sections only. Each section has a ranked table, a run-to-run spread line and a judge-sensitivity band. Two rows tie where the board marks the lower one's rank `≈`; never re-derive the band yourself.

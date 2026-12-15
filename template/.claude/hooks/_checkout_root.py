@@ -17,8 +17,10 @@ through its superprojects, nearest first (a submodule inside a linked worktree y
 repository-relative paths resolve against. `call_root(payload)` is the harness root a hook call runs in, the root
 its own files and commands resolve against. `repo_arg(argv)` pops a `--repo <path>` pair from an argv list and returns
 that checkout resolved, or None. `nearest_checkout(path)` is the checkout a path lies in, found without git.
-`harness_root(start)` is the harness root a run belongs to and `declares_harness(dir)` the fact it decides on (below). CLI: `_checkout_root.py <dir>` prints
-`linked_main_root` in posix form.
+`harness_root(start)` is the harness root a run belongs to and `declares_harness(dir)` the fact it decides on (below).
+`checkout_roots(start)` lists the worktree roots that count as this checkout for `start` (the checkout and every
+worktree registered to it), and `in_checkout(path, start)` decides whether a resolved path lies inside them. CLI:
+`_checkout_root.py <dir>` prints `linked_main_root` in posix form.
 """
 import os
 import re
@@ -28,6 +30,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import _git_run
+from _win_path import native_path
 
 
 class Layout(NamedTuple):
@@ -226,6 +229,46 @@ def harness_root(start=None):
         if (found / ".git").exists():
             break
     return str(here)
+
+
+def checkout_roots(start):
+    """Resolved working-tree roots that count as this checkout for `start`: every worktree git registers to the
+    repository holding `start`, the main checkout included, or the harness root alone when git answers that no
+    repository holds it. None when git cannot be read, so a caller keeps its guard binding."""
+    start = native_path(str(start or ""))
+    root = harness_root(start)
+    try:
+        done = _git_run.run(["-C", root, "worktree", "list", "--porcelain"], timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode:
+        return (os.path.normcase(os.path.realpath(root)),)
+    found = tuple(os.path.normcase(os.path.realpath(line[len("worktree "):]))
+                  for line in done.text.splitlines() if line.startswith("worktree "))
+    return found or (os.path.normcase(os.path.realpath(root)),)
+
+
+def in_checkout(path, start):
+    """True when `path`, resolved against `start` when relative and links followed, lies inside the checkout that
+    holds `start` or one of that checkout's registered worktrees (`checkout_roots`). A `start` in no repository is
+    its own root. A path carrying a shell expansion the command text does not settle (`$`, a backtick, a leading
+    `~` or `%`) cannot be placed, so it is outside; an unreadable worktree list keeps the path inside."""
+    text = native_path(str(path or "").strip())
+    if not text or re.search(r"[$`%]", text) or text.replace("\\", "/").startswith("~"):
+        return False
+    base = native_path(str(start or "")) or os.getcwd()
+    joined = text if os.path.isabs(text) else os.path.join(base, text)
+    target = os.path.normcase(os.path.realpath(joined))
+    roots = checkout_roots(base)
+    if roots is None:
+        return True
+    for root in roots:
+        try:
+            if os.path.commonpath([root, target]) == root:
+                return True
+        except ValueError:  # different drives
+            continue
+    return False
 
 
 def repo_arg(argv):

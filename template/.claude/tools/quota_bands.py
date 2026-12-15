@@ -68,10 +68,11 @@ BAND_NAMES = [name for _bound, name, _desc in BANDS]
 FIVE_HOUR_SECONDS = 5 * 3600
 
 # The five-hour window governs fan-out WIDTH, never provider choice. Above this pressure a native
-# dispatch may not add concurrency: budget_posture prints the threshold and workflow_provider_guard
-# denies a dispatch that would leave more than one native job live. The threshold IS the top of the
-# `On pace` band, read from BANDS: past it the window reads Ahead or Hot, and the owner's rule
-# there is to slow parallelization until the reset or move the work to another model.
+# dispatch may not add concurrency: budget_posture reports each window's band and
+# workflow_provider_guard denies a dispatch that would leave more than one native job live. The
+# threshold IS the top of the `On pace` band, read from BANDS: past it the window reads Ahead or
+# Hot, and the owner's rule there is to slow parallelization until the reset or move the work to
+# another model.
 FIVE_HOUR_NARROW_PRESSURE = next(bound for bound, name, _desc in BANDS if name == "On pace")
 
 # The SPENT state, which no burn rate can express: pace measures how fast you are spending, never

@@ -102,9 +102,9 @@ def main():
          [r["transport"] for r in got["ranked"]] == ["anthropic", "go", "codex"]
          and round(rooms["go"], 2) == 0.78 and 0.30 <= rooms["codex"] <= 0.32, repr(rooms))
     case("the reason is one checkable line in rank order",
-         got.get("reason", "").startswith("anthropic Hot: 7d 78% left, 87% to go, resets ")
-         and " | go Hot: 7d 70% left, 90% to go, resets " in got["reason"]
-         and " | codex Hot: 7d 23% left, 73% to go, resets " in got["reason"]
+         got.get("reason", "").startswith("anthropic: 7d Hot: 22% used, resets in 6d 2h")
+         and " | go: 7d Hot: 30% used, resets in 6d 7h" in got["reason"]
+         and " | codex: 7d Hot: 77% used, resets in 5d 2h" in got["reason"]
          and not banned_in(got["reason"])
          and "\n" not in got.get("reason", ""), repr(got.get("reason")))
     case("a plan pick leaves no pay options", got.get("payOptions") == [], repr(got.get("payOptions")))
@@ -114,7 +114,8 @@ def main():
              "second": dict(reading("second", 30, 6.1 / 7), planType="max_5x")}
     got = pb.pick("executor", "anthropic", data=registry(["anthropic", "second"]), read=reader(sized), now=NOW)
     case("the reason names each plan's size when its reading carries planType",
-         "anthropic (max_20x) Hot: 7d 78% left" in got["reason"] and "second (max_5x) Hot: 7d 70% left, 87% to go" in got["reason"],
+         "anthropic (max_20x): 7d Hot: 22% used" in got["reason"]
+         and "second (max_5x): 7d Hot: 30% used, resets in 6d 2h" in got["reason"],
          repr(got.get("reason")))
 
     odd = {"anthropic": reading("anthropic", 22, 6.1 / 7)}
@@ -156,14 +157,17 @@ def main():
          row.get("room") is None and str(row.get("why", "")).startswith("unreadable")
          and "rate limited until 12:00Z" in str(row.get("why", "")), str(row))
     case("a spent window keeps its plain figures in the human reason",
-         "full Exhausted: 7d 0% left, 50% to go, resets " in got["reason"], got["reason"])
+         "full: 7d Exhausted: 100% used, resets in 3d 12h" in got["reason"], got["reason"])
     case("pick reasons contain no retired display dialect and each plan has one entry",
          not banned_in(got["reason"])
-         and got["reason"].count("full Exhausted:") == 1, got["reason"])
-    named = [pb.window_figures({"name": "thirty_day", "windowDurationMins": 43200, "left": 35, "timeLeft": 69}),
-             pb.window_figures({"name": "five_hour", "left": 18, "timeLeft": 20})]
-    case("a window is named by its length, any provider's; a known name without a length still reads short",
-         named == ["30d 35% left, 69% to go", "5h 18% left, 20% to go"], repr(named))
+         and got["reason"].count("full: 7d Exhausted:") == 1, got["reason"])
+    named = [pb.window_figures({"name": "thirty_day", "windowDurationMins": 43200, "usedPercent": 65,
+                                "band": "On pace", "resetsAt": NOW + 100 * 60}, now=NOW),
+             pb.window_figures({"name": "five_hour", "usedPercent": 82, "band": "Hot",
+                                "resetsAt": NOW + 206 * 60}, now=NOW)]
+    case("a window is named by its length and reads its own band, used share and reset time",
+         named == ["30d On pace: 65% used, resets in 1h 40m", "5h Hot: 82% used, resets in 3h 26m"],
+         repr(named))
 
     # A reset more than a day out carries its date: "resets 19:26Z" on a 30d window read as today.
     soon, far = NOW + 3 * 3600, NOW + 20 * 86400
@@ -171,10 +175,10 @@ def main():
     case("a reset within a day reads HH:MMZ; one further out carries its date",
          stamps == [time.strftime("%H:%MZ", time.gmtime(soon)), time.strftime("%b %d %H:%MZ", time.gmtime(far))],
          repr(stamps))
-    hot = pb.window_figures({"name": "thirty_day", "windowDurationMins": 43200, "left": 35, "timeLeft": 67,
+    hot = pb.window_figures({"name": "thirty_day", "windowDurationMins": 43200, "usedPercent": 65,
                              "band": "Hot", "resetsAt": far}, now=NOW)
-    case("a Hot window's far reset shows its date in the figures",
-         hot.endswith(", resets " + time.strftime("%b %d %H:%MZ", time.gmtime(far))), hot)
+    case("a Hot window's far reset reads its time in days",
+         hot == "30d Hot: 65% used, resets in 20d", hot)
 
     # D2 / C2: a plan with its own window name ranks with no code change.
     four = dict(today, fortnight=reading("fortnight", 10, 0.9, window="fortnight", minutes=2 * WEEK_MIN))
@@ -313,8 +317,9 @@ def main():
                                                         "windows": [month, short]}}
         entry = pb.plan_entry("go", capacity_go, NOW)
         case("the plan entry appends the unused share, with its reset, to its routing window's figures",
-             entry.startswith("go Surplus: 30d 50% left, 40% to go, "
-                              "~45% on course to go unused at its reset in 12.0d"),
+             entry.startswith("go: 30d Surplus: 50% used, resets in 12d, "
+                              "~45% on course to go unused at its reset in 12.0d")
+         and "; 7d Surplus: 2% used, resets in 2d" in entry,
              entry)
         tight = {"name": "seven_day", "usedPercent": 99, "resetsAt": NOW + 3600,
                  "windowDurationMins": WEEK_MIN}
@@ -400,7 +405,7 @@ def main():
     case("the weekly room stays the plan's room, so the ahead-of-pace share still reads the weekly window",
          round(sec.get("room") or 0, 2) == 1.13, repr(sec))
     case("the pick's reason still shows the 5-hour window's figures, though it no longer binds",
-         "5h 17% left, 46% to go" in (got.get("reason") or ""), got.get("reason"))
+         "5h Hot: 83% used, resets in 2h 18m" in (got.get("reason") or ""), got.get("reason"))
     full = {"secondary": with_short(reading("secondary", 32, 0.6), 100, 0.3),
             "codex": reading("codex", 90, 0.59)}
     got = pb.pick("executor", "anthropic", data=registry(["secondary", "codex"]), read=reader(full), now=NOW)
@@ -565,7 +570,7 @@ def plan_cases(case):
     why = {r["transport"]: r.get("why") for r in got["ranked"] if r.get("room") is None}
     case("an exhausted secondary drops out named with why",
          got.get("transport") != "anthropic-secondary" and why.get("anthropic-secondary") == "exhausted"
-         and "anthropic-secondary Exhausted:" in got["reason"], repr(got))
+         and "anthropic-secondary: 7d Exhausted:" in got["reason"], repr(got))
 
     got = pb.pick("executor", "anthropic", data=plan_registry("unavailable"), read=reader(roomier), now=NOW)
     case("an unavailable secondary is no candidate",
@@ -971,7 +976,7 @@ def credit_cases(case):
          and round(rooms.get("anthropic") or 0, 2) == 0.90 and rooms.get("go") is not None,
          repr(got))
     case("the reason names the credit window by its length and figures, like any other window",
-         "anthropic-console Hot: 10d 97% left, 10% to go" in (got.get("reason") or ""),
+         "anthropic-console: 10d Hot: 3% used, resets in 1d" in (got.get("reason") or ""),
          got.get("reason"))
 
     for label, spent in (("a spent status", credit_reading(CONSOLE, 60, 1.0, status="exhausted")),

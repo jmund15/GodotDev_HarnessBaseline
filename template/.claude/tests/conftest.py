@@ -23,10 +23,13 @@ its `HARNESS_PROOF_SHARD` and `HARNESS_PROOF_SHARDS`, so xdist spreads a slow pr
 and its failure is no red; a
 `proof_serial` proof skips while xdist workers share the machine. The pass that runs them alone is
 `-p no:xdist --harness-serial` over the tree, which selects only those proofs; the main check and the baseline CI
-both run it. A proof whose interpreter is missing
+both run it. `--harness-targets FILE` over the same tree collects only the proofs FILE names (the main check's range
+pass), so a selection never costs a path argument each: pytest rescans this folder once per path argument, and the
+bridge reads every file in it each time. A proof whose interpreter is missing
 fails as cannot-run (v1's runner: unavailable coverage is never green). A file named with a
 `::case` selector, and every pytest run inside a proof (the runner sets `HARNESS_PROOF_TIMEOUT_S` there), collects
-as plain pytest.
+as plain pytest. A `-k` or `::case` selector that reaches no case of a bridged proof is refused (exit 4): pytest sees
+the proof as one item, so the refusal names `HARNESS_CASES_ONLY`, the filter that runs one case inside it.
 
 A `test_*.py` (or `*_test.py`) that pytest collects and that holds no test fails its collection, naming the file:
 pytest otherwise passes it silently, so a proof would read green without running.
@@ -361,6 +364,33 @@ def pytest_addoption(parser):
                      help="also run adaptation.json's proof_excluded and proof_heavy proofs (harness_tests.py --all)")
     parser.addoption("--harness-serial", action="store_true",
                      help="run only adaptation.json's proof_serial proofs, alone (-p no:xdist); none is a pass")
+    parser.addoption("--harness-targets", metavar="FILE",
+                     help="collect only the proofs FILE names, one path per line (main_check.py's range pass)")
+
+
+_TARGETS = pytest.StashKey()
+
+
+def _named_targets(config, listing):
+    """What `--harness-targets` keeps: each file `listing` names and the folders that hold one. A name this folder cannot
+    collect refuses the run, since dropping it would lose its coverage with no red."""
+    base = Path(config.invocation_params.dir)
+    with open(base / listing, encoding="utf-8") as fh:
+        files = [(base / line).resolve() for line in fh.read().splitlines() if line]
+    lost = [str(path) for path in files if HERE not in path.parents or not path.is_file()]
+    if lost:
+        raise pytest.UsageError("--harness-targets names no proof file under %s: %s" % (HERE, ", ".join(lost)))
+    return {entry for path in files for entry in (path, *path.parents)}
+
+
+def pytest_ignore_collect(collection_path, config):
+    """Under `--harness-targets` pytest opens nothing in this folder that the file does not name, so an unnamed proof is
+    neither read by the bridge nor imported."""
+    wanted = config.stash.get(_TARGETS, None)
+    if wanted is None:
+        return None
+    path = collection_path.resolve()
+    return True if HERE in path.parents and path not in wanted else None
 
 
 def pytest_pycollect_makemodule(module_path, parent):
@@ -392,6 +422,8 @@ def pytest_configure(config):
         _deadline.sweep_paces()  # once per run, from the controller: each run leaves one pace file behind
     if config.getoption("harness_serial") and config.getoption("numprocesses", default=0):
         raise pytest.UsageError("--harness-serial requires -p no:xdist (or -n 0)")
+    if config.getoption("harness_targets"):
+        config.stash[_TARGETS] = _named_targets(config, config.getoption("harness_targets"))
     # `run_proof` gives a proof two case jobs (HARNESS_CASE_JOBS). Under `-n` each worker already holds a CPU, so those
     # jobs would oversubscribe the machine (b3 measured five proofs red only at 24 workers); a worker's proofs run one
     # case at a time. A value the caller set stays.
@@ -448,6 +480,52 @@ def pytest_collection_modifyitems(config, items):
 def pytest_sessionfinish(session, exitstatus):
     if session.config.getoption("harness_serial", default=False) and exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED:
         session.exitstatus = pytest.ExitCode.OK
+
+
+_DESELECTED_PROOFS = []
+
+
+def pytest_deselected(items):
+    _DESELECTED_PROOFS.extend(item for item in items if isinstance(item, ProofItem))
+
+
+def _refusal(path, selector, case):
+    rel = path.relative_to(CLAUDE.parent).as_posix()
+    return ("pytest sees `%s` as one `proof` item, so %s cannot reach its cases. Run one case alone: "
+            "`HARNESS_CASES_ONLY=%s python3 %s`. A test function the file defines: `python3 -m pytest %s::<test>`."
+            % (rel, selector, case, rel, rel))
+
+
+def _named_hybrid_refusal(config):
+    """The refusal for a `file::case` argument that names a hybrid proof (pytest finds no such node in it), or None."""
+    for arg in config.invocation_params.args:
+        head, sep, name = str(arg).partition("::")
+        if not sep:
+            continue
+        path = (Path(config.invocation_params.dir) / head).resolve()
+        if _here(path) and path.suffix == ".py" and path.is_file() and not _attempt.pytest_native(str(path)):
+            return _refusal(path, "`%s`" % arg, name)
+    return None
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_collection(session):
+    """Refuses a selector that reaches no case of a bridged proof: a `file::case` that finds nothing (pytest's `not found`),
+    or a `-k` that drops the proof and leaves nothing collected (exit 5, no reason). A run that collects another item
+    keeps its `-k` as pytest reads it."""
+    config = session.config
+    _DESELECTED_PROOFS.clear()
+    try:
+        result = yield
+    except pytest.UsageError as exc:
+        refusal = _named_hybrid_refusal(config)
+        if refusal is None:
+            raise
+        raise pytest.UsageError(*exc.args, refusal) from exc
+    if config.option.keyword and not session.items and _DESELECTED_PROOFS:
+        path = Path(str(_DESELECTED_PROOFS[0].path))
+        raise pytest.UsageError(_refusal(path, "`-k`", "<name part>"))
+    return result
 
 
 @pytest.hookimpl(hookwrapper=True)

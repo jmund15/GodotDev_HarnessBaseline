@@ -42,7 +42,7 @@ import os
 import sys
 
 from _claude_scope import harness_tail
-from _hook_state import doc_in_context, fire_once_since_compaction, skill_in_context, spent_mark, unspend
+from _hook_state import _agent_suffix, doc_in_context, fire_once_since_compaction, skill_in_context, spent_mark, unspend
 from amend_delivery import HOOK_TEXT_CAP
 
 # Key in the per-session routing state file that the other routing hooks share.
@@ -279,9 +279,10 @@ def build_reminder(file_path: str, session_id: str = "", agent_id: str = "") -> 
         f"Harness edit `.claude/{name}`: apply `instruction_quality`. Most-missed gates: "
         "§3 SSOT (link, don't restate), §4 verify every cited path resolves, "
         "§6 cut non-decision rationale, §7 skill triggers, §13-16 for hooks."
-        + f" {read_class_files(file_path)}: they hold sections 7-18. {principles_line(file_path, session_id, agent_id)} Whoever "
-        f"commits this edit writes the `premises` block its cause, count or ruling needs into the message "
-        f"(`{contract}`). A rule marked `basis: thin` or `basis: reasoned` binds like any other "
+        + f" {read_class_files(file_path)}: they hold sections 7-18. {principles_line(file_path, session_id, agent_id)} This "
+        f"edit's commit message carries the `premises` block its cause, count or ruling needs (`{contract}`). "
+        f"If you return this edit uncommitted, write that whole message to `<your report's path>.msg.txt` and name "
+        f"it on a `commitMessage:` line under `changedPaths` (`skills/orchestration/reference/writer_returns.md`). A rule marked `basis: thin` or `basis: reasoned` binds like any other "
         f"(`{layers}` §Doctrine commits): record what contradicts it, and never cite it as settled."
     )
 
@@ -306,7 +307,7 @@ def owned_note(label, rel, heading, room=HOOK_TEXT_CAP, root=CLAUDE_DIR):
     return note if note and len(note) <= room else home
 
 
-def _note_once(session_id, note_key, room=HOOK_TEXT_CAP):
+def _note_once(session_id, note_key, room=HOOK_TEXT_CAP, agent_id=""):
     """The editing note for `note_key`, or "" when none exists or this context window already holds it. An owned
     note the caller's shared `room` cut to its home line is not spent when it fits a whole cap: the next edit,
     with the cap to itself, carries the section."""
@@ -315,7 +316,7 @@ def _note_once(session_id, note_key, room=HOOK_TEXT_CAP):
         return ""
     # An owned note latches per section: several paths share one owner's section, and a window holds it once.
     latch = "edit_note:owned:%s#%s" % OWNED_NOTES[note_key][1:] if note_key in OWNED_NOTES else "edit_note:" + note_key
-    if not fire_once_since_compaction(session_id, latch):
+    if not fire_once_since_compaction(session_id, latch + _agent_suffix(agent_id)):
         return ""
     if note_key not in OWNED_NOTES:
         return EDIT_NOTES[note_key]
@@ -336,22 +337,23 @@ def process(input_data):
         return None
 
     session_id = input_data.get("session_id") or ""
+    agent_id = input_data.get("agent_id") or ""
     file_path = (input_data.get("tool_input") or {}).get("file_path") or ""
     note_key = next((k for k in (file_path.replace('\\', '/'), harness_tail(file_path))
                      if k in EDIT_NOTES or k in OWNED_NOTES), None)
     if not is_harness_file(file_path):
-        note = _note_once(session_id, note_key)
+        note = _note_once(session_id, note_key, agent_id=agent_id)
         return {"context": note} if note else None
 
     import _checkout_root
     found = _checkout_root.call_root(input_data)
     root = governing_root(file_path) or (str(found) if found is not None else None)
-    if not skill_in_context(session_id, "instruction_quality", input_data.get("agent_id"),
+    if not skill_in_context(session_id, "instruction_quality", agent_id,
                             transcript_path=input_data.get("transcript_path"), root=root):
-        return {"deny": deny_text(file_path, session_id, input_data.get("agent_id") or "")}
-    general = (build_reminder(file_path, session_id, input_data.get("agent_id") or "")
-               if fire_once_since_compaction(session_id, STATE_KEY) else "")
-    note = _note_once(session_id, note_key, HOOK_TEXT_CAP - len(general) - 1)
+        return {"deny": deny_text(file_path, session_id, agent_id)}
+    general = (build_reminder(file_path, session_id, agent_id)
+               if fire_once_since_compaction(session_id, STATE_KEY + _agent_suffix(agent_id)) else "")
+    note = _note_once(session_id, note_key, HOOK_TEXT_CAP - len(general) - 1, agent_id)
     context = "\n".join(part for part in (general, note) if part)
     return {"context": context} if context else None
 

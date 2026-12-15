@@ -12,16 +12,23 @@ a relay of the session's user request (`RELAY_HEAD`); that record is skipped and
 prompt record.
 
 PreToolUse (every tool): when the amendment file holds text and this job has no receipt for that text's sha, the
-full text arrives as `additionalContext` and a receipt is claimed under a file lock, so parallel calls deliver once.
-A changed file is a new revision and arrives again. An amendment past the client's hook-text cap (`HOOK_TEXT_CAP`)
-arrives in whole lines up to the cap, ending with the line to Read on from: the client would otherwise show only a
-2,000-character preview. Stop (sidecar child) and SubagentStop (Workflow or Agent-tool
+full text arrives as `additionalContext` and the receipt records the offer under a file lock, so parallel calls
+deliver once. A changed file is a new revision and arrives again. An amendment past the client's hook-text cap
+(`HOOK_TEXT_CAP`) arrives in whole lines up to the cap, ending with the line to Read on from: the client would
+otherwise show only a 2,000-character preview. Stop (sidecar child) and SubagentStop (Workflow or Agent-tool
 child): an undelivered revision blocks the stop with the full text as its reason, so a job never ends with an
-amendment it was never given; the receipt is claimed, so the next stop passes.
+amendment it was never given.
+
+An offer is not a delivery: the client cancels a hook past its registered timeout and drops its output, and the
+hook cannot see that happen. A revision is delivered only when the job's transcript holds the client's own record of
+its text (`settle`). An offer whose call has its result logged without that record was lost, and the next call or
+stop delivers it again. A stop is blocked at most `STOP_OFFERS` times for one revision; past that the job ends and
+the revision reads undelivered. A seat with no Claude transcript has no such record, so its offer counts.
 
 Receipts: `<state dir>/amend_receipts/<sha of the amendment path>.json`, `{"amend": path, "jobs": {job: {"sha",
-"at"}}}`, keyed by agent_id or session_id. One file per amended brief: amendments are parent-paced, so the store
-grows with them. `tools/dispatch_result.py` reads `delivered_shas` for its `AMEND UNREAD` check.
+"at", "via": tool_use_id or "stop", "tx": transcript, "seen", "stops"}}}`, keyed by agent_id or session_id. One file
+per amended brief: amendments are parent-paced, so the store grows with them. `tools/dispatch_result.py` reads
+`delivered_shas` for its `AMEND UNREAD` check.
 
 Fail posture: process class, never a floor. A failure delivers nothing and blocks nothing (exit 0); on PreToolUse
 it reports the lost delivery once per session through `additionalContext`.
@@ -49,6 +56,10 @@ HOOK_TEXT_CAP = 10_000
 # Opens a blocked stop's reason. `tools/dispatch_result.py` `answered_after_report` reads it: the reply after it is the
 # job's full report, re-issued as the reason asks, not a trailing answer.
 STOP_HEAD = "[amendment] Your parent amended your brief after your last tool call"
+# Stop blocks per revision per job: a stop the client never logs must not hold a job for ever.
+STOP_OFFERS = 2
+# The records the client writes for hook text it took.
+TAKEN = ("hook_additional_context", "hook_blocking_error")
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -82,10 +93,45 @@ def receipt_path(amend):
     return os.path.join(_state().state_dir(), "amend_receipts", key + ".json")
 
 
+def _mark(sha):
+    """The revision token every delivery's head carries."""
+    return "(revision %s)" % sha[:8]
+
+
+def settle(transcript, sha, via):
+    """What became of an offer of revision `sha`, read from the job's transcript: "took" when the client logged its
+    text; else "lost" when it was made at a stop or the result of its call `via` is logged (the client logs hook
+    context before the result); else "open", the call still running."""
+    mark, answered = _mark(sha), False
+    try:
+        with open(transcript, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if mark not in line and not (via and via in line):
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                attached = record.get("attachment")
+                if isinstance(attached, dict):
+                    if attached.get("type") in TAKEN and mark in json.dumps(attached):
+                        return "took"
+                    continue
+                content = (record.get("message") or {}).get("content")
+                if isinstance(content, list):
+                    answered = answered or any(isinstance(b, dict) and b.get("type") == "tool_result"
+                                               and b.get("tool_use_id") == via for b in content)
+    except OSError:
+        pass
+    return "lost" if via == "stop" or answered else "open"
+
+
 def delivered_shas(amend):
-    """Every revision sha any job holds a receipt for."""
+    """Every revision sha the client is recorded to have given some job; an offer it cancelled is none."""
     state = _state().read_json_salvage(receipt_path(amend))
-    return {row.get("sha") for row in (state.get("jobs") or {}).values() if isinstance(row, dict)}
+    return {row.get("sha") for row in (state.get("jobs") or {}).values()
+            if isinstance(row, dict) and (row.get("seen") or (
+                row.get("tx") and settle(row["tx"], str(row.get("sha")), row.get("via")) == "took"))}
 
 
 def _prompt_text(record):
@@ -132,7 +178,8 @@ def job_amend_path(payload):
 
 
 def claim(payload, amend):
-    """(text, revised) when this job holds no receipt for the amendment's current text, after claiming it; else None."""
+    """(text, revised, sha, lost) when this job is owed the amendment's current text, after recording the offer; else
+    None. `lost`: an earlier offer of this text never reached the job."""
     try:
         with open(amend, encoding="utf-8", errors="replace") as fh:
             text = fh.read()
@@ -142,36 +189,51 @@ def claim(payload, amend):
         return None
     sha = text_sha(text)
     job = str(payload.get("agent_id") or "").strip() or str(payload.get("session_id") or "")
+    transcript = job_transcript(payload).replace("\\", "/")
+    at_stop = payload.get("hook_event_name") in ("Stop", "SubagentStop")
 
     def update(state):
         state["amend"] = amend.replace("\\", "/")
         jobs = state.setdefault("jobs", {})
         prior = jobs.get(job) or {}
-        if prior.get("sha") == sha:
-            return None
-        jobs[job] = {"sha": sha, "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
-        return bool(prior.get("sha"))
+        again = prior.get("sha") == sha
+        stops = prior.get("stops", 0) if again else 0
+        if again:
+            if prior.get("seen"):
+                return None
+            fate = settle(transcript, sha, prior.get("via")) if transcript else "took"
+            if fate == "took":
+                prior["seen"] = True
+                return None
+            if (fate == "open" and not at_stop) or (at_stop and stops >= STOP_OFFERS):
+                return None
+        jobs[job] = {"sha": sha, "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                     "via": "stop" if at_stop else payload.get("tool_use_id"), "tx": transcript,
+                     "seen": not transcript, "stops": stops + at_stop}
+        return bool(prior.get("sha")) and not again, again
 
     path = receipt_path(amend)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    written, revised = _state().update_json_locked(path, update, raising=True)
-    if not written or revised is None:
+    written, offer = _state().update_json_locked(path, update, raising=True)
+    if not written or offer is None:
         return None
-    return text, revised, sha
+    return text, offer[0], sha, offer[1]
 
 
-def message(amend, text, revised, sha, at_stop):
-    rev = sha[:8]
+def message(amend, text, revised, sha, at_stop, lost=False):
+    rev = _mark(sha)
     if at_stop:
-        head = (STOP_HEAD + ": %s (revision %s). Apply it now; it overrides the brief where they differ. Then end with "
+        head = (STOP_HEAD + ": %s %s. Apply it now; it overrides the brief where they differ. Then end with "
                 "your full report again, naming what you applied." % (amend, rev))
     elif revised:
-        head = ("[amendment] Your parent revised the amendment to your brief: %s (revision %s). This text replaces the "
+        head = ("[amendment] Your parent revised the amendment to your brief: %s %s. This text replaces the "
                 "earlier revision and overrides the brief where they differ; your report names what you applied."
                 % (amend, rev))
     else:
-        head = ("[amendment] Your parent amended your brief: %s (revision %s). It overrides the brief where they "
+        head = ("[amendment] Your parent amended your brief: %s %s. It overrides the brief where they "
                 "differ; your report names what you applied." % (amend, rev))
+    if lost:
+        head += " An earlier delivery of it was cut off before it reached you."
     whole = head + " Full text:\n\n" + text
     if len(whole) <= HOOK_TEXT_CAP:
         return whole
@@ -207,12 +269,12 @@ def main():
         return 0
     if not got:
         return 0
-    text, revised, sha = got
+    text, revised, sha, lost = got
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if event in ("Stop", "SubagentStop"):
-        print(json.dumps({"decision": "block", "reason": message(amend, text, revised, sha, True)}))
+        print(json.dumps({"decision": "block", "reason": message(amend, text, revised, sha, True, lost)}))
     elif event == "PreToolUse":
-        emit_pre(message(amend, text, revised, sha, False))
+        emit_pre(message(amend, text, revised, sha, False, lost))
     return 0
 
 

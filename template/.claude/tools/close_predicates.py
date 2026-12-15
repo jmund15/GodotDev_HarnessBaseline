@@ -395,18 +395,6 @@ def predicate_orchestration_metrics(ctx):
     return bool(runs or sidecar), {"session_dir": str(session_dir), "workflow_runs": runs, "sidecar_rows": sidecar}
 
 
-def predicate_hot_set_review(ctx):
-    census = _load_tool("load_census")
-    report = census.build_report(ctx.repo / ".claude", profile_hooks_flag=False, need_budget_hooks=True)
-    if report.get("source_errors"):
-        return None, {"error": "census source errors", "source_errors": report["source_errors"]}
-    rows = census.over_baseline(report)
-    unmeasured = report.get("prompt_hooks_unmeasured") or []
-    if unmeasured and not rows:
-        return None, {"error": "prompt hooks unmeasured", "prompt_hooks_unmeasured": unmeasured}
-    return bool(rows), {"rows": rows}
-
-
 _PATHS_LIST = re.compile(r"reserved_paths:\s*\[([^\]]*)\]")
 _PATHS_ROW = re.compile(r"^\s+paths:\s*\[([^\]]*)\]", re.M)
 _SUBSYSTEM_ID = re.compile(r"^\s*-\s*id:\s*(\S+)", re.M)
@@ -674,9 +662,6 @@ PREDICATES = {
                   "the Phase 0 digest holds a friction row or a prompt row with signals"),
     "orchestration_metrics": (predicate_orchestration_metrics,
                               "the session has a Workflow run record or an attributable sidecar row"),
-    "hot_set_review": (predicate_hot_set_review,
-                      "a tripwire budget's measured value exceeds its recorded baseline, or an oversized skill or "
-                      "command body is new or grew past its recorded bytes"),
     "sync_subsystems": (predicate_sync_subsystems,
                         "a changed path outside the registry's top-level folders, or "
                         f"{DENSITY_THRESHOLD} or more changed files under one subsystem"),

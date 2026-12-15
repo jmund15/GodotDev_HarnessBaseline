@@ -17,7 +17,7 @@ nonzero when it could not do its job, and `finalize` ends nonzero when the run r
 close     Fetches `origin/main` and the state branch, resets the worktree to the tip, updates its submodules to the
           tip's gitlinks, writes the run's start to the state, and runs the project's pytest. A land's close runs the
           range's proofs (`harness_tests.range_selection` from `checkedTo` to the tip, with each proof this platform's
-          open rows name), through an args file (`targets_path`); the selection widens to all of `.claude/tests` on a hub,
+          open rows name), over `.claude/tests` with the selection in a targets file (`targets_path`); it widens to all of `.claude/tests` on a hub,
           a code module that binds no proof, an empty pass store, a failed selection, or a dispatched run. `--full` is the
           nightly pass: all of `.claude/tests` at the tip, which proves the range from `checkedTo` to it, and a tip
           already proved in full is skipped with nothing written. A full pass selects every proof a range pass would, so
@@ -48,7 +48,8 @@ finalize  Moves `checkedTo` to the tip on every close that finished, green or re
           verdict leaves it, and `run.outcome` says so. A finished full pass also moves `full.checkedTo` and `full.at`;
           a nightly run moves `checkedTo` by the same rule, because its full pass proved every proof the range would. It also reads the baseline repo's Linux lanes for the
           commit `baseline.lock.json`'s `synced_commit` names, and records each red proof as a `platform: linux`
-          row. It then writes rows and pushes `main_check.json` to `main-check-state` with `--force-with-lease`,
+          row (`read_baseline_source`). It then writes rows and pushes `main_check.json` to `main-check-state` with
+          `--force-with-lease`,
           rereading the remote state and reapplying the result once when the lease is lost.
 --rows    Prints the open rows of the local `origin/main-check-state` ref (fetch it first), no network, grouped by
           `cause` (a row without one is unclassified), each with the `pass` that found it, under RED_NEXT when any row is open.
@@ -58,8 +59,8 @@ finalize  Moves `checkedTo` to the tip on every close that finished, green or re
 State file `main_check.json` (version 1): `checkedTo`; `run` (id, start, liveUntil, end, stage, outcome, detail,
 wall, pass); `full` (checkedTo, at, and the nightly's run); `sources.baselineLinux` (readAt, status ok, pending, unreadable or none, reason, pendingSha); `rows` (name,
 kind proof or gate, platform windows, linux or macos, commit, session, firstLine, firstSeen, clearedAt, clearedBy,
-cause, pass range or full; a row without one predates range passes and came from a full one). A linux row's `commit` is the baseline commit its run proved, and it clears only when a later baseline run
-lists that proof as passed, never by its absence from the red set. A `cause` proves only what it names: a
+cause, pass range or full; a row without one predates range passes and came from a full one). A linux row's `commit` is the baseline commit its run proved, and it clears only on a successful baseline run,
+never by its absence from a red one's failures. A `cause` proves only what it names: a
 `timeout` row is a proof with a case that outran its bound, a `crash` row one whose worker died; neither names a
 commit, and no row does (the close runs no bisect); a red row's `session` is the one session that landed the whole range, else null. A row with no cause is unclassified until the fixer classifies it. Times are UTC ISO-8601 seconds. `outcome` is green, red or
 no-verdict. A row is open while `clearedAt` is null and stays 30 days after it clears.
@@ -90,6 +91,7 @@ from _msys import resolve_argv  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "tools"))
 sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "scripts"))
 import adaptation  # noqa: E402
+import baseline_linux_preview as ci_report  # noqa: E402
 import gate_cadence  # noqa: E402
 import machine_slots  # noqa: E402
 from _proof_runner import deadline as _deadline, excerpt as _excerpt  # noqa: E402
@@ -100,7 +102,7 @@ STATE_FILE = "main_check.json"
 STATE_REF = "refs/remotes/%s/%s" % (REMOTE, STATE_BRANCH)
 ORIGIN_MAIN = "refs/remotes/%s/main" % REMOTE
 # The next step on a red, printed only with one (`--rows` and `tools/land_watch.py`'s red line).
-RED_NEXT = ("Rerun each red proof through `python3 .claude/scripts/harness_tests.py --proofs-for <proof>` and judge it "
+RED_NEXT = ("Rerun each red proof through `python3 .claude/scripts/harness_tests.py --proofs-for <proof file name from its row>` and judge it "
             "by `change_control` §A red on main; a red that clears later with no input change is flaky: fix it, "
             "never wait it out.")
 WORKFLOW = ".github/workflows/main_check.yml"
@@ -132,8 +134,6 @@ GATE_PROJECT_STREAM = ("BUILD", "IMPORT_GATE", "SUITE", "BATCH", "DIAGNOSE", "DE
 GATE_ECHO = re.compile("^(%s)" % "|".join(GATE_STREAM + GATE_PROJECT_STREAM))
 FAILED_TEST_LINE = re.compile(r"^FAILED_TEST=(.+)$", re.MULTILINE)
 CAUSE_LINE = re.compile(r"INTERNALERROR|\bERROR\b|[Ee]rror")
-PROOF_FAIL_LINE = re.compile(r"^FAIL \d+(?:\.\d+)?s (\S.*)$")
-PROOF_PASS_LINE = re.compile(r"^OK \d+(?:\.\d+)?s (\S.*)$")
 GHA_LINE_PREFIX = re.compile("^[^\\t]*\\t[^\\t]*\\t\\ufeff?\\d{4}-\\d\\d-\\d\\dT[\\d:.]+Z ?")
 
 
@@ -647,7 +647,7 @@ def quarantine_lines(quarantine, record):
 
 
 def targets_path(run_folder):
-    """The pytest args file a range pass names its proofs in, one repository path per line."""
+    """The file a range pass names its proofs in, one repository path per line."""
     return os.path.join(run_folder, "close_targets.txt")
 
 
@@ -655,13 +655,14 @@ def pytest_passes(run_folder, serial, workers, proofs=None):
     """[(command, junit path)] for the close's pytest passes: the parallel pass at `workers` (a count, or `auto`), then
     one pass that runs the tip's `serial` (`proof_serial`) proofs alone: the tests conftest's `--harness-serial` selects
     them, as it does for the baseline CI. `proofs` None is the full pass over the tests folder, with the serial pass when
-    `serial` names any proof; a list is a range pass over those proofs, read from `targets_path` (`@file`, so no
-    command line outgrows the OS limit), with the serial pass only when it holds a serial proof, and no pass when empty."""
+    `serial` names any proof; a list is a range pass over those proofs, with the serial pass only when it holds a serial
+    proof, and no pass when empty. A range pass names the folder once and the conftest keeps what `targets_path` lists
+    (`--harness-targets`): pytest rescans the folder once per path argument, and no command line outgrows the OS limit."""
     if proofs is not None and not proofs:
         return []
     base = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit1", "-rfE",
             "--continue-on-collection-errors", "--durations=20"]
-    targets = [CLOSE_TESTS] if proofs is None else ["@" + targets_path(run_folder)]
+    targets = ([] if proofs is None else ["--harness-targets=" + targets_path(run_folder)]) + [CLOSE_TESTS]
     alone = bool(serial) if proofs is None else any(posixpath.basename(p) in serial for p in proofs)
 
     def one(label, *mode):
@@ -846,6 +847,9 @@ def run_gate(repo, run_id, cap_minutes=DEFAULT_CAP_MINUTES):
     if not start:
         say("no start record for run %s: nothing to gate" % run_id)
         return 1
+    if start.get("skipped"):
+        say("run %s: nothing to gate: %s" % (run_id, start["skipped"]))
+        return 0
     main, problem = gate_declaration(repo)
     if main is None and not problem:
         put_record(repo, run_id, "gate", {"owed": False, "reason": "the project declares no gate_cadence.main", "wall": None})
@@ -911,31 +915,46 @@ def gh_read(args, timeout=GH_READ_TIMEOUT_S):
     return (done.returncode, done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace"))
 
 
-def proof_failures(log_text):
-    """{proof file: its first case line} from a failed-step log: the proof-level `FAIL <seconds>s <path>` lines
-    only, never the `| FAIL` case lines a proof prints under it."""
-    found, current = {}, None
+def read_proof_failures(log_text):
+    """({proof file: its failure message}, problems) from a run's `gh run view --log`: in each job step, the files
+    pytest's short test summary names, held to the failure count of the step's closing line. A step where the two differ
+    is a problem, so a report in a form not read here never passes for a clean one."""
+    found, problems, steps = {}, [], {}
+
+    def end_step(job):
+        step = steps.pop(job, None)
+        if not step:
+            return
+        for (_word, node), message in step["named"].items():
+            found.setdefault(posixpath.basename(node.split("::")[0]), "\n".join(message))
+        counted = ci_report.tally_counts(step["tally"])["fail"] if step["tally"] else None
+        if (step["summary"] or counted) and counted != len(step["named"]):
+            problems.append("job %s: pytest counted %s failure(s), its summary names %d"
+                            % (job, "no" if counted is None else counted, len(step["named"])))
+
     for raw in log_text.splitlines():
+        job = raw.split("\t", 1)[0]
         line = GHA_LINE_PREFIX.sub("", raw)
-        match = PROOF_FAIL_LINE.match(line)
-        if match:
-            current = match.group(1).strip().rsplit("/", 1)[-1]
-            found.setdefault(current, line.strip())
+        if line.startswith("##["):
+            end_step(job)
             continue
-        if current and line.startswith("    | ") and found[current].startswith("FAIL "):
-            found[current] = line.strip()
-    return found
-
-
-def proof_passes(log_text):
-    """{proof file} of the proof-level `OK <seconds>s <path>` lines a verbose close prints. A proof a lane never
-    ran has no line either way, so absence from this set is never a pass."""
-    found = set()
-    for raw in log_text.splitlines():
-        match = PROOF_PASS_LINE.match(GHA_LINE_PREFIX.sub("", raw))
-        if match:
-            found.add(match.group(1).strip().rsplit("/", 1)[-1])
-    return found
+        step = steps.setdefault(job, {"summary": False, "named": {}, "message": None, "tally": None})
+        tally = ci_report.PYTEST_END.match(line)
+        if tally:
+            step["tally"], step["message"] = tally.group(1), None
+        elif ci_report.SUMMARY_HEAD.match(line):
+            step["summary"] = True
+        elif step["summary"]:
+            named = ci_report.PROOF_FAIL.match(line)
+            if named and PROOF_FILE.match(posixpath.basename(named.group(1))):
+                word, _, rest = line.partition(" ")
+                node, _, message = rest.partition(" - ")
+                step["message"] = step["named"].setdefault((word, node), [message])
+            elif step["message"] is not None:
+                step["message"].append(line)
+    for job in list(steps):
+        end_step(job)
+    return found, problems
 
 
 def baseline_session(slug, sha):
@@ -952,14 +971,13 @@ def baseline_session(slug, sha):
 def read_baseline_source(repo, tip, present):
     """(source, rows) for the baseline's Linux lanes at the pin `tip` carries.
 
-    `source` is `{readAt, status, reason, pendingSha, sha, failed, passed}`: `failed` is the run's red proof set and
-    `passed` the proofs its log lists as passed, which is the only thing that clears an older row (a run red for a
-    non-proof step proves nothing, and a lane that never ran its proofs lists neither). `rows` are the fresh
-    `platform: linux` proof rows of a run that failed, for the proofs in `present` (those `tip` tracks): a proof the
-    project lacks is a row nobody there can fix."""
+    `source` is `{readAt, status, reason, pendingSha, sha, green}`. `status` is `ok` only when the run's conclusion is
+    success, or its log gave every failed proof (`read_proof_failures`) and at least one; any other finished run is
+    `unreadable`. `green` is a successful run, the only thing that clears an older row. `rows` are the fresh
+    `platform: linux` proof rows of the failed proofs in `present` (those `tip` tracks): a proof the project lacks is a
+    row nobody there can fix."""
     now = iso()
-    source = {"readAt": now, "status": "unreadable", "reason": "", "pendingSha": None, "sha": None, "failed": None,
-              "passed": None}
+    source = {"readAt": now, "status": "unreadable", "reason": "", "pendingSha": None, "sha": None, "green": False}
 
     def unreadable(reason):
         source["reason"] = reason
@@ -995,23 +1013,24 @@ def read_baseline_source(repo, tip, present):
                       pendingSha=sha)
         return source, []
 
-    source.update(status="ok", sha=sha)
+    said = "baseline run %s %s" % (run.get("databaseId"), run.get("conclusion"))
+    source["sha"] = sha
+    if run.get("conclusion") == "success":
+        source.update(status="ok", green=True, reason=said)
+        return source, []
     code, out, err = gh_read(["run", "view", str(run.get("databaseId")), "--repo", slug, "--log"])
     if code != 0:
         return unreadable("gh run view %s: %s" % (run.get("databaseId"), " ".join(err.split())[-200:]))
-    source["passed"] = proof_passes(out)
-    if run.get("conclusion") == "success":
-        source.update(failed=set(), reason="baseline run %s passed" % run.get("databaseId"))
-        return source, []
-    failed = proof_failures(out)
+    failed, problems = read_proof_failures(out)
     if not failed:
-        source["reason"] = "baseline run %s is %s with no proof-level FAIL line" % (
-            run.get("databaseId"), run.get("conclusion"))
+        problems.append("its log names no failed proof")
+    source.update(status="unreadable" if problems else "ok",
+                  reason=said + (": " + "; ".join(problems) if problems else ""))
+    if not failed:
         return source, []
     session = baseline_session(slug, sha)
-    rows = [new_row(name, "proof", sha, session, line, now, platform="linux")
-            for name, line in sorted(failed.items()) if name in present]
-    source.update(failed=set(failed), reason="baseline run %s %s" % (run.get("databaseId"), run.get("conclusion")))
+    rows = [new_row(name, "proof", sha, session, first_failure_line(detail), now, platform="linux")
+            for name, detail in sorted(failed.items()) if name in present]
     return source, rows
 
 
@@ -1092,9 +1111,9 @@ def apply_result(doc, res):
     run's `checkedTo` and `run`, also `full.checkedTo` and `full.at` when its pass was full; a nightly run's `full.run`,
     `full.checkedTo` and `full.at`, and `checkedTo` too when the run advanced, since its full pass proved that range.
     A fresh red whose first failing line differs from an open row's is a second row, so a new break never
-    hides behind an old one. Off Linux, a Linux row is the baseline lane's and clears only when a later baseline run's
-    log lists that proof as passed (`passed`): a lane that never ran its proofs lists nothing, and absence is not a
-    pass. A main check that runs on Linux proves Linux itself, so its Linux rows clear like any own-platform row."""
+    hides behind an old one. Off Linux, a Linux row is the baseline lane's and clears only on a successful baseline run
+    (`green`): a red run does not list what passed, and absence from its failures is not a pass. A main check that runs
+    on Linux proves Linux itself, so its Linux rows clear like any own-platform row."""
     now, tip, platform = res["now"], res["tip"], platform_name()
     linux = res.get("linux") or {}
     rows = doc["rows"]
@@ -1102,8 +1121,7 @@ def apply_result(doc, res):
         if not open_row(row):
             continue
         if row.get("platform") == "linux" and platform != "linux":
-            if (linux.get("passed") is not None and row.get("kind") == "proof"
-                    and row.get("commit") != linux.get("sha") and row["name"] in linux["passed"]):
+            if linux.get("green") and row.get("kind") == "proof":
                 row["clearedAt"], row["clearedBy"] = now, linux["sha"]
             continue
         if row.get("platform") != platform:

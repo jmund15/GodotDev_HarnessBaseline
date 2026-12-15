@@ -87,6 +87,8 @@ PID_ALLOWED = [
     ("a heredoc fed to python -c is data",
      "python3 -c \"print(1)\" <<'EOF'\nkill 21764\ntaskkill /PID 21764 /T /F\npkill -f regression_gate_poll\nEOF"),
     ("an inline python program is data", "python3 -c 'import os; print(\"kill 21764\")'"),
+    ("a signal to the shell's own pid", "bash -c 'trap \"cd /\" USR1; cd /tmp; kill -USR1 $$; pwd'"),
+    ("a signal to $BASHPID", "kill -USR1 $BASHPID"),
     ("kill -0 sends no signal", "kill -0 21764"),
     ("kill -0 inside bash -lc", "bash -lc 'kill -0 21764 2>/dev/null'"),
     ("a quoted mention: echo", 'echo "kill 21764"'),
@@ -228,6 +230,8 @@ NAME_KILLS_ALLOWED = {
     "echo of a taskkill line": "echo taskkill /IM claude.exe",
     "a commit message that mentions pkill": "git commit -m \"document pkill handling\"",
     "kill of a shell job": "sleep 100 & kill $!",
+    "an inline python probe quoting a Win32_Process terminate command":
+        "python3 -c 'print(\"Get-CimInstance Win32_Process | Invoke-CimMethod -MethodName Terminate\")'",
 }
 
 
@@ -252,6 +256,54 @@ def test_name_kill_deny_names_the_protected_match_and_the_reaper(named):
     got = reason("pkill claude")
     assert "PID 100" in got and "reap.py" in got and "PID 103" not in got
 
+
+# --- a kill an inline Python program launches (rpx R4, O3) --------------------------------------------------------
+CIM_KILL = "Get-CimInstance Win32_Process | Invoke-CimMethod -MethodName Terminate"
+LAUNCHED_DENIED = {
+    "R4: subprocess runs a CIM terminate": "python3 -c \"import subprocess; subprocess.run(['powershell','-Command',"
+                                           "'%s'])\"" % CIM_KILL,
+    "a CIM terminate bound to a name first": "python3 -c \"import subprocess; ps = '%s'; "
+                                             "subprocess.run(['pwsh', '-Command', ps])\"" % CIM_KILL,
+    "O3: os.system taskkill": "python3 -c \"import os; os.system('taskkill /F /IM claude.exe')\"",
+    "O3: subprocess pkill argv": "python3 -c \"import subprocess; subprocess.run(['pkill', 'claude'])\"",
+    "a shell string under an alias": "py -c \"import subprocess as sp; sp.check_output('pkill -f regression_gate_poll', "
+                                     "shell=True)\"",
+    "an imported function, clustered -c": "python3 -Ic \"from os import system as s; s('killall claude')\"",
+    "__import__": "python3 -c \"__import__('os').popen('pkill claude')\"",
+    "getoutput": "python3 -c \"import subprocess; subprocess.getoutput('pkill claude')\"",
+    "a heredoc program": "python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['pkill', 'claude'])\nEOF",
+    "a piped heredoc program": "cat <<'EOF' | python3\nimport os\nos.system('pkill claude')\nEOF",
+    "a program a launched shell runs": "bash -c \"python3 -c 'import os; os.system(\\\"pkill claude\\\")'\"",
+    "a kill by pid": "python3 -c \"import os; os.system('taskkill /F /PID 21764')\"",
+    "a kill of an unnamed pid": "python3 -c \"import os; os.system('kill $SERVER')\"",
+}
+LAUNCHED_ALLOWED = {
+    "kill text fed to a lexer": "python3 -c \"from _shell_lex import lex; lex('taskkill /F /IM claude.exe'); "
+                                "lex('pkill claude'); lex('%s')\"" % CIM_KILL,
+    "kill text as a launched tool's input": "python3 -c \"import subprocess; subprocess.run(['python3', 'guard.py'], "
+                                            "input='pkill claude')\"",
+    "a launched search for the word": "python3 -c \"import subprocess; subprocess.run(['grep', 'pkill', 'notes.md'])\"",
+    "a launched echo": "python3 -c \"import os; os.system('echo taskkill /IM claude.exe')\"",
+    "a launched kill of nothing protected": "python3 -c \"import subprocess; "
+                                            "subprocess.run(['pkill', '-f', 'nothing_runs_this'])\"",
+    "a name bound twice is unread": "python3 -c \"import os; c = 'pkill claude'; c = 'ls'; os.system(c)\"",
+    "the reaper, launched": "python3 -c \"import subprocess; "
+                            "subprocess.run(['python3', '.claude/tools/reap.py', '--help'])\"",
+    "a heredoc a script reads": "python3 safe.py <<'EOF'\nimport os\nos.system('pkill claude')\nEOF",
+}
+
+
+@pytest.mark.parametrize("label", list(LAUNCHED_DENIED))
+def test_a_launched_kill_is_denied(named, label):
+    got = reason(LAUNCHED_DENIED[label])
+    assert got is not None and "BLOCKED kill" in got
+    import pre_bash_dispatch
+    assert pre_bash_dispatch._stops(LAUNCHED_DENIED[label], None)
+
+
+@pytest.mark.parametrize("label", list(LAUNCHED_ALLOWED))
+def test_kill_text_a_program_only_holds_is_allowed(named, label):
+    assert bash(LAUNCHED_ALLOWED[label]).kind == "allow"
 
 # --- terminal-window close ---------------------------------------------------------------------------------------
 WINDOW_CLOSERS = {
@@ -734,6 +786,8 @@ def test_a_plain_python_that_only_mentions_sidecar_launch_is_not_a_launcher_chil
 # --- N-F14: a PowerShell here-string is data, unless a shell or Invoke-Expression reads it ---------------------------
 HERE_DATA = "@'\nprint(\"don't fail\")\ntaskkill /PID 21764 /F\n'@ | python3 -"
 HERE_STRINGS = [
+    ("a here-string program that launches a kill", "PowerShell",
+     "@'\nimport os\nos.system('taskkill /PID 21764 /F')\n'@ | python3 -", True),
     ("a literal here-string piped to python is data", "PowerShell", HERE_DATA, False),
     ("an expandable here-string with quotes is data", "PowerShell",
      "@\"\nit's \"quoted\" text\ntaskkill /PID 21764 /F\n\"@ | Out-File notes.txt", False),

@@ -14,6 +14,12 @@ or runs it.
 that reads the live session's state would answer from replay-time state and charge that drift to the code. Each
 judge also runs with every `CLAUDE_*` variable but `CLAUDE_PROJECT_DIR` removed and a home of its own.
 
+Each call is judged in the `permission_mode` its transcript records for it (the latest `permissionMode` row at or
+before the call), and in `auto`, the mode sessions run in, when the transcript records none, on both sides: the floor
+routes a loss it cannot read by that mode (`_consent_for`), so a replay with no mode never runs that route. The report
+header counts the calls by recorded and defaulted mode. Each judge's home is a fresh folder, so a `permissions.allow` rule from the user's settings (`~/.claude` or `CLAUDE_CONFIG_DIR`) never reaches a judge: the
+header says so as a coverage line, and only the project's own settings, read from this checkout on both sides, count.
+
 A difference between the two sides is the code's only when both sides decided it against the same state. So the two
 judges answer one row at a time — both decide a row before either takes the next — from identical homes (one
 template copied per judge), and both read one copy of this checkout's index: a snapshot taken when the run started,
@@ -47,7 +53,7 @@ checkout: the floor is the revision under test, the project it guards is the one
 `--since <rev>` keeps transcripts modified at or after that revision's commit time; it defaults to `--base`. A
 transcript still being written adds calls between runs, so `--until <iso>` drops the rows stamped later, and a run
 repeated with the same `--until` reads the same rows. The output names the newest row it read. `--store DIR` replaces transcript discovery for a proof.
-`--newest N` and `--limit N` bound a run. Identical calls in one transcript (same command, cwd and session)
+`--newest N` and `--limit N` bound a run. Identical calls in one transcript (same command, cwd, session and mode)
 judge once.
 """
 import argparse
@@ -65,6 +71,7 @@ import tarfile
 import tempfile
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -83,6 +90,7 @@ class Call:
     cwd: str | None
     transcript: str | None
     session: str | None
+    mode: str | None = None  # the `permission_mode` the transcript records for the row (None: none recorded)
 
 
 @dataclass(frozen=True)
@@ -119,6 +127,7 @@ def decision_of(output):
 
 
 SKIP_KINDS = ("unreadable", "non_json", "non_assistant", "after_until")
+DEFAULT_MODE = "auto"  # the mode a call judges in when its transcript records none: the mode sessions run in
 
 
 @dataclass
@@ -172,7 +181,7 @@ def extract(stores, newest=None, since=None, until=None):
     """The Bash tool calls that assistant rows record in every transcript under `stores` (nested subagent and
     workflow transcripts included), written at or after `since` (a commit time), in store, file then row order (stores
     by path, files newest first, then by path), one per
-    (command, cwd, transcript, session) tuple. With `until` (an ISO time), rows stamped later are skipped; a row with
+    (command, cwd, transcript, session, mode) tuple. With `until` (an ISO time), rows stamped later are skipped; a row with
     no timestamp is never later. `newest` is the latest stamp among the rows read."""
     calls, seen = [], set()
     skipped = dict.fromkeys(SKIP_KINDS, 0)
@@ -196,7 +205,10 @@ def extract(stores, newest=None, since=None, until=None):
         stamped.sort(key=lambda pair: (-pair[0], str(pair[1])))
         files = [path for stamp, path in stamped if since is None or stamp >= since]
         for path in files[:newest] if newest else files:
+            mode = None  # the latest `permissionMode` a row of this transcript has recorded so far
             for row in rows(path, skipped):
+                if isinstance(row.get("permissionMode"), str):
+                    mode = row["permissionMode"]
                 stamp = _when(row.get("timestamp"))
                 if cutoff and stamp and stamp > cutoff:
                     skipped["after_until"] += 1
@@ -215,7 +227,7 @@ def extract(stores, newest=None, since=None, until=None):
                     command = (block.get("input") or {}).get("command")
                     if not isinstance(command, str) or not command.strip():
                         continue
-                    call = Call(command, row.get("cwd"), str(path), row.get("sessionId"))
+                    call = Call(command, row.get("cwd"), str(path), row.get("sessionId"), mode)
                     if call not in seen:
                         seen.add(call)
                         calls.append(call)
@@ -302,7 +314,7 @@ def revision_tree(repo, rev, scratch=None):
 
 def _judge_row(call, evidence):
     """One line of the judge's input: the call, and its transcript and session only when the run sends evidence."""
-    row = {"command": call.command, "cwd": call.cwd}
+    row = {"command": call.command, "cwd": call.cwd, "permission_mode": call.mode or DEFAULT_MODE}
     if evidence:
         row["transcript_path"], row["session_id"] = call.transcript, call.session
     return json.dumps(row)
@@ -879,7 +891,7 @@ def judge_stream(tree, plant=None):
         row = json.loads(line)
         payload = {"tool_name": "Bash", "tool_input": {"command": row["command"]},
                    "hook_event_name": "PreToolUse"}
-        for key in ("cwd", "transcript_path", "session_id"):
+        for key in ("cwd", "transcript_path", "session_id", "permission_mode"):
             if row.get(key):
                 payload[key] = row[key]
         del record[:]
@@ -1033,12 +1045,26 @@ def replay_totals(calls, before, after):
             "snapshot_index_rows": sum(1 for old, new in zip(before, after) if _used_index("snapshot", old, new))}
 
 
+def mode_lines(calls):
+    """The report's header lines on the mode each call judged in and on the allow rules a judge reads."""
+    recorded = Counter(call.mode for call in calls if call.mode)
+    shown = ", ".join("%s %d" % (mode, count) for mode, count in sorted(recorded.items())) or "none"
+    return ["permission_mode: recorded for %d of %d calls (%s); the other %d judge in %s, the mode sessions run in"
+            % (sum(recorded.values()), len(calls), shown, len(calls) - sum(recorded.values()), DEFAULT_MODE),
+            "coverage: allow rules in the user's settings (~/.claude, CLAUDE_CONFIG_DIR) are not read by either judge "
+            "(its home is a fresh folder and every CLAUDE_* variable but CLAUDE_PROJECT_DIR is removed); the project's "
+            "own settings are, from this checkout on both sides"]
+
+
 def replay_report(calls, before, after, normalised=None):
     """The changed rows (both verdicts, reasons and read evidence) and the totals, as text."""
     changed = changed_rows(calls, before, after)
     totals = replay_totals(calls, before, after)
     moves = totals["moves"]
     out = ["normalised: " + "; ".join(normalised if normalised is not None else normalised_facts()),
+           *mode_lines(calls),
+           "coverage: launcher-side gates (checks a launcher runs in its own process) are not replayed: each call is "
+           "judged by the hook alone, so a deny that moved from the hook into a launcher reads as deny->allow",
            "calls %d (%d unchanged)" % (totals["calls"], totals["unchanged"]),
            "before: %s" % _render(totals["before"]),
            "after:  %s" % _render(totals["after"]),
@@ -1119,7 +1145,7 @@ def main(argv):
             "stores_requested": extraction.requested, "stores_scanned": extraction.read, "base": base_sha or str(base_tree), "head": head,
             "since": since_sha, "until": args.until, "newest_row": extraction.newest, "tree": str(tree),
             "calls": len(calls), "stores_read": extraction.stores_read, "skipped": extraction.skipped,
-            "normalised": list(facts),
+            "normalised": list(facts), "permission_mode": mode_lines(calls),
             "totals": replay_totals(calls, before, after),
             "changed": [{"command": row["call"].command, "cwd": row["call"].cwd,
                          "transcript": row["call"].transcript, "absent": row["absent"],

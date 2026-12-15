@@ -603,8 +603,8 @@ sc_validate_enums() {
   sc_apply_kind
   if [ -n "$SC_DISCLOSURE" ]; then
     case "$SC_DISCLOSURE" in
-      bare|pointer|full) ;;
-      *) sc_die 2 "invalid disclosure tier '$SC_DISCLOSURE' (bare|pointer|full)" ;;
+      bare|pointer|full|none) ;;
+      *) sc_die 2 "invalid disclosure tier '$SC_DISCLOSURE' (bare|pointer|full|none)" ;;
     esac
   fi
   if [ -n "${SC_TIER:-}" ]; then
@@ -640,7 +640,7 @@ sc_apply_kind() {
       sc_die 2 "-D $SC_DISCLOSURE refused: disclosure follows the kind: pass -G <kind> and drop -D (only -G arm takes -D)"
     SC_DISCLOSURE="$SC_KIND_DISCLOSURE"
   else
-    [ -n "$SC_DISCLOSURE" ] || sc_die 2 "-G $SC_SHAPE needs -D <bare|pointer|full>: its row carries no disclosure"
+    [ -n "$SC_DISCLOSURE" ] || sc_die 2 "-G $SC_SHAPE needs -D <bare|pointer|full|none>: its row carries no disclosure"
   fi
   SC_KIND_APPLIED="$SC_SHAPE"
 }
@@ -2028,11 +2028,14 @@ PY
 
 # ------------------------------------------------------------------- disclosure tier
 # Constructive disclosure: the child runs isolated and the tier appends exactly what it
-# names. `full` = in-repo, no DISCLOSURE appends; `bare`/`pointer` = scratch run-cwd. Which kind runs which
-# tier is the kind table's (guards/tool_profiles.json `kinds`), with the repo grant unchanged so the child keeps Read access either way. One append rides EVERY tier
+# names. `full` = in-repo, no DISCLOSURE appends; `bare`/`pointer` = scratch run-cwd; `none` = scratch run-cwd and
+# the -C files alone (a reader of a text probe, which gets its brief and its named inputs and nothing the harness
+# adds). Which kind runs which tier is the kind table's (guards/tool_profiles.json `kinds`), with the repo grant
+# unchanged so the child keeps Read access either way. One append rides every tier but `none`
 # and every model: the autonomy rail below. It is transport, not disclosure — a sidecar child
 # has no human on the other end, and a `-D full` child in a sealed arm root reads that root's
-# frozen hooks, so no guard file in this repo can reach it.
+# frozen hooks, so no guard file in this repo can reach it. A `none` reader is the measurement itself: its
+# final message is the answer, and a question in it is an answer.
 # Every part is appended into ONE temp file passed once (the CLI keeps only the last
 # --append-system-prompt-file); its path is absolute because the child resolves it against its
 # own cwd, not this script's.
@@ -2046,9 +2049,11 @@ sc_build_disclosure() {
   # consequence rather than forbidding the behaviour.
   local auto_tmp auto_arg
   auto_tmp="$(mktemp)"
-  cat > "$auto_tmp" <<'SC_AUTONOMY'
+  if [ "$SC_DISCLOSURE" != none ]; then
+    cat > "$auto_tmp" <<'SC_AUTONOMY'
 [sidecar] You run UNATTENDED. No human reads anything you write until you exit, so a question in your final message is answered by nobody and the run is recorded as having delivered nothing. Never end on a question or a request for direction. When a choice is yours to make, make it, state it in the deliverable as an assumption, and finish. When a gate, a failing suite or a missing input blocks a step, record the blocker in the deliverable and still return everything the brief asked for. Run every command whose result you need in the foreground and wait for it. This overrides any run_in_background default your instructions carry: nothing wakes you after your turn ends, so a background job you start dies with your turn. A run that outlasts the foreground Bash cap starts in the background and is waited on in foreground calls, as guards/common.md says.
 SC_AUTONOMY
+  fi
   sc_on_exit "rm -f \"$auto_tmp\" 2>/dev/null || :"
   # The CLI keeps only the last --append-system-prompt-file, so every part below goes into this one file, passed once.
   _sc_append_part() { printf '\n' >> "$auto_tmp"; cat "$1" >> "$auto_tmp"; }
@@ -2066,25 +2071,27 @@ SC_AUTONOMY
       _sc_append_part "$hookless_guards"
       rm -f "$hookless_guards" 2>/dev/null || :
       ;;
-    bare|pointer)
+    bare|pointer|none)
       SC_RUN_CWD="$(mktemp -d)"
       # The child (a Windows process) may still hold SC_RUN_CWD when EXIT fires;
       # a busy-dir rm must not fail the script.
       sc_on_exit 'rm -rf "$SC_RUN_CWD" 2>/dev/null || :'
-      local shape="${SC_SHAPE:-}"
-      # Assemble exactly what the SessionStart hook would inline — common.md plus the kind's guard
-      # file at one tier, followed by this child model's registry driver notes. The raw
-      # shape file ships BOTH tiers and omits common.md, and no hook fires in the isolated
-      # tiers to correct it. SC_MODEL is already resolved by sc_resolve_model to the id
-      # the launcher sends to the CLI/proxy; `auto` reads that model's registry railTier, as the hook does.
-      local guard_tmp
-      guard_tmp="$(mktemp)"
-      python3 "$SC_ROOT/tools/guard_text.py" "$shape" auto "$SC_MODEL" > "$guard_tmp" || {
+      if [ "$guard_tier" != none ]; then
+        local shape="${SC_SHAPE:-}"
+        # Assemble exactly what the SessionStart hook would inline — common.md plus the kind's guard
+        # file at one tier, followed by this child model's registry driver notes. The raw
+        # shape file ships BOTH tiers and omits common.md, and no hook fires in the isolated
+        # tiers to correct it. SC_MODEL is already resolved by sc_resolve_model to the id
+        # the launcher sends to the CLI/proxy; `auto` reads that model's registry railTier, as the hook does.
+        local guard_tmp
+        guard_tmp="$(mktemp)"
+        python3 "$SC_ROOT/tools/guard_text.py" "$shape" auto "$SC_MODEL" > "$guard_tmp" || {
+          rm -f "$guard_tmp" 2>/dev/null || :
+          sc_die 2 "could not assemble guards for kind '$shape' — refusing to dispatch unguarded"
+        }
+        _sc_append_part "$guard_tmp"
         rm -f "$guard_tmp" 2>/dev/null || :
-        sc_die 2 "could not assemble guards for kind '$shape' — refusing to dispatch unguarded"
-      }
-      _sc_append_part "$guard_tmp"
-      rm -f "$guard_tmp" 2>/dev/null || :
+      fi
       ;;
   esac
   if [ "$SC_DISCLOSURE" = "pointer" ]; then
@@ -2267,6 +2274,10 @@ sc_scrub_env() {
   # The resolved profile decides (tools/tool_profiles.py `gitInstructions`): a child with no Bash never commits or
   # opens a PR, so the client's commit-and-PR instructions (CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS) only cost it tokens.
   [ "${SC_GIT_INSTRUCTIONS:-}" = off ] && SC_SCRUB+=(CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1)
+  # A `none` reader gets its brief and its -C files only. The client's own loads are ones the tier does not name:
+  # auto-memory (a `# Memory` section in the system prompt and the memory index in the first turn) and every
+  # CLAUDE.md the config dir or the working tree holds.
+  [ "${SC_DISCLOSURE:-}" = none ] && SC_SCRUB+=(CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1)
   local ceiling="${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS:-}"
   [ -n "$ceiling" ] && SC_SCRUB+=(CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="$ceiling")
   # The parent-session tag: the scrub drops CLAUDE_CODE_SESSION_ID and a detached child outlives its

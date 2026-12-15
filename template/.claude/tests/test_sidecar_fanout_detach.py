@@ -523,7 +523,7 @@ _reap_driver(_driver_fg)
 case("...and WITHOUT -X the same kill DOES stop the job (the mechanism, not a coincidence)",
      lambda: _started and _stopped and not os.path.isfile(_record_fg + ".exit"))
 
-# ---- the foreground --detach call surfaces the dispatch-doctrine deny, never the detached child -----
+# ---- every launch meets the dispatch doctrine in the caller's own call, detached or not ------------
 import contextlib
 import io
 
@@ -536,26 +536,42 @@ with open(_DOCTRINE_JOBS, "w", encoding="utf-8") as _fh:
                 "promptFile": PROMPT}], _fh)
 
 
-def _detach_main(session, mark=False):
-    """(exit code, stdout, detach_driver calls) of an in-process `--detach` call under a fresh hook state."""
+class _Launched(Exception):
+    """Raised by the stubbed `run_jobs`: the call reached the point where seats start."""
+
+
+def _fanout_main(session, extra=("--detach",), mark=False, env=None, check=None):
+    """(exit code or "launched", stdout, detach_driver calls) of an in-process call under a fresh hook state.
+    `run_jobs` and `detach_driver` are stubbed, so nothing spends; `check` replaces the hook-side doctrine check."""
     state = tempfile.mkdtemp(prefix="sfanout_doctrine_state_")
     saved = {k: os.environ.get(k) for k in ("HARNESS_HOOK_STATE_DIR", "CLAUDE_CODE_SESSION_ID",
                                             "SIDECAR_DISPATCH_OWNER")}
     os.environ["HARNESS_HOOK_STATE_DIR"], os.environ["CLAUDE_CODE_SESSION_ID"] = state, session
     os.environ.pop("SIDECAR_DISPATCH_OWNER", None)
-    calls, real = [], sf.detach_driver
+    os.environ.update(env or {})
+    import _hook_state
+    import sidecar_dispatch_context as context
+    calls, real = [], (sf.detach_driver, sf.run_jobs, sf.split_enabled, context.fanout_doctrine_refusal)
+
+    def launch(*_a, **_k):
+        raise _Launched
+
     sf.detach_driver = lambda *a, **k: calls.append(a) or 0
+    sf.run_jobs, sf.split_enabled = launch, lambda _args: (False, "test")
+    context.fanout_doctrine_refusal = check or real[3]
     raw = io.BytesIO()
     out = io.TextIOWrapper(raw, encoding="utf-8", write_through=True)  # sidecar_fanout reconfigures its stdout
     try:
-        import _hook_state
         if mark:
             _hook_state.mark_skill_in_context(session, "orchestration")
             _hook_state.mark_ladder_slice(session, ["executor"])
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.TextIOWrapper(io.BytesIO(), encoding="utf-8")):
-            code = sf.main([_DOCTRINE_JOBS, "--detach", "--out-dir", os.path.join(TMP, "doctrine_out_" + session)])
+            try:
+                code = sf.main([_DOCTRINE_JOBS, *extra, "--out-dir", os.path.join(TMP, "doctrine_out_" + session)])
+            except _Launched:
+                code = "launched"
     finally:
-        sf.detach_driver = real
+        sf.detach_driver, sf.run_jobs, sf.split_enabled, context.fanout_doctrine_refusal = real
         for k, v in saved.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -564,14 +580,37 @@ def _detach_main(session, mark=False):
     return code, raw.getvalue().decode("utf-8"), calls
 
 
-_REFUSED = _detach_main("fgdoc001")
+def _crash(*_a, **_k):
+    raise RuntimeError("planted check fault")
+
+
+_REFUSED = _fanout_main("fgdoc001")
 case("a --detach call with the doctrine unmet refuses in the foreground and detaches nothing",
      lambda: _REFUSED[0] != 0 and not _REFUSED[2])
 case("...printing the deny with the slice for the job's tier on stdout",
      lambda: "Dispatch DENIED" in _REFUSED[1] and "## Role definitions" in _REFUSED[1])
-_ALLOWED = _detach_main("fgdoc002", mark=True)
+_ALLOWED = _fanout_main("fgdoc002", mark=True)
 case("a --detach call with the doctrine met detaches as before",
      lambda: _ALLOWED[0] == 0 and len(_ALLOWED[2]) == 1 and "DENIED" not in _ALLOWED[1])
+_ATTACHED = _fanout_main("fgdoc003", extra=())
+case("a call without --detach with the doctrine unmet refuses and starts no seat",
+     lambda: _ATTACHED[0] == 2 and "Dispatch DENIED" in _ATTACHED[1])
+_CAPPED = _fanout_main("fgdoc004", extra=("--max-parallel", "1"))
+case("...as does one with other scheduling flags",
+     lambda: _CAPPED[0] == 2 and "Dispatch DENIED" in _CAPPED[1])
+_ATTACHED_MET = _fanout_main("fgdoc005", extra=(), mark=True)
+case("a call without --detach with the doctrine met starts its seats",
+     lambda: _ATTACHED_MET[0] == "launched" and "DENIED" not in _ATTACHED_MET[1])
+for _name, _extra, _session in (("a --detach", ("--detach",), "fgdoc006"), ("an attached", (), "fgdoc007")):
+    _CRASHED = _fanout_main(_session, extra=_extra, mark=True, check=_crash)
+    case("%s call whose doctrine check crashes refuses, naming the fault, and starts nothing" % _name,
+         lambda got=_CRASHED: got[0] == 2 and not got[2] and "planted check fault" in got[1])
+_DRY = _fanout_main("fgdoc008", extra=("--dry-run",))
+case("a --dry-run call dispatches nothing, so the unmet doctrine does not refuse it",
+     lambda: _DRY[0] == 0 and "DENIED" not in _DRY[1])
+_OWNED = _fanout_main("fgdoc009", extra=(), env={"SIDECAR_DISPATCH_OWNER": "bench"})
+case("a launch its owner tracks has no session doctrine to meet",
+     lambda: _OWNED[0] == "launched")
 
 
 def main():

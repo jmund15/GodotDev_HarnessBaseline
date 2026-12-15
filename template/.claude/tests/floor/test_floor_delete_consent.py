@@ -37,6 +37,7 @@ def home(tmp_path, monkeypatch):
     (root / ".claude").mkdir(parents=True)
     for var in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(var, str(root))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     return root
 
 
@@ -76,7 +77,7 @@ def test_two_unheld_folders_pass_together_and_a_loss_among_them_denies(plant, un
 
 
 @pytest.mark.parametrize("where,rule", [
-    ("home", "Bash(rm *)"), ("home", "Bash(rm:*)"), ("home", "Bash"), ("home", "Bash(*)"),
+    ("home", "Bash(rm *)"), ("home", "Bash(rm:*)"), ("home", "Bash(rm*)"), ("home", "Bash(rm -rf *)"),
     ("project", "Bash(rm *)"), ("local", "Bash(rm *)"),
 ])
 @pytest.mark.parametrize("mode", CONSENT_MODES)
@@ -90,6 +91,81 @@ def test_an_allow_rule_for_rm_skips_the_runtime_check_so_the_floor_asks(plant, h
 @pytest.mark.parametrize("rule", ["Bash(git status *)", "Bash(rmdir *)", "PowerShell(Remove-Item *)", "Skill(commit)"])
 def test_a_rule_for_another_program_or_tool_leaves_the_runtime_check_in_place(plant, home, unheld, rule):
     _allow(home / ".claude", rule)
+    assert bash("rm -rf %s" % _posix(unheld), plant, permission_mode="auto").kind == "allow"
+
+
+# Each names another program or another call: the client's own matching approves none of them for `rm -rf <dir>`.
+UNRELATED = ["Bash(/tmp/*)", "Bash(git -C *)", "Bash(git --version:*)", "Bash(rm)", "Bash(rm -i *)", "Bash(find:*)",
+             "Bash(git * main)"]
+
+
+@pytest.mark.parametrize("rule", UNRELATED)
+def test_a_rule_that_does_not_name_the_call_leaves_the_runtime_check_in_place(plant, home, unheld, rule):
+    _allow(home / ".claude", rule)
+    got = bash("rm -rf %s" % _posix(unheld), plant, permission_mode="auto")
+    assert got.kind == "allow", got.reason
+
+
+@pytest.mark.parametrize("rule", ["Bash(/tmp/*)", "Bash(git -C *)", "Bash(git --version:*)", "Bash(git add:*)"])
+def test_an_unrelated_rule_leaves_a_force_push_to_the_runtime_check(plant, home, rule):
+    _allow(home / ".claude", rule)
+    got = bash(FORCE_PUSH, plant, permission_mode="auto")
+    assert got.kind == "allow", got.reason
+
+
+# The client drops these on entering auto mode; in Manual (`default`) they approve the call.
+@pytest.mark.parametrize("rule", ["Bash", "Bash(*)", "Bash(* --force *)", "Bash(time *)"])
+def test_a_broad_rule_covers_in_default_mode_and_not_in_auto(plant, home, rule):
+    _allow(home / ".claude", rule)
+    command = "time " + FORCE_PUSH
+    assert bash(command, plant, permission_mode="default").kind == "ask"
+    assert bash(command, plant, permission_mode="auto").kind == "allow"
+
+
+@pytest.mark.parametrize("prefix", ["time ", "command ", "FOO=1 "])
+def test_a_rule_matches_past_the_wrappers_and_assignments_the_client_strips(plant, home, prefix):
+    _allow(home / ".claude", "Bash(git push *)")
+    got = bash(prefix + FORCE_PUSH, plant, permission_mode="auto")
+    assert got.kind == "ask", got.reason
+
+
+def test_a_wildcard_rule_never_approves_find_delete_and_an_exact_one_does(plant, home, unheld):
+    command = "find %s -delete" % _posix(unheld)
+    _allow(home / ".claude", "Bash(find:*)", "Bash(find *)")
+    assert bash(command, plant, permission_mode="auto").kind == "allow"
+    _allow(home / ".claude", "Bash(%s)" % command)
+    assert bash(command, plant, permission_mode="auto").kind == "ask"
+
+
+def test_every_delete_in_the_call_must_be_covered_for_the_client_to_skip_its_check(plant, home, unheld, tmp_path):
+    other = tmp_path / "downloads" / "model"
+    write(other, "weights.gguf", "weights\n")
+    command = "rm -rf %s && find %s -delete" % (_posix(unheld), _posix(other))
+    _allow(home / ".claude", "Bash(rm *)")
+    assert bash(command, plant, permission_mode="auto").kind == "allow"
+
+
+@pytest.mark.parametrize("rule,call", [
+    ("PowerShell(Remove-Item *)", "ri -Recurse -Force %s"), ("PowerShell(rm *)", "Remove-Item -Recurse -Force %s"),
+    ("PowerShell(remove-item:*)", "REMOVE-ITEM -Recurse -Force %s"),
+])
+def test_a_powershell_rule_matches_an_alias_in_either_direction_and_any_case(plant, home, unheld, rule, call):
+    _allow(home / ".claude", rule)
+    got = bash(call % _posix(unheld), plant, tool="PowerShell", permission_mode="auto")
+    assert got.kind == "ask", got.reason
+
+
+def test_a_rule_only_in_the_config_dir_s_settings_is_seen(plant, home, unheld, tmp_path, monkeypatch):
+    other_login = tmp_path / "claude-secondary"
+    _allow(other_login, "Bash(rm *)")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(other_login))
+    assert bash("rm -rf %s" % _posix(unheld), plant, permission_mode="auto").kind == "ask"
+
+
+def test_the_default_login_s_rules_do_not_reach_a_session_with_its_own_config_dir(plant, home, unheld, tmp_path,
+                                                                                  monkeypatch):
+    _allow(home / ".claude", "Bash(rm *)")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-secondary"))
     assert bash("rm -rf %s" % _posix(unheld), plant, permission_mode="auto").kind == "allow"
 
 
@@ -159,14 +235,14 @@ def test_a_repository_outside_scratch_denies_in_auto_and_names_the_scratch_step(
     _loss_denies(plant, "rm -rf %s" % _posix(holder), ".claude/scratch")
 
 
-def test_a_repository_in_scratch_with_unpushed_commits_denies_in_auto_and_names_the_push(plant, home):
+def test_a_repository_in_scratch_with_unpushed_commits_denies_in_auto_and_names_the_save_step(plant, home):
     clone = plant / ".claude" / "scratch" / "work" / "clone"
     clone.mkdir(parents=True)
     git(clone, "init", "-q")
     write(clone, "a.txt")
     git(clone, "add", "-A")
     git(clone, "commit", "-qm", "unpushed")
-    _loss_denies(plant, "rm -rf .claude/scratch/work", "push")
+    _loss_denies(plant, "rm -rf .claude/scratch/work", "bundle")
 
 
 def test_a_folder_inside_the_project_repository_denies_in_auto(plant, home):
@@ -234,9 +310,28 @@ def test_a_rule_for_another_subcommand_or_tool_leaves_the_runtime_check_in_place
 
 
 def test_a_rule_naming_git_whole_or_with_an_option_skips_the_runtime_check(plant, home):
-    for rule in ("Bash(git *)", "Bash(git:*)", "Bash", "Bash(git -C * push *)"):
+    for rule in ("Bash(git *)", "Bash(git:*)", "Bash(git push*)"):
         _allow(home / ".claude", rule)
         assert bash(FORCE_PUSH, plant, permission_mode="auto").kind == "ask", rule
+    _allow(home / ".claude", "Bash(git -C * push *)")
+    command = "git -C %s push --force origin main" % _posix(plant)
+    assert bash(command, plant, permission_mode="auto").kind == "ask"
+
+
+@pytest.mark.parametrize("rule,kind", [("Bash(bash:*)", "ask"), ("Bash(git push *)", "allow")])
+def test_a_launched_git_call_is_matched_as_the_text_the_client_sees(plant, home, rule, kind):
+    _allow(home / ".claude", rule)
+    got = bash('bash -c "git push --force origin main"', plant, permission_mode="auto")
+    assert got.kind == kind, got.reason
+
+
+@pytest.mark.parametrize("rule", ["Bash(bash:*)", "Bash(rm *)"])
+def test_a_launched_delete_never_reaches_the_allow_rule_match(plant, home, unheld, rule):
+    """A delete inside a launcher body is unreadable to the floor, so it denies before any consent route: no allow
+    rule is matched against the body's own words, and no owner is told a rule approved it."""
+    _allow(home / ".claude", rule)
+    got = bash('bash -c "rm -rf %s"' % _posix(unheld), plant, permission_mode="auto")
+    assert got.denied and "permission rules" not in got.reason, got.reason
 
 
 @pytest.mark.parametrize("command,rule", UNREAD_GIT)

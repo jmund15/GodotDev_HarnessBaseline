@@ -5,10 +5,11 @@ per /codify pass.
 Usage:
     autolearn_outcomes.py record --date YYYY-MM-DD --session S --target T --signal G --recommended R
                                  --outcome applied|declined|recorded --reason TEXT [--fix KIND]
-                                 [--row LABEL] [--metric KEY] [--cap N] [--file PATH]
+                                 [--row LABEL] [--held-if TEXT] [--cap N] [--file PATH]
     autolearn_outcomes.py lookup --target T [--file PATH]
     autolearn_outcomes.py history --target T [--target T ...] [--file PATH]
     autolearn_outcomes.py unswept [--rows [--session S]] [--file PATH]
+    autolearn_outcomes.py held --digest PATH [--file PATH]
     autolearn_outcomes.py show ID [--file PATH]
     autolearn_outcomes.py swept [--through YYYY-MM-DD] [--file PATH]
 
@@ -17,7 +18,11 @@ Usage:
 outcome nearest its signal (date, outcome, session, shared words and paths, signal), best matches of any date or
 target, so the agent judges whether the slip is the same choice and sees a fix the owner already declined for it; a path
 is one shared item, weighed by how few rows name it. `--fix` names what a landing changed: text, reach,
-tool, hook, remove (a deletion or narrowing), or none. `metric` is the dashboard metric key the fix is meant to move.
+tool, hook, remove (a deletion or narrowing), or none. `--held-if` stores, as `held_if`, the observation in later
+sessions that would show the fix held.
+`held` prints the rows carrying `held_if` that sit nearest a session: the full JSON that `session_digest.py` wrote,
+each owner-prompt and friction row matched on its own, the best matches over all of them first. Rows of the digest's
+own session are left out: their fix has not had a later session to fail in.
 `lookup` prints, as JSON lines, the declined rows whose target equals T, so the re-proposal check
 is a deterministic read: a decline whose reason still holds is not proposed again.
 Every row has an id: eight hex digits of a digest of the whole row (`row_id`). A row is never edited, only
@@ -65,7 +70,7 @@ FIXES = ("text", "reach", "tool", "hook", "remove", "none")
 REQUIRED = ("date", "session", "target", "signal", "recommended", "outcome", "reason")
 RECORD_ACCEPTS = ("record --date YYYY-MM-DD --session S --target T --signal G --recommended R "
                   "--outcome applied|declined|recorded --reason TEXT [--fix text|reach|tool|hook|remove|none] "
-                  "[--row LABEL] [--metric KEY] [--cap N] [--file PATH]")
+                  "[--row LABEL] [--held-if TEXT] [--cap N] [--file PATH]")
 RECORD_EXAMPLE = ("python3 .claude/tools/autolearn_outcomes.py record --date 2026-10-29 --session navtools "
                   "--target .claude/skills/instruction_quality/reference/skills_and_commands.md "
                   "--signal 'a refusal printed no shape' --recommended 'state the accepts: and example: lines' "
@@ -111,8 +116,6 @@ def problems(row):
         out.append("outcome must be one of %s, got %r" % ("|".join(OUTCOMES), row["outcome"]))
     if row.get("fix") and row["fix"] not in FIXES:
         out.append("fix must be one of %s, got %r" % ("|".join(FIXES), row["fix"]))
-    if row.get("metric") and not re.fullmatch(r"[a-z0-9.-]+", row["metric"]):
-        out.append("metric must match [a-z0-9.-]+, got %r" % row["metric"])
     if row.get("date") and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", row["date"]):
         out.append("date must be YYYY-MM-DD, got %r" % row["date"])
     return out
@@ -136,22 +139,26 @@ def _items(row):
     return words | {"path " + p for p in _targets(row)}
 
 
-def nearest_rows(rows, row):
-    """The earlier rows sharing at least MIN_SHARED items with `row`, best first, at most REPEAT_SHOWN, each with the
-    items it shares. An item weighs its rarity across those rows, so a path that most rows name (`CLAUDE.core.md`) or a
-    word most signals use counts little. Any date, target and outcome qualify: a choice is recognized by its words, a
-    fix of it may have landed in another file, and a declined row is the owner's ruling on a fix for it."""
+def nearest_rows(rows, *queries):
+    """The rows sharing at least MIN_SHARED items with any of `queries`, best first, at most REPEAT_SHOWN, each with the
+    items it shares with the query it matches best. An item weighs its rarity across `rows`, so a path that most rows
+    name (`CLAUDE.core.md`) or a word most signals use counts little. Any date, target and outcome qualify: a choice is
+    recognized by its words, a fix of it may have landed in another file, and a declined row is the owner's ruling on a
+    fix for it."""
     earlier = list(rows)
     items = [_items(r) for r in earlier]
     seen = collections.Counter(i for group in items for i in group)
-    mine = _items(row)
-    scored = []
-    for r, group in zip(earlier, items):
-        shared = mine & group
-        if len(shared) >= MIN_SHARED:
-            scored.append((sum(math.log(1 + len(earlier) / seen[i]) for i in shared), r, sorted(shared)))
-    scored.sort(key=lambda t: -t[0])
-    return [(r, shared) for _, r, shared in scored[:REPEAT_SHOWN]]
+    best = {}
+    for query in queries:
+        mine = _items(query)
+        for n, group in enumerate(items):
+            shared = mine & group
+            if len(shared) >= MIN_SHARED:
+                score = sum(math.log(1 + len(earlier) / seen[i]) for i in shared)
+                if n not in best or score > best[n][0]:
+                    best[n] = (score, sorted(shared))
+    order = sorted(sorted(best), key=lambda n: -best[n][0])
+    return [(earlier[n], best[n][1]) for n in order[:REPEAT_SHOWN]]
 
 
 def repeat_lines(rows, row):
@@ -174,8 +181,8 @@ def cmd_record(args):
         row["row"] = args.row
     if args.fix:
         row["fix"] = args.fix
-    if args.metric:
-        row["metric"] = args.metric
+    if args.held_if.strip():
+        row["held_if"] = args.held_if.strip()
     bad = problems(row)
     if bad:
         print("autolearn_outcomes: row rejected, file unchanged: " + "; ".join(bad), file=sys.stderr)
@@ -241,6 +248,38 @@ def _unread(rows, path, session=None):
               and r.get("session") not in answered and session in (None, r.get("session"))):
             out.append(r)
     return out[::-1]
+
+
+def _session_queries(path):
+    """The digest's session id (its first 8 characters, '' when absent) and one query per owner-prompt and friction
+    row. A digest without those lists is refused, because an empty listing would read as nothing to check."""
+    with open(path, encoding="utf-8") as fh:
+        digest = json.load(fh)
+    if not isinstance(digest, dict) or not all(isinstance(digest.get(k), list) for k in ("user_messages", "friction")):
+        raise ValueError("no user_messages and friction lists (the full session digest JSON has both)")
+    texts = [str(r.get("content") or "") for r in digest["user_messages"]]
+    texts += ["%s %s" % (r.get("error") or "", r.get("response") or "") for r in digest["friction"]]
+    return str(digest.get("session_id") or "")[:8], [{"signal": t} for t in texts]
+
+
+def cmd_held(args):
+    try:
+        session, queries = _session_queries(args.digest)
+    except (OSError, ValueError) as exc:
+        print("autolearn_outcomes: could not read digest %s: %s" % (args.digest, exc), file=sys.stderr)
+        return 1
+    rows, bad = read_rows(args.file)
+    if bad:
+        print("autolearn_outcomes: %d unreadable row(s) in %s" % (bad, args.file), file=sys.stderr)
+    # A row of the digest's own session cannot show its fix failing in that session, so it is no input here.
+    held = [r for r in rows if r.get("held_if") and not (session and str(r.get("session") or "")[:8] == session)]
+    # Matched on the observation as well as the signal, and printed as written.
+    matchable = [dict(r, signal="%s %s" % (r.get("signal"), r["held_if"]), written=r) for r in held]
+    near = nearest_rows(matchable, *queries)
+    for r, _ in near:
+        print(listed(r["written"]))
+    print("autolearn_outcomes: listed %d of %d row(s) carrying held_if" % (len(near), len(held)), file=sys.stderr)
+    return 0
 
 
 def cmd_show(args):
@@ -330,14 +369,14 @@ def build_parser():
         description="Append one validated ledger row.",
         epilog="required: --date YYYY-MM-DD --session S --target T --signal G --recommended R "
                "--outcome applied|declined|recorded --reason TEXT\n"
-               "optional: --fix text|reach|tool|hook|remove|none, --row LABEL, --metric KEY, --cap N, --file PATH\n"
+               "optional: --fix text|reach|tool|hook|remove|none, --row LABEL, --held-if TEXT, --cap N, --file PATH\n"
                + cli_usage.refusal(RECORD_ACCEPTS, RECORD_EXAMPLE))
     rec.accepts, rec.example = RECORD_ACCEPTS, RECORD_EXAMPLE
     for k in REQUIRED:
         rec.add_argument("--" + k, default="")
     rec.add_argument("--row", default="")
     rec.add_argument("--fix", default="")
-    rec.add_argument("--metric", default="")
+    rec.add_argument("--held-if", default="")
     rec.add_argument("--cap", type=int, default=DEFAULT_CAP)
     rec.add_argument("--file", default=DEFAULT_FILE)
     rec.set_defaults(fn=cmd_record)
@@ -349,6 +388,10 @@ def build_parser():
     hist.add_argument("--target", action="append", required=True)
     hist.add_argument("--file", default=DEFAULT_FILE)
     hist.set_defaults(fn=cmd_history)
+    held = sub.add_parser("held")
+    held.add_argument("--digest", required=True, help="the full session digest JSON")
+    held.add_argument("--file", default=DEFAULT_FILE)
+    held.set_defaults(fn=cmd_held)
     show = sub.add_parser("show")
     show.add_argument("id")
     show.add_argument("--file", default=DEFAULT_FILE)

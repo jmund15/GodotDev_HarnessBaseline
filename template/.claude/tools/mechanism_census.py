@@ -46,7 +46,8 @@ Definitions:
   those under `.claude/tests/`. A file takes the `areas` row (`adaptation.json`, read through `adaptation.get`) whose
   prefix is longest among those that start its path; a file no row matches is `unassigned`. `size.areas[name].change`
   is the delta against the newest row of `census_readings.jsonl` (`--readings`), or null with no such row.
-- redesign population (`mostFixed`): tracked runtime harness files with a counted fix, including doctrine and the
+- redesign population (`mostFixed`): tracked runtime harness files with a counted fix since `FIX_SINCE`, or since
+  the file's last redesign (`--days` does not move it), including doctrine and the
   configuration it reads; project files, records, tests and scratch are excluded. `runtime_harness_path` owns the
   same scope for plan-review evidence. This does not change the historical code-only sampling or line totals.
 - reading: one row per census (`date`, `ref`, `head`, `windowDays`, `totals`, per-area `code` and `tests`).
@@ -101,7 +102,8 @@ CITE_RE = re.compile(r"\[[a-z][a-z0-9-]* [A-Z0-9][A-Za-z0-9]*\]")
 TRAILER_RE = re.compile(r"^(Redesigns|Plan):[ \t]*(\S+)[ \t]*$", re.M)
 TOP_SHARE = 0.05
 MIN_REPEAT_FIXES = 2  # counted fixes that make a file a repeat: the floor for listing it and for the edit notice
-DEFAULT_WINDOW_DAYS = 30  # the fix window the census, the edit notice and the lens briefs count over
+FIX_SINCE = "2026-09-21"  # counted fixes start here, never a rolling window; a file's redesign restarts its own
+DEFAULT_ACTIVITY_DAYS = 30  # `--days`: what ran lately (runs, denies, flaky rows, per-item fix rows)
 HARNESS_ROOTS = (".claude", "template/.claude")
 # The GitHub workflows are runtime, and the set is the tracked files under this directory, never a hand list:
 # a workflow added after the list was written (main_check_full) would otherwise lose its fixes.
@@ -438,9 +440,14 @@ def _exists_at(repo, rev, path):
     return git_run(["cat-file", "-e", "%s:./%s" % (rev, path)], cwd=repo).returncode == 0
 
 
+def _midnight(since):
+    """A bare `YYYY-MM-DD` as that day's start: git reads a bare date as that day at the current clock time."""
+    return since + " 00:00:00" if len(since) == 10 else since
+
+
 def _log_commits(repo, ref, since, paths=HISTORY_PATHS):
-    """Commits on `ref` since a git --since value touching `paths` (a harness root by default), newest first, merges excluded."""
-    raw = git(repo, "log", ref, "--no-merges", "--since=" + since, "--date=short",
+    """Commits on `ref` since a date touching `paths` (a harness root by default), newest first, merges excluded."""
+    raw = git(repo, "log", ref, "--no-merges", "--since=" + _midnight(since), "--date=short",
               "--format=%x1e%H%x09%ad%x1f%B%x1d", "--name-only", "--relative", "--", *paths)
     commits = []
     for block in raw.split("\x1e")[1:]:
@@ -454,7 +461,7 @@ def _log_commits(repo, ref, since, paths=HISTORY_PATHS):
 
 
 def counted_fixes(repo, ref, since, paths=HISTORY_PATHS):
-    """Counted fix commits per path since a git --since value, newest first, and each restarted path's redesign date.
+    """Counted fix commits per path since a date, newest first, and each restarted path's redesign date.
     `paths` narrows the log to the files asked about (a redesign commit changes the path it restarts, so it stays in view).
     Names are relative to `repo`, which may be a checkout root below the git root (the baseline's `template/`).
     Every fix commit counts. A redesign commit carrying `Redesigns: <path>`
@@ -487,16 +494,16 @@ def _tracked_harness_files(repo, ref):
             if runtime_harness_path(p)}
 
 
-def fix_history(repo, paths, ref, days, reading, date=None):
+def fix_history(repo, paths, ref, reading, date=None):
     """Counted fix history for runtime harness paths; unresolved paths never get a count."""
     scoped = tuple(p for p in paths if runtime_harness_path(p))  # also the only paths a git pathspec may carry here
-    fixes, redesigned = counted_fixes(repo, ref, "%d.days" % days, paths=scoped) if scoped else ({}, {})
+    fixes, redesigned = counted_fixes(repo, ref, FIX_SINCE, paths=scoped) if scoped else ({}, {})
     return _fix_history(repo, paths, ref, reading, date, _tracked_harness_files(repo, ref), fixes, redesigned)
 
 
 def _fix_history(repo, paths, ref, reading, date, tracked, fixes, redesigned):
-    """`count` covers the window; `listed` is unknown without a reading. The listing date starts the
-    separate `sinceListing` count, past the window, unless a newer redesign reset it."""
+    """`count` starts at `FIX_SINCE`; `listed` is unknown without a reading. The listing date starts the
+    separate `sinceListing` count, unless a newer redesign reset it."""
     listed = {r.get("path"): r for r in (reading or {}).get("mostFixed") or [] if isinstance(r, dict)}
     fallback = date or (reading or {}).get("date")
     since_cache = {}
@@ -521,10 +528,10 @@ def _fix_history(repo, paths, ref, reading, date, tracked, fixes, redesigned):
     return out
 
 
-def most_fixed(repo, ref, days, prior, today):
+def most_fixed(repo, ref, prior, today):
     """Top `ceil(TOP_SHARE x population)` of tracked runtime files with counted fixes; at least `MIN_REPEAT_FIXES`,
     ties at the cut included."""
-    fixes, redesigned = counted_fixes(repo, ref, "%d.days" % days)
+    fixes, redesigned = counted_fixes(repo, ref, FIX_SINCE)
     tracked = _tracked_harness_files(repo, ref)
     counts = {p: len(v) for p, v in fixes.items() if p in tracked}
     cut = math.ceil(TOP_SHARE * len(counts))
@@ -758,7 +765,7 @@ def build(args):
     prior = (load_readings(readings_path) or [None])[-1]
     size = size_block(repo, tree, area_rows(repo), prior)
     reading = reading_row(now, args, head, size)
-    reading["mostFixed"] = most_fixed(repo, args.ref, args.days, prior, now.strftime("%Y-%m-%d"))
+    reading["mostFixed"] = most_fixed(repo, args.ref, prior, now.strftime("%Y-%m-%d"))
 
     return {
         "generatedAt": now.strftime("%Y-%m-%dT%H:%M:%S+00:00"),
@@ -955,7 +962,7 @@ def commits_since(repo, rulings):
     `log --follow` per item cost seconds each on this history and a single timeout ended the census."""
     if not rulings:
         return {}
-    text = git(repo, "log", "--since=%s" % min(rulings.values()), "-M", "--name-status",
+    text = git(repo, "log", "--since=%s" % _midnight(min(rulings.values())), "-M", "--name-status",
                "--format=%x1e%h %cs %s", "--", ".claude")
     names = {item: {item} for item in rulings}
     found = {item: [] for item in rulings}
@@ -1142,7 +1149,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--repo", default=None, help="default: the harness root the cwd lies in")
     p.add_argument("--ref", default="main")
-    p.add_argument("--days", type=int, default=DEFAULT_WINDOW_DAYS)
+    p.add_argument("--days", type=int, default=DEFAULT_ACTIVITY_DAYS,
+                   help="the activity window; the redesign list counts from %s whatever this says" % FIX_SINCE)
     p.add_argument("--now", default=None)
     p.add_argument("--checkout", action="append")
     p.add_argument("--transcripts", action="append")

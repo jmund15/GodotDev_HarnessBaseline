@@ -49,9 +49,15 @@ SUBHOOKS = ("pattern_enforcer", "harness_edit_skill_reminder", "model_name_guard
 # Assembled, never spelled: pattern_enforcer denies any Write whose content carries it.
 EXPORT_NULL_VIOLATION = "[Export] public Node Thing = " + "null" + "!;"
 
+# The guard stays silent when its process scan outruns SCAN_TIMEOUT, and a loaded machine stretches the scan.
+# The case that decides on the advisory runs the dispatcher with a bound that load cannot reach.
+UNTIMED_SCAN = [
+    "-c", "import runpy, sys; sys.path.insert(0, sys.argv[1]); import running_script_edit_guard as guard; "
+    "guard.SCAN_TIMEOUT = 100; runpy.run_path(sys.argv[2], run_name='__main__')", HOOKS, DISPATCH]
 
-def run(payload, env):
-    r = subprocess.run([sys.executable, DISPATCH], input=json.dumps(payload),
+
+def run(payload, env, entry=(DISPATCH,)):
+    r = subprocess.run([sys.executable, *entry], input=json.dumps(payload),
                        capture_output=True, text=True, timeout=120, env=env,
                        encoding="utf-8", errors="replace")
     return r.returncode, (r.stdout or "").strip(), (r.stderr or "")
@@ -268,7 +274,7 @@ def main():
     # --- running_script_edit_guard: additionalContext advisory -------------
     script, proc = live_script_instance(tmp)
     try:
-        rc, out, err = run(edit(script, "echo hi", session="prerun01"), dict(env, COLUMNS="80"))
+        rc, out, err = run(edit(script, "echo hi", session="prerun01"), dict(env, COLUMNS="80"), UNTIMED_SCAN)
         decision, ctx = hook_output(out)
         cases.append(("running_script_edit_guard still advises through additionalContext",
                       rc == 0 and decision is None and os.path.basename(script) in ctx))

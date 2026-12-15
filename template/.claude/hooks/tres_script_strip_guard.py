@@ -439,6 +439,7 @@ def editor_boot_check():
              "Get-Process | Where-Object { $_.ProcessName -like 'Godot*' } | Select-Object -First 1 "
              "| ForEach-Object { $_.StartTime.ToFileTime() }"],
             capture_output=True, text=True, timeout=20, encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL,
         ).stdout.strip()
     except Exception:
         return 0

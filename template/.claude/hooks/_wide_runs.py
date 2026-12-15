@@ -34,11 +34,9 @@ payload `agent_type` is the gate kind's `agentType`, and a sidecar whose `CLAUDE
 when the table or the row is absent, never admitted on a copy of the name. Every other caller, an unknown
 type included, is refused.
 """
-import ast
 import glob as globmod
 import os
 import re
-import shlex
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -52,6 +50,7 @@ import gate_cadence  # noqa: E402
 from sidecar_argv import executable_index, shell_segments_with_comments  # noqa: E402
 from _checkout_root import nearest_checkout  # noqa: E402
 from _shell_walk import resolve_cd  # noqa: E402
+from _shell_lex import python_commands  # noqa: E402
 from _prompt_provenance import in_delegate  # noqa: E402
 
 CHDIRS = {"cd", "pushd", "set-location", "sl"}
@@ -272,39 +271,9 @@ def _in_printed_string(text):
 
 
 def _python_runs(text, cwd, root, rows, depth, reads=None):
-    """Inspect literal process-call arguments, not Python strings used as paths or output."""
-    try:
-        tree = ast.parse(text)
-    except SyntaxError:
-        return
-    processes = {'subprocess': {'run', 'Popen', 'call', 'check_call', 'check_output'},
-                 'os': {'system', 'popen'}}
-    modules, functions = {}, set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            modules.update((alias.asname or alias.name, alias.name) for alias in node.names
-                           if alias.name in processes)
-        elif isinstance(node, ast.ImportFrom) and node.module in processes:
-            functions.update(alias.asname or alias.name for alias in node.names
-                             if alias.name in processes[node.module])
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        call = node.func
-        direct = isinstance(call, ast.Name) and call.id in functions
-        qualified = (isinstance(call, ast.Attribute) and isinstance(call.value, ast.Name)
-                     and call.attr in processes.get(modules.get(call.value.id), set()))
-        if not (direct or qualified):
-            continue
-        arg = node.args[0] if node.args else next((key.value for key in node.keywords if key.arg == 'args'), None)
-        try:
-            value = ast.literal_eval(arg)
-        except (ValueError, TypeError, SyntaxError):
-            continue
-        if isinstance(value, (list, tuple)) and all(isinstance(word, str) for word in value):
-            value = shlex.join(value)
-        if isinstance(value, str):
-            yield from _command_runs(value, cwd, root, rows, depth + 1, reads)
+    """Inspect the commands the program launches (`_shell_lex.python_commands`), not its other strings."""
+    for command in python_commands(text):
+        yield from _command_runs(command, cwd, root, rows, depth + 1, reads)
 
 
 def _file_runs(path, cwd, root, rows, depth, reads=None):

@@ -275,7 +275,7 @@ def fix_history_section(subjects: list[tuple[str, str]], repo: Path, *, out: Pat
     for shape, path in dict.fromkeys(subjects):
         forms = fix_paths(path, shape)
         history = mechanism_census.fix_history(str(repo), sorted({f for fs in forms.values() for f in fs}),
-                                               ref="HEAD", days=mechanism_census.DEFAULT_WINDOW_DAYS, reading=reading) if forms else {}
+                                               ref="HEAD", reading=reading) if forms else {}
         rows, full = [], {}
         for raw, candidates in forms.items():
             hit = next((f for f in candidates if not history[f].get("unresolved")), None)
@@ -288,9 +288,9 @@ def fix_history_section(subjects: list[tuple[str, str]], repo: Path, *, out: Pat
         fixes_file = out / f"{prefix}_{subject_stem(path, stems)}_fixes.json"
         fixes_file.write_text(json.dumps(full, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
         lines += [f"> ## {path}", ">",
-                  f"> Counted fixes in the census window ({mechanism_census.DEFAULT_WINDOW_DAYS} days) for the runtime harness files this plan touches. "
+                  f"> Counted fixes since {mechanism_census.FIX_SINCE}, or since a file's last redesign, for the runtime harness files this plan touches. "
                   "Facts only: a count is a lead for judging a redesign against a patch, never the verdict.",
-                  "> `sinceListing` counts fixes since a listed file's listing date, past the window: `cited` of `fixes` "
+                  "> `sinceListing` counts fixes since a listed file's listing date: `cited` of `fixes` "
                   "carry a plan tag." if reading else
                   "> `listed` is null: no census reading is recorded, so which files the census lists is unknown.",
                   f"> Full history: `{fixes_file.resolve().as_posix()}`. Grep that file for the files you judge.", ">"]
@@ -506,16 +506,12 @@ def must_read_list(spec: str, what: str) -> list[str]:
 
 
 def line_count(entry: str) -> int:
-    """The Read-numbered line of a listed file's last line with content; 0 when the path does not exist, which its
-    seat reports as a `missing` gap. Trailing lines holding only whitespace and closing brackets carry nothing to
-    review, so a seat whose last read stops short of them has read the file."""
+    """The Read-numbered line of a listed file's last line with content (`review_result.content_end`); 0 when the
+    path does not exist, which its seat reports as a `missing` gap."""
     path = repo_path(entry)
     if not path.is_file():
         return 0
-    lines = path.read_bytes().split(b"\n")
-    while lines and not lines[-1].strip(b" \t\r])},;"):
-        lines.pop()
-    return len(lines)
+    return review_result.content_end(path.read_bytes().decode("utf-8", errors="replace").split("\n"))
 
 
 def must_read_entries(paths: list[str]) -> list[dict]:
@@ -795,13 +791,15 @@ def must_read_command(argv: list[str]) -> None:
     print(json.dumps(must_read_entries(must_read_list(a.list, "must-read"))))
 
 
-def acceptance_for(task: str | bool | None, session: str | None = None) -> tuple[str | None, str]:
-    """(resolved task id, its acceptance section): the explicit id, the session's record, or none when opted out."""
+def acceptance_for(task: str | bool | None, session: str | None = None,
+                   out_dir: str | None = None) -> tuple[str | None, str]:
+    """(resolved task id, its brief block): the explicit id, the session's record, or none when opted out.
+    `out_dir` is the run directory the record's owner-turn pages are written into."""
     task_id = task_record.task_for(task, session=session)
     if not task_id:
         return None, ""
     try:
-        return task_id, task_record.acceptance_text(task_id)
+        return task_id, task_record.acceptance_text(task_id, out_dir=out_dir)
     except task_record.RecordMissing as exc:
         raise ArgumentRefused(f"--task: {exc}")
 
@@ -1428,7 +1426,7 @@ def prepare_command(argv: list[str]) -> None:
     out.mkdir(parents=True, exist_ok=True)
     prefix = spec.get("prefix") or spec["mode"]
     try:
-        task_id, acceptance = acceptance_for(spec.get("task"), session=spec.get("session"))
+        task_id, acceptance = acceptance_for(spec.get("task"), session=spec.get("session"), out_dir=out)
     except ArgumentRefused as exc:
         sys.exit(f"prepare: {exc}")
 
@@ -1639,7 +1637,7 @@ def overage_refusal(route, refused):
 def build_briefs(a: BriefParams) -> list[dict]:
     """Write the selected seats' brief files and `jobs_<prefix>.json` once `record_problems` accepts the rows;
     returns the job rows."""
-    task_id, acceptance = acceptance_for(a.task)
+    task_id, acceptance = acceptance_for(a.task, out_dir=a.out)
     rigor = finding_bar.run_rigor(task_id, REPO) if a.target == "sidecar" else None
     bar = finding_bar.bar_contract(rigor) + "\n" if rigor else ""
 

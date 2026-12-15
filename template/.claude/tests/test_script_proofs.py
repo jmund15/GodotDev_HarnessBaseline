@@ -48,13 +48,13 @@ def plant(tmp_path, files, adaptation=None):
     return tests
 
 
-def run_pytest(tests, *args, env=None):
-    """pytest over the planted folder in a child. `env` overrides the child's environment; a None value removes it."""
+def run_pytest(tests, *args, env=None, targets=None):
+    """pytest over the planted folder in a child (or over `targets`). `env` overrides the child's environment; a None value removes it."""
     env = {k: v for k, v in {**os.environ, **(env or {})}.items()
            if v is not None and k not in ("HARNESS_PROOF_TIMEOUT_S", "PYTEST_ADDOPTS")}
     env["PYTHONPATH"] = os.pathsep.join([str(CLAUDE / "scripts"), str(CLAUDE / "tools"), str(CLAUDE / "hooks")])
     done = subprocess.run([sys.executable, "-m", "pytest", "-v", "-rs", "-p", "no:cacheprovider", *args,
-                           "--rootdir", str(tests), str(tests)],
+                           "--rootdir", str(tests), *(targets or [str(tests)])],
                           capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(tests), env=env,
                           timeout=240)
     return done.returncode, done.stdout + done.stderr
@@ -183,6 +183,38 @@ def test_a_main_that_hands_its_file_to_pytest_runs_its_cases_once(tmp_path):
     tests = plant(tmp_path, {"test_handoff.py": handoff})
     code, out = run_pytest(tests, "-p", "no:xdist")
     assert code == 0 and "test_handoff.py::proof PASSED" in out, out
+
+
+def test_a_k_naming_a_case_of_a_bridged_proof_is_refused_with_the_form_that_runs_it(tmp_path):
+    """pytest sees a bridged proof as one `proof` item, so `-k <case>` dropped it and a run with nothing else collected
+    exited 5 with no reason. The refusal exits 4 and names `HARNESS_CASES_ONLY`, the one filter that runs a case alone."""
+    tests = plant(tmp_path, {"test_ok.py": SCRIPT_OK})
+    code, out = run_pytest(tests, "-p", "no:xdist", "-k", "case_ok")
+    assert code == pytest.ExitCode.USAGE_ERROR and "HARNESS_CASES_ONLY=" in out and "test_ok.py" in out, out
+
+
+def test_a_case_selector_on_a_bridged_proof_is_refused_with_the_form_that_runs_it(tmp_path):
+    tests = plant(tmp_path, {"test_ok.py": SCRIPT_OK})
+    code, out = run_pytest(tests, "-p", "no:xdist", targets=["test_ok.py::case_ok"])
+    assert code == pytest.ExitCode.USAGE_ERROR and "HARNESS_CASES_ONLY=case_ok" in out, out
+
+
+def test_a_k_naming_the_proof_by_its_file_still_runs_it(tmp_path):
+    tests = plant(tmp_path, {"test_ok.py": SCRIPT_OK})
+    code, out = run_pytest(tests, "-p", "no:xdist", "-k", "test_ok")
+    assert code == 0 and "test_ok.py::proof PASSED" in out, out
+
+
+def test_a_k_selecting_a_pytest_case_beside_a_bridged_proof_runs_that_case(tmp_path):
+    tests = plant(tmp_path, {"test_native.py": "def test_a():\n    pass\n", "test_ok.py": SCRIPT_OK})
+    code, out = run_pytest(tests, "-p", "no:xdist", "-k", "test_a")
+    assert code == 0 and "test_native.py::test_a PASSED" in out and "test_ok.py::proof" not in out, out
+
+
+def test_a_k_matching_no_case_of_a_pytest_file_keeps_pytests_no_tests_exit(tmp_path):
+    tests = plant(tmp_path, {"test_native.py": "def test_a():\n    pass\n"})
+    code, out = run_pytest(tests, "-p", "no:xdist", "-k", "nothing_matches")
+    assert code == pytest.ExitCode.NO_TESTS_COLLECTED and "HARNESS_CASES_ONLY" not in out, out
 
 
 @pytest.mark.parametrize("name,text", [
@@ -456,6 +488,51 @@ def test_the_serial_pass_runs_only_the_serial_proofs_alone(tmp_path):
     none = plant(tmp_path / "none", {"test_ok.py": SCRIPT_OK})
     code, out = run_pytest(none, "-p", "no:xdist", "--harness-serial")
     assert code == 0 and "PASSED" not in out, out
+
+
+def targets_file(tmp_path, *names):
+    path = tmp_path / "targets.txt"
+    path.write_text("".join(name + "\n" for name in names), encoding="utf-8", newline="\n")
+    return "--harness-targets=%s" % path
+
+
+UNNAMED = "raise RuntimeError('a file the targets do not name was imported')\n\n\ndef test_x():\n    pass\n"
+
+
+@pytest.mark.parametrize("lanes", [("-p", "no:xdist"), ("-n", "2")], ids=["one-process", "xdist"])
+def test_a_targets_file_runs_the_proofs_it_names_and_opens_no_other(tmp_path, lanes):
+    """The main check's range pass: the folder once, the selection in a file. An unnamed module is never imported, so
+    it can neither cost nor redden the pass, and a named row in a subfolder keeps that folder's conftest."""
+    tests = plant(tmp_path, {"test_script.py": SCRIPT_OK, "test_native.py": "def test_a():\n    pass\n",
+                             "test_unnamed.py": UNNAMED, "test_unnamed_script.py": SCRIPT_BAD})
+    for folder, name, text in (
+            ("floor", "conftest.py", "import pytest\n\n\n@pytest.fixture\ndef row():\n    return 1\n"),
+            ("floor", "test_floor_row.py", "def test_row(row):\n    assert row == 1\n"),
+            ("floor", "test_floor_unnamed.py", UNNAMED),
+            ("fixtures", "test_planted.py", UNNAMED)):
+        (tests / folder).mkdir(exist_ok=True)
+        (tests / folder / name).write_text(text, encoding="utf-8", newline="\n")
+    named = targets_file(tmp_path, "test_script.py", "test_native.py", "floor/test_floor_row.py")
+    code, out = run_pytest(tests, *lanes, named)
+    assert code == 0 and "3 passed" in out and "unnamed" not in out, out
+
+
+def test_a_targets_file_holds_for_the_serial_pass(tmp_path):
+    tests = plant(tmp_path, {"test_alone.py": SCRIPT_OK, "test_other_alone.py": SCRIPT_BAD},
+                  {"proof_serial": {"test_alone.py": "exclusive", "test_other_alone.py": "exclusive"}})
+    code, out = run_pytest(tests, "-p", "no:xdist", "--harness-serial", targets_file(tmp_path, "test_alone.py"))
+    assert code == 0 and "test_alone.py::proof PASSED" in out and "test_other_alone" not in out, out
+
+
+@pytest.mark.parametrize("name", ["test_gone.py", "../outside/test_out.py"], ids=["missing", "outside-the-folder"])
+def test_a_target_the_folder_cannot_collect_refuses_the_run(tmp_path, name):
+    """A named proof that would be dropped without a word is lost coverage, so the run has no verdict."""
+    tests = plant(tmp_path, {"test_ok.py": SCRIPT_OK})
+    outside = tests.parent / "outside"
+    outside.mkdir()
+    (outside / "test_out.py").write_text(SCRIPT_OK, encoding="utf-8", newline="\n")
+    code, out = run_pytest(tests, "-p", "no:xdist", targets_file(tmp_path, "test_ok.py", name))
+    assert code == pytest.ExitCode.USAGE_ERROR and os.path.basename(name) in out, out
 
 
 def test_every_proof_the_runner_discovers_is_collected():

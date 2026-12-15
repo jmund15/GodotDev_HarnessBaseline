@@ -112,7 +112,7 @@ def main(argv):
         return refuse(f"the build command `{cmd[0]}` did not start ({problem}).")
     try:
         run = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=root,
-                             env=child_env())
+                             env=child_env(), stdin=subprocess.DEVNULL)
     except OSError as exc:
         return refuse(f"the build command `{cmd[0]}` did not start ({exc}).")
     seconds = time.monotonic() - started

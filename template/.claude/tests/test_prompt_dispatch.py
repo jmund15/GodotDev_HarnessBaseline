@@ -44,6 +44,7 @@ EXPECTED_CHAIN = (
     ("prompt_git_state_delta", 15),
     ("shell_census", 25),
     ("sidecar_watch_rearm", 5),
+    ("task_goal_prompt", 10),
     ("budget_posture", 15),
     ("overnight_ask_guard", 5),
     ("skill_load_marker", 5),
@@ -90,16 +91,24 @@ STUBS = {
                   "def main():\n    print('na\\u00efve \\u2014 \\u201cquoted\\u201d \\u540d\\u524d')\n"),
     "pd_stderr": "import sys\ndef main():\n    print('warn-xyz', file=sys.stderr)\n",
     "pd_baseexc": "def main():\n    print('ki-partial')\n    raise KeyboardInterrupt()\n",
-    "pd_late_swallow": ("import time\ndef main():\n    print('late-partial')\n    time.sleep(2.0)\n"
-                        "    raise ValueError('late-boom')\n"),
-    "pd_sleepy": "import time\ndef main():\n    time.sleep(3.0)\n    print('sleepy-out')\n",
-    "pd_over": "import time\ndef main():\n    time.sleep(2.0)\n    print('over-out')\n",
+    # The budget cases order members by the PD_WAIT_FOR marker, not by sleeps raced against budgets.
+    "pd_late_swallow": ("import os, time\ndef main():\n    print('late-partial')\n    time.sleep(0.5)\n"
+                        "    open(os.environ['PD_WAIT_FOR'], 'w').close()\n    raise ValueError('late-boom')\n"),
+    "pd_over": ("import os, time\ndef main():\n    time.sleep(0.2)\n    print('over-out')\n"
+                "    open(os.environ['PD_WAIT_FOR'], 'w').close()\n"),
+    "pd_wait": ("import os, time\ndef main():\n    while not os.path.exists(os.environ['PD_WAIT_FOR']):\n"
+                "        time.sleep(0.01)\n    time.sleep(0.2)\n    print('waited-out')\n"),
+    "pd_hang": "import time\ndef main():\n    time.sleep(3600)\n",
     "pd_json_nocontext": ("import json\ndef main():\n    print(json.dumps({'hookSpecificOutput': "
                           "{'hookEventName': 'UserPromptSubmit'}, 'other': 1}))\n"),
     "pd_argv": "import os, sys\ndef main():\n    print(len(sys.argv), os.path.basename(sys.argv[0]))\n",
 }
 
 CTX = {}
+
+# The budget and process bound of every case that is not about a budget: a loaded machine can take any short bound, so
+# only a hang reaches this one. A case about a budget sets its own small one.
+HANG_S = 600
 
 STUBS_JSON_NOCONTEXT = '{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit"}, "other": 1}\n'
 
@@ -113,6 +122,7 @@ pd._optional_hooks.present = lambda name: _real_present(name) or os.path.isfile(
 pd.CHAIN = tuple((n, b) for n, b in json.loads(os.environ["PD_TEST_CHAIN"]))
 if os.environ.get("PD_TEST_SWALLOW"):
     pd._SWALLOWS = frozenset(json.loads(os.environ["PD_TEST_SWALLOW"]))
+pd._TIMING_WRITE_BUDGET = float(os.environ["PD_TEST_HANG_S"])
 pd.main()
 """
 
@@ -125,6 +135,7 @@ def load_dispatcher():
     spec = importlib.util.spec_from_file_location("prompt_dispatch", DISPATCH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module._TIMING_WRITE_BUDGET = HANG_S  # the cases read the record each dispatch writes
     return module
 
 
@@ -218,22 +229,25 @@ def machine_env(state, project, tmp, timing):
 
 def run_dispatcher(env, payload, cwd):
     result = subprocess.run([sys.executable, DISPATCH], input=payload.encode("utf-8"), capture_output=True,
-                            env=env, cwd=cwd, timeout=120)
+                            env=env, cwd=cwd, timeout=HANG_S)
     return (result.returncode, result.stdout.decode("utf-8", "replace"),
             result.stderr.decode("utf-8", "replace"))
 
 
-def run_runner(env, chain, payload, extra_env=None, cwd=None, timeout=60):
-    """main() over a stub chain in a real process: the runner patches CHAIN, then calls main()."""
+def run_runner(env, chain, payload, extra_env=None, cwd=None):
+    """main() over a given chain in a real process: the runner patches CHAIN, then calls main()."""
     full = dict(env, PD_TEST_DISPATCH=DISPATCH, PD_TEST_STUBS=CTX["stubs"], PD_TEST_CHAIN=json.dumps(chain),
-                **(extra_env or {}))
+                PD_TEST_HANG_S=str(HANG_S), **(extra_env or {}))
     for key in ("PYTHONIOENCODING", "PYTHONUTF8"):
         full.pop(key, None)
-    started = time.monotonic()
     result = subprocess.run([sys.executable, CTX["runner"]], input=payload.encode("utf-8"),
-                            capture_output=True, env=full, cwd=cwd, timeout=timeout)
-    elapsed = time.monotonic() - started
-    return (result.returncode, result.stdout, result.stderr.decode("utf-8", "replace"), elapsed)
+                            capture_output=True, env=full, cwd=cwd, timeout=HANG_S)
+    return (result.returncode, result.stdout, result.stderr.decode("utf-8", "replace"))
+
+
+def patient(chain):
+    """`chain`'s members, each with the hang bound for a budget."""
+    return tuple((name, HANG_S) for name, _budget in chain)
 
 
 def init_git_repo(path):
@@ -291,7 +305,7 @@ def main():
         stdout_errors = getattr(sys.stdout, "errors", None)
         with planted_machine(state, project, tmp, plain, timing):
             code, out, err = pd.dispatch(payload_for("exec-s1", "I think we should rename this", cwd=plain),
-                                         timing_path=timing)
+                                         chain=patient(pd.CHAIN), timing_path=timing)
         records = read_records(timing)
         member_names = [name for name, _budget in pd.CHAIN if pd._optional_hooks.present(name)]
         case("case 1: the real chain exits 0", code == 0)
@@ -308,43 +322,48 @@ def main():
         env = machine_env(state, project, tmp, timing)
         controls = {}
 
-        def last_ok():
-            record = (read_records(timing) or [None])[-1]
-            return record is not None and all(s == "ok" for s in statuses(record).values())
+        # Real members in a real process, each with the hang bound for a budget: a control decides what its own member
+        # does, never how fast this machine ran it or a sibling.
+        def run_real(payload, cwd):
+            return run_runner(env, patient(pd.CHAIN), payload, cwd=cwd)[1].decode("utf-8", "replace")
 
-        _, out, _ = run_dispatcher(env, payload_for("pml00001", "Debug why the freeze effect is not working on critters"),
+        def ran_ok(name):
+            return statuses((read_records(timing) or [None])[-1]).get(name) == "ok"
+
+        out = run_real(payload_for("pml00001", "Debug why the freeze effect is not working on critters"),
                                    plain)
-        controls["prompt_memory_loader"] = "auto-memory" in out and last_ok()
+        controls["prompt_memory_loader"] = "auto-memory" in out and ran_ok("prompt_memory_loader")
 
         write_capture(tmp, "bpc00001", 40.0)
-        _, out, _ = run_dispatcher(env, payload_for("bpc00001", "next slice"), plain)
+        out = run_real(payload_for("bpc00001", "next slice"), plain)
         case("case 2: spendable telemetry speaks at the first prompt, before any dispatch",
-             "[budget-posture]" in out and last_ok())
+             "[budget-posture]" in out and ran_ok("budget_posture"))
         write_capture(tmp, "bpc00002", 100.0)
-        _, out, _ = run_dispatcher(env, payload_for("bpc00002", "next slice"), plain)
-        controls["budget_posture"] = "[budget-posture]" in out and "Exhausted" in out and last_ok()
+        out = run_real(payload_for("bpc00002", "next slice"), plain)
+        controls["budget_posture"] = "[budget-posture]" in out and "Exhausted" in out and ran_ok("budget_posture")
 
         night = os.path.join(root, "night")
         marker = os.path.join(night, ".claude", "scratch", "overnight", "active-ovn00001.json")
         write_file(marker, json.dumps({"session_id": "ovn00001", "goal": "finish", "armed_at": time.time()}))
-        _, out, _ = run_dispatcher(env, payload_for("ovn00001", "/overnight off", cwd=night), plain)
+        out = run_real(payload_for("ovn00001", "/overnight off", cwd=night), plain)
         controls["overnight_ask_guard"] = ("[overnight]" in out and not os.path.exists(marker)
-                                           and last_ok())
+                                           and ran_ok("overnight_ask_guard"))
 
         repo = os.path.join(root, "repo")
         init_git_repo(repo)
-        _, prime_out, _ = run_dispatcher(env, payload_for("gsd00001", "next slice"), repo)
+        prime_out = run_real(payload_for("gsd00001", "next slice"), repo)
         write_file(os.path.join(repo, "new.txt"), "planted change")
-        _, own_edit_out, _ = run_dispatcher(env, payload_for("gsd00001", "next slice"), repo)
+        own_edit_out = run_real(payload_for("gsd00001", "next slice"), repo)
         subprocess.run(["git", "-C", repo, "add", "new.txt"], check=True, capture_output=True)
-        _, delta_out, _ = run_dispatcher(env, payload_for("gsd00001", "next slice"), repo)
-        _, quiet_out, _ = run_dispatcher(env, payload_for("gsd00001", "next slice"), repo)
+        delta_out = run_real(payload_for("gsd00001", "next slice"), repo)
+        quiet_out = run_real(payload_for("gsd00001", "next slice"), repo)
         # the session's own untracked edit is silent; the index moving is the change that speaks
         controls["prompt_git_state_delta"] = ("git-state-delta" not in prime_out
                                               and "git-state-delta" not in own_edit_out
                                               and "git-state-delta" in delta_out
                                               and "staged=1" in delta_out
-                                              and "git-state-delta" not in quiet_out and last_ok())
+                                              and "git-state-delta" not in quiet_out
+                                              and ran_ok("prompt_git_state_delta"))
 
         watch_record = os.path.join(root, "watch.record.json")
         write_file(watch_record + ".pid", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) +
@@ -352,40 +371,52 @@ def main():
         write_file(os.path.join(state, "wat00001.json"), json.dumps({"dispatch_table_pending": [
             {"kind": "sidecar", "id": watch_record, "record": watch_record,
              "jobs": [{"label": "watch"}], "launched_at": time.time()}]}))
-        _, watch_out, _ = run_dispatcher(env, payload_for(
+        watch_out = run_real(payload_for(
             "wat00001", "<task-notification><status>killed</status></task-notification>"), plain)
         controls["sidecar_watch_rearm"] = ("python3 .claude/tools/watch_records.py" in watch_out
-                                             and watch_record in watch_out and last_ok())
+                                             and watch_record in watch_out and ran_ok("sidecar_watch_rearm"))
+
+        # a session driving a task record gets its goal at every prompt, a wake included
+        tool = os.path.join(os.path.dirname(DISPATCH), "..", "tools", "task_record.py")
+        goal_env = dict(env, CLAUDE_CODE_SESSION_ID="tgp00001")
+        for argv in (["open", "tgp-goal", "--session", "tgp00001", "--title", "goal control"],
+                     ["add", "tgp-goal", "requirement", "Goal control requirement"]):
+            subprocess.run([sys.executable, tool, *argv], env=goal_env, cwd=plain, check=True, capture_output=True)
+        goal_out = run_real(payload_for(
+            "tgp00001", "<task-notification><status>completed</status></task-notification>"), plain)
+        controls["task_goal_prompt"] = "Goal control requirement" in goal_out and ran_ok("task_goal_prompt")
 
         # a typed /orchestration is a load: the member names the role ladder, as a Skill call does
-        _, load_out, _ = run_dispatcher(env, payload_for("skl00001", "/orchestration go"), plain)
-        controls["skill_load_marker"] = "[role ladder" in load_out and last_ok()
+        load_out = run_real(payload_for("skl00001", "/orchestration go"), plain)
+        controls["skill_load_marker"] = "[role ladder" in load_out and ran_ok("skill_load_marker")
 
         for name, _budget in pd.CHAIN:
             if not pd._optional_hooks.present(name):
                 continue
             if name in KNOWN_SILENT:
                 case("case 2: %s is KNOWN_SILENT (%s)" % (name, KNOWN_SILENT[name][:60]),
-                     name not in controls and last_ok())
+                     name not in controls and ran_ok(name))
             else:
                 case("case 2: %s emits under its positive control" % name, controls.get(name) is True)
 
         # ---- 3. normalizer -------------------------------------------------------------------
         with env_set(HARNESS_PROMPT_DISPATCH_TIMING=None):
             code, out, err = pd.dispatch(payload_for("norm0001"), chain=(
-                ("pd_text", 5), ("pd_json", 5), ("pd_empty", 5), ("pd_noctx", 5), ("pd_silent", 5)),
+                ("pd_text", HANG_S), ("pd_json", HANG_S), ("pd_empty", HANG_S),
+                ("pd_noctx", HANG_S), ("pd_silent", HANG_S)),
                 timing_path=os.path.join(root, "norm.jsonl"))
             case("case 3: plain text and a reaper-style JSON context join with a blank line, never JSON",
                  code == 0 and out == "plain text line\n\nreaper ctx")
             code, out, err = pd.dispatch(payload_for("norm0002"), chain=(
-                ("pd_empty", 5), ("pd_noctx", 5), ("pd_silent", 5)),
+                ("pd_empty", HANG_S), ("pd_noctx", HANG_S), ("pd_silent", HANG_S)),
                 timing_path=os.path.join(root, "norm.jsonl"))
             case("case 3: a silent chain prints {}", code == 0 and out == "{}")
 
         # ---- 4. fault isolation --------------------------------------------------------------
         fault_timing = os.path.join(root, "fault.jsonl")
-        fault_chain = (("pd_import_fault", 5), ("pd_main_fault", 5), ("pd_exit2", 5), ("pd_exit0", 5),
-                       ("pd_exit_none", 5), ("pd_good", 5))
+        fault_chain = (("pd_import_fault", HANG_S), ("pd_main_fault", HANG_S),
+                       ("pd_exit2", HANG_S), ("pd_exit0", HANG_S),
+                       ("pd_exit_none", HANG_S), ("pd_good", HANG_S))
         code, out, err = pd.dispatch(payload_for("flt00001"), chain=fault_chain, timing_path=fault_timing)
         record = (read_records(fault_timing) or [None])[-1]
         case("case 4: exit code 0 and every healthy member's output is intact",
@@ -401,7 +432,7 @@ def main():
         saved_swallow = getattr(pd, "_SWALLOWS", None)
         pd._SWALLOWS = frozenset({"pd_swallow"})
         try:
-            code, out, err = pd.dispatch(payload_for("flt00002"), chain=(("pd_swallow", 5), ("pd_good", 5)),
+            code, out, err = pd.dispatch(payload_for("flt00002"), chain=(("pd_swallow", HANG_S), ("pd_good", HANG_S)),
                                          timing_path=fault_timing)
         finally:
             if saved_swallow is not None:
@@ -414,59 +445,51 @@ def main():
              (sys.stdin, sys.stdout, sys.stderr, list(sys.argv)) == real_streams)
 
         # ---- 5. budget and hard exit ---------------------------------------------------------
-        # The laggard sleeps far past any run this battery produces; the case decides main() ends while
-        # it still runs. A dispatcher that joined the laggard would need its 120 s sleep, so the 30 s
-        # hang bound only catches that wait (a loaded battery measured 1.22 s here), never machine pace.
+        # The laggard sleeps far past any run this battery produces and writes a marker when it wakes, so the marker
+        # decides it: a dispatcher that joined the laggard returns only after the marker exists.
         slow_timing = os.path.join(root, "slow.jsonl")
         marker = os.path.join(root, "late.marker")
         env5 = machine_env(state, project, tmp, slow_timing)
-        held = False
-        try:
-            code, out, err, _elapsed = run_runner(env5, [("pd_slow", 1), ("pd_fast", 5)],
-                                                  payload_for("slw00001"),
-                                                  extra_env={"PD_MARKER": marker, "PD_SLOW_SLEEP": "120"},
-                                                  cwd=plain, timeout=30)
-        except subprocess.TimeoutExpired:
-            code, out, err, held = None, b"", "", True
+        code, out, err = run_runner(env5, [("pd_slow", 1), ("pd_fast", HANG_S)], payload_for("slw00001"),
+                                    extra_env={"PD_MARKER": marker, "PD_SLOW_SLEEP": "240"}, cwd=plain)
         record = (read_records(slow_timing) or [None])[-1]
-        case("case 5: main() returns while the laggard still runs, never held by it", not held and code == 0)
+        case("case 5: main() returns while the laggard still runs, so it never writes its late marker",
+             code == 0 and not os.path.exists(marker))
         case("case 5: the healthy member is delivered and the abandoned member's output is not",
-             not held and out.decode("utf-8", "replace") == "fast-output")
+             out.decode("utf-8", "replace") == "fast-output")
         case("case 5: the laggard is named on stderr and recorded as timeout",
-             not held and "pd_slow" in err and "timeout" in err and statuses(record).get("pd_slow") == "timeout"
+             "pd_slow" in err and "timeout" in err and statuses(record).get("pd_slow") == "timeout"
              and statuses(record).get("pd_fast") == "ok")
-        case("case 5: the abandoned member never runs to completion (no late marker)",
-             not os.path.exists(marker))
-        code, out, err, elapsed = run_runner(env5, [("pd_slow", 5), ("pd_fast", 5)], payload_for("slw00002"),
-                                             extra_env={"PD_MARKER": marker, "PD_SLOW_SLEEP": "0.1"}, cwd=plain)
+        code, out, err = run_runner(env5, [("pd_slow", HANG_S), ("pd_fast", HANG_S)], payload_for("slw00002"),
+                                    extra_env={"PD_MARKER": marker, "PD_SLOW_SLEEP": "0.1"}, cwd=plain)
         case("case 5: control: a member finishing inside its budget delivers and writes its marker",
              out.decode("utf-8", "replace") == "slow-partial\n\nfast-output" and os.path.exists(marker))
 
         # ---- 6. no cross-talk ----------------------------------------------------------------
         errors_before = getattr(sys.stdout, "errors", None)
-        code, out, err = pd.dispatch(payload_for("xt000001"), chain=(("pd_a", 10), ("pd_b", 10)),
+        code, out, err = pd.dispatch(payload_for("xt000001"), chain=(("pd_a", HANG_S), ("pd_b", HANG_S)),
                                      timing_path=os.path.join(root, "xt.jsonl"))
         lines = out.split("\n")
         case("case 6: two concurrent large outputs do not interleave and each read its own stdin",
              len(lines) == 601 and lines[:300] == ["A-%d-xt000001" % i for i in range(300)] and lines[300] == ""
              and lines[301:] == ["B-%d-xt000001" % i for i in range(300)])
-        code, out, err = pd.dispatch(payload_for("xt000002"), chain=(("pd_stderr", 5), ("pd_argv", 5)),
+        code, out, err = pd.dispatch(payload_for("xt000002"), chain=(("pd_stderr", HANG_S), ("pd_argv", HANG_S)),
                                      timing_path=os.path.join(root, "xt.jsonl"))
         case("case 6: a member's stderr lands in the returned stderr, never stdout",
              "warn-xyz" in err and "warn-xyz" not in out)
         case("case 6: sys.argv is [dispatcher path] for members", out == "1 prompt_dispatch.py")
-        code, out, err = pd.dispatch(payload_for("xt000003"), chain=(("pd_reconf", 5),),
+        code, out, err = pd.dispatch(payload_for("xt000003"), chain=(("pd_reconf", HANG_S),),
                                      timing_path=os.path.join(root, "xt.jsonl"))
         case("case 6: an import-time reconfigure acts on the capture, not the real stdout",
              getattr(sys.stdout, "errors", None) == errors_before)
-        code, out, err, _ = run_runner(machine_env(state, project, tmp, os.path.join(root, "xt.jsonl")),
-                                       [("pd_reconf", 5)], payload_for("xt000004"), cwd=plain)
+        code, out, err = run_runner(machine_env(state, project, tmp, os.path.join(root, "xt.jsonl")),
+                                       [("pd_reconf", HANG_S)], payload_for("xt000004"), cwd=plain)
         case("case 6: non-ASCII output reaches a cp1252-default pipe as UTF-8",
              out.decode("utf-8") == "na\u00efve \u2014 \u201cquoted\u201d \u540d\u524d")
 
         # ---- 7. timing log and reader --------------------------------------------------------
         log = os.path.join(root, "log", "t.jsonl")
-        chain7 = (("pd_text", 5), ("pd_good", 5))
+        chain7 = (("pd_text", HANG_S), ("pd_good", HANG_S))
         pd.dispatch(payload_for("tim00001"), chain=chain7, timing_path=log)
         pd.dispatch(payload_for("tim00002"), chain=chain7, timing_path=log)
         records = read_records(log)
@@ -525,7 +548,7 @@ def main():
         with env_set(HARNESS_PROMPT_DISPATCH_TIMING=os.path.join(root, "absent.jsonl")):
             empty_text = pd.report(5)
         case("case 7: report(N) over a missing log says so instead of raising", "no timing" in empty_text.lower())
-        cli = subprocess.run([sys.executable, DISPATCH, "--report", "5"], capture_output=True, timeout=60,
+        cli = subprocess.run([sys.executable, DISPATCH, "--report", "5"], capture_output=True, timeout=HANG_S,
                              env=dict(os.environ, HARNESS_PROMPT_DISPATCH_TIMING=report_log))
         cli_out = cli.stdout.decode("utf-8", "replace")
         case("case 7: --report N prints the report and exits 0 without dispatching",
@@ -539,7 +562,7 @@ def main():
             state_doc["n"] = state_doc.get("n", 0) + 1
 
         def worker():
-            give_up = time.monotonic() + 60
+            give_up = time.monotonic() + HANG_S
             for _ in range(50):
                 while not update_json_locked(counter, bump)[0] and time.monotonic() < give_up:
                     pass
@@ -548,7 +571,7 @@ def main():
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join(timeout=120)
+            thread.join(timeout=HANG_S)
         try:
             with open(counter, encoding="utf-8") as fh:
                 final = json.load(fh).get("n")
@@ -558,7 +581,7 @@ def main():
 
         # ---- H. hardening from the close-out reviews -----------------------------------------
         bx_timing = os.path.join(root, "bx.jsonl")
-        code, out, err = pd.dispatch(payload_for("bx000001"), chain=(("pd_baseexc", 5), ("pd_good", 5)),
+        code, out, err = pd.dispatch(payload_for("bx000001"), chain=(("pd_baseexc", HANG_S), ("pd_good", HANG_S)),
                                      timing_path=bx_timing)
         record = (read_records(bx_timing) or [None])[-1]
         case("hardening: a BaseException from a member is a fault, its partial output dropped, the rest delivered",
@@ -567,38 +590,42 @@ def main():
 
         late_timing = os.path.join(root, "late.jsonl")
         env10 = machine_env(state, project, tmp, late_timing)
-        code, out, err, elapsed = run_runner(
-            env10, [("pd_late_swallow", 1), ("pd_sleepy", 4)], payload_for("lt000001"),
-            extra_env={"PD_TEST_SWALLOW": json.dumps(["pd_late_swallow"])}, cwd=plain)
+        code, out, err = run_runner(
+            env10, [("pd_late_swallow", 0.05), ("pd_wait", HANG_S)], payload_for("lt000001"),
+            extra_env={"PD_TEST_SWALLOW": json.dumps(["pd_late_swallow"]),
+                       "PD_WAIT_FOR": os.path.join(root, "late_swallow.done")}, cwd=plain)
         record = (read_records(late_timing) or [None])[-1]
         case("hardening: an abandoned swallowing member stays timeout and its output stays dropped when it "
              "finishes later (%r)" % out.decode("utf-8", "replace"),
-             out.decode("utf-8", "replace") == "sleepy-out"
+             out.decode("utf-8", "replace") == "waited-out"
              and statuses(record).get("pd_late_swallow") == "timeout")
 
         over_timing = os.path.join(root, "over.jsonl")
         env10b = machine_env(state, project, tmp, over_timing)
-        code, out, err, elapsed = run_runner(env10b, [("pd_sleepy", 4), ("pd_over", 1)], payload_for("ov000001"),
-                                             cwd=plain)
+        code, out, err = run_runner(env10b, [("pd_wait", HANG_S), ("pd_over", 0.05)], payload_for("ov000001"),
+                                    extra_env={"PD_WAIT_FOR": os.path.join(root, "over.done")}, cwd=plain)
         record = (read_records(over_timing) or [None])[-1]
         case("hardening: a member that finished past its own budget, behind a longer-budget member, is a "
              "timeout with its output dropped (%r)" % out.decode("utf-8", "replace"),
-             out.decode("utf-8", "replace") == "sleepy-out" and statuses(record).get("pd_over") == "timeout"
-             and statuses(record).get("pd_sleepy") == "ok")
+             out.decode("utf-8", "replace") == "waited-out" and statuses(record).get("pd_over") == "timeout"
+             and statuses(record).get("pd_wait") == "ok")
 
         saved_writer, saved_budget = pd._write_timing, getattr(pd, "_TIMING_WRITE_BUDGET", None)
         stalled_done = []
 
+        release = threading.Event()
+
         def stalled_write(*args, **kwargs):
-            time.sleep(5)
+            release.wait(HANG_S)
             stalled_done.append(True)
         pd._write_timing = stalled_write
         pd._TIMING_WRITE_BUDGET = 0.3
         try:
-            code, out, err = pd.dispatch(payload_for("tw000001"), chain=(("pd_good", 5),),
+            code, out, err = pd.dispatch(payload_for("tw000001"), chain=(("pd_good", HANG_S),),
                                          timing_path=os.path.join(root, "tw.jsonl"))
             waited_out = bool(stalled_done)
         finally:
+            release.set()
             pd._write_timing = saved_writer
             if saved_budget is None:
                 del pd._TIMING_WRITE_BUDGET
@@ -655,21 +682,21 @@ def main():
 
         bad_log = os.path.join(root, "not_a_dir", "log.jsonl")
         write_file(os.path.join(root, "not_a_dir"), "a file, so the log path cannot be created")
-        code, out, err = pd.dispatch(payload_for("tl000001"), chain=(("pd_good", 5),), timing_path=bad_log)
+        code, out, err = pd.dispatch(payload_for("tl000001"), chain=(("pd_good", HANG_S),), timing_path=bad_log)
         case("hardening: a timing log that cannot be written is named on stderr and never changes delivery",
              code == 0 and out == "good-output" and "timing log write failed" in err)
 
-        usage = subprocess.run([sys.executable, DISPATCH, "--reprot"], input=b"{}", capture_output=True, timeout=30)
+        usage = subprocess.run([sys.executable, DISPATCH, "--reprot"], input=b"{}", capture_output=True, timeout=HANG_S)
         case("hardening: an unknown argument prints usage and exits 2 without running the hooks",
              usage.returncode == 2 and b"usage:" in usage.stderr and usage.stdout == b"")
 
         ab_timing = os.path.join(root, "ab.jsonl")
-        code, out, err, elapsed = run_runner(machine_env(state, project, tmp, ab_timing),
-                                             [("pd_late_swallow", 1), ("pd_sleepy", 4)], payload_for("ab000001"),
-                                             cwd=plain)
+        run_runner(machine_env(state, project, tmp, ab_timing), [("pd_slow", HANG_S), ("pd_hang", 0.05)],
+                   payload_for("ab000001"), cwd=plain,
+                   extra_env={"PD_MARKER": os.path.join(root, "ab.marker"), "PD_SLOW_SLEEP": "0.3"})
         record = (read_records(ab_timing) or [None])[-1]
         case("hardening: an abandoned member is recorded at its budget, not at the moment the joiner gave up",
-             (record or {}).get("hooks", {}).get("pd_late_swallow", {}).get("ms") == 1000)
+             (record or {}).get("hooks", {}).get("pd_hang", {}).get("ms") == 50)
 
         scan_patterns = (r"sys\.__stdout__", r"os\.write\(\s*1\b", r"redirect_std(?:out|err)",
                          r"sys\.std(?:out|err)\s*=[^=]", r"os\.chdir\(", r"\batexit\b", r"signal\.signal\(")
@@ -784,7 +811,7 @@ def main():
             os.chdir, contextlib.redirect_stdout, contextlib.redirect_stderr = (
                 spy_chdir, spy_redirect(real_redirects[0]), spy_redirect(real_redirects[1]))
             try:
-                spy_code, _spy_out, _spy_err = pd.dispatch(payload_for("spy00001"), chain=pd.CHAIN,
+                spy_code, _spy_out, _spy_err = pd.dispatch(payload_for("spy00001"), chain=patient(pd.CHAIN),
                                                            timing_path=os.path.join(root, "spy.jsonl"))
             finally:
                 os.chdir, contextlib.redirect_stdout, contextlib.redirect_stderr = (real_chdir, *real_redirects)
@@ -794,7 +821,7 @@ def main():
              spy_code == 0 and not spied and router_intact)
 
         # ---- A. audience: an owner-facing member runs only for a prompt a person typed ---------
-        audience_chain = (("pd_good", 5), ("pd_fast", 5))
+        audience_chain = (("pd_good", HANG_S), ("pd_fast", HANG_S))
         real_audience = getattr(pd, "AUDIENCE", None)
         pd.AUDIENCE = dict(real_audience or {}, pd_fast="owner", pd_good="any")
         aud_timing = os.path.join(root, "aud.jsonl")
@@ -822,7 +849,7 @@ def main():
         case("audience: a relayed peer message is not typed", out == "good-output")
         out, ran = audience_run("fix the gate", environ={"CLAUDE_CODE_ENTRYPOINT": "cli"})
         case("audience: the interactive entrypoint (cli) is typed", out == "good-output\n\nfast-output")
-        undeclared = (("pd_text", 5),)
+        undeclared = (("pd_text", HANG_S),)
         with env_set(CLAUDE_CODE_SIDECAR="1"):
             _c, out, _e = pd.dispatch(payload_for("aud00002", "brief"), chain=undeclared, timing_path=aud_timing)
         case("audience: a member with no AUDIENCE row runs for every prompt", out == "plain text line")
@@ -839,7 +866,7 @@ def main():
         pd.AUDIENCE = real_audience if real_audience is not None else {}
         with planted_machine(state, project, tmp, plain, timing), env_set(CLAUDE_CODE_SIDECAR="1"):
             _c, out, _e = pd.dispatch(payload_for("aud00003", "Debug why the freeze effect is not working on critters",
-                                                  cwd=plain), timing_path=aud_timing)
+                                                  cwd=plain), chain=patient(pd.CHAIN), timing_path=aud_timing)
         case("audience: the real chain gives a launcher child no memory nudge (load-design F10)",
              "auto-memory" not in out)
 
@@ -893,7 +920,7 @@ def main():
             live_env["CLAUDE_PROJECT_DIR"] = live_project.replace("\\", "/")
             live = subprocess.run([git_bash, "-c", dispatcher_rows[0][0]],
                                   input=payload_for("live0001", "I think we should look", cwd=plain).encode("utf-8"),
-                                  capture_output=True, env=live_env, cwd=plain, timeout=60)
+                                  capture_output=True, env=live_env, cwd=plain, timeout=HANG_S)
             live_out = live.stdout.decode("utf-8", "replace")
             live_ok = live.returncode == 0 and "Traceback" not in live_out and live_out.strip() != ""
         case("case 10: the registered command runs through Git Bash: exit 0, output present",

@@ -54,12 +54,7 @@ def _budget_input(tmp_path, monkeypatch, **payload_extra):
     monkeypatch.setattr(budget, 'find_state', lambda _: str(capture))
     monkeypatch.setattr(budget, 'dedupe_path', lambda _: str(tmp_path / 'dedupe.json'))
     monkeypatch.setattr(budget, 'prune_stale', lambda: None)
-    monkeypatch.setattr(budget, 'seat_transport', lambda: 'anthropic')
     monkeypatch.setattr(budget, 'seat_plan', lambda: 'anthropic')
-    monkeypatch.setattr(budget, 'cold_plans', lambda: [])
-    monkeypatch.setattr(budget, 'other_quota_bits', lambda _: [])
-    monkeypatch.setattr(budget, 'warming', lambda *args: [])
-    monkeypatch.setattr(budget, 'provider_entry', lambda *args, **kw: 'spendable')
     monkeypatch.setattr(budget, 'sample_usage', lambda *args: None)
     payload = {'session_id': 'budget', **payload_extra}
     out = io.StringIO()
@@ -92,7 +87,7 @@ def test_the_dispatcher_skips_the_budget_member_for_a_delegate(tmp_path, monkeyp
 
 def test_spendable_first_turn_speaks_before_any_dispatch(tmp_path, monkeypatch):
     text, _ = _budget_input(tmp_path, monkeypatch)
-    assert '[budget-posture] spendable' in text
+    assert '[budget-posture] anthropic (this session): ' in text
 
 
 def test_nonspendable_band_emits_without_dispatch(tmp_path, monkeypatch):

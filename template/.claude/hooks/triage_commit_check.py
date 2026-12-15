@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """
 Hook: PreToolUse (Bash|PowerShell), run by pre_bash_dispatch -- gives a commit made under a session triage that
-triage as its `Triage:` trailer. Unwired from the dispatcher (`UNWIRED`), held with plan decision D14.
+triage as its `Triage:` trailer. Unwired from the dispatcher (`UNWIRED`).
 
-The one fact it carries: a commit whose message has no `Triage:` line, made in a session whose task record holds a
-triage (`task_record.triage_for_session`). No task record names a commit sha, so the trailer is the only durable
-link from a commit to the triage it was made under; `escape_log.py` and `triage.py rederive` read it. Nothing is
-derived from the diff and nothing is printed: whether the triage understates the diff is `triage.py rederive`'s
-at close (`session_end.md` Phase 1) and `task_record.py triage`'s at record time. This hook never denies and
-never adds context; an exception exits non-zero and the dispatcher reports the unavailable check.
+The one fact it carries: a commit whose message has no `Triage:` line, made in a session whose task record still
+holds a triage block written before the record stopped holding sizing (`task_record.triage_for_session`); no new
+record holds one. `escape_log.py` and `triage.py rederive` read the trailer. Nothing is derived from the diff and
+nothing is printed. This hook never denies and never adds context; an exception exits non-zero and the dispatcher
+reports the unavailable check.
 
 Two delivery routes, each for one reason. A commit whose message is one readable `-F <file>` (no `-m`) gets the
 trailer appended into that file and its command is not rewritten, because auto mode denies a call whose input a

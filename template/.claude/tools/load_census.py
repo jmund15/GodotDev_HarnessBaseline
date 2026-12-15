@@ -45,7 +45,7 @@ Sections (computed on every run and printed always, except `reach`):
                     tracked path several globs or a skill load fire at), and, for each invocable body, its headroom under
                     `SKILL_REATTACH_CHARS` and its median growth: the upper median of the growth in characters over
                     the last 20 commits touching it that grew it (`bodies`). The census reports these measures and
-                    labels no split: the hot-set review judges it. Only `--json` (outside a `--budgets` or
+                    labels no split: the body's next editor judges it. Only `--json` (outside a `--budgets` or
                     `--profile-hooks` run) builds the section, with its git history (about 30 s for the whole `.claude/`
                     tree); `--rev` builds `bodies` alone at that revision; every other caller of `build_report` gets
                     no `reach` key.
@@ -116,7 +116,7 @@ text, so a project that records no baseline there gets no tripwire row.
 
 A budget is `[cap, recorded baseline]`. A `cap` of `null` makes it a tripwire:
 `--budgets` prints one `tripwire` line per crossing and exits 0, and
-`over_baseline` returns the same rows for the `/session_end` hot-set review.
+`over_baseline` returns the same rows for the close report's size readout (`session_end_check.size_readout`).
 A selectorless body over OVERSIZED_THRESHOLD, or a KNOWN_OVERSIZED_NO_SELECTOR body past its
 recorded bytes, is likewise an `oversized_body` row there and never fails `--budgets`; only a stale
 KNOWN_OVERSIZED_NO_SELECTOR entry fails, as bookkeeping.
@@ -199,7 +199,7 @@ OVERSIZED_THRESHOLD = 24_576
 LISTING_CAPS = {"skill": 300, "command": 60, "workflow": 60}
 
 # `over_baseline` reports a selectorless body over OVERSIZED_THRESHOLD, and a listed body that grew
-# past KNOWN_OVERSIZED_GROWTH, for the close's hot-set review. --budgets fails only on a listed body
+# past KNOWN_OVERSIZED_GROWTH, for the close's size readout. --budgets fails only on a listed body
 # that fell below the threshold, gained a selector or went missing.
 KNOWN_OVERSIZED_NO_SELECTOR: dict[str, int] = {}
 KNOWN_OVERSIZED_GROWTH = 0.05
@@ -1292,8 +1292,8 @@ def profile_hooks(root: Path, settings: dict, events: list[str] | None = None) -
 # ---------------------------------------------------------------------------
 
 # ---- reference reach (design §5.2, §6 step 3) --------------------------------------------------------------------------
-# What the census measures of the reach mechanism. It reports measures and never a verdict on a split: the hot-set
-# review judges whether a body splits (`instruction_quality` §3), and the owner's yes admits it.
+# What the census measures of the reach mechanism. It reports measures and never a verdict on a split: the body's
+# next editor judges whether it splits (`instruction_quality` §3), and the owner's yes admits it.
 
 GROWTH_WINDOW = 20  # the last commits touching a body whose growth the median reads
 REFERENCE_DIRS = ("skills/*/reference", "reference")
@@ -1805,7 +1805,7 @@ def build_report(root: Path, profile_hooks_flag: bool = False, need_budget_hooks
              "first_bytes": r["stdout_bytes_first"], "steady_bytes": r["stdout_bytes_steady"]}
             for r in excluded
         ]
-    # A tripwire-only caller (the close's hot-set review) needs the prompt profile but no SessionStart
+    # A tripwire-only caller (the close's size readout) needs the prompt profile but no SessionStart
     # matrix: `over_baseline` reads only null-cap budgets, and no SessionStart budget is one.
     if profile_hooks_flag or need_session_start_hooks:
         rows, skipped, errors = profile_session_start_hooks(root, settings)

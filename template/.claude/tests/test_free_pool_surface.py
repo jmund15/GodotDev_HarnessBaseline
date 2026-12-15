@@ -1,6 +1,6 @@
-"""Proof for the free pool's S3 surface: the posture line's `free pool: N/M ready` clause and its dedupe key
-(hooks/budget_posture.py), the SessionStart `free catalog:` line (hooks/session_context_loader.py through
-tools/free_pool.catalog_line), and the ladder's `free pool` row.
+"""Proof for the free pool's remaining surfaces: the SessionStart `free catalog:` line
+(hooks/session_context_loader.py through tools/free_pool.catalog_line), and the ladder's `free pool` row.
+The posture line's ready-count clause left the prompt hook with the provider rows (delegation-plugin side).
 
 Fixtures: `registry_pool_s1.json` (S1's frozen registry, every pool member available) and `catalog_live.txt`
 (`opencode models opencode`, cut live), planted by `_free_pool_planted` so the proof runs without the never-ship
@@ -11,10 +11,8 @@ import importlib.util
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 import pytest
@@ -30,9 +28,6 @@ FIX = free_pool_planted.plant(tempfile.mkdtemp(prefix="free_pool_surface_planted
 POOL_REGISTRY = FIX / "registry_pool_s1.json"
 CATALOG = FIX / "catalog_live.txt"
 LADDER = ROOT / "reference" / "model_ladder_evidence.md"
-POSTURE = HOOKS / "budget_posture.py"
-SEVEN_DAY = 7 * 24 * 3600
-SESSION = "fps30001"
 
 
 def _pool_members():
@@ -64,48 +59,7 @@ def fp():
     return _load("free_pool_surface", TOOLS / "free_pool.py")
 
 
-@pytest.fixture
-def env(tmp_path, monkeypatch):
-    """A hook environment with every temp root and the member-marker directory planted under tmp_path."""
-    home, tmp, state, exhausted = (tmp_path / name for name in ("home", "tmp", "state", "exhausted"))
-    for path in (home, tmp, state):
-        path.mkdir()
-    monkeypatch.setenv("SIDECAR_EXHAUSTED_DIR", str(exhausted))   # free_pool.cool reads this in-process
-    hook_env = dict(os.environ, HARNESS_HOOK_STATE_DIR=str(state), TMP=str(tmp), TEMP=str(tmp), TMPDIR=str(tmp),
-                    HOME=str(home), USERPROFILE=str(home), PYTHONIOENCODING="utf-8", HARNESS_CAPACITY_WARM="0",
-                    HARNESS_USAGE_SAMPLES=str(tmp_path / "samples.jsonl"),
-                    HARNESS_MODEL_REGISTRY=str(POOL_REGISTRY), SIDECAR_EXHAUSTED_DIR=str(exhausted))
-    for key in ("CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_TRANSPORT", "ANTHROPIC_BASE_URL"):
-        hook_env.pop(key, None)
-    return hook_env
-
-
-def _capture(env):
-    """The rate_limits snapshot statusline.py writes; the hook finds it in its temp dir."""
-    now = time.time()
-    path = Path(env["TMP"]) / f"cc-cachestat-{SESSION}.json"
-    path.write_text(json.dumps({"rate_limits": {
-        "captured_at": now,
-        "seven_day": {"used_percentage": 40.0, "resets_at": now + SEVEN_DAY / 2},
-    }}), encoding="utf-8")
-
-
-def _prompt(env):
-    result = subprocess.run([sys.executable, str(POSTURE)],
-                            input=json.dumps({"session_id": SESSION, "prompt": "next slice"}),
-                            capture_output=True, text=True, timeout=60, env=env, encoding="utf-8")
-    assert result.returncode == 0 and "Traceback" not in result.stderr, result.stderr
-    return result.stdout.strip()
-
-
-def _cool(fp, members):
-    for member in members:
-        fp.cool(member)
-
-
-def _marker(env, member):
-    return Path(env["SIDECAR_EXHAUSTED_DIR"]) / "members" / "opencode-cli" / f"{member}.json"
-
+# ----------------------------------------------------------------- SessionStart catalog line
 
 def _planted_catalog(tmp_path, drop, add):
     kept = [line for line in CATALOG.read_text(encoding="utf-8").splitlines(True) if line.strip() != f"opencode/{drop}"]
@@ -113,40 +67,6 @@ def _planted_catalog(tmp_path, drop, add):
     path.write_text("".join(kept) + f"opencode/{add}\n", encoding="utf-8", newline="\n")
     return path
 
-
-# ----------------------------------------------------------------- posture clause
-
-def test_posture_names_the_pool_ready_count(env, fp):
-    _capture(env)
-    _cool(fp, MEMBERS[:2])
-    out = _prompt(env)
-    assert f"free pool: {N - 2}/{N} ready" in out, out
-
-
-def test_posture_is_silent_until_the_ready_count_moves(env, fp):
-    _capture(env)
-    _cool(fp, MEMBERS[:2])
-    assert f"free pool: {N - 2}/{N} ready" in _prompt(env)
-    assert _prompt(env) == ""
-
-
-def test_a_member_recovering_re_emits_the_posture_with_the_new_count(env, fp):
-    _capture(env)
-    _cool(fp, MEMBERS[:2])
-    _prompt(env)
-    _marker(env, MEMBERS[0]).unlink()
-    out = _prompt(env)
-    assert f"free pool: {N - 1}/{N} ready" in out, out
-
-
-def test_an_unreadable_registry_keeps_the_posture_without_the_clause(env, tmp_path):
-    _capture(env)
-    env = dict(env, HARNESS_MODEL_REGISTRY=str(tmp_path / "missing.json"))
-    out = _prompt(env)
-    assert out.startswith("[budget-posture]") and "free pool" not in out, out
-
-
-# ----------------------------------------------------------------- SessionStart catalog line
 
 def test_catalog_line_names_one_added_and_one_vanished_id(fp, tmp_path):
     planted = _planted_catalog(tmp_path, drop=MEMBERS[-1], add="zephyr-9-free")

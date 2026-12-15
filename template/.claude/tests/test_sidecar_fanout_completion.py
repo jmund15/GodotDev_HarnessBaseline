@@ -51,6 +51,7 @@ class FanoutCompletion(unittest.TestCase):
                         (sf.review_result, 'validate_review_jobs', None),
                         (sf.fold_check, 'parse_subject_spec', subject),
                         (sf, 'fold_probe', {}),
+                        (sf, 'doctrine_refusal', None),
                     ]:
                         stack.enter_context(patch.object(owner, name, return_value=value))
                     stack.enter_context(patch.object(sf, 'run_jobs', side_effect=launch))

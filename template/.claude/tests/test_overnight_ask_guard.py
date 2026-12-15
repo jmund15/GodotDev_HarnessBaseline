@@ -8,7 +8,9 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+import _planted_table
 import _scan_fixtures as fx
 
 HOOK = Path(__file__).resolve().parents[1] / "hooks/overnight_ask_guard.py"
@@ -66,6 +68,32 @@ class OvernightTests(unittest.TestCase):
         rows.extend(["", "## Left undone", "", "- None.", ""])
         path.write_text("\n".join(rows), encoding="utf-8")
         return path
+
+    def records(self):
+        folder = self.root / "tasks"
+        return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(folder.glob("*.json"))] \
+            if folder.is_dir() else []
+
+    def test_arming_a_session_with_no_task_record_opens_one_holding_the_goal(self):
+        goal = "Ship the export feature, and every suite stays fast"
+        result = self.call("--arm", goal, env={"HARNESS_TASK_RECORD_DIR": str(self.root / "tasks")})
+        self.assertEqual(0, result.returncode, result.stderr)
+        recs = self.records()
+        self.assertEqual(1, len(recs), recs)
+        self.assertEqual("one", recs[0]["session_id"])
+        self.assertEqual([goal], [r["text"] if isinstance(r, dict) else r for r in recs[0]["requirements"]])
+        self.assertIn(recs[0]["task_id"], result.stdout)
+
+    def test_arming_a_session_with_a_task_record_keeps_it(self):
+        env = {**os.environ, "CLAUDE_PROJECT_DIR": str(self.root), "CLAUDE_CODE_SESSION_ID": "one",
+               "HARNESS_TASK_RECORD_DIR": str(self.root / "tasks")}
+        tool = Path(__file__).resolve().parents[1] / "tools/task_record.py"
+        opened = subprocess.run([sys.executable, str(tool), "open", "drive", "--session", "one", "--title", "a drive"],
+                                env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, opened.returncode, opened.stderr)
+        result = self.call("--arm", "finish the drive", env={"HARNESS_TASK_RECORD_DIR": str(self.root / "tasks")})
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["drive"], [r["task_id"] for r in self.records()])
 
     def test_no_marker_allows(self):
         self.assertEqual("allow", self.decision())
@@ -629,24 +657,15 @@ class OvernightTests(unittest.TestCase):
         (folder / "archive").mkdir(parents=True, exist_ok=True)
         for name, body in docs.items():
             (folder / name).write_bytes(body.encode("utf-8"))
-        login = self.root / "login"
-        (login / "sessions").mkdir(parents=True, exist_ok=True)
         if armed_sid:
             self.arm(sid=armed_sid)
-            if live:
-                # This test process is the planted host: reap reads a login's session registry for live pids.
-                (login / "sessions" / f"{os.getpid()}.json").write_text(
-                    json.dumps({"pid": os.getpid(), "sessionId": armed_sid}), encoding="utf-8")
-        env = {"CLAUDE_CONFIG_DIR": str(login)}
-        # The liveness check reads this machine's live hosts and their logins' session registries, which live under
-        # the caller's home; the runner names that home, and without it a live host reads as unknown.
-        if os.environ.get("HARNESS_CALLER_HOME"):
-            env.update(HOME=os.environ["HARNESS_CALLER_HOME"], USERPROFILE=os.environ["HARNESS_CALLER_HOME"])
-        result = self.call("--archive-closed", str(folder), env=env)
-        self.assertEqual(0, result.returncode, result.stderr)
+        guard = self.load_guard()
+        with _planted_table.machine(*([armed_sid] if armed_sid and live else [])), \
+                patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.root)}):
+            out = guard.archive_closed(folder, self.root)
         top = sorted(p.name for p in folder.glob("*.md"))
         kept = sorted(p.name for p in (folder / "archive").glob("*.md"))
-        return json.loads(result.stdout), top, kept
+        return out, top, kept
 
     def test_archive_closed_moves_finished_session_docs_and_keeps_every_doc_that_still_needs_the_owner(self):
         resolved = "## Decisions for you\n\n" + self.new_row() + "\nResolved: 2026-10-01 — a — done\n"

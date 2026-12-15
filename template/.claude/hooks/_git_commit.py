@@ -125,6 +125,9 @@ class CommitInvocation:
     place: tuple = field(default=(), compare=False)
     # The names of `git_env` that only git's own flags set (`invocation_env`): provenance, never a second environment.
     flag_names: frozenset = field(default=frozenset(), compare=False, repr=False)
+    # The words, as written, of the top-level segment that runs this call: for a call inside a launcher body or a
+    # substitution, the outer segment's. It is the text the client's permission rules see.
+    spelled: tuple = field(default=(), compare=False)
 
     @property
     def config_env(self):
@@ -622,7 +625,7 @@ def _within(spans, offset):
 
 
 def _git_invocations(command, cwd, inherited, source_offsets=None, body_path=(), meaning=None, report=None,
-                     place=(), together=(), inherit=True):
+                     place=(), together=(), inherit=True, spelled=None):
     """`meaning`: the top call's `Meaning`, which every body it runs reads (a name the parent redefines runs other
     code in a body too). `report` collects every segment the call runs as an `Act` at `place`, the place of the
     segment holding this text (§4.4). `inherited` seeds the walk's values; `inherit` False when it is a parent
@@ -651,6 +654,8 @@ def _git_invocations(command, cwd, inherited, source_offsets=None, body_path=(),
                       path_set=values.meaning.path_written)
             report.acts.append(act)
 
+        written = spelled if spelled is not None else tuple(word.raw for word in seg.words)
+
         def inner(branch):
             return place + ((at, branch),)
         # A substitution body, or a heredoc a shell reads, runs in a child shell the parser launches: like a `bash -c`
@@ -659,7 +664,7 @@ def _git_invocations(command, cwd, inherited, source_offsets=None, body_path=(),
         for branch, body in enumerate(covered):
             found.extend(_git_invocations(body, cwd, state, None, None,
                                           body_meaning(values.meaning, body), report, inner(branch), here,
-                                          inherit=False))
+                                          inherit=False, spelled=written))
         launched = _launcher_context(segment, cwd, {**_git_env_at(state), **command_environment(state)}, state)
         if launched is not None:
             body, target, child_env, parsed_words, launcher_tokens = launched
@@ -679,7 +684,7 @@ def _git_invocations(command, cwd, inherited, source_offsets=None, body_path=(),
                                                        source_offsets[start + word.end], quote),)
             found.extend(_git_invocations(body.body, target, child_known, child_offsets, child_path,
                                           body_meaning(values.meaning, body.body), report, inner(len(covered)), here,
-                                          inherit=body.scoped))
+                                          inherit=body.scoped, spelled=written))
             continue
         # Every body the segment runs besides those above (`bodies`): a trap's action, `watch`, `cmd /c`,
         # `pwsh -Command` and a heredoc a PowerShell reads, wherever the launcher word stands. The shell holds a
@@ -689,13 +694,15 @@ def _git_invocations(command, cwd, inherited, source_offsets=None, body_path=(),
                 continue
             covered.append(body)
             found.extend(CommitInvocation(call.sub, call.rest, None, {}, {}, {}, opaque="wrapper", report=call.report,
-                                          place=call.place)
+                                          place=call.place, spelled=call.spelled)
                          for call in _git_invocations(body, None, {}, meaning=body_meaning(values.meaning, body),
-                                                      report=report, place=inner(len(covered) - 1), together=here))
+                                                      report=report, place=inner(len(covered) - 1), together=here,
+                                                      spelled=written))
         call = _git_call(segment, state) or _wrapped_git(segment)
         if call is None:
             continue
         call.report, call.place = report, ((act.place, act.together) if act is not None else ())
+        call.spelled = written
         if act is not None:
             act.call = call
         if call.cwd is None and call.opaque == "wrapper":
@@ -1138,9 +1145,11 @@ def main():
 
 
 def _first_ref(sub, rest):
-    """The first ref of a merge, cherry-pick or revert over `rest`: its first operand, read through `sub`'s option row."""
+    """The first ref of a merge, cherry-pick or revert over `rest`: its first operand, read through `sub`'s option row.
+    A lone `-` is git's `@{-1}`, the previous branch."""
     operands = options(list(rest), *GIT_OPTIONS.get(sub, NO_OPTIONS)).operands
-    return operands[0] if operands else None
+    ref = operands[0] if operands else None
+    return "@{-1}" if ref == "-" else ref
 
 
 def incoming_paths(sub, rest, cwd, env=None):
@@ -1179,7 +1188,7 @@ _REF_PREFIXES = ("refs/heads/", "refs/remotes/", "refs/tags/")
 def refs_created(sub, rest):
     """Ref names a `fetch` / `branch` / `tag` / `update-ref` would create: each refspec destination
     (also without its `refs/...` prefix), and `<remote>/` for a fetch that names a remote only."""
-    args = [a for a in rest if not a.startswith("-")]
+    args = options(list(rest), *GIT_OPTIONS.get(sub, NO_OPTIONS)).operands
     made = set()
     if sub == "fetch":
         if len(args) == 1:

@@ -600,6 +600,26 @@ def declared_commands(runs, brief_text):
     return _task_checks(brief_text) + [entry for entry in runs or [] if not entry.startswith(_tp().MCP_PREFIX)]
 
 
+def written_paths(command, cwd="", tool="Bash"):
+    """Normalized absolute paths a shell `command` writes before it runs, read by `_shell_writes.written_targets`
+    (redirects, `tee`, in-place editors, inline interpreter writes). A path computed at run time is not reported."""
+    try:
+        import _shell_writes
+        from _shell_walk import resolve_path
+        rows = _shell_writes.written_targets(command, tool, cwd)
+    except Exception:
+        return set()
+    found = set()
+    for row in rows:
+        try:
+            path = resolve_path(str(row.base or cwd or ""), str(row.path))
+        except Exception:
+            continue
+        if os.path.isabs(path):
+            found.add(os.path.normcase(os.path.abspath(path)))
+    return found
+
+
 def wide_run_refusal(kind, runs, brief_text, root):
     """The denial when a `kind` job's declared operations hold a wide test run, else None.
 

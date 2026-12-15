@@ -58,14 +58,16 @@ def detach_cases(cwd):
         raise AssertionError("run_jobs ran in the caller")
     sf.subprocess.Popen, sf.run_jobs = FakePopen, no_run
     sf.duplicate_launches = lambda planned: ""
+    # The dispatch-doctrine gate is not under test here (test_sidecar_fanout_detach.py owns it), and it cannot run
+    # over the planted Popen, which replaces the whole process's.
+    sf.doctrine_refusal = lambda argv: None
     # The project's launch refusal is not under test here (test_launch_refusal.py drives it for real): its command
     # would otherwise spawn through the planted Popen.
     import dispatch_size
     real_refusal, dispatch_size.launch_refusal = dispatch_size.launch_refusal, lambda jobs, root=None: (None, None)
     out = io.StringIO()
     old = os.getcwd()
-    # The dispatch-doctrine gate in a --detach call is not under test here (its own proof is
-    # test_sidecar_fanout_detach.py): mark the doctrine loaded in a throwaway session state.
+    # A throwaway session state, so no live watcher or dispatch record of the running session is read.
     sid, state_dir = "outdir_detach", tempfile.mkdtemp(prefix="outdir_state_")
     saved = {k: os.environ.get(k) for k in ("HARNESS_HOOK_STATE_DIR", "CLAUDE_CODE_SESSION_ID",
                                             "SIDECAR_DISPATCH_OWNER", "PROVIDER_CAPACITY_CACHE")}
@@ -74,10 +76,6 @@ def detach_cases(cwd):
     import _transport_fixture
     os.environ["PROVIDER_CAPACITY_CACHE"] = _transport_fixture._available_capacity_cache()
     os.environ.pop("SIDECAR_DISPATCH_OWNER", None)
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import _hook_call
-    # The gate judges CLAUDE_PROJECT_DIR's ladder, else the cwd's.
-    _hook_call.arm_doctrine(sid, state_dir, root=os.environ.get("CLAUDE_PROJECT_DIR") or str(cwd))
     os.chdir(str(cwd))
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):

@@ -347,16 +347,10 @@ def test_the_helpers_judge_through_the_entry(tmp_path, tool, command, kind):
     assert bash(command, tmp_path, tool=tool).kind == kind
 
 
-def test_the_backslash_repair_rewrites_through_the_entry(tmp_path, monkeypatch):
-    record, transcript = tmp_path / "record.json", tmp_path / "t.jsonl"
-    record.write_text(json.dumps({"9.9.9|%s" % sys.platform: {"collapses": True, "collapses_before_quote": False,
-                                                               "observed": "2026-09-15"}}), encoding="utf-8")
-    transcript.write_text(json.dumps({"type": "user", "version": "9.9.9", "message": {"content": "x"}}) + "\n",
-                          encoding="utf-8")
-    monkeypatch.setenv("HARNESS_BASH_FIDELITY_RECORD", str(record))
-    pair = "\\" * 2
-    got = bash("printf 'a" + pair + "b'", tmp_path, transcript_path=transcript)
-    assert got.kind == "rewrite" and got.updated["command"] == "printf 'a" + pair * 2 + "b'"
+def test_the_path_repair_rewrites_through_the_entry_and_keeps_backslashes(tmp_path):
+    command = "git show origin/main:README.md | grep 'a" + "\\" * 2 + "b'"
+    got = bash(command, tmp_path)
+    assert got.kind == "rewrite" and got.updated["command"] == "MSYS_NO_PATHCONV=1 " + command
 
 
 def test_the_stop_check_runs_beside_the_destructive_check_and_the_rewriter_runs_last():

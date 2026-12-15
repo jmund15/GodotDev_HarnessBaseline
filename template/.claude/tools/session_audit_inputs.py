@@ -5,7 +5,8 @@ Usage: session_audit_inputs.py --root . --base-ref origin/main --session-base <s
        --roster <json> --out .claude/scratch/<run>/inputs.json [--files <paths>...]
        [--widen] [--session <sid>] [--task <id>] [--plan <path>]
 
-Admission belongs to triage.admits, not needsAudit. The latter describes fresh input obligations.
+Which seats run is the audit's stated width (`execution_depth.md` §Candidate width), never needsAudit, which
+describes fresh input obligations.
 A selected task's record, plan and live/archived decisions are frozen even without harness text.
 
 The default outgoing range matches review_ledger owed: upstream..HEAD, or origin/main..HEAD without an upstream.
