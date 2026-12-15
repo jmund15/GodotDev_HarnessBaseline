@@ -575,6 +575,13 @@ sc_read_prompt() {
     local brief_abs
     brief_abs="$(sc_to_native "$(cd "$(dirname "$SC_PROMPT_FILE")" && pwd)/$(basename "$SC_PROMPT_FILE")")"
     [ "${SC_SHAPE:-}" = "author" ] && SC_PROMPT+=$'\n\n'"Amendments: the harness delivers $brief_abs.amend.md to you when your parent writes or changes it; a delivered amendment overrides the brief, and your report names what you applied."
+    # The report file dispatch.js names for a native job: the record's directory is the spill dir. Absolute, because a
+    # relative report path in a worktree job resolves inside the worktree, where the dispatcher never reads it.
+    if [ "${SC_SHAPE:-}" = "author" ] && [ -n "${SC_RECORD:-}" ] && [ -n "${SC_LABEL:-}" ]; then
+      local report_abs
+      report_abs="$(sc_to_native "$(cd "$(dirname "$SC_RECORD")" && pwd)/${SC_LABEL//[^A-Za-z0-9._-]/_}.md")"
+      SC_PROMPT+=$'\n\n'"Write your full report to $report_abs; that file is yours alone, and a report path the brief names elsewhere means this one."
+    fi
   else
     SC_PROMPT="${*:-}"
   fi

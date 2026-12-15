@@ -508,13 +508,15 @@ def called_paths(stream_path, toplevel=REPO):
 _NUMBERED = re.compile(r"^\s*\d+\t")
 
 
-def _content_reads(output, must_read, toplevel, cache) -> list:
+def _content_reads(output, must_read, toplevel, cache, command="") -> list:
     """`(path, [WHOLE])` per must-read entry whose every non-blank line appears in a shell call's `output`, line
     numbers (`cat -n`, the Read tool) stripped. This credits a read the command parser cannot see (a loop, a
-    pipe): the result shows the file, which is the fact the read leaves. `cache` memoizes each entry's lines."""
-    if not output or not must_read:
+    pipe): the result shows the file, which is the fact the read leaves. A file of blank lines shows nothing to
+    match, so the successful call naming its file name is that fact. `cache` memoizes each entry's lines."""
+    if not must_read:
         return []
-    shown = {_NUMBERED.sub("", line.rstrip("\r")) for line in output.split("\n")}
+    named = set(re.split(r"[\s;&|<>()'\"/\\]+", command or ""))
+    shown = {_NUMBERED.sub("", line.rstrip("\r")) for line in (output or "").split("\n")}
     found = []
     for entry in must_read:
         path = entry.get("path") if isinstance(entry, dict) else None
@@ -528,7 +530,7 @@ def _content_reads(output, must_read, toplevel, cache) -> list:
                 text = None
             cache[path] = None if text is None else [line for line in (x.rstrip("\r") for x in text.split("\n")) if line.strip()]
         lines = cache[path]
-        if lines and all(line in shown for line in lines):
+        if lines and all(line in shown for line in lines) or lines == [] and Path(path).name in named:
             found.append((path, [WHOLE]))
     return found
 
@@ -546,7 +548,7 @@ def called_reads(stream_path, toplevel=REPO, must_read=None):
         if name == "Read":
             reads = [(given["file_path"], [read_span(given.get("offset"), given.get("limit"))])]
         elif name.lower() in SHELL_TOOLS:
-            reads = _shell_reads(given["command"], toplevel) or _content_reads(output, must_read, toplevel, cache)
+            reads = _shell_reads(given["command"], toplevel) or _content_reads(output, must_read, toplevel, cache, given["command"])
         else:
             reads = []
         for operand, spans in reads:
