@@ -132,16 +132,16 @@ def test_collection_reads_each_file_once_however_many_file_arguments_name_it(tmp
     assert asked and max(asked.count(name) for name in set(asked)) == 1, asked
 
 
-def test_a_file_that_changes_within_the_process_is_decided_again(tmp_path):
+def test_a_file_that_changes_within_the_process_is_decided_again(tmp_path, bridge):
     """The per-process memory of a file's decision is keyed on the file itself: a pytest file that gains a script
-    body is no longer native."""
-    import conftest
+    body is no longer native. The `bridge` fixture names this folder's conftest: `import conftest` names the floor's
+    one when a run collects both folders, as the main check's close does."""
     path = tmp_path / "test_changing.py"
     path.write_text("def test_a():\n    pass\n", encoding="utf-8", newline="\n")
-    assert conftest._native(path) is True
+    assert bridge._native(path) is True
     path.write_text("print('runs at import')\n\n\ndef test_a():\n    pass\n", encoding="utf-8", newline="\n")
-    assert conftest._native(path) is False
-    assert conftest._native(tmp_path / "test_missing.py") is False
+    assert bridge._native(path) is False
+    assert bridge._native(tmp_path / "test_missing.py") is False
 
 
 @pytest.mark.parametrize("line,marked", [
