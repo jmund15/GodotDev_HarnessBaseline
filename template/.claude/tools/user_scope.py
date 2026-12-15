@@ -34,6 +34,7 @@ if str(HOOKS) not in sys.path:
     sys.path.insert(0, str(HOOKS))
 
 import _hook_state  # noqa: E402
+import _win_home  # noqa: E402
 from _git_run import run as git_run  # noqa: E402
 from cli_usage import usage  # noqa: E402
 
@@ -511,7 +512,8 @@ def install(items, home, scope, repo=REPO):
 def powershell(script):
     try:
         done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                              capture_output=True, text=True, encoding="utf-8", timeout=60, stdin=subprocess.DEVNULL)
+                              capture_output=True, text=True, encoding="utf-8", timeout=60, stdin=subprocess.DEVNULL,
+                              env=_win_home.spawn_env())
     except subprocess.TimeoutExpired:
         raise Fail("powershell did not finish within 60 seconds (timed out)")
     if done.returncode != 0:

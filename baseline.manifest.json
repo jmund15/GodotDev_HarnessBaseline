@@ -1892,6 +1892,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/hooks/_win_home.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/hooks/_win_path.py",
       "layer": "pure",
       "sync": "auto"
@@ -8103,6 +8108,11 @@
     },
     {
       "path": ".claude/tests/test_wide_test_guard.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_win_home.py",
       "layer": "pure",
       "sync": "auto"
     },

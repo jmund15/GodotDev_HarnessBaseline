@@ -39,6 +39,11 @@ if os.name == "nt":
     # The Win32 standard handle the proof's own spawns inherit: -1 is INVALID_HANDLE_VALUE, 0 is NULL.
     import ctypes
     out["stdin_handle"] = ctypes.windll.kernel32.GetStdHandle(-10)
+    # Windows PowerShell 5.1 builds the folder its module cache goes to from USERPROFILE; where that has no
+    # AppData\\Local it returns '' and the cache lands in the spawn's cwd (a checkout's root).
+    out["ps_local"] = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", "[Environment]::GetFolderPath('LocalApplicationData')"],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip()
 print("PROBE" + json.dumps(out))
 '''
 
@@ -139,6 +144,9 @@ def main():
     for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"):
         check("%s sits under the proof's temp root" % name, bool(on[name]) and inside(on[name], temp), on[name])
     check("`~` expands inside the temp root", inside(on["expanduser"], temp), on["expanduser"])
+    if os.name == "nt":
+        check("Windows PowerShell's per-user folder resolves inside the temp root, so its module cache never lands in a cwd",
+              bool(on.get("ps_local")) and inside(on["ps_local"], temp), on.get("ps_local"))
     # A proof whose subject is the machine's own live state (its session registry beside the real process table)
     # reads the caller's home by this declared name, never by `~`.
     check("the caller's own home stays readable as HARNESS_CALLER_HOME",
