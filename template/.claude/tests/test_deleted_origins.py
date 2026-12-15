@@ -4,7 +4,8 @@
 Cases call the tool in process on planted repositories: an empty-body origin, a deleted file of 20 or
 more lines not listed again under Gutted, a rename that lists its old path with the full history, an
 uncommitted deletion at the working-tree end over named paths, a delete then restore that lists
-nothing, a root commit against the empty tree, and the CLI's 0 and 2 exits.
+nothing, a root commit against the empty tree, the default root, and the CLI's 0 and 2 exits. Every case plants
+`CLAUDE_PROJECT_DIR` on its repository, so a run under the runner and a direct run read the same root.
 """
 import contextlib
 import io
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
@@ -50,8 +52,12 @@ class DeletedOrigins(unittest.TestCase):
         git(self.repo, "init", "-q", "-b", "main")
         self.before = os.getcwd()
         os.chdir(self.repo)
+        # The tool's default root is `CLAUDE_PROJECT_DIR`, which the runner points at the live checkout.
+        self.env = mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.repo)})
+        self.env.start()
 
     def tearDown(self):
+        self.env.stop()
         os.chdir(self.before)
         self.tmp.cleanup()
 
@@ -155,6 +161,16 @@ class DeletedOrigins(unittest.TestCase):
         self.assertIn("- live.txt", out)
         self.assertIn("add both", out)
         self.assertNotIn("other.txt", out)
+
+    def test_the_default_root_is_claude_project_dir_else_the_working_directory_root(self):
+        self.assertEqual(deleted_origins.default_root(), self.repo)
+        elsewhere = Path(self.tmp.name) / "elsewhere"
+        elsewhere.mkdir()
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(elsewhere)}):
+            self.assertEqual(deleted_origins.default_root(), elsewhere)
+        with mock.patch.dict(os.environ):
+            del os.environ["CLAUDE_PROJECT_DIR"]
+            self.assertEqual(deleted_origins.default_root().resolve(), self.repo.resolve())
 
     def test_the_working_tree_end_refuses_missing_named_paths(self):
         put(self.repo, "live.txt", 12)
