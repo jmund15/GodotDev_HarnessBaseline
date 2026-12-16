@@ -91,7 +91,7 @@ Scan any run of sequential `plan-pending` Parts; **merge** adjacent ones matchin
 
 **Not in conflict with Compound-`+`:** that splits ONE Part bundling *unrelated* concerns; this merges SEPARATE Parts that are thin slices of the *same* concern, artificially layered. Discriminator: unrelated-bundle → split; thin-coupled-layer → merge.
 
-**Size-ceiling fallback:** if merging would breach criterion 5's ≤2-subsystem / half-day ceiling, keep the Parts split but **plan the cohesive cluster in one `/plan_part` session** rather than one `/part_drive` per thin Part — the planning overhead is the real cost, not the Part boundary. (Unit of *shipping* stays small; unit of *planning* becomes the cluster.)
+**Size-ceiling fallback:** if merging would breach criterion 5's ≤2-subsystem / half-day ceiling, keep the Parts split but **plan the cohesive cluster in one session that runs each Part's `/part_drive` §Brief over the shared exploration** rather than one `/part_drive` per thin Part — the planning overhead is the real cost, not the Part boundary. (Unit of *shipping* stays small; unit of *planning* becomes the cluster.)
 
 ## Integration touch points (required field for `plan-pending` Parts)
 

@@ -123,7 +123,7 @@ A closed design shipped deliberately minimal because full implementation is defe
 **Entry checklist — all five before authoring:**
 1. **Minimal surface.** The smallest thing that works; no speculative seams, no generality for an unpromised future.
 2. **Markers.** A `// PROVISIONAL(<slug>): <one-line boundary>` header on each provisional `.cs` file.
-3. **Registry entry** in `.claude/prototype_registry.md`, committed in the same commit (enforced: `.claude/hooks/provisional_totality_guard.py` denies a Bash `git commit` whose staged markers have no entry).
+3. **Registry entry** in `.claude/prototype_registry.md`, committed in the same commit (enforced: `.claude/hooks/prototype_containment_guard.py` denies a Bash `git commit` whose staged markers have no entry).
 4. **Condition.** A named roadmap Part OR an explicit user trigger — ask the user when neither exists; an entry without one is invalid. Named Part is the strong default (`feedback_deferred_feature_stays_tracked_as_part`).
 5. **Gates.** TDD strict in the Logic domain; `/regression_gate` on `.cs` commits.
 
@@ -200,5 +200,5 @@ C# needs a rebuild per change, and building while the Godot editor is open is a 
 - `_brainstorm_shared/design_contract.md` clause 7 — the carve-out letting a feel-unknowable fork exit the Hard Gate as `prototype-pending`. PROBE-only; a provisional surface is post-design-lock implementation.
 - `_brainstorm_shared/roadmap_schema.md` §6.3 — Part-state vocabulary. `prototype-pending` is PROBE-scoped; the registry is the provisional tracking layer and no new roadmap state exists.
 - `logging_methodology` — `[PROTO-<slug>]` composition + cleanup grep.
-- `.claude/hooks/prototype_containment_guard.py` — probe containment (commit-time; advisory on non-prototype staged paths — `## Extraction`); `.claude/hooks/provisional_totality_guard.py` — provisional totality (commit-time).
+- `.claude/hooks/prototype_containment_guard.py` — probe containment (commit-time; advisory on non-prototype staged paths — `## Extraction`) and provisional totality (commit-time).
 - Any project rule governing a same-named production directory — unrelated to this skill.
