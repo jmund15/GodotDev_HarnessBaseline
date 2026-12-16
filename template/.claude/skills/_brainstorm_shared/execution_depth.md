@@ -3,15 +3,14 @@
 Triage every piece of work before choosing its path: read it by the fields below, and the rows under §What each
 element weighs say what each one costs. The sizing is your judgment, stated in the first report (`drive_spine.md`
 §Sizing), and it decides process depth: a command keeps its mandate catalog (what each lens checks), and this file
-says what each element and conditional mandate weighs. No table admits or refuses a stage, because a computed
+says what each element and conditional mandate weighs. No table sets a stage's depth except a row marked (floor), because a computed
 pipeline runs a full process on a one-line fix and a thin one on a small change that reaches far.
 
 ## Fields
 
 `triage.py lookup` derives reach and oracle from paths through the sensitivity tags. Reach takes the highest value
 any tag sets; oracle holds every value set. A changed file in `load_census.py`'s standing census, including its `@`
-imports, derives standing reach. The derived values are facts printed beside the sizing, and a sizing below one says
-why. The other fields are judged.
+imports, derives standing reach. The other fields are judged.
 
 | Field | Values | Litmus |
 |---|---|---|
@@ -59,11 +58,10 @@ The registry is the `sensitivity_tags` key of the project's adaptation file, whi
 
 ## Stating the sizing
 
-State the sizing in the first report (`drive_spine.md` §Sizing), with `python3 .claude/tools/triage.py lookup
-<planned paths>` printed beside it; under `/overnight` it goes into the overnight record. The task record holds no
-sizing, so a later stage or the close review reads it from that report. Name the planned outward actions (a PR body
-or comment edit, a vault write) there, since they set reversibility by §Reversibility. `triage.py sentences
-(--staged | --rev R)` shows a diff's added and removed doctrine sentences before you judge its kind. On the fast path
+State the sizing in the first report (`drive_spine.md` §Sizing); under `/overnight` it goes into the overnight record. Record the
+same line in the task record (`python3 .claude/tools/task_record.py add <task_id> artifact "sizing: <the line>"`) and again when
+re-triage changes it, so a stage after a compaction and the close review read it from the record. Name the planned outward actions
+(a PR body or comment edit, a vault write) in it, since they set reversibility by §Reversibility. On the fast path
 the reply that starts the work states the sizing in one line.
 
 The close review judges whether the process fit the work. Read the condition rows from `task_record.py check
@@ -86,7 +84,7 @@ Each element's depth is the sizing's call (`drive_spine.md` §Sizing), except a 
 | Owner design decision | design = open, and the answer depends on appetite or taste (`_brainstorm_shared/appetite_invariant.md`) or commits reach = external; never for PROBE or PROVISIONAL items | the calling command's owner question |
 | Design challenge | design = open and size = parts: one design doc feeds several plans, and each Part's plan check then judges only its own plan. Below parts the plan check is the design's one review. For a prototype item, when it leaves PROVISIONAL | `/architecture_brainstorm_redteam` |
 | Plan file | size ≥ milestones, the executor is a cold delegate, or the Plan check row admits it | `plan_file_format.md` |
-| Plan check | the plan holds a new decision no reviewer has seen (a new type, export, authored surface, family or rule), and a miss found after execution costs more than one found before it: the design is open, a miss would leave dependent state or consumers to repair after landing, a consumer of the changed contract is unenumerated or no proof would show its breakage, or the decision commits external consumers; never for PROBE or PROVISIONAL items | `/plan_check` |
+| Plan check | the plan holds a new decision no reviewer has seen (a new type, export, authored surface, family or rule; you judge what counts as one); never for PROBE or PROVISIONAL items (floor) | `/plan_check` |
 | Seam review | a milestone of a plan, or a mid-chain Part, closes, and a later milestone or Part holds the consuming call site of one of its pre-agreed seams or the named consumer of one of its authored surfaces (`plan_file_format.md` §Pre-agreed seams, §Authored surfaces); for Parts, the roadmap's Part dependencies name the consumer. Consumption inside one milestone, and a drive with no milestone list, get no early review: the drive-close sweep covers them | `drive_execution.md` §Slices |
 | Harness guard change | the matched set or verdict changes; RED-first scope and runtime probes follow `rules/harness_tooling.md` §Every guard has a re-runnable proof | `rules/harness_tooling.md` |
 | Integration verification | oracle = runtime, or reach = external | `drive_spine.md` §Stages Verify |
@@ -99,12 +97,10 @@ Each element's depth is the sizing's call (`drive_spine.md` §Sizing), except a 
 | Owner acceptance | oracle = owner | the owner's playtest or review |
 | Owner approval | the action is of the none class, whether or not the sizing names reversibility (floor) | §Reversibility |
 
-A plan file exists because conversation context dies at compaction. A plan the Plan file row does not admit stays in
-the conversation, and fast-path work needs none.
+A plan the Plan file row does not admit stays in the conversation, and fast-path work needs none.
 
 When no Plan stage is admitted, the fast path writes a brief inline scope, files, test intent and done-condition;
-it needs no shaped sections or N/A lines. Shaped sections, including `plan_file_format.md`'s short-plan N/A lines,
-apply only when a Plan stage is admitted. An admitted plan without a Plan check uses a short plan with no open
+it needs no shaped sections. Shaped sections (`plan_file_format.md`) apply only when a Plan stage is admitted. An admitted plan without a Plan check uses a short plan with no open
 question, pinned per `orchestration` §5. Moving, merging or de-duplicating rules with their meaning intact adds no
 new decision; verify its consumers by grep instead.
 
@@ -162,7 +158,7 @@ Each milestone of a plan is triaged again, and the drive reports to the owner at
 
 ## Re-triage
 
-Re-triage when a fact changes: the next report states the new sizing and the fact that moved it.
+Re-triage when any of these holds, and state the new sizing and the fact that moved it in the next report:
 - a premise fails verification;
 - the diff leaves the declared scope or touches a tagged path;
 - an owner design decision changes a field, such as a fork answered toward external reach;
@@ -209,6 +205,6 @@ Record each deadline and request with `python3 .claude/tools/task_record.py cond
 
 - Commands keep their mandate catalogs; this file admits elements and conditional mandates, never rewrites a
   mandate. `orchestration` §2 seats one per admitted mandate and narrows only by its size rule, §Conditions Room, the review ledger's coverage and, for a later round, *Later rounds* (`orchestration` §2).
-- The sizing sets how deep grounding runs (`drive_spine.md` §Stages Ground). Lens selection and evidence reuse follow [`explore_agents.md`](../../commands/agents/explore_agents.md) §Lens Roster & Trigger Rules.
+- Grounding lens selection and evidence reuse follow [`explore_agents.md`](../../commands/agents/explore_agents.md) §Lens Roster & Trigger Rules.
 - The quality floor never scales: peer work, owner authority for irreversible or published actions, RED-first for Logic code (`CLAUDE.md` §Hybrid TDD), and the project's regression gate (`change_control` §Gate cadence names it), including its new-red release block. A blocking guard that protects this floor binds at every triage; a process guard binds per its admission.
 - A stronger or cheaper model changes the pins on the admitted elements, never the fields; the review it gets changes only through §Conditions Models.

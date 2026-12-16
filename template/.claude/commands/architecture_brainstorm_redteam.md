@@ -1,5 +1,5 @@
 ---
-allowed-tools: Bash(git grep:*), Bash(git ls-files:*), Bash(python3 .claude/tools/review_ledger.py:*), Bash(python3 .claude/tools/lens.py:*), Bash(python3 .claude/tools/post_check.py:*), Glob, Grep, Read, Workflow
+allowed-tools: Bash(git grep:*), Bash(git ls-files:*), Bash(python3 .claude/tools/review_ledger.py:*), Bash(python3 .claude/tools/lens.py:*), Bash(python3 .claude/tools/lens_briefs.py:*), Bash(python3 .claude/tools/post_check.py:*), Glob, Grep, Read, Workflow
 description: Red-team a drafted architecture or a live Socratic design step
 ---
 

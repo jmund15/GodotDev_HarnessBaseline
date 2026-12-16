@@ -354,16 +354,13 @@ def test_the_workers_run_the_plant_the_parent_resolved_even_after_the_setting_ch
     assert old[0].reason.startswith("x") and "other" not in old[0].reason + new[0].reason
 
 
-def test_timing_runs_the_plant_the_parent_resolved(tmp_path, monkeypatch):
-    hook = tmp_path / "plant.py"
-    hook.write_text(MARKING_PLANT, encoding="utf-8")
-    mark = tmp_path / "mark.txt"
-    monkeypatch.setenv("FLOOR_TEST_MARK", str(mark))
-    monkeypatch.setenv("FLOOR_TIME_SENTINEL", str(tmp_path / "sentinel.txt"))
-    monkeypatch.setattr(floor_replay, "PLANT_HOOK", hook)
-    calls = [floor_replay.Call("ls", str(tmp_path), None, None)]
-    floor_replay.time_trees([planted_time_tree(tmp_path / "tree")], calls)
-    assert mark.read_text(encoding="utf-8") == "x"
+def test_the_cut_timer_is_refused_not_run(tmp_path, capsys):
+    """`--time` and the timing functions went with `tools/floor_time.py`; a caller that still names one fails at once."""
+    with pytest.raises(SystemExit) as refused:
+        floor_replay.main(["--time", str(tmp_path)])
+    assert refused.value.code == 2
+    assert "unrecognized arguments" in capsys.readouterr().err
+    assert not [name for name in ("time_trees", "time_tree", "time_stream") if hasattr(floor_replay, name)]
 
 
 NO_CONTRACT_PLANT = '''\
@@ -926,74 +923,6 @@ def test_an_archived_tree_resolves_the_live_checkouts_identity(tmp_path):
     assert main_root(archive_root) == live
 
 
-TIME_GUARD = '''import os
-import subprocess
-import time
-
-import _git_run
-
-
-def check(payload):
-    cwd = payload.get("cwd")
-    staged = _git_run.run(["ls-files"], cwd=cwd).text.split()
-    live = {name: value for name, value in os.environ.items() if name != "GIT_INDEX_FILE"}
-    flag = os.environ.get("FLOOR_TIME_LATE")
-    if flag and not os.path.exists(flag):  # one write to the live index, after the first read
-        open(flag, "w").close()
-        subprocess.run(["git", "-C", cwd, "add", "-A"], env=live, check=False, capture_output=True)
-    with open(os.environ["FLOOR_TIME_SENTINEL"], "a", encoding="utf-8") as handle:
-        handle.write("%s\\t%s\\n" % (cwd or "", ",".join(sorted(staged))))
-    check_bash_command(payload["tool_input"]["command"], payload.get("cwd"))
-    _names_git(payload["tool_input"]["command"], payload.get("cwd"))  # the Git phase's entry gate
-    return {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "timed"}}
-
-
-def check_bash_command(command, cwd=None):
-    time.sleep(0.02)
-    return False, ""
-
-
-def _names_git(command, cwd=None):
-    return "git" in command
-'''
-
-
-def planted_time_tree(root):
-    """A `.claude`-shaped directory whose guard entry records its environment and the delete slice it runs."""
-    hooks = root / "hooks"
-    hooks.mkdir(parents=True)
-    add_git_run(hooks)
-    (hooks / "dangerous_shell_guard.py").write_text(TIME_GUARD, encoding="utf-8")
-    return root
-
-
-def test_timing_drives_the_floor_entry_with_the_replay_fixture(tmp_path, monkeypatch):
-    """Timing calls the guard entry the hook runs, with the fixture the judges get: a read in the checkout answers
-    from the run-start index copy even after the live index moved, and a call in another repository reads its own
-    index."""
-    repo, other = tmp_path / "repo", tmp_path / "other"
-    for name, staged in ((repo, "checkout.txt"), (other, "other.txt")):
-        name.mkdir()
-        subprocess.run(["git", "-C", str(name), "init", "-q"], check=True, capture_output=True)
-        (name / staged).write_text("staged\n", encoding="utf-8")
-        subprocess.run(["git", "-C", str(name), "add", "-A"], check=True, capture_output=True)
-    (repo / "late.txt").write_text("late\n", encoding="utf-8")  # the guard entry stages it live after its first read
-    monkeypatch.setattr(floor_replay, "harness_root", lambda: str(repo))
-    sentinel = tmp_path / "sentinel.txt"
-    monkeypatch.setenv("FLOOR_TIME_SENTINEL", str(sentinel))
-    monkeypatch.setenv("FLOOR_TIME_LATE", str(tmp_path / "late.flag"))
-    tree = planted_time_tree(tmp_path / "tree")
-    calls = [floor_replay.Call("git status", str(repo), None, None),
-             floor_replay.Call("git status", str(other), None, None),
-             floor_replay.Call("ls", str(repo), None, None)]
-    timings = floor_replay.time_trees([tree], calls)[0]
-    staged = [line.split("\t") for line in sentinel.read_text(encoding="utf-8").splitlines()]
-    assert staged == [[str(repo), "checkout.txt"], [str(other), "other.txt"], [str(repo), "checkout.txt"]]
-    assert timings[0]["git"] is True and timings[1]["git"] is True
-    assert timings[2]["git"] is False                     # the gate's answer decides, not that it ran
-    assert timings[0]["delete_ms"] >= 15 and timings[0]["full_ms"] >= timings[0]["delete_ms"]
-
-
 def committed_repo(path, name="checkout.txt"):
     """A git repository at `path` holding one staged, committed file, so it has an index."""
     path.mkdir()
@@ -1132,30 +1061,6 @@ def test_replay_discovers_declared_logins_deterministically_with_provider_regist
     assert picked[0] == picked[1], picked
 
 
-
-
-def test_time_stream_gets_each_rows_readings_from_the_per_row_memo(tmp_path, monkeypatch):
-    """Per-row freshness is the memo the timer opens for every row, not a cache the guard module holds: the guard's
-    git layer is entered once per row."""
-    hooks = tmp_path / "tree" / "hooks"
-    hooks.mkdir(parents=True)
-    add_git_run(hooks)
-    (hooks / "_git_commit.py").write_text(
-        "import contextlib, os\n"
-        "@contextlib.contextmanager\n"
-        "def memoized():\n"
-        "    with open(os.environ['FLOOR_MEMO_SENTINEL'], 'a') as handle:\n"
-        "        handle.write('row\\n')\n"
-        "    yield\n", encoding="utf-8")
-    (hooks / "dangerous_shell_guard.py").write_text("import _git_commit\n" + TIME_GUARD, encoding="utf-8")
-    sentinel = tmp_path / "memo.txt"
-    monkeypatch.setenv("FLOOR_MEMO_SENTINEL", str(sentinel))
-    monkeypatch.setenv("FLOOR_TIME_SENTINEL", str(tmp_path / "time.txt"))
-    monkeypatch.setenv("FLOOR_TIME_LATE", str(tmp_path / "late.flag"))
-    monkeypatch.setattr(floor_replay, "harness_root", lambda: str(tmp_path))
-    calls = [floor_replay.Call("ls", str(tmp_path), None, None)] * 3
-    floor_replay.time_trees([tmp_path / "tree"], calls)
-    assert sentinel.read_text(encoding="utf-8").splitlines() == ["row"] * 3
 
 
 def planted_git_run_index_tree(root, targets):

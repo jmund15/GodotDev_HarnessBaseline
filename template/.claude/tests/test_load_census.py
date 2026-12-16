@@ -1648,7 +1648,7 @@ class SessionStartEmissionTests(unittest.TestCase):
             self.assertTrue(any("stub_start.py" in f for f in fails), fails)
 
     def test_a_tripwire_only_report_skips_the_session_start_matrix(self):
-        """The close's hot-set review reads only null-cap budgets and no SessionStart budget is one, so
+        """A tripwire-only readout reads only null-cap budgets and no SessionStart budget is one, so
         `need_budget_hooks` alone must not pay for the SessionStart matrix; `--budgets` still runs it."""
         with tempfile.TemporaryDirectory() as td:
             root, home = self._tree(td, 10)
@@ -1735,7 +1735,7 @@ class BudgetsHelpTests(unittest.TestCase):
 class ReachCensusTests(unittest.TestCase):
     """`reach_report` (design §5.2, §6 step 3): references no delivery reaches, declared keys no proof plants, units over
     the hook cap, units due at one event past one value, and each re-attached body's headroom and median growth. The
-    census reports the measures and never a `split due` label: the hot-set review judges the split."""
+    census reports the measures and never a `split due` label: the body's next editor judges the split."""
 
     PLANTED = {("companion", "s"), ("artifact", "rows")}
 

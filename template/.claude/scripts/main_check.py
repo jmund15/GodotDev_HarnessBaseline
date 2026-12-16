@@ -329,9 +329,32 @@ def starvation(path):
     return {"stalls": len(held), "seconds": round(sum(held), 2), "longest": max(held, default=0.0)}
 
 
-def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds):
+def load_summary(wall_s, before, after, pass_cpu_s, cores):
+    """What the machine was doing around one pass, from the machine's cumulative `(busy, total)` CPU time before
+    and after it (`machine_slots.cpu_read`) and the CPU the pass's own tree used: the machine's busy share, the
+    pass's cores, and the cores that ran outside it (Defender, an indexer, a peer's work). A reading the platform
+    does not give is None, never zero, so a slow close that could not be read says so."""
+    busy = None
+    if before and after and after[1] > before[1]:
+        busy = (after[0] - before[0]) / (after[1] - before[1])
+    pass_cores = None if pass_cpu_s is None or wall_s <= 0 else pass_cpu_s / wall_s
+    outside = None if busy is None or pass_cores is None else max(0.0, busy * cores - pass_cores)
+    rounded = lambda value, places: None if value is None else round(value, places)  # noqa: E731
+    return {"cores": cores, "wall_s": round(wall_s, 1), "machine_busy": rounded(busy, 3),
+            "pass_cores": rounded(pass_cores, 2), "outside_cores": rounded(outside, 2)}
+
+
+def load_line(load):
+    """`load_summary` as the pass's exit-line suffix."""
+    if not load or load.get("machine_busy") is None or load.get("pass_cores") is None:
+        return "load: unreadable"
+    return "load: machine %d%% busy, the pass %.1f cores, outside it %.1f of %d cores" % (
+        round(load["machine_busy"] * 100), load["pass_cores"], load["outside_cores"], load["cores"])
+
+
+def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds, load=None):
     """(returncode or None when the cap ended it, output). Every line of the log that `echo` matches streams to
-    stdout as it appears; the process tree ends with the cap."""
+    stdout as it appears; the process tree ends with the cap. A `load` dict is filled with `load_summary` of the run."""
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     shown = 0
 
@@ -351,6 +374,7 @@ def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds):
                                 start_new_session=(os.name != "nt"))
         tree = ProcessTree(proc)
         began = time.monotonic()
+        machine = machine_slots.cpu_read()
         try:
             while True:
                 try:
@@ -361,6 +385,9 @@ def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds):
                     if time.monotonic() - began >= cap_seconds:
                         code = None
                         break
+            if load is not None:
+                load.update(load_summary(time.monotonic() - began, machine, machine_slots.cpu_read(),
+                                         tree.cpu_seconds(), os.cpu_count() or 1))
         finally:
             tree.end()
     stream(final=True)
@@ -485,7 +512,8 @@ def load_state(repo, with_main=False):
 
 
 def state_commit(repo, parent, doc):
-    """The sha of a commit on `parent` whose tree holds only `doc` as the state file, from one `fast-import`: its
+    """The sha of a commit on `parent` whose tree is the parent's with `doc` as the state file, so the branch's other
+    files (the monthly `mechanism_census.json`) survive each write, from one `fast-import`: its
     working ref is reset to nothing before the import ends, so no ref is left behind. Author and committer are
     main-check at the local time and offset, as `commit-tree` writes them."""
     text, message = json.dumps(doc, indent=1) + "\n", "main check state\n"
@@ -494,7 +522,7 @@ def state_commit(repo, parent, doc):
     who = "main-check <main-check@localhost> %d %s%02d%02d" % (now, "-" if offset < 0 else "+", abs(offset) // 60,
                                                               abs(offset) % 60)
     ref = "refs/main-check/state-commit"
-    stream = ("commit {ref}\nmark :1\nauthor {who}\ncommitter {who}\ndata {mlen}\n{message}from {parent}\ndeleteall\n"
+    stream = ("commit {ref}\nmark :1\nauthor {who}\ncommitter {who}\ndata {mlen}\n{message}from {parent}\n"
               "M 100644 inline {file}\ndata {tlen}\n{text}\nget-mark :1\nreset {ref}\nfrom {null}\n\n").format(
         ref=ref, who=who, mlen=len(message.encode("utf-8")), message=message, parent=parent, file=STATE_FILE,
         tlen=len(text.encode("utf-8")), text=text, null="0" * len(parent))
@@ -694,25 +722,31 @@ def land_selection(repo, range_start, tip, rows, dispatched):
 
 
 @contextlib.contextmanager
-def pass_lanes(command, deadline):
-    """The machine lanes a pass holds while it runs (`machine_slots`, the pool every project on this machine shares):
-    the serial pass the whole machine, which leaves only the reserve; the parallel pass its worker count. Yields the
-    pass's own environment additions, which loan the lanes to its proofs so nothing inside it queues for one, or
-    None when the lanes did not come before `deadline`."""
-    exclusive = "--harness-serial" in command
-    count = 1 if exclusive else machine_slots.pytest_workers(command) or 1
-    held = machine_slots.take(exclusive, count, deadline=deadline, notice=True)
+def close_lanes(commands, deadline):
+    """The machine lanes the close's passes hold (`machine_slots`, the pool every project on this machine shares),
+    taken once and returned after the last pass, so no pass queues behind work admitted between passes: the parallel
+    pass's worker count, or every lane but the reserve when a serial pass follows, since that pass runs alone. Yields
+    the passes' environment additions, which loan the lanes to their proofs so nothing inside queues for one, or None
+    when the lanes did not come before `deadline`."""
+    if not commands:
+        yield {}
+        return
+    count = max(machine_slots.pytest_workers(command) or 1 for command in commands)
+    if any("--harness-serial" in command for command in commands):
+        count = max(count, machine_slots.capacity())
+    held = machine_slots.take(False, count, deadline=deadline, notice=True, reserve=False)
     try:
         yield None if held is None else {"HARNESS_SLOT_BUDGET": "1", "HARNESS_MACHINE_ROOT": machine_slots.machine_root()}
     finally:
         machine_slots.release_all(held)
 
 
-def pass_line(label, code, out):
+def pass_line(label, code, out, load=None):
     """A pass's own verdict for the log: its exit (None: the cap killed it) and its last output line, which pytest
-    ends on its summary, bare under `-q`."""
+    ends on its summary, bare under `-q`, then the load around it (`load_line`) when the pass ran."""
     last = next((l.strip() for l in reversed(out.splitlines()) if l.strip()), "no output")
-    return "pytest %s pass %s: %s" % (label, "killed at its cap" if code is None else "exit %s" % code, last)
+    line = "pytest %s pass %s: %s" % (label, "killed at its cap" if code is None else "exit %s" % code, last)
+    return line if load is None else "%s; %s" % (line, load_line(load))
 
 
 def with_full(doc, **fields):
@@ -796,30 +830,33 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES, f
     claude = os.path.join(repo, ".claude")
     quarantine = adaptation.get(claude, "proof_quarantine") or {}
     deadline = began + cap_minutes * 60 * DEADLINE_SHARE
-    code, text, junits, starved = 0, "", [], {}
-    for command, junit in pytest_passes(run_dir(repo, run_id), adaptation.get(claude, "proof_serial"),
-                                        close_workers(env), proofs):
-        label = os.path.basename(junit)[len("close_"):-len(".xml")]
-        say("pytest %s pass (%s): %s" % (label, selection["pass"], " ".join(command)))
-        probe = junit.replace(".xml", ".starvation.txt")
-        queued = time.time()
-        with pass_lanes(command, deadline) as loan:
-            say("pytest %s pass lanes: %s after %ds" % (label, "none before the cap" if loan is None else "held",
-                                                         time.time() - queued))
+    code, text, junits, starved, loads = 0, "", [], {}, {}
+    passes = pytest_passes(run_dir(repo, run_id), adaptation.get(claude, "proof_serial"), close_workers(env), proofs)
+    queued = time.time()
+    with close_lanes([command for command, _ in passes], deadline) as loan:
+        waited = time.time() - queued
+        for command, junit in passes:
+            label = os.path.basename(junit)[len("close_"):-len(".xml")]
+            say("pytest %s pass (%s): %s" % (label, selection["pass"], " ".join(command)))
+            probe = junit.replace(".xml", ".starvation.txt")
+            say("pytest %s pass lanes: %s after %ds" % (label, "none before the cap" if loan is None else "held", waited))
+            waited = 0  # a later pass runs on the lanes the first one waited for
             if loan is None:
                 code, out = None, "pytest %s pass: no machine lanes before the cap\n" % label
             else:
                 cap = max(1, deadline - time.time())
+                loads[label] = {}
                 with starvation_probe(probe, cap):
                     code, out = run_logged(command, cwd=repo, env=dict(env, **loan),
-                                           log_path=junit.replace(".xml", ".log"), echo=CLOSE_ECHO, cap_seconds=cap)
-        say(pass_line(label, code, out or ""))
-        starved[label] = starvation(probe)
-        say("pytest %s pass starvation: %s" % (label, json.dumps(starved[label])))
-        text += out or ""
-        junits.append(junit)
-        if code not in (0, 1):
-            break
+                                           log_path=junit.replace(".xml", ".log"), echo=CLOSE_ECHO, cap_seconds=cap,
+                                           load=loads[label])
+            say(pass_line(label, code, out or "", loads.get(label)))
+            starved[label] = starvation(probe)
+            say("pytest %s pass starvation: %s" % (label, json.dumps(starved[label])))
+            text += out or ""
+            junits.append(junit)
+            if code not in (0, 1):
+                break
     doc = close_doc(code, text, junits, tip, range_start, quarantine, closed, time.time(), reuse_disabled)
     if doc["record"]:
         for line in quarantine_lines(quarantine, doc["record"]):
@@ -829,6 +866,7 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES, f
                     for item in doc["record"]["reused"])
         say(reuse_line(reuse, doc["record"], saved))
     doc["starved"] = starved
+    doc["load"] = loads
     doc["pass"] = selection["pass"]
     doc["selection"] = {"proofs": None if proofs is None else len(proofs), "battery": selection["battery"],
                         "changed": selection["changed"], "why": selection["why"]}

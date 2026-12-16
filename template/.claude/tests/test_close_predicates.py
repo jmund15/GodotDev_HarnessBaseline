@@ -159,17 +159,6 @@ def session_repo(repo):
     return str(Path(repo) / "transcript" / f"{SID}.jsonl")
 
 
-class StubMetrics:
-    def __init__(self, session_dir="sd", runs=(), sidecar=()):
-        self.session_dir, self.runs, self.sidecar = session_dir, runs, sidecar
-
-    def find_session_dir(self, sid):
-        return self.session_dir
-
-    def collect_session_sidecar(self, session):
-        return list(self.sidecar)
-
-
 class PredicateTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -177,122 +166,16 @@ class PredicateTests(unittest.TestCase):
         self.repo.mkdir()
         self.addCleanup(self.tmp.cleanup)
 
-    def test_reindex_true_false_null(self):
-        for path in ("guide.md", ".claude/auto-memory/note.md", "room.tscn", "spell.tres",
-                     "data.json", "shader.gdshader"):
-            ctx = cp.Ctx(self.repo)
-            ctx._changed = ([path], None)
-            self.assertIs(cp.evaluate(["reindex_search"], ctx)["reindex_search"]["value"], True, path)
-        ctx._changed = (["Wizard/Wizard.cs", "tool.py"], None)
-        self.assertIs(cp.evaluate(["reindex_search"], ctx)["reindex_search"]["value"], False)
-        ctx._changed = (None, "scope unavailable")
-        self.assertIsNone(cp.evaluate(["reindex_search"], ctx)["reindex_search"]["value"])
-
-    def test_worklog_sweep_true_false_null(self):
-        path = transcript(self.repo, {"file_path": "DevProjects/{{PROJECT_NAME}}/Claude/TODO/Worklog.md"})
-        ctx = cp.Ctx(self.repo, SID, path)
-        ctx._changed = ([], None)
-        row = cp.evaluate(["worklog"], ctx)["worklog"]
-        self.assertIs(row["value"], True)
-        self.assertIs(row["basis"]["completion"], True)
-        self.assertIs(row["basis"]["add"], False)
-        path = transcript(self.repo, {"file_path": "Wizard/Wizard.cs"})
-        append_record(path, {"type": "assistant", "message": {"content": [
-            {"type": "text", "text": "Deferred the UI cleanup to a follow-up."}]}})
-        ctx = cp.Ctx(self.repo, SID, path)
-        ctx._changed = ([], None)
-        row = cp.evaluate(["worklog"], ctx)["worklog"]
-        self.assertIs(row["value"], True)
-        self.assertIs(row["basis"]["add"], True)
-        self.assertIs(row["basis"]["completion"], False)
-        path = transcript(self.repo, {"file_path": "Wizard/Wizard.cs"})
-        ctx = cp.Ctx(self.repo, SID, path)
-        ctx._changed = ([], None)
-        self.assertIs(cp.evaluate(["worklog"], ctx)["worklog"]["value"], False)
-        ctx._changed = ([".claude/worklog-titles.md"], None)
-        self.assertIs(cp.evaluate(["worklog"], ctx)["worklog"]["basis"]["completion"], True)
-        ctx._changed = (None, "scope unavailable")
-        self.assertIsNone(cp.evaluate(["worklog"], ctx)["worklog"]["value"])
-        self.assertIsNone(run("worklog", self.repo)["value"])
-
-    def test_worklog_sweep_opens_on_the_sessions_own_open_additions(self):
-        # A session whose own worklog additions are still open opens the phase, so the close re-runs the
-        # Do-now gate over them; no deferral wording or worklog path need appear in its transcript.
-        path = transcript(self.repo, {"file_path": "Wizard/Wizard.cs"})
-        ctx = cp.Ctx(self.repo, SID, path)
-        ctx._changed = ([], None)
-        ctx._own = 3
-        row = cp.evaluate(["worklog"], ctx)["worklog"]
-        self.assertIs(row["value"], True)
-        self.assertEqual(row["basis"]["own_open"], 3)
-        ctx = cp.Ctx(self.repo, SID, path)
-        ctx._changed = ([], None)
-        ctx._own = 0
-        self.assertIs(cp.evaluate(["worklog"], ctx)["worklog"]["value"], False)
-
-    def test_worklog_sweep_ignores_owner_quotes_and_sidechains(self):
-        path = transcript(self.repo, {"file_path": "Wizard/Wizard.cs"})
-        for rec in ({"type": "user", "message": {"content": "Please defer this."}},
-                    {"type": "assistant", "isSidechain": True, "message": {"content": "Deferred peer work."}}):
-            append_record(path, rec)
-        ctx = cp.Ctx(self.repo, SID, path)
-        ctx._changed = ([], None)
-        self.assertIs(cp.evaluate(["worklog"], ctx)["worklog"]["value"], False)
-        append_record(path, {"type": "assistant", "message": {"content": "I deferred the cleanup."}})
-        self.assertIs(cp.evaluate(["worklog"], ctx)["worklog"]["basis"]["add"], True)
-        write(path, "{invalid json\n")
-        self.assertIsNone(cp.evaluate(["worklog"], ctx)["worklog"]["value"])
-
-    def test_worklog_recipe_read_is_not_an_item_touch(self):
-        path = transcript(self.repo, {"file_path": ".claude/commands/worklog.md"})
-        ctx = cp.Ctx(self.repo, SID, path)
-        ctx._changed = ([".claude/commands/worklog.md"], None)
-        row = cp.evaluate(["worklog"], ctx)["worklog"]
-        self.assertIs(row["value"], False)
-        self.assertIs(row["basis"]["completion"], False)
-
     def test_new_predicates_use_real_session_scope(self):
         path = session_repo(self.repo)
         digest(self.repo)
-        bash_commit(self.repo, path, "Docs/usage.md")
-        self.assertIs(run("reindex_search", self.repo, path)["value"], True)
-        self.assertIs(run("worklog", self.repo, path)["value"], False)
-        bash_commit(self.repo, path, ".claude/worklog-titles.md")
-        self.assertIs(run("worklog", self.repo, path)["basis"]["completion"], True)
+        self.assertIs(run("regression_gate", self.repo, path)["value"], False)
+        bash_commit(self.repo, path, "Wizard/Real.cs")
+        self.assertIs(run("regression_gate", self.repo, path)["value"], True)
 
-    def test_autolearn_true_false_null(self):
-        digest(self.repo, friction=[{"id": "F1"}])
-        self.assertIs(run("autolearn", self.repo)["value"], True)
-        digest(self.repo, user_messages=[{"signals": ["correction"]}])
-        self.assertIs(run("autolearn", self.repo)["value"], True)
-        digest(self.repo, user_messages=[{"signals": []}])
-        row = run("autolearn", self.repo)
-        self.assertIs(row["value"], False)
-        self.assertEqual(row["basis"], {"friction": 0, "prompt_signals": 0})
-        (self.repo / "logs" / f"session_digest_{SID[:8]}.json").write_text("{not json", encoding="utf-8")
-        self.assertIsNone(run("autolearn", self.repo)["value"])
-
-    def test_autolearn_null_when_digest_absent(self):
-        row = run("autolearn", self.repo)
-        self.assertIsNone(row["value"])
-        self.assertIn("absent", row["basis"]["error"])
-
-    def test_orchestration_metrics_true_false_null(self):
-        original = cp._load_tool
-        try:
-            sd = self.repo / "sd"
-            write(sd / "workflows" / "run1.json", "{}")
-            cp._load_tool = lambda name: StubMetrics(str(sd))
-            self.assertIs(run("orchestration_metrics", self.repo)["value"], True)
-            cp._load_tool = lambda name: StubMetrics(str(sd), sidecar=[{"row": 1}])
-            (sd / "workflows" / "run1.json").unlink()
-            self.assertIs(run("orchestration_metrics", self.repo)["value"], True)
-            cp._load_tool = lambda name: StubMetrics(str(sd))
-            self.assertIs(run("orchestration_metrics", self.repo)["value"], False)
-            cp._load_tool = lambda name: StubMetrics(None)
-            self.assertIsNone(run("orchestration_metrics", self.repo)["value"])
-        finally:
-            cp._load_tool = original
+    def test_the_gated_stems_are_the_four_with_a_real_skip_rate_and_the_prune_threshold(self):
+        self.assertEqual(set(cp.PREDICATES), {"sync_subsystems", "regression_gate", "roadmap_atlas", "update_roadmap",
+                                              "harness_prune"})
 
     def test_sync_subsystems_shape_density_false_null(self):
         tr = session_repo(self.repo)
@@ -401,16 +284,37 @@ class PredicateTests(unittest.TestCase):
                 self.assertIs(row["value"], True)
                 self.assertEqual(row["basis"]["roadmap_plans"], ["bound.md"])
 
-    def test_harness_prune_true_false_null(self):
+    def test_harness_prune_runs_only_past_a_threshold(self):
         init_repo(self.repo)
-        self.assertIs(run("harness_prune", self.repo)["value"], False)
+        row = run("harness_prune", self.repo)
+        self.assertIs(row["value"], False)
+        self.assertEqual(row["basis"]["plans"], 0)
         write(self.repo / ".claude" / "plans" / "p.md", "x")
-        self.assertIs(run("harness_prune", self.repo)["value"], True)
-        (self.repo / ".claude" / "plans" / "p.md").unlink()
         write(self.repo / ".claude" / "scratch" / "entry.txt", "x")
+        self.assertIs(run("harness_prune", self.repo)["value"], False, "one plan and one scratch entry sit under both")
+        for i in range(cp.PRUNE_LIVE_PLANS - 1):
+            write(self.repo / ".claude" / "plans" / f"p{i}.md", "x")
+        row = run("harness_prune", self.repo)
+        self.assertIs(row["value"], True)
+        self.assertEqual(row["basis"]["plans"], cp.PRUNE_LIVE_PLANS)
+        for path in (self.repo / ".claude" / "plans").glob("*.md"):
+            path.unlink()
+        for i in range(cp.PRUNE_SCRATCH_ENTRIES - 1):
+            write(self.repo / ".claude" / "scratch" / f"entry{i}.txt", "x")
         self.assertIs(run("harness_prune", self.repo)["value"], True)
         (self.repo / ".claude" / "scratch" / "entry.txt").unlink()
+        self.assertIs(run("harness_prune", self.repo)["value"], False)
         self.assertIsNone(run("harness_prune", Path(self.tmp.name) / "not-a-repo")["value"])
+
+    def test_a_worktree_beyond_the_primary_checkout_alone_does_not_run_the_prune(self):
+        init_repo(self.repo)
+        write(self.repo / "a.txt", "x")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "a")
+        git(self.repo, "worktree", "add", "-q", "-b", "side", str(Path(self.tmp.name) / "side"))
+        row = run("harness_prune", self.repo)
+        self.assertIs(row["value"], False)
+        self.assertNotIn("extra_worktrees", row["basis"])
 
     def test_roadmap_skips_a_record_that_is_not_an_object(self):
         path = transcript(self.repo, {"command": "ls"})
@@ -427,7 +331,7 @@ class PredicateTests(unittest.TestCase):
         self.assertIs(row["value"], False)
         self.assertEqual(row["basis"]["scratch_entries"], 0)
         write(self.repo / ".claude" / "scratch" / "leftover" / "x.txt", "x")
-        self.assertIs(run("harness_prune", self.repo)["value"], True)
+        self.assertEqual(run("harness_prune", self.repo)["basis"]["scratch_entries"], 1)
 
     def test_parity_with_session_end_check_gated_set(self):
         import session_end_check
@@ -734,7 +638,7 @@ class NullCases:
             repo = Path(tmp) / "repo"
             repo.mkdir()
             bad = []
-            for stem in ("autolearn", "sync_subsystems", "regression_gate", "roadmap_atlas", "update_roadmap"):
+            for stem in ("sync_subsystems", "regression_gate", "roadmap_atlas", "update_roadmap"):
                 if module.evaluate([stem], module.Ctx(repo, None, None))[stem]["value"] is not None:
                     bad.append(stem)
             return bad
@@ -749,18 +653,18 @@ class CliTests(unittest.TestCase):
 
     def test_json_output_shape_and_a_raising_predicate_is_null_with_exit_zero(self):
         with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "predicate_autolearn.json"
-            original = cp.PREDICATES["autolearn"]
+            out = Path(tmp) / "predicate_sync_subsystems.json"
+            original = cp.PREDICATES["sync_subsystems"]
 
             def boom(ctx):
                 raise RuntimeError("planted")
-            cp.PREDICATES["autolearn"] = (boom, original[1])
+            cp.PREDICATES["sync_subsystems"] = (boom, original[1])
             try:
-                code = cp.main(["--only", "autolearn", "--json", str(out), "--repo", tmp, "--session", SID])
+                code = cp.main(["--only", "sync_subsystems", "--json", str(out), "--repo", tmp, "--session", SID])
             finally:
-                cp.PREDICATES["autolearn"] = original
+                cp.PREDICATES["sync_subsystems"] = original
             self.assertEqual(code, 0)
-            row = json.loads(out.read_text(encoding="utf-8"))["autolearn"]
+            row = json.loads(out.read_text(encoding="utf-8"))["sync_subsystems"]
             self.assertIsNone(row["value"])
             self.assertIn("planted", row["basis"]["error"])
             self.assertEqual(set(row), {"value", "predicate", "basis"})

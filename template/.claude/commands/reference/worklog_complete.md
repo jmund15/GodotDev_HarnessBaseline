@@ -39,12 +39,6 @@ Cross-doc move: the `BLOCK` leaves `Worklog.md` and an `XLINE` lands in `Worklog
 
 8. **Confirm:** `Marked complete.`
 
-9. **Pair-emit to tackle history (if applicable).** Read `.claude/worklog-tackle-history.jsonl` if it exists (the `drive` form creates it; absent → skip). If a `tackle` event line has `title` matching the completed item AND no later `completion` event for that title exists, append via `printf '...\n' >> .claude/worklog-tackle-history.jsonl`:
-   ```json
-   {"event": "completion", "date": "YYYY-MM-DD", "title": "<title verbatim>"}
-   ```
-   `title` MUST match the tackle event verbatim — pairing is exact-string, not fuzzy. No matching `tackle` → skip silently. This step is what makes the drive form's anti-thrash penalty self-clearing.
-
 ### Edge cases for COMPLETE
 
 - **Un-complete (re-open):** treat as a manual `add` — a fresh `BLOCK` with the original title and `Source: re-opened from <YYYY-MM-DD> completion`. There is no `uncomplete` form.

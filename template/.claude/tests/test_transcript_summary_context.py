@@ -39,7 +39,7 @@ def prompts(full_evidence, *contents):
 class SlashCommandRowTests(unittest.TestCase):
     """A slash-command row can open with `<command-message>` before `<command-name>` (observed in
     desktop sessions, 2026-09-14). Either tag order is the owner's command, never raw markup."""
-    MESSAGE_FIRST = ('<command-message>plan_handoff</command-message>\n<command-name>/plan_handoff</command-name>\n'
+    MESSAGE_FIRST = ('<command-message>part_execute</command-message>\n<command-name>/part_execute</command-name>\n'
                      '<command-args>"C:\\\\plans\\\\scope.md"</command-args>')
     NO_ARGS = '<command-message>clear</command-message>\n<command-name>/clear</command-name>'
 
@@ -47,7 +47,7 @@ class SlashCommandRowTests(unittest.TestCase):
         for full in (True, False):
             with self.subTest(full_evidence=full):
                 got = prompts(full, self.MESSAGE_FIRST)
-                self.assertEqual(['/plan_handoff "C:\\\\plans\\\\scope.md"'], got)
+                self.assertEqual(['/part_execute "C:\\\\plans\\\\scope.md"'], got)
 
     def test_message_first_row_never_keeps_raw_tags(self):
         for full in (True, False):

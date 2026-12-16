@@ -146,7 +146,7 @@ def case_an_edit_the_launch_world_depends_on_changes_the_key():
     base = fingerprint()
     launcher = {name: insert_into(ATTEMPT_SOURCE, name, "_edited = 0") for name in
                 ("run_proof", "_run_child", "_runner_cmds", "_runner_cmd", "_pytest_cases", "_proof_path",
-                 "_core_root", "_nested_log", "_case_receipts", "_read_events", "_admitted_run")}
+                 "_core_root", "_nested_log", "_run_shard", "_read_events", "_admitted_run")}
     launcher["a pattern the launcher reads"] = set_value(ATTEMPT_SOURCE, "_PLATFORM_SKIP_RE", "re.compile('x')")
     launcher["the environment it declares"] = set_value(
         ATTEMPT_SOURCE, "_RUNNER_CLAUDE_DECLARED", '("CLAUDE_PROJECT_DIR", "CLAUDE_EDITED")')

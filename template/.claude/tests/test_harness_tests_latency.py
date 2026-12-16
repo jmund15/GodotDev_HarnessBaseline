@@ -72,18 +72,18 @@ class QueueRecord(Planted):
     def test_queue_wait_holds_when_the_work_before_the_ask_is_slow(self):
         # A loaded machine spent 2.7 s on the runner's pre-launch git work and a fixed 4 s release left 1.3 s of
         # wait: the slots are held for a span counted from the runner's ask, never from the run's start.
-        real_plan = runner._behavior_plan
+        real_known = runner._known_durations
 
         slow = threading.Event()
 
-        def slow_plan(*args, **kwargs):
+        def slow_known(*args, **kwargs):
             if not slow.is_set():
                 slow.set()
                 time.sleep(4.5)
-            return real_plan(*args, **kwargs)
-        self.queued_run(slow_plan)
+            return real_known(*args, **kwargs)
+        self.queued_run(slow_known)
 
-    def queued_run(self, slow_plan=None):
+    def queued_run(self, slow_known=None):
         git(self.repo, "init", "-q")
         git(self.repo, "config", "user.email", "t@t")
         git(self.repo, "config", "user.name", "t")
@@ -115,7 +115,7 @@ class QueueRecord(Planted):
         self.addCleanup(asked.set)
         row = {}
         with contextlib.redirect_stdout(io.StringIO()), patch.object(runner, "_launch", launch), \
-                patch.object(runner, "_behavior_plan", slow_plan or runner._behavior_plan):
+                patch.object(runner, "_known_durations", slow_known or runner._known_durations):
             runner._run_selected(selected, False, {}, {},
                                  runner.RunOptions(runner._pass_cache(self.repo, selected), mode="for", row=row))
         releaser.join()

@@ -116,29 +116,6 @@ def settings_composed_inputs(root: Path, recorded: list[str], layers: list[str])
     return [recorded[0], *overlays, recorded[-1]]
 
 
-WATCH_OTHER_RELPATHS = {
-    ".claude/skills/_brainstorm_shared/common.md",
-    ".claude/skills/architecture_brainstorm/SKILL.md",
-    ".claude/skills/debugging/SKILL.md",
-    ".claude/hooks/plan_memory_reminder.py",
-    ".claude/skills/architecture_philosophy/structure_rules.md",
-    ".claude/commands/structure_audit.md",
-    ".claude/commands/plan_part.md",
-    ".claude/commands/agents/structure_audit_agents.md",
-    ".claude/commands/session_end.md",
-    ".claude/commands/pr_test_checklist.md",
-    ".claude/commands/merge_pr.md",
-    ".claude/commands/reindex_search.md",
-    ".claude/skills/worklog_reference/SKILL.md",
-    ".claude/rules/godot_files.md",
-    ".claude/commands/audit_test_accessors.md",
-    ".claude/commands/sync_subsystems.md",
-    ".claude/tools/extract_subagent_tools.py",
-    ".claude/commands/sync_baseline.md",
-    ".claude/commands/aiworker_write_doc_audit.md",
-}
-
-
 class BaselineError(RuntimeError):
     """A baseline repository could not provide a usable pinned source."""
 
@@ -1036,7 +1013,7 @@ CANDIDATE_EXCLUDE_PREFIXES = (
 )
 CANDIDATE_EXCLUDE_NAMES = (
     "baseline.lock.json", "settings.local.json", "tool_resource_classes.txt",
-    "self_evaluate_archive*", "worklog-pending*", "worklog-tackle-history*",
+    "self_evaluate_archive*", "worklog-pending*",
     "*.pyc", "*.bak", ".gitkeep",
 )
 
@@ -3093,13 +3070,56 @@ def v2_triage(root: Path, lock: dict, source: BaselineSource, batch: int, as_jso
     return 0
 
 
-def v2_forget(root: Path, relpaths: list[str], force: bool) -> int:
+_GONE_ROW_STEP = ("`judge {relpath} --verdict push` publishes the deletion, "
+                  "or `classify {relpath} --status local` declines the file")
+
+
+def _adopted_head(path: Path, baseline_dir: str | None) -> str | None:
+    """The commit a pull would adopt, read without a fetch the way `_open_source` resolves it: the
+    checkout's `HEAD` for `--baseline-dir`, else the cache clone's `FETCH_HEAD`."""
+    if not path.is_dir():
+        return None
+    if baseline_dir:
+        result = _git(path, ["rev-parse", "--verify", "HEAD^{commit}"], check=False)
+        return _lf(result.stdout).decode("utf-8", errors="replace").strip() or None if result.returncode == 0 else None
+    return _fetched_commit(path)
+
+
+def _head_shipped(root: Path, baseline_dir: str | None) -> frozenset[str]:
+    """The paths the baseline head a pull would adopt ships, read from its manifest in the local object
+    store with no fetch. Raises when no head is readable."""
+    path = Path(baseline_dir).resolve() if baseline_dir else (root / CACHE_CLONE).resolve()
+    head = _adopted_head(path, baseline_dir)
+    reason = f"no baseline head is readable in {path}"
+    if head:
+        source = BaselineSource(path, head, _BatchReader(path, head))
+        try:
+            if source.read_repo(MANIFEST_NAME) is None:
+                reason = f"head {head} has no {MANIFEST_NAME}"
+            else:
+                return frozenset(_manifest_items_v2(source))
+        finally:
+            source.close()
+    raise BaselineError(
+        f"cannot read the baseline head, so forget cannot tell whether the next pull ships the row ({reason}); "
+        "run `check` to fetch the baseline, or pass --baseline-dir <baseline checkout>, then retry")
+
+
+def v2_forget(root: Path, relpaths: list[str], force: bool, baseline_dir: str | None = None) -> int:
     _validate_relpaths(relpaths)
+    current = load_lock(root)
+    shipped = (_head_shipped(root, baseline_dir)
+               if any(relpath in current.get("files", {}) for relpath in relpaths) else frozenset())
 
     def apply(lock: dict):
         files = lock.get("files", {})
         known = [relpath for relpath in relpaths if relpath in files]
         unknown = [relpath for relpath in relpaths if relpath not in files]
+        held = [relpath for relpath in known if relpath in shipped]
+        if held:
+            steps = "; ".join(_GONE_ROW_STEP.format(relpath=relpath) for relpath in held)
+            raise BaselineError(f"the baseline head still ships {', '.join(held)}: forgetting the row makes the "
+                                f"next pull write the file back. {steps}")
         for relpath in known:
             if (root / relpath).exists() and not force:
                 raise BaselineError(f"row file exists; use --force: {relpath}")
@@ -3146,7 +3166,11 @@ def v2_gc(root: Path, apply_changes: bool) -> int:
     rows, totals = _gc_rows(root, lock)
     scanned = sum(totals.values())
     for relpath, tag in rows:
-        print(f"{tag}: {relpath}")
+        if tag == "keep-tracked":
+            print(f"{tag}: {relpath} (if the baseline ships it: "
+                  f"{_GONE_ROW_STEP.format(relpath=relpath)}; `forget` only a row it does not ship)")
+        else:
+            print(f"{tag}: {relpath}")
     print("totals: scanned=%d drop=%d keep-tracked=%d keep-declined=%d unreadable=%d" % (
         scanned, totals["drop"], totals["keep-tracked"], totals["keep-declined"], totals["unreadable"]))
     if not apply_changes:
@@ -4940,7 +4964,7 @@ def main(argv=None) -> int:
         if args.op == "gc":
             return v2_gc(root, args.apply)
         if args.op == "forget":
-            return v2_forget(root, args.relpaths, args.force)
+            return v2_forget(root, args.relpaths, args.force, args.baseline_dir)
         if args.op == "classify":
             return v2_classify(root, args.relpaths, args.status, args.from_relpath, inputs,
                                 args.force, args.baseline_dir, args.layer, args.relayer)

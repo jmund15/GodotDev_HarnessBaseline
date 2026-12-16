@@ -16,6 +16,7 @@
 #   no -e   the server would start at the template default (0.9) while the record names no effort
 # -X detaches like every other launcher; the GPU hold lives in backend_hold.py inside the detached
 # job, which waits for the child, so it outlives the foreground caller's exit.
+# It holds LL_LANES machine lanes (tools/machine_slots.py) for the server's life; --check holds none.
 # AI_WORKER_DIR overrides the ai-worker checkout (default ~/.config/ai-worker); UV_BIN overrides `uv`.
 
 SC_TRANSPORT="local"
@@ -105,6 +106,13 @@ export SC_UPSTREAM_KEY="local"
 # backend_hold.py spawns the child from Windows Python, where a bare `bash` resolves to WSL's bash (System32), which
 # cannot open a C:/ path; this shell's own interpreter, by absolute path, runs the child.
 LL_BASH="$(ll_win_path "${BASH:-/usr/bin/bash}")"
-"$UV" run --project "$AIW" python -u "$AIW/backend_hold.py" run \
+# The engine decodes on the CPU cores (r6load.md: 4.6-5.6 cores busy, 5.5 in bursts) and no lane counts that
+# load, so a proof admitted beside it times the engine's load and a bench arm's clock reads the proofs'. The
+# launch holds LL_LANES lanes while the server and the arm it serves run (`run` loans them: HARNESS_SLOT_BUDGET=1).
+# The arm's measured wall time starts after the take, so a queued launch never counts as slow model time. A full
+# pool holds the launch back; a dispatched job's bounded take exits 2 and names the run it owes (machine_slots.py).
+LL_LANES=6
+python3 "$SC_ROOT/tools/machine_slots.py" run --count "$LL_LANES" -- \
+  "$UV" run --project "$AIW" python -u "$AIW/backend_hold.py" run \
   --backend "$LL_UPSTREAM" --port "$LL_PORT" --ctx "$LL_CTX" --effort "$LL_EFFORT" \
   -- "$LL_BASH" "$SC_LAUNCHER_DIR/opencode_sidecar.sh" "$@"

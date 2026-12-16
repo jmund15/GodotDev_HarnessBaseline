@@ -436,19 +436,6 @@ class Sources:
         return found
 
 
-def behavior_plan(repo_root, paths=None):
-    tools = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'tools')
-    sys.path.insert(0, tools)
-    try:
-        import rule_units
-    except ImportError:
-        return {"proofs": [], "cases": {}, "dependencies": {},
-                "unresolved": [{"reason": "behavior checker unavailable"}]}
-    finally:
-        sys.path.remove(tools)
-    return rule_units.behavior_proofs(repo_root, paths)
-
-
 class Selection(NamedTuple):
     proofs: list[str]
     obligations: dict[str, list[str]]
@@ -526,17 +513,14 @@ class Catalog:
                     result[rel].append(proof)
         return result
 
-    def select(self, touched, include_excluded=False, *, behavior=behavior_plan):
-        original = list(touched)
-        touched = list(dict.fromkeys(map(norm, original)))
+    def select(self, touched, include_excluded=False):
+        touched = list(dict.fromkeys(map(norm, touched)))
         obligations = self.bindings(touched, include_excluded)
         bound = {p for paths in obligations.values() for p in paths}
-        if self.view.tree is None:
-            bound.update(behavior(self.view.root, original)['proofs'])
         return Selection([p for p in self.proofs + self.floor if p in bound], obligations)
 
-    def full_selection(self, touched, include_excluded=False, *, behavior=behavior_plan):
-        return [self.view.full(p) for p in self.select(touched, include_excluded, behavior=behavior).proofs]
+    def full_selection(self, touched, include_excluded=False):
+        return [self.view.full(p) for p in self.select(touched, include_excluded).proofs]
 
     def candidates(self, paths):
         paths = list(dict.fromkeys(map(norm, paths)))
@@ -630,7 +614,7 @@ def build_parser(repo_root):
     mode.add_argument("--commit", dest="commit_paths", nargs="+", metavar="PATH", help=argparse.SUPPRESS)
     mode.add_argument("--proofs-for", dest="proofs_for_paths", nargs="+", metavar="PATH",
                       help="run only proofs bound to these paths without reading or writing a stamp; reuses a recorded pass for an unchanged proof, so set HARNESS_NO_PASS_CACHE=1 for a cold timing")
-    parser.add_argument('--behavior-report', metavar='OUT', help='write typed claim results and named-case observations')
+    parser.add_argument('--behavior-report', metavar='OUT', help='retired: the behavior-claim ledger is gone (exits 2)')
     parser.add_argument("--verbose", action="store_true", help="print every proof result, not only failures and summary")
     mode.add_argument("--close", action="store_true", help="prove outgoing harness changes at committed HEAD")
     parser.add_argument("--now", action="store_true",

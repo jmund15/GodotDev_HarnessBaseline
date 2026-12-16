@@ -236,9 +236,9 @@ sidecar_dispatch_context = _load('sidecar_dispatch_context')
 dangerous_shell_guard = _load('dangerous_shell_guard')
 kill_guard = _load('kill_guard')
 (cloud_test_enforcer, prototype_containment_guard,
- provisional_totality_guard, tres_nullstrip_guard, tres_script_strip_guard) = _optional_hooks.load(
+ tres_nullstrip_guard, tres_script_strip_guard) = _optional_hooks.load(
     'cloud_test_enforcer', 'prototype_containment_guard',
-    'provisional_totality_guard', 'tres_nullstrip_guard', 'tres_script_strip_guard', on_error=_failed_import)
+    'tres_nullstrip_guard', 'tres_script_strip_guard', on_error=_failed_import)
 approving_gates = _load('approving_gates')
 unbounded_scan_guard = _load('unbounded_scan_guard')
 wide_test_guard = _load('wide_test_guard')
@@ -264,13 +264,11 @@ COMMIT_JUDGES = (
     ("tres_script_strip_guard", ("--hook",)),
     ("tres_nullstrip_guard", ("--hook",)),
     ("prototype_containment_guard", ("--hook",)),
-    ("provisional_totality_guard", ("--hook",)),
 )
 _JUDGES = tuple((module, argv) for module, argv in (
     ({"baseline_classification_guard": baseline_classification_guard,
       "tres_script_strip_guard": tres_script_strip_guard, "tres_nullstrip_guard": tres_nullstrip_guard,
-      "prototype_containment_guard": prototype_containment_guard,
-      "provisional_totality_guard": provisional_totality_guard}[name], argv) for name, argv in COMMIT_JUDGES)
+      "prototype_containment_guard": prototype_containment_guard}[name], argv) for name, argv in COMMIT_JUDGES)
     if module is not None)
 
 # (module, argv tail). Normalizers first, then guards and approvers.
@@ -296,12 +294,6 @@ HOOKS = (
     (bash_backslash_fidelity, ("--rewrite",)),
 )
 HOOKS = tuple((module, argv_tail) for module, argv_tail in HOOKS if module is not None)
-
-# Hooks the v1 M1 cut unwired from this dispatcher. Their files stay until the cutover deletes them; naming them here
-# keeps `tools/layer_closure.py`'s registration check seeing each as reached. Nothing loads or runs them.
-UNWIRED = (
-    "triage_commit_check",
-)
 
 _DECISION_RANK = {"deny": 3, "ask": 2, "allow": 1}
 _NOTHING_RAN = "Nothing in this command ran."

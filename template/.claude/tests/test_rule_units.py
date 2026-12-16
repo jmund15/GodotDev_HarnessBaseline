@@ -1,7 +1,6 @@
 """Proof for tools/rule_units.py: the rule-text units `restate_scan` reads, the scope and changed-line selection,
-and the behavior-claim check's revision and changed-unit decisions. Fixtures are planted git repos under pytest's
-tmp_path with a planted `instruction_scope`. The behavior ledger's wider decisions live in
-`test_conformance_j1.py` and `test_conformance_j4.py`, which import the repo helpers below.
+and the refusal of the retired claim-ledger commands. Fixtures are planted git repos under pytest's tmp_path with a
+planted `instruction_scope`; `test_conformance_j4.py` and the j9 conformance proof import the repo helpers below.
 
     python3 .claude/tests/test_rule_units.py
 """
@@ -98,9 +97,6 @@ def test_js_units_are_comments_and_code_shapes():
 def test_scope_loads_and_matches(tmp_path):
     bare = mkrepo(str(tmp_path), "noscope", {".claude/rules/a.md": "Keep it.\n"}, scope=None)
     assert en.load_scope(os.path.join(bare, ".claude")).invalid
-    for command in (("check",), ("list", ".claude/rules/a.md")):
-        rc, out, err = run(bare, *command)
-        assert rc == 2 and "instruction_scope" in out + err, (command, rc, out, err)
     good = mkrepo(str(tmp_path), "scope", {".claude/rules/a.md": "Plain.\n"})
     sc = en.load_scope(os.path.join(good, ".claude"))
     assert sc.paths == SCOPE["paths"] and sc.rows_dir == SCOPE["rows_dir"] and not sc.invalid
@@ -122,133 +118,16 @@ def test_changed_lines_selects_the_added_side_and_untracked_files(tmp_path):
 
 
 def test_cli_imports_and_runs_from_its_registered_command():
-    spawned = subprocess.run([sys.executable, TOOL, "--help"], capture_output=True, text=True, encoding="utf-8")
-    assert spawned.returncode == 0 and "Traceback" not in spawned.stderr
+    spawned = subprocess.run([sys.executable, TOOL, "check"], capture_output=True, text=True, encoding="utf-8")
+    assert spawned.returncode == 2 and "restate_scan" in spawned.stderr and "Traceback" not in spawned.stderr
 
 
-def test_revision_binding_ignores_later_proof_and_dependency_inventory(tmp_path):
-    path = ".claude/rules/a.md"
-    proof = ".claude/tests/test_bound.py"
-    dependency = ".claude/tools/dep.py"
-    implementation = ".claude/tools/bound.py"
-    text = "# Behavior\n\nBound behavior stays covered.\n"
-    repo = mkrepo(str(tmp_path), "history", {
-        path: text, implementation: "import dep\nDECISION = True\n",
-        dependency: "VALUE = 1\n",
-        proof: "import bound\ncase_id = 'bound-case'\nassertion = 'assert bound.DECISION'\n",
-    })
-    unit = next(u for u in en.behavior_units(path, text) if u.norm == "bound behavior stays covered.")
-    binding = {"path": path, "sentence": unit.norm, "hash": unit.hash, "section": unit.heading,
-               "class": "behavior", "source": "proof", "classificationQuote": unit.raw,
-               "claimId": "bound", "implementation": [{"path": implementation, "symbol": "DECISION",
-                                                          "quote": "DECISION = True"}],
-               "proofs": [{"path": proof, "caseId": "bound-case", "assertion": "assert bound.DECISION",
-                           "selector": {"type": "check-label"}}]}
-    heading = en.behavior_units(path, text)[0]
-    nonclaim = {"path": path, "sentence": heading.norm, "hash": heading.hash, "section": heading.heading,
-                "class": "nonclaim", "source": "proof", "classificationQuote": heading.raw}
-    write(repo, ".claude/instruction_rows/behaviors.jsonl", json.dumps(binding) + "\n" + json.dumps(nonclaim) + "\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", "bind")
-    rev = git(repo, "rev-parse", "HEAD").strip()
-    cases, dependencies, missing = en._behavior_binding_state(Path(repo), [binding], rev)
-    assert not missing
-    assert dependency in dependencies[proof]["paths"]
-    assert LAYER in dependencies[proof]["paths"], "a layer defaults file is an input of the merged scope"
-    key = dependencies[proof]["inputKey"]
-    receipt = [{"proof": proof, "caseId": "bound-case", "inputKey": key, "status": "pass",
-                "evidence": "ok bound-case"}]
-    before = en.behavior_report(repo, paths=[path], rev=rev, proof_results=receipt)
-    assert before["status"] == "pass", before
-    git(repo, "rm", proof)
-    git(repo, "mv", dependency, ".claude/tools/renamed.py")
-    write(repo, implementation, "import renamed\nDECISION = True\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", "remove proof and rename dependency")
-    after = en.behavior_report(repo, paths=[path], rev=rev, proof_results=receipt)
-    assert after == before
-    cases, dependencies, missing = en._behavior_binding_state(Path(repo), [binding], rev)
-    assert not missing
-    assert dependencies[proof]["inputKey"] == key
-    assert dependency in dependencies[proof]["paths"]
-    assert ".claude/tools/renamed.py" not in dependencies[proof]["paths"]
-
-
-def test_behavior_scope_reads_the_layered_value_at_its_revision(tmp_path):
-    project = {"instruction_scope": {"paths": [".claude/extra/*.md"]}}
-    repo = mkrepo(str(tmp_path), "layered", {
-        LAYER: json.dumps({"instruction_scope": SCOPE}),
-        ".claude/skills/project_subsystems/adaptation.json": json.dumps(project)}, scope=None)
-    rev = git(repo, "rev-parse", "HEAD").strip()
-    write(repo, LAYER, "{}")
-    at_rev = en._behavior_scope(Path(repo), rev)
-    assert (at_rev.paths, at_rev.rows_dir, at_rev.invalid) == (
-        SCOPE["paths"] + [".claude/extra/*.md"], SCOPE["rows_dir"], []), at_rev
-    live = en._behavior_scope(Path(repo))
-    layered = adaptation.get(os.path.join(repo, ".claude"), "instruction_scope")
-    assert (live.paths, live.rows_dir) == (layered["paths"], layered.get("rows_dir")) == ([".claude/extra/*.md"], None)
-
-
-def test_behavior_check_reports_only_changed_units(tmp_path):
-    path = ".claude/rules/a.md"
-    before = "# Stable\n\nKeep old behavior.\n\n# Changed\n\nKeep former behavior. Keep stable adjacent behavior.\n"
-    after = before.replace("former", "new")
-    repo = mkrepo(str(tmp_path), "delta", {path: before})
-    stable = next(u for u in en.behavior_units(path, before) if u.norm == "keep old behavior.")
-    binding = {"path": path, "sentence": stable.norm, "hash": stable.hash, "section": stable.heading,
-               "class": "behavior", "source": "proof", "classificationQuote": stable.raw,
-               "claimId": "unchanged", "implementation": [], "proofs": []}
-    write(repo, ".claude/instruction_rows/behaviors.jsonl", json.dumps(binding) + "\n")
-    git(repo, "add", ".claude/instruction_rows/behaviors.jsonl")
-    git(repo, "commit", "-qm", "seed binding")
-    write(repo, path, after)
-    rc, out, err = run(repo, "check", "--paths", path, "--json")
-    assert rc == 1, (rc, err)
-    report = json.loads(out)
-    assert [u["sentence"] for u in report["units"]] == ["keep new behavior."], report["counts"]
-    assert report["scope"]["initialDebt"] == []
-    assert report["claims"] == [] and report["scope"]["affected"] == []
-    assert report["counts"]["changedUnits"] == 1
-    # The runner and list caller still need whole-file conformance evidence.
-    full = en.behavior_report(repo, paths=[path], proof_results=[])
-    assert len(full["units"]) == 5
-    rc, out, err = run(repo, "list", path, "--json")
-    assert rc == 0 and len(json.loads(out)["units"]) == 5, err
-    git(repo, "add", path)
-    rc, out, err = run(repo, "check", "--staged", "--paths", path, "--json")
-    assert len(json.loads(out)["units"]) == 1, err
-    git(repo, "commit", "-qm", "change")
-    revision = git(repo, "rev-parse", "HEAD").strip()
-    write(repo, path, before.replace("former", "dirty"))
-    rc, out, err = run(repo, "check", "--rev", revision, "--paths", path, "--json")
-    assert rc == 1, (rc, err)
-    report = json.loads(out)
-    assert [u["sentence"] for u in report["units"]] == ["keep new behavior."]
-    assert report["scope"]["base"] == revision + "^"
-    assert report["scope"]["source"] == "revision"
-
-
-def test_an_empty_behavior_scope_means_the_ledger_is_not_adopted(tmp_path):
-    path = ".claude/rules/a.md"
-    opted_out = dict(SCOPE, behavior_paths=[])
-    repo = mkrepo(str(tmp_path), "optout", {path: "Keep it.\n"}, scope=opted_out)
-    write(repo, path, "Keep it changed.\n")
-    report = en.behavior_report(repo, paths=[path], proof_results=[])
-    assert report["status"] == "not-adopted", report["status"]
-    assert report["units"] == [] and report["uncovered"] == [] and report["scope"]["errors"] == []
-    assert en.behavior_proofs(repo, [path]) == {"proofs": [], "cases": {}, "dependencies": {}, "unresolved": []}
-    rc, out, err = run(repo, "check", "--paths", path, "--json")
-    assert rc == 0 and json.loads(out)["status"] == "not-adopted", (rc, out, err)
-    rows = os.path.join(str(tmp_path), "rows.jsonl")
-    write(str(tmp_path), "rows.jsonl", "{}\n")
-    rc, out, err = run(repo, "add", rows)
-    assert rc == 2 and "behavior_paths" in out + err, (rc, out, err)
-    assert not os.path.exists(os.path.join(repo, ".claude/instruction_rows/behaviors.jsonl"))
-    # The rule-unit scope restate_scan reads keeps its `paths`.
-    assert en.load_scope(os.path.join(repo, ".claude")).paths == SCOPE["paths"]
-    # A scope with no behavior_paths key and no paths is still missing, never a quiet opt-out.
-    missing = mkrepo(str(tmp_path), "missing", {path: "Keep it.\n"}, scope={"rows_dir": SCOPE["rows_dir"]})
-    assert en.behavior_report(missing, paths=[path], proof_results=[])["status"] == "uncovered"
+def test_a_retired_ledger_command_is_refused_and_names_its_stand_in(tmp_path):
+    for command in ("check", "stub", "add", "list"):
+        code, out, err = run(str(tmp_path), command)
+        assert code == 2 and command in err and "restate_scan" in err, (command, code, err[-300:])
+    assert not [name for name in dir(en) if name.startswith("behavior_")], "the claim ledger's functions are gone"
+    assert callable(en.units) and callable(en.sentence_hash) and callable(en.read_jsonl)
 
 
 if __name__ == "__main__":

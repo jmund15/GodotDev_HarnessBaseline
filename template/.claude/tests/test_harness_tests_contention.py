@@ -54,11 +54,9 @@ class PlantedRoom:
 
 class Contention(unittest.TestCase):
     @contextlib.contextmanager
-    def _planted(self, script, durations=None, quiet=True, cases=None, inherited=False, env=None,
-                 after_first=None):
+    def _planted(self, script, durations=None, quiet=True, inherited=False, env=None, after_first=None):
         """`script` is {proof: [(outcome, machine share), ...]}, one entry per attempt. Yields the temp root, each
-        proof's attempts, the planted room and stdout. `cases` gives every selected proof a behavior-case binding.
-        The planted room is the one the runner's own context builds; `inherited` runs the runner on a loaned lane,
+        proof's attempts, the planted room and stdout. The planted room is the one the runner's own context builds; `inherited` runs the runner on a loaned lane,
         as every runner inside a proof runs. `env` joins the run's environment and `after_first` runs once the
         first attempt has started."""
         room, calls = PlantedRoom(quiet), {}
@@ -70,10 +68,6 @@ class Contention(unittest.TestCase):
             if after_first and sum(calls.values()) == 1:
                 after_first()
             return outcome
-
-        def behavior(_root, paths=None, **_):
-            return {"proofs": [], "cases": {r: list(cases) for r in (paths or [])},
-                    "dependencies": {}, "unresolved": []}
 
         with tempfile.TemporaryDirectory(prefix="harness-contention-") as tmp, \
                 contextlib.ExitStack() as harness:
@@ -94,8 +88,6 @@ class Contention(unittest.TestCase):
                                                           "HARNESS_SLOT_BUDGET": "1" if inherited else "",
                                                           "HARNESS_SLOT_DIR": str(Path(tmp) / "slots"),
                                                           **(env or {})}))
-            if cases:
-                harness.enter_context(patch.object(runner, "_behavior_plan", side_effect=behavior))
             output = harness.enter_context(contextlib.redirect_stdout(io.StringIO()))
             yield tmp, calls, room, output
 
@@ -106,10 +98,10 @@ class Contention(unittest.TestCase):
             code = runner.run_all(tmp)
         return code, calls, room, output.getvalue()
 
-    def run_selected(self, script, durations=None, quiet=True, no_retry=(), cases=None, inherited=False):
-        """The close's `_run_selected` options directly: `no_retry` is its `--also` set and `cases` a behavior
-        binding. Returns each proof's final status, its attempts and the planted room."""
-        with self._planted(script, durations, quiet, cases, inherited) as (tmp, calls, room, _):
+    def run_selected(self, script, durations=None, quiet=True, no_retry=(), inherited=False):
+        """The close's `_run_selected` options directly: `no_retry` is its `--also` set. Returns each proof's final
+        status, its attempts and the planted room."""
+        with self._planted(script, durations, quiet, inherited) as (tmp, calls, room, _):
             statuses = {}
             runner._run_selected(sorted(script), False, statuses, options=runner.RunOptions(
                 cache=None, root=tmp, repo=tmp, no_retry=frozenset(no_retry)))
@@ -208,14 +200,6 @@ class Contention(unittest.TestCase):
         self.assertEqual(calls["test_also.py"], 1, "--also keeps its run-once shape when the machine had room")
         self.assertEqual(room.waits, [])
 
-    def test_a_behavior_case_proof_that_ran_crowded_gets_the_same_alone_retry(self):
-        statuses, calls, room = self.run_selected(
-            {"test_behavior.py": [(ASSERT, CROWDED), (ASSERT, CROWDED)]},
-            durations={"test_behavior.py": 2.0}, cases=["case-one"])
-        self.assertEqual(statuses["test_behavior.py"], "contended")
-        self.assertEqual(calls["test_behavior.py"], 2, "a behavior-case proof is retried alone when crowded")
-        self.assertEqual(len(room.waits), 1)
-
     def test_a_runner_inside_a_proof_leaves_the_room_judgement_to_its_parent(self):
         """A runner on a loaned lane (a proof driving the runner over its fixture) reads the battery's load, never its
         own: a wait for room spends the parent proof's deadline, and `contended` would replace the fixture's verdict."""
@@ -223,13 +207,6 @@ class Contention(unittest.TestCase):
                                                   durations={"test_fixture.py": 2.0}, inherited=True)
         self.assertEqual(statuses["test_fixture.py"], "fail")
         self.assertEqual(room.waits, [], "a nested runner waits for no room")
-
-    def test_a_behavior_case_proof_with_room_is_not_retried(self):
-        statuses, calls, room = self.run_selected(
-            {"test_behavior.py": [(ASSERT, ROOMY)]}, durations={"test_behavior.py": 2.0}, cases=["case-one"])
-        self.assertEqual(statuses["test_behavior.py"], "fail")
-        self.assertEqual(calls["test_behavior.py"], 1, "a behavior-case proof keeps its run-once shape with room")
-        self.assertEqual(room.waits, [])
 
 
 class RoomReading(unittest.TestCase):

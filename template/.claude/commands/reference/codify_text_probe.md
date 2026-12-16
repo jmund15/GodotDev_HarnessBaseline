@@ -23,9 +23,9 @@ Fresh readers run the old text and the new text, both arms on the same row so th
 
 ## Rule-removal ablation
 
-Use this mode for flagged model rules and a sample of thin-basis rules. Record each candidate's path, exact rule span and marker, selection reason, task cases, and scored removal observation (`removeWhen` or `reverses-if`) before dispatch. Choose cases that exercise the weakness the rule compensates; record the sample's selection so a clean result cannot imply every thin-basis rule is safe to remove.
+Use this mode for registry driver notes and a sample of thin-basis rules. Record each candidate's path, exact rule span and marker, selection reason, task cases, and scored removal observation (`removeWhen` or `reverses-if`) before dispatch. Choose cases that exercise the weakness the rule compensates; record the sample's selection so a clean result cannot imply every thin-basis rule is safe to remove.
 
-- For a model-change flag, use the current registry driver alias and resolve its version before pinning; do not probe the replaced model. For a thin-basis candidate, use the model class that receives the rule. Record the pin and registry revision.
+- For a driver note, use the current registry driver alias and resolve its version before pinning; do not probe the replaced model. For a thin-basis candidate, use the model class that receives the rule. Record the pin and registry revision.
 - The retained arm reads the old text. The removed arm reads the same files with only the candidate rule and its marker removed. Keep the task, other guidance, access paths, model and effort equal. Strip the candidate from every injected copy in the removed arm; a surviving copy is not an ablation.
 - Ablation does not require the retained arm to fail. Run both arms even when retained succeeds. Use text-fix mode's per-arm reader count and split follow-up. Report actions, opened paths, oracle scores and spread by case and arm.
 - When both arms succeed with no scored difference and meet the recorded removal observation, delete the rule and marker through `/codify`. State the tested model and task scope; a small clean sample does not establish universal equivalence. Equal failures, unopened rule files or incomplete runs are not removal evidence. If removal worsens the action, keep or revise the rule and record the failure that reverses deletion.

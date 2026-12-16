@@ -84,64 +84,6 @@ class Contracts(unittest.TestCase):
             self.assertEqual('400', json.loads(rows[-1])['head'])
 
 
-    def test_runner_observes_named_pass_skip_and_missing(self):
-        import harness_tests as runner
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp)/'test_case.py'
-            path.write_text('print("ok named")\nprint("skipped skipped-case")\n')
-            sink = []
-            descriptors = [{'caseId': name, 'selector':'check-label', 'inputKey':'key'} for name in ['named','skipped-case','absent']]
-            self.assertEqual('pass', runner.run_proof(str(path), behavior_cases=descriptors, receipt_sink=sink)[0])
-            self.assertEqual(['pass','uncovered','uncovered'], [r['status'] for r in sink])
-
-
-    def test_runner_real_binding_mutation_and_reuse(self):
-        import harness_tests as runner
-        from test_conformance_j1 import ClaimTracer, DOC, IMPL, PROOF, SENTENCE, write
-        fixture = ClaimTracer(); fixture.setUp()
-        try:
-            write(str(fixture.repo), DOC, SENTENCE + '\n')
-            fixture.rows(fixture.row(section='__module__'))
-            root = str(fixture.repo)
-            proof = str(fixture.repo/PROOF)
-            (fixture.repo/'.claude/logs').mkdir()
-            with patch.object(runner, 'STAMP_PATH', str(fixture.repo/'.claude/logs/stamp.json')), patch.dict(os.environ, HARNESS_MACHINE_SLOTS='0'):
-                self.assertIn(proof, runner.select_for(root, [IMPL]))
-                def execute():
-                    row = {}
-                    result = runner._run_selected([proof], False, options=runner.RunOptions(
-                        runner._pass_cache(root, [proof]), root=root, mode='fixture', row=row, paths=[IMPL]))
-                    return result, row
-                result, row = execute()
-                self.assertEqual(0, result[1], row)
-                self.assertEqual('pass', row['observations'][0]['status'])
-                self.assertEqual('pass', row['behavior']['claims'][0]['status'])
-                result, row = execute()
-                self.assertEqual(1, row['reused'])
-                out = str(fixture.repo/'behavior-result.json')
-                with contextlib.redirect_stdout(io.StringIO()):
-                    self.assertEqual(0, runner.main(['--repo', root, '--proofs-for', IMPL, '--behavior-report', out]))
-                exported = json.loads(Path(out).read_text())
-                self.assertEqual('pass', exported['claims'][0]['status'])
-                self.assertEqual('pass', exported['observations'][0]['status'])
-                write(root, IMPL, 'def emit():\n    if True: return "wrong"\n    return "accepted"\n')
-                result, row = execute()
-                self.assertGreater(result[1], 0)
-                self.assertEqual('fail', row['observations'][0]['status'])
-                self.assertEqual('fail', row['behavior']['claims'][0]['status'])
-                write(root, IMPL, 'def emit():\n    return "accepted"\n')
-                result, row = execute()
-                self.assertEqual(0, result[1])
-                # A zero-exit skipped case stays uncovered despite a previous pass.
-                original = (fixture.repo/PROOF).read_text()
-                write(root, PROOF, original.replace('    def test_accepted', '    @unittest.skip("unavailable")\n    def test_accepted'))
-                result, row = execute()
-                self.assertTrue(result[2])
-                self.assertEqual('uncovered', row['observations'][0]['status'])
-        finally:
-            fixture.tearDown()
-
-
     def test_runner_real_preexisting_root_comparison(self):
         import harness_tests as runner
         from test_rule_units import mkrepo, git, write, _rm
@@ -159,39 +101,6 @@ class Contracts(unittest.TestCase):
                 self.assertIn('differently', output.getvalue())
         finally:
             _rm(tmp)
-
-    def test_runner_missing_checker_is_uncovered_not_a_crash(self):
-        import harness_tests as runner
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, rule_units=None), patch.dict(os.environ, HARNESS_MACHINE_SLOTS='0'), patch.object(runner, 'STAMP_PATH', str(Path(tmp)/'stamp.json')):
-            proof = Path(tmp)/'test_plain.py'; proof.write_text('print("ok plain")\n')
-            row = {}
-            result = runner._run_selected([str(proof)], False, options=runner.RunOptions(repo=tmp, mode='fixture', row=row))
-            self.assertEqual((1, 0, []), result[:3])
-            self.assertEqual('uncovered', row['behavior']['status'])
-            out = str(Path(tmp)/'behavior.json')
-            result = runner._run_selected([str(proof)], False, options=runner.RunOptions(repo=tmp, mode='fixture', behavior_out=out))
-            self.assertTrue(result[2])
-            self.assertEqual('uncovered', json.loads(Path(out).read_text())['status'])
-
-    def test_runner_unclaimed_changed_unit_is_no_obligation(self):
-        # The behavior-claim census does not run (owner cut list T2.11), so a changed unit no claim names
-        # stays advisory; an affected claim's failure still fails the run.
-        import harness_tests as runner
-        import rule_units
-        unit = {'path': '.claude/commands/x.md', 'hash': 'h1', 'status': 'uncovered'}
-        report = {'status': 'uncovered', 'counts': {'uncovered': 1}, 'units': [unit], 'claims': [], 'uncovered': [unit],
-                  'scope': {'affected': [], 'changedUnits': [{'path': unit['path'], 'hash': 'h1'}], 'initialDebt': [], 'errors': []}}
-        failing = dict(report, claims=[{'claimId': 'c1', 'status': 'fail'}], scope=dict(report['scope'], affected=['c1']))
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HARNESS_MACHINE_SLOTS='0'), \
-                patch.object(runner, 'STAMP_PATH', str(Path(tmp)/'stamp.json')):
-            proof = Path(tmp)/'test_plain.py'; proof.write_text('print("ok plain")\n')
-            for planted, want in ((report, 'pass'), (failing, 'fail')):
-                row = {}
-                with patch.object(rule_units, 'behavior_report', return_value=planted):
-                    runner._run_selected([str(proof)], False, options=runner.RunOptions(repo=tmp, mode='fixture', row=row))
-                self.assertEqual(want, row['behaviorAcceptance'])
-
-
 
 
 if __name__ == '__main__':

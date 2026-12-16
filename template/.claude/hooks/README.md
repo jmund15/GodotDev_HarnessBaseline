@@ -4,34 +4,22 @@ Three kinds of file live here; consult before assuming a file is dead. This READ
 pure layer. The coding and godot layers add sub-hooks to the same dispatchers, entry points and
 command CLIs; each of those files documents itself in its docstring.
 
-1. **Event hooks** — registered in `settings.json` `hooks`. Entry points:
-   `pre_read_dispatch.py` / `post_read_dispatch.py` (read/search tool family),
-   `pre_edit_dispatch.py` / `post_edit_dispatch.py` (Write|Edit family: before the edit
-   `harness_edit_skill_reminder.py`, `running_script_edit_guard.py`;
-   after it `design_surface_reminder.py`, `plan_memory_reminder.py`,
-   `task_brief_facts.py`, the reaper's `check()`) and
-   `pre_bash_dispatch.py` (Bash/PowerShell/Monitor/TaskStop family behind the fail-closed entry `pre_bash.py`:
-   `dangerous_shell_guard.py` (every delete and git loss check), `kill_guard.py` (stops; a TaskStop runs it alone),
-   `baseline_classification_guard.py`, `unbounded_scan_guard.py`, `compound_cd_approver.py`,
-   `sidecar_dispatch_context.py`, the four `--hook` commit guards, and last
-   `bash_backslash_fidelity.py`, which keeps Git Bash from rewriting a slashed `ref:path` operand) and
-   `pre_workflow_dispatch.py` (Workflow|Agent family: `subagent_dispatch_guard.py`,
-   `workflow_script_lf_guard.py`, `dispatch_mechanism_guard.py`, `workflow_provider_guard.py`; it joins every member's deny into one reason) — each dispatcher
-   imports its sub-hooks in-process. Other entry points:
-   `prompt_memory_loader.py`, `prompt_git_state_delta.py`
-   (a project may register these directly, or list them in a prompt dispatcher's `CHAIN`, which
-   runs its members concurrently in one process; its `AUDIENCE` row marks a member `owner`, run only for a
-   prompt a person typed, or `any`),
-   `runaway_scan_reaper.py` (kills orphaned search processes: `check()` runs in-process from the three
-   dispatchers, plus UserPromptSubmit and a PostToolUse matcher for the tools no dispatcher covers —
-   Agent, Workflow, TaskStop, TaskOutput, Skill, ToolSearch, LSP, NotebookEdit, `mcp__*`; AskUserQuestion,
-   SendMessage, the Task list, worktree, cron and notification tools rely on the prompt-time run),
-   `session_context_loader.py`, `transcript_backup.py`, on PreCompact
-   `compact_directive_ledger.py` (asks the summary for a status per owner message), and on
-   SessionStart(compact) `sidecar_recompact_reprompt.py` (a sidecar child's brief) and
-   `compact_directive_anchor.py` (the owner's own messages, under the same IDs). Sub-hooks behind the
-   dispatchers (`semantic_search_scope_guard.py`) keep
-   standalone `main()` for testing.
+1. **Event hooks** — registered in `settings.json` `hooks`. The chain a dispatcher runs is the tuple in
+   its own code, never a list here:
+   - `pre_bash_dispatch.py` (Bash/PowerShell/Monitor/TaskStop family behind the fail-closed entry `pre_bash.py`):
+     `HOOKS`; its commit guards are `COMMIT_JUDGES`.
+   - `pre_workflow_dispatch.py` (Workflow|Agent family): `HOOKS`.
+   - `pre_edit_dispatch.py` and `post_edit_dispatch.py` (Write|Edit family): `CHAIN`.
+   - `prompt_dispatch.py` (UserPromptSubmit): `CHAIN`, run concurrently in one process; `AUDIENCE` marks a
+     member `owner` (a prompt a person typed) or `any`.
+   - `pre_read_dispatch.py` and `post_read_dispatch.py` (read/search family): the modules each imports at
+     its top.
+
+   Each dispatcher imports its sub-hooks in-process. A sub-hook keeps a standalone `main()` for testing.
+   Other entry points: `prompt_memory_loader.py`, `prompt_git_state_delta.py`, `session_context_loader.py`,
+   `transcript_backup.py`, `runaway_scan_reaper.py` (`check()` runs in-process from the dispatchers; its own
+   registrations cover the tools no dispatcher covers) and the compaction hooks
+   (`compact_directive_ledger.py`, `compact_directive_anchor.py`, `sidecar_recompact_reprompt.py`).
 2. **Libraries** — imported, never registered: `_transcript_summary.py`, `_owner_text.py` (the one
    owner-row parser; kill_guard and the digest each project it),
    `_job_prompt.py` (a job's own dispatch prompt: amend_delivery's key line and the pass a delegate's

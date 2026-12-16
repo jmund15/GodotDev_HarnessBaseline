@@ -5,11 +5,9 @@ every kind, runs the scanner as a subprocess, and asserts on its JSON:
 
   * an expired `review-by:` memory file is listed as fired;
   * a live one is not;
-  * `tool:<name> absent` fires only when the name is missing from the supplied
-    tool list;
-  * `claude >= X` fires only at or above X;
-  * `load_census budget <name> under X` fires from the census JSON and is
-    reported undecidable (never silently dropped) when the census is absent;
+  * a retired trigger kind (`claude >= X`, `tool:<name> absent`, `load_census budget`,
+    `model-rule`) and a retired flag are refused with the stand-in named;
+  * the registry's driver notes are listed with their `removeWhen`;
   * malformed frontmatter and unparseable triggers are reported, not skipped.
 
     python3 .claude/tests/test_rule_retirement.py
@@ -24,9 +22,16 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCANNER = os.path.join(ROOT, "tools", "rule_retirement.py")
-LOAD_CENSUS = os.path.join(ROOT, "tools", "load_census.py")
 
 FAILURES = []
+
+RETIRED_KINDS = {
+    "client": "claude >= 3.0.0",
+    "tool": "tool:ghost_tool absent",
+    "census": "load_census budget cs_rule_bundle_bytes under 1",
+    "model": 'model-rule: {"role":"sonnet","model":"1","weakness":"w","removeWhen":"r"}',
+}
+RETIRED_FLAGS = ("--tools", "--client-version", "--census")
 
 
 def check(label, condition, detail=""):
@@ -43,18 +48,8 @@ def write(path, text):
         handle.write(text)
 
 
-def produce_census(root, output):
-    proc = subprocess.run(
-        [sys.executable, LOAD_CENSUS, "--root", root, "--json", output, "--budgets"],
-        capture_output=True, text=True)
-    if proc.returncode not in (0, 1) or not os.path.isfile(output):
-        raise SystemExit("CRASH: load_census.py failed: %s %s" % (proc.returncode, proc.stderr))
-    with open(output, encoding="utf-8") as handle:
-        return json.load(handle)
-
-
 def build_tree(base):
-    """A miniature .claude tree with one planted rule per trigger kind."""
+    """A miniature .claude tree with one planted rule per trigger kind, and one per retired kind."""
     mem = os.path.join(base, "auto-memory", "archive")
 
     write(os.path.join(mem, "expired_review.md"), (
@@ -79,27 +74,15 @@ def build_tree(base):
         "Planted rule body.\n"
     ))
 
-    write(os.path.join(mem, "tool_gated.md"), (
-        "---\n"
-        "name: tool-gated-rule\n"
-        "description: planted rule that dies with its tool\n"
-        "metadata:\n"
-        "  type: feedback\n"
-        "retire_when: \"tool:ghost_tool absent\"\n"
-        "---\n\n"
-        "Planted rule body.\n"
-    ))
-
-    write(os.path.join(mem, "census_gated.md"), (
-        "---\n"
-        "name: census-gated-rule\n"
-        "description: planted rule that dies when a load budget falls\n"
-        "metadata:\n"
-        "  type: feedback\n"
-        "retire_when: \"load_census budget cs_rule_bundle_bytes under 1\"\n"
-        "---\n\n"
-        "Planted rule body.\n"
-    ))
+    for name, trigger in RETIRED_KINDS.items():
+        write(os.path.join(mem, "retired_%s.md" % name), (
+            "---\n"
+            "name: retired-%s-rule\n"
+            "description: planted rule carrying a trigger kind the scanner no longer evaluates\n"
+            "retire_when: '%s'\n"
+            "---\n\n"
+            "Planted rule body.\n"
+        ) % (name, trigger))
 
     write(os.path.join(mem, "multi_trigger.md"), (
         "---\n"
@@ -108,7 +91,7 @@ def build_tree(base):
         "metadata:\n"
         "  type: feedback\n"
         "retire_when:\n"
-        "  - \"tool:Read absent\"\n"
+        "  - \"review-by: 2999-01-01\"\n"
         "  - \"review-by: 2019-06-01\"\n"
         "---\n\n"
         "Planted rule body.\n"
@@ -154,7 +137,7 @@ def build_tree(base):
         "description: planted fixture command\n"
         "---\n\n"
         "Do the thing the old way.\n"
-        "<!-- retire-when: claude >= 3.0.0 -->\n"
+        "<!-- retire-when: claude >= 3.0.0 -->\n"  # a retired kind in the comment form
     ))
 
     # A documented example of the comment syntax, in inline code or a fence, is prose, not a trigger.
@@ -176,40 +159,7 @@ def build_tree(base):
     write(os.path.join(base, "plans", "archive", "quoted_plan.md"), (
         "| P1 | `x.md:5` — “<!-- retire-when: review-by: 2020-01-01 -->” | R |\n"
     ))
-
-    write(os.path.join(base, "settings.json"), json.dumps({"hooks": {}}))
-    # The C# bundle is a layer profile's declaration, not a load_census default.
-    write(os.path.join(base, "tools", "load_census.fixture.json"),
-          json.dumps({"rule_bundles": {"cs": {"glob": "**/*.cs"}}}))
-
-    census_low = os.path.join(base, "logs", "load_census.json")
-    low_report = produce_census(base, census_low)
-    write(os.path.join(base, "auto-memory", "schema_triggers.md"), (
-        "---\n"
-        "name: schema-trigger-rule\n"
-        "description: proves the reader consumes the producer's report schema\n"
-        "retire_when:\n"
-        "  - \"load_census budget listing_bytes under 999999999\"\n"
-        "  - \"load_census budget standing_bytes under 999999999\"\n"
-        "  - \"load_census budget prompt_emission_bytes under 1\"\n"
-        "  - \"load_census budget edit_hook_chain_subprocesses under 1\"\n"
-        "---\n\n"
-        "Planted schema integration rule.\n"
-    ))
-    write(os.path.join(base, "rules", "cs_bundle.md"), (
-        "---\n"
-        "paths:\n"
-        "  - \"**/*.cs\"\n"
-        "---\n"
-        "xx\n"
-    ))
-    census_high = os.path.join(base, "census_high.json")
-    high_report = produce_census(base, census_high)
-    if not isinstance(low_report.get("prompt_emission_steady_bytes"), (int, float)):
-        raise SystemExit("CRASH: --budgets census omitted prompt_emission_steady_bytes")
-    if not high_report.get("rules", {}).get("cs_bundle_bytes", 0) > 1:
-        raise SystemExit("CRASH: high census fixture did not grow the C# bundle")
-    return census_low, census_high
+    return base
 
 
 def build_fired_only_tree(base):
@@ -486,152 +436,85 @@ def evidence_cases():
               got == [("bad.md", "malformed"), ("fires.md", "fired")], str(got))
 
 
-def model_cases():
-    print("case 13 — model compensation flags track the registry's driver alias and version")
+def retired_cases(base):
+    print("case 2 — a retired trigger kind or flag is refused and names its stand-in")
+    _, data = run(base, "--today", "2026-09-14")
+    for name in RETIRED_KINDS:
+        rows = [r for r in data["malformed"] if os.path.basename(r["path"]) == "retired_%s.md" % name]
+        check("retired kind %s is malformed, never fired, live or undecidable" % name,
+              len(rows) == 1 and "retired_%s.md" % name not in names(
+                  data["fired"] + data["live"] + data["undecidable"]), str(rows))
+        check("the %s row names the stand-in kinds" % name,
+              bool(rows) and "review-by" in rows[0]["problem"] and "basis" in rows[0]["problem"],
+              str(rows))
+    for flag in RETIRED_FLAGS:
+        command = [sys.executable, SCANNER, "--root", base, flag, "x"]
+        proc = subprocess.run(command, capture_output=True, text=True)
+        check("retired flag %s exits 2 and names its stand-in" % flag,
+              proc.returncode == 2 and flag in proc.stdout and "review-by" in proc.stdout,
+              "exit %d %s %s" % (proc.returncode, proc.stdout, proc.stderr))
+
+
+def driver_note_cases():
+    print("case 13 — driver notes are listed from the registry")
     import copy
-    import importlib.util
-    from pathlib import Path
     with open(os.path.join(ROOT, "reference", "external_models.json"), encoding="utf-8") as handle:
         registry = json.load(handle)
     driver = next(row for row in registry["models"] if row.get("driverNotes"))
-    role, version = driver["alias"], driver["version"]
-    note = driver["driverNotes"][0]
-    spec = {"role": role, "model": version, "weakness": note["weakness"], "removeWhen": note["removeWhen"]}
-
-    def trigger(value):
-        return "model-rule: " + json.dumps(value)
-
-    with tempfile.TemporaryDirectory(prefix="model_rules_") as base:
+    with tempfile.TemporaryDirectory(prefix="driver_notes_") as base:
         root = os.path.join(base, ".claude")
         registry_path = os.path.join(root, "reference", "external_models.json")
-        rule_path = os.path.join(root, "rules", "planted.md")
-
-        def fixture(value=spec, data=registry):
-            write(registry_path, json.dumps(data))
-            write(rule_path, "Rule.\n<!-- retire-when: " + trigger(value) + " -->\n")
-
-        fixture()
+        write(os.path.join(root, "rules", "planted.md"), "Rule.\n")
+        write(registry_path, json.dumps(registry))
         proc, data = run(root)
-        check("unchanged registry version keeps a model rule live",
-              proc.returncode == 0 and bucket_of(data) == ["live"], str(data))
-        row = counted_row(data)
-        check("the row carries the frozen model, role, weakness and removeWhen",
-              all(row.get(key) == value for key, value in spec.items()), str(row))
-
-        revised = copy.deepcopy(registry)
-        revised_driver = next(row for row in revised["models"] if row["alias"] == role)
-        revised_driver["version"] = version + "-revised"
-        fixture(data=revised)
-        proc, data = run(root)
-        check("same vendor id with a new version fires a review flag",
-              proc.returncode == 1 and bucket_of(data) == ["fired"], str(data))
-        row = counted_row(data)
-        check("the review flag identifies the current driver and revision",
-              row.get("kind") == "model-change" and row.get("current_model") == driver["id"]
-              and row.get("current_version") == version + "-revised", str(row))
-
-        replaced = copy.deepcopy(registry)
-        old = next(row for row in replaced["models"] if row["alias"] == role)
-        replacement = next(row for row in replaced["models"] if row["version"] != version)
-        old["alias"], replacement["alias"] = replacement["alias"], old["alias"]
-        for row in (old, replacement):
-            history = replaced.get("aliasHistory", {}).get(row["alias"])
-            if history:
-                history[-1].update(until="2099-01-01", evidence="planted alias remapping")
-                history.append({"id": row["id"]})
-        fixture(data=replaced)
-        proc, data = run(root)
-        check("alias remapping to a different model fires",
-              proc.returncode == 1 and counted_row(data).get("current_model") == replacement["id"], str(data))
-
-        fixture()
-        other = dict(spec, model=version + "-old", weakness="A distinct failure")
-        write(rule_path, "First rule.\n<!-- retire-when: " + trigger(spec)
-              + " -->\nSecond rule.\n<!-- retire-when: " + trigger(other) + " -->\n")
+        listing = data.get("driver_notes", {})
+        rows = [r for r in listing.get("notes", []) if r["model"] == driver["id"]]
+        check("each driver note is listed under its model with its removeWhen",
+              len(rows) == len(driver["driverNotes"]) and all(r.get("removeWhen") and r.get("text") for r in rows), str(listing)[:400])
+        check("listing a note changes no verdict", proc.returncode == 0 and listing.get("status") == "present",
+              "exit %d" % proc.returncode)
+        escapes = os.path.join(base, "escape.jsonl")
+        jsonl(escapes, [{"id": "e1", "ts": "2026-06-01T00:00:00Z", "authorModel": driver["id"]},
+                        {"id": "e2", "ts": "2026-07-01T00:00:00Z", "authorModel": driver["id"]},
+                        {"id": "e3", "ts": "2026-08-01T00:00:00Z", "authorModel": "unknown"}])
+        _, data = run(root, "--escape-log", escapes)
+        rows = [r for r in data["driver_notes"]["notes"] if r["model"] == driver["id"]]
+        check("each driver note carries its model's escape-row count and newest row",
+              bool(rows) and all(r.get("escapes") == {"status": "present", "rows": 2, "newest": "e2 2026-07-01T00:00:00Z"}
+                                 for r in rows), str(rows)[:400])
+        _, data = run(root, "--escape-log", os.path.join(base, "nope.jsonl"))
+        rows = [r for r in data["driver_notes"]["notes"] if r["model"] == driver["id"]]
+        check("with no escape log the count is absent, never zero",
+              bool(rows) and all(r.get("escapes", {}).get("status") == "absent" and "rows" not in r["escapes"]
+                                 for r in rows), str(rows)[:400])
+        planted = copy.deepcopy(registry)
+        for row in planted["models"]:
+            row.pop("driverNotes", None)
+        planted_driver = next(row for row in planted["models"] if row["id"] == driver["id"])
+        planted_driver["driverNotes"] = [
+            {"text": "go", "evidenceRef": "e", "weakness": "w", "removeWhen": "a planted observation"}]
+        write(registry_path, json.dumps(planted))
         _, data = run(root)
-        check("each model rule in one file has its own result",
-              len(data["live"]) == 1 and len(data["fired"]) == 1
-              and data["fired"][0].get("weakness") == "A distinct failure", str(data))
-
-        fixture(other)
-        os.remove(rule_path)
-        memory = os.path.join(root, "auto-memory", "archive", "planted.md")
-        memory_spec = dict(other, weakness="Skips the owner's check", removeWhen="Both arms run `the check`")
-        write(memory, "---\nname: model-rule\nretire_when: '" + trigger(memory_spec).replace("'", "\\u0027")
-              + "'\n---\nRule.\n")
+        got = [(r["model"], r["removeWhen"]) for r in data["driver_notes"]["notes"]]
+        check("the listing reads the registry it is given", got == [(driver["id"], "a planted observation")],
+              str(data["driver_notes"]))
+        marks = [r for r in data["driver_notes"].get("probation", []) if r["model"] == driver["id"]]
+        check("a model with no probation mark lists none", marks == [], str(marks))
+        planted_driver["probation"] = [{"tier": "architect", "text": "planted", "evidenceRef": "e"}]
+        write(registry_path, json.dumps(planted))
         _, data = run(root)
-        check("memory frontmatter uses the same model grammar", bucket_of(data) == ["fired"], str(data))
-        check("quoted memory JSON preserves apostrophes and backticks",
-              counted_row(data).get("weakness") == memory_spec["weakness"]
-              and counted_row(data).get("removeWhen") == memory_spec["removeWhen"], str(data))
-        os.remove(memory)
-
-        for key in spec:
-            bad = dict(spec)
-            del bad[key]
-            fixture(bad)
-            proc, data = run(root)
-            check("missing model marker field %s is malformed" % key,
-                  proc.returncode == 2 and bucket_of(data) == ["malformed"], str(data))
-        for label, bad in (("empty weakness", dict(spec, weakness=" ")),
-                           ("non-string removal", dict(spec, removeWhen=[])),
-                           ("extra field", dict(spec, obsolete=True)),
-                           ("not an object", [spec])):
-            fixture(bad)
-            proc, data = run(root)
-            check(label + " is malformed", proc.returncode == 2 and bucket_of(data) == ["malformed"], str(data))
-        fixture()
-        write(rule_path, "Rule.\n<!-- retire-when: model-rule: {broken -->\n")
-        proc, data = run(root)
-        check("broken model JSON is malformed", proc.returncode == 2 and bucket_of(data) == ["malformed"], str(data))
-
-        for label, value in (("unknown driver alias", "not-a-driver"), ("vendor id is not a role", driver["id"])):
-            fixture(dict(spec, role=value))
-            _, data = run(root)
-            check(label + " is undecidable", bucket_of(data) == ["undecidable"], str(data))
-        fixture()
+        marks = [r for r in data["driver_notes"].get("probation", []) if r["model"] == driver["id"]]
+        check("an owner probation mark is listed with its tier and basis",
+              len(marks) == 1 and marks[0]["tier"] == "architect" and marks[0].get("basis"), str(marks))
         os.remove(registry_path)
+        proc, data = run(root)
+        check("an absent registry is undecidable, never an empty listing",
+              data["driver_notes"]["status"] == "undecidable" and data["driver_notes"]["notes"] == []
+              and proc.returncode == 0, str(data["driver_notes"]))
+        write(registry_path, "{broken")
         _, data = run(root)
-        check("absent registry is undecidable, never a deletion flag", bucket_of(data) == ["undecidable"], str(data))
-        for label, text in (("corrupt", "{broken"), ("invalid", '{"models": []}')):
-            write(registry_path, text)
-            _, data = run(root)
-            check(label + " registry is undecidable", bucket_of(data) == ["undecidable"], str(data))
-
-        coded = dict(spec, weakness="Ignores `the step`", removeWhen="Both arms run `the step`")
-        fixture(coded)
-        _, data = run(root)
-        check("backticks inside a live marker preserve its machine-readable facts",
-              counted_row(data).get("weakness") == coded["weakness"]
-              and counted_row(data).get("removeWhen") == coded["removeWhen"], str(data))
-
-        fixture(other)
-        example = "<!-- retire-when: " + trigger(other) + " -->"
-        write(rule_path, "`" + example + "`\n```\n" + example + "\n```\n")
-        write(os.path.join(root, "scratch", "ignored.md"), example)
-        write(os.path.join(root, "plans", "ignored.md"), example)
-        _, data = run(root)
-        check("model examples and excluded directories produce no rows",
-              all(not data[key] for key in ("fired", "live", "undecidable", "malformed")), str(data))
-
-        fixture(other)
-        override = os.path.join(base, "override.json")
-        write(override, json.dumps(revised))
-        command = [sys.executable, SCANNER, "--root", root, "--registry", override,
-                   "--json", os.path.join(base, "override-out.json")]
-        proc = subprocess.run(command, capture_output=True, text=True)
-        check("explicit registry input is supported without a crash", proc.returncode == 1, proc.stderr)
-        if os.path.isfile(command[-1]):
-            override_data = json.loads(Path(command[-1]).read_text(encoding="utf-8"))
-            check("explicit registry overrides the root's registry",
-                  counted_row(override_data).get("current_version") == version + "-revised", str(override_data))
-
-        module_spec = importlib.util.spec_from_file_location("model_retirement_probe", SCANNER)
-        tool = importlib.util.module_from_spec(module_spec)
-        module_spec.loader.exec_module(tool)
-        bucket, kind, _ = tool.evaluate(trigger(spec), {})
-        check("the edit advisory's evidence-free evaluate call stays undecidable",
-              (bucket, kind) == ("undecidable", "model-change"), str((bucket, kind)))
+        check("a corrupt registry is undecidable", data["driver_notes"]["status"] == "undecidable",
+              str(data["driver_notes"]))
 
 
 def main():
@@ -639,12 +522,12 @@ def main():
         raise SystemExit("RED: %s does not exist" % SCANNER)
 
     with tempfile.TemporaryDirectory() as base:
-        census_low, census_high = build_tree(base)
+        build_tree(base)
 
         with tempfile.TemporaryDirectory(prefix="rulefiredonly_") as fired_base:
             build_fired_only_tree(fired_base)
             fired_proc, fired_only = run(
-                fired_base, "--today", "2026-09-14", "--tools", "Read")
+                fired_base, "--today", "2026-09-14")
             check("exit code 1 when only a well-formed rule fired",
                   fired_proc.returncode == 1
                   and len(fired_only["fired"]) == 1
@@ -664,7 +547,7 @@ def main():
             check("the .cache mirror yields no row", not any(".cache" in p for p in paths), str(paths))
 
         print("case 1 — expired review-by fires, live one does not")
-        proc, data = run(base, "--today", "2026-09-14", "--tools", "Read,Edit,Grep")
+        proc, data = run(base, "--today", "2026-09-14")
         fired = names(data["fired"])
         live = names(data["live"])
         check("expired_review.md is fired", "expired_review.md" in fired, str(fired))
@@ -675,32 +558,7 @@ def main():
         check("exit code 2 when fired and malformed rows exist", proc.returncode == 2,
               "exit %d" % proc.returncode)
 
-        print("case 2 — tool:<name> absent fires only when the tool is absent")
-        check("ghost_tool absent from the list fires", "tool_gated.md" in fired, str(fired))
-        _, data_present = run(base, "--today", "2026-09-14", "--tools", "Read,Edit,ghost_tool")
-        check("ghost_tool present in the list does not fire",
-              "tool_gated.md" not in names(data_present["fired"]), str(names(data_present["fired"])))
-        check("a present tool leaves the rule live",
-              "tool_gated.md" in names(data_present["live"]))
-        _, data_notools = run(base, "--today", "2026-09-14")
-        check("no tool list makes the trigger undecidable, not fired",
-              "tool_gated.md" in names(data_notools["undecidable"])
-              and "tool_gated.md" not in names(data_notools["fired"]),
-              str(names(data_notools["undecidable"])))
-        missing_tools_proc, missing_tools = run(
-            base, "--today", "2026-09-14", "--tools", "@" + os.path.join(base, "missing-tools.txt"))
-        check("missing explicit @tools evidence exits 2",
-              missing_tools_proc.returncode == 2
-              and any(row.get("source") == "input" and "tools" in row.get("problem", "")
-                      for row in missing_tools["malformed"]),
-              str(missing_tools))
-        missing_census_proc, missing_census = run(
-            base, "--today", "2026-09-14", "--census", os.path.join(base, "missing-census.json"))
-        check("missing explicit census evidence exits 2",
-              missing_census_proc.returncode == 2
-              and any(row.get("source") == "input" and "census" in row.get("problem", "")
-                      for row in missing_census["malformed"]),
-              str(missing_census))
+        retired_cases(base)
 
         print("case 3 — malformed frontmatter is reported, not skipped")
         malformed = names(data["malformed"])
@@ -717,60 +575,12 @@ def main():
         check("exit code 2 when malformed rows exist", proc.returncode == 2,
               "exit %d" % proc.returncode)
 
-        print("case 4 — claude >= X compares the supplied client version")
-        _, old_client = run(base, "--today", "2026-09-14", "--client-version", "2.1.0")
-        check("older client does not fire the version trigger",
-              "planted.md" not in names(old_client["fired"]), str(names(old_client["fired"])))
-        _, new_client = run(base, "--today", "2026-09-14", "--client-version", "3.4.1")
-        check("client at or above the threshold fires",
-              "planted.md" in names(new_client["fired"]), str(names(new_client["fired"])))
-        check("the inline-comment trigger records its source form",
-              any(row["source"] == "comment" for row in new_client["fired"]
-                  if os.path.basename(row["path"]) == "planted.md"))
-
         bad_date_proc, bad_date = run(base, "--today", "2026-99-99")
         check("invalid --today exits 2 and is reported as malformed",
               bad_date_proc.returncode == 2
               and any(row.get("source") == "input" and "today" in row.get("problem", "")
                       for row in bad_date["malformed"]),
               str(bad_date))
-        bad_version_proc, bad_version = run(base, "--client-version", "nope")
-        check("invalid --client-version exits 2 and is reported as malformed",
-              bad_version_proc.returncode == 2
-              and any(row.get("source") == "input" and "client-version" in row.get("problem", "")
-                      for row in bad_version["malformed"]),
-              str(bad_version))
-
-        print("case 5 — load_census budget <name> under X")
-        _, low = run(base, "--today", "2026-09-14", "--census", census_low)
-        check("budget under the threshold fires",
-              "census_gated.md" in names(low["fired"]), str(names(low["fired"])))
-        schema_rows = [row for row in low["fired"]
-                       if os.path.basename(row["path"]) == "schema_triggers.md"]
-        schema_keys = {row["trigger"].split()[2] for row in schema_rows}
-        check("reader consumes all canonical load_census budget fields",
-              {"listing_bytes", "standing_bytes", "prompt_emission_bytes",
-               "edit_hook_chain_subprocesses"} <= schema_keys,
-              str(schema_keys))
-        with open(census_low, encoding="utf-8") as handle:
-            runtime_text = handle.read()
-        os.remove(census_low)
-        _, absent_default = run(base, "--today", "2026-09-14")
-        check("absent default census makes the trigger undecidable",
-              "census_gated.md" in names(absent_default["undecidable"]),
-              str(names(absent_default["undecidable"])))
-        with open(census_low, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(runtime_text)
-        _, default_census = run(base, "--today", "2026-09-14")
-        check("default census reads the generated runtime report",
-              "census_gated.md" in names(default_census["fired"]),
-              str(names(default_census["fired"])))
-        _, high = run(base, "--today", "2026-09-14", "--census", census_high)
-        check("budget above the threshold does not fire",
-              "census_gated.md" not in names(high["fired"]), str(names(high["fired"])))
-        check("census absent makes the trigger undecidable",
-              "census_gated.md" in names(absent_default["undecidable"]), str(names(absent_default["undecidable"])))
-
         print("case 6 — multi-trigger and scan scope")
         check("a file fires when any one of its triggers fires",
               "multi_trigger.md" in fired, str(fired))
@@ -794,7 +604,7 @@ def main():
 
     review_due_cases()
     evidence_cases()
-    model_cases()
+    driver_note_cases()
 
     print()
     if FAILURES:

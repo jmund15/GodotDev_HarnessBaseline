@@ -307,15 +307,13 @@ Last synced: %s
 """ % (OLD, A_TITLE, B_TITLE, L_TITLE, L_WHEN)
 
 
-def stage(tmp, worklog=W1, archive=A1, mirror=M1, history=None):
+def stage(tmp, worklog=W1, archive=A1, mirror=M1):
     p = pathlib.Path(tmp)
     (p / "Worklog.md").write_bytes(worklog.encode("utf-8"))
     if archive is not None:
         (p / "Worklog-Archive.md").write_bytes(archive.encode("utf-8"))
     (p / "worklog-titles.md").write_bytes(mirror.encode("utf-8"))
     (p / "SKILL.md").write_bytes(SKILL_PLANT.encode("utf-8"))
-    if history is not None:
-        (p / "history.jsonl").write_bytes(history.encode("utf-8"))
     return p
 
 
@@ -323,8 +321,7 @@ def run(p, *args, archive_name="Worklog-Archive.md"):
     cmd = [sys.executable, str(TOOL), "complete", *args,
            "--worklog", str(p / "Worklog.md"),
            "--archive", str(p / archive_name),
-           "--mirror", str(p / "worklog-titles.md"),
-           "--history", str(p / "history.jsonl")]
+           "--mirror", str(p / "worklog-titles.md")]
     return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
 
 
@@ -335,8 +332,7 @@ def run_add(p, *args, skill=None, session=None):
            "--subsystems", str(p / "subsystems.md"),
            "--worklog", str(p / "Worklog.md"),
            "--archive", str(p / "Worklog-Archive.md"),
-           "--mirror", str(p / "worklog-titles.md"),
-           "--history", str(p / "history.jsonl")]
+           "--mirror", str(p / "worklog-titles.md")]
     env = dict(os.environ)
     env.pop("CLAUDE_CODE_SESSION_ID", None)
     if session:
@@ -462,24 +458,12 @@ check("--from: missed line reported", "no-match:" in r.stdout, r.stdout)
 check("--from: the good item still completed", TARGET_BLOCK not in read(p, "Worklog.md"))
 check("--from: the bad item wrote nothing", "zzz no such item" not in read(p, "Worklog-Archive.md"))
 
-# --- tackle-history pairing ---
-tackle = json.dumps({"event": "tackle", "date": "2026-11-08", "title": TARGET}) + "\n"
-p = stage(tempfile.mkdtemp(prefix="wl_hist_"), history=tackle)
-r = run(p, TARGET, "--ref", "0b820491e")
-check("history: completes (rc=0)", r.returncode == 0, r.stderr[-400:])
-rows = [json.loads(x) for x in read(p, "history.jsonl").splitlines() if x.strip()]
-check("history: completion pairs with the tackle",
-      rows[-1] == {"event": "completion", "date": TODAY, "title": TARGET}, rows)
-
-no_tackle = json.dumps({"event": "tackle", "date": "2026-11-08", "title": "some other item"}) + "\n"
-p = stage(tempfile.mkdtemp(prefix="wl_hist_none_"), history=no_tackle)
-run(p, TARGET, "--ref", "0b820491e")
-check("history: no matching tackle, none written", read(p, "history.jsonl") == no_tackle)
-
-done = tackle + json.dumps({"event": "completion", "date": "2026-11-08", "title": TARGET}) + "\n"
-p = stage(tempfile.mkdtemp(prefix="wl_hist_done_"), history=done)
-run(p, TARGET, "--ref", "0b820491e")
-check("history: an existing completion is not duplicated", read(p, "history.jsonl") == done)
+# --- the tackle log is retired: its path override is refused and nothing is written ---
+p = stage(tempfile.mkdtemp(prefix="wl_hist_"))
+r = run(p, TARGET, "--ref", "0b820491e", "--history", str(p / "history.jsonl"))
+check("history: the retired --history flag is refused (rc=2)", r.returncode == 2, (r.returncode, r.stderr[-300:]))
+check("history: a refused call writes nothing", TARGET_BLOCK in read(p, "Worklog.md")
+      and not (p / "history.jsonl").exists())
 
 # ================================ add ================================
 

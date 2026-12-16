@@ -238,7 +238,7 @@ Classify the backing of each:
 
 ## Process
 1. Enumerate load-bearing claims with their location in the plan.
-2. Classify backing per above. For tool-behavior claims, apply `instruction_quality` §17: read the implementing input, default, branch and output plus its callers, then read the behavior report's full scratch artifact and typed outcomes. Mark proposed future cases and executors pending rather than passing.
+2. Classify backing per above. For tool-behavior claims, apply `instruction_quality` §17: read the implementing input, default, branch and output plus its callers. Mark proposed future cases and executors pending rather than passing.
 3. For each ASSUMED or shaky-INHERITED claim, state the CHEAPEST check that would settle it — a specific command, file read, or search, not "verify this."
 4. Action tier: **FIX** when the plan should cite backing it already has, or narrow an overreaching claim to what was observed (exact old/new). **ASK** only when the approach turns on an owner-held intent the plan does not state, and `question` names it. Otherwise **PLAN** with the recommended check as `options[0]`, including a step that rests entirely on an unbacked claim and is unfounded until checked.
 

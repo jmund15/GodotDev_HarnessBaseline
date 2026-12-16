@@ -93,7 +93,7 @@ Direct `Edit` for skills, rules, commands, hooks, cold memory. A memory landing 
 
 State every landing's byte delta. Focused audit admission and growth handling follow [`instruction_quality`](../skills/instruction_quality/SKILL.md) §5. Cut only what the audit classes unnecessary.
 
-**A landing that compensates a named model weakness records `model-rule: <JSON>` in the retirement container (`codify_landing.md` §Retirement trigger).** `tools/rule_retirement.py` owns its grammar. Resolve the driver alias through `model_registry.load()` and `resolve()`; freeze that row's `version` as `model`. Use the registry `driverNotes` fields `weakness` and `removeWhen` when they describe this compensation. Placement follows `instruction_quality` §3. A changed model flags the rule for the [rule-removal ablation](reference/codify_text_probe.md#rule-removal-ablation).
+**A landing that compensates a named model weakness is a registry driver note, not a retirement marker.** Placement and the `weakness` and `removeWhen` fields follow `instruction_quality` §3. `tools/rule_retirement.py` lists each note's `removeWhen` for the [rule-removal ablation](reference/codify_text_probe.md#rule-removal-ablation).
 
 **Otherwise, record a retirement trigger only when the rule can become wrong for a named reason.** With no known invalidating condition, write no marker, omit the report row, and write no permanence label; never invent a generic "architecture/model changes" trigger.
 

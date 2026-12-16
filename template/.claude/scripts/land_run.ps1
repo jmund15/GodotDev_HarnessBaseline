@@ -1,6 +1,6 @@
 # Lands one pushed `land/<name>` branch on main: fetches origin/main, rebases the branch onto it when main has moved,
 # reads the submodules, and fast-forwards origin/main. It runs no proof and no C# gate: the main check proves main
-# after the land (`rules/harness_tooling.md` §Land and main check).
+# after the land (`reference/rules/harness_land_and_close.md`).
 #   pwsh -NoProfile -File .claude/scripts/land_run.ps1 -Sha <commit> -Branch land/<name>
 # Run by `.github/workflows/land.yml` on a GitHub-hosted runner, in a fresh checkout of the pushed commit.
 # Steps: a branch behind origin/main is rebased onto it first (the lock driver resolves lock rows; any other conflict

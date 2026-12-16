@@ -327,6 +327,11 @@
       "sync": "offer"
     },
     {
+      "path": ".claude/auto-memory/archive/feedback_plan_worklog_items_from_source_not_mirror.md",
+      "layer": "pure",
+      "sync": "offer"
+    },
+    {
       "path": ".claude/auto-memory/archive/feedback_prefer_data_params_over_injected_delegates.md",
       "layer": "godot",
       "sync": "offer"
@@ -707,11 +712,6 @@
       "sync": "offer"
     },
     {
-      "path": ".claude/auto-memory/feedback_plan_worklog_items_from_source_not_mirror.md",
-      "layer": "pure",
-      "sync": "offer"
-    },
-    {
       "path": ".claude/auto-memory/feedback_prefer_typed_shapes_over_empty_markers.md",
       "layer": "godot",
       "sync": "offer"
@@ -977,11 +977,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/commands/aiworker_write_doc_audit.md",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/commands/analyze_godot_logs.md",
       "layer": "godot",
       "sync": "auto"
@@ -994,11 +989,6 @@
     {
       "path": ".claude/commands/architecture_brainstorm_redteam.md",
       "layer": "coding",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/commands/audit_test_accessors.md",
-      "layer": "godot",
       "sync": "auto"
     },
     {
@@ -1063,11 +1053,6 @@
     },
     {
       "path": ".claude/commands/delegate.md",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/commands/delegation_usage.md",
       "layer": "pure",
       "sync": "auto"
     },
@@ -1137,22 +1122,12 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/commands/instruction_audit.md",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/commands/ladder_ingest.md",
       "layer": "pure",
       "sync": "auto"
     },
     {
       "path": ".claude/commands/memory_audit.md",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/commands/memory_graph.md",
       "layer": "pure",
       "sync": "auto"
     },
@@ -1198,16 +1173,6 @@
     },
     {
       "path": ".claude/commands/plan_check.md",
-      "layer": "coding",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/commands/plan_handoff.md",
-      "layer": "coding",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/commands/plan_part.md",
       "layer": "coding",
       "sync": "auto"
     },
@@ -1312,11 +1277,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/commands/reference/plan_part_composition.md",
-      "layer": "coding",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/commands/reference/plan_part_cross_reference.md",
       "layer": "coding",
       "sync": "auto"
@@ -1349,11 +1309,6 @@
     {
       "path": ".claude/commands/reference/session_audit_seats.md",
       "layer": "coding",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/commands/reference/session_end_hot_set.md",
-      "layer": "pure",
       "sync": "auto"
     },
     {
@@ -2202,11 +2157,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/hooks/provisional_totality_guard.py",
-      "layer": "godot",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/hooks/reach_carry.py",
       "layer": "pure",
       "sync": "auto"
@@ -2352,11 +2302,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/hooks/triage_commit_check.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/hooks/uid_cache_audit.py",
       "layer": "godot",
       "sync": "auto"
@@ -2484,6 +2429,36 @@
     {
       "path": ".claude/reference/rules/design_litmus.md",
       "layer": "coding",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/reference/rules/harness_close_results.md",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/reference/rules/harness_land_and_close.md",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/reference/rules/harness_machine_slots.md",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/reference/rules/harness_proof_cost.md",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/reference/rules/harness_python_state_and_paths.md",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/reference/rules/harness_windows_scripts.md",
+      "layer": "pure",
       "sync": "auto"
     },
     {
@@ -2777,18 +2752,8 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/scripts/autolearn.sh",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/scripts/batch_diagnosis.ps1",
       "layer": "godot",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/scripts/check_learnings.sh",
-      "layer": "pure",
       "sync": "auto"
     },
     {
@@ -3007,11 +2972,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/scripts/sdf_suite/preflight_opencode.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/scripts/sdf_suite/proposed/generate_breakdown.SDF_RESULT_FILES.patch",
       "layer": "pure",
       "sync": "auto"
@@ -3167,11 +3127,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/skills/architecture_brainstorm/reference/red_team.md",
-      "layer": "coding",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/skills/architecture_brainstorm/reference/socratic_and_approaches.md",
       "layer": "coding",
       "sync": "auto"
@@ -3234,16 +3189,6 @@
     {
       "path": ".claude/skills/debugging/reference/phase6-cleanup.md",
       "layer": "coding",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/skills/debugging/reference/symptom_router.md",
-      "layer": "coding",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/skills/debugging/reference/symptom_router_godot.md",
-      "layer": "godot",
       "sync": "auto"
     },
     {
@@ -3688,11 +3633,6 @@
     },
     {
       "path": ".claude/skills/worklog_reference/reference/user_tasks_triggers.md",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/templates/workflows/land-retry.yml",
       "layer": "pure",
       "sync": "auto"
     },
@@ -4447,52 +4387,12 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/fixtures/reach_census/denies_classifier_only.jsonl",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/fixtures/reach_census/denies_clean.jsonl",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/fixtures/reach_census/denies_edit_only.jsonl",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/fixtures/reach_census/denies_main.jsonl",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/fixtures/reach_census/denies_sub.jsonl",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/fixtures/reach_census/edit_reads.jsonl",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/fixtures/reach_census/precursors.jsonl",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tests/fixtures/reach_census/reach_log.jsonl",
       "layer": "pure",
       "sync": "auto"
     },
     {
       "path": ".claude/tests/fixtures/reach_census/reach_report.jsonl",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/fixtures/reach_census/windows.jsonl",
       "layer": "pure",
       "sync": "auto"
     },
@@ -5272,11 +5172,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_check_learnings.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tests/test_check_logger_tag_prefix.py",
       "layer": "godot",
       "sync": "auto"
@@ -5409,11 +5304,6 @@
     {
       "path": ".claude/tests/test_conformance_gate.ps1",
       "layer": "godot",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/test_conformance_j1.py",
-      "layer": "pure",
       "sync": "auto"
     },
     {
@@ -5698,11 +5588,6 @@
     },
     {
       "path": ".claude/tests/test_floor_replay.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/test_floor_time.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -6417,11 +6302,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_ollama_contention_probe.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tests/test_one_shell_lexer.py",
       "layer": "pure",
       "sync": "auto"
@@ -6772,13 +6652,13 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_proof_runner_case_receipts.py",
+      "path": ".claude/tests/test_prose_adaptation_seams.py",
       "layer": "pure",
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_prose_adaptation_seams.py",
-      "layer": "pure",
+      "path": ".claude/tests/test_prototype_containment_guard_both_checks.py",
+      "layer": "godot",
       "sync": "auto"
     },
     {
@@ -6819,11 +6699,6 @@
     {
       "path": ".claude/tests/test_provider_capacity_stale.py",
       "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/test_provisional_totality_guard_commit_detection.py",
-      "layer": "godot",
       "sync": "auto"
     },
     {
@@ -6878,6 +6753,11 @@
     },
     {
       "path": ".claude/tests/test_reach_fault_owner.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_reach_harness_tooling.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -6967,11 +6847,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_review_calibration.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tests/test_review_launch_validation.py",
       "layer": "pure",
       "sync": "auto"
@@ -7034,11 +6909,6 @@
     {
       "path": ".claude/tests/test_roadmap_pos.py",
       "layer": "coding",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/test_root_strays.py",
-      "layer": "pure",
       "sync": "auto"
     },
     {
@@ -7967,11 +7837,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_triage_commit_check.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tests/test_type_decls.py",
       "layer": "pure",
       "sync": "auto"
@@ -8497,11 +8362,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tools/floor_time.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tools/fold_check.py",
       "layer": "pure",
       "sync": "auto"
@@ -8667,16 +8527,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tools/ollama_contention_probe.md",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tools/ollama_contention_probe.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tools/opencode_seat.py",
       "layer": "pure",
       "sync": "auto"
@@ -8757,11 +8607,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tools/review_calibration.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tools/review_ledger.py",
       "layer": "pure",
       "sync": "auto"
@@ -8779,11 +8624,6 @@
     {
       "path": ".claude/tools/roadmap_pos.py",
       "layer": "coding",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tools/root_strays.py",
-      "layer": "pure",
       "sync": "auto"
     },
     {

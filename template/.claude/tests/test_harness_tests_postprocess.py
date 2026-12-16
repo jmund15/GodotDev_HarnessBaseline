@@ -64,7 +64,7 @@ class Postprocess(unittest.TestCase):
             if path==str(self.proof): launched.set()
             return 'fail',0.01,'FAIL planted'
         with patch.object(h,'DURATIONS_PATH',str(self.root/'durations.json')), \
-                patch.object(h,'_behavior_plan',return_value={}),patch.object(h,'_jobs',return_value=2), \
+                patch.object(h,'_jobs',return_value=2), \
                 patch.object(h,'_machine_slots',return_value=0),patch.object(h,'_launch',side_effect=launch), \
                 contextlib.redirect_stdout(io.StringIO()):
             h._run_selected([str(self.proof),later],False,options=h.RunOptions(cache=cache))
@@ -73,7 +73,7 @@ class Postprocess(unittest.TestCase):
     def test_run_accounts_for_time_outside_the_longest_proof(self):
         row={}
         with patch.object(h,'DURATIONS_PATH',str(self.root/'durations.json')), \
-                patch.object(h,'_behavior_plan',return_value={}), patch.object(h,'_record_run'), \
+                patch.object(h,'_record_run'), \
                 patch.object(h,'_launch',return_value=('pass',0.01,'')), \
                 patch.object(h,'_machine_slots',return_value=0), \
                 contextlib.redirect_stdout(io.StringIO()):

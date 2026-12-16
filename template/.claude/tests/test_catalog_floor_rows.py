@@ -15,7 +15,6 @@ sys.path[:0] = [str(CLAUDE / "scripts"), str(CLAUDE / "tools"), str(CLAUDE / "ho
 from _proof_runner import catalog  # noqa: E402
 
 ROWS = [".claude/tests/floor/test_floor_a.py", ".claude/tests/floor/test_floor_b.py"]
-NO_BEHAVIOR = lambda _root, _paths: {"proofs": []}  # noqa: E731
 
 
 def plant(tmp_path):
@@ -28,7 +27,7 @@ def plant(tmp_path):
 
 
 def selected(tmp_path, rel):
-    return plant(tmp_path).select([rel], behavior=NO_BEHAVIOR).proofs
+    return plant(tmp_path).select([rel]).proofs
 
 
 @pytest.mark.parametrize("module", getattr(catalog, "FLOOR_MODULES", ()) or ["FLOOR_MODULES is not defined"])
@@ -53,7 +52,7 @@ def test_a_floor_row_or_its_helper_binds_the_rows_and_its_notes_bind_none(tmp_pa
 def test_a_catalog_given_its_proofs_selects_only_them(tmp_path):
     only = catalog.Catalog.open(catalog.View.worktree(str(plant(tmp_path).view.root)),
                                 proofs=[".claude/tests/test_unrelated.py"])
-    assert only.select([getattr(catalog, "FLOOR_MODULES", ["x"])[0]], behavior=NO_BEHAVIOR).proofs == []
+    assert only.select([getattr(catalog, "FLOOR_MODULES", ["x"])[0]]).proofs == []
 
 
 def test_every_floor_member_the_dispatcher_names_is_a_floor_module_and_a_module_gone_is_a_member():

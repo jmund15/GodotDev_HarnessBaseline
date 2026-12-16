@@ -311,6 +311,8 @@ RETIRED_KEYS: list = [
      "replacement": "delete it: its only reader, prompt_memory_loader's keyword list, was removed"},
     {"path": "drive_commands",
      "replacement": "delete it: its only reader, prompt_memory_loader's drive branch, was removed"},
+    {"path": "instruction_scope.behavior_paths",
+     "replacement": "delete it: its only reader, rule_units' behavior-claim ledger, was removed (`paths` and `rows_dir` stay)"},
 ]
 _ROW_NAME_LIMIT = 5
 

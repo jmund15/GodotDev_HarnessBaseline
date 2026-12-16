@@ -1,5 +1,5 @@
 ---
-allowed-tools: Bash(git status:*), Bash(python3 .claude/tools/rule_units.py:*), Bash(python3 .claude/tools/restate_scan.py:*), Bash(python3 .claude/tools/lens_briefs.py:*), Bash(python3 .claude/tools/sidecar_fanout.py:*), Bash(python3 .claude/tools/fold_check.py:*), Bash(git ls-files:*), Bash(grep:*), Bash(python3 .claude/tools/review_ledger.py:*), Bash(python3 .claude/tools/post_check.py:*), Glob, Grep, Read, Write, Workflow
+allowed-tools: Bash(git status:*), Bash(python3 .claude/tools/restate_scan.py:*), Bash(python3 .claude/tools/triage.py:*), Bash(python3 .claude/tools/lens_briefs.py:*), Bash(python3 .claude/tools/sidecar_fanout.py:*), Bash(python3 .claude/tools/fold_check.py:*), Bash(git ls-files:*), Bash(grep:*), Bash(python3 .claude/tools/review_ledger.py:*), Bash(python3 .claude/tools/post_check.py:*), Glob, Grep, Read, Write, Workflow
 description: Audit a written plan for scope, evidence and design defects
 ---
 

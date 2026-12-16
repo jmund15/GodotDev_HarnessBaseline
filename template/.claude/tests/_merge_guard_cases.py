@@ -13,7 +13,8 @@ checkout. The payload is a real PreToolUse document on stdin; the verdict is rea
 channel (exit 2 / `permissionDecision: deny` vs exit 0 / `{}`). An exit outside {0, 2}, or a
 traceback, is a CRASH and fails its case -- a hook that cannot import must not read as allow.
 
-Case arms per guard, from `MERGE_PLANTED[<hook>] = {"head": {...}, "offend": {...}}`:
+Case arms per guard, from `MERGE_PLANTED[<hook>] = {"head": {...}, "offend": {...}}` (a tuple of such specs for a guard
+with several checks, each run through the four arms):
     A  the offending content arrives unchanged from MERGE_HEAD, closed by `git commit`  -> allow
     B  the same repo, closed by `git merge --continue`                                  -> allow
     C  the offending content differs from BOTH parents (a conflict resolved to it)      -> deny
@@ -48,14 +49,18 @@ def _filter_file(*names):
 
 
 MERGE_PLANTED = {
-    "prototype_containment_guard.py": {
-        "head": {},
-        "offend": {"prototypes/planted/scene.tscn": "[gd_scene format=3]\n\n[node name=\"Planted\" type=\"Node\"]\n"},
-    },
-    "provisional_totality_guard.py": {
-        "head": {},
-        "offend": {"Game/Planted.cs": "// PROVISIONAL(planted-slug)\npublic partial class Planted\n{\n}\n"},
-    },
+    # One guard holds two registry checks, so its entry is a tuple of specs: an unregistered `prototypes/` path, then
+    # a `// PROVISIONAL(<slug>)` marker with no registry row.
+    "prototype_containment_guard.py": (
+        {
+            "head": {},
+            "offend": {"prototypes/planted/scene.tscn": "[gd_scene format=3]\n\n[node name=\"Planted\" type=\"Node\"]\n"},
+        },
+        {
+            "head": {},
+            "offend": {"Game/Planted.cs": "// PROVISIONAL(planted-slug)\npublic partial class Planted\n{\n}\n"},
+        },
+    ),
     "tres_nullstrip_guard.py": {
         "head": {"Game/Inv.cs": "public partial class Inv\n{\n    [Export] public int MaxSlots { get; set; } = 24;\n}\n",
                  "Game/inv.tscn": "[gd_scene format=3]\n\n[node name=\"Inv\" type=\"Node\"]\nMaxSlots = 24\n"},
@@ -189,24 +194,30 @@ def _setup_checks(failures, repo, spec, authored):
 
 
 def merge_run_for(hook):
-    """The merge-scope arms for `hook`, or nothing when it has no planted merge fixture."""
-    spec = MERGE_PLANTED.get(hook)
-    if spec is None:
+    """The merge-scope arms for `hook`, or nothing when it has no planted merge fixture. A hook with several checks
+    holds a tuple of specs, and each runs the four arms."""
+    specs = MERGE_PLANTED.get(hook)
+    if specs is None:
         return 0
+    if isinstance(specs, dict):
+        specs = (specs,)
     failures = []
+    total = 0
 
-    for authored in (False, True):
-        repo = _merge_repo(dict(spec, _hook=hook), authored)
-        _setup_checks(failures, repo, spec, authored)
-        expected = "deny" if authored else "allow"
-        tail = "authored in the merge" if authored else "equals MERGE_HEAD"
-        _case(failures, "%s a merge whose offending content %s, closed by `git commit` -> %s"
-              % (hook, tail, expected), _run(repo, hook, "git commit -q -F m"), expected)
-        _case(failures, "%s a merge whose offending content %s, closed by `git merge --continue` -> %s"
-              % (hook, tail, expected), _run(repo, hook, "git merge --continue"), expected)
-    total = 4
+    for spec in specs:
+        for authored in (False, True):
+            repo = _merge_repo(dict(spec, _hook=hook), authored)
+            _setup_checks(failures, repo, spec, authored)
+            expected = "deny" if authored else "allow"
+            tail = "authored in the merge" if authored else "equals MERGE_HEAD"
+            offending = ", ".join(spec["offend"])
+            _case(failures, "%s a merge whose offending content %s (%s), closed by `git commit` -> %s"
+                  % (hook, tail, offending, expected), _run(repo, hook, "git commit -q -F m"), expected)
+            _case(failures, "%s a merge whose offending content %s (%s), closed by `git merge --continue` -> %s"
+                  % (hook, tail, offending, expected), _run(repo, hook, "git merge --continue"), expected)
+            total += 4
 
-    allow_cases, cleanup = must_allow_cases(hook, planted=spec)
+    allow_cases, cleanup = must_allow_cases(hook, planted=specs[0])
     try:
         for label, payload, cwd, expected in allow_cases:
             _install_hooks(cwd, hook)

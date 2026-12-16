@@ -52,7 +52,7 @@ Shown alongside the warning:
 
 | Warning | Fix-recipe |
 |---|---|
-| Any `Trigger ... per roadmap_triggers_mvp.md §6.10` warning | Look up the State's required Trigger content shape in [roadmap_triggers_mvp.md §6.10](../../skills/_brainstorm_shared/roadmap_triggers_mvp.md) and supply it. Examples: `*-rework` → "spec revealed scope creep" / "plan_part macro-drift hard-stop"; `workshop-pending` → the user-decision question + source link; `user-owned` → a concrete user deliverable like "design 5 floor scenes". |
+| Any `Trigger ... per roadmap_triggers_mvp.md §6.10` warning | Look up the State's required Trigger content shape in [roadmap_triggers_mvp.md §6.10](../../skills/_brainstorm_shared/roadmap_triggers_mvp.md) and supply it. Examples: `*-rework` → "spec revealed scope creep" / "part_drive macro-drift stop"; `workshop-pending` → the user-decision question + source link; `user-owned` → a concrete user deliverable like "design 5 floor scenes". |
 | `complete-open-deps` | Check whether deps actually completed, or whether this Part was prematurely marked complete. |
 | `compound-name` | Recheck whether the Part is one cohesive planning session or two stapled together; if the latter, split via `/update_roadmap split <part> into <a>, <b>`. |
 | `backward-pending` | Confirm intent: was the Part previously at the destination phase (correct: use `*-rework`) or genuinely never authored at this phase (rare; usually a typo)? |

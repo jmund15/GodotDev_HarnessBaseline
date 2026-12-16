@@ -126,6 +126,48 @@ def _last(text, n=1):
     return lines[-n:]
 
 
+TAIL_BYTES = 8192
+# A HarnessBench roster's own closing line (`wait_log.py`): `END <name> ok|halt|failed`.
+BENCH_END = re.compile(r"^END \S+ (?:ok|halt|failed)\b.*$", re.M)
+
+
+def _age(seconds):
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return "%ds" % seconds
+    if seconds < 3600:
+        return "%dm" % (seconds // 60)
+    return "%dh%02dm" % (seconds // 3600, seconds % 3600 // 60)
+
+
+def terminal_fact(path, now=None, runners=None, tail_bytes=TAIL_BYTES):
+    """What a job's log or record file says about its end, as a fact: `missing`; `ended: <its last terminal line>`
+    (a runner's terminal line, a bench `END <name> ok|halt|failed`, the client's `[exited with code N]`, or a record's
+    `ended: record exit=N` from its journal or `.exit` file); else `no terminal line, last write <age> ago`. Reads
+    only the file's last `tail_bytes` bytes and starts no process; what the state means is the caller's to judge."""
+    try:
+        stat = os.stat(path)
+        with open(path, "rb") as fh:
+            if stat.st_size > tail_bytes:
+                fh.seek(stat.st_size - tail_bytes)
+                text = fh.read().decode("utf-8", errors="replace")
+                text = text.split("\n", 1)[1] if "\n" in text else ""  # the first line is cut
+            else:
+                text = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return "missing"
+    patterns = [BENCH_END] + [_end(r) for r in runners or RUNNERS]
+    start = max((m.start() for p in patterns for m in p.finditer(text)), default=None)
+    if start is not None:
+        return "ended: " + text[start:].split("\n", 1)[0].strip()[:LINE_CHARS]
+    if os.path.exists(path + ".journal.jsonl") or os.path.exists(path + ".exit"):
+        import watch_records
+        code = watch_records.ended_code(path)
+        if code is not None:
+            return "ended: record exit=%s" % code
+    return "no terminal line, last write %s ago" % _age((time.time() if now is None else now) - stat.st_mtime)
+
+
 def wait(log, max_s, poll_s=POLL_S, settle_s=SETTLE_S, writer=writer_open, runners=None):
     runners = runners or RUNNERS
     began = time.monotonic()

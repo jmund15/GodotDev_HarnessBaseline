@@ -11,7 +11,7 @@ Canonical house style for every mermaid diagram in the project — Obsidian-vaul
 
 | Mode | What it is | What governs it |
 |---|---|---|
-| **Generated** | A command renders the diagram deterministically from structured data and never hand-edits it (`/memory_graph` from the knowledge graph). | Determinism outranks source readability. Short slug IDs (`P1`, `P2a`) are fine — no human maintains the source. The generator owns node/edge derivation; this skill owns the palette, direction, and renderer rules it must emit. |
+| **Generated** | A command renders the diagram deterministically from structured data and never hand-edits it. | Determinism outranks source readability. Short slug IDs (`P1`, `P2a`) are fine — no human maintains the source. The generator owns node/edge derivation; this skill owns the palette, direction, and renderer rules it must emit. |
 | **Hand-authored** | An agent writes the diagram inline while producing a doc — architecture system diagram, NPC behavior flow, retrospective decision tree. | The full *House style* checklist below applies: self-explanatory node IDs, subgraph discipline, spacing config. |
 
 ## Renderer constraints — Obsidian + GitHub

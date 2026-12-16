@@ -121,10 +121,6 @@ run exits non-zero on a meta subject whose block is missing or unusable (exit 2 
 that does not resolve at HEAD), printing the block grammar and its home. A `code:<plan.md>` subject is never
 swept. `--vault` is the Obsidian vault root the sweep reads (default: `vault_read.DEFAULT_VAULT`).
 
-For a meta subject, the `plc-evidence-grounding` seat also receives <prefix>_behavior.json:
-`rule_units.behavior_report` over the subject plans, file-bearing surfaces and that seat's
-must-read paths. The full artifact is a sized must-read input, not a counts-only summary. Current
-claims keep the checker's typed outcomes; proposal subjects are pending, never observed proof passes.
 """
 from __future__ import annotations
 
@@ -183,10 +179,10 @@ NATIVE_EFFORTS = tuple(_session_transport.legal_effort_values("anthropic"))
 # A placeholder the CALLER supplies as a flag rather than as a `--sub` file: the refusal names the
 # flag, because an absent --pr-num silently substituted with empty text produces a brief that reads
 # as complete and reviews nothing.
-# Placeholders whose consuming command defines an absent value of `none` (session_audit.md:109 SHORT_PLAN;
-# a hot set the audit did not build). A placeholder missing here still refuses: DESIGN_LIST has no
+# Placeholders whose consuming command defines an absent value of `none` (`SHORT_PLAN`, in session_audit.md).
+# A placeholder missing here still refuses: DESIGN_LIST has no
 # documented absent value.
-NONE_DEFAULTS = {"SHORT_PLAN": "none", "HOT_SET": "none"}
+NONE_DEFAULTS = {"SHORT_PLAN": "none"}
 FLAG_PLACEHOLDERS = {"PR_NUM": "--pr-num", "BRANCH": "--branch"}
 
 # The review route's shape and schema. One home per authored value: the schema path is
@@ -345,62 +341,6 @@ def inbound_refs_section(subjects: list[tuple[str, str]], vault: str | None, *, 
                                              "duties": duty_counts[name], "truncated": cut_counts[name]}, ensure_ascii=False))
         lines += [f"> Sweep file: `{sweep_file.resolve().as_posix()}`. Grep that file for the surfaces you judge.", ">"]
     return "\n".join(lines) + "\n"
-
-
-def grounding_behavior_section(subjects: list[tuple[str, str]], claimed_paths: list[str], *,
-                               out: Path, prefix: str, repo: Path = REPO) -> str:
-    """Materialize the claim owner's full advisory report for current meta-plan surfaces.
-
-    Proposal subjects stay pending; the report inspects current claims and stored case evidence,
-    never executes proofs or interprets a resolving citation as a behavior pass.
-    """
-    import citers
-    import rule_units
-    meta = list(dict.fromkeys(path for shape, path in subjects if shape == "meta"))
-    if not meta:
-        return ""
-    repo = Path(repo).resolve()
-
-    def relative(path):
-        candidate = Path(path)
-        try:
-            return (candidate if candidate.is_absolute() else repo / candidate).resolve().relative_to(repo).as_posix()
-        except ValueError:
-            return candidate.as_posix()
-
-    paths = [relative(path) for path in meta]
-    for path in meta:
-        paths.extend(relative(target) for surface in citers.plan_surfaces(path)
-                     if (target := citers.surface_file(surface)))
-    paths.extend(relative(path) for path in claimed_paths)
-    report = rule_units.behavior_report(repo, paths=list(dict.fromkeys(paths)), base="HEAD",
-                                            staged=False, proof_results=None)
-
-    def unclassified(unit):
-        return unit.get("class") is None and unit.get("status") == "uncovered" and not unit.get("changed")
-    counted = {}
-    for unit in report.get("units") or []:
-        if unclassified(unit):
-            counted[unit["path"]] = counted.get(unit["path"], 0) + 1
-    # An unchanged unclassified unit is census debt, the same for every one; listing each made the seat's must-read unreadable.
-    report["units"] = [unit for unit in report.get("units") or [] if not unclassified(unit)]
-    report["uncovered"] = [unit for unit in report.get("uncovered") or []
-                           if not (unclassified(unit) and unit.get("reason") == "unclassified unit")]
-    scope = report.get("scope") or {}
-    if isinstance(scope.get("initialDebt"), list):
-        scope["initialDebt"] = [unit for unit in scope["initialDebt"] if unit.get("class") is not None]
-    report["unclassifiedByPath"] = counted
-    report["proposalSubjects"] = [{"path": relative(path), "status": "pending",
-                                  "reason": "Proposed cases/executors are not observations of existing behavior."}
-                                 for path in meta]
-    artifact = out / f"{prefix}_behavior.json"
-    artifact.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
-    return ("# Tool behavior grounding\n\n"
-            f"Read the full typed claim artifact: `{artifact.resolve().as_posix()}`. "
-            "Trace each current implementation's real input/default/branch/output and its callers; "
-            "a resolving citation is not a behavior proof. Report the checker's typed outcomes and "
-            "missing/stale evidence, not just its counts. Proposal sentences name future cases/executors "
-            "as pending, never as passing proofs of existing behavior.\n")
 
 
 def review_schema() -> Path:
@@ -1763,10 +1703,6 @@ def build_briefs(a: BriefParams) -> list[dict]:
         sys.exit(f"{', '.join(unlisted)}: no must-read list. Pass --must-read <list file> for the panel or "
                  f"--must-read-for KEY=<list file> per seat: the subject files or diff paths each lens covers "
                  f"(commands/agents/review_agents.md *Seat coverage contract*)")
-    grounding_seats = [k for k in a.keys if "plc-evidence-grounding" in seats[k]]
-    grounding_paths = list(dict.fromkeys(entry["path"] for k in grounding_seats
-                                        for entry in (must_overrides.get(k) or panel_must)))
-    grounding = grounding_behavior_section(subjects, grounding_paths, out=out, prefix=a.prefix) if grounding_seats else ""
     over = []
     readings = []
 
@@ -1844,8 +1780,6 @@ def build_briefs(a: BriefParams) -> list[dict]:
             lens_part += "\n" + inbound
         if k in fix_seats:
             lens_part += "\n" + fix_history
-        if grounding and k in grounding_seats:
-            lens_part += "\n" + grounding
         preloaded = lens.doctrine([found[key] for key in seats[k]])
         tier = lens.seat_tier(k) or tier_overrides.get(k) or a.tier
         if k not in overrides and a.effort is None:
@@ -1859,9 +1793,6 @@ def build_briefs(a: BriefParams) -> list[dict]:
         effort = overrides.get(k) or a.effort
         must = list(must_overrides.get(k) or panel_must or [])
         must += [entry for entry in packet_seat.get(k, []) if entry["path"] not in {e["path"] for e in must}]
-        if grounding and k in grounding_seats:
-            artifact = (out / f"{a.prefix}_behavior.json").resolve().as_posix()
-            must = must + must_read_entries([artifact])
         lens_part += acceptance + ("\n" + bar if bar else "") + "\n" + must_read_section(must)
 
         if a.target == "native":

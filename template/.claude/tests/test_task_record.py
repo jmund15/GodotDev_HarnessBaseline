@@ -692,6 +692,14 @@ def main():
     tr.add_item("s1-drive", "exclusion", "no .cs edits")
     tr.add_job("s1-drive", run_id="wf_1", label="review:a", source="workflow", state="running")
     check("a job row lands", tr.load("s1-drive")["active_jobs"][0]["run_id"] == "wf_1")
+    check("a job row names no log unless given", "log" not in tr.load("s1-drive")["active_jobs"][0])
+    row = tr.add_job("s1-drive", run_id="det_2", label="bench", source="workflow", state="running",
+                     log="logs/bench.log")
+    check("a job row stores the log it names", row.get("log") == "logs/bench.log", row)
+    row = tr.add_job("s1-drive", run_id="det_2", label="bench", source="workflow", state="running")
+    check("a later update without a log keeps it", row.get("log") == "logs/bench.log", row)
+    check("the job CLI takes --log", "--log" in subprocess.run([sys.executable, TOOL, "job", "-h"], capture_output=True,
+                                                               text=True, encoding="utf-8").stdout)
     # A sidecar record named relative to another directory, then by its longer path, is one job.
     tr.add_job("s1-drive", run_id="side/m1.record.json", label="m1", source="sidecar", state="running")
     tr.add_job("s1-drive", run_id=".claude/scratch/x/exec\\side/m1.record.json", label="m1", source="sidecar",
@@ -1135,6 +1143,14 @@ def main():
           out.stderr)
     bad = cli("slice", "sl-1", "--id", "S3", "--state", "bogus", cwd=root, env=dict(os.environ))
     check("the slice CLI refuses an unknown state", bad.returncode != 0)
+    bad_job = cli("job", "sl-1", "--run", "jr-1", "--label", "jl-1", "--source", "sidecar", "--state", "completed",
+                  cwd=root, env=dict(os.environ))
+    check("the job CLI refuses a state outside the job vocabulary, naming the accepted words",
+          bad_job.returncode != 0 and "done" in bad_job.stderr and "running" in bad_job.stderr
+          and not any(j.get("label") == "jl-1" for j in tr.load("sl-1").get("active_jobs", [])), bad_job.stderr)
+    good_job = cli("job", "sl-1", "--run", "jr-2", "--label", "jl-2", "--source", "sidecar", "--state", "done",
+                   cwd=root, env=dict(os.environ))
+    check("the job CLI takes a finished-state word", good_job.returncode == 0, good_job.stderr)
 
     # one-call open: the whole record, its requirements and scope land in one transaction
     repo_root = Path(__file__).resolve().parents[2]

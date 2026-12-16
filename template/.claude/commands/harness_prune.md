@@ -9,11 +9,11 @@ Sibling of `worktree_prune.md`'s classify-report-recommend shape, with automatic
 
 ## Argument
 
-`/harness_prune` — classify all live plans, then run the Worktrees, Scratch, project, Strays and Census steps. `/harness_prune <name>` — classify one plan and skip those steps; no file at `.claude/plans/<name>` → report `No plan named <name> in .claude/plans/.` and stop without changes.
+`/harness_prune` — classify all live plans, then run the Worktrees, Scratch, project and Census steps. `/harness_prune <name>` — classify one plan and skip those steps; no file at `.claude/plans/<name>` → report `No plan named <name> in .claude/plans/.` and stop without changes.
 
 ## Scope
 
-Surfaces: `.claude/plans/*.md` (top-level, excludes `archive/`), the top-level entries of `.claude/scratch/` (the Scratch step) and the surfaces each project step names (step 6). Each surface has a proactive owner that archives at the moment its lifecycle ends (`/session_end` for plans; a project step's own commands for its files); this command is the retroactive sweep for what they missed. The Strays step lists unreferenced tracked entries at the `.claude/` root for the owner to judge. The Census step rules the mechanisms the monthly census shows changed since their last ruling. Composes `/worktree_prune` for `.claude/worktrees/` as a sub-step — that file is baseline-tracked verbatim and is invoked unchanged, never reimplemented inline. `.claude/reference/` is out of scope.
+Surfaces: `.claude/plans/*.md` (top-level, excludes `archive/`), the top-level entries of `.claude/scratch/` (the Scratch step) and the surfaces each project step names (step 6). Each surface has a proactive owner that archives at the moment its lifecycle ends (`/session_end` for plans; a project step's own commands for its files); this command is the retroactive sweep for what they missed. The Census step rules the mechanisms the monthly census shows changed since their last ruling. Composes `/worktree_prune` for `.claude/worktrees/` as a sub-step — that file is baseline-tracked verbatim and is invoked unchanged, never reimplemented inline. `.claude/reference/` is out of scope.
 
 ## Procedure
 
@@ -80,18 +80,14 @@ Before step 1, run `python3 .claude/tools/scratch_prune.py trim`: it deletes old
 
 A project adds a sweep of its own surfaces as a `.claude/commands/reference/prune_project_<name>.md` file. Follow each one present, in name order, and write the report section it names. With none: write `### Project steps` as `None.` and continue.
 
-### 7. Strays
+### 7. Census rulings
 
-Run `python3 .claude/tools/root_strays.py list`. It names tracked top-level `.claude/` entries that no other tracked file mentions and that sit past the tool's recency floor. This step only reports: an unreferenced entry may still be read by a person or loaded implicitly, so the owner decides each one, and a removal takes `git rm`, plus `baseline_sync.py forget` when the file has a lock row. Write the `### Strays` section from the output.
-
-### 8. Census rulings
-
-Run after Strays. Follow [`reference/harness_prune_census.md`](reference/harness_prune_census.md), then write the
+Run after the project steps. Follow [`reference/harness_prune_census.md`](reference/harness_prune_census.md), then write the
 report's `### Census` section from its outcome.
 
-### 9. Write and report
+### 8. Write and report
 
-Write the complete report to `.claude/scratch/harness_prune_<sid8>.md`, using the current session id. A `/worktree_prune`, Scratch, project-step, Strays or Census failure still writes every heading, records the exact failure under its heading, and makes the phase blocked rather than completed.
+Write the complete report to `.claude/scratch/harness_prune_<sid8>.md`, using the current session id. A `/worktree_prune`, Scratch, project-step or Census failure still writes every heading, records the exact failure under its heading, and makes the phase blocked rather than completed.
 
 ```markdown
 ## /harness_prune — <date>
@@ -117,10 +113,6 @@ KEEP-GIT (owner decides): <entry> — <bytes>, <age>, <gitWork> ...
 <or the step's exact failure>
 
 <each project step's section, or `### Project steps` with `None.`>
-
-### Strays
-<entry> — <files> files, last touched <age> days ago (owner decides) ...
-<or `None`, or the step's exact failure>
 
 ### Census
 Ruled N items (fix N, cut N, keep N). Cuts carried out: <item> — <callers, rows and registrations removed> ...

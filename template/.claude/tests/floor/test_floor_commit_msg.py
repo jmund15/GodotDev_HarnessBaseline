@@ -162,7 +162,7 @@ def stage_judged(repo, judge):
         Path(repo, "prototypes", "foo").mkdir(parents=True)
         write(repo, "prototypes/foo/notes.md", "probe notes\n")
         g(repo, "add", "prototypes/foo/notes.md")
-    elif judge == "provisional_totality_guard":
+    elif judge == "prototype_containment_guard:provisional":
         Path(repo, "src").mkdir()
         write(repo, "src/a.cs", "// PROVISIONAL(unregistered-slug)\nclass A {}\n")
         g(repo, "add", "src/a.cs")
@@ -181,12 +181,12 @@ def stage_judged(repo, judge):
         g(repo, "add", ".claude/baseline.lock.json")
 
 
-JUDGED = ["prototype_containment_guard", "provisional_totality_guard", "tres_script_strip_guard",
+JUDGED = ["prototype_containment_guard", "prototype_containment_guard:provisional", "tres_script_strip_guard",
           "baseline_classification_guard"]
 
 
 def judge_absent(judge):
-    return not (CLAUDE / "hooks" / (judge + ".py")).is_file()
+    return not (CLAUDE / "hooks" / (judge.split(":")[0] + ".py")).is_file()
 
 
 def lane_lacks(judge):

@@ -1,14 +1,14 @@
 ---
 description: Cross-surface rule-consistency audit — scan every instruction surface for restated rules, flag contradictions and stale refs.
 disable-model-invocation: true
-allowed-tools: Bash(python3 .claude/tools/lens_briefs.py:*), Bash(git grep:*), Bash(git ls-files:*), Bash(git rev-parse:*), Bash(python3 .claude/tools/restate_scan.py:*), Bash(python3 .claude/tools/post_check.py:*), Read, Workflow
+allowed-tools: Bash(python3 .claude/tools/lens_briefs.py:*), Bash(python3 .claude/tools/sidecar_fanout.py:*), Bash(git grep:*), Bash(git ls-files:*), Bash(git rev-parse:*), Bash(python3 .claude/tools/restate_scan.py:*), Bash(python3 .claude/tools/post_check.py:*), Read, Workflow
 ---
 
 # /rule_consistency — Cross-Surface Rule-Consistency Audit
 
 The same rule is stated across many knowledge stores (project + global `CLAUDE.md`, all skills, all commands, the `.claude/auto-memory/` store + its `MEMORY.md` index). Over time the copies DRIFT — a threshold tightened in `CLAUDE.md` while a skill keeps the old number; a memory says "defer X" while a feedback file says "never defer X"; a command cites a behavior the `CLAUDE.md` table contradicts. With no detector, the agent silently follows whichever surface loaded first — the worst failure mode for a rule-dense harness.
 
-`/instruction_audit` is per-FILE quality; `autolearn` gates only new/recently-touched rules. **Nothing compares one rule's statements ACROSS surfaces** — this fills exactly that gap.
+The `sa-harness-quality` lens is per-HUNK quality; `autolearn` gates only new/recently-touched rules. **Nothing compares one rule's statements ACROSS surfaces** — this fills exactly that gap.
 
 This is NOT a new engine and NOT a standing periodic job. It is a Claude-driven sweep that gathers the scan's candidate groups and fans the *comparison* out via the review fan-out.
 

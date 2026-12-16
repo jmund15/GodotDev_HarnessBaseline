@@ -257,6 +257,54 @@ class Bound(unittest.TestCase):
         self.assertIsNone(row)
 
 
+class TerminalFact(Base):
+    """The fact a hook prints for a job's log: its last terminal line, else the age of its last write, else absent."""
+
+    def test_a_bench_end_line_is_the_terminal_fact(self):
+        path = self.log('stage1 start\nEND stage1-t2e halt\n')
+        self.assertEqual(run_wait.terminal_fact(str(path)), 'ended: END stage1-t2e halt')
+
+    def test_the_clients_exit_line_is_the_terminal_fact(self):
+        path = self.log('work\n[exited with code 3]')
+        self.assertEqual(run_wait.terminal_fact(str(path)), 'ended: [exited with code 3]')
+
+    def test_a_runner_line_from_the_runner_rows_is_the_terminal_fact(self):
+        rows = (run_wait.Runner('r', 'DONE=', None, ''),)
+        path = self.log('x\nDONE=1 ok\n')
+        self.assertEqual(run_wait.terminal_fact(str(path), runners=rows), 'ended: DONE=1 ok')
+
+    def test_the_last_terminal_line_wins(self):
+        path = self.log('END a failed\nmore\nEND b ok\ntail line\n')
+        self.assertEqual(run_wait.terminal_fact(str(path)), 'ended: END b ok')
+
+    def test_a_log_with_no_terminal_line_reports_its_last_write_age(self):
+        path = self.log('progress\nstill going\n')
+        now = os.path.getmtime(path) + 7 * 3600 + 30 * 60
+        self.assertEqual(run_wait.terminal_fact(str(path), now=now), 'no terminal line, last write 7h30m ago')
+        self.assertEqual(run_wait.terminal_fact(str(path), now=os.path.getmtime(path) + 42),
+                         'no terminal line, last write 42s ago')
+
+    def test_a_missing_file_is_named_missing(self):
+        self.assertEqual(run_wait.terminal_fact(str(self.log('x') ) + '.nope'), 'missing')
+
+    def test_only_the_tail_is_read_and_a_cut_first_line_is_not_a_line(self):
+        path = self.log('END old ok\n' + 'p' * 5000 + '\nEND tail halt\n')
+        self.assertEqual(run_wait.terminal_fact(str(path), tail_bytes=200), 'ended: END tail halt')
+        path = self.log('END old ok\n' + 'p' * 5000 + '\nrunning\n')
+        self.assertTrue(run_wait.terminal_fact(str(path), tail_bytes=200).startswith('no terminal line'))
+        cut = self.log('xxEND cut ok\n' + 'p' * 100)
+        self.assertTrue(run_wait.terminal_fact(str(cut), tail_bytes=111).startswith('no terminal line'))
+
+    def test_a_records_exit_file_is_its_terminal_fact(self):
+        path = self.log('{"transport": "x"}')
+        Path(str(path) + '.exit').write_text('0\n', encoding='utf-8')
+        self.assertEqual(run_wait.terminal_fact(str(path)), 'ended: record exit=0')
+
+    def test_a_record_with_no_exit_reports_its_last_write_age(self):
+        path = self.log('{"transport": "x"}')
+        self.assertTrue(run_wait.terminal_fact(str(path)).startswith('no terminal line, last write'))
+
+
 @unittest.skipUnless(os.name == 'nt', 'the writer probe reads Windows share modes')
 class WriterProbe(Base):
     def test_an_open_write_handle_is_a_writer_and_a_closed_one_is_not(self):

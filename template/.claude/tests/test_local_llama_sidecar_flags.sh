@@ -18,13 +18,22 @@ L="$R/scripts/local_llama_sidecar.sh"
 D="$(mktemp -d)"
 trap 'rm -rf "$D"' EXIT
 fail=0
-cat > "$D/uv" <<'SH'
+cat > "$D/uv.sh" <<'SH'
 #!/usr/bin/env bash
-{ printf 'KEY=%s\n' "${SC_UPSTREAM_KEY:-}"; printf 'MEM=%s\n' "${SC_MEMORY_CHECKED:-}"; printf 'ARG=%s\n' "$@"; } > "$UV_LOG"
+{ printf 'KEY=%s\n' "${SC_UPSTREAM_KEY:-}"; printf 'MEM=%s\n' "${SC_MEMORY_CHECKED:-}"
+  printf 'BUDGET=%s\n' "${HARNESS_SLOT_BUDGET:-}"
+  printf 'HOLDERS=%s\n' "$(python3 "$MS_TOOL" holders --folder "$HARNESS_SLOT_DIR" 2>/dev/null | wc -l | tr -d ' ')"
+  printf 'ARG=%s\n' "$@"; } > "$UV_LOG"
 echo OK
 SH
-chmod +x "$D/uv"
-export UV_BIN="$D/uv" UV_LOG="$D/uv.log" AI_WORKER_DIR="$D/aiw"
+chmod +x "$D/uv.sh"
+# The launcher runs uv through machine_slots.py, a Windows Python that cannot execute a shell script: the stub
+# is a .cmd that hands its arguments to the script under this Git Bash.
+printf '@"%s" "%%~dp0uv.sh" %%*\r\n' "$(cygpath -w "$BASH")" > "$D/uv.cmd"
+export UV_BIN="$D/uv.cmd" UV_LOG="$D/uv.log" AI_WORKER_DIR="$D/aiw"
+# A planted pool, so no case waits on, or holds a lane of, this machine's real one.
+export HARNESS_SLOT_DIR="$D/pool" HARNESS_MACHINE_SLOTS=12 MS_TOOL="$R/tools/machine_slots.py"
+unset HARNESS_SLOT_BUDGET HARNESS_MACHINE_ROOT
 # Floors of 0 admit every launch, so the cases below do not depend on this machine's free memory.
 export LAUNCH_MIN_COMMIT_GIB=0 LAUNCH_MIN_PHYSICAL_GIB=0
 row="$(python3 - "$R/tools" <<'PY'
@@ -43,6 +52,7 @@ rm -f "$UV_LOG"; out="$(bash "$L" --check -m "$ALIAS" 2>&1)"; rc=$?
 a="$(args)"
 case "$a" in *"backend_hold.py check --backend $UP --port $PORT --ctx $CTX "*) ;; *) echo "FAIL --check args: $a ($out)"; fail=1 ;; esac
 [ "$rc" = 0 ] || { echo "FAIL --check rc=$rc: $out"; fail=1; }
+grep -qx 'HOLDERS=0' "$UV_LOG" 2>/dev/null || { echo "FAIL --check starts no server and must hold no lane: $(grep '^HOLDERS=' "$UV_LOG")"; fail=1; }
 
 rm -f "$UV_LOG"; out="$(bash "$L" -m "$ALIAS" -e low -f p.md -l lab 2>&1)"
 a="$(args)"
@@ -52,6 +62,10 @@ case "$a" in *"run --backend $UP --port $PORT --ctx $CTX --effort low -- "*"/ope
 child_sh="$(sed -n 's/^ARG=//p' "$UV_LOG" | sed -n '/^--$/{n;p;q}')"
 case "$child_sh" in [A-Za-z]:/*bash*) ;; *) echo "FAIL child interpreter must be an absolute Windows path to bash, got '$child_sh'"; fail=1 ;; esac
 grep -qx 'KEY=local' "$UV_LOG" 2>/dev/null || { echo "FAIL dispatch must export SC_UPSTREAM_KEY=local"; fail=1; }
+# The engine serves on its CPU cores (measured 4.6-5.6 busy), and a lane is one busy process: the launch holds
+# six for as long as the server and the arm it serves run, so admitted proofs wait instead of racing its clock.
+grep -qx 'HOLDERS=6' "$UV_LOG" 2>/dev/null || { echo "FAIL a dispatch must hold 6 machine lanes while backend_hold.py runs: $(grep '^HOLDERS=' "$UV_LOG")"; fail=1; }
+grep -qx 'BUDGET=1' "$UV_LOG" 2>/dev/null || { echo "FAIL the lanes must be loaned to the run (HARNESS_SLOT_BUDGET=1): $(grep '^BUDGET=' "$UV_LOG")"; fail=1; }
 # The child must not re-check memory: by then the server this launch started holds its share and refuses the launch.
 grep -qx 'MEM=1' "$UV_LOG" 2>/dev/null || { echo "FAIL dispatch must hand the child SC_MEMORY_CHECKED=1"; fail=1; }
 

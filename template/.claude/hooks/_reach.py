@@ -570,15 +570,19 @@ def _launch_keys(payload):
 
 def observe(family, payload):
     """Append `{session, window, agent, call, family, keys, units: [{path, in_context, keys, late?}]}` to the reach log
-    and return the row; `late` is set on a unit a later event carried (`drain`), which counts as delivered. `keys` are the `companion:` keys of the family's gated skill (`FAMILY_COMPANIONS`) and, for a
-    launch, the `artifact:` keys of the files it names; `units` every declared unit under them with whether this window
-    holds its current bytes and which of the row's keys it declares. Prints nothing and never denies."""
+    and return the row; `late` is set on a unit a later event carried (`drain`), which counts as delivered. `keys` are the
+    `companion:` keys of the family's gated skill (`FAMILY_COMPANIONS`) and, for a launch, the `artifact:` keys of the files
+    it names, kept to those some declared unit holds; `units` every declared unit under them with whether this window holds
+    its current bytes and which of the row's keys it declares. A call whose keys declare no unit is returned, never logged:
+    it has nothing to deliver and nothing to count. Prints nothing and never denies."""
     session_id = str(payload.get("session_id") or "")
     agent_id = str(payload.get("agent_id") or "")
     root = _call_root(family, payload)
     keys = [("companion", skill) for skill in FAMILY_COMPANIONS[family]]
     if family == "launch":
         keys += _launch_keys(payload)
+    decls = [decl for decl in declared(root) if not set(keys).isdisjoint(decl.keys)]
+    keys = [key for key in keys if any(key in decl.keys for decl in decls)]
     records = _hook_state.doc_records(session_id)
     row = {
         "session": session_id,
@@ -590,8 +594,9 @@ def observe(family, payload):
         "units": [dict({"path": decl.path, "in_context": _hook_state.doc_held(records, decl.path, agent_id, root),
                         "keys": [list(key) for key in keys if key in decl.keys]},
                        **({"late": True} if _hook_state.doc_was_carried(records, decl.path, agent_id) else {}))
-                  for decl in declared(root) if not set(keys).isdisjoint(decl.keys)],
+                  for decl in decls],
     }
-    _hook_state.append_jsonl_rotating(os.path.join(_hook_state.state_dir(), LOG_NAME), [row],
-                                      keep_lines=LOG_KEEP_LINES)
+    if row["units"]:
+        _hook_state.append_jsonl_rotating(os.path.join(_hook_state.state_dir(), LOG_NAME), [row],
+                                          keep_lines=LOG_KEEP_LINES)
     return row
