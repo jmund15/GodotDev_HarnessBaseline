@@ -86,9 +86,8 @@ for label, text in (("text that is not JSON", "{not json"), ("a JSON array", "[1
         refused = True
     check("add refuses " + label + " and stores nothing", refused and not seat_findings.path_for(b).exists())
 
-for engine in ("dispatch.js", "review_fanout.js"):
-    check(engine + " names the same findings suffix when it routes a dead seat to its recorded rows",
-          "'" + seat_findings.SUFFIX + "'" in (HERE.parent / "workflows" / engine).read_text(encoding="utf-8"))
+check("dispatch.js names the same findings suffix when it routes a dead seat to its recorded rows",
+      "'" + seat_findings.SUFFIX + "'" in (HERE.parent / "workflows" / "dispatch.js").read_text(encoding="utf-8"))
 
 b = brief("spawned")
 env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_")}

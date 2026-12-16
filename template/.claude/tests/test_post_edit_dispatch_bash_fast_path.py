@@ -68,7 +68,7 @@ def test_the_grammar_finds_an_artifact_in_the_shapes_the_plants_stand_for():
     assert len(found) >= 8, found
 
 
-def test_a_bash_call_that_cannot_reach_an_artifact_path_returns_before_any_member_runs():
+def test_a_bash_call_that_cannot_reach_an_artifact_path_runs_no_member_but_the_shell_members():
     called = []
     real = ped._invoke
     ped._invoke = lambda *args, **kwargs: called.append(args[0]) or ("ok", {})
@@ -76,9 +76,36 @@ def test_a_bash_call_that_cannot_reach_an_artifact_path_returns_before_any_membe
         for command in NO_WRITES:
             assert not ped.may_write_artifact(payload(command)), command
             assert ped.dispatch(payload(command)) == (0, "", ""), command
-        assert not called, called
+        assert set(called) <= set(ped.SHELL_MEMBERS), called
         ped.dispatch(payload(WRITES[0][0]))
         assert called, "a write to the artifact folder still runs the chain"
+    finally:
+        ped._invoke = real
+
+
+POWERSHELL_WRITES = (
+    "Set-Content -Path .claude/scratch/jobs.json -Value '{}'",
+    "'{}' | Out-File .claude\\scratch\\a.json",
+    "Set-Content .claude/scr`atch/a.json x",
+)
+POWERSHELL_NO_WRITES = (
+    "git status --short",
+    "Get-ChildItem .claude/hooks | Select-Object -First 3",
+    "Set-Content -Path out.txt -Value done",
+)
+
+
+def test_a_powershell_call_takes_the_same_decision_as_a_bash_call():
+    called = []
+    real = ped._invoke
+    ped._invoke = lambda *args, **kwargs: called.append(args[0]) or ("ok", {})
+    try:
+        for command in POWERSHELL_NO_WRITES:
+            assert not ped.may_write_artifact(payload(command, tool="PowerShell")), command
+            assert ped.dispatch(payload(command, tool="PowerShell")) == (0, "", ""), command
+        assert set(called) <= set(ped.SHELL_MEMBERS), called
+        for command in POWERSHELL_WRITES:
+            assert ped.may_write_artifact(payload(command, tool="PowerShell")), command
     finally:
         ped._invoke = real
 

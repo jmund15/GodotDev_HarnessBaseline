@@ -187,7 +187,7 @@ _STOP_STARTED = time.monotonic()
 # test_dispatch_table_verification.py --measure: 12 fixed-cost Stops, max 0.127 s.
 # Twice that maximum, rounded up, reserves startup/source/report/state costs after commands.
 AUDIT_RESERVE = 0.26
-CHECKED_ENGINES = {"explore_fanout", "review_fanout", "key_reachability", "worklog_relevance"}
+CHECKED_ENGINES = {"explore_fanout", "key_reachability", "worklog_relevance"}
 # A row carrying none of these is a result table row, never a claim or finding (evidence_contract.md).
 CLAIM_FIELDS = frozenset({"evidence", "claim", "subject", "quote", "polarity", "bearing", "description", "verdict"})
 
@@ -322,13 +322,12 @@ def _session_base(payload):
     return _BASES[cwd]
 
 
-def _fold_subjects(specs, payload, repo_root=None):
-    """Fold subjects from `{root, snapshot, files, newPaths?}` specs: a sidecar's fold_jobs.json or a native
-    review's args.fold.subjects. A relative root or snapshot resolves against `repo_root` (a native review's
-    args.fold.repoRoot, recorded at dispatch), else the session's checkout when Stop fires."""
+def _fold_subjects(specs, payload):
+    """Fold subjects from `{root, snapshot, files, newPaths?}` specs, a sidecar's fold_jobs.json. A relative root or
+    snapshot resolves against the session's checkout when Stop fires."""
     from pathlib import Path
     import fold_check
-    base = Path(repo_root or _session_base(payload))
+    base = Path(_session_base(payload))
 
     def absolute(value):
         path = Path(str(value))
@@ -499,7 +498,7 @@ def _audit_source(entry, session, payload):
         # same rows and keys. A report from before that record falls back to what the engines' checks read.
         in_run = _in_run_report(verification, payload) if isinstance(verification, dict) else {}
         recorded = in_run.get("source")
-        mode = "review" if name == "review_fanout" or in_run.get("mode") == "review" else "claims"
+        mode = "review" if in_run.get("mode") == "review" else "claims"
         applied, bad = _audit_rows(value, mode=mode)
         errors.extend(bad)
         if isinstance(verification, dict):
@@ -561,7 +560,7 @@ def _audit_source(entry, session, payload):
                 if raw != len(original):
                     errors.append("host source count %s differs from %s recovered source findings" % (raw, len(original)))
         report_path = directory / "verification_audit.json"
-        specs = ((args.get("fold") or {}).get("subjects") or []) if mode == "review" else []
+        specs = []
         if "--sidecar-dir" in (recorded or []):
             try:
                 specs = _sidecar_fold_specs(verification, payload)
@@ -621,8 +620,7 @@ def _audit_source(entry, session, payload):
     if specs:
         import fold_check
         try:
-            fold_root = (args.get("fold") or {}).get("repoRoot") if kind not in ("sidecar", "agent") else None
-            original = _audit_snapshot_rows(original, _fold_subjects(specs, payload, fold_root), report_path)
+            original = _audit_snapshot_rows(original, _fold_subjects(specs, payload), report_path)
         except (OSError, ValueError, KeyError, TypeError, IndexError, fold_check.Unusable) as exc:
             errors.append("fold snapshot audit unavailable: %s" % exc)
     elif isinstance(verification, dict) and verification.get("report"):
@@ -737,11 +735,10 @@ def _verifier_gap(entry, verification, in_run, report_path, payload):
                       % (named, _session_base(payload)))
     gap = {"status": status or "absent", "errors": errors}
     if entry.get("kind") == "workflow":
-        mode = "review" if (entry.get("name") or "").replace("-", "_") == "review_fanout" else "claims"
         directory = os.path.dirname(str(report_path)).replace("\\", "/")
         # Forward slashes, quoted: the agent runs this line in bash, which strips an unquoted backslash.
-        gap["rerun"] = "python3 .claude/tools/post_check.py %s --workflow-dir %s --out %s" % (
-            mode, shlex.quote(directory), shlex.quote(directory + "/verification_rerun.json"))
+        gap["rerun"] = "python3 .claude/tools/post_check.py claims --workflow-dir %s --out %s" % (
+            shlex.quote(directory), shlex.quote(directory + "/verification_rerun.json"))
     return gap
 
 
@@ -1451,14 +1448,9 @@ def launch(payload):
         raw_args = (payload.get("tool_input") or {}).get("args") or {}
         if isinstance(raw_args, str):
             raw_args = json.loads(raw_args)
-        if isinstance(raw_args, dict) and "argsFile" in raw_args:
-            import pre_workflow_dispatch  # the engine runs the args this expansion yields
-            raw_args = ((pre_workflow_dispatch.expand_args_file(payload) or {}).get("updatedInput") or {}).get(
-                "args") or raw_args
-        audit_args = {k: raw_args[k] for k in ("root", "spillDir", "fold") if k in raw_args}
-        fold_args = raw_args.get("fold") if isinstance(raw_args.get("fold"), dict) else {}
+        audit_args = {k: raw_args[k] for k in ("root", "spillDir") if k in raw_args}
         # The root the run's relative paths were written against, as its args name it.
-        root = raw_args.get("root") or fold_args.get("repoRoot") or raw_args.get("__repoRoot")
+        root = raw_args.get("root") or raw_args.get("__repoRoot")
         if root:
             audit_args["root"] = root
         entries = [{"kind": "workflow", "id": run_id, "task_id": resp.get("taskId"), "launched_at": now,

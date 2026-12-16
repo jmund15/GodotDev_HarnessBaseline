@@ -132,20 +132,22 @@ class Fixture:
         spec = {"mode": "plan-check", "prefix": "lbr", "root": str(self.root), "context": str(self.context),
                 "roster": [{"key": seat_key, "effort": EFFORT}], "pins": {"panel": PANEL},
                 "efforts": {"panel": EFFORT}, "subjectFiles": [SUBJECT], "spillDir": str(self.run_dir / "spill"),
-                "target": "native",
                 "ledger": {"stage": "plan-check", "subject": "plan:" + SUBJECT, "files": [SUBJECT],
                            "baseRef": self.base}}
         spec.update(fields)
         spec_path = self.run_dir / "spec.json"
         spec_path.write_text(json.dumps(spec, indent=2), encoding="utf-8", newline="\n")
         return subprocess.run([sys.executable, str(TOOLS / "lens_briefs.py"), "prepare", "--spec", str(spec_path),
-                               "--out", str(self.out)],
+                               "--out", str(self.out), "--no-launch"],
                               capture_output=True, text=True, encoding="utf-8", cwd=str(self.root), env=self.env,
                               timeout=240)
 
+    def jobs(self):
+        """The run's one job record, `jobs_lbr.json`: the rows `sidecar_fanout.py` launches."""
+        return json.loads((self.out / "jobs_lbr.json").read_text(encoding="utf-8"))
+
     def seat(self):
-        args = json.loads((self.out / "args.json").read_text(encoding="utf-8"))
-        return args["agents"][0]
+        return self.jobs()[0]
 
     def must_read(self):
         """The seat's must-read paths, as repo-relative POSIX paths (absolute when outside the checkout)."""
@@ -162,7 +164,8 @@ class Fixture:
         return out
 
     def brief_text(self):
-        return Path(self.seat()["promptPath"]).read_text(encoding="utf-8")
+        seat = self.seat()
+        return Path(seat.get("promptFile") or seat["promptPath"]).read_text(encoding="utf-8")
 
 
 def detail(proc):
@@ -239,7 +242,7 @@ def explicit_must_read_case():
 
 def seat_reads(f, mandate):
     """One prepared seat's must-read paths, found by the mandate it carries."""
-    for agent in json.loads((f.out / "args.json").read_text(encoding="utf-8"))["agents"]:
+    for agent in f.jobs():
         if mandate in (agent.get("mandates") or []):
             reads = []
             for entry in agent["mustRead"]:

@@ -7,7 +7,7 @@ function check(mutate) {
   let code
   const fakeFs = Object.assign({}, fs, {readFileSync: (file, encoding) => {
     let value = fs.readFileSync(file, encoding)
-    if (mutate && String(file).endsWith('review_fanout.js')) value = mutate(value)
+    if (mutate && String(file).endsWith('dispatch.js')) value = mutate(value)
     return value
   }})
   vm.runInNewContext(fs.readFileSync(file, 'utf8'), {require: name => name === 'fs' ? fakeFs : require(name), __dirname: path.dirname(file), console: {log() {}, error() {}}, process: {argv: ['node', file], exit: n => {code = n}}})

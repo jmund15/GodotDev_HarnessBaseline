@@ -111,7 +111,7 @@ value reads as absent) marks the run a benchmark: its inventory and a native spl
 metrics collector counts its rows as probe rows, never as rating debt. Per job:
     label       required  attribution key; becomes `-l` and names the output files
     mandates              required by --review; catalog or lens keys the seat reports in checked.mandates
-                          (findings|clean|not-reached per key; per-key checked.basis text is the fallback)
+                          (findings|clean|not-reached per key; a merged seat with no map reaches none)
     mustRead              --review: the subject files the seat must read (each must exist under the
                           job's workdir, else the root, or the launch refuses before any seat runs), `{"path", "lines"}` entries
                           (`lens_briefs.py must-read`); an entry whose lines its stream's Read calls do not
@@ -282,9 +282,8 @@ WRITE_BUILTINS = frozenset(("Edit", "Write", "NotebookEdit"))   # dispatch.js `c
 # has no count cap; its plan's room and Windows memory headroom bound it. `--max-parallel` is a total
 # cap a caller sets; absent, there is none.
 
-# The review deliverable's shape, shipped so `-S` needs no caller decision. Structurally identical
-# to `review_fanout.js` FINDINGS_SCHEMA: both engines return one object, so a consumer never has to
-# know which produced it.
+# The review deliverable's shape, shipped so `-S` needs no caller decision. `_dispatch_checks.REVIEW_SCHEMA` is
+# this file, so a job that returns it is a review seat to `check_row` and to the provider guard alike.
 DEFAULT_REVIEW_SCHEMA = ROOT / "schemas" / "review_findings.json"
 
 # Exit codes the launchers share (sidecar_common.sh header). Reported by name, never renumbered.
@@ -1882,7 +1881,8 @@ def fanout_waves(planned, data):
 
 
 def _dispatch_checks_module():
-    sys.path.insert(0, str(ROOT / "hooks"))
+    if str(ROOT / "hooks") not in sys.path:
+        sys.path.insert(0, str(ROOT / "hooks"))
     import _dispatch_checks
     return _dispatch_checks
 
@@ -1923,8 +1923,16 @@ def check_row(job, label, alias, effort, data):
     if effort in model_registry.avoided_rungs(entry) and not os.environ.get("SC_COMPARISON"):
         raise JobError(f"job {label}: effort {effort!r} is in {alias}'s registry effort.avoid: "
                        f"{model_registry.avoid_evidence(entry)} Pin the ladder's rung.")
+    checks = _dispatch_checks_module()
+    schema_file = job.get("schemaFile") or (
+        str(DEFAULT_REVIEW_SCHEMA) if tool_profiles.kind_guard(job.get("kind")) == "review" else None)
+    if (checks.returns_review_findings(schema_file=schema_file) and effort in model_registry.non_thinking(entry)
+            and not os.environ.get("SC_COMPARISON")):
+        ref = str((entry.get("effort") or {}).get("nonThinkingRef") or "").strip()
+        raise JobError(f"job {label}: a review seat (it returns the review-findings schema) at effort {effort!r} "
+                       f"runs on a rung {alias}'s registry effort.nonThinking lists"
+                       + (f" ({ref})" if ref else "") + ". Pin a rung the row thinks at.")
     if job.get("rows"):
-        checks = _dispatch_checks_module()
         try:
             tier, source = checks.job_tier(job.get("kind"), job.get("tier"))
         except ValueError as err:

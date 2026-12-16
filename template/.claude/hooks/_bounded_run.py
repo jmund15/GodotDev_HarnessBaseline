@@ -14,7 +14,7 @@ the command started ends with it (a Windows Job Object with kill-on-close; a POS
                             finishes, so a caller that removes the command's directory right after must wait for
                             the pid to end, not for the kill call to return.
   detach_options(env=None)  Popen keywords for a worker that outlives the hook that starts it: its console shape
-                            and its environment (`job_env(env)`, carrying the REAP_JOB_ID reap.py's `queued` reads).
+                            and its environment (`job_env(env)`, carrying the REAP_JOB_ID reap.py's `end-seat` reads).
   end_tree(pid)              Windows: ends `pid` and every process it started; returns their pids.
 """
 
@@ -43,8 +43,8 @@ def detach_options(env=None):
 
 def job_env(env=None):
     """A detached worker's environment carrying REAP_JOB_ID: every process it starts, detached ones included,
-    inherits it, so reap.py's `queued` sees the job's work outside its process tree. A worker started inside a job
-    keeps that job's id, so nested detached work counts toward its root."""
+    inherits it, so reap.py's `end-seat` tells a job the seat detached on purpose from the seat's own processes. A
+    worker started inside a job keeps that job's id, so nested detached work counts toward its root."""
     import uuid
     env = dict(os.environ if env is None else env)
     env.setdefault("REAP_JOB_ID", "job-" + uuid.uuid4().hex[:12])

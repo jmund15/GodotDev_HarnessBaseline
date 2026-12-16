@@ -125,18 +125,6 @@ def test_an_expanded_launch_keeps_an_inline_spill_dir_and_survives_a_missing_fil
     assert found == [(plant.path(SPILL), ["solo"])], "a launch reads only the file its args name"
 
 
-def test_an_expanded_args_file_launch_is_parsed_once_too():
-    import pre_workflow_dispatch
-    plant = carry_plant(1)
-    given = ".claude/scratch/af/args.json"
-    plant.write(given, json.dumps({"jobs": [{"label": "solo", "kind": "scout"}], "spillDir": SPILL}))
-    args = pre_workflow_dispatch.expand_args_file(plant.payload("Workflow", {"args": {"argsFile": given}}),
-                                                  plant.root)["updatedInput"]["args"]
-    assert args["__argsFile"] == given, args
-    found, parses = _results(plant, dict(args, __repoRoot=plant.root))
-    assert found == [(plant.path(SPILL), ["solo"])] and parses == 1, (found, parses)
-
-
 def test_launch_results_reads_no_file_when_it_is_handed_the_pairs():
     import _reach_artifact
     plant = Plant()
@@ -152,7 +140,7 @@ def test_launch_results_reads_no_file_when_it_is_handed_the_pairs():
 def test_a_marker_fault_is_the_markers_own_and_hides_neither_the_units_nor_the_launch():
     import _reach_artifact
     plant = carry_plant(1)
-    args = {"argsFile": JOBS, "jobs": [{"label": "solo", "kind": "scout"}], "spillDir": SPILL, "__repoRoot": plant.root}
+    args = {"jobsFile": JOBS, "jobs": [{"label": "solo", "kind": "scout"}], "spillDir": SPILL, "__repoRoot": plant.root}
     with Broken(_reach_artifact, "launch_results"):
         code, out, err = post_launch_workflow(plant, args)
     assert code == 0 and "TOKEN-car_a " in added_context(out), "the artifact's units still arrive"

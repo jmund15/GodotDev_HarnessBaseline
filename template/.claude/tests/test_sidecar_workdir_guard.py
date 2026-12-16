@@ -27,6 +27,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _sidecar_launch import bash_exe  # noqa: E402
 from _module_closure import copy_closure  # noqa: E402
+import _hook_call  # noqa: E402
 
 CLAUDE = Path(__file__).resolve().parents[1]
 # The merge runs over a root with no adaptation.json, so the guard's registration must be the launcher's own.
@@ -62,9 +63,9 @@ def run(workdir, main, spill, tool, path, cwd=None, field='file_path', prompt=No
     extra = [str(prompt) if prompt else ''] if prompt or writes else []
     if writes:
         extra.append(json.dumps(writes))
-    r = subprocess.run([sys.executable, str(GUARD), str(workdir), str(main), str(spill)] + extra, input=stdin,
-                       capture_output=True, text=True, encoding='utf-8', timeout=60)
-    return r.returncode, r.stderr
+    # The guard's `main()` in this process: the decision cases need no fresh interpreter. The fault cases below keep the process.
+    code, _out, err, _ = _hook_call.call(GUARD, stdin, argv=[str(workdir), str(main), str(spill)] + extra)
+    return code, err
 
 
 def run_bash(workdir, main, spill, command, cwd=None, prompt=None, writes=None):
@@ -73,9 +74,9 @@ def run_bash(workdir, main, spill, command, cwd=None, prompt=None, writes=None):
     extra = [str(prompt) if prompt else ''] if prompt or writes else []
     if writes:
         extra.append(json.dumps(writes))
-    r = subprocess.run([sys.executable, str(GUARD), str(workdir), str(main), str(spill)] + extra, input=stdin,
-                       capture_output=True, text=True, encoding='utf-8', timeout=60)
-    return r.returncode, r.stderr
+    # The guard's `main()` in this process: the decision cases need no fresh interpreter. The fault cases below keep the process.
+    code, _out, err, _ = _hook_call.call(GUARD, stdin, argv=[str(workdir), str(main), str(spill)] + extra)
+    return code, err
 
 
 def main():

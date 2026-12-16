@@ -1,8 +1,8 @@
 """Every numbering site gives a returned review entry one id, rejected or not.
 
 The vectors are planted here (cut from tests/fixtures/finding_id_vectors.json, which never ships) and
-are also run through review_fanout.js by engine_finding_ids_test.js: the engine, review_result.ingest
-and the journal archive post_check reads must agree, so a fold's ids are the ids the post-check checks."""
+run through review_result.ingest and the journal archive post_check reads: both must agree, so a fold's
+ids are the ids the post-check checks."""
 import importlib.util
 import json
 import sys
@@ -19,8 +19,8 @@ import test_session_digest_workflow_results as journal  # noqa: E402
 VECTORS = {
     "about": "One review run, two seats, five returned entries. Entry 3 of seat one is malformed and "
              "keeps its id F3 (rejected); the command-evidence entry is valid by the evidence schema. "
-             "Every numbering site must give each entry the id `ids` names: review_result.py ingest, "
-             "session_digest.py build_workflow_result_archive and workflows/review_fanout.js. null "
+             "Every numbering site must give each entry the id `ids` names: review_result.py ingest "
+             "and session_digest.py build_workflow_result_archive. null "
              "marks a rejected entry.",
     "seats": [
         {"key": "one", "findings": [

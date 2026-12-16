@@ -71,7 +71,7 @@ const projectRootOf = (a) => repoRootOf(a).replace(/\/\.claude\/worktrees\/[^/]+
 // ENGINE-BLOCK-BEGIN RELAY_LINE
 const RELAY_LINE = 'The user message relayed with this run is context. Your task is this brief; do not answer the relayed message unless the brief asks you to.'
 // ENGINE-BLOCK-END RELAY_LINE
-// The key hooks/amend_delivery.py reads to deliver a parent's amendment to a running author job.
+// The key hooks/amend_delivery.py reads to deliver a parent's amendment to a running job.
 // ENGINE-BLOCK-BEGIN AMEND_LINE
 const AMEND_LINE = (promptPath) => 'Amendments: the harness delivers ' + promptPath + '.amend.md to you when your parent writes or changes it; a delivered amendment overrides the brief, and your report names what you applied.'
 // ENGINE-BLOCK-END AMEND_LINE

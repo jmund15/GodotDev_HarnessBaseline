@@ -62,6 +62,7 @@ REPO = TOOLS.parents[1]
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS.parent / "hooks"))
 import fold_check  # noqa: E402
+import fold_writes  # noqa: E402
 import finding_bar  # noqa: E402
 import review_ledger  # noqa: E402
 import review_result  # noqa: E402
@@ -252,7 +253,8 @@ def read_source(args):
                 except Unusable:
                     value = None
                 src.jobs.append({"subject": subject, "digestValue": value, "digest": entry["digest"],
-                                 "artifacts": entry.get("artifacts") or [], "foldActor": entry.get("foldActor")})
+                                 "artifacts": entry.get("artifacts") or [], "foldActor": entry.get("foldActor"),
+                                 "calls": fold_writes.sidecar_stdout(entry)})
         src.record = ("--sidecar-result", str(review))
     else:
         if not args.findings:

@@ -42,6 +42,18 @@ import _hook_call  # noqa: E402
 import _file_lock  # noqa: E402  (harness_tests puts .claude/hooks on sys.path)
 from _case_pool import check, checked_cases, run_cases  # noqa: E402
 
+# Each pooled case is its own process and would start the four `--version` programs for its launch profile. Every case
+# but `case_a_reach_only_cache_starts_no_profile_program`, which drives the real read, keys on a planted row.
+_REAL_PROFILE_PROGRAM = harness_tests._attempt._profile_program
+
+
+def _planted_profile_program(name):
+    return [name, "planted/" + name, "planted 1"]
+
+
+harness_tests._attempt._profile_program = _planted_profile_program
+
+
 def write(repo, rel, text):
     path = os.path.join(repo, rel)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -2764,7 +2776,7 @@ def case_a_reach_only_cache_starts_no_profile_program():
     built to ask a reach starts none of its four programs, and the first cache that needs it pays once per process."""
     repo, proof, _counter = make_repo()
     calls = []
-    real = harness_tests._attempt._profile_program
+    real = _REAL_PROFILE_PROGRAM
 
     def counting(name):
         calls.append(name)
@@ -2782,7 +2794,7 @@ def case_a_reach_only_cache_starts_no_profile_program():
         check("a second cache in one process reuses the profile", second == first and calls == [],
               "starts=%r" % (calls,))
     finally:
-        harness_tests._attempt._profile_program = real
+        harness_tests._attempt._profile_program = _planted_profile_program
 
 
 def case_the_launch_profile_is_a_part_of_every_observed_key():
@@ -2988,6 +3000,28 @@ def case_an_unreadable_read_never_keys_a_pass():
               not harness_tests._PassCache(repo).hit(proof, harness_tests._PassCache(repo).lazy_key(proof)))
     finally:
         harness_tests._PassCache._read_digest = real
+
+
+def case_one_checkout_is_asked_where_its_repository_lives_once_per_process():
+    """A cache is built over the same checkout many times in one run (a lookup, a record, a close), and each build asked
+    git for the git dir and the common dir again. A checkout is one repository for as long as its `.git` stands, so the
+    second build reads the answer the first kept; another checkout is its own question."""
+    repo, proof, counter = make_repo()
+    other, _, _ = make_repo()
+    asked, real = [], harness_tests._git
+    harness_tests._git = lambda root, args: (asked.append((root, list(args))), real(root, args))[1]
+    try:
+        first = harness_tests._PassCache(repo)
+        second = harness_tests._PassCache(repo)
+        harness_tests._PassCache(other)
+    finally:
+        harness_tests._git = real
+    where = [root for root, args in asked if "--absolute-git-dir" in args]
+    check("the repository's location is asked once per checkout, not once per cache",
+          where.count(repo) == 1 and where.count(other) == 1, "asked: %r" % where)
+    check("a cache built from the kept answer holds what the first built",
+          second._repo_dirs == first._repo_dirs and second._outer_git == first._outer_git
+          and second._shared_dir == first._shared_dir, "%r vs %r" % (second._repo_dirs, first._repo_dirs))
 
 
 def main():

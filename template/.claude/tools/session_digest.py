@@ -1332,7 +1332,7 @@ def build_workflow_result_archive(workflow_dir: Path, workflow_kind: str, *, roo
         starts, id_order = _review_start_order(starts, run_dir, seat_order)
 
     items: list[dict] = []
-    entry_count = 0  # every returned entry takes an id by place, rejected or not, as review_fanout.js does
+    entry_count = 0  # every returned entry takes an id by place, rejected or not
     lenses: list[dict] = []
     reports: list[dict] = []
     gaps: list[dict] = []

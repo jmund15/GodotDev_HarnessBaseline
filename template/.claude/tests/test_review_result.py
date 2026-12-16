@@ -219,10 +219,12 @@ class ReviewIngestionTests(unittest.TestCase):
         self.assertEqual(row["uncoveredMandates"], [keys[1]])
 
     def test_merged_seat_must_account_for_each_mandate(self):
-        merged = seat("merged", reply(finding()),
-                      mandates=["plc-instruction-quality", "plc-doctrine-consistency"])
+        body = reply(finding())
+        body["structured_output"]["checked"]["mandates"] = {"plc-instruction-quality": "findings",
+                                                            "plc-doctrine-consistency": "not-reached"}
+        merged = seat("merged", body, mandates=["plc-instruction-quality", "plc-doctrine-consistency"])
         result = review_result.ingest([merged])
-        self.assertEqual(result["coverage"][0]["status"], "partial")
+        self.assertEqual(result["coverage"][0]["status"], "completed", "a typed not-reached is the mandate's own outcome")
         self.assertEqual(result["coverage"][0]["uncoveredMandates"], ["plc-doctrine-consistency"])
         self.assertEqual(result["counts"]["valid"], 1)
         self.assertEqual(result["sources"][0]["finding"]["description"], "defect")
@@ -230,12 +232,13 @@ class ReviewIngestionTests(unittest.TestCase):
     def test_merged_seat_finding_names_its_mandate_in_the_schema_agent_field(self):
         # review_findings.json has no `mandate` field; `agent` is the schema's producer key, and an
         # extra `mandate` key neither admits a finding nor rejects one.
-        both = "plc-instruction-quality: findings; plc-doctrine-consistency: findings"
         rows = [finding(agent="plc-instruction-quality"), finding(agent="plc-doctrine-consistency"),
                 finding(agent="plc-pattern-fit")]
+        body = reply(*rows)
+        body["structured_output"]["checked"]["mandates"] = {"plc-instruction-quality": "findings",
+                                                            "plc-doctrine-consistency": "findings"}
         result = review_result.ingest([seat(
-            "merged", reply(*rows, basis=both),
-            mandates=["plc-instruction-quality", "plc-doctrine-consistency"])])
+            "merged", body, mandates=["plc-instruction-quality", "plc-doctrine-consistency"])])
         self.assertEqual(result["counts"]["valid"], 3)
         self.assertEqual(result["counts"]["rejected"], 0)
         self.assertEqual(result["coverage"][0]["uncoveredMandates"], [])
@@ -261,8 +264,22 @@ class ReviewIngestionTests(unittest.TestCase):
         solo = review_result.ingest([seat("solo", reply(finding(), basis="read all 37 hunks"))])
         self.assertEqual(solo["coverage"][0]["status"], "completed")
         self.assertEqual(solo["coverage"][0]["uncoveredMandates"], [])
-        blocked = review_result.ingest([seat("solo", reply(finding(), basis="not reached: timeout"))])
+        blocked = review_result.ingest([seat("solo", reply(finding(), basis="timeout", stopped="blocked"))])
         self.assertEqual(blocked["coverage"][0]["uncoveredMandates"], ["plc-instruction-quality"])
+
+    def test_coverage_never_reads_basis_prose(self):
+        # A solo seat with no typed map is covered unless it stopped blocked; its basis words decide nothing.
+        prose = "the second grep was blocked by the wide-run guard"
+        solo = review_result.ingest([seat("solo", reply(finding(), basis=prose))])["coverage"][0]
+        self.assertEqual((solo["status"], solo["uncoveredMandates"]), ("completed", []))
+        stopped = review_result.ingest([seat("solo", reply(finding(), basis="read all 37 hunks", stopped="blocked"))])
+        self.assertEqual(stopped["coverage"][0]["uncoveredMandates"], ["plc-instruction-quality"])
+
+    def test_a_merged_seat_without_a_typed_map_reaches_no_mandate(self):
+        keys = ["plc-instruction-quality", "plc-doctrine-consistency"]
+        clauses = "plc-instruction-quality: findings; plc-doctrine-consistency: findings"
+        row = review_result.ingest([seat("merged", reply(finding(), basis=clauses), mandates=keys)])["coverage"][0]
+        self.assertEqual(row["uncoveredMandates"], keys)
 
     def test_a_typed_mandate_map_decides_each_mandate_before_the_basis_text(self):
         keys = ["plc-instruction-quality", "plc-doctrine-consistency"]
@@ -276,7 +293,21 @@ class ReviewIngestionTests(unittest.TestCase):
         self.assertEqual(one["uncoveredMandates"], [keys[1]])
         checked["mandates"] = {keys[0]: "findings"}
         void = review_result.ingest([seat("merged", body, mandates=keys)])["coverage"][0]
-        self.assertEqual(void["uncoveredMandates"], keys, "a map missing a key is void; the basis text decides")
+        self.assertEqual(void["uncoveredMandates"], keys, "a map missing a key is void")
+
+    def test_a_map_naming_none_of_the_seats_keys_ranks_no_worse_than_no_map_and_names_the_mismatch(self):
+        basis = "read every changed file"
+        keys = ["plc-instruction-quality", "plc-doctrine-consistency"]
+        bare = review_result.ingest([seat("merged", reply(finding(), basis=basis), mandates=keys)])["coverage"][0]
+        body = reply(finding(), basis=basis)
+        body["structured_output"]["checked"]["mandates"] = {"dup-scan-3": "clean"}
+        foreign = review_result.ingest([seat("merged", body, mandates=keys)])["coverage"][0]
+        self.assertEqual((foreign["status"], foreign["uncoveredMandates"]),
+                         (bare["status"], bare["uncoveredMandates"]))
+        said = " ".join(foreign["issues"])
+        self.assertIn("dup-scan-3", said)
+        self.assertIn("plc-instruction-quality", said)
+        self.assertNotIn("dup-scan-3", " ".join(bare["issues"]))
 
     def test_a_map_keyed_by_catalog_mandates_decides_a_seat_listed_by_lens_keys(self):
         # The engine scores a map keyed by catalog mandates; a job lists its seat's lens keys. One map serves both.
@@ -298,11 +329,12 @@ class ReviewIngestionTests(unittest.TestCase):
             review_result._catalog_keys_of = saved
 
     def test_explicit_not_reached_mandate_is_uncovered(self):
+        body = reply(finding())
+        body["structured_output"]["checked"]["mandates"] = {"plc-instruction-quality": "findings",
+                                                            "plc-doctrine-consistency": "not-reached"}
         result = review_result.ingest([seat(
-            "merged", reply(finding(), basis=(
-                "plc-instruction-quality: findings; plc-doctrine-consistency: not reached")),
-            mandates=["plc-instruction-quality", "plc-doctrine-consistency"])])
-        self.assertEqual(result["coverage"][0]["status"], "partial")
+            "merged", body, mandates=["plc-instruction-quality", "plc-doctrine-consistency"])])
+        self.assertEqual(result["coverage"][0]["status"], "completed")
         self.assertEqual(result["coverage"][0]["uncoveredMandates"], ["plc-doctrine-consistency"])
 
     def test_failed_or_unengaged_record_cannot_launder_findings(self):
@@ -755,6 +787,17 @@ class ReviewIngestionTests(unittest.TestCase):
                 result = review_result.merge_view(sources, bad)
                 self.assertTrue(result["issues"])
                 self.assertEqual([row["id"] for row in result["view"]], ["F1", "F2"])
+
+    def test_a_merge_group_never_crosses_file_anchors(self):
+        """Same claim on different files: only the file rule refuses it, so a merge cannot hide a defect in the second file."""
+        sources = [{"id": "F1", "seat": "one", "finding": finding(description="same defect", file="src/one.py:1")},
+                   {"id": "F2", "seat": "one", "finding": finding(description="same defect", file="src/two.py:3")},
+                   {"id": "F3", "seat": "two", "finding": finding(description="same defect", file="src/two.py:2")},
+                   {"id": "F4", "seat": "two", "finding": finding(description="same defect", file="src/one.py:4")}]
+        merged = review_result.merge_view(sources, {"findings": [
+            {"merged_from": ["F1", "F2"]}, {"merged_from": ["F3", "F4"]}]})
+        self.assertEqual(merged["issues"], ["merge combines different files"])
+        self.assertEqual([row["id"] for row in merged["view"]], ["F1", "F2", "F3", "F4"])
 
     def test_merged_view_keeps_the_strongest_minrigor(self):
         sources = [{"id": "F1", "seat": "one", "finding": finding(description="same defect", file="src/m.py:1",

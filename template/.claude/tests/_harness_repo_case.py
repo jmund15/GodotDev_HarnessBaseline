@@ -13,7 +13,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / '.claude/scripts'))
 import harness_tests as runner
-from _git_fixture import built
+from _git_fixture import built, commit_all
 from _hook_call import copy_repo
 
 
@@ -82,9 +82,8 @@ class RepoCase(unittest.TestCase):
         path.write_text(text, encoding='utf-8', newline='\n')
 
     def commit(self, message):
-        self.git('add', '-f', '--all')
-        self.git('commit', '-qm', message)
-        return self.git('rev-parse', 'HEAD')
+        """`git add -f --all && git commit -qm <message>`, written without a spawn where `commit_all` can; returns HEAD."""
+        return commit_all(self.repo, message, force=True)
 
     def close(self):
         out = io.StringIO()

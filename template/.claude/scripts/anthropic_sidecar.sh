@@ -76,7 +76,9 @@ set -uo pipefail
 
 SC_TRANSPORT="anthropic"   # the route, until the plan resolves below; the lib reads it at source time
 # shellcheck source=lib/sidecar_common.sh
-_sc_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# dirname without its process start; a backslash or doubled-slash path (a Windows caller's) keeps dirname.
+case "${BASH_SOURCE[0]}" in *'\'*|*//*) _sc_dir="$(dirname "${BASH_SOURCE[0]}")" ;; */*) _sc_dir="${BASH_SOURCE[0]%/*}" ;; *) _sc_dir=. ;; esac
+_sc_here="$(cd "${_sc_dir:-/}" && pwd)"
 # An inherited SC_LAUNCHER_DIR that equals SC_LAUNCHER_DIR_RUN is a parent launcher's own export, not a caller's choice.
 case "$_sc_here" in */sidecar-snapshots) ;; *) if [ "${SC_LAUNCHER_DIR:-}" = "${SC_LAUNCHER_DIR_RUN:-}" ]; then unset SC_LAUNCHER_DIR; fi ;; esac
 SC_LAUNCHER_DIR="${SC_LAUNCHER_DIR:-$_sc_here}"
@@ -86,7 +88,8 @@ sc_reexec_snapshot "$@"   # run from a snapshot copy; see lib
 # The invoked launcher path names the plan. A snapshot's own path names nothing, so the lib carries
 # the invoked path through the re-exec as SC_INVOKED_LAUNCHER, honored only in this launcher's own
 # snapshot; a live run (no snapshot) reads $0.
-AC_LAUNCHER="${SC_INVOKED_LAUNCHER:-$(cd "$(dirname "$0")" && pwd)/$(basename "$0")}"
+AC_LAUNCHER="${SC_INVOKED_LAUNCHER:-}"
+[ -n "$AC_LAUNCHER" ] || sc_abs_file AC_LAUNCHER "$0"
 _ac_plan_line="$(python3 "$SC_REGISTRY_CLI" plan-for-launcher "$AC_LAUNCHER" 2>&1)" || {
   sc_die 2 "[sidecar] no registry plan names the launcher $AC_LAUNCHER${_ac_plan_line:+ (${_ac_plan_line%%$'\n'*})}; set its transport's \`launcher\` in .claude/reference/external_models.json"
 }
@@ -115,17 +118,13 @@ ac_ensure_config_dir() {
 # The key a Console plan authenticates with, read out of the registry-named file the way
 # deepseek_sidecar.sh reads DEEPSEEK_API_KEY: the CMD-format env file the ai-worker MCP server uses,
 # CR-stripped and unquoted. The VALUE is never printed, logged or put on a command line.
-ac_read_key() {
-  grep -iE "^[[:space:]]*set[[:space:]]+${AC_CRED_VAR}=" "$AC_CRED_FILE" \
-    | head -1 | sed -E "s/^[[:space:]]*set[[:space:]]+${AC_CRED_VAR}=//" \
-    | tr -d '\r' | sed -E 's/^"(.*)"$/\1/'
-}
+ac_read_key() { sc_cmd_env_value AC_KEY "$AC_CRED_FILE" "$AC_CRED_VAR"; }
 
 # Sets AC_KEY, or dies 3 naming the VARIABLE (never a value) with the same placeholder set
 # deepseek_sidecar.sh refuses. Both the --check branch and the launch path call it.
 ac_require_key() {
   [ -f "$AC_CRED_FILE" ] || sc_die 3 "credential file missing: $AC_CRED_FILE"
-  AC_KEY="$(ac_read_key)"
+  ac_read_key
   case "$AC_KEY" in
     ""|"<redacted>"|"your-key-here"|"sk-xxx"*)
       sc_die 3 "$AC_CRED_VAR not populated in $AC_CRED_FILE" ;;
@@ -216,7 +215,7 @@ if [ "${1:-}" = "--check" ]; then
     AC_CRED_DESC="key:$AC_CRED_VAR"
     [ -f "$AC_CRED_FILE" ] || {
       echo "UNAVAILABLE ($AC_CRED_VAR: credential file missing: $AC_CRED_FILE)"; exit 3; }
-    AC_KEY="$(ac_read_key)"
+    ac_read_key
     case "$AC_KEY" in
       ""|"<redacted>"|"your-key-here"|"sk-xxx"*)
         echo "UNAVAILABLE ($AC_CRED_VAR not populated in $AC_CRED_FILE)"; exit 3 ;;
@@ -322,7 +321,7 @@ EXTRA_ARGS=()
 [ "$SC_PERSIST" -eq 1 ] || EXTRA_ARGS+=(--no-session-persistence)
 [ -n "$SC_RESUME" ] && EXTRA_ARGS+=(--resume "$SC_RESUME")
 [ -n "$SC_PERM_MODE" ] && EXTRA_ARGS+=(--permission-mode "$SC_PERM_MODE")
-[ -n "$SC_SCHEMA_FILE" ] && EXTRA_ARGS+=(--json-schema "$(cat "$SC_SCHEMA_FILE")")
+if [ -n "$SC_SCHEMA_FILE" ]; then sc_slurp ac_schema "$SC_SCHEMA_FILE" || ac_schema="$(cat "$SC_SCHEMA_FILE")"; EXTRA_ARGS+=(--json-schema "$ac_schema"); fi
 SC_SETTINGS_JSON="$(sc_settings_with_bench_guard "${SC_SETTINGS_JSON:-}")" || exit $?
 [ -n "$SC_SETTINGS_JSON" ] && EXTRA_ARGS+=(--settings "$SC_SETTINGS_JSON")
 

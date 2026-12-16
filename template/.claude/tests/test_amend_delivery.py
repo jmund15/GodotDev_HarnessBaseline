@@ -15,6 +15,9 @@ import sys
 import tempfile
 import threading
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _hook_call  # noqa: E402
+
 CLAUDE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOK = os.path.join(CLAUDE, "hooks", "amend_delivery.py")
 FAILURES = []
@@ -114,11 +117,16 @@ def client(job_tx, out, call=None, takes=True):
         fh.write("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
 
 
-def run(payload, env_brief=None):
+def run(payload, env_brief=None, spawned=False):
+    """The hook's `main()` in this process (`_hook_call.call`); `spawned` starts it, for the cases whose subject is
+    the processes themselves (parallel calls, the hook as a command)."""
     env = dict(os.environ, HARNESS_HOOK_STATE_DIR=STATE)
     env.pop("CLAUDE_CODE_SIDECAR_PROMPT_FILE", None)
     if env_brief:
         env["CLAUDE_CODE_SIDECAR_PROMPT_FILE"] = env_brief
+    if not spawned:
+        code, out, err, _ = _hook_call.call(HOOK, payload, env=env)
+        return code, out, err
     r = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True, text=True,
                        encoding="utf-8", timeout=30, env=env)
     return r.returncode, r.stdout, r.stderr
@@ -135,14 +143,14 @@ def job_log(tx, agent):
     return own if os.path.isfile(own) else os.path.join(WF2, "agent-%s.jsonl" % agent)
 
 
-def pre(tx, session="sc-1", agent=None, cwd=ROOT, tool="Read", takes=True, call=None, logs=True):
+def pre(tx, session="sc-1", agent=None, cwd=ROOT, tool="Read", takes=True, call=None, logs=True, spawned=False):
     """One tool call: the hook runs, then the client logs what it did with the output (`logs=False`: not yet)."""
     call = call or "toolu_%d" % next(CALLS)
     payload = {"session_id": session, "transcript_path": tx, "cwd": cwd, "hook_event_name": "PreToolUse",
                "tool_name": tool, "tool_input": {}, "tool_use_id": call}
     if agent:
         payload.update(agent_id=agent, agent_type="workflow-subagent")
-    rc, out, err = run(payload)
+    rc, out, err = run(payload, spawned=spawned)
     if logs:
         client(job_log(tx, agent), out, call, takes)
     return rc, out, err
@@ -235,7 +243,7 @@ check("a relative amendment path resolves against the job's cwd",
 # ---- parallel tool calls deliver once ------------------------------------------------------------------------------
 write(AMEND, "Amendment three: parallel.\n")
 outs = []
-threads = [threading.Thread(target=lambda: outs.append(pre(SIDECAR_TX, logs=False))) for _ in range(4)]
+threads = [threading.Thread(target=lambda: outs.append(pre(SIDECAR_TX, logs=False, spawned=True))) for _ in range(4)]
 [t.start() for t in threads]
 [t.join() for t in threads]
 check("parallel tool calls of one job deliver one revision once",
@@ -385,11 +393,10 @@ check("an unreadable payload blocks nothing", r.returncode == 0 and '"block"' no
 
 # ---- every engine's prompt line carries the key the hook parses -----------------------------------------------------
 HEAD = "Amendments: the harness delivers "
-for rel in ("workflows/dispatch.js", "workflows/dispatch_chains.js", "workflows/review_fanout.js",
-            "scripts/lib/sidecar_common.sh"):
+for rel in ("workflows/dispatch.js", "workflows/dispatch_chains.js", "scripts/lib/sidecar_common.sh"):
     with open(os.path.join(CLAUDE, rel), encoding="utf-8") as fh:
         src = fh.read()
-    check(rel + " ends an author job's prompt with the key line and no instruction to poll",
+    check(rel + " ends every job's prompt with the key line and no instruction to poll",
           HEAD in src and " to you when your parent writes or changes it" in src
           and not re.search(r"at each item and before returning, Read", src), rel)
 check("the hook parses the exact line the engines write",

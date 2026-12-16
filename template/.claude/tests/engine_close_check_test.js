@@ -7,7 +7,7 @@ const gitBash = require('./_git_bash')
 const { load } = require('./_engine_run')
 const root = path.resolve(__dirname, '../..')
 // A lane installs only the engines its adopted layers ship: explore_fanout is coding. A case over an engine this tree does not hold is skipped, as its sibling proof does.
-const ENGINES = ['dispatch', 'dispatch_chains', 'explore_fanout', 'review_fanout', 'worklog_relevance']
+const ENGINES = ['dispatch', 'dispatch_chains', 'explore_fanout', 'worklog_relevance']
   .filter(name => fs.existsSync(path.join(root, '.claude/workflows/' + name + '.js')))
 const script = path.join(root, '.claude/workflows/dispatch.js')
 const run = load(script, source => process.env.CLOSE_CHECK_DELETE_APPLY
@@ -329,7 +329,6 @@ async function pickSpec() {
     console.log('PASS undeclared fence without args.checker: claims return UNCHECKED, no throw, no verifier')
     for (const [name, build, pattern] of [
       ['dispatch', extra => ({ jobs: [{ label: 'j', promptPath: 'brief.md', effort: 'low', kind: 'reviewer' }], ...extra }), /every job/],
-      ['review_fanout', extra => ({ agents: [{ key: 'k', promptPath: 'brief.md', effort: 'low', kind: 'reviewer', mustRead: [{ path: 'source.txt', lines: 1 }] }], ...extra }), /every job/],
       ['explore_fanout', extra => ({ lenses: [{ key: 'k', promptPath: 'brief.md', kind: 'reviewer' }], ...extra }), /every job/],
       ['idea_fanout', extra => ({ generators: [{ key: 'one', instr: 'x', effort: 'low' }, { key: 'two', instr: 'y', model: 'test-producer', effort: 'low' }], contextPrefix: 'ctx', kind: 'scout', __kindProfile: { kind: 'scout', agentType: 'lane-survey', builtins: ['Read', 'Glob', 'Grep'], mcpServers: [] }, ...extra }), /every job/],
     ].filter(([name]) => fs.existsSync(path.join(root, '.claude/workflows/' + name + '.js')))) {

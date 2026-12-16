@@ -432,7 +432,7 @@ def test_the_artifacts_after_a_mid_loop_deadline_are_carried_and_the_ones_before
     real = task_brief_facts.time
     task_brief_facts.time = clock
     try:
-        launch = plant.payload("Workflow", {"scriptPath": ".claude/workflows/s.js", "args": {"argsFile": JOBS}})
+        launch = plant.payload("Workflow", {"scriptPath": ".claude/workflows/s.js", "args": {"jobsFile": JOBS}})
         out = task_brief_facts.process(launch, 0, 1.0)
     finally:
         task_brief_facts.time = real

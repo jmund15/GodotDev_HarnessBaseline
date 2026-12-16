@@ -41,6 +41,7 @@ import uuid
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, HERE)
+import _hook_call  # noqa: E402
 from _router_proof import build_repo, git, plant_agent_tool, plant_checkout  # noqa: E402
 
 TMP = tempfile.mkdtemp(prefix="rcr_")
@@ -97,7 +98,7 @@ SUBMODULE = plant_checkout(TMP, "submodule", MAIN + "/.git/modules/Jmodot")
 
 
 def call(command, tool="Bash", cwd=ROOT, agent="", agent_type="workflow-subagent", entrypoint="cli",
-         background=None, transcript="", state=None, sidecar="", timeout=None):
+         background=None, transcript="", state=None, sidecar="", timeout=None, spawned=False):
     tool_input = {"command": command}
     if background is not None:
         tool_input["run_in_background"] = background
@@ -120,8 +121,13 @@ def call(command, tool="Bash", cwd=ROOT, agent="", agent_type="workflow-subagent
                HARNESS_LIVE_EDITOR_CHECKOUTS=os.path.join(TMP, "no-live-editor"))
     if GATE_SCRIPT in command:
         tool_input['command'] += ' # gate: final'
-    r = subprocess.run([sys.executable, DISPATCH], input=json.dumps(payload), capture_output=True, text=True,
-                       encoding="utf-8", timeout=120, env=env, cwd=ROOT)
+    if spawned:
+        r = subprocess.run([sys.executable, DISPATCH], input=json.dumps(payload), capture_output=True, text=True,
+                           encoding="utf-8", timeout=120, env=env, cwd=ROOT)
+    else:
+        # The dispatcher's `main()` in this process, as a spawn runs it; `spawned=True` is the one case that starts it.
+        code, stdout, stderr, _ = _hook_call.call(DISPATCH, payload, env=env, cwd=ROOT)
+        r = subprocess.CompletedProcess([DISPATCH], code, stdout, stderr)
     if r.returncode not in (0, 2) or "Traceback" in r.stderr:
         return {"crash": r.stderr[-400:]}
     try:
@@ -305,6 +311,9 @@ def main():
           bool(first.get("additionalContext")) and not again.get("additionalContext")
           and rewritten(first) == rewritten(again) != "", (first, again))
 
+    spawn_cmd = "pwsh -NoProfile -File %s/.claude/scripts/verify.ps1 -X 1" % WT
+    check("the dispatcher run as a process answers what the in-process call answers",
+          call(spawn_cmd, spawned=True) == call(spawn_cmd) and rewritten(call(spawn_cmd)) is not None, call(spawn_cmd, spawned=True))
     cmd = "cd %s && pwsh -NoProfile -ExecutionPolicy Bypass -File .claude/scripts/verify.ps1 -Scope AI" % WT
     out = call(cmd)
     check("a relative path after `cd <worktree> &&` resolves against that worktree",

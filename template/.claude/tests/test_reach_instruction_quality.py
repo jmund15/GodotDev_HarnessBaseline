@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import _hook_call  # noqa: E402
 from _reach_plant import HOOKS, Plant, reference  # noqa: E402
 from _transport_fixture import hook_env  # noqa: E402
 
@@ -106,10 +107,15 @@ class Tree:
     def payload(self, tool, tool_input, **extra):
         return dict({"session_id": self.sid, "cwd": self.root, "tool_name": tool, "tool_input": tool_input}, **extra)
 
-    def run(self, script, payload):
-        """`(exit code, the hook's text, stderr)`: `additionalContext`, a deny's reason, or raw stdout."""
-        done = subprocess.run([sys.executable, os.path.join(HOOKS, script)], env=self.env(), input=json.dumps(payload),
-                              capture_output=True, text=True, timeout=60, encoding="utf-8")
+    def run(self, script, payload, spawned=False):
+        """`(exit code, the hook's text, stderr)`: `additionalContext`, a deny's reason, or raw stdout. The hook's
+        `main()` runs in this process (`_hook_call.call`); `spawned` starts it as a command."""
+        if spawned:
+            done = subprocess.run([sys.executable, os.path.join(HOOKS, script)], env=self.env(), input=json.dumps(payload),
+                                  capture_output=True, text=True, timeout=60, encoding="utf-8")
+        else:
+            code, out, err, _ = _hook_call.call(os.path.join(HOOKS, script), payload, env=self.env())
+            done = subprocess.CompletedProcess([script], code, out, err)
         text = done.stdout
         if done.stdout.strip().startswith("{"):
             out = json.loads(done.stdout).get("hookSpecificOutput", {})
@@ -118,9 +124,10 @@ class Tree:
                 text = "DENY " + text
         return done.returncode, text, done.stderr
 
-    def read(self, rel, agent_id=""):
+    def read(self, rel, agent_id="", spawned=False):
         extra = {"agent_id": agent_id} if agent_id else {}
-        code, text, err = self.run("post_read_dispatch.py", self.payload("Read", {"file_path": self.path(rel)}, **extra))
+        code, text, err = self.run("post_read_dispatch.py", self.payload("Read", {"file_path": self.path(rel)}, **extra),
+                                   spawned=spawned)
         assert code == 0, err
         return text
 
@@ -229,6 +236,11 @@ def test_each_split_unit_reaches_the_read_before_its_decision_and_not_a_read_els
             assert _head(rel) in text, (rel, precursor)
             assert _head(rel) not in tree.read(precursor), ("once per window", rel, precursor)
         assert _head(rel) not in Tree().read(elsewhere), (rel, elsewhere)
+
+
+def test_the_read_dispatcher_run_as_a_command_answers_what_the_in_process_call_answers():
+    precursor = SPLIT_UNITS[0][1][0]
+    assert Tree().read(precursor, spawned=True) == Tree().read(precursor)
 
 
 def test_a_skill_call_injects_the_principles_unit_whole_and_records_it():

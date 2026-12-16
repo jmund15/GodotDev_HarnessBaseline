@@ -12,6 +12,8 @@ import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / ".claude/tools"))
+sys.path.insert(0, str(ROOT / ".claude/tests"))
+import _git_fixture  # noqa: E402
 SPEC = importlib.util.spec_from_file_location("fold_check", ROOT / ".claude/tools/fold_check.py")
 fold_check = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(fold_check)
@@ -22,7 +24,7 @@ FOLDED = "# Plan\n\nStep 3: the default is local.\nStep 9: pick a transport.\n"
 
 def init_repo(root):
     if not (root / ".git").exists():
-        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        _git_fixture.init_repo(root)
 
 
 class Fixture:
@@ -539,7 +541,7 @@ class FoldCheckTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in report["dispositions"]], ["F1", "F2", "F3"])
         self.assertEqual(report["jobs"], [{"root": str(self.root), "files": [self.fx.rel], "newPaths": [],
                                            "snapshot": str(self.fx.manifest), "changedFiles": [self.fx.rel],
-                                           "designFiles": [], "agentId": "fold1"}])
+                                           "foldRecord": None, "concurrentChanges": [], "designFiles": [], "agentId": "fold1"}])
 
     def test_workflow_dir_excepts_the_persisted_prompt_file(self):
         prompt_file = self.root / 'fold_prompt.md'
@@ -572,7 +574,7 @@ class FoldCheckTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in report["dispositions"]], ["F1", "F2", "F3"])
         self.assertEqual(report["jobs"], [{"root": str(self.root), "files": [self.fx.rel], "newPaths": [],
                                            "snapshot": str(self.fx.manifest), "changedFiles": [self.fx.rel],
-                                           "designFiles": [], "agentId": "fold1"}])
+                                           "foldRecord": None, "concurrentChanges": [], "designFiles": [], "agentId": "fold1"}])
 
     def test_workflow_dir_ignores_the_fold_authors_findings_copy(self):
         digest = self.fx.digest()
@@ -797,11 +799,9 @@ class RevSubjectTests(unittest.TestCase):
         self.art_tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.art_tmp.cleanup)
         self.art = Path(self.art_tmp.name)
-        git(self.root, "init", "-q")
+        _git_fixture.init_repo(self.root)
         (self.root / "doc.md").write_text("Step 1: teh default\n", encoding="utf-8", newline="\n")
-        git(self.root, "add", "doc.md")
-        git(self.root, "commit", "-q", "-m", "base")
-        self.base = git(self.root, "rev-parse", "HEAD")
+        self.base = _git_fixture.commit_all(self.root, "base")
         self.manifest = self.art / "snap.json"
         self.manifest.write_text(json.dumps(fold_check.snapshot_rev(self.root, self.base)), encoding="utf-8")
         self.out = self.art / "report.json"

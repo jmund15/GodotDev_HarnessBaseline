@@ -1,7 +1,8 @@
 'use strict';
 const assert = require('node:assert/strict');
 // Isolated reproduction of the inspected deterministic dedup block in
-// .claude/workflows/review_fanout.js at commit 84ed72123439e903f7f6726720aa23b05e5257a9.
+// .claude/workflows/review_fanout.js at commit 84ed72123439e903f7f6726720aa23b05e5257a9 (that engine file is retired;
+// read the block with `git show 84ed72123439e903f7f6726720aa23b05e5257a9:.claude/workflows/review_fanout.js`).
 // This does not invoke the Workflow runtime or claim to run the repository test suite.
 const merged = [
   {agent: 'lifecycle', file: 'Example.cs:42', critical: true,

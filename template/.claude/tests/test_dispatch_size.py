@@ -108,19 +108,24 @@ class SizeTests(Plant):
         self.assertIn("high", line)
         self.assertIn("(%s)" % heaviest["label"], line)
 
-    def test_native_args_shapes_read_chains_agents_and_the_shared_context(self):
+    def test_native_args_shapes_read_chains_jobs_and_the_shared_context(self):
         ctx, shared = self.file("ctx.md", 20), self.file("s.md", 3)
         chains = {"chains": [{"name": "c", "jobs": [self.job("a", "pa.md"), self.job("b", "pb.md")]}],
                   "contextPath": ctx}
         size = dispatch_size.dispatch_size(chains)
         self.assertEqual((size["jobs"], size["duplicatedKb"]), (2, 20))
-        agents = {"agents": [{"key": "k1", "promptPath": self.file("l1.md", 2), "model": "sonnet", "effort": "low",
-                              "mustRead": [{"path": shared, "lines": 1}]},
-                             {"key": "k2", "prompt": "inline", "mustRead": [{"path": shared, "lines": 1}]}],
-                  "contextPrefixPath": ctx}
-        size = dispatch_size.dispatch_size(agents)
+        jobs = {"jobs": [{"label": "k1", "promptPath": self.file("l1.md", 2), "model": "sonnet", "effort": "low",
+                          "mustRead": [{"path": shared, "lines": 1}]},
+                         {"label": "k2", "prompt": "inline", "mustRead": [{"path": shared, "lines": 1}]}],
+                "contextPath": ctx}
+        size = dispatch_size.dispatch_size(jobs)
         self.assertEqual(size["jobs"], 2)
         self.assertEqual({d["path"]: d["readBy"] for d in size["duplicated"]}, {ctx: 2, shared: 2})
+
+    def test_a_retired_agents_key_holds_no_job(self):
+        """`agents` was the retired review engine's args key; no live engine reads it, so it sizes no job."""
+        agents = {"agents": [{"key": "k1", "promptPath": self.file("l1.md", 2), "model": "sonnet", "effort": "low"}]}
+        self.assertEqual(dispatch_size.dispatch_size(agents)["jobs"], 0)
 
     def test_cli_prints_one_line_for_a_jobs_file(self):
         shared = self.file("findings.md", 150)
@@ -360,9 +365,9 @@ class WindowFitTests(Plant):
         seats = [("plc-memory-alignment", "architect"), ("plc-instruction-quality", "fanout")]
         if any(lens.seat_tier(key) is None for key, _tier in seats):  # the plan-check registry ships in the coding layer
             self.skipTest("this checkout's lens registries carry no plan-check seats")
-        agents = [{"key": key, "promptPath": self.file(key + ".md", 4), "model": "claude-opus-5-5",
-                   "effort": "high", "kind": "judge"} for key, _tier in seats]
-        lines = dispatch_size.fact_lines({"agents": agents}, self.root)
+        jobs = [{"label": key, "seat": key, "promptPath": self.file(key + ".md", 4), "model": "claude-opus-5-5",
+                 "effort": "high", "kind": "judge"} for key, _tier in seats]
+        lines = dispatch_size.fact_lines({"jobs": jobs}, self.root)
         for key, tier in seats:
             self.assertEqual(lens.seat_tier(key), tier, key)
             matching = [text for text in lines if "`%s`" % key in text]

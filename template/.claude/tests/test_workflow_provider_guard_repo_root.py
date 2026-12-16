@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_workflow_provider_guard import SYN, agents, wpg
+from test_workflow_provider_guard import SYN, jobs, wpg
 
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "protocol.file.allow=always"]
 
@@ -20,7 +20,7 @@ def injected(cwd):
     saved = (st.HOST_TRANSPORT, wpg.model_registry.role_tiers)
     try:
         st.HOST_TRANSPORT = "host"
-        call = agents([("off-fan-1", "fanout")], extra={"fold": {"subjects": []}})
+        call = jobs([("off-fan-1", "fanout")])
         call["cwd"] = cwd
         upd = wpg.transport_injection(call, "off", SYN) or {}
     finally:
@@ -65,17 +65,11 @@ class RepoRootInjection(unittest.TestCase):
     def test_submodule_cwd_resolves_to_superproject(self):
         self.assertSameDir(self.root_for(self.repo / "Jmodot"), self.repo)
 
-    def test_fold_repo_root_uses_the_same_resolution(self):
-        args = injected(str(self.repo / "deep" / "er").replace("\\", "/"))
-        self.assertSameDir(args["fold"]["repoRoot"], self.repo)
-
-    def test_unanswerable_cwd_injects_nothing_and_keeps_the_cwd_fold_root(self):
-        args = injected("C:/no/such/checkout")
-        self.assertNotIn("__repoRoot", args)
-        self.assertEqual(args["fold"]["repoRoot"], "C:/no/such/checkout")
+    def test_unanswerable_cwd_injects_nothing(self):
+        self.assertNotIn("__repoRoot", injected("C:/no/such/checkout"))
 
     def test_string_args_carry_it(self):
-        call = agents([("off-fan-1", "fanout")])
+        call = jobs([("off-fan-1", "fanout")])
         call["cwd"] = str(self.repo).replace("\\", "/")
         call["tool_input"]["args"] = json.dumps(call["tool_input"]["args"])
         st = wpg._session_transport

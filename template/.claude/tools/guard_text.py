@@ -5,7 +5,7 @@
 delivers this module's assembly and none may re-implement the parse:
 
   * hooks/workflow_provider_guard.py — INLINES, as `args.__railsText`, for the Workflow job
-                                 engines (dispatch, dispatch_chains, review_fanout); each engine
+                                 engines (dispatch, dispatch_chains); each engine
                                  keeps a Read pointer only as its fallback
   * hooks/session_model_rails  — INLINES, via guard_text(), for a sidecar `claude` child
   * scripts/lib/sidecar_common.sh — INLINES, via this module's CLI, on the -D bare/pointer

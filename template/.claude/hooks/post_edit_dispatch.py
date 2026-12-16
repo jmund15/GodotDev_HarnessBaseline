@@ -8,6 +8,7 @@ Resource normalization belongs to pre_edit_dispatch.py; post-edit advisories
 merge into one additionalContext payload.
 
 Order (cheapest text scans first, then the file-reading guards):
+  0. harness_shell_write_check.process — a Bash or PowerShell call that changed a governed harness file with `instruction_quality` not in context
   1. check_logger_tag_prefix.process — untagged JmoLogger call on an added line
   2. design_surface_reminder.process — an exported bool the edit introduced beside an exported slot whose type the repo shows to be a family
   3. plan_memory_reminder.process    — a plan write whose declared files a memory domain owns (once per session and domain set)
@@ -28,7 +29,7 @@ delivered as pending (`_reach.defer`, one write, no claim), and the agent's next
 `reach_carry`, whatever that event is. Measured on the real tree, the slowest emitter run (35 briefs) takes 0.08 s; the
 budget bounds the only slow case, a locked state file that makes each of an event's locked writes wait its 2 s. Each sub-hook self-gates on tool_name and
 file suffix, so the union matcher is safe (a Bash call whose command, cwd and project dir name no artifact folder
-returns before any member imports: `may_write_artifact`). `process(payload)` is the dispatcher entry for every
+reaches no member but the `SHELL_MEMBERS`: `may_write_artifact`). `process(payload)` is the dispatcher entry for every
 member; only a sub-hook also registered or invoked directly keeps its own main()/hook() for a standalone run.
 
 Output contract:
@@ -39,7 +40,7 @@ Output contract:
   - Each sub-hook imports and runs alone. Import, runtime, and timeout faults stay
     non-blocking, name the sub-hook on stderr, and cannot erase another advisory.
 
-Wired in: settings.json hooks.PostToolUse with matcher "Write|Edit|Bash|Workflow".
+Wired in: settings.json hooks.PostToolUse with matcher "Write|Edit|Bash|PowerShell|Workflow".
 """
 
 import importlib
@@ -56,6 +57,7 @@ from _hook_parts import join_contexts, merged_size  # noqa: E402
 from _reach_artifact import SCRATCH, WORKFLOWS  # noqa: E402
 
 CHAIN = (
+    ("harness_shell_write_check", "advisory"),
     ("check_logger_tag_prefix", "advisory"),
     ("design_surface_reminder", "advisory"),
     ("plan_memory_reminder", "advisory"),
@@ -64,6 +66,9 @@ CHAIN = (
     ("runaway_scan_reaper", "reaper"),
 )
 CHAIN = _optional_hooks.adopted(CHAIN)  # a sub-hook of a layer this project did not adopt is absent
+# The members that act on a shell call whatever its command text holds: they decide on what the call changed.
+SHELL_MEMBERS = ("harness_shell_write_check",)
+SHELL_TOOLS = ("Bash", "PowerShell")
 
 SUBHOOK_TIMEOUT = 5.0
 EMIT_BUDGET_S = 25.0  # of the client's 45 s: leaves room for the last locked writes of an emitter that starts just inside it
@@ -125,31 +130,36 @@ def _invoke(name, process, input_data, held=None, deadline=None):
 
 
 def may_write_artifact(input_data):
-    """False only for a Bash call that can neither write nor launch a dispatch artifact, decided without importing the
-    write grammar. A path is an artifact only when it holds an artifact folder name (`ARTIFACT_WORDS`), and the
-    grammar resolves a path from the command's words, the call's cwd and the session project, so a call whose command
-    text (quotes and backslashes removed, so a word split by them is whole again), cwd and project dir hold no such
-    name cannot reach one. Any other tool, or a call whose command is not text, keeps the chain. A name assembled
+    """False only for a shell call (Bash or PowerShell) that can neither write nor launch a dispatch artifact,
+    decided without importing the write grammar. A path is an artifact only when it holds an artifact folder name
+    (`ARTIFACT_WORDS`), and the grammar resolves a path from the command's words, the call's cwd and the session
+    project, so a call whose command text (quotes, backslashes and backticks removed, so a word split by them is
+    whole again), cwd and project dir hold no such name cannot reach one. Any other tool, or a call whose command is not text, keeps the chain. A name assembled
     from shell variables or an escape the text does not spell out is not seen here."""
-    if not isinstance(input_data, dict) or input_data.get("tool_name") != "Bash":
+    if not isinstance(input_data, dict) or input_data.get("tool_name") not in SHELL_TOOLS:
         return True
     command = (input_data.get("tool_input") or {}).get("command")
     if not isinstance(command, str):
         return True
     haystack = " ".join((command, str(input_data.get("cwd") or ""), os.environ.get("CLAUDE_PROJECT_DIR") or ""))
-    haystack = haystack.translate({ord(ch): None for ch in "\"'\\"}).lower()
+    haystack = haystack.translate({ord(ch): None for ch in "\"'\\`"}).lower()
     return any(word in haystack for word in ARTIFACT_WORDS)
 
 
 def dispatch(input_data, chain=None):
-    """Run the chain over one payload. Returns (exit_code, stdout_text, stderr_text). The default chain returns at once
-    for a Bash call that cannot write an artifact (`may_write_artifact`): of its members only the artifact reader acts
-    on Bash, and the throttled reaper that also runs there is run by `pre_bash_dispatch` before the call."""
-    if chain is None and not may_write_artifact(input_data):
-        return 0, "", ""
+    """Run the chain over one payload. Returns (exit_code, stdout_text, stderr_text). The default chain, for a shell
+    call that cannot write an artifact (`may_write_artifact`), runs only the `SHELL_MEMBERS`: of the others only the
+    artifact reader acts on Bash, and the throttled reaper that also runs there is run by `pre_bash_dispatch` before
+    the call. A shell member runs only for a shell tool, so a Write or an Edit imports nothing for it."""
+    if chain is None:
+        chain = CHAIN if may_write_artifact(input_data) else tuple(e for e in CHAIN if e[0] in SHELL_MEMBERS)
+        shell = isinstance(input_data, dict) and input_data.get("tool_name") in SHELL_TOOLS
+        chain = tuple(e for e in chain if shell or e[0] not in SHELL_MEMBERS)
+        if not chain:
+            return 0, "", ""
     contexts, notes, lost = [], [], []
     deadline = time.monotonic() + EMIT_BUDGET_S
-    for entry in (chain if chain is not None else CHAIN):
+    for entry in chain:
         name, second = entry
         process = second if callable(second) else None
         held = merged_size([text for _, text in contexts]) if second == "emitter" else None

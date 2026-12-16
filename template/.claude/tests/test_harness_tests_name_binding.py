@@ -1,8 +1,8 @@
 """Proof: a `<stem>_<suffix>_test.*` proof binds to `<stem>`, the way `test_<stem><suffix>.py` does.
 
-`review_fanout_spill_test.js` fingerprints `workflows/review_fanout.js`'s output, yet a change to the
-engine never selected it: the name rule matched only `review_fanout_test.*`, and the engine's
-PROOF_BINDINGS entry replaces the mention rule. The close then passed a commit that broke it.
+A `<stem>_spill_test.js` proof fingerprints `workflows/<stem>.js`'s output, yet a change to the engine never
+selected it when the name rule matched only `<stem>_test.*` and the engine's PROOF_BINDINGS entry replaced the
+mention rule. The close then passed a commit that broke it.
 """
 import importlib.util
 import os

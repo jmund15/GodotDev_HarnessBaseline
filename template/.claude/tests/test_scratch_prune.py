@@ -12,6 +12,9 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _git_fixture  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / '.claude/tools/scratch_prune.py'
 spec = importlib.util.spec_from_file_location('scratch_prune', TOOL)
@@ -56,11 +59,10 @@ class ScratchPruneTests(unittest.TestCase):
         self.scratch.mkdir(parents=True)
         self.vault = base / 'vault'
         (self.vault / 'DevProjects/{{PROJECT_NAME}}/Claude').mkdir(parents=True)
-        _git(self.repo, 'init', '-q')
+        _git_fixture.init_repo(self.repo)
         self.write(self.repo / '.gitignore', '.claude/scratch/\n')
         self.write(self.repo / 'readme.md', 'fixture\n')
-        _git(self.repo, 'add', '-A')
-        _git(self.repo, 'commit', '-q', '-m', 'base')
+        _git_fixture.commit_all(self.repo, 'base')
 
     def write(self, path, text):
         path = Path(path)
@@ -168,11 +170,10 @@ class ScratchPruneTests(unittest.TestCase):
 
     def real_repo(self, root, text='unique work', commit=True):
         root.mkdir(parents=True, exist_ok=True)
-        _git(root, 'init', '-q')
+        _git_fixture.init_repo(root)
         self.write(root / 'f.txt', text)
         if commit:
-            _git(root, 'add', '-A')
-            _git(root, 'commit', '-q', '-m', text)
+            _git_fixture.commit_all(root, text)
         age(root, OLD)
 
     def test_nested_repo_with_a_commit_found_nowhere_else_is_keep_git(self):

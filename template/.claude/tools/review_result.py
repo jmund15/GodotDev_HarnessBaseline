@@ -28,8 +28,7 @@ _STOPS = {"nothing-in-scope", "exhausted-leads", "trigger-not-met", "blocked"}
 # session_digest's journal validator, so a padded value is not accepted by one and rejected by the other.
 LOCATION = re.compile(r"^.+:[1-9]\d*$")
 MANDATE_TOKENS = ("findings", "clean", "not-reached")
-# The closed gap reasons of commands/agents/review_agents.md *Seat coverage contract*; review_fanout.js
-# `GAP_REASONS` holds the same list.
+# The closed gap reasons of commands/agents/review_agents.md *Seat coverage contract*.
 GAP_REASONS = ("outside-lens", "capability", "missing")
 
 
@@ -39,7 +38,7 @@ def _text(value):
 
 def valid_must_read(value) -> bool:
     """True for a non-empty list of exactly `{"path": <nonblank>, "lines": <int >= 0>}` entries, the shape
-    `lens_briefs.py` writes and `review_fanout.js` `validMustRead` accepts."""
+    `lens_briefs.py` writes."""
     return isinstance(value, list) and bool(value) and all(
         isinstance(entry, dict) and set(entry) == {"path", "lines"} and _text(entry["path"])
         and isinstance(entry["lines"], int) and not isinstance(entry["lines"], bool) and entry["lines"] >= 0
@@ -47,8 +46,8 @@ def valid_must_read(value) -> bool:
 
 
 def _decider_rank(finding):
-    """A merged group keeps its most restrictive decider, ASK > open PLAN > resolved PLAN > FIX, as
-    review_fanout.js `deciderRank` does; the display sort keeps FIX -> ASK -> PLAN."""
+    """A merged group keeps its most restrictive decider, ASK > open PLAN > resolved PLAN > FIX; the display sort
+    keeps FIX -> ASK -> PLAN."""
     action = finding.get("action")
     if action == "PLAN":
         return 1 if _text(finding.get("question")) else 2
@@ -657,8 +656,7 @@ def gap_verdict(gaps, must_read, reads, root=REPO):
     note; with none, it is bad. A `gaps` value that is not a list is one such entry. An entry `{"path", "lines"}`
     is read when the `reads` pairs `(target_path, spans)` naming its file together cover all its lines
     (`covers`); it is unread when it is not read and no legal gap names it. Any bad gap or unread entry fails the
-    seat (commands/agents/review_agents.md *Seat coverage contract*); `review_fanout.js` `gapVerdict` applies
-    the same rule."""
+    seat (commands/agents/review_agents.md *Seat coverage contract*)."""
     legal, bad = [], []
     for gap in gaps if isinstance(gaps, list) else [gaps]:
         (legal if _legal_gap(gap, must_read, root) else bad).append(gap)
@@ -706,8 +704,8 @@ def _evidence_item(item):
 
 
 def finding_problem(value):
-    """The first reason `value` is not a review finding, else None. `review_fanout.js` `findingProblem` is the
-    twin and tests/fixtures/finding_id_vectors.json holds both to one verdict; `session_digest` calls this."""
+    """The first reason `value` is not a review finding, else None. tests/fixtures/finding_id_vectors.json holds
+    its verdicts; `session_digest` calls this."""
     if not isinstance(value, dict):
         return "entry is not an object"
     for field in ("agent", "description", "rationale"):
@@ -780,7 +778,7 @@ def _catalog_keys_of(key):
 def mandate_map(checked, mandates):
     """`checked.mandates` as a map over `mandates`, each `findings`, `clean` or `not-reached`, else None.
 
-    The map may key `mandates` themselves or their catalog keys, which `review_fanout.js` `isMandateMap` scores;
+    The map may key `mandates` themselves or their catalog keys;
     a lens key then takes `not-reached` when any of its catalog keys has it, else `findings` when any has it,
     else `clean`. A missing or unknown key voids the map."""
     value = checked.get("mandates") if isinstance(checked, dict) else None
@@ -812,17 +810,13 @@ def _coverage(body, mandates):
     if stop not in _STOPS or stop == "blocked":
         errors.append(f"review stopped at {stop!r}")
     typed = mandate_map(checked, mandates)
-    missing = []
-    for key in mandates:
-        if typed is not None:
-            if typed[key] == "not-reached":
-                missing.append(key)
-            continue
-        match = re.search(r"(?<![\w-])" + re.escape(key) + r"\s*:\s*([^;\n]+)", basis or "", re.I)
-        outcome = match.group(1) if match else basis if len(mandates) == 1 else None
-        if not _text(outcome) or re.search(r"\b(?:not reached|uncovered|blocked)\b", outcome, re.I):
-            missing.append(key)
-    return checked, errors, missing
+    if typed is not None:
+        return checked, errors, [key for key in mandates if typed[key] == "not-reached"]
+    # No typed map: only a map says which of several mandates a seat reached; a solo seat reached its one
+    # unless it stopped blocked. The basis text decides nothing.
+    if len(mandates) == 1 and stop != "blocked":
+        return checked, errors, []
+    return checked, errors, list(mandates)
 
 
 def _seat_status(fatal, failed, shortfall, valid, own_limit_only):
@@ -848,8 +842,7 @@ def seat_outcome(status, token, stopped_at, capability_partial):
 
     A failed seat fails; an uncovered seat or a `not-reached` token reaches nothing (`blocked` when the seat
     stopped blocked); a partial seat covers nothing unless it is partial only because of capability gaps
-    (`capability_partial`), in which case it keeps its token. This is the one Python home of the rule
-    `review_fanout.js` `seatMandates` applies before an engine return."""
+    (`capability_partial`), in which case it keeps its token. This is the one home of the rule."""
     if status == "failed":
         return "failed"
     if status == "uncovered" or token == "not-reached":
@@ -991,8 +984,7 @@ def _options(finding):
 
 
 def applied_with_alternative(rows, applied_ids):
-    """One {id, applied, alternative} per applied resolved PLAN carrying options[1];
-    review_fanout.js derives fold.digest.appliedWithAlternative the same way."""
+    """One {id, applied, alternative} per applied resolved PLAN carrying options[1]."""
     by_id = {row["id"]: row for row in rows}
     found = [by_id.get(i) for i in applied_ids]
     return [{"id": f["id"], "applied": f["options"][0], "alternative": f["options"][1]}
@@ -1025,8 +1017,8 @@ def tier_shape(sources):
 def ingest(seats):
     """Keep every valid finding, flag incomplete seats, and reconcile the source population.
 
-    A finding whose `agent` names no mandate of a multi-mandate seat is kept, as `review_fanout.js` `isFinding`
-    keeps it, and flagged in the seat's `issues`; it is not rejected and does not change the seat's `status`.
+    A finding whose `agent` names no mandate of a multi-mandate seat is kept
+    and flagged in the seat's `issues`; it is not rejected and does not change the seat's `status`.
 
     A seat's optional `mustRead` list is judged by `gap_verdict` against `reads` (the `(path, spans)` its stream
     shows it read, observed through `called_reads`) when present, else its own `checked.toolsUsed` targets
@@ -1066,7 +1058,11 @@ def ingest(seats):
                            and typed is not None and "not-reached" in typed.values())
         provenance_failed = any(not (named_block and error == "review stopped at 'blocked'") for error in errors)
         if checked is not None and missing:
-            errors.append("mandates not accounted for: " + ", ".join(missing))
+            said = "mandates not accounted for: " + ", ".join(missing)
+            named = checked.get("mandates")
+            if typed is None and isinstance(named, dict) and named:
+                said += " (its checked.mandates names " + ", ".join(sorted(map(str, named))) + ", not its keys)"
+            errors.append(said)
         returned = record.get("recovered") or (record.get("exitCode") == 0 and record.get("schemaValid") is True)
         fatal = (not returned or record.get("engagement") == "unproven" or missing_attestation)
         if missing_attestation:
@@ -1116,7 +1112,7 @@ def ingest(seats):
                           f"({', '.join(GAP_REASONS)}): " + "; ".join(json.dumps(gap)[:200] for gap in bad))
         # Observed reads (the transcript) decide an unread entry: it fails the seat. The seat's own entries decide
         # nothing on their own, so with no stream an unread entry leaves the seat unproven (partial, token
-        # `incomplete`), as `review_fanout.js` reports it; the ledger record judges from the transcript.
+        # `incomplete`); the ledger record judges from the transcript.
         unproven = bool(unread) and not observed
         if unread:
             errors.append(("must-read entries the seat's own entries do not cover in full, with no legal gap: "
@@ -1132,7 +1128,7 @@ def ingest(seats):
         capability_limited = (not fatal and not failed and not unproven and not rejected and not provenance_failed
                               and (capability or named_block))
         mapped = typed is not None
-        # Capability-partial, the fact `review_fanout.js` computes in `perAgent`: no shape-rejected entry, valid
+        # Capability-partial: no shape-rejected entry, valid
         # provenance, a valid mandate map, and a shortfall that is the seat's own limit: a capability gap, or a
         # blocked stop the map names (`named_block`). A valid map's `not-reached` keys are that limit, not a
         # disqualifier.
@@ -1142,7 +1138,7 @@ def ingest(seats):
         # mandates are that other shortfall unless a valid map names them `not-reached`.
         own_limit_only = capability_limited and (mapped or not missing)
         # A valid map's `not-reached` keys are that map's own per-mandate outcomes, so only an unmapped seat's
-        # unaccounted mandates are a seat shortfall, as `review_fanout.js` `perAgent` computes its status.
+        # unaccounted mandates are a seat shortfall.
         shortfall = bool(fatal or failed or unproven or rejected or provenance_failed or (missing and not mapped) or capability)
         status = _seat_status(fatal, failed, shortfall, valid, own_limit_only or unproven)
         counts[status] += 1

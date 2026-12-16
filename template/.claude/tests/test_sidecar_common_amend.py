@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""An author job's amend line names its brief by absolute path, so a job whose cwd is a worktree still finds it."""
+"""A job's amend line names its brief by absolute path, so a job whose cwd is a worktree still finds it."""
 import os
 from pathlib import Path
 import re
@@ -43,10 +43,10 @@ class AmendLine(unittest.TestCase):
             Path(tmp, "brief.md").write_text("task\n", encoding="utf-8")
             self.assertNotIn("amend.md exists", amend_prompt(tmp, "brief.md"))
 
-    def test_read_only_shape_gets_no_amend_line(self):
+    def test_read_only_shape_gets_its_amend_line_too(self):
         with tempfile.TemporaryDirectory(prefix="sidecar_amend_") as tmp:
             Path(tmp, "brief.md").write_text("task\n", encoding="utf-8")
-            self.assertIsNone(amend_path(tmp, "brief.md", shape="survey"))
+            self.assertIsNotNone(amend_path(tmp, "brief.md", shape="survey"))
 
 
 if __name__ == "__main__":

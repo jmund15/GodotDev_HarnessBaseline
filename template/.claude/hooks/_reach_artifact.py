@@ -280,14 +280,13 @@ def _call_args(tool_input):
 
 
 def _named_paths(payload):
-    """The artifact paths, as written, a launch call names: a Workflow call's script and `args` files; a fan-out's jobs
+    """The artifact paths, as written, a launch call names: a Workflow call's script and jobs file; a fan-out's jobs
     file; a direct sidecar launch's brief (`-f`)."""
     tool_input = payload.get("tool_input") or {}
     named = []
     if payload.get("tool_name") == "Workflow":
         args = _call_args(tool_input)
-        named = [tool_input.get("scriptPath"), args.get("jobsFile") or args.get("__jobsFile"),
-                 args.get("argsFile") or args.get("__argsFile")]
+        named = [tool_input.get("scriptPath"), args.get("jobsFile") or args.get("__jobsFile")]
     elif payload.get("tool_name") == "Bash":
         import sidecar_argv
         for call in sidecar_argv.launcher_invocations(str(tool_input.get("command") or ""), payload.get("cwd") or None):
@@ -319,10 +318,10 @@ def _spill_directory(spill, payload, repo_root):
 def launch_results(payload, pairs=None):
     """`[(directory, labels)]` for the Workflow launch in `payload`: the spill directory each run reports its
     deliverables to (`spillDir`) and the labels of the jobs that write them there, read as the fan-out reads a jobs
-    file (`sidecar_fanout.parse_jobs`) from the call's own `args` and from the `jobsFile` or `argsFile` it names. `pairs`
+    file (`sidecar_fanout.parse_jobs`) from the call's own `args` and from the `jobsFile` it names. `pairs`
     are the `(path, text)` pairs `launch_artifacts(payload)` returned, which a caller that already read them hands over so
     the files are read once (None reads them here). At PostToolUse the args are the ones the engine ran with: the
-    dispatcher expanded `jobsFile` or `argsFile` into the call, kept the file's path as `__jobsFile` or `__argsFile`, and
+    dispatcher expanded `jobsFile` into the call, kept the file's path as `__jobsFile`, and
     injected `__repoRoot`, which resolves a relative `spillDir`. Those args already hold the file's jobs and any inline
     override of its `spillDir`, so the file they name is not parsed again. [] for another tool's call and for a launch
     that names no spill directory or no job."""
@@ -330,7 +329,7 @@ def launch_results(payload, pairs=None):
         return []
     args = _call_args(payload.get("tool_input") or {})
     specs = [args]
-    expanded_from = [re.sub(r"^(\./)+", "", _norm(v)) for v in (args.get("__jobsFile"), args.get("__argsFile"))
+    expanded_from = [re.sub(r"^(\./)+", "", _norm(v)) for v in (args.get("__jobsFile"),)
                      if isinstance(v, str) and v.strip()]
     for path, text in (launch_artifacts(payload) if pairs is None else pairs):
         if any(_norm(path).endswith("/" + name) or _norm(path) == name for name in expanded_from):

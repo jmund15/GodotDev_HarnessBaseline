@@ -126,40 +126,6 @@ check("the host PreToolUse output carries updatedInput with __rails",
 check("...and __railsText with the assembled rail text",
       bool((updated.get("args") or {}).get("__railsText")) and all(isinstance(v, str) and v for v in ((updated.get("args") or {}).get("__railsText") or {}).values()), out[:300])
 
-def guard_output(payload):
-    """The PreToolUse document `main()` emits for `payload` on the host transport in the Surplus band."""
-    real = (wpg._session_transport.resolve, wpg.band_and_pressure, wpg.provider_capacity_guard.provider_capacity.reading,
-            wpg._session_transport._registry, wpg.model_registry.load)
-    capture, real_stdin = io.StringIO(), sys.stdin
-    try:
-        wpg._session_transport.resolve = lambda **_k: ("host", "test")
-        wpg.band_and_pressure = lambda *_a, **_k: ("Surplus", None)
-        wpg.provider_capacity_guard.provider_capacity.reading = lambda _t, data=None: {"status": "available", "sourceKind": "live"}
-        wpg._session_transport._registry = lambda: DATA
-        wpg.model_registry.load = lambda *_a, **_k: DATA
-        sys.stdin = io.StringIO(json.dumps(payload))
-        with contextlib.redirect_stdout(capture):
-            wpg.main()
-    finally:
-        (wpg._session_transport.resolve, wpg.band_and_pressure, wpg.provider_capacity_guard.provider_capacity.reading,
-         wpg._session_transport._registry, wpg.model_registry.load) = real
-        sys.stdin = real_stdin
-    text = capture.getvalue().strip()
-    return (json.loads(text) if text else {}).get("hookSpecificOutput") or {}
-
-
-def review_call(fold):
-    args = {"agents": [{"key": "k", "kind": "reviewer", "model": "h-arch", "promptPath": "x"}], "fold": fold}
-    return {"tool_name": "Workflow", "tool_input": {"scriptPath": ".claude/workflows/review_fanout.js", "args": args}}
-
-
-for fold in ({"planPath": "p.md", "templatePath": "t.md", "tier": "architect"},
-             {"planPaths": ["p.md", "q.md"], "templatePath": "t.md", "tier": "architect"}):
-    out = guard_output(review_call(fold))
-    check("the guard leaves retired args.fold." + next(iter(fold)) + " to the engine's own refusal "
-          "(review_fanout_spill_test.js proves it names subjects)",
-          "args.fold.subjects" not in (out.get("permissionDecisionReason") or ""), json.dumps(out)[:300])
-
 verdict, reason = wpg.decide_vocabulary("off", "test", wf(dict(JOBS)), DATA)
 check("a denied host alias on a provider seat points at for-role",
       verdict == "deny" and "for-role <tier>" in (reason or ""), (reason or "")[-200:])
@@ -187,19 +153,6 @@ check("dispatch: exactly the pairs its jobs use, each the guard_text assembly",
 txt, _ = rails_text("dispatch", {"jobs": [{"label": "a", "model": "h-fan", "railTier": "minimal", "promptPath": "x",
                                            "effort": "low", "kind": "judge"}]})
 check("dispatch: a job railTier override picks its pair", sorted((txt or {}).keys()) == ["common/minimal"], txt and list(txt))
-txt, _ = rails_text("review-fanout", {"agents": [{"key": "k", "kind": "reviewer", "model": "h-arch", "promptPath": "x"}, {"key": "m", "kind": "reviewer", "promptPath": "x"}]})
-check("review-fanout: review shape; an omitted model keys on the engine default's tier",
-      sorted((txt or {}).keys()) == ["review/condensed", "review/detailed"], txt and sorted(txt))
-txt, _ = rails_text("review-fanout", {"agents": [{"key": "k", "kind": "reviewer", "model": "h-arch", "promptPath": "x"}],
-                                     "fold": {"subjects": [{"root": ".", "snapshot": "s.json", "files": ["p.md"]}],
-                                              "templatePath": "t.md", "tier": "architect"}})
-check("review-fanout with args.fold and no fold model: no tier pin stands in, so no author rails",
-      sorted((txt or {}).keys()) == ["review/condensed"], txt and sorted(txt))
-txt, _ = rails_text("review-fanout", {"agents": [{"key": "k", "kind": "reviewer", "model": "h-arch", "promptPath": "x"}],
-                                     "fold": {"subjects": [{"root": ".", "snapshot": "s.json", "files": ["p.md"]}],
-                                              "templatePath": "t.md", "model": "h-orch"}})
-check("review-fanout with args.fold: an explicit fold model keys on its own tier",
-      sorted((txt or {}).keys()) == ["author/minimal", "review/condensed"], txt and sorted(txt))
 txt, _ = rails_text("explore-fanout", {"lenses": [{"key": "k", "kind": "scout", "model": "h-orch", "promptPath": "x"}]})
 check("explore-fanout: survey shape", sorted((txt or {}).keys()) == ["survey/minimal"], txt and sorted(txt))
 txt, _ = rails_text("dispatch-chains", {"chains": [{"name": "c", "jobs": [{"label": "a", "model": "h-arch", "kind": "author",
@@ -252,10 +205,6 @@ check("explore-fanout: lens models resolve notes", got == {"h-arch": block}, got
 got, _ = notes_of("dispatch-chains", {"chains": [{"name": "c", "jobs": [{"label": "a", "model": "h-arch", "promptPath": "x",
                                                                       "effort": "low", "kind": "judge"}]}]})
 check("dispatch-chains: chain job models resolve notes", got == {"h-arch": block}, got)
-got, _ = notes_of("review-fanout", {"agents": [{"key": "k", "kind": "reviewer", "model": "h-fan", "promptPath": "x"}],
-                                   "fold": {"subjects": [{"root": ".", "snapshot": "s.json", "files": ["p.md"]}],
-                                            "templatePath": "t.md", "model": "h-arch"}})
-check("review-fanout: the fold model resolves notes", got == {"h-arch": block}, got)
 got, _ = notes_of("dispatch", {"jobs": [{"label": "a", "model": "h-arch", "promptPath": "x", "effort": "low",
                                          "kind": "judge"}]}, key="name")
 check("the block is guard_text's own rendering with the same data (one format for every delivery)",

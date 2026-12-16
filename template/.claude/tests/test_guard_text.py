@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 from _module_closure import copy_closure  # noqa: E402
+import _hook_call  # noqa: E402
 
 TOOL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "guard_text.py")
 
@@ -66,7 +67,12 @@ def planted_cadence_tool(tmp, cadence):
     return tool
 
 
-def run(tool, *args, env=None):
+def run(tool, *args, env=None, spawned=False):
+    """The tool's `main()` in this process (`_hook_call.call`), as `python3 <tool> <args>` would run it; `spawned` starts
+    the interpreter, for the one case whose subject is the process."""
+    if not spawned:
+        code, out, err, _ = _hook_call.call(tool, "", env=env, argv=args, script=True)
+        return code, out, err
     r = subprocess.run([sys.executable, tool, *args], capture_output=True, timeout=30, env=env)
     # Text-mode stdout on Windows writes CRLF; the delivered rails are compared as text.
     return (r.returncode, r.stdout.decode("utf-8").replace("\r\n", "\n"),
@@ -307,6 +313,10 @@ def main():
     rc_nq, out_nq, _ = run(TOOL, "survey", "detailed", "vendor-plain-1", env=env)
     cases.append(("survey detailed output contains the no-questions line",
                   rc_nq == 0 and "Nobody answers a question in your return." in out_nq))
+
+    rc_sp, out_sp, _ = run(TOOL, "survey", "detailed", "vendor-plain-1", env=env, spawned=True)
+    cases.append(("spawned as its own interpreter, the tool imports and prints the same survey rails",
+                  rc_sp == 0 and out_sp == out_nq))
 
     failures = [label for label, ok in cases if not ok]
     for label, ok in cases:

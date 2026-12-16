@@ -259,8 +259,7 @@ class Binding(unittest.TestCase):
         binding = {path for path, proofs in data["proof_bindings"].items()
                    if "test_review_rounds_replay.py" in proofs}
         self.assertEqual(binding, {".claude/tools/review_ledger.py", ".claude/tools/post_check.py",
-                                       ".claude/tools/fold_check.py",
-                                       ".claude/workflows/review_fanout.js"})
+                                   ".claude/tools/fold_check.py"})
 
 
 if __name__ == "__main__":

@@ -236,10 +236,7 @@ class MainCheckCase(RepoCase):
     def commit_as(self, message, session=None, **files):
         for rel, text in files.items():
             self.write(rel.replace('__', '/'), text)
-        self.git('add', '--all')
-        args = ['commit', '-q', '-m', message] + (['-m', 'Claude-Session: ' + session] if session else [])
-        self.git(*args)
-        return self.head()
+        return _git_fixture.commit_all(self.repo, message + ('\n\nClaude-Session: ' + session if session else ''))
 
     def land(self, message='landed', session=None, **files):
         self.commit_as(message, session, **files)
@@ -266,9 +263,7 @@ class MainCheckCase(RepoCase):
         return doc
 
     def state_commit(self, doc):
-        blob = self.plumb(['hash-object', '-w', '--stdin'], json.dumps(doc, indent=1) + '\n')
-        tree = self.plumb(['mktree'], '100644 blob %s\tmain_check.json\n' % blob)
-        return self.plumb(['commit-tree', tree, '-m', 'planted state'])
+        return _git_fixture.commit_tree(self.repo, {'main_check.json': json.dumps(doc, indent=1) + '\n'}, 'planted state')
 
     def seed_state(self, checked_to, rows=(), run=None, full='fresh', extra=None):
         """The state branch of the remote reset to a root commit holding the state document (and any `extra` files a
@@ -451,7 +446,7 @@ class StageCase(MainCheckCase):
     def publish_state(self, doc=None):
         """The local ref a clone holds after fetching the state branch, from the planted state (`--rows` and `--status`
         read only this ref)."""
-        self.git('update-ref', main_check.STATE_REF, self.state_commit(doc or self.state))
+        self.move_ref(self.repo / '.git', main_check.STATE_REF, self.state_commit(doc or self.state))
 
     def call(self, function, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -1045,9 +1040,8 @@ class Status(StageCase):
         self.assertEqual(main_check.status(str(self.repo)), 'main: never checked')
 
     def test_a_malformed_state_file_gives_the_unreadable_form(self):
-        blob = self.plumb(['hash-object', '-w', '--stdin'], 'not json\n')
-        tree = self.plumb(['mktree'], '100644 blob %s\tmain_check.json\n' % blob)
-        self.git('update-ref', main_check.STATE_REF, self.plumb(['commit-tree', tree, '-m', 'malformed']))
+        self.move_ref(self.repo / '.git', main_check.STATE_REF,
+                      _git_fixture.commit_tree(self.repo, {'main_check.json': 'not json\n'}, 'malformed'))
         line = main_check.status(str(self.repo))
         self.assertIsNotNone(line)
         self.assertIn('main: check state unreadable (', line)

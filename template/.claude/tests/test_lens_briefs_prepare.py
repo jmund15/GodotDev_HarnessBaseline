@@ -74,7 +74,8 @@ NEEDS = {"mode_explore": "explore", "mode_plan_check": "plan_check", "mode_pr_re
          "plan_check_default_carry": "plan_check",
          "mixed_roster_code_seat_keeps_its_files": "session_audit",
          "session_audit_code_seat_reads_the_frozen_diff": "session_audit",
-         "session_audit_code_seat_reads_no_citers": "session_audit"}
+         "session_audit_code_seat_reads_no_citers": "session_audit",
+         "retired_engine_keys_refuse": "redteam"}
 
 
 def check(label, ok, detail=""):
@@ -181,8 +182,6 @@ class Fixture:
         return self.spec_path
 
     def prepare(self, spawn=False, **fields):
-        if fields and "target" not in fields and fields.get("mode") != "explore":
-            fields["target"] = "native"
         return self.prepare_as_written(spawn=spawn, **fields)
 
     def prepare_as_written(self, spawn=False, **fields):
@@ -198,13 +197,25 @@ class Fixture:
         with planted(review_ledger):  # the plan's repository reads are answered from the planted checkout
             return _hook_call.run_main(lens_briefs, argv, env=self.env, cwd=self.root)
 
-    def args(self):
-        path = self.out / "args.json"
-        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    def launch(self, proc):
+        """The fan-out call `prepare` launched (the stubbed seam prints it as `launch: ...`), parsed by the fan-out's own
+        parser, or None when no call was printed or the parser refused it."""
+        import shlex
+        import sidecar_fanout
+        line = next((l[len("launch: "):] for l in proc.stdout.splitlines() if l.startswith("launch: python3")), "")
+        try:
+            return sidecar_fanout.build_parser().parse_args(shlex.split(line)[2:]) if line else None
+        except SystemExit:
+            return None
 
 
 def ok(proc):
     return proc.returncode == 0, (proc.stdout[-600:], proc.stderr[-1200:])
+
+
+def seat_of(job):
+    """A fan-out job's seat key: its `seat`/`key`, else its label with the run prefix (`p-`) removed."""
+    return job.get("seat") or job.get("key") or str(job.get("label") or "").removeprefix("p-")
 
 
 def check_record(label, f, kind, seats, read=None):
@@ -214,7 +225,7 @@ def check_record(label, f, kind, seats, read=None):
     jobs = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
     problems = lens_briefs.record_problems(jobs, kind=kind) if isinstance(jobs, list) else ["no jobs_p.json"]
     check(f"{label}: the prepared job record holds its contract", bool(jobs) and not problems, problems)
-    got = [job.get("seat") or job.get("key") for job in jobs] if isinstance(jobs, list) else []
+    got = [seat_of(job) for job in jobs] if isinstance(jobs, list) else []
     check(f"{label}: the record seats {', '.join(seats)}", got == list(seats), got)
     prompts = [job.get("promptPath") or job.get("promptFile") for job in jobs or []]
     check(f"{label}: every seat's brief file exists",
@@ -223,86 +234,6 @@ def check_record(label, f, kind, seats, read=None):
         reads = [str(entry.get("path")).replace("\\", "/") for job in jobs or []
                  for entry in job.get("mustRead") or []]
         check(f"{label}: a seat reads {read}", any(entry.endswith(read) for entry in reads), reads)
-
-
-HOOK = REPO / ".claude" / "hooks" / "workflow_provider_guard.py"
-REVIEW_ENGINE = REPO / ".claude" / "workflows" / "review_fanout.js"
-FIXTURE_RESULT = {"findings": [], "claims": [], "gaps": [],
-                  "checked": {"toolsUsed": ["Read:fixture"], "stoppedAt": "done", "basis": "fixture"}}
-_HOOK = None
-
-
-def _hook():
-    """The real provider hook module, loaded once from its file."""
-    global _HOOK
-    if _HOOK is None:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("prepare_proof_provider_guard", str(HOOK))
-        _HOOK = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(_HOOK)
-    return _HOOK
-
-
-def inject(args, engine):
-    """`args` as hooks/workflow_provider_guard.py leaves them for `engine`: the real registry, the real
-    per-kind profile resolution. Returns (injected args, None) or (None, the hook's refusal text)."""
-    hook = _hook()
-    saved = os.environ.pop("HARNESS_WORKFLOW_ARGS_OWNER", None)
-    try:
-        payload = {"tool_name": "Workflow", "tool_input": {"scriptPath": str(engine), "args": args}}
-        tool_input = hook.transport_injection(payload, "anthropic", hook._session_transport._registry())
-    except Exception as exc:
-        return None, "%s: %s" % (type(exc).__name__, exc)
-    finally:
-        if saved is not None:
-            os.environ["HARNESS_WORKFLOW_ARGS_OWNER"] = saved
-    if tool_input is None:
-        return None, "the provider hook injected nothing"
-    injected = tool_input.get("args")
-    return (json.loads(injected) if isinstance(injected, str) else injected), None
-
-
-def engine_error(args, engine):
-    """The real engine's own input-check error for `args`, or None when that check passed."""
-    run = subprocess.run(["node", str(HERE / "_engine_run.js")],
-                         input=json.dumps({"script": str(engine), "args": args, "reply": FIXTURE_RESULT}),
-                         capture_output=True, text=True, encoding="utf-8", timeout=240)
-    try:
-        result = json.loads(run.stdout)
-    except ValueError:
-        return "engine produced no JSON (rc %s): %s" % (run.returncode, run.stderr[-400:])
-    return (result or {}).get("error") if isinstance(result, dict) else None
-
-
-def check_engine(label, f, engine):
-    """prepare's `args.json`, injected by the real provider hook, passes the real engine's input check.
-
-    A hook refusal fails the case; its detail adds the engine's own verdict on the same args, carrying
-    only the hook's vocabulary, so a retired-key writer shows the cause the engine names."""
-    args = f.args()
-    if not args:
-        check(label + ": prepare wrote args.json", False, "no args.json")
-        return
-    injected, refused = inject(args, engine)
-    if refused:
-        hook = _hook()
-        data = hook._session_transport._registry()
-        vocabulary = {"name": "anthropic", "ids": sorted(hook._legal_pins("anthropic", data))}
-        efforts = hook._declared_efforts("anthropic", data)
-        if efforts is not None:
-            vocabulary["efforts"] = efforts
-        diagnostic = dict(args, __transport=vocabulary)
-        if "agents" in args:
-            diagnostic["checker"] = {"model": vocabulary["ids"][0],
-                                     "effort": (efforts or ["medium"])[0]}
-        detail = refused
-        raw = engine_error(diagnostic, engine)
-        if raw:
-            detail += " | the engine says: " + raw
-        check(label + ": the provider hook injects the prepared args", False, detail)
-        return
-    error = engine_error(injected, engine)
-    check(label + ": the engine accepts the prepared args", not error, error)
 
 
 def mode_explore():
@@ -422,21 +353,20 @@ def mode_plan_check():
                      fold={"tier": "architect", "model": ARCH, "effort": EFFORT_HI},
                      spillDir=str(f.scratch("run", "spill")))
     good, detail = ok(proc)
-    args = f.args()
-    check("plan-check: prepare writes a dispatchable args.json", good and isinstance(args, dict), detail)
-    check("plan-check: args carry agents mapped from the ledger roster",
-          isinstance(args, dict) and args.get("agents") and all(a.get("promptPath") for a in args["agents"]), args)
-    check("plan-check: each agent names the reviewer kind and no retired agentType (the engine refuses agentType)",
-          isinstance(args, dict) and all(a.get("kind") == "reviewer" and "agentType" not in a
-                                         for a in args.get("agents") or []), args)
+    call = f.launch(proc)
+    check("plan-check: prepare launches the fan-out's --review run", good and call is not None and call.review, detail)
+    jobs = json.loads((f.out / "jobs_p.json").read_text(encoding="utf-8")) if (f.out / "jobs_p.json").is_file() else []
+    check("plan-check: the jobs map the ledger roster",
+          jobs and all(j.get("promptFile") for j in jobs), jobs)
+    check("plan-check: each job names the reviewer kind and no retired agentType",
+          jobs and all(j.get("kind") == "reviewer" and "agentType" not in j for j in jobs), jobs)
     check_record("plan-check", f, "reviewer",
                  [seat["key"] for seat in plan_check_roster()], "docs/plan.md")
     check("plan-check: the ledger handle names the filled roster file",
-          isinstance(args, dict) and (args.get("ledger") or {}).get("roster")
-          and (f.out / Path(args["ledger"]["roster"]).name).is_file(), args.get("ledger"))
+          call is not None and call.ledger_roster and Path(call.ledger_roster).is_file(), call)
     check("plan-check: the fold handle carries the snapshot subject",
-          isinstance(args, dict) and (args.get("fold") or {}).get("subjects")
-          and (f.root / args["fold"]["subjects"][0]["snapshot"]).is_file(), args.get("fold"))
+          call is not None and call.fold_subject
+          and Path(call.fold_subject[0].split("::")[1]).is_file(), call)
     check("plan-check: the fold tier is printed among the pinned tiers",
           good and "architect" in proc.stdout and "tiers pinned" in proc.stdout, proc.stdout[-500:])
     kfm = [p for p in f.out.glob("**/index.md")]
@@ -444,7 +374,6 @@ def mode_plan_check():
           bool(kfm)
           and "Known failure modes" in (f.out / "p_plc-memory-alignment.md").read_text(encoding="utf-8")
           if (f.out / "p_plc-memory-alignment.md").exists() else False, list(map(str, kfm)))
-    check_engine("plan-check", f, REVIEW_ENGINE)
 
 
 def owner_pick_survives_the_ledger_plan():
@@ -463,7 +392,7 @@ def owner_pick_survives_the_ledger_plan():
                      spillDir=str(f.scratch("run", "spill")))
     path = f.out / "jobs_p.json"
     jobs = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
-    got = {job.get("seat") or job.get("key"): job.get("effort") for job in jobs}
+    got = {seat_of(job): job.get("effort") for job in jobs}
     check("plan-check: an owner-picked seat keeps its written rung through the ledger plan",
           ok(proc)[0] and got.get("plc-test-readiness") == top, (got, ok(proc)[1]))
 
@@ -479,14 +408,13 @@ def mode_pr_review():
                      fold={"tier": "executor", "model": PANEL, "effort": EFFORT},
                      spillDir=str(f.scratch("run", "spill")))
     good, detail = ok(proc)
-    args = f.args()
-    check("pr-review: prepare writes a dispatchable args.json", good and isinstance(args, dict), detail)
+    call = f.launch(proc)
+    check("pr-review: prepare launches the fan-out's --review run", good and call is not None and call.review, detail)
     check_record("pr-review", f, "reviewer", [REVIEW_SEAT], "docs/plan.md")
-    check("pr-review: args carry the review ledger handle with its scope",
-          isinstance(args, dict) and (args.get("ledger") or {}).get("scopeJson"), args.get("ledger"))
+    check("pr-review: the launch carries the review ledger handle with its scope",
+          call is not None and call.ledger_scope_json, call)
     check("pr-review: prepare prints the crossFamily obligation it composed",
           good and "crossFamily:" in proc.stdout and "required" in proc.stdout, proc.stdout[-800:])
-    check_engine("pr-review", f, REVIEW_ENGINE)
 
 
 def mode_design_redteam():
@@ -500,12 +428,10 @@ def mode_design_redteam():
                      fold={"tier": "architect", "model": ARCH, "effort": EFFORT_HI},
                      spillDir=str(f.scratch("run", "spill")))
     good, detail = ok(proc)
-    args = f.args()
-    check("design-redteam: prepare writes a dispatchable args.json with the design stage",
-          good and isinstance(args, dict) and (args.get("ledger") or {}).get("stage") == "design",
-          (detail, args.get("ledger") if isinstance(args, dict) else None))
+    call = f.launch(proc)
+    check("design-redteam: prepare launches the fan-out with the design stage",
+          good and call is not None and call.ledger_stage == "design", (detail, call))
     check_record("design-redteam", f, "reviewer", [RT_SEAT], "docs/design.md")
-    check_engine("design-redteam", f, REVIEW_ENGINE)
 
 
 PR_READY_SEATS = [
@@ -527,14 +453,13 @@ def mode_pr_ready():
                      fold={"tier": "executor", "model": PANEL, "effort": EFFORT_HI},
                      spillDir=str(f.scratch("run", "spill")))
     good, detail = ok(proc)
-    args = f.args()
+    jobs_path = f.out / "jobs_p.json"
+    jobs = json.loads(jobs_path.read_text(encoding="utf-8")) if jobs_path.is_file() else []
     check("pr-ready: prepare briefs registry-less seats from the spec's own brief text",
-          good and isinstance(args, dict) and [a.get("key") for a in args.get("agents") or []]
-          == ["data-reach", "wire-reach"], (detail, args))
+          good and [seat_of(j) for j in jobs] == ["data-reach", "wire-reach"], (detail, jobs))
     check("pr-ready: the spec effort reaches each seat without an --effort flag",
-          isinstance(args, dict) and all(a.get("effort") == EFFORT_HI for a in args.get("agents") or []), args)
+          bool(jobs) and all(j.get("effort") == EFFORT_HI for j in jobs), jobs)
     check_record("pr-ready", f, "reviewer", [seat["key"] for seat in PR_READY_SEATS], "docs/plan.md")
-    check_engine("pr-ready", f, REVIEW_ENGINE)
 
 
 def mode_session_audit():
@@ -560,11 +485,10 @@ def mode_session_audit():
                      fold={"tier": "executor", "model": PANEL, "effort": EFFORT},
                      spillDir=str(f.scratch("run", "spill")))
     good, detail = ok(proc)
-    args = f.args()
-    ledger = (args or {}).get("ledger") or {}
-    check("session-audit: prepare writes a dispatchable args.json", good and isinstance(args, dict), detail)
-    check("session-audit: the frozen packet's premise, head and blob handles ride in the ledger",
-          ledger.get("premiseCommits") and ledger.get("head") and ledger.get("blobs"), ledger)
+    call = f.launch(proc)
+    check("session-audit: prepare launches the fan-out's --review run", good and call is not None and call.review, detail)
+    check("session-audit: the frozen packet's premise, head and blob handles ride in the launch's ledger flags",
+          call is not None and call.ledger_premise_commits and call.ledger_head and call.ledger_blobs, call)
     check_record("session-audit", f, "reviewer", ["sa-harness-quality"])
     check("session-audit: the harness seat's brief cites a frozen packet artifact",
           good and (f.out / "p_sa-harness-quality.md").exists()
@@ -596,7 +520,7 @@ def mode_session_audit():
                                       "session": "prepsess", "task": "task-1", "plan": str(bare.plan)},
                         fold={"tier": "executor", "model": PANEL, "effort": EFFORT})
     good, detail = ok(proc)
-    ledger = (bare.args() or {}).get("ledger") or {}
+    bare_call = bare.launch(proc)
     code = Fixture()
     (code.tasks / "task-1.json").write_text(json.dumps(record), encoding="utf-8")
     code.write("src/Thing.cs", "class Thing {}\n")
@@ -610,14 +534,14 @@ def mode_session_audit():
                              sessionAudit={"sessionBase": code.base, "baseRef": code.base, "files": both,
                                            "session": "prepsess", "task": "task-1", "plan": str(code.plan)},
                              fold={"tier": "executor", "model": PANEL, "effort": EFFORT})
-    folded = [p for s in ((code.args() or {}).get("fold") or {}).get("subjects") or [] for p in s.get("files") or []]
-    check("session-audit: a native fold leaves production code to the sidecar route and names it",
-          ok(proc_code)[0] and "src/thing.py" in folded and "src/Thing.cs" not in folded
-          and "src/Thing.cs" in proc_code.stdout, (folded, proc_code.stdout[-400:]))
+    code_call = code.launch(proc_code)
+    folded = [p for part in (code_call.fold_subject if code_call else []) for p in part.split("::")[2].split(",")]
+    check("session-audit: the fold subject holds production code too, since the fold runs on the sidecar route's gate",
+          ok(proc_code)[0] and any(p.endswith("src/thing.py") for p in folded)
+          and any(p.endswith("src/Thing.cs") for p in folded), (folded, proc_code.stdout[-400:]))
     check("session-audit: the documented spec, with no `ledger`, records against session:<sid> and the task",
-          good and ledger.get("subject") == "session:prepsess" and ledger.get("task") == "task-1"
-          and ledger.get("stage") == "candidate", (detail, ledger))
-    check_engine("session-audit", f, REVIEW_ENGINE)
+          good and bare_call is not None and bare_call.ledger_subject == "session:prepsess"
+          and bare_call.ledger_task == "task-1" and bare_call.ledger_stage == "candidate", (detail, bare_call))
 
 
 def doc_defined_none_placeholder():
@@ -651,7 +575,7 @@ def over_window_refusal():
                      fold={"tier": "architect", "model": ARCH, "effort": EFFORT_HI})
     check("an over-window required input refuses the whole run and names the seat",
           proc.returncode != 0 and RT_SEAT in (proc.stdout + proc.stderr), proc.stderr[-600:])
-    check("an over-window refusal leaves no dispatchable args.json", not (f.out / "args.json").exists(),
+    check("an over-window refusal launches no fan-out and leaves no jobs file", not (f.out / "jobs_p.json").exists(),
           list(f.out.glob("*")) if f.out.exists() else "no out")
 
 
@@ -771,9 +695,7 @@ def task_text_not_backticked():
     f = Fixture()
     plant_record(f, "task-2", "other-session", "Every seat judges the planted requirement.")
     proc = f.prepare(mode="explore", lenses=["exp-integration-surface"], task="task-2",
-                     engine=str(f.root / "engine.js"),
-                     pins={"panel": PANEL}, efforts={"panel": EFFORT},
-                     checker={"model": PANEL, "effort": EFFORTS[0]})
+                     pins={"panel": PANEL}, efforts={"panel": EFFORT})
     section = acceptance_section(seat_briefs(f), "task-2")
     check("a spec naming the task record writes its acceptance test into each seat brief",
           proc.returncode == 0 and "Every seat judges the planted requirement." in section,
@@ -795,9 +717,8 @@ def task_default_checks():
         "type": "user", "uuid": "pu1", "timestamp": "2026-12-14T09:00:00Z",
         "message": {"role": "user", "content": "Owner sentence for the default carry."}}) + "\n",
         encoding="utf-8", newline="\n")
-    proc = default.prepare(mode="explore", lenses=["exp-integration-surface"], engine=str(default.root / "engine.js"),
-                           pins={"panel": PANEL}, efforts={"panel": EFFORT},
-                           checker={"model": PANEL, "effort": EFFORTS[0]})
+    proc = default.prepare(mode="explore", lenses=["exp-integration-surface"],
+                           pins={"panel": PANEL}, efforts={"panel": EFFORT})
     default_text = seat_briefs(default)
     default_section = acceptance_section(default_text, "hsr")
     pages = sorted(default.out.glob("owner_turns_*.md"))
@@ -813,27 +734,24 @@ def task_default_checks():
 
     session = Fixture()
     plant_record(session, "hsr", "sessX", "Ships the named session's carry.")
-    session.prepare(mode="explore", lenses=["exp-integration-surface"], engine=str(session.root / "engine.js"),
-                    pins={"panel": PANEL}, efforts={"panel": EFFORT}, session="sessX",
-                    checker={"model": PANEL, "effort": EFFORTS[0]})
+    session.prepare(mode="explore", lenses=["exp-integration-surface"],
+                    pins={"panel": PANEL}, efforts={"panel": EFFORT}, session="sessX")
     check("a spec's `session` names whose record is the default",
           "Ships the named session's carry." in acceptance_section(seat_briefs(session), "hsr"),
           seat_briefs(session)[-300:])
 
     optout = Fixture()
     plant_record(optout, "hsr", "prepsess", "Must not reach a brief.")
-    optout.prepare(mode="explore", lenses=["exp-integration-surface"], engine=str(optout.root / "engine.js"),
-                   pins={"panel": PANEL}, efforts={"panel": EFFORT}, task=False,
-                   checker={"model": PANEL, "effort": EFFORTS[0]})
+    optout.prepare(mode="explore", lenses=["exp-integration-surface"],
+                   pins={"panel": PANEL}, efforts={"panel": EFFORT}, task=False)
     check("`task: false` writes no acceptance test into any seat brief",
           "## Acceptance test" not in seat_briefs(optout) and "Must not reach a brief." not in seat_briefs(optout))
 
     explicit = Fixture()
     plant_record(explicit, "hsr", "prepsess", "Session record, must lose.")
     plant_record(explicit, "task-9", "other-session", "Explicit record, must win.")
-    explicit.prepare(mode="explore", lenses=["exp-integration-surface"], engine=str(explicit.root / "engine.js"),
-                     pins={"panel": PANEL}, efforts={"panel": EFFORT}, task="task-9",
-                     checker={"model": PANEL, "effort": EFFORTS[0]})
+    explicit.prepare(mode="explore", lenses=["exp-integration-surface"],
+                     pins={"panel": PANEL}, efforts={"panel": EFFORT}, task="task-9")
     text = seat_briefs(explicit)
     check("an explicit `task` id beats the session's record",
           "Explicit record, must win." in text and "Session record, must lose." not in text,
@@ -1004,11 +922,29 @@ def record_contract():
     check("a complete sidecar record holds the same contract", side_problems == [], side_problems)
 
 
+def retired_engine_keys_refuse():
+    """The review engine workflow is gone: a spec asking for it (`target: "native"`) or naming a key only it read
+    (`engine`, `checker`, `transcriptDir`) is refused before any file is written, naming the stand-in."""
+    f = Fixture()
+    base = dict(mode="design-redteam", roster=[{"key": RT_SEAT, "effort": EFFORT_HI}], pins={"panel": PANEL},
+                efforts={RT_SEAT: EFFORT_HI}, subjectFiles=[str(f.plan)],
+                ledger={"stage": "design", "subject": "doc:" + str(f.plan), "files": [str(f.plan)], "baseRef": f.base})
+    for key, value in (("target", "native"), ("engine", ".claude/workflows/review_fanout.js"),
+                       ("checker", {"model": PANEL, "effort": EFFORT}), ("transcriptDir", "somewhere")):
+        proc = f.prepare_as_written(**dict(base, **{key: value}))
+        text = proc.stdout + proc.stderr
+        check("a spec naming retired `%s` is refused naming review_fanout and its stand-in" % key,
+              proc.returncode != 0 and "review_fanout" in text and "sidecar_fanout.py" in text,
+              text[-500:])
+        check("the refused `%s` spec wrote no brief or jobs file" % key,
+              not f.out.exists() or not any(x.is_file() for x in f.out.rglob("*")),
+              sorted(x.name for x in f.out.glob("*")) if f.out.exists() else "")
+
+
 def spec_refused_before_any_write():
     f = Fixture()
-    common = dict(mode="explore", lenses=["exp-integration-surface"], engine=str(f.root / "engine.js"),
-                  pins={"panel": PANEL}, efforts={"panel": EFFORT}, spillDir=str(f.scratch("run", "spill")),
-                  checker={"model": PANEL, "effort": EFFORT})
+    common = dict(mode="explore", lenses=["exp-integration-surface"],
+                  pins={"panel": PANEL}, efforts={"panel": EFFORT}, spillDir=str(f.scratch("run", "spill")))
     proc = f.prepare(subjectFiles=[], seatFiles={"exp-integration-surface": [str(f.plan)]}, fold={"tier": "architect", "model": PANEL, "effort": EFFORT_HI}, **common)
     check("a fold with no subjectFiles is refused naming `subjectFiles`",
           proc.returncode != 0 and "subjectFiles" in proc.stderr, proc.stderr[-400:])
@@ -1023,16 +959,14 @@ def spec_refused_before_any_write():
     check("a spec naming the retired `agentType` is refused naming `kind`",
           top.returncode != 0 and "agentType" in top.stderr and "kind" in top.stderr, top.stderr[-400:])
     seat = f.prepare(seats=[{"key": "exp-integration-surface", "agentType": "lane-author"}],
-                     pins={"panel": PANEL}, efforts={"panel": EFFORT}, mode="explore",
-                     engine=str(f.root / "engine.js"),
-                     checker={"model": PANEL, "effort": EFFORT})
+                     pins={"panel": PANEL}, efforts={"panel": EFFORT}, mode="explore")
     check("a seat naming the retired `agentType` is refused naming `kind`",
           seat.returncode != 0 and "agentType" in seat.stderr and "kind" in seat.stderr, seat.stderr[-400:])
 
 
 def default_panels_run_through_the_fanout():
     """A spec naming no `target` prepares the fan-out's jobs file and prints the fan-out call, never a Workflow call:
-    the fan-out places each seat by the ladder's selection line. `target: "native"` is the explicit engine path."""
+    the fan-out places each seat by the ladder's selection line. the engine path `target: "native"` is retired."""
     sys.path.insert(0, str(TOOLS))
     import shlex
     import sidecar_fanout
@@ -1097,7 +1031,7 @@ def default_panels_run_through_the_fanout():
               % mode, proc.returncode == 0 and isinstance(jobs, list) and jobs
               and all(j.get("kind") == "reviewer" and j.get("alias") and j.get("promptFile") and j.get("schemaFile")
                       and "rows" not in j and "plan" not in j for j in jobs), (proc.stdout[-300:], proc.stderr[-800:]))
-        check("%s: with no target, no Workflow call and no engine args are written" % mode,
+        check("%s: no Workflow call and no engine args are written" % mode,
               "Workflow(" not in proc.stdout and not (f.out / "args.json").exists(), proc.stdout[-400:])
         line = next((l[len("launch: "):] for l in proc.stdout.splitlines() if l.startswith("launch: python3")), "")
         try:
@@ -1107,11 +1041,6 @@ def default_panels_run_through_the_fanout():
         check("%s: the next call is the fan-out's --review run, detached, carrying the spec's ledger" % mode,
               parsed is not None and parsed.review and parsed.detach and parsed.ledger_stage
               == fields["ledger"]["stage"], line)
-    if builds:
-        mode, f, fields = builds[0]
-        proc = f.prepare_as_written(**dict(fields, target="native"))
-        check("an explicit native target still writes the engine args and the Workflow call",
-              (f.out / "args.json").is_file() and "Workflow(" in proc.stdout, (proc.stdout[-300:], proc.stderr[-500:]))
 
 
 def printed_tiers_are_the_guards():
@@ -1161,7 +1090,7 @@ def prepare_cli(f, *flags):
 
 def prepare_launches():
     """A prepare whose launch preconditions hold starts the fan-out itself, once, with the call it used to print; the
-    stop-after-prepare flag and the native target start nothing. (The launcher is stubbed at `launch_fanout`.)"""
+    stop-after-prepare flag starts nothing. (The launcher is stubbed at `launch_fanout`.)"""
     import shlex
     import sidecar_argv
     import sidecar_fanout
@@ -1201,15 +1130,6 @@ def prepare_launches():
     check("launch: --no-launch is no launch to the hooks",
           not [i for i in sidecar_argv.launcher_invocations(command + " --no-launch") if i.kind == "fanout"])
 
-    f = Fixture()
-    del LAUNCHED[:]
-    proc = f.prepare_as_written(**prepare_fields(f, target="native"))
-    check("launch: the native target starts no fan-out and still prints its Workflow call",
-          proc.returncode == 0 and not LAUNCHED and "Workflow(" in proc.stdout, (LAUNCHED, proc.stdout[-300:]))
-    native = [i for i in sidecar_argv.launcher_invocations(
-        "python3 .claude/tools/lens_briefs.py prepare --spec %s --out %s" % (shlex.quote(str(f.spec_path)), shlex.quote(str(f.out))))
-        if i.kind == "fanout"]
-    check("launch: the native target is no fan-out launch to the hooks", not native, native)
     del LAUNCHED[:]
 
 
@@ -1271,7 +1191,7 @@ def main():
                  base_sizes_past_a_command_line,
                  mixed_roster_code_seat_keeps_its_files,
                  session_audit_code_seat_reads_the_frozen_diff, session_audit_code_seat_reads_no_citers,
-                 spec_refused_before_any_write,
+                 spec_refused_before_any_write, retired_engine_keys_refuse,
                  doc_defined_none_placeholder, default_panels_run_through_the_fanout,
                  printed_tiers_are_the_guards, record_contract, prepare_launches, launch_runs_in_the_session_project,
                  launch_refused):

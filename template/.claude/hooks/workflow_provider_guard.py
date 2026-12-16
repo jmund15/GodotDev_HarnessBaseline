@@ -8,8 +8,7 @@ checked. No engine fills an omitted model or effort: each refuses the call befor
 engine's own verify and merge steps take `args.checker`; when the call names none, INJECTION fills it with
 `computed_checker` (a choice the facts settle), and RULE 3 checks it as a verify-tier pin.
 
-RULE -1 -- TOOL PROFILE. Every job of a job engine (dispatch, dispatch_chains, explore_fanout,
-review_fanout) names a `kind`, and so does the call of a single-kind engine (`args.kind`: the engines in
+RULE -1 -- TOOL PROFILE. Every job of a job engine (dispatch, dispatch_chains, explore_fanout) names a `kind`, and so does the call of a single-kind engine (`args.kind`: the engines in
 `CALL_KIND_ENGINES`). A job or Agent prompt header that carries a `tools` delta names its kind too.
 The kind must resolve against `guards/tool_profiles.json`, a delta needs a covering generated agent
 file, and a job carrying `agentType`, `shape` or `readOnly` is refused with the replacement named;
@@ -37,7 +36,13 @@ RULE C -- CITER COVERAGE (process guard; denies while `citer_coverage.BLOCKING`)
 validates current meta subject sweeps at the shared native boundary. Phase 2 of plan_check.md owns
 materialization; the guard never creates a sweep.
 
-RULE 0 -- a review_fanout pin at a rung its registry row lists in `effort.nonThinking` is denied.
+RULE 0 -- a review seat pinned at a rung its registry row lists in `effort.nonThinking` is denied. A review seat is a
+job that returns the review-findings schema (`_dispatch_checks.returns_review_findings`); its `kind` says nothing, since
+`reviewer` is a tool profile that a job of lineage arithmetic also takes. `sidecar_fanout.py` `check_row` applies the
+same rule to a sidecar job.
+
+RULE R -- RETIRED ENGINE. A call naming `review_fanout.js` (or the workflow `review-fanout`) is denied naming its
+stand-in, `lens_briefs.py prepare`: the file is gone, and the fan-out places every review seat.
 
 RULE 1 -- VOCABULARY, every band. A pin must be a name the session's own endpoint serves: the
 canonical ids of that transport's dispatchable registry rows, plus their aliases on the host
@@ -63,12 +68,8 @@ alias's transport (there `_dispatch_checks.job_tier`: written tier, else the kin
     tool's `TIER: <tier>` line, `args.tier` for script pins -- is checked. A dispatch.js job's own `tier`
     wins over its kind row's. Legal values are `model_registry.TIER_ORDER` plus `validation`, which folds
     onto `fanout`; an unknown value denies with the legal list. A missing tier never denies.
-  * The implied tier is the tier the call's facts name: a review_fanout seat keyed by registry
-    lenses takes `lens.seat_tier` (tools/lens.py), and a dispatch.js job that writes no `tier` takes its kind
-    row's (guards/tool_profiles.json), which the engine reads from `args.__toolProfiles`. The lens map
-    rides to review_fanout as `args.__lensTiers`; a review_fanout call also gets `args.__lensMandates`, each seat's catalog keys
-    (`lens.seat_mandates`), which the engine writes on its ledger rows. A lens seat's implied tier cannot be
-    replaced by a `tier` written on the entry, on an enclosing object or call-wide. A Workflow
+  * The implied tier is the tier the call's facts name: a dispatch.js job that writes no `tier` takes its kind
+    row's (guards/tool_profiles.json), which the engine reads from `args.__toolProfiles`. A Workflow
     alias naming exactly one id among an implied tier's rows is rewritten before checking; zero
     matches or ambiguity deny. Only an implied tier is repaired: a written tier whose pin is an alias
     outside its rows denies naming that tier's rows. The fix joins transport injection in the one updatedInput. Otherwise
@@ -108,8 +109,7 @@ naming the override as the owner's to grant, never the agent's.
 
 INJECTION: every Workflow call on a known transport receives `args.__rails`, `args.__railsText`, `args.__driverNotes`
 (registry `driverNotes` per pinned model, when any) and `args.__transport` = {name, ids (the legal pins), efforts (only when
-the transport declares a vocabulary)}. A review_fanout call also receives `args.__rigor` and `args.__barText` (the run's rigor and its bar text, `finding_bar.bar_contract`), read from `args.ledger.task`'s record or the payload session's; a caller's own `rigor` is ignored, and neither key is set when the rigor cannot be read. It carries no default pin. A call naming no `args.checker` gets
-`computed_checker`'s pin there. The
+the transport declares a vocabulary)}, and `args.checker` when the call names none: `computed_checker`'s pin. The
 engines hold no model vocabulary of their own.
 
 FAIL POSTURE: a Workflow call the guard cannot finish checking is denied with the error and a retry
@@ -135,8 +135,6 @@ import traceback
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
 import quota_bands  # band order SSOT; imports nothing from this package
 import citer_coverage
-import finding_bar  # noqa: E402  the run's bar words (tools/)
-import triage  # noqa: E402  the run's rigor (tools/)
 try:
     import model_registry
 except Exception:  # no registry reader: tier fit and currency advise, never guess
@@ -146,13 +144,12 @@ try:
 except Exception:  # no session record → an owner statement is not held across calls
     _hook_state = None
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import _git_run  # noqa: E402
 import _owner_text  # noqa: E402  the one owner-row parser; this file holds only the projection
-from _checkout_root import payload_cwd as _payload_cwd, session_checkout as _repo_root  # noqa: E402
+from _checkout_root import session_checkout as _repo_root  # noqa: E402
 import _dispatch_checks  # noqa: E402  tier fit and currency, shared with the sidecar hook
 from _dispatch_checks import kind_tiers  # noqa: E402
 from _dispatch_pins import (  # noqa: E402
-    RETIRED_JOB_KEYS, _args, _is_review_fanout, _tp, agent_profile_request, dispatch_jobs,
+    RETIRED_JOB_KEYS, _args, _tp, agent_profile_request, dispatch_jobs,
     native_legal_pins, native_pin, profile_request, resolve_request, script_blobs, tier_rows)
 try:
     import _session_transport
@@ -261,7 +258,6 @@ def _arg_entries(args):
     for c in args.get("chains") or []:
         out += [("chains", j) for j in (c or {}).get("jobs") or []]
     out += [("lenses", l) for l in args.get("lenses") or []]
-    out += [("agents", a) for a in args.get("agents") or []]
     return [(site, e if isinstance(e, dict) else {}) for site, e in out]
 
 
@@ -323,38 +319,6 @@ def owner_pin_labels(payload):
     return {label for label, _model, _tier, _implied, pick in _pin_objects(a, implied) if pick == "owner"}
 
 
-def lens_tiers(args):
-    """{seat key: tier} for every `args.agents` seat whose key names registry lenses, or {}."""
-    try:
-        import lens
-        return {a["key"]: t for a in args.get("agents") or []
-                if isinstance(a, dict) and (t := lens.seat_tier(a.get("key")))}
-    except (Exception, SystemExit):
-        return {}
-
-
-def lens_mandates(args):
-    """{seat key: [catalog key]} for every `args.agents` seat whose key names registry lenses, or {}."""
-    try:
-        import lens
-        return {a["key"]: m for a in args.get("agents") or []
-                if isinstance(a, dict) and (m := lens.seat_mandates(a.get("key"))) is not None}
-    except (Exception, SystemExit):
-        return {}
-
-
-def review_panel(payload):
-    """{pin label: [catalog mandates]} for every review_fanout `args.agents` seat keyed by a registry lens, else {}.
-    The label is the one `call_pins` reports for the seat."""
-    ti = payload.get("tool_input") or {}
-    if payload.get("tool_name") != "Workflow" or _engine_of(ti) != "review_fanout":
-        return {}
-    args = _args(ti)
-    mandates = lens_mandates(args)
-    return {str(a.get("label") or a["key"]): mandates[a["key"]] for a in args.get("agents") or []
-            if isinstance(a, dict) and a.get("key") in mandates}
-
-
 def checker_tier():
     """The `verify` row's tier (guards/tool_profiles.json): the tier `args.checker` serves. Raises when
     the row or its tier is missing: a checker with no declared tier is not a fanout checker by default."""
@@ -388,13 +352,9 @@ def computed_checker(transport, data):
 def implied_tiers(tool_input, args):
     """(site, field, {value: tier}) an engine fills an omitted tier from, else (None, None, {}).
 
-    review_fanout fills an `agents` seat from its `key`; dispatch.js fills a `jobs` entry from its
-    `kind`. No other engine fills a tier.
+    dispatch.js fills a `jobs` entry from its `kind`. No other engine fills a tier.
     """
-    engine = _engine_of(tool_input)
-    if engine == "review_fanout":
-        return "agents", "key", lens_tiers(args)
-    if engine == "dispatch":
+    if _engine_of(tool_input) == "dispatch":
         return "jobs", "kind", kind_tiers()
     return None, None, {}
 
@@ -402,11 +362,9 @@ def implied_tiers(tool_input, args):
 def with_implied_tiers(tool_input, args):
     """(args, implied entry ids) with each entry's tier set to the tier its engine implies.
 
-    The implied tier is a fact the call carries -- a registry lens, a kind row -- so it is the tier
-    the engines run and the tier the guard checks. A lens seat's WINS over a `tier` written on the
-    entry or call-wide (`instruction_quality` §3). A kind row's is the default of a job that writes no
-    `tier`: the job's own wins, as on the sidecar route (`_dispatch_checks.job_tier`). The
-    returned ids let `arg_pins` report which pins carry an implied tier.
+    The implied tier is a fact the call carries -- a kind row -- so it is the tier the engines run and the tier the
+    guard checks. A kind row's is the default of a job that writes no `tier`: the job's own wins, as on the sidecar
+    route (`_dispatch_checks.job_tier`). The returned ids let `arg_pins` report which pins carry an implied tier.
     """
     site, field, tiers = implied_tiers(tool_input, args)
     implied = set()
@@ -441,26 +399,10 @@ def call_pins(payload, raw=False):
     return [(label, _strip_context_suffix(model), tier, implied) for label, model, tier, implied in pins]
 
 
-_DOC_EXT = (".md", ".txt")
-
-
-def fold_tier(payload):
-    """The ladder tier of a review_fanout `args.fold` pin, else None. The fold transcribes findings into its
-    subjects: fanout-tier work over documents, executor-tier work once a subject holds a code path
-    (`commands/plan_check.md` Phase 4)."""
-    ti = payload.get("tool_input") or {}
-    fold = _args(ti).get("fold") if _engine_of(ti) == "review_fanout" else None
-    if not (isinstance(fold, dict) and fold.get("model")):
-        return None
-    files = [f for s in fold.get("subjects") or [] if isinstance(s, dict) for f in s.get("files") or []]
-    return "fanout" if files and all(str(f).lower().endswith(_DOC_EXT) for f in files) else "executor"
-
-
 def call_tiers(payload):
     """The sorted canonical tiers this call's pins declare or imply (`call_pins`), else None. None when the call has
     no pin, a pin carries no tier, or a tier is not legal: the dispatch gate then cannot tell which ladder slice the
-    call needs and asks for the full ladder. An untiered review_fanout fold pin reads as `fold_tier`; the provider
-    rules do not check that tier, so it only names the ladder slice the gate wants."""
+    call needs and asks for the full ladder."""
     consumers = call_tier_consumers(payload)
     return sorted(consumers) if consumers else None
 
@@ -471,11 +413,8 @@ def call_tier_consumers(payload):
     if model_registry is None:
         return None
     pins = call_pins(payload)
-    folded = fold_tier(payload)
     consumers = {}
     for label, _model, tier, _implied in pins:
-        if tier is None and label == "fold" and folded:
-            tier = folded
         try:
             canonical = model_registry.canonical_tier(str(tier))
         except Exception:
@@ -587,11 +526,9 @@ def decide_tiers(payload, transport, data):
 
     The tier the call names for a pin, written or implied, is enforced against it. A missing tier never denies.
 
-    A review_fanout seat keyed by a registry lens is judged with its panel through `_dispatch_checks.seat_fit`:
-    a pin holding the lens tier only in registry `supplementary` is admitted when a qualified seat in the same
-    call carries every mandate the seat does, and denied alone (ladder Role definitions). Every other pin goes
-    through `tier_fit`. A pin whose job records `pick: owner` passes both, and the allow carries its `pick: owner`
-    line as an advisory note. Owner words never lift a pin. A declared `args.measurement` returns before either.
+    Every pin goes through `tier_fit`. A pin whose job records `pick: owner` passes, and the allow carries its
+    `pick: owner` line as an advisory note. Owner words never lift a pin. A declared `args.measurement` returns
+    before either.
     """
     pins = call_pins(payload)
     if not pins:
@@ -616,15 +553,10 @@ def decide_tiers(payload, transport, data):
     measured = measurement(payload)
     if measured:
         return None, [f"measurement: {measured[:160]} — tier fit skipped"], resolved
-    panel = review_panel(payload)
-    unfit, rule, seats, named = [], [], [], []
+    unfit, named = [], []
     owner_labels = owner_pin_labels(payload)
     for label, model, tier, implied in resolved:
         if not tier:
-            continue
-        if label in panel:
-            seats.append({"label": label, "model": model, "tier": tier, "mandates": panel[label],
-                          "transport": transport, "pick": "owner" if label in owner_labels else None})
             continue
         try:
             why = _dispatch_checks.tier_fit(model, tier, transport, data,
@@ -634,35 +566,11 @@ def decide_tiers(payload, transport, data):
             why = f"{model} is not among the `{tier}` rows on {transport} (none on this transport)"
         if why:
             unfit.append(f"{label}→{why}")
-    if seats:
-        try:
-            verdicts = _dispatch_checks.seat_verdicts(seats, data, pin_name=lambda r: native_pin(r, transport),
-                                                      notes=named)
-        except Exception as err:
-            verdicts = []
-            for seat in seats:
-                try:
-                    why = _dispatch_checks.tier_fit(seat["model"], seat["tier"], transport, data,
-                                                    pin_name=lambda r: native_pin(r, transport),
-                                                    owner_pinned=seat["pick"] == "owner", notes=named)
-                except Exception:
-                    why = (f"{seat['model']} is not among the `{seat['tier']}` rows on {transport} "
-                           "(none on this transport)")
-                if why:
-                    verdicts.append((seat, f"{why} (panel rule not evaluated: {err!r})", False))
-        for seat, line, is_rule in verdicts:
-            (rule if is_rule else unfit).append(line if is_rule else f"{seat['label']}→{line}")
-    if unfit or rule:
-        parts = []
-        if unfit:
-            parts.append(
-                "Pin outside the tier this call implies — " + "; ".join(unfit[:8]) + ". A seat keyed by a "
-                "registry lens takes that lens's tier (`lens.py index`); a dispatch.js job takes its own "
-                "`tier`, else its kind row's (`guards/tool_profiles.json`). Pin one of "
-                "the tier's rows (`model_registry.py for-role <tier>`); " + EFFORT_NOT_TIER)
-        if rule:
-            parts.append("Supplementary seat without a qualified seat beside it — " + "; ".join(rule[:8]))
-        return "deny", " ".join(parts), resolved
+    if unfit:
+        return "deny", (
+            "Pin outside the tier this call implies — " + "; ".join(unfit[:8]) + ". A dispatch.js job takes its own "
+            "`tier`, else its kind row's (`guards/tool_profiles.json`). Pin one of "
+            "the tier's rows (`model_registry.py for-role <tier>`); " + EFFORT_NOT_TIER), resolved
     return None, named, resolved
 
 
@@ -754,7 +662,7 @@ def dispatch_width(payload):
     if payload.get("tool_name") != "Workflow":
         return 1
     a = _args(payload.get("tool_input") or {})
-    width = sum(len(a.get(k) or []) for k in ("jobs", "chains", "lenses", "agents"))
+    width = sum(len(a.get(k) or []) for k in ("jobs", "chains", "lenses"))
     return width or max(1, len(arg_pins(a)))
 
 
@@ -919,7 +827,7 @@ def _guard_text(shape, tier):
 def _engine_of(tool_input):
     """Which fan-out engine a Workflow call runs, from `scriptPath` or `name` (`-` read as `_`), or None."""
     key = os.path.basename(str(tool_input.get("scriptPath") or tool_input.get("name") or "")).replace("-", "_")
-    for engine in ("dispatch_chains", "explore_fanout", "review_fanout", "dispatch"):
+    for engine in ("dispatch_chains", "explore_fanout", "dispatch"):
         if engine in key:
             return engine
     return None
@@ -930,8 +838,7 @@ def _rails_text(payload, rails_map):
 
     Mirrors each engine's own resolution: every job's guard file set is its kind row's `guard`
     (`guards/tool_profiles.json`); the tier is the job's `railTier` (dispatch.js only), else the rail
-    map, else `detailed`; `none` gets nothing. A review_fanout `args.fold` adds one `author` stage, the
-    fold, on its `model`. A pair whose assembly fails is left out, so that job falls back to the
+    map, else `detailed`; `none` gets nothing. A pair whose assembly fails is left out, so that job falls back to the
     engine's Read pointer.
     """
     engine = _engine_of(payload.get("tool_input") or {})
@@ -952,28 +859,16 @@ def _rails_text(payload, rails_map):
             out[key] = _guard_text(guard, tier)
         except Exception:
             continue
-    fold = _args(payload.get("tool_input") or {}).get("fold") if engine == "review_fanout" else None
-    if isinstance(fold, dict):
-        for model in (fold.get("model"),):
-            key = "author/%s" % (rails_map.get(model) or "detailed")
-            if model is None or key in out:
-                continue
-            try:
-                out[key] = _guard_text("author", rails_map.get(model) or "detailed")
-            except Exception:
-                continue
     return out
 
 
 def _driver_notes(payload, data):
-    """{pinned model string: notes block} for each job and fold model whose registry row has driverNotes."""
+    """{pinned model string: notes block} for each job model whose registry row has driverNotes."""
     engine = _engine_of(payload.get("tool_input") or {})
     if engine is None:
         return {}
     args = _args(payload.get("tool_input") or {})
     models = [job.get("model") for _site, job in _arg_entries(args)]
-    if engine == "review_fanout" and isinstance(args.get("fold"), dict):
-        models.append(args["fold"].get("model"))
     out = {}
     for model in models:
         if not isinstance(model, str) or model in out:
@@ -1155,32 +1050,6 @@ def required_returns(payload):
     return out
 
 
-def _payload_cwd(payload):
-    """The hook payload's working directory as an absolute forward-slash path, or "" when it is missing,
-    relative or holds a `..` segment (review_fanout.js refuses such a `fold.repoRoot`)."""
-    cwd = payload.get("cwd")
-    root = cwd.strip().replace("\\", "/").rstrip("/") if isinstance(cwd, str) else ""
-    if not re.match(r"^([A-Za-z]:)?/", root) or re.search(r"(^|/)\.\.(/|$)", root):
-        return ""
-    return root
-
-
-def _git_line(cwd, *argv):
-    out = _git_run.soft_text(argv, prefix=("-C", cwd), timeout=10)
-    return (out or "").strip().replace("\\", "/").rstrip("/")
-
-
-def _repo_root(payload):
-    """The checkout the payload cwd belongs to, absolute with forward slashes: the superproject working tree
-    when the cwd sits inside a submodule, else the cwd's own top level (a linked worktree is its own root).
-    "" when git cannot answer. An engine builds repository-relative paths and commands against this, because the
-    agents that run them resolve relative paths against a session cwd that drifts."""
-    cwd = _payload_cwd(payload)
-    if not cwd:
-        return ""
-    return _git_line(cwd, "rev-parse", "--show-superproject-working-tree") or _git_line(cwd, "rev-parse", "--show-toplevel")
-
-
 def _brief_root(payload):
     """The project root a job's brief and the `gate_cadence` rows resolve against: the payload cwd's git
     top level (`_repo_root`), else this hook's own checkout."""
@@ -1211,25 +1080,12 @@ def wide_run_refusal(payload):
     return _dispatch_checks.wide_run_refusals(items, root)
 
 
-def _review_rigor(payload, task_id, repo_root, advice):
-    """The run's rigor for a review_fanout call, or None. An unreadable record names its cause in `advice`
-    (`additionalContext`). The reader is `triage.rigor`, the call post-check makes through `finding_bar`."""
-    try:
-        return triage.rigor(task_id, repo_root, payload.get("session_id"))
-    except (OSError, ValueError) as exc:
-        if advice is not None:
-            advice.append("rigor unreadable (%s): this review runs without a bar" % exc)
-        return None
-
-
-def transport_injection(payload, transport, data=None, advice=None):
+def transport_injection(payload, transport, data=None):
     """`updatedInput` adding `args.__rails`, `args.__railsText`, `args.__driverNotes`, the tool profiles and
-    `args.__transport`, or None when there is nothing to inject. `advice` collects advice lines for the caller's
-    `additionalContext`.
+    `args.__transport`, or None when there is nothing to inject.
 
-    `args.__repoRoot` is the checkout root (`_repo_root`), omitted when git cannot answer. An `args.fold`
-    object with no `repoRoot` gets it too, else the payload cwd: the fold router resolves an absolute citation
-    against it, and a Workflow script cannot read the cwd itself. A caller-supplied `repoRoot` is kept.
+    `args.__repoRoot` is the checkout root (`_repo_root`), omitted when git cannot answer: a Workflow script cannot
+    read the cwd itself.
 
     `__transport` is the engines' only model vocabulary: `ids` (every legal pin, `_legal_pins`) and,
     when the transport declares one, `efforts`. It holds no default: the caller pins every agent. An engine that receives no `__transport` fails
@@ -1275,11 +1131,6 @@ def transport_injection(payload, transport, data=None, advice=None):
     profiles = _tool_profiles(payload)
     verifier = resolve_request({"kind": "verify"})
     profiles["verify"] = {"agentType": verifier["agentType"], "tier": verifier["tier"]}
-    if _engine_of(ti) == "review_fanout":
-        # The engine's own merge and fold stages run on the reviewer and author rows.
-        profiles["review:merge"] = resolve_request({"kind": "reviewer"})
-        if isinstance(parsed.get("fold"), dict):
-            profiles["review:fold"] = resolve_request({"kind": "author"})
     parsed["__returns"] = required_returns(payload)
     parsed["__toolProfiles"] = profiles
     call_profile = call_kind_profile(payload)
@@ -1300,30 +1151,10 @@ def transport_injection(payload, transport, data=None, advice=None):
     repo_root = _repo_root(payload)
     if repo_root:
         parsed["__repoRoot"] = repo_root
-    fold = parsed.get("fold")
-    fold_root = repo_root or _payload_cwd(payload)
-    if isinstance(fold, dict) and "repoRoot" not in fold and fold_root:
-        parsed["fold"] = dict(fold, repoRoot=fold_root)
     if not isinstance(parsed.get("checker"), dict):
         checker = computed_checker(transport, data)
         if checker:
             parsed["checker"] = dict(checker, model=suffixed(checker["model"]))
-    site, _field, implied = implied_tiers(ti, parsed)
-    if implied and site == "agents":
-        parsed["__lensTiers"] = implied
-    if site == "agents":
-        # review_fanout records each seat's catalog keys on its ledger rows (tools/review_ledger.py).
-        mandates = lens_mandates(parsed)
-        if mandates:
-            parsed["__lensMandates"] = mandates
-        if _is_review_fanout(ti):
-            parsed.pop("__rigor", None)
-            parsed.pop("__barText", None)
-            ledger = parsed.get("ledger") if isinstance(parsed.get("ledger"), dict) else {}
-            rigor = _review_rigor(payload, ledger.get("task"), repo_root, advice)
-            if rigor is not None:
-                parsed["__rigor"] = rigor
-                parsed["__barText"] = finding_bar.bar_contract(rigor)
     # Preserve the wire form: an engine that received a STRING must keep receiving one.
     ti["args"] = json.dumps(parsed) if isinstance(raw, str) else parsed
     return ti
@@ -1400,13 +1231,15 @@ def _row_on(pin, transport, data):
 
 
 def non_thinking_review_pins(payload, transport, data):
-    """[(key, pin, effort, ref)] for review_fanout agents pinned at a rung their registry row lists in
-    `effort.nonThinking` -- the one engine that only dispatches judgment."""
-    ti = payload.get("tool_input") or {}
-    if not _is_review_fanout(ti) or model_registry is None:
+    """[(label, pin, effort, ref)] for review seats (jobs that return the review-findings schema) pinned at a rung
+    their registry row lists in `effort.nonThinking`: a review seat dispatches judgment, which a non-thinking rung
+    does not give."""
+    if model_registry is None:
         return []
     out = []
     for job in dispatch_jobs(payload):
+        if not _dispatch_checks.returns_review_findings(job.get("schema"), job.get("schemaFile")):
+            continue
         row = _row_on(job.get("model"), transport, data)
         if row and job.get("effort") in model_registry.non_thinking(row):
             out.append((job["label"], job["model"], job["effort"],
@@ -1666,12 +1499,35 @@ def main():
         _unchecked(payload, exc)
 
 
+RETIRED_ENGINES = {"review_fanout": (
+    "`.claude/workflows/review_fanout.js` is retired and its file is gone. A review panel runs through "
+    "`python3 .claude/tools/lens_briefs.py prepare --spec <spec.json> --out <run dir>`: it launches "
+    "`sidecar_fanout.py --review`, which places each seat by the ladder's selection line and prints the NATIVE "
+    "`dispatch.js` Workflow call for the seats kept on this session's plan; its `--review-close` call consolidates "
+    "every seat (reference/sidecar_dispatch.md, Review panel).")}
+
+
+def retired_engine_refusal(payload):
+    """RULE R: the deny for a Workflow call naming a retired engine, with its stand-in, else None."""
+    if payload.get("tool_name") != "Workflow":
+        return None
+    ti = payload.get("tool_input") or {}
+    key = os.path.basename(str(ti.get("scriptPath") or ti.get("name") or "")).replace("-", "_")
+    return next((text for engine, text in RETIRED_ENGINES.items() if engine in key), None)
+
+
 def check(payload):
     """Every rule, in order, for one Workflow or Agent payload; emits exactly one verdict. The rules before the
     first pin question each read the call's own declarations, so one deny names every unmet precondition, never
     the first alone (`instruction_quality` §3)."""
     tool = payload.get("tool_name")
     tool_input = payload.get("tool_input") or {}
+
+    # RULE R — a retired engine has no file to run: deny with its stand-in before any other rule reads the call.
+    retired = retired_engine_refusal(payload)
+    if retired:
+        _deny("(orchestration §5) " + retired)
+        return
 
     # RULE -1 — a declared tool profile that does not resolve; RULE -1b — a job's declared operations its kind
     # lacks a tool for; RULE W — a job that declares a wide test run. All read the call's own declarations.
@@ -1700,14 +1556,14 @@ def check(payload):
     tool_input = payload.get("tool_input") or {}
     # An alias rewritten inside its implied tier is the tool's computed fix, and the dispatch table shows what runs: no note.
 
-    # RULE 0 — a rung the pin's registry row declares non-thinking (`effort.nonThinking`), on
-    # review_fanout.js, which dispatches review lenses and nothing else: illegal there at every band.
+    # RULE 0 — a rung the pin's registry row declares non-thinking (`effort.nonThinking`) on a review seat (a job that
+    # returns the review-findings schema), which dispatches review judgment: illegal there at every band.
     if tool == "Workflow":
         hits = non_thinking_review_pins(payload, transport, data)
         if hits:
             preflight.append("(orchestration §5) Non-thinking review pin: " + "; ".join(
                 f"{key}→{pin}·{effort} ({ref or 'registry effort.nonThinking'})" for key, pin, effort, ref in hits[:8])
-                + ". The registry row lists that rung in `effort.nonThinking`, and a review lens needs judgment. "
+                + ". The registry row lists that rung in `effort.nonThinking`, and a review seat needs judgment. "
                 "Raise the effort to a rung the row thinks at, or pin another row of the declared tier.")
 
     if preflight:
@@ -1755,7 +1611,7 @@ def check(payload):
         _deny(t_body)
         return
 
-    updated = transport_injection(payload, transport, advice=guard_notes) if _session_transport else None
+    updated = transport_injection(payload, transport) if _session_transport else None
     if alias_notes and updated is None:
         updated = tool_input
     if _session_transport and transport != _session_transport.HOST_TRANSPORT:

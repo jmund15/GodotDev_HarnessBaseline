@@ -668,6 +668,8 @@ def report_panel_yield(rows, history=()):
           'merge it into another seat next time.')
 
 
+# The retired review engine's recorded name: it matches archived runs only. A review panel's sidecar seats record
+# workflow `sidecar`, so none is sampled out and each is rated by label.
 REVIEW_WORKFLOWS = frozenset({'review-fanout'})
 
 

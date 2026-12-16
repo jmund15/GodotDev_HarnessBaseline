@@ -46,8 +46,8 @@ A header line `fixes: plan` declares that the lens reads the fix history of the 
 
 Each lens carries the tier its seat reviews at: a header line `tier: <tier>` (`Lens.tier`), else its registry's
 `REGISTRY_TIERS` value. A plan or design review is architect work, a review of code or concrete
-artifacts executor work, an anchored check fanout work. `seat_tier` is the one reader: the provider
-guard and review_fanout.js fill a seat that declares no tier from it.
+artifacts executor work, an anchored check fanout work. `seat_tier` is the one reader: `lens_briefs.py`, `dispatch_size.py` and
+`review_ledger.py` fill a seat that declares no tier from it.
 
 A project adds lenses without forking a registry: it writes `<registry file stem>.project.md` beside it
 (`commands/agents/review_agents.project.md`), holding only `### <key> <descriptor>` lens blocks in the registry's

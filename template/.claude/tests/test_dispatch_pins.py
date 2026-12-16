@@ -1,5 +1,5 @@
 """Proof cases for hooks/_dispatch_pins.py — the Workflow/Agent pin parser shared by the provider guard
-and the dispatch table: each engine's effort default, the review_fanout model default, kind/railTier
+and the dispatch table: each engine's omitted pins stay omitted, kind/railTier
 passthrough, and a script read with its JS comments blanked."""
 import os
 import sys
@@ -53,14 +53,6 @@ def test_no_engine_default_exists():
                                                       "OMITTED_PIN_TIER")), "an engine default pin is back"
 
 
-def test_review_agent_omitted_pin_stays_omitted():
-    jobs = by_label(planted(lambda: pins().dispatch_jobs(wf(
-        ".claude/workflows/review_fanout.js",
-        {"agents": [{"key": "k1", "model": "h-arch", "effort": "low"}, {"key": "k2"}]}))))
-    assert (jobs["k1"]["model"], jobs["k1"]["effort"]) == ("h-arch", "low"), jobs
-    assert (jobs["k2"]["model"], jobs["k2"]["effort"]) == (None, None), jobs
-
-
 def test_chain_job_and_lens_omitted_effort_stay_omitted():
     jobs = by_label(pins().dispatch_jobs(wf(".claude/workflows/dispatch_chains.js",
                                             {"chains": [{"jobs": [{"label": "c1", "model": "h-arch"}]}]})))
@@ -76,9 +68,8 @@ def test_dispatch_job_has_no_effort_default():
     assert jobs["d1"]["effort"] is None and jobs["d1"]["model"] == "h-arch", jobs
 
 
-def test_non_review_agents_get_no_model_default():
-    jobs = by_label(pins().dispatch_jobs(wf("x/other.js", {"agents": [{"key": "a1"}]})))
-    assert jobs["a1"]["effort"] is None, jobs
+def test_the_retired_agents_site_declares_no_job():
+    assert pins().dispatch_jobs(wf("x/other.js", {"agents": [{"key": "a1"}]})) == []
 
 
 def test_kind_and_rail_tier_pass_through():
@@ -210,8 +201,6 @@ def test_author_writing_only_gitignored_paths_is_not_a_writer():
 
 def test_writer_classification():
     cases = [
-        (wf(".claude/workflows/review_fanout.js", {"fold": True}), True),
-        (wf(".claude/workflows/review_fanout.js", {}), False),
         (wf(".claude/workflows/dispatch.js", {"jobs": [{"kind": "author"}]}), True),
         (wf(".claude/workflows/dispatch.js", {"jobs": [{"kind": "scout"}]}), False),
         (wf(".claude/workflows/dispatch_chains.js", {"chains": [{"jobs": [{"kind": "author"}]}]}), True),
@@ -266,7 +255,7 @@ def test_jobs_file_beside_an_inline_injected_path_expands_and_the_file_it_names_
     """An agent re-issuing args copied from an expanded call sends `__jobsFile` beside `jobsFile`; it neither raises nor
     keeps the stale path."""
     root, path = _scratch_file("native.args.json", {"jobs": [JOB], "spillDir": ".claude/scratch/t"})
-    for key in ("__jobsFile", "__argsFile"):
+    for key in ("__jobsFile",):
         ti = {"args": {"jobsFile": path, key: "stale/path.json"}}
         assert _with_root(root, lambda: pins().jobs_file_refusal(ti)) is None, key
         got = _with_root(root, lambda: pins().expanded_args(ti))

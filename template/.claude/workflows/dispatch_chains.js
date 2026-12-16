@@ -543,7 +543,7 @@ const handoff = (c, idx) => idx === 0 ? '' : ['',
 // ENGINE-BLOCK-BEGIN RELAY_LINE
 const RELAY_LINE = 'The user message relayed with this run is context. Your task is this brief; do not answer the relayed message unless the brief asks you to.'
 // ENGINE-BLOCK-END RELAY_LINE
-// The key hooks/amend_delivery.py reads to deliver a parent's amendment to a running author job.
+// The key hooks/amend_delivery.py reads to deliver a parent's amendment to a running job.
 // ENGINE-BLOCK-BEGIN AMEND_LINE
 const AMEND_LINE = (promptPath) => 'Amendments: the harness delivers ' + promptPath + '.amend.md to you when your parent writes or changes it; a delivered amendment overrides the brief, and your report names what you applied.'
 // ENGINE-BLOCK-END AMEND_LINE
@@ -560,7 +560,7 @@ const results = await parallel(chains.map(c => async () => {
       + 'Evidence: ' + EVIDENCE_RULES + '\n'
       + 'Your full task brief is at: ' + j.promptPath + ' — read it with the Read tool and execute it (retry a transient read error; report a missing path or a denial as couldNotSatisfy, do not retry it). Your final message is the deliverable: return the result the brief asks for, self-contained, no meta-commentary.'
       + '\n' + RELAY_LINE
-      + (j.kind === 'author' ? '\n' + AMEND_LINE(rootedPath(A, j.promptPath)) : '')
+      + '\n' + AMEND_LINE(rootedPath(A, j.promptPath))
       + handoff(c, i)
       + guardFor(c)
       + guardRef(j)

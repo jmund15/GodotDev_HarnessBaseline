@@ -112,14 +112,14 @@ def registration_cases():
         settings = json.load(fh)
     commands = []
     for group in settings["hooks"]["PostToolUse"]:
-        if group.get("matcher") != "Write|Edit|Bash|Workflow":
+        if group.get("matcher") != "Write|Edit|Bash|PowerShell|Workflow":
             continue
         commands.extend(h.get("command", "") for h in group.get("hooks", []) if not h.get("if"))
     yield ("settings.json registers post_edit_dispatch.py for Write|Edit, every Bash call (a shell write) and Workflow",
            any("post_edit_dispatch.py" in c for c in commands))
     yield ("no consolidated sub-hook keeps its own Write|Edit registration",
            not any(name + ".py" in c for c in commands for name in SUBHOOKS))
-    yield ("the Write|Edit|Bash|Workflow PostToolUse surface is exactly one command", len(commands) == 1)
+    yield ("the Write|Edit|Bash|PowerShell|Workflow PostToolUse surface is exactly one command", len(commands) == 1)
 
 
 def main():

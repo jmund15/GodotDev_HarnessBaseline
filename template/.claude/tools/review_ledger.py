@@ -2502,8 +2502,8 @@ def _engine_seats(result: dict, where: str, pins=None, tiers=None, served=None, 
                       f"{review_result.unread_text(seat_row['mustRead'], seat_row['reads'], unread, root) or 'entries'}"
                       f"; recorded failed", file=sys.stderr)
                 status, mandates = "failed", {mandate: "failed" for mandate in mandates}
-        # The engine's transport returns each token already bounded by the seat status (`review_fanout.js`
-        # `seatMandates`), so this adapter passes them through; the reducer applies where a raw token exists.
+        # The engine's transport returns each token already bounded by the seat status, so this adapter passes
+        # them through; the reducer (`review_result.seat_mandates`) applies where a raw token exists.
         seats.append(review_result.seat_evidence(
             seat=key, status=status, stopped=row.get("stoppedAt"), mandates=mandates, targets=targets,
             gaps=texts if whole else None, called=seat_row.get("called"), count=row.get("count") or 0,
@@ -2540,8 +2540,7 @@ def _sidecar_seats(prepared: dict, catalog: dict) -> list[dict]:
     A job mandate's token is the seat's typed `checked.mandates` value when that map is valid
     (`review_result.mandate_map`), else `not-reached` for an `uncoveredMandates` key, `findings` when a source
     finding names it and `clean` otherwise; `_seat_outcome` bounds it by the seat status and the entry's
-    `capabilityPartial` (absent reads as false). A catalog key the valid map keys takes its own token, as
-    `review_fanout.js` `seatMandates` reads it; any other catalog key of a lens key takes the lens key's outcome."""
+    `capabilityPartial` (absent reads as false). A catalog key the valid map keys takes its own token; any other catalog key of a lens key takes the lens key's outcome."""
     sources = prepared.get("sources") or []
     seats = []
     for entry in prepared.get("coverage") or []:

@@ -11,15 +11,15 @@ import pytest
 HERE = Path(__file__).resolve().parent
 HOOKS = HERE.parent / "hooks"
 FIXTURE = {
-    "review_fanout_architect": {
+    "dispatch_architect": {
         "tool_name": "Workflow",
         "tool_input": {
-            "scriptPath": ".claude/workflows/review_fanout.js",
+            "scriptPath": ".claude/workflows/dispatch.js",
             "args": {
-                "agents": [
-                    {"key": "text", "promptPath": ".claude/scratch/seats/seat_text.md", "model": "m1",
-                     "effort": "high", "tier": "architect"},
-                    {"key": "memory", "promptPath": ".claude/scratch/seats/seat_memory.md",
+                "jobs": [
+                    {"label": "text", "kind": "reviewer", "promptPath": ".claude/scratch/seats/seat_text.md",
+                     "model": "m1", "effort": "high", "tier": "architect"},
+                    {"label": "memory", "kind": "reviewer", "promptPath": ".claude/scratch/seats/seat_memory.md",
                      "model": "m2", "effort": "high", "tier": "architect"},
                 ],
                 "contextPrefixPath": ".claude/scratch/seats/context.md",
@@ -69,16 +69,16 @@ def _payload(name):
 
 
 def test_call_tiers_names_the_tier_a_workflow_call_writes(wpg):
-    tiers = wpg.call_tiers(_payload("review_fanout_architect"))
+    tiers = wpg.call_tiers(_payload("dispatch_architect"))
     assert tiers and "architect" in tiers and tiers == sorted(tiers)
 
 
 def test_call_tier_consumers_names_each_pin_label_under_its_tier(wpg):
     call = {"tool_name": "Workflow", "tool_input": {
-        "scriptPath": ".claude/workflows/review_fanout.js",
-        "args": {"agents": [{"key": "lens-a", "model": "m1", "effort": "high", "tier": "fanout"}],
-                 "fold": {"model": "m2", "effort": "medium"}}}}
-    assert wpg.call_tier_consumers(call) == {"executor": ["fold"], "fanout": ["lens-a"]}
+        "scriptPath": ".claude/workflows/dispatch.js",
+        "args": {"jobs": [{"label": "lens-a", "kind": "reviewer", "model": "m1", "effort": "high", "tier": "fanout"},
+                          {"label": "fix-b", "kind": "author", "model": "m2", "effort": "medium", "tier": "executor"}]}}}
+    assert wpg.call_tier_consumers(call) == {"executor": ["fix-b"], "fanout": ["lens-a"]}
     assert sorted(wpg.call_tier_consumers(call)) == wpg.call_tiers(call)
     assert wpg.call_tier_consumers({"tool_name": "Bash", "tool_input": {"command": "ls"}}) is None
 

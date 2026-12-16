@@ -61,9 +61,6 @@ def with_profiles(name, args):
     payload = {"tool_name": "Workflow", "tool_input": {"scriptPath": ".claude/workflows/%s.js" % name, "args": args}}
     try:
         profiles = wpg._tool_profiles(payload)
-        if name == "review_fanout":
-            profiles["review:merge"] = wpg.resolve_request({"kind": "reviewer"})
-            profiles["review:fold"] = wpg.resolve_request({"kind": "author"})
         call = wpg.call_kind_profile(payload)
     except ValueError:
         return args
@@ -251,8 +248,15 @@ def jobs(pins, extra=None, sid="s0000001", script="dispatch.js", effort="high"):
     return _entries("jobs", "label", pins, extra, sid, script, effort)
 
 
-def agents(pins, extra=None, sid="s0000001", effort="high"):
-    return _entries("agents", "key", pins, extra, sid, "review_fanout.js", effort)
+REVIEW_SCHEMA_FILE = os.path.join(HERE, "..", "schemas", "review_findings.json").replace("\\", "/")
+
+
+def reviewer_jobs(pins, extra=None, sid="s0000001", effort="high"):
+    """dispatch.js `jobs` of kind reviewer that return the review-findings schema: a review seat."""
+    call = _entries("jobs", "label", pins, extra, sid, "dispatch.js", effort)
+    for row in call["tool_input"]["args"]["jobs"]:
+        row["schemaFile"] = REVIEW_SCHEMA_FILE
+    return call
 
 
 def lenses(pins, extra=None, sid="s0000001"):
@@ -433,8 +437,7 @@ def channel_cases():
          "deny", ("bad-kind-a", "bad-kind-b"))
     case("U4: a non-thinking review pin and a bad kind in one call are both named",
          run_channel(job_call([job("bad-kind", "h-fan", kind="nosuch"),
-                               job("cool-pin", "h-fan", kind="reviewer", effort="low")],
-                              script="review_fanout.js")),
+                               job("cool-pin", "h-fan", kind="reviewer", effort="low", schemaFile=REVIEW_SCHEMA_FILE)])),
          "deny", ("bad-kind", "cool-pin"))
 
     # -- tier declared and legal ------------------------------------------------------------------
@@ -450,7 +453,6 @@ def channel_cases():
     # -- one case per pin site, each carrying its tier the same way -------------------------------
     sites = [
         ("jobs", lambda m: jobs([(m, "fanout")])),
-        ("agents", lambda m: agents([(m, "fanout")])),
         ("lenses", lambda m: lenses([(m, "fanout")])),
         ("chains", lambda m: chains([(m, "fanout")])),
         ("inline script", lambda m: inline(m, {"tier": "fanout"})),
@@ -461,8 +463,6 @@ def channel_cases():
         case("site %s: fitting pin -> allow" % site, run_channel(build("h-fan")), "allow")
         case("site %s: off-tier pin -> denied naming the tier" % site,
              run_channel(build("h-arch")), "deny", ("`fanout`", EFFORT_LINE))
-    case("site agents: an omitted model takes the transport's fanout pin, then fits",
-         run_channel(agents([(None, "fanout")])), "allow")
 
     # -- any object in args carrying `model` is a pin, wherever it sits -------------------------
     for site, build in [
@@ -492,15 +492,17 @@ def channel_cases():
          run_channel(anywhere({"tier": "fanout", "model": "h-fan", "__probe": {"model": "retired-name"}})), "allow")
 
     # -- RULE 0: a review pin at an effort its registry row marks non-thinking ------------------
-    case("RULE 0: review pin at a non-thinking rung cites §5 and names the effort fix",
-         run_channel(agents([("h-fan", "fanout")], sid="s0000011", effort="low")), "deny",
+    case("RULE 0: a reviewer job at a non-thinking rung cites §5 and names the effort fix",
+         run_channel(reviewer_jobs([("h-fan", "fanout")], sid="s0000011", effort="low")), "deny",
          ("h-fan", "low", "effort.nonThinking", "orchestration §5", "Raise the effort"))
+    case("RULE 0: a reviewer-kind job that returns no review schema (lineage arithmetic) at the rung -> allow",
+         run_channel(job_call([job("conflicts", "h-fan", kind="reviewer", tier="fanout", effort="low")])), "allow")
     case("RULE 0: the same row at a thinking rung -> allow",
-         run_channel(agents([("h-fan", "fanout")], effort="medium")), "allow")
+         run_channel(reviewer_jobs([("h-fan", "fanout")], effort="medium")), "allow")
     case("RULE 0: a row that declares no non-thinking rung, at low -> allow",
-         run_channel(agents([("h-arch", "architect")], effort="low")), "allow")
-    case("RULE 0: a non-review engine at the non-thinking rung -> allow",
-         run_channel(jobs([("h-fan", "fanout")], effort="low")), "allow")
+         run_channel(reviewer_jobs([("h-arch", "architect")], effort="low")), "allow")
+    case("RULE 0: a job of another kind at the non-thinking rung -> allow",
+         run_channel(job_call([job("scan", "h-fan", kind="scout", tier="fanout", effort="low")])), "allow")
     case("site Agent: no model pin is no dispatch pin -> nothing to decide",
          run_channel({"tool_name": "Agent", "tool_input": {"prompt": "x"}}), "allow")
 
@@ -712,28 +714,13 @@ def channel_cases():
     return out
 
 
-# ---- Omitted tier: a registry lens seat takes its lens's tier, a dispatch.js job its shape's --------
-# Both mappings are read live (tools/lens.py, guards/tool_profiles.json); the expected tier is read
-# from the same owner, and the pin is the planted host row of that tier.
+# ---- Omitted tier: a dispatch.js job takes its kind's tier ------------------------------------
+# The mapping is read live (guards/tool_profiles.json); the expected tier is read from the same owner, and the pin
+# is the planted host row of that tier.
 sys.path.insert(0, os.path.join(HERE, "..", "tools"))
-import lens as LENS  # noqa: E402
 import tool_profiles as TOOL_PROFILES  # noqa: E402
 
 OTHER_PIN = {"architect": "h-fan", "executor": "h-fan", "fanout": "h-arch"}
-
-
-def seats(rows, extra=None, sid="s0000001"):
-    """review_fanout `agents`; each row is (key, model) or (key, model, tier)."""
-    out = []
-    for row in rows:
-        entry = {"key": row[0], "prompt": "p", "model": row[1], "effort": "high", "kind": "reviewer", "mustRead": [{"path": "x", "lines": 1}]}
-        if len(row) > 2:
-            entry["tier"] = row[2]
-        out.append(entry)
-    args = {"agents": out}
-    args.update(extra or {})
-    return {"tool_name": "Workflow", "session_id": sid,
-            "tool_input": {"scriptPath": ".claude/workflows/review_fanout.js", "args": args}}
 
 
 def shaped(kind, model, script="dispatch.js", tier=None, sid="s0000001"):
@@ -751,53 +738,6 @@ def kind_tier(kind):
     return TOOL_PROFILES.load_table()["kinds"].get(kind, {}).get("tier")
 
 
-STRA_REGISTRY = """# Structure audit
-
-## Agent Templates
-
-### stra-layout-hygiene (planted layout lens)
-
-tier: fanout
-
-```
-planted
-```
-
-### stra-domain-coherence (planted domain lens)
-
-```
-planted
-```
-"""
-
-
-@contextlib.contextmanager
-def planted_agents_dir():
-    """`lens.AGENTS` pointed at a copy of the shipped registries whose structure-audit file is the planted
-    one above: a consumer that did not adopt the godot layer holds no real one, and every profile
-    then judges the same stra seats."""
-    import shutil
-    saved = LENS.AGENTS
-    with tempfile.TemporaryDirectory(prefix="wpg_agents_") as tmp:
-        for name in os.listdir(saved):
-            if name.endswith("_agents.md"):
-                shutil.copy(os.path.join(saved, name), os.path.join(tmp, name))
-        with open(os.path.join(tmp, LENS.REGISTRIES["structure_audit"][0]), "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(STRA_REGISTRY)
-        LENS.AGENTS = type(saved)(tmp)
-        try:
-            yield
-        finally:
-            LENS.AGENTS = saved
-
-
-def registry_shipped(key):
-    """True when the registry file holding lens `key` is installed: plan-check, session-audit and review lenses ship in the
-    coding layer, so a pure project has no lens to imply a tier."""
-    reg = LENS.registry_of(key.split("+")[0])
-    return reg is not None and (LENS.AGENTS / LENS.REGISTRIES[reg][0]).is_file()
-
-
 def implied_tier_cases():
     out = []
     run_channel = functools.partial(globals()["run_channel"], real_kind_tiers=True)
@@ -812,38 +752,6 @@ def implied_tier_cases():
             present += banned_in(text)
         out.append((name, got == want and not missing and not present,
                     "got %s, missing %s, unwanted %s: %s" % (got, missing, present, raw[:500])))
-
-    seat_tier = getattr(LENS, "seat_tier", lambda _k: None)
-    with planted_agents_dir():
-        out.append(("a planted stra-layout-hygiene lens takes the tier its header `tier:` line declares",
-                    seat_tier("stra-layout-hygiene") == "fanout", repr(seat_tier("stra-layout-hygiene"))))
-        for key in ("plc-memory-alignment", "sa-design-semantics", "stra-layout-hygiene",
-                    "stra-layout-hygiene+stra-domain-coherence"):
-            if not registry_shipped(key):
-                case("review seat %s: its registry is not installed, so no tier is implied -> allow" % key,
-                     run_channel(seats([(key, "h-fan")])), "allow", absent=("No tier declared",))
-                continue
-            tier = seat_tier(key) or "executor"
-            case("review seat %s with no tier takes its lens's tier (%s) -> fitting pin allowed" % (key, tier),
-                 run_channel(seats([(key, TIERS[tier][0])])), "allow")
-            case("review seat %s with no tier: a pin outside its lens's tier -> deny naming %s" % (key, tier),
-                 run_channel(seats([(key, OTHER_PIN[tier])])), "deny", (tier, EFFORT_LINE))
-    case("review seat keyed by no registry lens and no tier -> allow: a missing tier never denies",
-         run_channel(seats([("zz-boundary", "h-arch")])), "allow", absent=("No tier declared",))
-    lens_tier = seat_tier("plc-memory-alignment") or "executor"
-    plan_check_shipped = registry_shipped("plc-memory-alignment")
-    case("a seat tier written on the seat cannot replace its lens's tier",
-         run_channel(seats([("plc-memory-alignment", "h-fan", "fanout")])),
-         "deny" if plan_check_shipped else "allow", (lens_tier, EFFORT_LINE) if plan_check_shipped else ())
-    case("a call-wide args.tier cannot replace a seat's lens tier either",
-         run_channel(seats([("plc-memory-alignment", "h-fan")], {"tier": "fanout"})),
-         "deny" if plan_check_shipped else "allow", (lens_tier, EFFORT_LINE) if plan_check_shipped else ())
-    other_engine = seats([("exp-memory", "h-fan")])
-    # A synthetic engine name: the guard resolves the engine from the basename alone, so this case
-    # needs no shipped workflow.
-    other_engine["tool_input"]["scriptPath"] = ".claude/workflows/explore_fanout_probe.js"
-    case("a lens tier fills only review_fanout: a registry lens key on another engine implies nothing",
-         run_channel(other_engine), "allow", absent=("No tier declared",))
 
     for kind in ("scout", "reviewer", "author"):
         tier = kind_tier(kind) or "executor"
@@ -923,36 +831,6 @@ def implied_tier_cases():
     try:
         st.HOST_TRANSPORT = "host"
         wpg.model_registry.role_tiers = lambda *_a, **_k: TIERS
-        upd = wpg.transport_injection(seats([("sa-design-semantics", "h-exec")]), "host", SYN) or {}
-        injected = upd.get("args", {}).get("__lensTiers")
-        sa_shipped = registry_shipped("sa-design-semantics")
-        out.append(("review_fanout call gets __lensTiers for its registry seats"
-                    + ("" if sa_shipped else " (none where the session-audit registry is not installed)"),
-                    (injected == {"sa-design-semantics": seat_tier("sa-design-semantics")}) if sa_shipped
-                    else not injected, repr(injected)))
-        import lens as _lens
-        # The two catalog cases run when the project's registries declare `mandates:` keys; a project with
-        # no review catalog has nothing for the injection to carry.
-        if _lens.seat_mandates("sa-design-semantics"):
-            mandates = upd.get("args", {}).get("__lensMandates")
-            out.append(("review_fanout call gets __lensMandates: each registry seat's catalog keys",
-                        mandates == {"sa-design-semantics": _lens.seat_mandates("sa-design-semantics")}
-                        and bool(mandates["sa-design-semantics"]), repr(mandates)))
-            merged = "sa-architecture-sweep+sa-design-semantics"
-            union = _lens.seat_mandates(merged)
-            merged_upd = wpg.transport_injection(seats([(merged, "h-exec")]), "host", SYN) or {}
-            merged_run = run_engine("review_fanout", dict(merged_upd.get("args") or {}, __transport=dict(
-                TRANSPORT, ids=TRANSPORT["ids"] + ["h-exec"]), checker={"model": "h-fan", "effort": "low"}))
-            row = ((merged_run.get("result") or {}).get("perAgent") or [{}])[0]
-            out.append(("a merged seat's injected union reaches the engine: each of its catalog keys gets an outcome",
-                        merged_upd.get("args", {}).get("__lensMandates") == {merged: union} and bool(union)
-                        and sorted(row.get("mandates") or {}) == sorted(union), repr(row or merged_run)[:300]))
-        run = run_engine("review_fanout", dict(upd.get("args") or {}, __transport=dict(
-            TRANSPORT, ids=TRANSPORT["ids"] + ["h-exec"]), checker={"model": "h-fan", "effort": "low"}))
-        pins = [l for l in run.get("logs") or [] if l.startswith("PINS ")]
-        if sa_shipped:
-            out.append(("review_fanout logs the lens tier for a seat that declared none",
-                        any("tier:%s" % seat_tier("sa-design-semantics") in l for l in pins), repr(pins or run)[:300]))
         upd = wpg.transport_injection(shaped("reviewer", "h-exec"), "host", SYN) or {}
         injected = upd.get("args", {}).get("__toolProfiles")
         out.append(("dispatch.js call gets the kind row per label and no __shapeTiers",
@@ -964,16 +842,7 @@ def implied_tier_cases():
         out.append(("dispatch.js logs the kind tier for a job that declared none",
                     any("tier:%s" % kind_tier("reviewer") in l for l in pins), repr(pins or run)[:300]))
 
-        # The tier the guard checked is the tier the PINS row records: a lens seat's implied tier even when the
-        # entry writes another one, and a dispatch.js job's own written tier over its shape's.
-        upd = wpg.transport_injection(seats([("sa-design-semantics", "h-exec", "fanout")]), "host", SYN) or {}
-        run = run_engine("review_fanout", dict(upd.get("args") or {}, __transport=dict(
-            TRANSPORT, ids=TRANSPORT["ids"] + ["h-exec"]), checker={"model": "h-fan", "effort": "low"}))
-        pins = [l for l in run.get("logs") or [] if l.startswith("PINS ")]
-        if sa_shipped:
-            out.append(("review_fanout logs the lens tier for a seat that writes another tier",
-                        any("tier:%s" % seat_tier("sa-design-semantics") in l for l in pins),
-                        repr(pins or run)[:300]))
+        # The tier the guard checked is the tier the PINS row records: a dispatch.js job's own written tier over its kind's.
         upd = wpg.transport_injection(shaped("reviewer", "h-exec", tier="fanout"), "host", SYN) or {}
         run = run_engine("dispatch", dict(upd.get("args") or {}, __transport=dict(
             TRANSPORT, ids=TRANSPORT["ids"] + ["h-exec"])))
@@ -982,63 +851,6 @@ def implied_tier_cases():
                     any("tier:fanout" in l for l in pins), repr(pins or run)[:300]))
     finally:
         st.HOST_TRANSPORT, wpg.model_registry.role_tiers = saved
-    return out
-
-
-def supplementary_seat_cases():
-    """RULE 3 on a review panel: a pin holding the lens tier only in registry `supplementary` is admitted beside a
-    qualified seat that carries its mandates, and denied alone. The registry is planted through `data=`."""
-    out = []
-    data = json.loads(json.dumps(SYN))
-    data["models"].append({"transport": "host", "id": "host-supp-1", "alias": "h-supp",
-                           "roles": ["executor", "fanout"], "supplementary": ["architect"]})
-    merged = "plc-pattern-fit+plc-architecture-quality"
-
-    def verdict(payload):
-        try:
-            return wpg.decide_tiers(payload, "host", data)[:2]
-        except Exception as exc:
-            return "raised", repr(exc)
-
-    def case(name, payload, want, musts=(), absent=()):
-        got, body = verdict(payload)
-        text = body if isinstance(body, str) else " ".join(body)
-        missing = [m for m in musts if m not in text]
-        present = [a for a in absent if a in text]
-        out.append((name, got == want and not missing and not present,
-                    "got %s, missing %s, unwanted %s: %s" % (got, missing, present, text[:400])))
-
-    plc = registry_shipped("plc-pattern-fit")
-
-    def denied_where_shipped(musts, absent=()):
-        """The deny the plan-check registry's lens earns, else the allow of a key no installed registry names."""
-        return ("deny", musts, absent) if plc else (None, (), ())
-
-    case("supplementary: a haiku-like seat beside a qualified merged seat carrying its mandate is allowed",
-         seats([("plc-pattern-fit", "h-supp"), (merged, "h-arch")]), None)
-    case("supplementary: the lone supplementary seat is denied, naming the rule and the next step",
-         seats([("plc-pattern-fit", "h-supp")]),
-         *denied_where_shipped(("supplementary review seat", "plc-pattern-fit", "for-role architect", "host-arch-1"),
-                               ("Pin one of the tier's rows", "raise effort before tier")))
-    case("supplementary: a qualified seat on other mandates does not back it",
-         seats([("plc-pattern-fit", "h-supp"), ("plc-architecture-quality", "h-arch")]),
-         *denied_where_shipped(("carries plc-pattern-fit.",)))
-    case("supplementary: a lone supplementary seat on an executor lens is a plain claim, allowed",
-         seats([("sa-design-semantics", "h-supp")]), None)
-    case("supplementary: a lone qualified architect seat is allowed",
-         seats([("plc-pattern-fit", "h-arch")]), None)
-    case("supplementary: a call with no lens key is untouched",
-         seats([("zz-boundary", "h-supp")]), None)
-    case("supplementary: a pin outside the tier still gets the tier_fit line and its tail",
-         seats([("plc-pattern-fit", "h-fan")]),
-         *denied_where_shipped(("Pin outside the tier this call implies", "Pin one of"), ("supplementary review seat",)))
-    real = wpg._dispatch_checks.seat_verdicts
-    wpg._dispatch_checks.seat_verdicts = _raiser("planted seat_verdicts failure")
-    try:
-        case("supplementary: a seat_verdicts failure keeps the per-seat fallback and carries the exception text",
-             seats([("plc-pattern-fit", "h-supp")]), *denied_where_shipped(("planted seat_verdicts failure",)))
-    finally:
-        wpg._dispatch_checks.seat_verdicts = real
     return out
 
 
@@ -1096,41 +908,6 @@ def injection_cases():
         out.append(("an empty model roster fails loudly in the engine",
                     bool((run.get("result") or {}).get("error")) and not run.get("calls"), repr(run)[:300]))
 
-        # A fold's repoRoot is the session's working directory unless the caller wrote one.
-        absent = object()
-
-        def fold_args(fold, cwd, wire="object"):
-            call = agents([("off-fan-1", "fanout")], extra=None if fold is absent else {"fold": fold})
-            if cwd is not None:
-                call["cwd"] = cwd
-            if wire == "string":
-                call["tool_input"]["args"] = json.dumps(call["tool_input"]["args"])
-            upd = wpg.transport_injection(call, "off", SYN) or {}
-            args = upd.get("args")
-            return json.loads(args) if isinstance(args, str) else (args or {})
-
-        subjects = [{"root": ".", "snapshot": "s.json", "files": ["a.md"]}]
-        got = fold_args({"subjects": subjects}, "C:\\Users\\dev\\Repo").get("fold") or {}
-        out.append(("a fold with no repoRoot gets the payload cwd as an absolute forward-slash path",
-                    got.get("repoRoot") == "C:/Users/dev/Repo" and got.get("subjects") == subjects, repr(got)))
-        got = fold_args({"subjects": subjects}, "/home/dev/repo/").get("fold") or {}
-        out.append(("a POSIX cwd with a trailing separator loses the separator",
-                    got.get("repoRoot") == "/home/dev/repo", repr(got)))
-        got = fold_args({"subjects": subjects, "repoRoot": "D:/other/checkout"}, "C:/Users/dev/Repo").get("fold") or {}
-        out.append(("a caller-supplied repoRoot wins over the cwd",
-                    got.get("repoRoot") == "D:/other/checkout", repr(got)))
-        got = fold_args({"subjects": subjects}, "C:/Users/dev/Repo", "string").get("fold") or {}
-        out.append(("JSON-string args get the fold repoRoot too",
-                    got.get("repoRoot") == "C:/Users/dev/Repo", repr(got)))
-        args = fold_args(absent, "C:/Users/dev/Repo")
-        out.append(("a call with no fold gains no fold key", "fold" not in args, repr(sorted(args))))
-        for label, fold in (("null", None), ("a string", "x"), ("an array", [])):
-            args = fold_args(fold, "C:/Users/dev/Repo")
-            out.append(("a %s fold is left as written" % label, args.get("fold") == fold, repr(args.get("fold"))))
-        for label, cwd in (("missing", None), ("relative", "work/repo"), ("holding ..", "C:/a/../b"), ("blank", "  ")):
-            got = fold_args({"subjects": subjects}, cwd).get("fold") or {}
-            out.append(("a %s cwd injects no repoRoot, so the engine keeps its loud flag" % label,
-                        "repoRoot" not in got, repr(got)))
     finally:
         st.HOST_TRANSPORT, wpg.model_registry.role_tiers = saved
     return out
@@ -1540,16 +1317,13 @@ ENGINE_ARGS = {
                            "kind": "scout", "tier": "fanout"}]},
     "dispatch_chains": {"chains": [{"name": "c", "jobs": [{"label": "a", "promptPath": "x", "model": "h-fan",
                                                           "effort": "low", "kind": "scout", "tier": "fanout"}]}]},
-    "review_fanout": {"agents": [{"key": "a", "prompt": "p", "model": "h-fan", "tier": "fanout", "kind": "scout",
-                                  "mustRead": [{"path": "x", "lines": 1}]}],
-                      "checker": {"model": "h-fan", "effort": "low"}},
     "idea_fanout": {"kind": "scout", "contextPrefix": "ctx", "generators": [{"key": "a", "instr": "i", "model": "h-arch", "effort": "low"},
                                                            {"key": "b", "instr": "j", "model": "h-fan", "effort": "low"}],
                     "critic": {"model": "h-fan", "effort": "low"}},
     "worklog_relevance": {"kind": "scout", "scope": "x", "model": "h-fan", "effort": "low"},
     "test_agents_fixtures": {"kind": "scout", "fixtures": [], "checklists": {}},
 }
-TIER_LOGGED = ("dispatch", "dispatch_chains", "review_fanout")
+TIER_LOGGED = ("dispatch", "dispatch_chains")
 
 
 def engine_cases():
@@ -1643,7 +1417,7 @@ def test_the_handoff_jobs_file_is_read_in_the_calls_checkout():
 
 def main():
     fails = []
-    results = (channel_cases() + implied_tier_cases() + supplementary_seat_cases() + injection_cases()
+    results = (channel_cases() + implied_tier_cases() + injection_cases()
                + failure_cases()
                + five_hour_cases() + engine_cases())
     try:

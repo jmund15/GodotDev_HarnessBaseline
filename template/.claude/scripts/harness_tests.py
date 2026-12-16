@@ -73,6 +73,7 @@ from _hook_state import update_json_locked, read_json_salvage, replace_path, HAR
     SETUP_SURFACE_FILES as SURFACES, CODE_EXT as _CODE_EXT, \
     is_harness_code as _is_code  # noqa: E402
 import _file_lock  # noqa: E402
+import _checkout_root  # noqa: E402
 import _git_run  # noqa: E402
 import _import_closure  # noqa: E402
 import _push_range  # noqa: E402
@@ -1554,7 +1555,8 @@ class _PassCache(_evidence.Reach):
         roots = {self._real(self.root), os.path.normcase(os.path.abspath(self.root))}
         dirs, outer = [self._real(self.root)], []
         try:
-            listed = _git(self.root, ["rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir"])
+            listed = _checkout_root.repo_fact(self.root, "pass_cache_dirs", lambda: _git(
+                self.root, ["rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir"]))
         except (RuntimeError, OSError):
             listed = ""
         lines = [x.strip() for x in listed.splitlines() if x.strip()]

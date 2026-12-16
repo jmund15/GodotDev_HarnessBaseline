@@ -13,6 +13,8 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import _hook_call  # noqa: E402
 HOOK = os.path.join(HERE, "..", "hooks", "harness_shell_write_guard.py")
 DISPATCH = os.path.join(HERE, "..", "hooks", "pre_bash_dispatch.py")
 # An absolute path the host reads as one: a `C:/` path is relative on POSIX, so there it would name a folder of the
@@ -23,15 +25,21 @@ ELSEWHERE = "C:/elsewhere" if os.name == "nt" else "/elsewhere"
 ALLOW, DENY, CRASH = "allow", "deny", "crash"
 
 
-def run(command, tool="Bash", cwd=REPO, hook=HOOK):
+def run(command, tool="Bash", cwd=REPO, hook=HOOK, spawned=False):
+    """The guard's verdict on one command, from its `main()` in this process (`_hook_call.call`); `spawned` runs it as the
+    client does, as its own interpreter, for the cases whose subject is the process."""
     payload = {"session_id": "hswg0001", "tool_name": tool, "cwd": cwd,
                "tool_input": {"command": command}, "hook_event_name": "PreToolUse"}
     # The guard reads `$env:TEMP` from its environment, as the shell would; Windows always sets it, a bare POSIX host
     # may not.
     env = dict(os.environ, CLAUDE_PROJECT_DIR=REPO)
     env.setdefault("TEMP", tempfile.gettempdir())
-    r = subprocess.run([sys.executable, hook], input=json.dumps(payload),
-                       capture_output=True, text=True, timeout=60, env=env)
+    if spawned:
+        r = subprocess.run([sys.executable, hook], input=json.dumps(payload),
+                           capture_output=True, text=True, timeout=60, env=env)
+    else:
+        code, out, err, _ = _hook_call.call(hook, payload, env=env)
+        r = subprocess.CompletedProcess([hook], code, out, err)
     if r.returncode not in (0, 2) or "Traceback" in r.stderr:
         return CRASH, r.stderr
     out = (r.stdout or "").strip()
@@ -324,6 +332,10 @@ CASES = VARIABLE_CASES + SCRIPT_CASES + FIXTURE_CASES + POSITION_CASES + [
      "Path('.claude/skills/x/SKILL.md').write_text('y')\n"
      "EOF\n"
      "python3 .claude/scratch/edit.py", "Bash", DENY),
+    # The coverage limit: a script already on disk that takes the harness root as an argument computes its target at run
+    # time, so the command text decides nothing; `harness_shell_write_check` observes the change after the call.
+    ("script on disk taking the harness root as an argument is the coverage limit",
+     "cd %s/.claude && git status --short | head; python3 scratch/drive/fanout/edit_docs.py ." % REPO, "Bash", ALLOW),
 ]
 
 
@@ -344,7 +356,12 @@ def main():
     if got != DENY:
         failures.append("dispatcher: want deny got %s %s" % (got, reason[:300]))
 
-    total = len(CASES) + 1
+    # Spawned: the registered command runs as its own interpreter, imports, and denies with the same channel.
+    got, reason = run('echo x > "$PWD/%s"' % RULE, spawned=True)
+    if got != DENY:
+        failures.append("spawned guard: want deny got %s %s" % (got, reason[:300]))
+
+    total = len(CASES) + 2
     for line in failures:
         print("FAIL " + line)
     print("%d/%d passed" % (total - len(failures), total))

@@ -382,6 +382,11 @@ def process(input_data):
     if not skill_in_context(session_id, "instruction_quality", agent_id,
                             transcript_path=input_data.get("transcript_path"), root=root):
         return {"deny": deny_text(file_path, session_id, agent_id)}
+    try:  # before the write: a shell call's post check excuses a file another session's gate just passed
+        import harness_shell_write_check
+        harness_shell_write_check.note_gated_edit(file_path)
+    except Exception:  # noqa: BLE001 - the record only narrows an advisory; the gate's verdict stands without it
+        pass
     general = (build_reminder(file_path, session_id, agent_id)
                if fire_once_since_compaction(session_id, STATE_KEY + _agent_suffix(agent_id)) else "")
     note = _note_once(session_id, note_key, HOOK_TEXT_CAP - len(general) - 1, agent_id)

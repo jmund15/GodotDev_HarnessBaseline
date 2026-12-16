@@ -90,7 +90,6 @@ async function checkEngineMatrix(file, e, check) {
     none.calls.length === 0 && /kind/.test(errOf(none)), errOf(none) || JSON.stringify(none.calls.map((c) => c.label)))
 
   for (const [kind, want] of [['reviewer', 'lane-review'], ['author', 'lane-author']]) {
-    if (kind === 'author' && file === 'review_fanout.js') continue
     const r = await run(file, e.build(kind))
     const payload = toolProfilesLine(r.logs)
     check(name + ': a ' + kind + ' runs as ' + want,

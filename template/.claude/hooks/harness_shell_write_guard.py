@@ -36,7 +36,9 @@ Forms:
 - a script the call writes and runs, and code it pipes or redirects into an interpreter (`_shell_writes`).
 Reads, mentions in quoted data, git operations with no redirect into a governed file and project tools that write their own state pass.
 Coverage limit: a path interpreter code computes at run time (joined from parts, read from a file) is not decidable
-from the command text; the commit advisory in `git_guardrails.py` stays the backstop for it.
+from the command text, so this guard never decides it. `harness_shell_write_check.py` is its backstop: it observes which
+governed files the call changed and advises after the call while `instruction_quality` is not in context. A new command
+shape is never added here for that case.
 
 Class: process guard, blocking from its first commit at the owner's request (the commit quotes it).
 Fail posture: a fault here reaches `pre_bash_dispatch`, which reports the lost check and lets the call run.

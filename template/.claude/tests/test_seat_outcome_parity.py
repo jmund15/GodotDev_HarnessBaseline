@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Parity proof for the seat outcome rule kept in two copies: `seatMandates` in workflows/review_fanout.js
-(engine runs) and `review_result.seat_outcome` (the reducer, shared by every Python ingress). Each `ROWS` row
-hands its per-key token to both, and the per-mandate outcomes must match. `ROUTE_ROWS` feeds each seat return,
-the capability-partial one and its negative controls, and the must-read coverage cases, through the engine's
-`perAgent` and through `review_result.ingest` plus `review_ledger._sidecar_seats`, so each route's
-capability-partial fact and must-read verdict are computed from the same return rather than handed in, and both
-routes must keep the same number of findings. `four_ingress_rows` records one seat through each of the four
-source flags and requires one coverage decision from all four.
+"""Proof for the seat outcome rule, whose one home is `review_result.seat_outcome` (the reducer every ingress
+shares). Each `ROWS` row hands its per-key token to the reducer and its per-mandate outcomes must equal `EXPECTED`
+(the outcomes the retired `review_fanout.js` engine's twin rule gave the same rows, held to this reducer by this
+proof's former engine comparison). `ROUTE_ROWS` feeds each seat return, the capability-partial one and its negative
+controls, and the must-read coverage cases, through `review_result.ingest` plus `review_ledger._sidecar_seats`, so
+the capability-partial fact and must-read verdict are computed from the return rather than handed in.
+`ingress_rows` records one seat through each of the three source flags that read a seat (`--seats-file`,
+`--run`, `--sidecar-result`) and requires one coverage decision from all three.
 
     python3 .claude/tests/test_seat_outcome_parity.py
 """
@@ -21,94 +21,55 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.join(HERE, "..", "tools")
-FANOUT = os.path.join(HERE, "..", "workflows", "review_fanout.js")
 LEDGER = os.path.join(TOOLS, "review_ledger.py")
-ENGINE_RUN = os.path.join(HERE, "_engine_run.js")
 sys.path.insert(0, TOOLS)
 import review_ledger  # noqa: E402
 import review_result  # noqa: E402
 
-# name, status, keys, tokens (the per-key token the seat carries), stoppedAt, valid finding count,
-# map (the typed checked.mandates handed to the engine, or None for a missing map), capabilityPartial (the route's fact)
+# name, status, keys, tokens (the per-key token the seat carries), stoppedAt, capabilityPartial (the route's fact)
 ROWS = [
-    ("clean one-key", "ok", ["a"], {"a": "clean"}, "exhausted-leads", 0, {"a": "clean"}, False),
-    ("findings one-key", "ok", ["a"], {"a": "findings"}, "exhausted-leads", 2, {"a": "findings"}, False),
-    ("mixed across mandates", "ok", ["a", "b", "c"], {"a": "findings", "b": "clean", "c": "not-reached"},
-     "exhausted-leads", 1, {"a": "findings", "b": "clean", "c": "not-reached"}, False),
-    ("partial covers nothing", "partial", ["a", "b"], {"a": "clean", "b": "findings"}, "budget", 1,
-     {"a": "clean", "b": "findings"}, False),
-    ("partial keeps a not-reached token", "partial", ["a", "b"], {"a": "clean", "b": "not-reached"}, "budget", 0,
-     {"a": "clean", "b": "not-reached"}, False),
-    ("not-reached token stopped blocked", "ok", ["a", "b"], {"a": "clean", "b": "not-reached"}, "blocked", 0,
-     {"a": "clean", "b": "not-reached"}, False),
-    ("uncovered seat reaches nothing", "uncovered", ["a", "b"], {"a": "clean", "b": "findings"}, "exhausted-leads",
-     1, {"a": "clean", "b": "findings"}, False),
-    ("uncovered seat stopped blocked", "uncovered", ["a"], {"a": "clean"}, "blocked", 0, {"a": "clean"}, False),
-    ("failed seat fails every mandate", "failed", ["a", "b"], {"a": "clean", "b": "findings"}, None, 0,
-     {"a": "clean", "b": "findings"}, False),
-    ("partial seat with a missing map", "partial", ["a"], {"a": "clean"}, "budget", 0, None, False),
-    ("missing map, one key, findings", "ok", ["a"], {"a": "findings"}, "exhausted-leads", 3, None, False),
-    ("missing map, one key, clean", "ok", ["a"], {"a": "clean"}, "exhausted-leads", 0, None, False),
-    ("missing map, several keys reach nothing", "ok", ["a", "b"], {"a": "not-reached", "b": "not-reached"},
-     "exhausted-leads", 0, None, False),
-    ("missing map, several keys stopped blocked", "ok", ["a", "b"], {"a": "not-reached", "b": "not-reached"},
-     "blocked", 0, None, False),
-    ("failed seat with a missing map", "failed", ["a"], {"a": "clean"}, None, 0, None, False),
-    ("uncovered seat with a missing map", "uncovered", ["a", "b"], {"a": "not-reached", "b": "not-reached"},
-     "blocked", 0, None, False),
+    ("clean one-key", "ok", ["a"], {"a": "clean"}, "exhausted-leads", False),
+    ("findings one-key", "ok", ["a"], {"a": "findings"}, "exhausted-leads", False),
+    ("mixed across mandates", "ok", ["a", "b", "c"],
+     {"a": "findings", "b": "clean", "c": "not-reached"}, "exhausted-leads", False),
+    ("partial covers nothing", "partial", ["a", "b"], {"a": "clean", "b": "findings"}, "budget", False),
+    ("partial keeps a not-reached token", "partial", ["a", "b"], {"a": "clean", "b": "not-reached"}, "budget", False),
+    ("not-reached token stopped blocked", "ok", ["a", "b"], {"a": "clean", "b": "not-reached"}, "blocked", False),
+    ("uncovered seat reaches nothing", "uncovered", ["a", "b"],
+     {"a": "clean", "b": "findings"}, "exhausted-leads", False),
+    ("uncovered seat stopped blocked", "uncovered", ["a"], {"a": "clean"}, "blocked", False),
+    ("failed seat fails every mandate", "failed", ["a", "b"], {"a": "clean", "b": "findings"}, None, False),
+    ("partial one-key seat covers nothing", "partial", ["a"], {"a": "clean"}, "budget", False),
+    ("uncovered seat, every key not-reached, stopped blocked", "uncovered", ["a", "b"],
+     {"a": "not-reached", "b": "not-reached"}, "blocked", False),
     ("capability-partial seat keeps its map tokens", "partial", ["a", "b", "c"],
-     {"a": "clean", "b": "findings", "c": "not-reached"}, "exhausted-leads", 1,
-     {"a": "clean", "b": "findings", "c": "not-reached"}, True),
-    ("capability-partial one-key seat keeps its token", "partial", ["a"], {"a": "clean"}, "exhausted-leads", 0,
-     {"a": "clean"}, True),
-    ("rejected partial covers nothing", "partial", ["a", "b"], {"a": "clean", "b": "findings"}, "exhausted-leads", 1,
-     {"a": "clean", "b": "findings"}, False),
+     {"a": "clean", "b": "findings", "c": "not-reached"}, "exhausted-leads", True),
+    ("capability-partial one-key seat keeps its token", "partial", ["a"], {"a": "clean"}, "exhausted-leads", True),
+    ("rejected partial covers nothing", "partial", ["a", "b"],
+     {"a": "clean", "b": "findings"}, "exhausted-leads", False),
 ]
 
-JS = r"""
-const fs = require('fs')
-const src = fs.readFileSync(process.argv[1], 'utf8')
-const grab = (start, end) => { const i = src.indexOf(start); const j = src.indexOf(end, i); if (i < 0 || j < 0) throw new Error('anchor missing: ' + start); return src.slice(i, j) }
-const code = [
-  grab('const isRecord =', '\n'),
-  grab('const isMandateMap', 'const isLocation'),
-  grab('const mandateKeysOf', '// No pin is filled'),
-  grab('const seatMandates', '\nconst sources = []'),
-].join('\n')
-const rows = JSON.parse(fs.readFileSync(0, 'utf8'))
-const run = new Function('LENS_MANDATES', 'rows', code + '\nreturn rows.map(r => seatMandates(r.lens, r.status, r.valid, r.checked, r.map, r.capabilityPartial))')
-const lensMandates = {}
-rows.forEach(r => { lensMandates[r.lens] = r.keys })
-console.log(JSON.stringify(run(lensMandates, rows)))
-"""
-
-
-def js_outcomes():
-    payload = [{"lens": "lens%d" % i, "status": status, "keys": keys, "valid": valid, "map": mapping,
-                "checked": {"stoppedAt": stopped} if stopped else None, "capabilityPartial": partial}
-               for i, (_, status, keys, _tokens, stopped, valid, mapping, partial) in enumerate(ROWS)]
-    done = subprocess.run(["node", "-e", JS, FANOUT], input=json.dumps(payload), capture_output=True, text=True)
-    if done.returncode != 0:
-        raise SystemExit("node failed: " + done.stderr.strip())
-    return json.loads(done.stdout)
+EXPECTED = [
+    {"a": "clean"},
+    {"a": "findings"},
+    {"a": "findings", "b": "clean", "c": "not-reached"},
+    {"a": "incomplete", "b": "incomplete"},
+    {"a": "incomplete", "b": "not-reached"},
+    {"a": "clean", "b": "blocked"},
+    {"a": "not-reached", "b": "not-reached"},
+    {"a": "blocked"},
+    {"a": "failed", "b": "failed"},
+    {"a": "incomplete"},
+    {"a": "blocked", "b": "blocked"},
+    {"a": "clean", "b": "findings", "c": "not-reached"},
+    {"a": "clean"},
+    {"a": "incomplete", "b": "incomplete"},
+]
 
 
 def py_outcomes():
     return [{key: review_result.seat_outcome(status, tokens[key], stopped, partial) for key in keys}
-            for _, status, keys, tokens, stopped, _valid, _map, partial in ROWS]
-
-
-def engine_return(reply, seat, keys, must_read):
-    """`review_fanout.js`'s full return for one seat `seat` holding `keys` and `must_read`, whose agent returns `reply`."""
-    agent = {"key": seat, "prompt": "Review fixture.", "model": "fixture-model", "effort": "medium",
-             "kind": "reviewer", "mustRead": must_read}
-    args = {"agents": [agent], "consolidate": False, "resultMode": "full", "__lensMandates": {seat: keys},
-            "checker": {"model": "fixture-model", "effort": "medium"}}
-    done = subprocess.run(["node", ENGINE_RUN], capture_output=True, text=True,
-                          input=json.dumps({"script": FANOUT, "args": args, "reply": reply}))
-    if done.returncode != 0:
-        raise SystemExit("node failed: " + done.stderr.strip())
-    return json.loads(done.stdout)
+            for _, status, keys, tokens, stopped, partial in ROWS]
 
 
 # One seat return: a valid map with a `not-reached` key, one legal `capability` gap, zero findings.
@@ -145,7 +106,7 @@ MAP = {"a": "clean", "b": "findings"}
 REPLAY = "plc-doctrine-consistency"
 # name, seat return, its keys, the outcomes both routes must give, and the seat's must-read list when the row is
 # about one; otherwise the list is src/a.cs, which every return reads whole, plus each item a typed gap names. Rows 2
-# to 6 are the negative controls of review_fanout_lossless_test.js.
+# to 6 are negative controls.
 MUST = [A_CS, {"path": "src/scene.tscn", "lines": 12}]
 IMPACT = [{"path": "src/Core/ImpactPhysics.cs", "lines": 900}]
 ROUTE_ROWS = [
@@ -199,20 +160,17 @@ def default_must_read(reply):
 
 
 def route_outcomes(reply, keys, must_read):
-    """((engine perAgent mandates, kept findings), (sidecar mandates, kept findings)) for one seat return fed
-    through each route."""
-    engine = engine_return(reply, "seat", keys, must_read)
+    """(sidecar mandates, kept findings) for one seat return fed through the sidecar ingest."""
     review_result = review_ledger._import("review_result")
     prepared = review_result.ingest([{"label": "seat", "mandates": keys, "payload": {"structured_output": reply},
                                       "record": {"exitCode": 0, "schemaValid": True, "engagement": "proven"},
                                       "mustRead": must_read}])
     sidecar = review_ledger._sidecar_seats(prepared, {key: {} for key in keys})[0]["mandates"]
-    return (engine["perAgent"][0]["mandates"], len(engine["sources"])), (sidecar, len(prepared["sources"]))
+    return sidecar, len(prepared["sources"])
 
 
-# A merged catalog seat: the sidecar route names its lens keys and the engine its catalog keys, while the seat's
-# map keys catalog keys. Each catalog key keeps its own token on both routes; a lens never lends one key's
-# `not-reached` to its siblings.
+# A merged catalog seat: the seat names its lens keys while its map keys catalog keys. Each catalog key keeps its
+# own token; a lens never lends one key's `not-reached` to its siblings.
 LENSES = ["sa-design-semantics", "sa-intuitiveness-testability"]
 # The catalog keys come from the lens registry, so a lens that gains or loses a key changes the map, not the proof.
 _CATALOG_KEYS = __import__("lens").seat_mandates("+".join(LENSES))
@@ -221,13 +179,12 @@ LENS_MAP = {key: ("clean", "findings", "not-reached")[index % 3] for index, key 
 
 def lens_route_outcomes():
     reply = _seat_return([_finding("seat")], LENS_MAP, gaps=())
-    engine = engine_return(reply, "seat", list(LENS_MAP), [A_CS])
     review_result = review_ledger._import("review_result")
     prepared = review_result.ingest([{"label": "seat", "mandates": LENSES, "payload": {"structured_output": reply},
                                       "record": {"exitCode": 0, "schemaValid": True, "engagement": "proven"},
                                       "mustRead": [A_CS]}])
     sidecar = review_ledger._sidecar_seats(prepared, {key: {} for key in LENS_MAP})[0]["mandates"]
-    return engine["perAgent"][0]["mandates"], sidecar
+    return sidecar
 
 
 def _git(root, *args):
@@ -245,11 +202,11 @@ def _record(root, env, *argv):
 DECISION = ("mandate", "outcome", "files", "findings", "seatMandates", "reviewer")
 
 
-def four_ingress_rows():
+def ingress_rows():
     """One seat's evidence recorded through each source flag -> {form: the row's coverage decision}.
 
-    `--seats-file` reads a live journal, `--run` the completed session tree, `--result` a saved engine return and
-    `--sidecar-result` a prepared review.json. Each records one panel row; every row must carry the same decision."""
+    `--seats-file` reads a live journal, `--run` the completed session tree and `--sidecar-result` a prepared
+    review.json. Each records one panel row; every row must carry the same decision."""
     mandate, subject = "plc-pattern-fit", "doc:plan.md"
     tmp = Path(tempfile.mkdtemp())
     try:
@@ -286,19 +243,9 @@ def four_ingress_rows():
                                           "record": {"exitCode": 0, "schemaValid": True, "engagement": "proven"}}])
         prepared["findings"] = [source["finding"] for source in prepared["sources"]]
         (root / "review.json").write_text(json.dumps(prepared), encoding="utf-8")
-        agent = {"key": mandate, "prompt": "Review fixture.", "model": "fixture-model", "effort": "high",
-                 "kind": "reviewer", "mustRead": must_read}
-        args = {"agents": [agent], "consolidate": False, "resultMode": "full", "__lensMandates": {mandate: [mandate]},
-                "checker": {"model": "fixture-model", "effort": "medium"}}
-        done = subprocess.run(["node", ENGINE_RUN], capture_output=True, text=True,
-                              input=json.dumps({"script": FANOUT, "args": args, "reply": payload}))
-        if done.returncode != 0:
-            raise SystemExit("node failed: " + done.stderr.strip())
-        (root / "result.json").write_text(done.stdout, encoding="utf-8")
         forms = {
             "seats-file": ["--workflow-dir", str(directory), "--seats-file", str(root / "seats.json")],
             "run": ["--run", "wf_one"],
-            "result": ["--result", str(root / "result.json")],
             "sidecar-result": ["--sidecar-result", str(root / "review.json")],
         }
         rows = {}
@@ -316,30 +263,33 @@ def four_ingress_rows():
 
 
 def main():
-    js, py = js_outcomes(), py_outcomes()
     bad = 0
-    for row, got_js, got_py in zip(ROWS, js, py):
-        ok = got_js == got_py
+    got_all = py_outcomes()
+    if not len(ROWS) == len(EXPECTED) == len(got_all):
+        print("FAIL rows: %d ROWS, %d EXPECTED, %d reduced; a dropped row would pass the zip" % (len(ROWS), len(EXPECTED), len(got_all)))
+        return 1
+    for row, expected, got in zip(ROWS, EXPECTED, got_all):
+        ok = got == expected
         bad += not ok
-        print("%-4s %s" % ("ok" if ok else "FAIL", row[0]) + ("" if ok else "\n       js=%s py=%s" % (got_js, got_py)))
+        print("%-4s %s" % ("ok" if ok else "FAIL", row[0]) + ("" if ok else "\n       got=%s expected=%s" % (got, expected)))
     print("\n%d/%d rows agree" % (len(ROWS) - bad, len(ROWS)))
     for name, reply, keys, expected, *must_read in ROUTE_ROWS:
-        engine, sidecar = route_outcomes(reply, keys, must_read[0] if must_read else default_must_read(reply))
-        ok = engine[0] == sidecar[0] == expected and engine[1] == sidecar[1]
+        sidecar = route_outcomes(reply, keys, must_read[0] if must_read else default_must_read(reply))
+        ok = sidecar[0] == expected
         bad += not ok
-        print("%-4s both routes: %s" % ("ok" if ok else "FAIL", name)
-              + ("" if ok else "\n       engine=%s sidecar=%s expected=%s" % (engine, sidecar, expected)))
-    engine, sidecar = lens_route_outcomes()
-    ok = engine == sidecar == LENS_MAP
+        print("%-4s seat return: %s" % ("ok" if ok else "FAIL", name)
+              + ("" if ok else "\n       sidecar=%s expected=%s" % (sidecar, expected)))
+    sidecar = lens_route_outcomes()
+    ok = sidecar == LENS_MAP
     bad += not ok
-    print("%-4s both routes: a lens-keyed seat keeps each catalog key's token" % ("ok" if ok else "FAIL")
-          + ("" if ok else "\n       engine=%s sidecar=%s expected=%s" % (engine, sidecar, LENS_MAP)))
-    rows = four_ingress_rows()
+    print("%-4s a lens-keyed seat keeps each catalog key's token" % ("ok" if ok else "FAIL")
+          + ("" if ok else "\n       sidecar=%s expected=%s" % (sidecar, LENS_MAP)))
+    rows = ingress_rows()
     first = next(iter(rows.values()))
     for name, row in rows.items():
         ok = row == first
         bad += not ok
-        print("%-4s four ingress forms: %s" % ("ok" if ok else "FAIL", name)
+        print("%-4s ingress forms: %s" % ("ok" if ok else "FAIL", name)
               + ("" if ok else "\n       %s != %s" % (row, first)))
     return 1 if bad else 0
 

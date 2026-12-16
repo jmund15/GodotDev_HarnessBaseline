@@ -10,10 +10,7 @@ This module runs the members in-process, like `pre_bash_dispatch.py` and `pre_re
 collects every deny instead of stopping at the first.
 
 Members, in order (each keeps its own `main()` and CLI contract, so its own proof stays standalone):
-  0. expand_args_file           `args: {argsFile: <path>}` expands from a repo-relative JSON file under the
-                               session's own `.claude/scratch/`, so every later member reads the real args. A
-                               Workflow script has no filesystem, so the hook, not the engine, reads it.
-  0b. fill_efforts             fills each job's effort in `args.jobs` and every `args.chains[].jobs` from its reading and
+  0. fill_efforts              fills each job's effort in `args.jobs` and every `args.chains[].jobs` from its reading and
                                the ladder cell, the same fill the fan-out runs; its lines return as additionalContext.
   1. subagent_dispatch_guard   a delegate or sidecar child may not dispatch. A deny here ends the chain: the
                                orchestrator's preconditions below are not the delegate's to meet.
@@ -66,8 +63,6 @@ _FAIL_CLOSED_ON_WORKFLOW = {
                                "to run without",
 }
 _DECISION_RANK = {"deny": 3, "ask": 2, "allow": 1}
-_ARGS_FILE_NEXT = ("write the run's args with `python3 .claude/tools/lens_briefs.py prepare --spec <spec.json> "
-                   "--out <run dir>`, then pass only `{argsFile: \"<run dir>/args.json\"}`")
 
 
 def _session_root(payload):
@@ -81,84 +76,6 @@ def _session_root(payload):
         return Path(cwd).resolve()
     env = os.environ.get("CLAUDE_PROJECT_DIR")
     return Path(env).resolve() if env else Path(__file__).resolve().parents[2]
-
-
-def _args_deny(reason):
-    return {"permissionDecision": "deny", "permissionDecisionReason": reason}
-
-
-def expand_args_file(payload, root=None):
-    """Expand `tool_input.args = {argsFile: <path>}` to the file's JSON object, or deny.
-
-    Returns None when the call does not use the member, so a call without `argsFile` is untouched. The path
-    is repository-relative under the session's own `.claude/scratch/`; containment is decided after
-    `realpath` and `normcase`, so a junction or symlink that resolves outside scratch denies and a
-    case-different spelling of a real scratch file passes."""
-    if payload.get("tool_name") != "Workflow":
-        return None
-    tool_input = payload.get("tool_input") or {}
-    args = tool_input.get("args")
-    if isinstance(args, str):
-        try:
-            args = json.loads(args)
-        except ValueError:
-            return None
-    if not isinstance(args, dict) or "argsFile" not in args:
-        return None
-    given = args.get("argsFile")
-    if set(args) != {"argsFile"}:
-        return _args_deny(f"`args` carries argsFile beside other keys ({', '.join(sorted(set(args) - {'argsFile'}))}); "
-                          f"pass argsFile alone. {_ARGS_FILE_NEXT}")
-    if not isinstance(given, str) or not given.strip():
-        return _args_deny(f"argsFile must be a non-empty repository-relative path. {_ARGS_FILE_NEXT}")
-    if "\\" in given:
-        return _args_deny(f"argsFile {given!r} uses backslashes; write it repository-relative with forward "
-                          f"slashes. {_ARGS_FILE_NEXT}")
-    if Path(given).is_absolute() or (len(given) > 1 and given[1] == ":"):
-        return _args_deny(f"argsFile {given!r} is absolute; it must be relative to the session root. {_ARGS_FILE_NEXT}")
-    base = Path(root).resolve() if root else _session_root(payload)
-    scratch = (base / ".claude" / "scratch").resolve()
-    target = (base / given).resolve()
-    inside = os.path.normcase(str(target)).startswith(os.path.normcase(str(scratch)) + os.sep)
-    if not inside:
-        return _args_deny(f"argsFile {given!r} resolves to {target.as_posix()}, outside the session's own "
-                          f"{scratch.as_posix()}; an args file lives under this checkout's .claude/scratch/. "
-                          f"{_ARGS_FILE_NEXT}")
-    try:
-        text = target.read_text(encoding="utf-8")
-    except (OSError, UnicodeError) as exc:
-        return _args_deny(f"argsFile {given!r} is unreadable: {exc}. {_ARGS_FILE_NEXT}")
-    try:
-        expanded = json.loads(text)
-    except ValueError as exc:
-        return _args_deny(f"argsFile {given!r} holds invalid JSON: {exc}. {_ARGS_FILE_NEXT}")
-    if not isinstance(expanded, dict):
-        return _args_deny(f"argsFile {given!r} holds a {type(expanded).__name__}, not a JSON object. "
-                          f"{_ARGS_FILE_NEXT}")
-    # `__argsFile` keeps the path the args came from, so a launch reader after the expansion still names the file
-    return {"updatedInput": {"args": dict(expanded, __argsFile=given)}}
-
-
-class _ExpandArgsFile:
-    """The first member: expand `argsFile` before every later member reads `args`."""
-
-    __name__ = "expand_args_file"
-    __file__ = "pre_workflow_dispatch.py"
-
-    def main(self):
-        try:
-            payload = json.loads(sys.stdin.read() or "{}")
-        except ValueError:
-            return 0
-        if not isinstance(payload, dict):
-            return 0
-        result = expand_args_file(payload)
-        if result:
-            sys.stdout.write(json.dumps({"hookSpecificOutput": dict(result, hookEventName="PreToolUse")}))
-        return 0
-
-
-EXPAND_ARGS_MEMBER = _ExpandArgsFile()
 
 
 def fill_efforts(payload):
@@ -254,7 +171,6 @@ workflow_provider_guard = _load("workflow_provider_guard")
 reach_observer = _load("reach_observer")
 
 HOOKS = (
-    (EXPAND_ARGS_MEMBER, ()),
     (FILL_EFFORTS_MEMBER, ()),
     (subagent_dispatch_guard, ()),
     (workflow_script_lf_guard, ()),
@@ -309,6 +225,10 @@ def _jobs_file(payload):
     tool_input = payload.get("tool_input") or {}
     try:
         import _dispatch_pins
+        if "argsFile" in _dispatch_pins._call_args(tool_input):
+            return ("args.argsFile is retired: no engine reads it. Write a spec and run `python3 .claude/tools/"
+                    "lens_briefs.py prepare --spec <spec> --out <dir>`, then issue the Workflow calls it prints; a "
+                    "dispatch.js call carries its jobs inline or in `args.jobsFile`."), None
         root = str(_session_root(payload))
         reason = _dispatch_pins.jobs_file_refusal(tool_input, root)
         expanded = None if reason else _dispatch_pins.expanded_args(tool_input, root)

@@ -12,7 +12,8 @@ holes; this module is the single home, so a fix lands in every guard at once.
     commit_source(rest, cwd, env)       -> "index" | "worktree" | None  where the published content is read; None when `-i` mixes sources
     commit_message(rest, cwd)           -> str | None  the message a commit carries, None when unknowable
     common_dir(path, env)               -> str | None  the repo's git common dir
-    memoized()                          context: run_git answers a repeated read-only query once
+    memoized()                          context: run_git answers a repeated read-only query once, and the
+                                        location facts (`rev-parse` top level, git dir, common dir) of a folder from one read
     fresh()                             context: a new memo even inside one, after the caller changed the repo
     invalidate()                        drop every memo answer; the caller changed the repository they read
     in_project(cwd, project_root, env)  -> bool  the commit targets this project's repo (worktrees included)
@@ -553,11 +554,41 @@ def _subcommand(args):
     return args[at] if at < len(args) else None
 
 
+# The flags of a `rev-parse` that print where a repository lives. They hold for a folder as long as the repository does,
+# so inside a memo block one read answers every request made of them, whichever of the flags it names.
+_LOCATION_FLAGS = ("--show-toplevel", "--git-dir", "--git-common-dir")
+
+
+def _location_flags(args):
+    """The flags of `rev-parse <flags>` when it asks only for distinct location facts, else None."""
+    flags = list(args[1:])
+    if args[:1] == ["rev-parse"] and flags and set(flags) <= set(_LOCATION_FLAGS) and len(set(flags)) == len(flags):
+        return flags
+    return None
+
+
+def _location_answer(flags, cwd, env):
+    """git's stdout for `rev-parse <flags>` at `cwd` from the memo's one read of all three location facts, or None
+    when that read failed or `cwd` has no work tree (a `.git` folder, a bare repository): the caller then asks git for
+    `flags` alone, as it always did. The failed read is remembered, so a folder is never asked twice."""
+    key = (_generation, "location", os.path.normcase(os.path.realpath(cwd or ".")), tuple(sorted((env or {}).items())))
+    if key not in _memo:
+        out = soft_text(["rev-parse", *_LOCATION_FLAGS], cwd=cwd, env=env)
+        lines = out.splitlines() if out is not None else []
+        _memo[key] = dict(zip(_LOCATION_FLAGS, lines)) if len(lines) == len(_LOCATION_FLAGS) else None
+    found = _memo[key]
+    return None if found is None else "".join(found[flag] + "\n" for flag in flags)
+
+
 def run_git(args, cwd, env=None):
     """git stdout, or None on any failure (non-zero exit, missing binary, timeout). `env` is the
     invocation's `git_env`."""
     key = None
     if _memo is not None and _subcommand(args) in _READ_ONLY:
+        flags = _location_flags(args)
+        located = _location_answer(flags, cwd, env) if flags else None
+        if located is not None:
+            return located
         key = (_generation, tuple(args), os.path.normcase(os.path.realpath(cwd or ".")),
                tuple(sorted((env or {}).items())))
         if key in _memo:

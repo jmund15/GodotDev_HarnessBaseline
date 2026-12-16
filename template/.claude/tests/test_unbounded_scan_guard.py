@@ -31,9 +31,17 @@ BLIND = 'find . -name "*.md"'                       # both axes (recursive grep 
 BOUNDED = 'rg -n "SpawnImpact" Jmodot/ | head -20'  # neither
 
 
-def run(hook, payload, env):
-    r = subprocess.run([sys.executable, hook], input=json.dumps(payload),
-                       capture_output=True, text=True, timeout=60, env=env)
+def _exec(hook, payload, env, spawned=False):
+    """The hook on one payload: its `main()` in this process (`_hook_call.call`), or as its own interpreter when `spawned`."""
+    if spawned:
+        return subprocess.run([sys.executable, hook], input=json.dumps(payload),
+                              capture_output=True, text=True, timeout=60, env=env)
+    code, out, err, _ = _hook_call.call(hook, payload, env=env)
+    return subprocess.CompletedProcess([hook], code, out, err)
+
+
+def run(hook, payload, env, spawned=False):
+    r = _exec(hook, payload, env, spawned)
     if r.returncode not in (0, 2) or 'Traceback' in (r.stderr or ''):
         raise RuntimeError('hook crashed: ' + (r.stderr or ''))
     out = (r.stdout or "").strip()
@@ -53,9 +61,7 @@ def scan(command, env, session=SID, cwd="C:/repo"):
 def verdict(command, env, cwd, home=None):
     """(updatedInput command, additionalContext, permissionDecision) the hook emits for a Bash call."""
     child_env = dict(env, HOME=home, USERPROFILE=home) if home else env
-    r = subprocess.run([sys.executable, HOOK], input=json.dumps(
-        {"tool_name": "Bash", "session_id": "usgrg", "cwd": cwd, "tool_input": {"command": command}}),
-        capture_output=True, text=True, timeout=60, env=child_env)
+    r = _exec(HOOK, {"tool_name": "Bash", "session_id": "usgrg", "cwd": cwd, "tool_input": {"command": command}}, child_env)
     if r.returncode not in (0, 2) or "Traceback" in (r.stderr or ""):
         raise RuntimeError("hook crashed: " + (r.stderr or ""))
     out = json.loads(r.stdout).get("hookSpecificOutput") if r.stdout.strip() else {}
@@ -85,9 +91,7 @@ def run_rg(*args, cwd=None):
 def reason(command, env, cwd, home=None):
     """The permissionDecisionReason the hook emits for a Bash call, or ''."""
     child_env = dict(env, HOME=home, USERPROFILE=home) if home else env
-    r = subprocess.run([sys.executable, HOOK], input=json.dumps(
-        {"tool_name": "Bash", "session_id": "usgrg", "cwd": cwd, "tool_input": {"command": command}}),
-        capture_output=True, text=True, timeout=60, env=child_env)
+    r = _exec(HOOK, {"tool_name": "Bash", "session_id": "usgrg", "cwd": cwd, "tool_input": {"command": command}}, child_env)
     if r.returncode not in (0, 2) or "Traceback" in (r.stderr or ""):
         raise RuntimeError("hook crashed: " + (r.stderr or ""))
     out = json.loads(r.stdout).get("hookSpecificOutput") if r.stdout.strip() else {}
@@ -323,6 +327,9 @@ def main():
     cases.append(("a respelled find still warns on the scope axis",
                   "GITIGNORE-BLIND SCAN" in scan('f""ind . -name "*.md"', env, session=SID + "-respelled")))
 
+    cases.append(("spawned as its own interpreter, the hook imports and advises on an unbounded rg",
+                  UNB in run(HOOK, {"tool_name": "Bash", "session_id": SID + "-spawned", "cwd": "C:/repo",
+                                    "tool_input": {"command": UNBOUNDED}}, env, spawned=True)))
     cases += deny_cases(env)
     cases += tracked_ignored_deny_cases(env)
 

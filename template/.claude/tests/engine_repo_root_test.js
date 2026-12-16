@@ -31,9 +31,8 @@ const job = { label: 'a', promptPath: 'a.md', model: 'sonnet', effort: 'low', ki
 const SPILL_ENGINES = {
   'dispatch.js': { jobs: [job] },
   'dispatch_chains.js': { chains: [{ name: 'lane', jobs: [job] }] },
-  'review_fanout.js': { agents: [{ key: 'one', prompt: 'Review it.', model: 'sonnet', effort: 'low', kind: 'author', mustRead: [{ path: 'fixture', lines: 1 }] }] },
 }
-const CLOSE_ENGINES = ['dispatch', 'dispatch_chains', 'review_fanout', 'worklog_relevance']
+const CLOSE_ENGINES = ['dispatch', 'dispatch_chains', 'worklog_relevance']
 
 ;(async () => {
   for (const [script, shape] of Object.entries(SPILL_ENGINES)) {

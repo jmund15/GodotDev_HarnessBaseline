@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """reap.py — stop a process no other session owns, on the facts the tool observes, on the record.
 
-    python3 .claude/tools/reap.py <pid> [<pid> ...] [--why "<note>"] [--reason <class> [class evidence]] [--dry-run]
+    python3 .claude/tools/reap.py <pid> [<pid> ...] [--why "<note>"] [--reason orphan] [--dry-run]
 
 A raw kill cannot show what it kills, so the classifier denies it. This tool shows it, and refuses on the
 facts it observes, never on a stated reason (incident:
@@ -43,29 +43,13 @@ beside the whole transcript. The tool reads no transcript for it, no stop verb, 
               never a transport proxy.
               A never-kill member INSIDE a target's tree is spared and the rest of the tree dies;
               a never-kill TARGET is refused outright, because its children are its own.
-  reason      optional; one closed class, each verified from evidence, not from prose. A class you name is
-              verified, so omit --reason where none is needed:
-                duplicate   --twin <pid> alive and sharing --key <text> in its command line: the
-                            work continues there, so this copy is pure waste
-                orphan      the target's parent is gone from the process table; for a process carrying
-                            SIDECAR_LAUNCH_ID=X that is not itself a launcher (a seat child), no
-                            launcher of X lives instead (see `launchers` below)
-                stalled     --log <path> untouched for --idle-min minutes (default 30); a sidecar's
-                            `<record>.journal.jsonl` counts by its `stalled` row's idle seconds plus the
-                            time since that row, and a later `resumed` or `ended` row refuses
-                superseded  --artifact <path> exists: the output the target is producing is already on disk,
-                            written by another job. An artifact whose label stem (the name before
-                            its first dot, any case) is in the target tree's command lines is the
-                            job's own in-progress output and refuses.
-                queued      nothing the job runs is in flight: no model client (claude, codex, opencode,
-                            ollama), `*_sidecar.sh` launcher or dispatch shim in its tree, and no live process
-                            outside it carrying all of the job identities the target carries (REAP_JOB_ID,
-                            a sidecar's SIDECAR_LAUNCH_ID, set by its launcher at spawn, so detached
-                            members count). A process inside a seat launch (its SIDECAR_SEAT_LAUNCH_ID names
-                            its launch) shares that identity with every sibling shell of the same seat, the
-                            calling shell included; ancestry decides: a sibling of the target's launch is not
-                            the target's detached work. A target with no job id refuses. Stopping it loses no
-                            paid or model work, so an owned job waiting its turn stops on this.
+  reason      optional; `orphan` is the one class, verified from evidence, not from prose, and the only one that
+              reaches a process no reason-free stop reaches (a dead session's leftover, below). It needs the target's
+              parent gone from the process table; for a process carrying SIDECAR_LAUNCH_ID=X that is not itself a
+              launcher (a seat child), no launcher of X lives instead (see `launchers` below). Omit --reason for
+              every other stop. A retired class (`duplicate`, `stalled`, `superseded`, `queued`, `owner`) refuses with
+              exit 2 and says so, even with its old evidence flags; `inspect` and `leftovers` as the first word
+              refuse and name their stand-in.
   dispatch    a DISPATCH SERVER carries SIDECAR_LAUNCH_ID=X and is a claude-code-proxy executable, a
   servers     text_only_shim.py python process, or the nohup wrapper of either. A sidecar launch starts
               them detached and stops them in an exit trap, which a TerminateProcess never runs.
@@ -101,19 +85,8 @@ beside the whole transcript. The tool reads no transcript for it, no stop verb, 
               A process whose ancestry reaches a live registered pid (a host or a seat) or a live Claude
               host, registered or not, is that host's work, whatever session its own tags name, so it is never
               a leftover: a live host's processes from before its `/clear` still carry the old id. One decider
-              (`leftover_check`) serves this path, the `leftovers` listing and the shell census.
+              (`leftover_check`) serves this path, the stray path and the shell census.
   ledger      every kill (and every refusal) is appended to .claude/logs/reap_ledger.jsonl.
-
-    python3 .claude/tools/reap.py leftovers
-
-List every live process whose own environment (or a tagged ancestor's) names a session, with the
-facts that decide what each one is: pid, age, cumulative CPU, owner session, whether it is a
-launcher or a member of a launch (with the launch id), its status and command line. A dead
-session's proven leftover of this project is `dead`; the rest are reported with the fact that
-withheld the proof. It stops nothing and takes no --dry-run: a detached launch, a benchmark or a
-long build is built to outlive the session that started it and a later session consumes its
-result, so no fact here shows a process is unwanted. A pid the caller names is stopped by the
-explicit path above, on its proof.
 
     python3 .claude/tools/reap.py live-launch [--prompt <file>] [--label <name>] [--record <file>]
                                               [--resume <sid>] [--self <winpid>] [--launch <id>] [--fanout <id>]
@@ -145,18 +118,6 @@ detaches its headless claude seat outside that tree, so killing a process whose 
 SIDECAR_SEAT_LAUNCH_ID=X (its never-kill members spared), printed `KILLED <pid> ... (seat of launch X)`.
 Exit 0 = every target killed (or dry-run); 2 = at least one target refused (nothing partial
 is hidden: refused targets are listed, killed ones are killed).
-
-    python3 .claude/tools/reap.py inspect <pid> [<pid> ...] [--json] [--sample <s>] [--depth <n>]
-
-Read-only ownership evidence, for when load or a process name suggests a culprit and a wrong peer label
-would send the fix to the wrong session. Per pid it prints the launch id and label, the session tag on
-the process's own environment, the -R dispatch record it or an ancestor names (with that record's
-parentSessionId), the ancestry chain out to --depth links, and one bounded CPU sample of its tree: two
-reads --sample seconds apart, 0 reading the cumulative total once. owner: is MINE only on a proof the
-kill path would accept, PEER only when the target's own tag names another session or the printed chain
-reaches one, and UNKNOWN otherwise -- an unproven peer label is the failure this exists to stop. It
-never kills, changes a permission or polls. Exit 0 reported, 3 a pid absent from the table, 4 the
-process table unreadable.
 
 MSYS pids (what Git Bash `kill` and `ps` print) are mapped to Windows pids through `ps -W`.
 """
@@ -193,40 +154,32 @@ import sidecar_argv  # noqa: E402
 import cli_usage  # noqa: E402
 
 PROJECTS_ROOT = Path(_logins.session_projects_dir())
-REASONS = ("duplicate", "orphan", "stalled", "superseded", "queued")
-RETIRED_REASONS = {"owner": "omit --reason: a target that is not never-kill and not another session's needs none, and "
-                            "whether the owner ordered the stop is judged on the call, not by this tool"}
-REASON_EVIDENCE = (
-    "  duplicate   --twin <surviving pid> --key <text both command lines carry>\n"
-    "  orphan      no extra flag; the environment proves the owning session is gone\n"
-    "  stalled     --log <file it should be writing> [--idle-min N]\n"
-    "  superseded  --artifact <output that already exists>\n"
-    "  queued      no extra flag; nothing in its tree is in flight")
-REAP_ACCEPTS = ("PIDS... [--reason duplicate|orphan|stalled|superseded|queued] [--why TEXT]\n"
-                "a reason, when given, takes its evidence: " + REASON_EVIDENCE)
+# `orphan` is the one --reason class: it alone reaches a dead session's leftover, which no reason-free stop does.
+RETIRED_REASON_SAYS = ("omit --reason: a target of this session, or one no session claims, needs none. Read the facts "
+                       "yourself (--dry-run prints the tree and the proof; a launch's journal holds its stalled rows) "
+                       "and name the pid")
+RETIRED_REASONS = frozenset({"owner", "duplicate", "stalled", "superseded", "queued"})
+RETIRED_COMMANDS = {
+    "inspect": "--dry-run prints the ownership proof, or the refusal that names the owning session; "
+               "tools/tree_cpu.py <winpid> prints CPU",
+    "leftovers": "the per-prompt [shells] census lists a dead session's leftovers; stop one with "
+                 "reap.py <pid> --reason orphan"}
+REAP_ACCEPTS = "PIDS... [--reason orphan] [--why TEXT] [--dry-run]"
 REAP_EXAMPLE = "python3 .claude/tools/reap.py 12345 --dry-run"
 
 
 def build_parser():
     ap = cli_usage.ShapeParser(description=__doc__.splitlines()[0],
                                formatter_class=argparse.RawDescriptionHelpFormatter,
-                               epilog="a reason, when given, takes its evidence:\n" + REASON_EVIDENCE)
+                               epilog="orphan: the one --reason class. It also reaches a dead session's leftover, "
+                                      "on proof that nothing can consume its result.")
     ap.accepts, ap.example = REAP_ACCEPTS, REAP_EXAMPLE
     ap.add_argument("pids", nargs="+", type=int, help="Windows or MSYS pids")
-    ap.add_argument("--reason", help="only to stop another session's dead leftover or to have a class verified: " + ", ".join(REASONS))
+    ap.add_argument("--reason", help="orphan, to stop another session's dead leftover; omit it for every other stop")
     ap.add_argument("--why", default="", help="optional note for the ledger, recorded verbatim; never a gate")
-    ap.add_argument("--twin", type=int, help="duplicate: the surviving copy")
-    ap.add_argument("--key", help="duplicate: text both command lines carry (script + campaign, or the cell)")
-    ap.add_argument("--log", help="stalled: the log the target should be writing")
-    ap.add_argument("--idle-min", type=int, default=30, help="stalled: minutes of silence that qualify")
-    ap.add_argument("--artifact", help="superseded: the output that already exists")
     ap.add_argument("--dry-run", action="store_true")
     return ap
-# A tree member doing paid or result-bearing work: a model client, a sidecar launcher, or a dispatch shim.
-IN_FLIGHT_RE = re.compile(r"(?:^|[\\/\s\"'])(?:claude|codex|opencode|ollama)(?:\.exe)?(?=[\s\"']|$)|_sidecar\.sh\b|text_only_shim",
-                          re.I)
-# The id a job's launcher sets in its environment at spawn; every process carrying it is one of the job's.
-JOB_ID_KEYS = (b"REAP_JOB_ID=", b"SIDECAR_LAUNCH_ID=")
+
 
 # Never a target, whoever owns it: a session host (`host_kind`), a background pty host, an MCP server. A shared
 # transport proxy is judged by image name and environment in never_reason, not by command-line text.
@@ -937,14 +890,12 @@ def host_gone(sid):
 
 # What withheld a leftover proof, as data: a caller maps the code to its own label and never reads the text.
 CENSUS_LABEL = {"own": "own", "live": "other", "other-project": "other"}  # every other code: unknown (silent)
-LISTING_STATUS = {"live": "live", "host-above": "live", "other-project": "other-project", "never": "infra"}  # every other: unproven
 
 
-def leftover_check(table, pid, sid, exclude=frozenset(), require_project=False):
-    """Return (proof, None) or (None, (code, reason)) for the explicit, listing and census routes.
+def leftover_check(table, pid, sid, exclude=frozenset()):
+    """Return (proof, None) or (None, (code, reason)) for the explicit, stray and census routes.
 
-    The listing requires a transcript in this project; the explicit path and census refuse a known
-    foreign project but accept a missing transcript. A live parent alone does not block proof:
+    A known foreign project refuses; a missing transcript does not. A live parent alone does not block proof:
     the pane wrapper can outlive its owner."""
     owner, source = owner_of(table, pid)
     if not owner:
@@ -980,9 +931,6 @@ def leftover_check(table, pid, sid, exclude=frozenset(), require_project=False):
     if is_launcher(table[pid]):
         return None, ("launcher", "the target is a launcher, which is stopped as its own launch's orphan, never "
                                   "as a leftover")
-    if require_project and not (owner_key and mine):
-        return None, ("no-project", "its owner's transcript is in no project, so this project's ownership cannot "
-                                    "be proven")
     launch = launch_of(pid)
     alive = launchers_of(table, launch, pid) if launch else None
     if alive:
@@ -995,7 +943,7 @@ def owner_of(table, pid):
     """(session id, tag source) the session whose process this is, or (None, None).
 
     SIDECAR_PARENT_SESSION_ID first: it names the session that launched the process, which is the
-    question every dead-session path asks (`leftover_check`: the explicit path, `leftover_findings`,
+    question every dead-session path asks (`leftover_check`: the explicit path, the stray path,
     the census), so they all resolve one owner. CLAUDE_CODE_SESSION_ID is the fallback: it names the
     session whose shell or seat the process is.
 
@@ -1215,137 +1163,6 @@ def orphan_evidence(table, pid):
     if live:
         return False, "parent %d is alive (%s)" % (live[0], (table[live[0]].get("cmd") or "")[:60])
     return True, "parent %s is gone" % row.get("ppid")
-
-
-def _standing_stall(journal):
-    """The last `stalled` row of a launcher journal, or None when a later `resumed` or `ended` row
-    already cleared it. An unreadable line is skipped; nothing is guessed."""
-    rows = []
-    try:
-        with open(journal, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(row, dict):
-                    rows.append(row)
-    except OSError:
-        return None
-    for row in reversed(rows):
-        event = row.get("event")
-        if event == "stalled":
-            return row
-        if event in ("resumed", "ended"):
-            return None
-    return None
-
-
-def justification(args, table, pid, targets):
-    """(ok, evidence) for the named reason, verified mechanically; a call naming none needs none."""
-    reason = args.reason
-    if not reason:
-        return True, "no reason named; none is needed for a target that is not another session's"
-    if reason == "duplicate":
-        twin = args.twin
-        if twin is None or twin not in table:
-            return False, "twin %s is not alive; the work would not continue anywhere" % twin
-        if twin in targets:
-            return False, "twin %s is itself a target" % twin
-        key = (args.key or "").strip()
-        if not key or key not in (table[twin].get("cmd") or "") or key not in (table[pid].get("cmd") or ""):
-            return False, "--key %r is not in both command lines" % key
-        return True, "twin %d alive, both run %r" % (twin, key)
-    if reason == "orphan":
-        return orphan_evidence(table, pid)
-    if reason == "stalled":
-        if not args.log or not os.path.isfile(args.log):
-            return False, "--log %r is not a file" % args.log
-        journal = args.log if args.log.endswith(".journal.jsonl") else args.log + ".journal.jsonl"
-        if os.path.isfile(journal):
-            # A launcher's journal: its `stalled` row records the silence the launcher measured, and the
-            # row's age is the silence since. A later `resumed` or `ended` row means no stall stands.
-            row = _standing_stall(journal)
-            if row is None:
-                return False, "%s carries no standing stalled row" % os.path.basename(journal)
-            try:
-                at = datetime.datetime.strptime(str(row.get("ts")), "%Y-%m-%dT%H:%M:%SZ").replace(
-                    tzinfo=datetime.timezone.utc).timestamp()
-                idle = (int(row["idle"]) + (time.time() - at)) / 60.0
-            except (KeyError, TypeError, ValueError):
-                return False, "%s stalled row carries no readable idle and ts" % os.path.basename(journal)
-        else:
-            idle = (time.time() - os.path.getmtime(args.log)) / 60.0
-        if idle < args.idle_min:
-            return False, "%s idle %.1f min (< %d)" % (os.path.basename(args.log), idle, args.idle_min)
-        return True, "%s idle %.0f min (>= %d)" % (os.path.basename(args.log), idle, args.idle_min)
-    if reason == "superseded":
-        if not args.artifact or not os.path.exists(args.artifact):
-            return False, "--artifact %r does not exist" % args.artifact
-        name = os.path.basename(args.artifact)
-        # A job's outputs share its label stem (<label>.record.json, .out.json, .exit, ...), and
-        # Windows paths ignore case: a stem in the tree's command lines is the job's own output.
-        # A script the tree runs is not an output: its stem names the command, not the job.
-        stem = name.lower().split(".")[0]
-        runnable = name.lower().endswith((".ps1", ".py", ".sh", ".js", ".cmd", ".bat"))
-        if stem and not runnable and any(stem in (table[member].get("cmd") or "").replace("\\", "/").lower()
-                        for member in [pid] + descendants(table, pid)):
-            return False, ("artifact %s is the target's own output, still being written; stop it under "
-                           "--reason queued once nothing in its tree is in flight" % name)
-        return True, "artifact %s exists" % name
-    if reason == "queued":
-        return queued_evidence(table, pid)
-    return False, "unknown reason"
-
-
-def queued_evidence(table, pid):
-    """(ok, evidence) for `--reason queued`: nothing the job runs is in flight, its detached members included.
-    A live process outside the tree belongs to the target's detached job only when it carries every job
-    identity the target carries (REAP_JOB_ID, SIDECAR_LAUNCH_ID); a seat launch gives every process of the
-    session the same launch id, so a target inside one (its seat tag names its launch and it is no launcher,
-    server or seat itself) also excludes the launch's own kin and infrastructure: its seat, launcher and
-    dispatch servers, ancestors of the target, processes sharing an ancestor above it, and processes under
-    another carrier of those identities outside its subtree. A member that detached and lost its parent
-    chain keeps the identities and still counts. A target carrying no job id refuses: its detached work
-    cannot be seen."""
-    tree = [pid] + descendants(table, pid)
-    busy = [k for k in tree if IN_FLIGHT_RE.search("%s %s" % (table[k].get("name") or "", table[k].get("cmd") or ""))]
-    if busy:
-        return False, ("%s in flight in its tree (%s); wait for that work to end"
-                       % (", ".join(map(str, busy)), (table[busy[0]].get("cmd") or "")[:60]))
-    block = _environ(pid)
-    ids = [(key, _env_value(block, key)) for key in JOB_ID_KEYS if _env_value(block, key)]
-    if not ids:
-        return False, ("it carries no job id (%s), so work it detached cannot be seen"
-                       % ", ".join(k.decode().rstrip("=") for k in JOB_ID_KEYS))
-
-    def carries_identity(k):
-        env = _environ(k)
-        return all(_env_value(env, key) == value for key, value in ids)
-
-    launch = _env_value(block, LAUNCH_ENV)
-    inside_launch = bool(launch and _env_value(block, SEAT_ENV) == launch and not (
-        is_launcher(table[pid]) or is_server_image(table[pid]) or host_kind(table, pid) == "seat"))
-    if inside_launch:
-        own = set(tree) | _reach(table, pid)
-        above = set(ancestors(table, pid))
-
-        def launch_kin(k):
-            chain = list(ancestors(table, k))
-            if k in own or pid in chain:
-                return False
-            if (k in above or above.intersection(chain) or host_kind(table, k) == "seat"
-                    or is_launcher(table[k]) or is_server_image(table[k])):
-                return True
-            return any(at not in own and carries_identity(at) for at in chain)
-
-    since = table[pid].get("start") or ""
-    members = [k for k, row in table.items() if k not in tree and (row.get("start") or "") >= since
-               and carries_identity(k) and not (inside_launch and launch_kin(k))]
-    if members:
-        return False, ("its detached work is live (%s: %s); wait for it to end"
-                       % (", ".join(map(str, members)), (table[members[0]].get("cmd") or "")[:60]))
-    return True, "nothing in flight: no model client or launcher in its tree, and no live process carries its job identity"
 
 
 # ----------------------------------------------------------------- act + record
@@ -1629,219 +1446,6 @@ def _launch_label(table, pid):
     return found[-1] if found else "unknown"
 
 
-# ----------------------------------------------------------------- ownership report (read-only)
-REPORT_DEPTH = 12
-REPORT_SAMPLE_SEC = 1.0
-REPORT_SAMPLE_MAX = 5.0
-
-
-def cpu_tree_seconds(pid):
-    """CPU seconds `pid` and its live descendants have used (tools/tree_cpu.py), or None when the OS
-    will not say. The report's only CPU reader, so no second scanner appears."""
-    try:
-        import tree_cpu
-        return tree_cpu.tree_cpu(int(pid))
-    except Exception:
-        return None
-
-
-def _cpu_sleep(seconds):
-    time.sleep(seconds)
-
-
-def cpu_samples(pids, seconds, reader=None, sleep=None):
-    """{pid: (tree seconds, percent of one core)} over ONE bounded window, never polling: a read, a
-    wait, a read. `seconds` 0 reads the cumulative total once and reports no percent."""
-    reader = reader or cpu_tree_seconds
-    sleep = sleep or _cpu_sleep
-    pids = list(dict.fromkeys(pids))
-    window = max(0.0, min(float(seconds or 0.0), REPORT_SAMPLE_MAX))
-    first = {pid: reader(pid) for pid in pids}
-    if window <= 0 or all(value is None for value in first.values()):
-        return {pid: (value, None) for pid, value in first.items()}
-    sleep(window)
-    out = {}
-    for pid, before in first.items():
-        after = reader(pid)
-        if before is None or after is None:
-            out[pid] = (after if after is not None else before, None)
-        else:
-            out[pid] = (after, max(0.0, (after - before) / window * 100.0))
-    return out
-
-
-def ancestry_chain(table, pid, depth=REPORT_DEPTH):
-    """([{pid, name, link, start}], gone parent | None, reused parent | None) from `pid` upward.
-
-    A display view of the one upward traversal: each hop takes the first parent `parents` returns, so a link an
-    MSYS exec left in `ps -W` counts. Where `parents` returns none, the raw parent fields name why: a live parent
-    that started after its child is a reused pid (the walk stops and names it, because a chain without that check
-    attributes a process to a stranger), and a parent absent from the table is gone."""
-    chain, seen, cur = [], {pid}, pid
-    while len(chain) < depth:
-        row = table[cur]
-        parent = next((p for p in parents(table, row) if p not in seen), None)
-        if parent is None:
-            raw = [row.get(k) for k in ("ppid", "msys_ppid") if isinstance(row.get(k), int)]
-            reused = next((p for p in raw if p in table and p not in seen and _starts_after(table[p], row)), None)
-            if reused is not None:
-                return chain, None, reused
-            break
-        chain.append({"pid": parent, "name": table[parent].get("name") or "",
-                      "link": "msys" if row.get("ppid") != parent else "windows",
-                      "start": table[parent].get("start") or ""})
-        seen.add(parent)
-        cur = parent
-    raw = table[cur].get("ppid")
-    return chain, raw if isinstance(raw, int) and raw not in table else None, None
-
-
-def _record_evidence(table, pid, depth=REPORT_DEPTH):
-    """The dispatch record a `-R` in the target's or an ancestor's command line names: its file name,
-    the pid whose line carried it, the launch id its `.pid` keeps, and its parentSessionId."""
-    for at in [pid] + ancestors(table, pid)[:depth]:
-        found = RECORD_RE.search(table[at].get("cmd") or "")
-        if not found:
-            continue
-        resolved = _resolve(found.group(1))
-        launch = None
-        try:
-            with open(resolved + ".pid", encoding="utf-8", errors="replace") as fh:
-                named = re.findall(r"\blaunch=(\S+)", fh.read())
-            launch = named[-1] if named else None
-        except OSError:
-            pass
-        return {"path": os.path.basename(found.group(1)), "by": at, "launch": launch,
-                "parentSessionId": _read_json(resolved).get("parentSessionId")}
-    return None
-
-
-def ownership_report(table, pid, session_pid, sid, depth=REPORT_DEPTH, cpu=(None, None)):
-    """The bounded evidence behind an ownership claim about `pid` (module docstring, `inspect`).
-
-    `verdict` is MINE only on a proof `ownership` accepts, PEER only on its `peer` refusal (or, for a detached
-    process, a tagged ancestor naming another session), and UNKNOWN otherwise. Read-only.
-    """
-    block = _environ(pid)
-    tag = _env_value(block, PARENT_ENV)
-    own = _env_value(block, SID_ENV)
-    chain, gone, reused = ancestry_chain(table, pid, depth)
-    proof, refusal = ownership(table, pid, session_pid, sid)
-    code, foreign = refusal or (None, None)
-    if links_unknown(table):
-        verdict, evidence = "unknown", ("the ps -W link view cannot be read, so an MSYS parent that would change "
-                                        "the verdict cannot be ruled out")
-    elif code == "registry":
-        verdict, evidence = "unknown", foreign
-    elif session_pid and pid == session_pid:
-        verdict = "mine"
-        evidence = "this is the session host the caller runs under (CLAUDE_PID %d)" % session_pid
-    elif proof:
-        verdict, evidence = "mine", proof
-    elif code == "peer" and sid:
-        named = tag or own
-        verdict, evidence = "peer", "%s%s" % (foreign, " (%s)" % named[:8] if named else "")
-    elif code == "peer":
-        named = tag or own
-        verdict = "unknown"
-        evidence = ("its environment names session %s, but this process has no session id to compare "
-                    "it with" % named[:8] if named else foreign)
-    elif code:
-        verdict, evidence = "unknown", foreign
-    else:
-        found = owner_of(table, pid)
-        found = (found[0], found[1] if found[1].startswith("an ancestor") else "its %s" % found[1]) if found[0] else None
-        if found and sid and found[0] == sid:
-            verdict = "mine"
-            evidence = "descends from session %s (%s)" % (found[0][:8], found[1])
-        elif found and sid:
-            verdict = "peer"
-            evidence = ("descends from session %s (%s); its own tags name no session"
-                        % (found[0][:8], found[1]))
-        elif found:
-            verdict = "unknown"
-            evidence = ("descends from session %s (%s), but this process has no session id "
-                        "to compare it with" % (found[0][:8], found[1]))
-        else:
-            verdict = "unknown"
-            evidence = "no launch tag, no session tag and no ancestor names a session%s" % (
-                "; parent %d is gone" % gone if gone else "")
-    return {"pid": pid, "name": table[pid].get("name") or "",
-            "cmd": (table[pid].get("cmd") or "")[:160], "start": table[pid].get("start") or "",
-            "launch": _launch_label(table, pid), "label": _env_value(block, LABEL_ENV),
-            "sessionTag": {"source": ("SIDECAR_PARENT_SESSION_ID" if tag else
-                                      "CLAUDE_CODE_SESSION_ID" if own else None),
-                           "session": tag or own},
-            "record": _record_evidence(table, pid, depth), "chain": chain, "goneParent": gone,
-            "reusedParent": reused,
-            "cpu": {"treeSeconds": cpu[0], "percentOneCore": cpu[1]},
-            "verdict": verdict, "evidence": evidence}
-
-
-def describe_ownership(rep):
-    """One bounded text block for `ownership_report`'s dict."""
-    cpu = rep["cpu"]
-    if cpu["percentOneCore"] is not None:
-        cpu_line = "%.0f%% of one core over the sample window (tree used %.1fs)" % (
-            cpu["percentOneCore"], cpu["treeSeconds"] or 0.0)
-    elif cpu["treeSeconds"] is not None:
-        cpu_line = "%.1fs used so far (tree, cumulative; no sample window)" % cpu["treeSeconds"]
-    else:
-        cpu_line = "unknown (the OS gave no reading, or the pid is gone)"
-    tag = rep["sessionTag"]
-    links = " <- ".join("%d %s%s" % (n["pid"], n["name"] or "?", " [msys]" if n["link"] == "msys" else "")
-                        for n in [{"pid": rep["pid"], "name": rep["name"], "link": "windows"}] + rep["chain"])
-    lines = ["pid=%d (%s) start=%s launch=%s" % (rep["pid"], rep["name"] or "?", rep["start"] or "?", rep["launch"]),
-             "  cpu: " + cpu_line,
-             "  cmd: " + (rep["cmd"] or "-"),
-             "  label: %s   session tag: %s" % (
-                 rep["label"] or "none",
-                 "%s=%s" % (tag["source"], tag["session"]) if tag["session"] else "none")]
-    if rep["record"]:
-        lines.append("  record: %s (via pid %d, parentSessionId=%s, launch=%s)" % (
-            rep["record"]["path"], rep["record"]["by"], rep["record"]["parentSessionId"] or "none",
-            rep["record"]["launch"] or "none"))
-    lines.append("  chain: " + links)
-    if rep["goneParent"]:
-        lines.append("  parent %d is gone from the process table" % rep["goneParent"])
-    if rep["reusedParent"]:
-        lines.append("  parent %d started AFTER this pid: the number was reused, so the chain stops there"
-                     % rep["reusedParent"])
-    lines.append("  owner: %s -- %s" % (rep["verdict"].upper(), rep["evidence"]))
-    return "\n".join(lines)
-
-
-def inspect_main(argv, env=None):
-    """Read-only ownership report (module docstring, `inspect`); stdout only, no kill, no ledger."""
-    env = os.environ if env is None else env
-    ap = argparse.ArgumentParser(prog="reap.py inspect")
-    ap.add_argument("pids", nargs="+", type=int)
-    ap.add_argument("--json", action="store_true", help="one JSON object per pid, for a status surface")
-    ap.add_argument("--sample", type=float, default=REPORT_SAMPLE_SEC,
-                    help="seconds of one CPU window (0 reads the cumulative total once; max %.0f)"
-                    % REPORT_SAMPLE_MAX)
-    ap.add_argument("--depth", type=int, default=REPORT_DEPTH, help="ancestor links to read")
-    args = ap.parse_args(argv)
-    session_pid = int(env.get("CLAUDE_PID") or 0) or None
-    sid = env.get("CLAUDE_CODE_SESSION_ID") or None
-    table = snapshot()
-    if not table:
-        print("inspect: process table unreadable; no ownership is claimed", file=sys.stderr)
-        return 4
-    resolved, missing = [], []
-    for raw in args.pids:
-        pid = resolve_pid(raw, table)
-        (resolved if pid is not None else missing).append(pid if pid is not None else raw)
-    samples = cpu_samples(resolved, args.sample)
-    for pid in resolved:
-        rep = ownership_report(table, pid, session_pid, sid, max(1, args.depth), samples.get(pid, (None, None)))
-        print(json.dumps(rep) if args.json else describe_ownership(rep))
-    for raw in missing:
-        print(json.dumps({"pid": raw, "verdict": "unknown", "evidence": "not in the process table"})
-              if args.json else "pid=%s not in the process table (already gone, or a stale number)" % raw)
-    return 3 if missing else 0
-
-
 def describe_launches(table, hits):
     """Each live PID with its launch id and age, then one reap command per process tree root."""
     pids = [pid for pid, _ in hits]
@@ -1851,9 +1455,8 @@ def describe_launches(table, hits):
     roots = [pid for pid in pids if not any(a in pids for a in ancestors(table, pid))]
     for pid in roots:
         ok, _evidence = orphan_evidence(table, pid)
-        lines.append("  stop: python3 .claude/tools/reap.py %d %s" % (
-            pid, '--reason orphan --why "a relaunch replaces this run"' if ok
-            else "with no --reason once the owner has ordered it, or --reason queued once nothing it runs is in flight"))
+        lines.append("  stop: python3 .claude/tools/reap.py %d%s" % (
+            pid, ' --reason orphan --why "a relaunch replaces this run"' if ok else ""))
     return "\n".join(lines)
 
 
@@ -1888,107 +1491,6 @@ def live_launch_main(argv):
           "Stop the previous attempt's whole tree (fan-out driver, launchers, seat, servers), confirm none "
           "remain, then relaunch." % (subject, describe_launches(table, hits)))
     return 3
-
-
-def leftover_findings(table, sid=None, project_key=None):
-    """Every live process whose own environment (or a tagged ancestor's) names a session, with the
-    facts that classify it: [{pid, owner, status, detail, launch, launcher}].
-
-    status is `dead` (proven: a dead session's leftover of THIS project), `other-project` (its
-    owner's transcript sits in another project), `infra` (a NEVER process or shared infra: never a
-    target, whatever its owner), `live`, or `unproven` (its owner is proven dead, but no proof of
-    this project's ownership holds). Nothing here is stopped: no fact in this table separates a
-    leftover from a detached launch, a benchmark or a build that a later session still consumes.
-
-    The candidate set is the processes whose own environment names a session, so a harness-launched
-    process is covered whatever its command line: a watcher, a pane, a launcher, a seat, a bench
-    daemon, a proof's child. A console host is not a candidate (it inherits the id of its console)."""
-    with invocation(sid, project_key) as run:
-        if not run.get("project_key"):
-            run["project_key"] = project_key if project_key is not None else project_key_of_session(sid)
-        return _leftover_findings(table, sid)
-
-
-def _leftover_findings(table, sid):
-    findings = []
-    for pid in sorted(table):
-        row = table[pid]
-        if (row.get("name") or "").lower() == "conhost.exe":
-            continue
-        owner, _source = owner_of(table, pid)
-        if not owner or owner == sid:
-            continue
-        finding = {"pid": pid, "owner": owner, "launch": launch_of(pid), "launcher": is_launcher(row)}
-        proof, blocker = leftover_check(table, pid, sid, require_project=True)
-        finding.update(status="dead" if proof else LISTING_STATUS.get(blocker[0], "unproven"),
-                       detail=proof or blocker[1])
-        findings.append(finding)
-    return findings
-
-
-def _cpu_note(row):
-    """The cumulative CPU the OS reports for the process, the cost that decides whether it matters."""
-    cpu = row.get("cpu")
-    if not isinstance(cpu, (int, float)):
-        return "CPU unknown"
-    if cpu >= 3600:
-        return "%.1f CPU-hours" % (cpu / 3600.0)
-    if cpu >= 60:
-        return "%d CPU-min" % int(cpu // 60)
-    return "%d CPU-sec" % int(cpu)
-
-
-def launch_role(launch, launcher):
-    """How a process relates to its launch, for a report: launcher or member, and the launch id."""
-    if launch:
-        return "%s of launch %s" % ("launcher" if launcher else "member", launch)
-    if launcher:
-        return "launcher, no launch id in its own environment"
-    return "no launch id in its own environment"
-
-
-def describe_leftover(table, finding):
-    """One `leftovers` line: pid, age, CPU, owner session, launch membership, status and command."""
-    row = table.get(finding["pid"]) or {}
-    cmd = re.sub(r"\s+", " ", row.get("cmd") or "")
-    return ("  pid %d  age %s  %s  session %s  %s  [%s] %s :: %s"
-            % (finding["pid"], _age(row), _cpu_note(row), (finding.get("owner") or "")[:8],
-               launch_role(finding.get("launch"), finding.get("launcher")), finding["status"],
-               finding.get("detail") or "", cmd[-110:]))
-
-
-def leftovers_main(argv, env=None):
-    """`reap.py leftovers`: list the processes of sessions with no live host, each with the facts
-    that classify it. It stops nothing; the caller names a pid to reap."""
-    env = os.environ if env is None else env
-    if "--dry-run" in argv:
-        print("REFUSED: leftovers takes no --dry-run; it stops nothing. Name a pid to reap it.")
-        return 2
-    argparse.ArgumentParser(prog="reap.py leftovers").parse_args(argv)
-    sid = env.get("CLAUDE_CODE_SESSION_ID") or None
-    with invocation(sid) as run:
-        key = project_key_of_session(sid) if sid else None
-        if not sid or not key:
-            print("REFUSED: no session id or no transcript for it; the pair tells this project's "
-                  "leftovers from another project's")
-            return 2
-        run["project_key"] = key
-        table = snapshot()
-        if not table:
-            print("REFUSED: process table unreadable")
-            return 2
-        if links_unknown(table):
-            print("REFUSED: the ps -W link view is unreadable, so a leftover's MSYS parent cannot be ruled out")
-            return 2
-        findings = leftover_findings(table, sid, key)
-    statuses = {}
-    for finding in findings:
-        statuses[finding["status"]] = statuses.get(finding["status"], 0) + 1
-        if finding["status"] != "live":
-            print(describe_leftover(table, finding))
-    print("leftovers: nothing stopped; %s"
-          % (", ".join("%s=%d" % (k, v) for k, v in sorted(statuses.items())) or "no tagged process"))
-    return 0
 
 
 def end_seat_main(argv, env=None):
@@ -2050,24 +1552,23 @@ def _main(argv=None, env=None):
         return live_launch_main(argv[1:])
     if argv and argv[0] == "end-seat":
         return end_seat_main(argv[1:], env)
-    if argv and argv[0] == "inspect":
-        return inspect_main(argv[1:], env)
-    if argv and argv[0] == "leftovers":
-        return leftovers_main(argv[1:], env)
-    ap = build_parser()
-    args = ap.parse_args(argv)
-    if args.reason in RETIRED_REASONS:
-        print("REFUSED: --reason %s is retired; %s" % (args.reason, RETIRED_REASONS[args.reason]))
+    if argv and argv[0] in RETIRED_COMMANDS:
+        print("REFUSED: `%s` is retired; %s" % (argv[0], RETIRED_COMMANDS[argv[0]]))
         return 2
-    if args.reason and args.reason not in REASONS:
-        print("REFUSED: unknown --reason %r; one of %s, or none" % (args.reason, ", ".join(REASONS)))
+    ap = build_parser()
+    # A retired class arrives with its old evidence flags (--twin, --log, ...): they must reach the retired message.
+    args, extra = ap.parse_known_args(argv)
+    if args.reason in RETIRED_REASONS:
+        print("REFUSED: --reason %s is retired; %s" % (args.reason, RETIRED_REASON_SAYS))
+        return 2
+    if extra:
+        ap.error("unrecognized arguments: %s" % " ".join(extra))
+    if args.reason and args.reason != "orphan":
+        print("REFUSED: unknown --reason %r; the one class is orphan, or omit --reason" % args.reason)
         return 2
 
-    def refuse(message, shape=False):
-        """A refusal on an observed fact prints its verdict; only a call missing its evidence repeats the accepted shape."""
+    def refuse(message):
         print(message)
-        if shape:
-            sys.stderr.write(cli_usage.refusal(REAP_ACCEPTS, REAP_EXAMPLE))
 
     session_pid = int(env.get("CLAUDE_PID") or 0) or None
     sid = env.get("CLAUDE_CODE_SESSION_ID") or None
@@ -2105,7 +1606,10 @@ def _main(argv=None, env=None):
         head = "%d %s :: %s" % (pid, row.get("name"), (row.get("cmd") or "")[:110])
         proof, refusal = ownership(table, pid, session_pid, sid)
         foreign = refusal and refusal[1]
-        ok, evidence = justification(args, table, pid, set(targets))
+        if args.reason == "orphan":
+            ok, evidence = orphan_evidence(table, pid)
+        else:
+            ok, evidence = True, "no reason named; none is needed for a target that is not another session's"
         tree = [pid] + descendants(table, pid)
         # The NEVER gate is judged on every member, but a member that may never die is SPARED rather
         # than the whole kill being refused: refusing made any sidecar whose tree merely contains an
@@ -2149,7 +1653,7 @@ def _main(argv=None, env=None):
             record(entry); refused += 1
             continue
         if not ok:
-            refuse("REFUSED %s\n   %s: %s" % (head, (args.reason or "").upper(), evidence), shape=True)
+            refuse("REFUSED %s\n   %s: %s" % (head, args.reason.upper(), evidence))
             entry["result"] = "refused-unjustified"; record(entry); refused += 1
             continue
         base = {k: entry[k] for k in ("ts", "session", "reason", "why")}

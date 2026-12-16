@@ -429,6 +429,8 @@ def test_an_older_deny_wording_is_attributed_to_its_hook():
         ('PreToolUse:Bash hook error: [bash-fidelity] The probe must be the whole command.', 'bash_backslash_fidelity'),
         ('PreToolUse:Workflow hook error: The provider guard failed while checking this Workflow call',
          'pre_workflow_dispatch'),
+        ('PreToolUse:Workflow hook error: argsFile ".claude/scratch/run/args.json" is outside this checkout.',
+         'pre_workflow_dispatch'),
     ]
     got = [gd.attribute(text, signatures) for text, _who in cases]
     S.check(got == [who for _text, who in cases],
