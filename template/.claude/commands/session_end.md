@@ -19,7 +19,7 @@ A recipe phase whose output a command can check runs as one `/delegate` job once
 
 ## Gated phases
 
-Phases 2, 3.6, 3.7, 4, 5, 5.4, 5.5, 5.6, 6 (`worklog`) and 8 (`reindex_search`) open with their predicate: `python3 .claude/tools/close_predicates.py --session <id> --only <stem> --json .claude/scratch/session_end/<sid>/predicate_<stem>.json`. A `false` value skips the phase: record `python3 .claude/tools/session_end_check.py --session <id> --record <stem> --status skipped --predicate <that file> --input <that file> --reason "<the predicate text>"`. A `true` or `null` value runs the phase, and null (an input the predicate could not read) never skips. Every later check, `--resume` included, re-evaluates a false-predicate skip; when the predicate now reads true or null, the receipt shows `stale-skip` and the phase runs. Phases 0, 1 and 7 run every time; Phase 1 records its admitted scope, including no lenses. Phase 8 also keeps its plugin-unavailable skip.
+Phases 2, 3.6, 4, 5, 5.4, 5.5, 5.6, 6 (`worklog`) and 8 (`reindex_search`) open with their predicate: `python3 .claude/tools/close_predicates.py --session <id> --only <stem> --json .claude/scratch/session_end/<sid>/predicate_<stem>.json`. A `false` value skips the phase: record `python3 .claude/tools/session_end_check.py --session <id> --record <stem> --status skipped --predicate <that file> --input <that file> --reason "<the predicate text>"`. A `true` or `null` value runs the phase, and null (an input the predicate could not read) never skips. Every later check, `--resume` included, re-evaluates a false-predicate skip; when the predicate now reads true or null, the receipt shows `stale-skip` and the phase runs. Phases 0, 1 and 7 run every time; Phase 1 records its admitted scope, including no lenses. Phase 8 also keeps its plugin-unavailable skip.
 
 ## Phase 0: Session Digest
 
@@ -56,10 +56,6 @@ Gate: `--only autolearn` (a friction row or a prompt row with signals in the dig
 Gate: `--only orchestration_metrics`. Close out dispatch ratings first (`/orchestration_metrics` §Incremental rating, *Phase close*). Then apply its Stop-gate: `--ignore-run` every benchmark, probe or calibration run of this session, because the `--archive` run archives the rest and an archived run can no longer be ignored. Run `/orchestration_metrics` (its `--archive` form) and save its output to `.claude/scratch/session_end/<sid>/orchestration_metrics.txt`. A generated native/sidecar report is completed; a checked `No Workflow runs found` with no attributable sidecar rows is skipped; synthetic-only rows remain a completed scoped report; collector refusal, missing transcripts, or errors are blocked. Session close never guesses from memory.
 
 Keep model provenance, cost units and currencies separate. Do not change ladder pins at session close.
-
-## Phase 3.7: Hot-set review
-
-Read [`session_end_hot_set.md`](reference/session_end_hot_set.md) at this step: it holds the step's procedure.
 
 ## Phase 4: Sync Subsystems
 

@@ -6,7 +6,7 @@ description: Scan all roadmaps (project + framework vault trees) for actionable 
 
 Surveys every `roadmap.md` under `BrainstormingDesigns/` in **every** vault tree the project plans in (its own tree plus each framework tree CLAUDE.md §3 names), filters Parts to a configurable state set (and optional scope), applies per-state "actionable" predicates (deps satisfied where deps apply), scores survivors on four mechanically-computable criteria, and recommends the top 3 with next-action handoffs.
 
-**Companion to `/plan_part`** (per-Part briefing) and `/update_roadmap` (Part state transitions). This command answers "**what should I work on next?**" across the full roadmap surface; the others answer "how do I work on Part X?"
+**Companion to `/part_drive`** (per-Part drive: brief, plan, execute) and `/update_roadmap` (Part state transitions). This command answers "**what should I work on next?**" across the full roadmap surface; the others answer "how do I work on Part X?"
 
 **Read-only.** Parses roadmaps, computes scores, prints a report. No file writes, no agent dispatch.
 
@@ -21,7 +21,7 @@ User-typed at the start of a planning session, or when:
 
 ## When to skip
 
-- **Single specific Part in mind already** — go straight to `/plan_part <name>` or `/architecture_brainstorm`.
+- **Single specific Part in mind already** — go straight to `/part_drive <name>` or `/architecture_brainstorm`.
 - **In-progress execution session** — focus on current Part; don't survey the queue mid-task.
 
 ---
@@ -51,7 +51,7 @@ User-typed at the start of a planning session, or when:
 
 | State | Actionable when... | Next-action handoff |
 |---|---|---|
-| `plan-pending` | every Dep in state `complete` | `/plan_part "<name>"` |
+| `plan-pending` | every Dep in state `complete` | `/part_drive "<name>"` |
 | `arch-rework` | all Deps `complete` OR no Deps; Trigger names concrete drift | `/architecture_brainstorm` |
 | `arch-pending` | all Deps `complete` OR no Deps; Trigger has design surface | `/architecture_brainstorm` |
 | `idea-rework` | always actionable | `/idea_brainstorm` |
@@ -230,7 +230,7 @@ Format (full version; truncate full actionable table if `--recommend-only`):
 
 - [`_brainstorm_shared/common.md §6`](../skills/_brainstorm_shared/common.md) — roadmap.md schema (Parts table, State vocab §6.3, Source-cell anchor rules §6.2, MVP Checkpoints §6.11 — the Required-Parts checkbox + Status schema MVP Demand reads)
 - [`/update_roadmap`](update_roadmap.md) — Part state transitions + derived-view regeneration (the source-of-truth maintainer this command reads)
-- [`/plan_part`](plan_part.md) — handoff for `plan-pending` recommendations
+- [`/part_drive`](part_drive.md) — handoff for `plan-pending` recommendations
 - `/architecture_brainstorm` skill — handoff for `arch-pending` / `arch-rework` recommendations
 - `/idea_brainstorm` skill — handoff for `idea-pending` / `idea-rework` recommendations
 - the user `CLAUDE.md` *Local worker* — Phase 2 bundled `read_files` rule

@@ -68,8 +68,8 @@ The skip cases follow `execution_depth.md` §Fields, Design litmus for settled.
 ─────────────────          ─────────────────────────        ──────────────────
 "What could exist?"        "How should we build it?"        "How do we ship?"
 
-• Scope-framing Socratic   • Architecture-narrowing         • Entry: /plan_part
-• Per-cluster diverge        Socratic                         <part> → /part_drive
+• Scope-framing Socratic   • Architecture-narrowing         • Entry: /part_drive
+• Per-cluster diverge        Socratic                         <part>
   → filter → hone          • 2–3 approaches with              (verbatim design
   → cluster → present        trade-offs                       surface + codebase
 • Idea-bank doc            • Commitment review                drift)
@@ -104,7 +104,7 @@ Each step names the reference file it reads; read it in full at that step, and a
 
 | File | Read at | Holds |
 |---|---|---|
-| [`reference/red_team.md`](reference/red_team.md) | Start, only with `--red_team` or `--auto` | The opt-in red-team passes and their per-step hooks (Steps 2, 4, 5) |
+| [`reference/socratic_and_approaches.md`](reference/socratic_and_approaches.md) §*Flag mechanics* | Start, only with `--red_team`, `--design_panel` or `--auto` | The opt-in flag passes and the red-team per-step hooks (Steps 2, 4, 5) |
 | [`reference/part_authoring.md`](reference/part_authoring.md) | Step 5, after the design sections are approved | Part authoring: the readiness gate, every Part litmus and guard, API + Test Pin, the MVP recommendation, and the Part anti-patterns |
 | [`reference/doc_and_review.md`](reference/doc_and_review.md) | Step 6 | Save paths, the roadmap guardrail, doc structure, the Step 7 self-review checklist, Step 8's `/update_roadmap` procedure and the plan-production handoff |
 
@@ -123,7 +123,7 @@ Read [`existing_doc_and_placement.md`](reference/existing_doc_and_placement.md) 
 
 **Sourcing options:** If an upstream idea-bank doc exists, draw multi-choice options from its honed candidates. If not, draw from canonical patterns + existing codebase abstractions.
 
-**Red-team hook (`--red_team` only):** [`red_team.md`](reference/red_team.md) §Step 2 hook.
+**Red-team hook (`--red_team` only):** [`socratic_and_approaches.md`](reference/socratic_and_approaches.md) §*Flag mechanics*, Step 2 bullet.
 
 ### Step 3: Inventory existing abstractions (cross-link, don't duplicate)
 
@@ -160,7 +160,7 @@ If you can only think of one approach, that's a signal — either the design is 
 
 **Sourcing options:** When an upstream idea-bank doc exists, the 2–3 approaches are typically *clusters of related candidate ideas* (e.g., "Approach A: data-driven Resource-family per category" might bundle 4–5 idea-bank entries; "Approach B: registry + dispatcher" bundles 4–5 different ones). The approaches are architectural framings; the idea-bank entries are the specific instances those framings would generate.
 
-**Red-team hook (`--red_team` only):** [`red_team.md`](reference/red_team.md) §Step 4 hook.
+**Red-team hook (`--red_team` only):** [`socratic_and_approaches.md`](reference/socratic_and_approaches.md) §*Flag mechanics*, Step 4 bullet.
 
 ### Step 5: Present the design for review, approve taste-bearing or changed commitments
 

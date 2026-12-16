@@ -10,7 +10,6 @@
 - [Don't unilaterally reduce planned scope](feedback_dont_unilaterally_reduce_planned_scope.md) — plan is the contract; scope cuts need explicit user re-authorization.
 - [Doc revision in place](feedback_doc_revision_in_place.md) — rewrite affected sections in body; never bury corrections as v1.1 addendums.
 - ["Recommended fix" means implement](feedback_recommended_fix_means_implement.md) — default to shipping in-session; deferral needs explicit justification.
-- [Plan worklog items from source, not the mirror](feedback_plan_worklog_items_from_source_not_mirror.md) — read the item's Context block; title-only mirror misleads on scope.
 
 ## Planning, brainstorm & handoff discipline
 - [Resolve plan questions at plan-time](feedback_resolve_questions_in_plan_not_execution.md) — deferred decisions stall the executor or ship as guesses; Verify > ASK.

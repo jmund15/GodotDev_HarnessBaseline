@@ -2,7 +2,7 @@
 
 **Rule:** Do not present the full design as one wall of text. Present each load-bearing commitment in a form the owner can review, keeping related fields together (e.g., Data Model → Lifecycle → BB Keys → Tests → Integration Points). Obtain approval for taste-bearing or changed commitments before design-lock, and propagate any reopened decision to dependent commitments.
 
-**Red-team hook (`--red_team` only):** [`red_team.md`](red_team.md) §Step 5 hook.
+**Red-team hook (`--red_team` only):** [`socratic_and_approaches.md`](socratic_and_approaches.md) §*Flag mechanics*, Step 5 bullet.
 
 **Verbatim port discipline:** when sections are agreed in chat, port them **1:1** into the design doc. Do NOT silently digest the chat-form into a tighter file-form. See `feedback_no_unilateral_condensation.md` — *"chat content IS the spec when the user says 'save to file'."*
 
