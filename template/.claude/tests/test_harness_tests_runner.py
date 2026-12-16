@@ -483,6 +483,9 @@ def case_local_env_vars_come_from_git_with_a_fallback(failures):
     derive = getattr(harness_tests, "git_local_env_vars", lambda: ())
     derived = derive()
     real_run = harness_tests.subprocess.run
+    held = dict(harness_tests._git_run._local_env_names)
+    held_env = os.environ.pop(harness_tests._git_run.LOCAL_ENV_KEY, None)
+    harness_tests._git_run._local_env_names.clear()  # a process that has not yet been told git's answer
 
     def broken(*_a, **_k):
         raise OSError("no git")
@@ -492,6 +495,9 @@ def case_local_env_vars_come_from_git_with_a_fallback(failures):
         fallback = derive()
     finally:
         harness_tests.subprocess.run = real_run
+        harness_tests._git_run._local_env_names.update(held)
+        if held_env is not None:
+            os.environ[harness_tests._git_run.LOCAL_ENV_KEY] = held_env
     ok = ("GIT_CONFIG_PARAMETERS" in derived and "GIT_INDEX_FILE" in derived and len(fallback) == 15
           and "GIT_CONFIG_PARAMETERS" in fallback and "GIT_SHALLOW_FILE" in fallback)
     print("%-4s git_local_env_vars asks git and falls back to the 15 names" % ("ok" if ok else "FAIL"))

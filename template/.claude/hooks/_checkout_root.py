@@ -230,11 +230,23 @@ def session_checkout(payload):
     """The checkout the payload cwd belongs to, absolute with forward slashes: the superproject working tree
     when the cwd sits inside a submodule, else the cwd's own top level (a linked worktree is its own root).
     "" when git cannot answer. Repository-relative paths resolve against this, never the raw cwd: the session's
-    shell drifts into subdirectories."""
+    shell drifts into subdirectories. One `rev-parse` prints the top level, then the superproject when there is
+    one. Git's own "not a repository" exit (128) is the answer "" and costs no second ask; any other failure
+    (a git that rejects the combined call) is asked the two single questions."""
     cwd = payload_cwd(payload)
     if not cwd:
         return ""
-    return _git_line(cwd, "rev-parse", "--show-superproject-working-tree") or _git_line(cwd, "rev-parse", "--show-toplevel")
+    try:
+        done = _git_run.run(["-C", cwd, "rev-parse", "--show-toplevel", "--show-superproject-working-tree"], timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if done.returncode == 128:
+        return ""
+    lines = [line.strip().replace("\\", "/").rstrip("/") for line in done.text.splitlines() if line.strip()]
+    if done.returncode == 0 and not any(line.startswith("--") for line in lines):
+        return lines[-1] if lines else ""
+    return (_git_line(cwd, "rev-parse", "--show-superproject-working-tree")
+            or _git_line(cwd, "rev-parse", "--show-toplevel"))
 
 
 def call_root(payload):

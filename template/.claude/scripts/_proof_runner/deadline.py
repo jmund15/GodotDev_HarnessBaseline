@@ -9,6 +9,7 @@ run, and the pytest bridge (`tests/conftest.py`) for the main check. Under xdist
 and the proofs with the largest bound start first, so a worker's own passes arrive too late to stretch the proof
 it is already running; `LivePace` with a path reads the ratios every worker appends to one file the run shares.
 """
+import json
 import os
 import tempfile
 import threading
@@ -24,17 +25,38 @@ DEFAULT_TIMEOUT = attempt.DEFAULT_TIMEOUT  # seconds, for a proof with no cap an
 DURATIONS = "proof_durations.json"
 
 _COMMON_DIRS = {}  # {claude dir: its repository's common git dir}
+COMMON_DIR_KEY = "HARNESS_GIT_COMMON_DIR"  # JSON [claude dir, common dir]: the first answer of a run, for its children
+_REDIRECTS = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")  # move a repository without moving a folder
+
+
+def _handed_down(claude_dir):
+    """The common dir a parent process of this run asked git for, when it was asked for this same `claude_dir`, no
+    environment variable redirects the repository, and the folder still exists; else None."""
+    if any(os.environ.get(var) for var in _REDIRECTS):
+        return None
+    try:
+        held = json.loads(os.environ.get(COMMON_DIR_KEY) or "")
+    except ValueError:
+        return None
+    if (isinstance(held, list) and len(held) == 2 and all(isinstance(part, str) and part for part in held)
+            and held[0] == os.path.normcase(os.path.abspath(claude_dir)) and os.path.isdir(held[1])):
+        return held[1]
+    return None
 
 
 def shared_path(claude_dir, name):
     """`harness_<name>` as every checkout of `claude_dir`'s repository shares it, under its common git dir; under
     `logs/` in `claude_dir` when git cannot name that dir. Shared because a recorded duration is a fact about the
     proof, so a pass recorded in one worktree bounds the next run in any other. The common dir is asked of git
-    once per process: no command moves its own checkout's git dir. An unanswered ask is not kept."""
-    common = _COMMON_DIRS.get(claude_dir) or (_git_run.soft_text(
+    once per run, not per process: no command moves its own checkout's git dir, so the first process of a run
+    exports its answer (`COMMON_DIR_KEY`) and every child that reads the same `claude_dir` takes it from there.
+    An unanswered ask is not kept, and a redirected repository is never handed down."""
+    common = _COMMON_DIRS.get(claude_dir) or _handed_down(claude_dir) or (_git_run.soft_text(
         ["-C", claude_dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], timeout=None) or "").strip()
     if common:
         _COMMON_DIRS[claude_dir] = common
+        if not os.environ.get(COMMON_DIR_KEY) and not any(os.environ.get(var) for var in _REDIRECTS):
+            os.environ[COMMON_DIR_KEY] = json.dumps([os.path.normcase(os.path.abspath(claude_dir)), common])
     return (os.path.join(common, "harness", name) if common
             else os.path.join(os.path.abspath(claude_dir), "logs", "harness_" + name))
 

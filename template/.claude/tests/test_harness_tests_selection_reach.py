@@ -256,6 +256,45 @@ def case_observed_reads_bind(root):
     }
 
 
+def case_layer_defaults_reach_every_view(root):
+    """A row a layer's defaults file ships binds, excludes and scans in every view the way a row of the project's
+    `adaptation.json` does, and the two files' rows for one proof or file union."""
+    from _proof_runner.catalog import Policy, View
+
+    skills = ".claude/skills/project_subsystems/"
+    files = {
+        skills + "adaptation.coding.defaults.json": json.dumps({
+            "proof_bindings": {".claude/data/options.json": ["test_shipped.py"]},
+            "proof_corpus": {"test_scan.py": [".claude/data"]},
+            "proof_excluded": {"test_report.py": "a report"}}),
+        skills + "adaptation.json": json.dumps({
+            "proof_bindings": {".claude/data/options.json": ["test_own.py"]},
+            "proof_excluded": {"test_own_report.py": "own"}}),
+    }
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "-c", "user.email=fixture@example.invalid", "-c", "user.name=fixture", "commit", "-qm", "policy")
+    got = {}
+    for name, view in (("revision", View.revision(str(root), "HEAD")), ("index", View.index(str(root))),
+                       ("worktree", View.worktree(str(root)))):
+        policy = Policy.read(view)
+        got[name] = (policy.declared, policy.corpus, sorted(policy.excluded))
+    want = ({".claude/data/options.json": ["test_shipped.py", "test_own.py"]}, {"test_scan.py": (".claude/data",)},
+            ["test_own_report.py", "test_report.py"])
+    return {**{f"the {name} view reads the layer defaults and the project rows together": value == want
+               for name, value in got.items()},
+            "a workflow edit selects the proof that reads every workflow: its corpus row ships in the catalog":
+            catalog_in_corpus(".claude/workflows/dispatch.js", "test_native_caller_contracts.py")}
+
+
+def catalog_in_corpus(rel, proof):
+    from _proof_runner import catalog
+
+    return catalog.in_corpus(rel, catalog.CORPUS.get(proof, ()))
+
+
 def main() -> int:
     failures = 0
     with tempfile.TemporaryDirectory(dir=os.environ.get("TMP")) as tmp:
@@ -334,6 +373,12 @@ def main() -> int:
         root = Path(tmp)
         _git(root, "init", "-q")
         for label, ok in case_observed_reads_bind(root).items():
+            print(("ok   " if ok else "FAIL ") + label)
+            failures += not ok
+    with tempfile.TemporaryDirectory(dir=os.environ.get("TMP")) as tmp:
+        root = Path(tmp)
+        _git(root, "init", "-q")
+        for label, ok in case_layer_defaults_reach_every_view(root).items():
             print(("ok   " if ok else "FAIL ") + label)
             failures += not ok
     print("%d failure(s)" % failures if failures else "all cases pass")

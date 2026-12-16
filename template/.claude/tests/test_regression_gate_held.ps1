@@ -69,17 +69,29 @@ if ($unknownCases.Count -gt 0) {
     Write-Host "FAIL unknown -Case selector(s): $($unknownCases -join ', '). Use U, G or D, or one of: $($allIds -join ', ')."
     exit 2
 }
-if (-not $Case -and $Shards -gt 1) {
-    # Cases share nothing (each shard builds its own fixture root and mutex scope), so shards run side by side.
-    # Seconds a case takes alone (rounded, measured one shard at a time); the rest weigh 1. Deals the heavy cases out first.
-    $cost = @{ G11 = 18; G31 = 18; G30 = 17; G21 = 17; G1 = 16; G8 = 15; G7 = 13; G20 = 13; G27 = 12; G2 = 12; G10 = 10; G4 = 10; G6 = 9; G5 = 9; G26 = 9; G25 = 7; G18 = 7; U8 = 6; G3 = 6; G17 = 5; G23 = 4; U5 = 3; U2 = 2 }
-    $ids = $selected
-    $load = @(0) * $Shards
-    $lists = @(for ($k = 0; $k -lt $Shards; $k++) { , [System.Collections.Generic.List[string]]::new() })
-    foreach ($id in ($ids | Sort-Object { -[int]($cost[$_] ?? 1) }, { $_ })) {
-        $i = 0; for ($k = 1; $k -lt $Shards; $k++) { if ($load[$k] -lt $load[$i]) { $i = $k } }
+# Seconds a case takes alone (rounded, measured one shard at a time); the rest weigh 1. Deals the heavy cases out first.
+$cost = @{ G11 = 18; G31 = 18; G30 = 17; G21 = 17; G1 = 16; G8 = 15; G7 = 13; G20 = 13; G27 = 12; G2 = 12; G10 = 10; G4 = 10; G6 = 9; G5 = 9; G26 = 9; G25 = 7; G18 = 7; U8 = 6; G3 = 6; G17 = 5; G23 = 4; U5 = 3; U2 = 2 }
+function Get-CaseDeal {
+    param([string[]] $Ids, [int] $Count)
+    $load = @(0) * $Count
+    $lists = @(for ($k = 0; $k -lt $Count; $k++) { , [System.Collections.Generic.List[string]]::new() })
+    foreach ($id in ($Ids | Sort-Object { -[int]($cost[$_] ?? 1) }, { $_ })) {
+        $i = 0; for ($k = 1; $k -lt $Count; $k++) { if ($load[$k] -lt $load[$i]) { $i = $k } }
         $lists[$i].Add($id); $load[$i] += [int]($cost[$id] ?? 1)
     }
+    , $lists
+}
+# The runner shards this proof (adaptation.json proof_shards) as pooled children, each told its HARNESS_PROOF_SHARD of
+# HARNESS_PROOF_SHARDS: the child runs its share of the cases in this process, the same deal the -Shards fork below uses.
+if (-not $Case -and $env:HARNESS_PROOF_SHARDS -match '^\d+$' -and $env:HARNESS_PROOF_SHARD -match '^\d+$' -and
+    [int]$env:HARNESS_PROOF_SHARDS -gt 1 -and [int]$env:HARNESS_PROOF_SHARD -lt [int]$env:HARNESS_PROOF_SHARDS) {
+    $selected = @((Get-CaseDeal $allIds ([int]$env:HARNESS_PROOF_SHARDS))[[int]$env:HARNESS_PROOF_SHARD])
+    $Shards = 1
+    if ($selected.Count -eq 0) { Write-Host 'ALL PASS'; exit 0 }
+}
+if (-not $Case -and $Shards -gt 1) {
+    # Cases share nothing (each shard builds its own fixture root and mutex scope), so shards run side by side.
+    $lists = Get-CaseDeal $selected $Shards
     $outDir = Join-Path ([System.IO.Path]::GetTempPath()) "gate-held-shards-$PID-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
     $procs = @(0..($Shards - 1) | ForEach-Object {

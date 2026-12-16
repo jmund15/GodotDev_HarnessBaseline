@@ -8,7 +8,8 @@
     ]
   },
   "proof_shards": {
-    "test_harness_tests_runner.py": 5
+    "test_harness_tests_runner.py": 5,
+    "test_regression_gate_held.ps1": 4
   },
   "gate_cadence": {
     "wide": [
@@ -84,5 +85,25 @@
         }
       }
     ]
+  },
+  "proof_excluded": {
+    "test_gen_godot_class_index.py": "index generator",
+    "test_godot_docs_cache_contract.py": "argument and skip paths of a docs cache script",
+    "test_test_profile.py": "per-test profile report",
+    "test_workstation_profile_godot.py": "toolchain checks for the setup stamp",
+    "test_verify_doc_citations_contract.py": "merged into test_verify_doc_citations.py (past-EOF and unknown-kind cases moved)"
+  },
+  "proof_bindings": {
+    ".claude/CLAUDE.core.md": ["test_lookup_shape_cites.py"],
+    ".claude/CLAUDE.coding.md": ["test_lookup_shape_cites.py"],
+    ".claude/CLAUDE.godot.md": ["test_claude_core_standalone.py", "test_claudemd_citations.py", "test_harness_policy_contracts.py", "test_load_census_live_budgets.py"],
+    ".claude/guards/common.godot.md": ["test_harness_policy_contracts.py"],
+    ".claude/rules/harness_tooling.md": ["test_harness_policy_contracts.py"]
+  },
+  "proof_timeouts": {
+    "test_regression_gate_held.ps1": 600,
+    "test_runtime_slots.ps1": 1560,
+    "test_CommentOnlyGate.py": 960,
+    "test_regression_gate_reuse.py": 480
   }
 }

@@ -509,6 +509,8 @@ _PROFILE_PER_RUN = {
     "HARNESS_PROOF_TIMEOUT_S": "this attempt's deadline, which the measured pace stretches",
     "HARNESS_STAMP_INDEX": "the private git index path this run planted",
     "HARNESS_USAGE_SAMPLES": "the run's own usage-sample path",
+    "HARNESS_GIT_LOCAL_ENV": "a process's memo of git's variable list, set by whichever process asked first",
+    "HARNESS_GIT_COMMON_DIR": "the common git dir the run's first process asked for, set by whichever asked first",
     "PYTEST_XDIST_TESTRUNUID": "xdist's own id for this run",
     "PYTEST_XDIST_WORKER": "xdist's id for the worker this pass ran on",
     "PYTEST_XDIST_WORKER_COUNT": "how many workers this run started",

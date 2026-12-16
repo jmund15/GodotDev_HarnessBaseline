@@ -80,13 +80,6 @@ class Publication:
     def authored(self, paths):
         return authored_paths(paths, self.cwd, self.git_env)
 
-    @cached_property
-    def foreign_repo_env(self):
-        local = run_git(["rev-parse", "--local-env-vars"], self.cwd, self.git_env)
-        if local is None:
-            return None
-        return dict(self.git_env or {}, **dict.fromkeys([*local.split(), "GIT_WORK_TREE"]))
-
 
 STAGE_RECORD_SUFFIX = ".paths.json"
 

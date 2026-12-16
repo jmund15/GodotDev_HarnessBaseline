@@ -2733,6 +2733,21 @@ def case_the_launch_profile_ignores_one_runs_scheduling_names():
     check("two builds in one process answer the same profile", again == first)
 
 
+def case_what_a_process_remembers_of_git_never_moves_the_launch_profile():
+    """The first process of a run to ask git for its variable list or the common dir exports the answer for its
+    children, so one process holds it and its sibling does not. A memo is no part of a proof's launch world: a
+    close whose processes asked in another order reuses the pass."""
+    repo = make_repo()[0]
+    one = {"HARNESS_GIT_LOCAL_ENV": '["git|1|2", ["GIT_DIR"]]',
+           "HARNESS_GIT_COMMON_DIR": '["%s", "%s"]' % (repo, os.path.join(repo, ".git"))}
+    two = {"HARNESS_GIT_LOCAL_ENV": '["git|3|4", ["GIT_DIR", "GIT_INDEX_FILE"]]',
+           "HARNESS_GIT_COMMON_DIR": '["%s", "%s"]' % (repo, os.path.join(repo, "other", ".git"))}
+    first = _with_env(one, lambda: harness_tests._attempt.profile_digest(repo))
+    second = _with_env(two, lambda: harness_tests._attempt.profile_digest(repo))
+    check("a process that holds other git memos shares the launch profile", bool(first) and first == second,
+          "one=%r two=%r" % (first, second))
+
+
 def case_the_scheduler_identity_never_moves_the_launch_profile():
     """F4: main_check launches the parallel pass with `-n`, and xdist names its run uid and each worker in the
     environment every proof inherits. Those name the run's scheduler, not the proof's launch world, so two closes

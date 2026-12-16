@@ -28,6 +28,20 @@
     "rt-abstraction": {"home": "commands/agents/redteam_agents.md#rt-abstraction", "interaction": false},
     "rt-failuremode": {"home": "commands/agents/redteam_agents.md#rt-failuremode", "interaction": false},
     "rt-yagni-scope": {"home": "commands/agents/redteam_agents.md#rt-yagni-scope", "interaction": false},
-    "rt-testability": {"home": "commands/agents/redteam_agents.md#rt-testability", "interaction": false}
+    "rt-testability": {"home": "commands/agents/redteam_agents.md#rt-testability", "interaction": false},
+    "types": {"home": "commands/agents/session_audit_agents.md#sa-intuitiveness-testability", "interaction": false}
+  },
+  "proof_excluded": {
+    "test_roadmap_pos.py": "roadmap generator helper",
+    "test_setup-csharp-ls_contract.py": "setup script argument paths",
+    "test_skill_listing_review.py": "listing review report"
+  },
+  "proof_bindings": {
+    ".claude/CLAUDE.coding.md": ["test_claude_core_standalone.py", "test_claudemd_citations.py", "test_load_census_live_budgets.py"],
+    ".claude/skills/architecture_philosophy/structure_rules.md": ["test_prose_adaptation_seams.py"],
+    ".claude/commands/agents/session_audit_agents.md": ["test_instruction_quality_lens_seats.py"]
+  },
+  "proof_timeouts": {
+    "test_lens_briefs_prepare.py": 600
   }
 }

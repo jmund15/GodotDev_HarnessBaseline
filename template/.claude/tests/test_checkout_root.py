@@ -149,6 +149,87 @@ class CheckoutRootTests(unittest.TestCase):
         self.assertEqual(out, "")
 
 
+class SessionCheckoutTests(unittest.TestCase):
+    """`session_checkout` is the superproject's work tree when the cwd is in a submodule, else the cwd's own top
+    level, from one `rev-parse`; a git that rejects the combined call is asked the two single questions."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.base = Path(self.temp.name).resolve()
+        self.addCleanup(self.temp.cleanup)
+
+    def repo(self, path):
+        path.mkdir(parents=True)
+        git(path, "init", "-q")
+        git(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+        return path
+
+    def checkout(self, folder):
+        """(session_checkout's answer for `folder`, how many git processes it started)."""
+        import _checkout_root
+        import _git_run
+        from unittest import mock
+        with mock.patch.object(_git_run, "run", wraps=_git_run.run) as spy:
+            return _checkout_root.session_checkout({"cwd": str(folder)}), spy.call_count
+
+    def test_a_folder_below_a_top_level_answers_that_top_level_in_one_start(self):
+        main = self.repo(self.base / "main")
+        (main / "sub").mkdir()
+        got, starts = self.checkout(main / "sub")
+        self.assertEqual((Path(got), starts), (main, 1))
+
+    def test_a_linked_worktree_is_its_own_root_in_one_start(self):
+        main = self.repo(self.base / "main")
+        linked = self.base / "linked"
+        git(main, "worktree", "add", "-q", str(linked), "-b", "side")
+        got, starts = self.checkout(linked)
+        self.assertEqual((Path(got), starts), (linked, 1))
+
+    def test_a_folder_inside_a_submodule_answers_the_superproject_in_one_start(self):
+        outer = self.repo(self.base / "outer")
+        inner = self.repo(outer / "inner")
+        git(outer, "add", "inner")
+        got, starts = self.checkout(inner)
+        self.assertEqual((Path(got), starts), (outer, 1))
+
+    def test_a_folder_in_no_repository_answers_nothing_in_one_start(self):
+        plain = self.base / "plain"
+        plain.mkdir()
+        self.assertEqual(self.checkout(plain), ("", 1))
+
+    def test_a_bare_repository_answers_nothing_in_one_start(self):
+        bare = self.base / "bare.git"
+        bare.mkdir()
+        git(bare, "init", "-q", "--bare")
+        self.assertEqual(self.checkout(bare), ("", 1))
+
+    def test_a_git_that_rejects_the_combined_call_is_asked_the_two_single_questions(self):
+        import _checkout_root
+        import _git_run
+        from unittest import mock
+        asked = []
+
+        def run(args, **_kw):
+            asked.append(args[2:])
+            flags = args[3:]
+            if len(flags) > 1:
+                return _git_run.GitResult(129, b"", b"usage")
+            return _git_run.GitResult(0, b"" if flags == ["--show-superproject-working-tree"] else b"C:\\top\n", b"")
+
+        with mock.patch.object(_git_run, "run", run):
+            got = _checkout_root.session_checkout({"cwd": "/work/x"})
+        self.assertEqual(got, "C:/top")
+        self.assertEqual([a[1:] for a in asked], [["--show-toplevel", "--show-superproject-working-tree"],
+                                                  ["--show-superproject-working-tree"], ["--show-toplevel"]])
+
+    def test_a_git_that_cannot_run_answers_nothing(self):
+        import _checkout_root
+        import _git_run
+        from unittest import mock
+        with mock.patch.object(_git_run, "run", side_effect=OSError("no git")):
+            self.assertEqual(_checkout_root.session_checkout({"cwd": "/work/x"}), "")
+
+
 class LayoutMemoTests(unittest.TestCase):
     """`layout` asks git once per folder while the repository holding the folder stays as it was, and asks again the
     moment it does not: a process that plants a repository, moves a worktree or changes directory reads no stale answer."""

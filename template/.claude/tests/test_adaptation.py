@@ -299,11 +299,6 @@ def main():
         drift_dir = _claude_dir_with(os.path.join(tmp, "drift_bad"), json.dumps({"drift_scan": ["x"]}))
         result, err = _capture_stderr(lambda: adaptation.load(drift_dir))
         cases.append(("a non-dict drift_scan is an error and keeps {}", result["drift_scan"] == {} and "drift_scan" in err))
-        cases.append(("land_refresh defaults to [] and a wrong type keeps it",
-                      adaptation.DEFAULTS.get("land_refresh") == []
-                      and adaptation.get(_claude_dir_with(os.path.join(tmp, "refresh_bare"), None), "land_refresh") == []
-                      and adaptation.get(_claude_dir_with(os.path.join(tmp, "refresh_bad"),
-                                                          json.dumps({"land_refresh": "x.json"})), "land_refresh") == []))
         cases.append(("ungated_test_dirs defaults to {} and a wrong type keeps it",
                       adaptation.DEFAULTS.get("ungated_test_dirs") == {}
                       and adaptation.get(_claude_dir_with(os.path.join(tmp, "ungated_bare"), None), "ungated_test_dirs") == {}
@@ -319,12 +314,15 @@ def main():
             "tests_root": "Project", "paired_repo_rules": {"a": "project", "p": "p"},
             "memory_domains": [{"name": "x"}, {"name": "proj"}],
             "index_prebuild": ["cmd-proj", "cmd-pure"],
-            "lens_preloads": {"sa-x": ["b.md", "a.md"], "sa-z": ["z.md"]}}))
+            "lens_preloads": {"sa-x": ["b.md", "a.md"], "sa-z": ["z.md"]},
+            "proof_bindings": {".claude/tools/a.py": ["test_b.py", "test_a.py"]}}))
         put(claude_dir, "adaptation.godot.defaults.json", {"tests_root": "Third", "index_prebuild": ["cmd-godot"],
                                                            "paired_repo_rules": {"a": "godot", "g": "g"}})
         put(claude_dir, "adaptation.pure.defaults.json", {"tests_root": "Pure", "index_prebuild": ["cmd-pure"],
                                                           "memory_domains": [{"name": "x"}],
                                                           "lens_preloads": {"sa-x": ["a.md"], "sa-y": ["y.md"]},
+                                                          "proof_bindings": {".claude/tools/a.py": ["test_a.py"],
+                                                                             ".claude/tools/c.py": ["test_c.py"]},
                                                           "paired_repo_rules": {"a": "pure", "u": "u"}})
         put(claude_dir, "adaptation.coding.defaults.json", {"land_prefix": "coding/", "tests_root": "Coding"})
         adaptation._CACHE.clear()
@@ -339,6 +337,10 @@ def main():
                       and result["memory_domains"] == [{"name": "x"}, {"name": "proj"}]))
         cases.append(("a list inside a dict key is the earlier files' items then the later's, duplicates dropped",
                       result["lens_preloads"] == {"sa-x": ["a.md", "b.md"], "sa-y": ["y.md"], "sa-z": ["z.md"]}))
+        cases.append(("proof_bindings is a layered key: a shipped row and the project's union per file",
+                      result["proof_bindings"] == {".claude/tools/a.py": ["test_a.py", "test_b.py"],
+                                                   ".claude/tools/c.py": ["test_c.py"]}
+                      and adaptation.DEFAULTS.get("proof_bindings") == {}))
         os.remove(os.path.join(claude_dir, "skills", "project_subsystems", "adaptation.json"))
         adaptation._CACHE.clear()
         result = adaptation.load(claude_dir)
@@ -420,7 +422,7 @@ def main():
         ok_cmd = "%s -c \"open(r'%s','a').write('x')\"" % (sys.executable.replace("\\", "/"), marker.replace("\\", "/"))
         bad_cmd = "%s -c \"import sys; sys.exit(3)\"" % sys.executable.replace("\\", "/")
         with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
-            json.dump({"index_prebuild": [bad_cmd, ok_cmd], "tests_root": "T", "usage_reset": {"weekday": "monday", "hour": 2},
+            json.dump({"index_prebuild": [bad_cmd, ok_cmd], "tests_root": "T", "ungated_test_dirs": {"Stress": "soak"},
                        "gate_cadence": good, "regenerable_ignored": ["TreeA", "TreeB"]}, fh)
         tools_copy = os.path.join(cdir, "tools")
         copy_closure(cdir, "tools/adaptation.py", "tools/gate_cadence.py", "hooks/_msys.py")
@@ -432,9 +434,11 @@ def main():
 
         code, out, _ = cli("get", "index_prebuild")
         cases.append(("get prints a list one item per line", code == 0 and out.splitlines() == [bad_cmd, ok_cmd]))
-        code, out, _ = cli("get", "usage_reset")
+        code, out, _ = cli("get", "ungated_test_dirs")
         cases.append(("get prints a dict as one JSON line",
-                      code == 0 and len(out.splitlines()) == 1 and json.loads(out) == {"weekday": "monday", "hour": 2}))
+                      code == 0 and len(out.splitlines()) == 1 and json.loads(out) == {"Stress": "soak"}))
+        code, _, _ = cli("get", "usage_reset")
+        cases.append(("a key only a local reader takes is no key of the shared schema", code == 2))
         code, out, _ = cli("get", "tests_root")
         cases.append(("get prints a scalar as is", code == 0 and out.strip() == "T"))
         # A `|`-joined reader splits list output on newlines, so a value
@@ -456,7 +460,7 @@ def main():
         cases.append(("a malformed gate_cadence row exits 1 naming the row",
                       code == 1 and "wide[0].runner" in err))
         with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
-            json.dump({"index_prebuild": [bad_cmd, ok_cmd], "tests_root": "T", "usage_reset": {"weekday": "monday", "hour": 2},
+            json.dump({"index_prebuild": [bad_cmd, ok_cmd], "tests_root": "T", "ungated_test_dirs": {"Stress": "soak"},
                        "gate_cadence": good}, fh)
         code, out, _ = cli("run", "tests_root")
         cases.append(("run of a non-list key exits 2", code == 2))

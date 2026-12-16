@@ -1041,10 +1041,13 @@ def _route_plans(route, data):
             and not model_registry.missing_launcher(name, data)]
 
 
-def model_plans(rows, session_plan, data, read=None, now=None):
-    """(models, lines) for registry `rows` as `session_plan` sees them: `models` is (row, plan names) for each
-    dispatchable row, where a marginal-usd row's plans read `pay per token`; `lines` is one live room line per
-    plan named. A dropped plan keeps its line with why, so a caller listing rows never loses one to room."""
+def _plan_texts(rows, session_plan, data, read=None, now=None):
+    """(models, texts) for registry `rows` as `session_plan` sees them. `models` is (row, plan names) for each
+    dispatchable row, where a marginal-usd row's plans read `pay per token`. `texts` is {plan: (line, room, has_room)} for each
+    plan named, in registry order: `line` is the plan's `plan <entry>` line (a dropped plan keeps its line with why,
+    so a caller listing rows never loses one to room) and `room` is that line without its `plan <name>` lead.
+    `has_room` is False for a plan a window drops or one with no reading; a free or unmetered plan is True even with
+    no readable allowance, since a free route spends no quota."""
     now = time.time() if now is None else now
     live = read is None
     read = read or read_capacity
@@ -1068,18 +1071,87 @@ def model_plans(rows, session_plan, data, read=None, now=None):
         captured[name] = read(name, data)
         return captured[name]
     rooms = _read_plans(names, data, capture, now, live)
-    lines = []
+    texts = {}
     for got in registry_order([rooms[name] for name in names], data):
         plan, why = got["transport"], got.get("why")
         dropped = got.get("room") is None
         if got.get("free") or got.get("unmetered") or (dropped and not why.startswith("exhausted")):
-            lines.append("plan %s %s" % (plan, why))
+            texts[plan] = ("plan %s %s" % (plan, why), why, not dropped or bool(got.get("free") or got.get("unmetered")))
             continue
+        lead = plan + (" (this session)" if plan == session_plan else "")
         entry = plan_entry(plan, captured.get(plan), now, "this session" if plan == session_plan else None)
         age = got.get("age")
-        lines.append("plan %s%s%s" % (entry, ", %s" % why if dropped else "",
-                                      ", reading %d s old" % age if age is not None else ""))
-    return models, lines
+        tail = "%s%s" % (", %s" % why if dropped else "", ", reading %d s old" % age if age is not None else "")
+        room = entry[len(lead) + 2:] if entry.startswith(lead + ": ") else entry
+        texts[plan] = ("plan %s%s" % (entry, tail), room + tail, not dropped)
+    return models, texts
+
+
+def model_plans(rows, session_plan, data, read=None, now=None):
+    """(models, lines) for registry `rows` as `session_plan` sees them: `models` is (row, plan names) for each
+    dispatchable row, where a marginal-usd row's plans read `pay per token`; `lines` is one live room line per
+    plan named. A dropped plan keeps its line with why, so a caller listing rows never loses one to room."""
+    models, texts = _plan_texts(rows, session_plan, data, read=read, now=now)
+    return models, [line for line, _room, _has in texts.values()]
+
+
+def cached_reader(now=None):
+    """A reader that never probes: the fresh cache, else the newest reading the cache holds whatever its age
+    (typed with a `liveFailure` so the room line prints its age), else None, which reads `warming: no fresh reading`.
+    A refusal path that must answer at once reads through it."""
+    import copy
+    now = time.time() if now is None else now
+
+    def read(transport, data=None):
+        got = read_capacity(transport, data, live=False)
+        if got is not None:
+            return got
+        held = provider_capacity.last_cached(transport, data=data, now=now)
+        if held is None:
+            return None
+        held = copy.deepcopy(held)
+        held["liveFailure"] = {"kind": "network", "message": "not read live"}
+        return held
+    return read
+
+
+def route_hint(model, session_plan, data=None, read=None, now=None, ladder=None):
+    """Lines naming the plan routes that serve `model`'s ladder row, or [] when the answer is not a pay-per-token
+    refusal's: `model` (alias or id) runs on a marginal-usd route, and another current row of its ladder row
+    runs on a plan or free route a launcher exists for. Each line is `plan <plan> as <alias> (<launcher>): <room>`,
+    with the room in the words `for-role` prints, in registry order and never ranked; a closing line names the
+    plan route as the next step only when one of them has room. Raises `model_registry.UnknownModel` for a name
+    the registry lacks. It reads the capacity cache only (`cached_reader`), never a live probe, because a launcher
+    asks it on its refusal path."""
+    data = data if data is not None else model_registry.load()
+    now = time.time() if now is None else now
+    read = read or cached_reader(now)
+    entry = model_registry.resolve(model, data)
+    transports = data.get("transports") or {}
+    if (transports.get(entry["transport"]) or {}).get("costModel") != "marginal-usd":
+        return []
+    cells = _ladder_cells("model", data, ladder)
+    cell = cells.get(entry["id"])
+    if not cell:
+        return []
+    alternatives = [m for m in data["models"]
+                    if m["id"] != entry["id"] and cells.get(m["id"]) == cell and m.get("lifecycle") == "current"
+                    and (transports.get(m["transport"]) or {}).get("costModel") != "marginal-usd"]
+    models, texts = _plan_texts(alternatives, session_plan, data, read=read, now=now)
+    lines, any_room = [], False
+    for row, plans in models:
+        for plan in plans:
+            if plan not in texts:
+                continue
+            launcher = os.path.basename((transports.get(plan) or {}).get("launcher") or "")
+            lines.append("    plan %s as %s (%s): %s" % (plan, row.get("alias") or row["id"], launcher, texts[plan][1]))
+            any_room = any_room or texts[plan][2]
+    if not lines:
+        return []
+    out = ["  The same ladder row (%s) also runs on a plan route:" % cell] + lines
+    if any_room:
+        out.append("  Relaunch with a launcher and alias above to spend plan quota first.")
+    return out
 
 
 def _standing_of(row, tiers):

@@ -40,6 +40,9 @@ CLI:
                                                     [--json] prints that table as JSON; [--pay] adds the pay options
     model_registry.py for-shape debugging [--from <transport>]   one work shape across tiers: each ladder row
                                                     whose effort cell names it, with live plan room
+    model_registry.py route-hint <model> [--from <transport>]   the plan routes serving a pay-per-token
+                                                    row's ladder row, with their launcher and room; prints
+                                                    nothing when there are none (a launcher's refusal asks it)
     model_registry.py context-window <model> [--max]  print the effective default or max window
     model_registry.py max-output <model> [--max]    print the child's output cap: the row's maxOutputTokens,
                                                     at most a quarter of its effective window
@@ -3207,6 +3210,45 @@ def _cmd_for_role(argv):
     return 0
 
 
+ROUTE_HINT_ACCEPTS = "route-hint <model> [--from <transport>]"
+ROUTE_HINT_EXAMPLE = "python3 .claude/tools/model_registry.py route-hint flash --from anthropic"
+
+
+def _cmd_route_hint(argv):
+    """The plan routes serving a pay-per-token row's ladder row (`provider_bands.route_hint`), one line each; no
+    output when there are none. A launcher's host-band refusal prints this beside the floor it failed."""
+    argv = list(argv)
+    seat = None
+    if "--from" in argv:
+        i = argv.index("--from")
+        seat = argv[i + 1] if i + 1 < len(argv) else ""
+        del argv[i:i + 2]
+    if len(argv) != 1 or argv[0].startswith("--") or seat == "":
+        print(refusal(ROUTE_HINT_ACCEPTS, ROUTE_HINT_EXAMPLE), file=sys.stderr, end="")
+        return 2
+    data = load()
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import provider_bands                                                # noqa: E402
+    if seat is None:
+        seat = provider_bands.session_plan()
+    if seat not in data["transports"]:
+        print(f"unknown transport {seat!r}; registered: {', '.join(transports(data))}", file=sys.stderr)
+        print(refusal(ROUTE_HINT_ACCEPTS, ROUTE_HINT_EXAMPLE), file=sys.stderr, end="")
+        return 2
+    try:
+        resolve(argv[0], data)      # here, not in provider_bands: a script run as __main__ has its own UnknownModel
+    except UnknownModel as err:
+        print(str(err).split("; legal values", 1)[0], file=sys.stderr)
+        print(refusal(ROUTE_HINT_ACCEPTS, ROUTE_HINT_EXAMPLE), file=sys.stderr, end="")
+        return 2
+    lines = provider_bands.route_hint(argv[0], seat, data=data)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    for line in lines:
+        print(line)
+    return 0
+
+
 def _cmd_for_shape(argv):
     argv = list(argv)
     seat = None
@@ -3830,6 +3872,7 @@ _COMMANDS = {
     "resolve": _cmd_resolve,
     "for-role": _cmd_for_role,
     "for-shape": _cmd_for_shape,
+    "route-hint": _cmd_route_hint,
     "price": _cmd_price,
     "launch-fields": _cmd_launch_fields,
     "plan-for-launcher": _cmd_plan_for_launcher,

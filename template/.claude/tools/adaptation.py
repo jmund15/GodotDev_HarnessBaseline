@@ -10,7 +10,9 @@ scopes, structure exceptions, PR domains, content nouns, the work-triage tag reg
 (`sensitivity_tags`, read by `tools/triage.py`), the citation checker's code extensions and
 vocabulary words (`source_extensions`, `symbol_stopwords`, read by `tools/verify_doc_citations.py`), the rule-text scope and row-file location (`instruction_scope`, read by `tools/rule_units.py` and `tools/restate_scan.py`), the review mandate catalog and
 ledger path scope (`review_mandates`, `review_scope`, read by `tools/review_ledger.py` and `tools/escape_log.py`), the proof runner's excluded/timeout tables and shard counts (`proof_shards`, {proof: count}, read by the runner and
-the bridge) and the directories a project proof scans whole (`proof_corpus`, {proof: [dir, ...]}), the absolute document roots the project reads outside the repo (`doc_roots`, re-injected after compaction by `hooks/compact_directive_anchor.py`), the key prefix a registry's lens headings share (`lens_prefixes`, {registry: prefix}, read by `tools/lens.py`; a registry with no row keeps its literal prefix, and review's literal is empty, so it takes every heading), the doctrine files a project attaches to a lens beyond its header `preload:` lines (`lens_preloads`, {lens key: [path relative to `.claude/`]}, read by `tools/lens.py`). The baseline tracks only this file's default seed (manifest `sync: seed`);
+the bridge), the directories a project proof scans whole (`proof_corpus`, {proof: [dir, ...]}), the proofs a file binds
+(`proof_bindings`, {repo path: [proof name, ...]}, read by the runner's catalog; a row for a shipped file and a shipped proof
+belongs in the defaults of the higher of their layers, because `adaptation.json` never ships), the absolute document roots the project reads outside the repo (`doc_roots`, re-injected after compaction by `hooks/compact_directive_anchor.py`), the key prefix a registry's lens headings share (`lens_prefixes`, {registry: prefix}, read by `tools/lens.py`; a registry with no row keeps its literal prefix, and review's literal is empty, so it takes every heading), the doctrine files a project attaches to a lens beyond its header `preload:` lines (`lens_preloads`, {lens key: [path relative to `.claude/`]}, read by `tools/lens.py`). The baseline tracks only this file's default seed (manifest `sync: seed`);
 each consumer's copy is `local` and never published.
 
 Framework data the shipped tools need lives beside it in `adaptation.<layer>.defaults.json`
@@ -55,14 +57,11 @@ one list the core's consumers, their proofs and the plugin's own contract proof 
 `orchestration_metrics.py` skips, and `usage_markers` the folder-name fragments `usage_report.py` credits to `bench`.
 `adaptation.py plugin <name>` prints the state, root and error.
 `rigor_defaults` maps project classes to path globs and levels, read by `tools/triage.py`.
-`usage_reset` is the weekly quota reset ({weekday, hour}, machine-local), read by `tools/usage_report.py`.
 `land_prefix` is the branch prefix whose pushes a project's land runner integrates and fast-forwards onto the
 default branch, with no proof run (empty: no runner), read by `/commit_push` step 6.
 `main_check` names the workflow that proves the default branch after each push (empty: the project has none).
 `land_watch` is the command `/commit_push` step 6 starts after a land push to wait on the land and report it
 (`<land branch>` and `<pushed sha>` filled in; empty: no watcher).
-`land_refresh` lists the tracked outputs a scope run refreshes (root-relative paths), which a project's lane land step
-commits in the lane before it rebases and does not count as uncommitted changes (empty: none).
 `job_wake` is a command whose `<run>` word is the run folder a finished job wrote into: `tools/watch_records.py` and
 `hooks/sidecar_watch_rearm.py` print its output under the job's wake (empty: no command, no lines).
 `launch_refusal` is a command whose `<jobs>` word is a JSON file `{"jobs": [...]}` of a launch's jobs: `tools/sidecar_fanout.py`
@@ -102,7 +101,7 @@ command reads a point with `get pr_pipeline.<point>`. A point holding a blank or
 point, is dropped with one stderr line, and every point is present after `load()`, empty by default.
 
 `load()` ignores an unknown top-level key, because other readers read their own keys from the same file
-(`gate_guards`, `proof_bindings`); the `gate_cadence` table rejects its own unknown keys (`tools/gate_cadence.py`).
+(`gate_guards`, `usage_reset`, `land_refresh`); the `gate_cadence` table rejects its own unknown keys (`tools/gate_cadence.py`).
 A key a reader stopped reading is a row of `RETIRED_KEYS` ({path, replacement}; `memory_domains[].triggers`
 is a key inside each row of a list), and `retired_keys(data)` returns one line per such key present in a project's
 `adaptation.json`: where it is and what replaces it. `baseline_sync.py compose` prints those lines and `compose --check`
@@ -142,6 +141,7 @@ DEFAULTS: dict = {
     "proof_shards": {},
     "proof_quarantine": {},
     "proof_corpus": {},
+    "proof_bindings": {},
     "review_mandates": {},
     "review_scope": {},
     "sensitivity_tags": [],
@@ -154,12 +154,10 @@ DEFAULTS: dict = {
     "lens_prefixes": {},
     "lens_preloads": {},
     "index_prebuild": [],
-    "usage_reset": {"weekday": "sunday", "hour": 13},
     "land_prefix": "",
     "heavy_operations": [],
     "main_check": "",
     "land_watch": "",
-    "land_refresh": [],
     "job_wake": "",
     "launch_refusal": "",
     "regenerable_ignored": [],
@@ -202,6 +200,7 @@ _TYPES: dict = {
     "proof_shards": dict,
     "proof_quarantine": dict,
     "proof_corpus": dict,
+    "proof_bindings": dict,
     "review_mandates": dict,
     "review_scope": dict,
     "sensitivity_tags": list,
@@ -214,12 +213,10 @@ _TYPES: dict = {
     "lens_prefixes": dict,
     "lens_preloads": dict,
     "index_prebuild": list,
-    "usage_reset": dict,
     "land_prefix": str,
     "heavy_operations": list,
     "main_check": str,
     "land_watch": str,
-    "land_refresh": list,
     "job_wake": str,
     "launch_refusal": str,
     "regenerable_ignored": list,
@@ -245,9 +242,14 @@ _PROBLEMS: dict = {}
 LAYER_ORDER = ("pure", "coding", "godot")  # keep in step with baseline_compose.settings_overlay_files; generalize that walk when a third consumer appears
 
 
-def adaptation_files(claude_dir) -> list:
-    """Candidate files in read order: each layer's defaults file, then `adaptation.json`."""
+def adaptation_files(claude_dir, through_layer=None) -> list:
+    """Candidate files in read order: each layer's defaults file, then `adaptation.json`. With `through_layer`,
+    only the defaults of that layer and the layers below it: the rows that ship to a consumer of that layer,
+    never this project's `adaptation.json`."""
     skill_dir = Path(claude_dir) / "skills" / "project_subsystems"
+    if through_layer is not None:
+        return [skill_dir / f"adaptation.{layer}.defaults.json"
+                for layer in LAYER_ORDER[:LAYER_ORDER.index(through_layer) + 1]]
     return [skill_dir / f"adaptation.{layer}.defaults.json" for layer in LAYER_ORDER] + [adaptation_path(claude_dir)]
 
 
@@ -259,7 +261,7 @@ def _stat_key(path: Path):
         return (str(path), None, None)
 
 
-def load(claude_dir, problems=None) -> dict:
+def load(claude_dir, problems=None, through_layer=None) -> dict:
     """Every known key at its default, overridden by the layer defaults files and `adaptation.json`
     that are present and parseable, merged in read order (module docstring). An absent file
     contributes nothing, silently. An unparseable file, non-object root, or a known key of the wrong
@@ -269,8 +271,10 @@ def load(claude_dir, problems=None) -> dict:
 
     Cached per (path, mtime, size) of every candidate file so a process that reads several keys via
     `get()` re-parses the files and re-prints a malformed-value warning once, not once per key
-    requested; a rewritten, added or removed file invalidates the cache and reloads."""
-    files = adaptation_files(claude_dir)
+    requested; a rewritten, added or removed file invalidates the cache and reloads.
+
+    `through_layer` reads only what ships to a consumer of that layer (`adaptation_files`)."""
+    files = adaptation_files(claude_dir, through_layer)
     cache_key = tuple(_stat_key(path) for path in files)
     if cache_key not in _CACHE:
         found: list = []
@@ -438,11 +442,11 @@ def _resolve(value, path):
     return value
 
 
-def get(claude_dir, key, problems=None):
+def get(claude_dir, key, problems=None, through_layer=None):
     """One key, defaulted the same way `load()` defaults it. A dotted `<key>.<entry>` reads one entry of a dict
     key; an entry the dict lacks reads as None. `problems` collects the read's reported problems (`load()`)."""
     top, *path = key.split(".")
-    value = _resolve(load(claude_dir, problems).get(top, DEFAULTS.get(top)), path)
+    value = _resolve(load(claude_dir, problems, through_layer).get(top, DEFAULTS.get(top)), path)
     return None if value is _MISSING else value
 
 

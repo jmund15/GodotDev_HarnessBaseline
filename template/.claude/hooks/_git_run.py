@@ -4,7 +4,8 @@ tool spawns git here and nothing here decides anything.
 
     run(args, *, cwd=None, env=None, input=None, timeout=30, prefix=(), optional_locks=True, creationflags=0) -> GitResult
     soft_text(call, **run_kwargs) -> str | None    stdout when git exits 0, else None
-    deadline(seconds) -> Clock                     context: every `run` inside ends by then; `.spent` says one was cut
+    local_env_vars(env=None) -> tuple | None       git's repository-local variable names, asked once per git binary
+    deadline(seconds) -> Clock                    context: every `run` inside ends by then; `.spent` says one was cut
     remaining(default) -> float                    seconds left on the active deadline, else `default`
     git_environ(overlay) -> dict | None            os.environ with the overlay applied
     GitResult.text / .err_text / .check(args)      decoded streams; raise-on-nonzero
@@ -35,6 +36,7 @@ and spawns `mingw64\\bin\\git.exe`: one more process per call, 1.8-2.8x a direct
 spawns that binary itself with that environment, so git and every program it starts (a hook, filter, alias or
 credential helper) sees what it would through the launcher (`tests/test_git_run.py` compares a hook's view live).
 """
+import json
 import os
 import shutil
 import subprocess
@@ -177,6 +179,57 @@ def root_relative(prefix, names):
     seam. For output `--relative` leaves alone: a merge's combined diff (`--cc`, `--diff-merges=dense-combined`)
     names toplevel paths whatever the flag."""
     return {name: name[len(prefix):] for name in names if name.startswith(prefix)}
+
+
+LOCAL_ENV_KEY = "HARNESS_GIT_LOCAL_ENV"
+_local_env_names = {}  # {git binary fingerprint: its repository-local variable names}
+
+
+def _git_binary():
+    """The executable `run` spawns: the launcher's `mingw64` git, else the `git` PATH finds; None when none exists."""
+    path_value = os.environ.get("PATH", "")
+    root = _launcher_root(path_value) if _WINDOWS else None
+    return os.path.join(root, "mingw64", "bin", "git.exe") if root else shutil.which("git", path=path_value)
+
+
+def _git_fingerprint():
+    """Which git this is, from its file alone (no spawn): path, size and mtime. An upgrade or another git on PATH
+    changes it. None when no git binary is found."""
+    exe = _git_binary()
+    try:
+        info = os.stat(exe) if exe else None
+    except OSError:
+        info = None
+    return None if info is None else "%s|%d|%d" % (os.path.normcase(os.path.abspath(exe)), info.st_size,
+                                                    info.st_mtime_ns)
+
+
+def local_env_vars(env=None):
+    """The names of the variables git reads as a repository's own (`git rev-parse --local-env-vars`), or None when
+    git cannot answer; a None is never kept. The list belongs to the installed git, so one ask serves every
+    repository and every call of the process while the binary is unchanged, and the answer is exported in
+    `LOCAL_ENV_KEY` (the fingerprint and the names), so a child process of this one reads it without a spawn.
+    `env` is the overlay for the one ask."""
+    fingerprint = _git_fingerprint()
+    if fingerprint is not None:
+        if fingerprint in _local_env_names:
+            return _local_env_names[fingerprint]
+        try:
+            held = json.loads(os.environ.get(LOCAL_ENV_KEY) or "")
+        except ValueError:
+            held = None
+        if (isinstance(held, list) and len(held) == 2 and held[0] == fingerprint and isinstance(held[1], list)
+                and held[1] and all(isinstance(n, str) and n for n in held[1])):
+            _local_env_names[fingerprint] = tuple(held[1])
+            return _local_env_names[fingerprint]
+    text = soft_text(["rev-parse", "--local-env-vars"], timeout=None, env=env)
+    names = tuple(line.strip() for line in (text or "").splitlines() if line.strip())
+    if not names:
+        return None
+    if fingerprint is not None:
+        _local_env_names[fingerprint] = names
+        os.environ[LOCAL_ENV_KEY] = json.dumps([fingerprint, list(names)])
+    return names
 
 
 def soft_text(call, **run_kwargs):
