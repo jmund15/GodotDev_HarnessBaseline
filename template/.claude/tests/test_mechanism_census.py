@@ -615,16 +615,17 @@ def case_top_five_percent_of_fixed_code_files():
 def case_runtime_files_share_the_redesign_population_but_records_do_not():
     runtime = (".claude/CLAUDE.core.md", ".claude/commands/codify.md", ".claude/skills/example/SKILL.md",
                ".claude/rules/example.md", ".claude/reference/example.md", ".claude/agents/example.md",
-               ".claude/settings.project.json", ".claude/tools/example.py", ".claude/tools/config.json",
-               "template/.claude/guards/common.md", ".claude/githooks/pre-commit", ".claude/auto-memory/MEMORY.md",
-               ".claude/auto-memory/archive/feedback_active.md", ".claude/harness-goal.md",
-               ".claude/baseline.lock.json", ".claude/index_composition_baseline.json",
-               ".claude/generated/abstraction_families.md", ".github/workflows/main_check.yml",
-               "publish.sh", "baseline.manifest.json", "tools/layer_entries.json")
+               ".claude/tools/example.py", "template/.claude/guards/common.md", ".claude/githooks/pre-commit",
+               ".claude/auto-memory/MEMORY.md", ".claude/auto-memory/archive/feedback_active.md",
+               ".claude/harness-goal.md", ".claude/generated/abstraction_families.md",
+               ".github/workflows/main_check.yml", "publish.sh")
+    # Authored data: its fixes change a value, so no decision of a mechanism repeats (`repeat_fix_notice` is silent too).
+    data = (".claude/settings.project.json", ".claude/tools/config.json", ".claude/baseline.lock.json",
+            ".claude/index_composition_baseline.json", "baseline.manifest.json", "tools/layer_entries.json")
     excluded = (".claude/tests/test_example.py", ".claude/scratch/bench.py", ".claude/records/history.md",
                 ".claude/plans/old.md", ".claude/commands/log.jsonl", ".claude/autolearn_outcomes.jsonl", "src/game.py")
     repo = _repo()
-    _fixed_history(repo, {p: 2 for p in runtime + excluded})
+    _fixed_history(repo, {p: 2 for p in runtime + data + excluded})
     assert _most_fixed(repo) == dict.fromkeys(runtime, 2), _most_fixed(repo)
     removed = runtime[0]
     _commit(repo, {removed: None}, "chore: retire an old file")

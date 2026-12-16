@@ -172,6 +172,7 @@ class AntigravitySeat(unittest.TestCase):
         got = self.launch("--check", "-m", "agy-test")
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
         self.assertIn("OK", got.stdout)
+        self.assertEqual([c for c in self.calls() if c["argv"][:1] != ["models"]], [], "--check made a model request")
 
     def test_a_binary_path_with_two_spaces_survives_the_fact_block(self):
         # The fact block is a shell script and a path's own spaces are the fact. The writer collapsed

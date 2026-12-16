@@ -865,8 +865,8 @@ def implied_tier_cases():
                             tools={"add": ["Bash"]})])),
          "allow", absent=("no covering agent file",))
     SINGLE_KIND = ("calibrate_cloud", "cloud_sdf", "mine_sdf_corpus", "rebuild_agentic", "rebuild_sdf",
-                   "w13_cloud_ceiling", "w_axis_and_floors", "test_agents_fixtures", "test_skill_pressure")
-    MEASUREMENT = ("agenttype_input_cost_probe", "harness_bloat_probe", "w13_cloud_ladder")
+                   "w13_cloud_ceiling", "w_axis_and_floors", "test_agents_fixtures")
+    MEASUREMENT = ("w13_cloud_ladder",)
 
     def engine_call(name, **args):
         return {"tool_name": "Workflow", "session_id": "s0000001",
@@ -1024,7 +1024,7 @@ def supplementary_seat_cases():
          seats([("plc-pattern-fit", "h-supp"), ("plc-architecture-quality", "h-arch")]),
          *denied_where_shipped(("carries plc-pattern-fit.",)))
     case("supplementary: a lone supplementary seat on an executor lens is a plain claim, allowed",
-         seats([("lane-code-reviewer", "h-supp")]), None)
+         seats([("sa-design-semantics", "h-supp")]), None)
     case("supplementary: a lone qualified architect seat is allowed",
          seats([("plc-pattern-fit", "h-arch")]), None)
     case("supplementary: a call with no lens key is untouched",
@@ -1182,12 +1182,8 @@ def failure_cases():
     saved_env = os.environ.get("HARNESS_PROVIDER_GUARD_LOG")
     os.environ["HARNESS_PROVIDER_GUARD_LOG"] = log
 
-    def records():
-        try:
-            with open(log, encoding="utf-8") as fh:
-                return [json.loads(line) for line in fh if line.strip()]
-        except OSError:
-            return []
+    def advice(hook):
+        return str((hook.get("additionalContext") or ""))
 
     def injected(hook):
         args = (hook.get("updatedInput") or {}).get("args") or {}
@@ -1198,19 +1194,14 @@ def failure_cases():
         hook, raw = _crash_safe(lambda: run_channel(call, band="Surplus"))
         out.append(("normal Workflow call injects __transport through main()",
                     injected(hook) and not hook.get("permissionDecision"), (hook.get("crash") or raw)[:300]))
-        rec = (records() or [{}])[-1]
-        out.append(("each invocation appends one diagnosable record (tool, outcome, elapsed)",
-                    rec.get("tool") == "Workflow" and rec.get("outcome") == "inject"
-                    and isinstance(rec.get("elapsed"), (int, float)), repr(rec)[:300]))
 
         hook, raw = _crash_safe(lambda: run_channel(call, band="Surplus", patches=[
             (wpg, "band_and_pressure", REAL_BAND),
             (subprocess, "run", _band_timeout(subprocess.run))]))
         out.append(("a band read that times out still injects __transport",
                     injected(hook) and not hook.get("permissionDecision"), (hook.get("crash") or raw)[:300]))
-        rec = (records() or [{}])[-1]
-        out.append(("...and its record names the band timeout",
-                    "TimeoutExpired" in str(rec.get("band_error") or ""), repr(rec)[:300]))
+        out.append(("...and the advisory names the band timeout",
+                    "TimeoutExpired" in advice(hook), advice(hook)[:300]))
 
         seen = []
         _crash_safe(lambda: run_channel(dict(call, session_id="bandsid1"), band="Surplus", patches=[
@@ -1235,10 +1226,10 @@ def failure_cases():
                 (wpg.time, "monotonic", lambda: clock[0]),
                 (wpg.provider_capacity_guard.provider_capacity, "reading", slow_capacity)]))
             left = wpg.DEADLINE_SECONDS - spent if hasattr(wpg, "DEADLINE_SECONDS") else None
-            bounded = (not timeouts and "skipped" in str((records() or [{}])[-1].get("band_error"))) \
+            bounded = (not timeouts and "skipped" in advice(hook)) \
                 if left is not None and left < 0.5 else bool(timeouts) and timeouts[-1] <= (left or 0) + 0.01
             out.append(("a %.1f s capacity probe leaves the band read only the time before the hook's kill"
-                        % spent, injected(hook) and bounded, repr((timeouts, left, (records() or [{}])[-1]))[:300]))
+                        % spent, injected(hook) and bounded, repr((timeouts, left, advice(hook)))[:300]))
 
         for site, owner, attr in (("rail map", wpg, "_rails_map"),
                                   ("legal pins", wpg._session_transport, "_dispatchable_rows")):
@@ -1250,10 +1241,8 @@ def failure_cases():
                         hook.get("permissionDecision") == "deny" and planted in reason
                         and "orchestration §5" in reason and "Re-issue the same call once" in reason,
                         (hook.get("crash") or raw)[:300]))
-        rec = (records() or [{}])[-1]
-        out.append(("...and its record carries the error text",
-                    rec.get("outcome") == "deny" and "planted transient read" in str(rec.get("error") or ""),
-                    repr(rec)[:300]))
+        out.append(("no run log is written, whatever HARNESS_PROVIDER_GUARD_LOG names",
+                    not os.path.exists(log), log))
 
         agent = agent_tool("h-exec", ["TIER: executor"])
         hook, raw = _crash_safe(lambda: run_channel(agent, band="Surplus", patches=[
@@ -1348,9 +1337,6 @@ def with_transcript(payload, transcript, sid="s5h00001"):
 def five_hour_cases():
     """[(name, ok, detail)] for the 5-hour rule: a hot window admits no added native concurrency."""
     out = []
-    log = os.path.join(tempfile.mkdtemp(prefix="wpg_log_"), "workflow_provider_guard.jsonl")
-    saved_env = os.environ.get("HARNESS_PROVIDER_GUARD_LOG")
-    os.environ["HARNESS_PROVIDER_GUARD_LOG"] = log
     reset = time.time() + 2 * 3600
 
     def window(p, used=None):
@@ -1382,181 +1368,171 @@ def five_hour_cases():
     none_live = plant_session()
     arch = jobs([("h-arch", "architect")])
     exec_ = jobs([("h-exec", "executor")])
+    case("5h hot, one live native job -> a new single-job dispatch is denied",
+         run(with_transcript(arch, one_live), HOT_5H), "deny",
+         ("5h Hot: 86% used", "wf_live-001", "review:alpha", "o-arch", ".claude/scripts/off_sidecar.sh",
+          "or wait for wf_live-001 or the reset at"))
+    case("5h hot, no live job -> a single-job dispatch is allowed",
+         run(with_transcript(arch, none_live), HOT_5H), "allow",
+         absent=("5h used faster", "one native job", "cross-transport row"))
+    handoff = tempfile.mkdtemp(prefix="wpg_handoff_")
+    with open(os.path.join(handoff, "native.jobs.json"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("{}")
+    two = jobs([("h-arch", "architect"), ("h-exec", "executor")])
+    two["tool_input"]["args"]["spillDir"] = handoff
+    case("5h hot, a fan-out hand-off call: the deny names the fan-out's native.jobs.json, not one Bash call per job",
+         run(with_transcript(two, none_live), HOT_5H), "deny",
+         (os.path.join(handoff, "native.jobs.json"), "sidecar_fanout.py", "--detach"),
+         ("one Bash call each", "off_sidecar.sh"))
+    two_plain = jobs([("h-arch", "architect"), ("h-exec", "executor")])
+    two_plain["tool_input"]["args"]["spillDir"] = tempfile.mkdtemp(prefix="wpg_nohand_")
+    case("5h hot, a spillDir with no native.jobs.json keeps the per-job steps",
+         run(with_transcript(two_plain, none_live), HOT_5H), "deny",
+         ("one Bash call each", "o-arch"), ("native.jobs.json",))
+    case("the 5h figures print the capture's used percent, never one back-derived from the pace",
+         run(with_transcript(arch, one_live), HOT_5H, used=50.0), "deny",
+         ("5h Surplus: 50% used",), ("5h Hot: 86% used",))
+    case("a missing provider_bands module degrades the 5h figures to unknown, never raises",
+         run(with_transcript(arch, one_live), HOT_5H,
+             patches=[(wpg._dispatch_checks, "provider_bands", None)]), "deny",
+         ("5h quota unknown, window unknown",))
+    out.append(("the 5h window length is one named constant shared with the posture hook",
+                getattr(quota_bands, "FIVE_HOUR_SECONDS", None) == 5 * 3600,
+                repr(getattr(quota_bands, "FIVE_HOUR_SECONDS", None))))
+    case("5h hot, no live job -> a two-job dispatch is denied",
+         run(with_transcript(jobs([("h-arch", "architect"), ("h-exec", "executor")]), none_live), HOT_5H),
+         "deny", ("5h Hot: 86% used", "o-arch", "wait"))
+    case("5h cool -> any width is allowed, live jobs or not",
+         run(with_transcript(jobs([("h-arch", "architect"), ("h-exec", "executor"), ("h-fan", "fanout")]),
+                             one_live), COOL_5H), "allow", absent=("wf_live-001",))
+    # The width threshold is the band table's `On pace` ceiling — past it the window reads
+    # Ahead or Hot — so it is read from BANDS rather than authored again beside it, and the
+    # guard's comparison must turn over exactly there.
+    on_pace = next(bound for bound, name, _desc in quota_bands.BANDS if name == "On pace")
+    out.append(("the narrow width threshold is the On pace ceiling read from BANDS",
+                quota_bands.FIVE_HOUR_NARROW_PRESSURE == on_pace,
+                "threshold=%r on-pace ceiling=%r" % (quota_bands.FIVE_HOUR_NARROW_PRESSURE, on_pace)))
+    case("a 5h pressure just past the On pace ceiling denies added width",
+         run(with_transcript(jobs([("h-arch", "architect"), ("h-exec", "executor")]), none_live),
+             on_pace + 0.01), "deny")
+    case("a 5h pressure exactly at the On pace ceiling admits width",
+         run(with_transcript(jobs([("h-arch", "architect"), ("h-exec", "executor")]), none_live),
+             on_pace), "allow")
+    case("5h unreadable -> no deny", run(with_transcript(arch, one_live), None), "allow")
+    finished = plant_session(runs=[("wf_done-001", [("b1", "done:one", "result", 30),
+                                                    ("b2", "done:two", "failed", 30)]),
+                                   ("wf_stale-01", [("c1", "stale:one", "live", 20 * 60)])],
+                             top=[("a0d1000000000001", "ended agent", True, 30),
+                                  ("a0d2000000000002", "stale agent", False, 20 * 60)])
+    case("5h hot: a finished run, an ended agent and stale transcripts are not live",
+         run(with_transcript(arch, finished), HOT_5H), "allow")
+    top_live = plant_session(top=[("a0e1000000000001", "resumed builder", False, 45)])
+    case("5h hot: a resumed agent whose transcript is fresh and has no end_turn counts as live",
+         run(with_transcript(agent_tool("h-exec", ["TIER: executor"]), top_live), HOT_5H), "deny",
+         ("resumed builder", "wait"), absent=("o-arch",))
+    case("deny text: an executor-tier job has no cross-transport row and can only wait",
+         run(with_transcript(exec_, one_live), HOT_5H), "deny", ("executor", "wait"), absent=("o-arch",))
+    case("5h hot, missing transcript dir -> none live, a single job is allowed and the unread tree is advised",
+         run(dict(arch, transcript_path=os.path.join(none_live + "x")), HOT_5H), "allow", ("session dir absent",))
+    case("5h hot, no transcript path in the payload -> allowed and the unread tree is advised",
+         run({k: v for k, v in arch.items() if k != "transcript_path"}, HOT_5H), "allow", ("no transcript_path",))
+    case("5h hot, a readable tree with no live job -> allowed with no unread-tree advice",
+         run(with_transcript(arch, none_live), HOT_5H), "allow", absent=("session dir absent", "no transcript_path"))
+    case("5h cool, missing transcript dir -> RULE 5 is not reached, so no unread-tree advice",
+         run(dict(arch, transcript_path=os.path.join(none_live + "x")), COOL_5H), "allow",
+         absent=("session dir absent",))
+    case("5h hot on a provider seat -> the host's 5h window does not gate its native dispatch",
+         run(with_transcript(jobs([("off-arch-1", "architect")]), one_live), HOT_5H, transport="off"), "allow")
+    case("a failure inside the 5h check denies a Workflow call with the error, never drops __transport",
+         run(with_transcript(arch, one_live), HOT_5H,
+             patches=[(wpg, "live_native_jobs", _raiser("planted live-job scan failure"))]),
+         "deny", ("planted live-job scan failure", "Re-issue"))
+
+    # An `owner:` statement lifts only when an owner turn holds the `--host` token; no answered question lifts.
+    owned_live = plant_session(runs=[("wf_live-001", [("a1", "review:alpha", "live", 60)])],
+                               owner=[OWNER_WORDS + " --host"])
+    owner = {"currency": "host", "currencyReason": OWNER_QUOTE}
+    shared = tempfile.mkdtemp(prefix="wpg_state_")
+    case("the 5h deny cites the rule it enforces and names the owner override as the owner's to grant",
+         run(with_transcript(arch, one_live), HOT_5H), "deny",
+         ("orchestration §5b", "Only the owner", "owner: <their words>", "-l j0"), absent=("AskUserQuestion",))
+    case("an owner: statement lifts the 5h rule",
+         run(with_transcript(jobs([("h-arch", "architect")], extra=owner), owned_live), HOT_5H,
+             state_dir=shared), "allow", absent=("lifted for this session", "5h used faster"))
+    case("...and holds for the rest of the session without being restated",
+         run(with_transcript(arch, one_live), HOT_5H, state_dir=shared), "allow")
+    case("an unclassed reason does not lift the 5h rule, and the deny says why",
+         run(with_transcript(jobs([("h-arch", "architect")], extra={
+             "currency": "host", "currencyReason": "please let this dispatch through right now"}), one_live),
+             HOT_5H), "deny", ("is not an `owner:` statement",))
+
+    noted = plant_session(top=[("a0f1000000000001", "notified agent", False, 60),
+                               ("a0f2000000000002", "resumed agent", False, 30)],
+                          notes=[("a0f1000000000001", 20), ("a0f2000000000002", 600)])
+    case("a top-level agent with a completion notification after its last write is not live; "
+         "one resumed after its notification is",
+         run(with_transcript(arch, noted), HOT_5H), "deny", ("resumed agent",), absent=("notified agent",))
+
+    owner_quote = OWNER_QUOTE
+    shared = tempfile.mkdtemp(prefix="wpg_state_")
+    case("owner: a verified owner statement lifts the 5h rule and is held",
+         run(with_transcript(jobs([("h-arch", "architect")], currency(owner_quote)), owned_live), HOT_5H,
+             band="Hot", state_dir=shared), "allow",
+         absent=("owner: owner:", "lifted for this session", "5h used faster"))
     try:
-        case("5h hot, one live native job -> a new single-job dispatch is denied",
-             run(with_transcript(arch, one_live), HOT_5H), "deny",
-             ("5h Hot: 86% used", "wf_live-001", "review:alpha", "o-arch", ".claude/scripts/off_sidecar.sh",
-              "or wait for wf_live-001 or the reset at"))
-        case("5h hot, no live job -> a single-job dispatch is allowed",
-             run(with_transcript(arch, none_live), HOT_5H), "allow",
-             absent=("5h used faster", "one native job", "cross-transport row"))
-        handoff = tempfile.mkdtemp(prefix="wpg_handoff_")
-        with open(os.path.join(handoff, "native.jobs.json"), "w", encoding="utf-8", newline="\n") as fh:
-            fh.write("{}")
-        two = jobs([("h-arch", "architect"), ("h-exec", "executor")])
-        two["tool_input"]["args"]["spillDir"] = handoff
-        case("5h hot, a fan-out hand-off call: the deny names the fan-out's native.jobs.json, not one Bash call per job",
-             run(with_transcript(two, none_live), HOT_5H), "deny",
-             (os.path.join(handoff, "native.jobs.json"), "sidecar_fanout.py", "--detach"),
-             ("one Bash call each", "off_sidecar.sh"))
-        two_plain = jobs([("h-arch", "architect"), ("h-exec", "executor")])
-        two_plain["tool_input"]["args"]["spillDir"] = tempfile.mkdtemp(prefix="wpg_nohand_")
-        case("5h hot, a spillDir with no native.jobs.json keeps the per-job steps",
-             run(with_transcript(two_plain, none_live), HOT_5H), "deny",
-             ("one Bash call each", "o-arch"), ("native.jobs.json",))
-        case("the 5h figures print the capture's used percent, never one back-derived from the pace",
-             run(with_transcript(arch, one_live), HOT_5H, used=50.0), "deny",
-             ("5h Surplus: 50% used",), ("5h Hot: 86% used",))
-        case("a missing provider_bands module degrades the 5h figures to unknown, never raises",
-             run(with_transcript(arch, one_live), HOT_5H,
-                 patches=[(wpg._dispatch_checks, "provider_bands", None)]), "deny",
-             ("5h quota unknown, window unknown",))
-        out.append(("the 5h window length is one named constant shared with the posture hook",
-                    getattr(quota_bands, "FIVE_HOUR_SECONDS", None) == 5 * 3600,
-                    repr(getattr(quota_bands, "FIVE_HOUR_SECONDS", None))))
-        case("5h hot, no live job -> a two-job dispatch is denied",
-             run(with_transcript(jobs([("h-arch", "architect"), ("h-exec", "executor")]), none_live), HOT_5H),
-             "deny", ("5h Hot: 86% used", "o-arch", "wait"))
-        case("5h cool -> any width is allowed, live jobs or not",
-             run(with_transcript(jobs([("h-arch", "architect"), ("h-exec", "executor"), ("h-fan", "fanout")]),
-                                 one_live), COOL_5H), "allow", absent=("wf_live-001",))
-        # The width threshold is the band table's `On pace` ceiling — past it the window reads
-        # Ahead or Hot — so it is read from BANDS rather than authored again beside it, and the
-        # guard's comparison must turn over exactly there.
-        on_pace = next(bound for bound, name, _desc in quota_bands.BANDS if name == "On pace")
-        out.append(("the narrow width threshold is the On pace ceiling read from BANDS",
-                    quota_bands.FIVE_HOUR_NARROW_PRESSURE == on_pace,
-                    "threshold=%r on-pace ceiling=%r" % (quota_bands.FIVE_HOUR_NARROW_PRESSURE, on_pace)))
-        case("a 5h pressure just past the On pace ceiling denies added width",
-             run(with_transcript(jobs([("h-arch", "architect"), ("h-exec", "executor")]), none_live),
-                 on_pace + 0.01), "deny")
-        case("a 5h pressure exactly at the On pace ceiling admits width",
-             run(with_transcript(jobs([("h-arch", "architect"), ("h-exec", "executor")]), none_live),
-                 on_pace), "allow")
-        case("5h unreadable -> no deny", run(with_transcript(arch, one_live), None), "allow")
-        rec = next((r for r in reversed(_records(log)) if "fiveHour" in r), {})
-        out.append(("...and the guard log records that the window was unreadable",
-                    "unreadable" in str(rec.get("fiveHour")), repr(rec)[:300]))
-        finished = plant_session(runs=[("wf_done-001", [("b1", "done:one", "result", 30),
-                                                        ("b2", "done:two", "failed", 30)]),
-                                       ("wf_stale-01", [("c1", "stale:one", "live", 20 * 60)])],
-                                 top=[("a0d1000000000001", "ended agent", True, 30),
-                                      ("a0d2000000000002", "stale agent", False, 20 * 60)])
-        case("5h hot: a finished run, an ended agent and stale transcripts are not live",
-             run(with_transcript(arch, finished), HOT_5H), "allow")
-        top_live = plant_session(top=[("a0e1000000000001", "resumed builder", False, 45)])
-        case("5h hot: a resumed agent whose transcript is fresh and has no end_turn counts as live",
-             run(with_transcript(agent_tool("h-exec", ["TIER: executor"]), top_live), HOT_5H), "deny",
-             ("resumed builder", "wait"), absent=("o-arch",))
-        case("deny text: an executor-tier job has no cross-transport row and can only wait",
-             run(with_transcript(exec_, one_live), HOT_5H), "deny", ("executor", "wait"), absent=("o-arch",))
-        case("5h hot, missing transcript dir -> none live, a single job is allowed",
-             run(dict(arch, transcript_path=os.path.join(none_live + "x")), HOT_5H), "allow")
-        case("5h hot on a provider seat -> the host's 5h window does not gate its native dispatch",
-             run(with_transcript(jobs([("off-arch-1", "architect")]), one_live), HOT_5H, transport="off"), "allow")
-        case("a failure inside the 5h check denies a Workflow call with the error, never drops __transport",
-             run(with_transcript(arch, one_live), HOT_5H,
-                 patches=[(wpg, "live_native_jobs", _raiser("planted live-job scan failure"))]),
-             "deny", ("planted live-job scan failure", "Re-issue"))
-
-        # An `owner:` statement lifts only when an owner turn holds the `--host` token; no answered question lifts.
-        owned_live = plant_session(runs=[("wf_live-001", [("a1", "review:alpha", "live", 60)])],
-                                   owner=[OWNER_WORDS + " --host"])
-        owner = {"currency": "host", "currencyReason": OWNER_QUOTE}
-        shared = tempfile.mkdtemp(prefix="wpg_state_")
-        case("the 5h deny cites the rule it enforces and names the owner override as the owner's to grant",
-             run(with_transcript(arch, one_live), HOT_5H), "deny",
-             ("orchestration §5b", "Only the owner", "owner: <their words>", "-l j0"), absent=("AskUserQuestion",))
-        case("an owner: statement lifts the 5h rule",
-             run(with_transcript(jobs([("h-arch", "architect")], extra=owner), owned_live), HOT_5H,
-                 state_dir=shared), "allow", absent=("lifted for this session", "5h used faster"))
-        case("...and holds for the rest of the session without being restated",
-             run(with_transcript(arch, one_live), HOT_5H, state_dir=shared), "allow")
-        case("an unclassed reason does not lift the 5h rule, and the deny says why",
-             run(with_transcript(jobs([("h-arch", "architect")], extra={
-                 "currency": "host", "currencyReason": "please let this dispatch through right now"}), one_live),
-                 HOT_5H), "deny", ("is not an `owner:` statement",))
-
-        noted = plant_session(top=[("a0f1000000000001", "notified agent", False, 60),
-                                   ("a0f2000000000002", "resumed agent", False, 30)],
-                              notes=[("a0f1000000000001", 20), ("a0f2000000000002", 600)])
-        case("a top-level agent with a completion notification after its last write is not live; "
-             "one resumed after its notification is",
-             run(with_transcript(arch, noted), HOT_5H), "deny", ("resumed agent",), absent=("notified agent",))
-
-        owner_quote = OWNER_QUOTE
-        shared = tempfile.mkdtemp(prefix="wpg_state_")
-        case("owner: a verified owner statement lifts the 5h rule and is held",
-             run(with_transcript(jobs([("h-arch", "architect")], currency(owner_quote)), owned_live), HOT_5H,
-                 band="Hot", state_dir=shared), "allow",
-             absent=("owner: owner:", "lifted for this session", "5h used faster"))
-        try:
-            with open(os.path.join(shared, "s5h00001.json"), encoding="utf-8") as fh:
-                held = json.load(fh).get("ownerOverride") or {}
-        except OSError:
-            held = {}
-        out.append(("owner: ...and the session record holds it for the rest of the session",
-                    held.get("transport") == "host" and "use anthropic only" in str(held.get("reason")),
-                    repr(held)[:300]))
-        def lift_case(name, transcript, verdict, **kw):
-            case(name, run(with_transcript(jobs([("h-arch", "architect")], currency(OWNER_QUOTE)), transcript),
-                           HOT_5H, state_dir=tempfile.mkdtemp(prefix="wpg_state_")), verdict, **kw)
-        lift_case("owner: a quote that is a substring of an owner turn without the --host token does not lift",
-                  plant_session(runs=[("wf_live-001", [("a1", "review:alpha", "live", 60)])],
-                                owner=[OWNER_WORDS + " please"]), "deny", musts=("5h Hot: 86% used",))
-        lift_case("owner: --host inside a pasted block does not lift",
-                  plant_session(runs=[("wf_live-001", [("a1", "review:alpha", "live", 60)])],
-                                owner=['<pasted_content id="p1">use --host</pasted_content> ' + OWNER_WORDS]),
-                  "deny", musts=("5h Hot: 86% used",))
-        lift_case("owner: --host in a cross-session message does not lift",
-                  plant_session(runs=[("wf_live-001", [("a1", "review:alpha", "live", 60)])],
-                                cross=["--host"]), "deny", musts=("5h Hot: 86% used",))
-        lift_case("owner: --hostile is not the --host token",
-                  plant_session(runs=[("wf_live-001", [("a1", "review:alpha", "live", 60)])],
-                                owner=["--hostile"]), "deny", musts=("5h Hot: 86% used",))
-        lift_case("owner: an answered question naming the transport and approving the lift does not lift (only the token does)",
-                  plant_session(runs=[("wf_live-001", [("a1", "review:alpha", "live", 60)])],
-                                answers=[("Lift the 5h one-job rule on host for this session?", "Yes, lift it")]),
-                  "deny", musts=("5h Hot: 86% used",))
-        lift_case("owner: the --host token still lifts beside an answered question",
-                  plant_session(runs=[("wf_live-001", [("a1", "review:alpha", "live", 60)])],
-                                owner=[OWNER_WORDS + " --host"],
-                                answers=[("Lift the 5h one-job rule on host for this session?", "No, keep it")]),
-                  "allow")
-        case("owner: a too-short owner reason does not lift",
-             run(with_transcript(jobs([("h-arch", "architect")], currency('owner: "use host"')), one_live),
-                 HOT_5H), "deny", ("5h Hot: 86% used",))
-        case("a capability: reason does not lift the 5h rule",
-             run(with_transcript(jobs([("h-arch", "architect")],
-                                      currency(CAPABILITY)),
-                                 one_live), HOT_5H, band="Hot"), "deny", ("5h Hot: 86% used", "wf_live-001"))
-        case("a cool 5h window in the Hot weekly band denies nothing",
-             run(with_transcript(jobs([("h-arch", "architect")]), none_live), COOL_5H, band="Hot"), "allow")
-
-        def band_run(cmd, *_a, **_k):
-            out.append(("the band read asks for the 5h used percent", "--used" in cmd, repr(cmd)[:200]))
-            return subprocess.CompletedProcess(
-                cmd, 0, "On pace\t1.00\t%.2f\t%d\t\t%.1f\n" % (HOT_5H, int(reset), HOT_5H * 60), "")
-        hook, raw = _crash_safe(lambda: run_channel(
-            with_transcript(arch, one_live),
-            patches=[(wpg, "band_and_pressure", REAL_BAND), (subprocess, "run", band_run)]))
-        out.append(("the real band read carries the 5h window: a hot reading from budget_posture denies",
-                    hook.get("permissionDecision") == "deny" and "5h Hot: 86% used" in hook.get("permissionDecisionReason", ""),
-                    (hook.get("crash") or raw)[:400]))
-    finally:
-        if saved_env is None:
-            os.environ.pop("HARNESS_PROVIDER_GUARD_LOG", None)
-        else:
-            os.environ["HARNESS_PROVIDER_GUARD_LOG"] = saved_env
-    return out
-
-
-def _records(log):
-    try:
-        with open(log, encoding="utf-8") as fh:
-            return [json.loads(line) for line in fh if line.strip()]
+        with open(os.path.join(shared, "s5h00001.json"), encoding="utf-8") as fh:
+            held = json.load(fh).get("ownerOverride") or {}
     except OSError:
-        return []
+        held = {}
+    out.append(("owner: ...and the session record holds it for the rest of the session",
+                held.get("transport") == "host" and "use anthropic only" in str(held.get("reason")),
+                repr(held)[:300]))
+    def lift_case(name, transcript, verdict, **kw):
+        case(name, run(with_transcript(jobs([("h-arch", "architect")], currency(OWNER_QUOTE)), transcript),
+                       HOT_5H, state_dir=tempfile.mkdtemp(prefix="wpg_state_")), verdict, **kw)
+    lift_case("owner: a quote that is a substring of an owner turn without the --host token does not lift",
+              plant_session(runs=[("wf_live-001", [("a1", "review:alpha", "live", 60)])],
+                            owner=[OWNER_WORDS + " please"]), "deny", musts=("5h Hot: 86% used",))
+    lift_case("owner: --host inside a pasted block does not lift",
+              plant_session(runs=[("wf_live-001", [("a1", "review:alpha", "live", 60)])],
+                            owner=['<pasted_content id="p1">use --host</pasted_content> ' + OWNER_WORDS]),
+              "deny", musts=("5h Hot: 86% used",))
+    lift_case("owner: --host in a cross-session message does not lift",
+              plant_session(runs=[("wf_live-001", [("a1", "review:alpha", "live", 60)])],
+                            cross=["--host"]), "deny", musts=("5h Hot: 86% used",))
+    lift_case("owner: --hostile is not the --host token",
+              plant_session(runs=[("wf_live-001", [("a1", "review:alpha", "live", 60)])],
+                            owner=["--hostile"]), "deny", musts=("5h Hot: 86% used",))
+    lift_case("owner: an answered question naming the transport and approving the lift does not lift (only the token does)",
+              plant_session(runs=[("wf_live-001", [("a1", "review:alpha", "live", 60)])],
+                            answers=[("Lift the 5h one-job rule on host for this session?", "Yes, lift it")]),
+              "deny", musts=("5h Hot: 86% used",))
+    lift_case("owner: the --host token still lifts beside an answered question",
+              plant_session(runs=[("wf_live-001", [("a1", "review:alpha", "live", 60)])],
+                            owner=[OWNER_WORDS + " --host"],
+                            answers=[("Lift the 5h one-job rule on host for this session?", "No, keep it")]),
+              "allow")
+    case("owner: a too-short owner reason does not lift",
+         run(with_transcript(jobs([("h-arch", "architect")], currency('owner: "use host"')), one_live),
+             HOT_5H), "deny", ("5h Hot: 86% used",))
+    case("a capability: reason does not lift the 5h rule",
+         run(with_transcript(jobs([("h-arch", "architect")],
+                                  currency(CAPABILITY)),
+                             one_live), HOT_5H, band="Hot"), "deny", ("5h Hot: 86% used", "wf_live-001"))
+    case("a cool 5h window in the Hot weekly band denies nothing",
+         run(with_transcript(jobs([("h-arch", "architect")]), none_live), COOL_5H, band="Hot"), "allow")
+
+    def band_run(cmd, *_a, **_k):
+        out.append(("the band read asks for the 5h used percent", "--used" in cmd, repr(cmd)[:200]))
+        return subprocess.CompletedProcess(
+            cmd, 0, "On pace\t1.00\t%.2f\t%d\t\t%.1f\n" % (HOT_5H, int(reset), HOT_5H * 60), "")
+    hook, raw = _crash_safe(lambda: run_channel(
+        with_transcript(arch, one_live),
+        patches=[(wpg, "band_and_pressure", REAL_BAND), (subprocess, "run", band_run)]))
+    out.append(("the real band read carries the 5h window: a hot reading from budget_posture denies",
+                hook.get("permissionDecision") == "deny" and "5h Hot: 86% used" in hook.get("permissionDecisionReason", ""),
+                (hook.get("crash") or raw)[:400]))
+    return out
 
 
 ENGINE_ARGS = {

@@ -4,7 +4,7 @@ Hook: PreToolUse (Bash|PowerShell), run by pre_bash_dispatch — owns how a sess
 
 Rule homes: `CLAUDE.interactive.md` §Waits and wakes (the orchestrator's wait),
 `CLAUDE.core.md` §Core Principles *What a turn costs* (no repeated status check), and
-guards/common.md (a never-woken delegate's wait recipe). Counts are per caller (the
+guards/common.md (one line naming a never-woken caller's wait; this hook's notes carry the recipe). Counts are per caller (the
 orchestrator, or one subagent by payload `agent_id`; `session_id` is shared with the parent). The wait
 a caller should use depends on whether a backgrounded job wakes it:
 - woken: the interactive session (CLAUDE_CODE_ENTRYPOINT=cli) and an Agent-tool subagent, known by its
@@ -31,7 +31,7 @@ a caller should use depends on whether a backgrounded job wakes it:
    loop inside a quoted body) leaves the command as it was. A never-woken caller's or subagent's direct `run_wait.py`
    call gets its clamp as its timeout, the bound run_wait's default returns inside. A subagent's timeout is clamped to
    SUBAGENT_WAIT_MS (under its 5-minute prompt cache), and so is a print-mode child's unless its launcher put it on the
-   1-hour cache (`CLAUDE_CODE_PROMPT_CACHE_TTL=1h`, `wait_clamp_ms`): that child's clamp is the Bash ceiling. Neither is backgrounded: guards/common.md owns its bounded foreground wait.
+   1-hour cache (`CLAUDE_CODE_PROMPT_CACHE_TTL=1h`, `wait_clamp_ms`): that child's clamp is the Bash ceiling. Neither is backgrounded: its wait is bounded foreground calls (`_WAIT_RECIPE`).
 2. A never-woken caller's `run_in_background` call that holds no wait loop draws an advisory naming the missing wake
    (one that holds a wait loop is item 11's deny), and its advisory names its output file: the client itself ends that
    file with `[exited with code N]` (or `[killed]`), which `run_wait.py` reads, so the hook leaves the command as sent.
@@ -171,8 +171,7 @@ _DETACHED_LINE = re.compile(r"(?<![&>|<])&[ \t]*(?=\r?\n|\Z)")
 _WAIT_RECIPE = (
     "wait in foreground calls with a Bash timeout of at most %d ms in a subagent or a `claude -p` child (its cache "
     "lives 5 minutes), repeated only while the job runs: `python3 .claude/tools/run_wait.py <file>` on a run's log "
-    "or a Bash call's output file, `until <done-test>; do sleep 30; done` on a job that writes neither "
-    "(guards/common.md)" % SUBAGENT_WAIT_MS
+    "or a Bash call's output file, `until <done-test>; do sleep 30; done` on a job that writes neither" % SUBAGENT_WAIT_MS
 )
 MONITOR_REASON = (
     "BLOCKED Monitor timeout_ms %d: the tool caps every Monitor at %d ms (%d minutes) and ends it there with no "
@@ -201,13 +200,13 @@ DETACHED_LOOP_REASON = (
 _DETACHED_LOOP_WOKEN = ", with run_in_background: true: its end wakes you."
 BACKGROUND_LOOP_REASON = (
     "[wait] DENIED: no completion notification reaches this session, so a wait loop in a background call waits on "
-    "nothing you watch, and the turn can end before it does (guards/common.md). Instead, %s"
+    "nothing you watch, and the turn can end before it does. Instead, %s"
 )
 NO_WAKE_ADVICE = (
     "[wait] No completion notification reaches this session for a backgrounded job. This call's output file ends with "
     "the client's `[exited with code <code>]` line when the job finishes (or `[killed]`): keep working, then wait with "
-    "`python3 .claude/tools/run_wait.py <that file>` in foreground calls (guards/common.md); never re-check it call "
-    "after call."
+    "`python3 .claude/tools/run_wait.py <that file>` in foreground calls, repeated only while the job runs; never "
+    "re-check it call after call."
 )
 NO_WAKE_SHORT = ("[wait] No wake reaches this session: wait on this call's output file with "
                  "`python3 .claude/tools/run_wait.py <that file>`, as before.")
@@ -239,11 +238,13 @@ RAISED_NOTE = (
 )
 CLAMP_NOTE = (
     "[wait] Clamped this foreground call's timeout from %d to %d ms: a longer call returns to an expired "
-    "prompt cache (5 minutes; 1 hour for a child its job put on one) and rewrites your whole context (guards/common.md)."
+    "prompt cache (5 minutes; 1 hour for a child its job put on one) and rewrites your whole context."
 )
 CLAMP_WAIT = (
     " If it is still running then, the client moves it to the background and names its output file; that file ends "
-    "with the client's `[exited with code <code>]` line, so wait with `python3 .claude/tools/run_wait.py <that file>`."
+    "with the client's `[exited with code <code>]` line, so wait with `python3 .claude/tools/run_wait.py <that file>`, "
+    "repeated only while the job runs. A `claude -p` child's client stops a moved command 10 minutes after the move: "
+    "start a command that may run longer with run_in_background and a `timeout` that covers it."
 )
 DETACHED_ADVICE = (
     "[wait] A trailing `&` detaches this job outside the run_in_background wake (`CLAUDE.interactive.md` §Waits and wakes). "
@@ -1115,7 +1116,7 @@ def main():
             note = found[2] if _first_in_window(payload, "runwait") else None
         elif not woken_main and budget > clamp:
             updated = dict(tool_input, timeout=clamp)
-            note = '[wait] Clamped the foreground wait timeout from %d to %d ms (guards/common.md).' % (budget, clamp)
+            note = '[wait] Clamped the foreground wait timeout from %d to %d ms.' % (budget, clamp)
         if updated:
             _count_poll(payload, updated["command"] if found else command)
             _advise(note, updated)
@@ -1143,7 +1144,8 @@ def main():
             updated = dict(tool_input, timeout=clamp)
             _count_poll(payload, command)
             print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'updatedInput': updated,
-                  'additionalContext': CLAMP_NOTE % (budget, clamp) + (CLAMP_WAIT if bash_tool else "")}}))
+                  'additionalContext': CLAMP_NOTE % (budget, clamp) + (CLAMP_WAIT if bash_tool and _first_in_window(
+                      payload, "clamp-recipe:" + str(payload.get("agent_id") or "")) else "")}}))
             return 0
     count = _count_poll(payload, command)
     if count >= POLL_LIMIT:

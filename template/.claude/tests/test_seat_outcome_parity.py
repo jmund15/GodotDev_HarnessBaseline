@@ -214,7 +214,9 @@ def route_outcomes(reply, keys, must_read):
 # map keys catalog keys. Each catalog key keeps its own token on both routes; a lens never lends one key's
 # `not-reached` to its siblings.
 LENSES = ["sa-design-semantics", "sa-intuitiveness-testability"]
-LENS_MAP = {"cq.C": "clean", "cq.D": "findings", "cq.S": "findings", "cq.I": "clean", "tq": "not-reached"}
+# The catalog keys come from the lens registry, so a lens that gains or loses a key changes the map, not the proof.
+_CATALOG_KEYS = __import__("lens").seat_mandates("+".join(LENSES))
+LENS_MAP = {key: ("clean", "findings", "not-reached")[index % 3] for index, key in enumerate(_CATALOG_KEYS)}
 
 
 def lens_route_outcomes():

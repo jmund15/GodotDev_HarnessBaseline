@@ -1060,7 +1060,7 @@ def model_plans(rows, session_plan, data, read=None, now=None):
         plans = _route_plans(row["transport"], data)
         if not plans:
             continue
-        models.append((row, plans + (["cooling"] if _cooled(row) else [])))
+        models.append((row, plans))
         names += [name for name in plans if name not in names]
     captured = {}
 
@@ -1080,18 +1080,6 @@ def model_plans(rows, session_plan, data, read=None, now=None):
         lines.append("plan %s%s%s" % (entry, ", %s" % why if dropped else "",
                                       ", reading %d s old" % age if age is not None else ""))
     return models, lines
-
-
-def _cooled(row):
-    """True for a free-pool member cooling after a failed call (`free_pool.member_state`): its service refused it, as
-    an exhausted window refuses a plan. An unreadable marker cools nothing."""
-    if row.get("pool") != "free":
-        return False
-    try:
-        import free_pool
-        return free_pool.member_state(row.get("alias"))[0] == "cooled"
-    except Exception:
-        return False
 
 
 def _standing_of(row, tiers):
@@ -1125,7 +1113,7 @@ def tier_table(tier, session_plan, data=None, read=None, now=None, ladder=None, 
     A plan `plan_room` drops (`room: None`) is absent from every group and takes
     its route with it; a plan whose reader returned nothing fresh is named in `warming`, never dropped; a
     reading served from the cache after a failed live read keeps its `age`. A free route is a group of its own,
-    never read, less its cooled pool members; `plansLow` says no plan-quota plan survived, whatever is free. Rows are grouped by route in
+    never read; `plansLow` says no plan-quota plan survived, whatever is free. Rows are grouped by route in
     registry order, never sorted, each row once with its standing per requested tier, ladder cells, owner
     probation mark and its draw per surviving plan. `read` is the capacity reader (default: the live,
     cache-first `read_capacity`); `pay` lists the marginal-usd rows even when a plan survived. An unknown
@@ -1160,7 +1148,7 @@ def tier_table(tier, session_plan, data=None, read=None, now=None, ladder=None, 
                     marginal.append(row)
                     marginal_ids.add(row["id"])
                 continue
-            if cost_model_of(row) not in PLACED_COST_MODELS or _cooled(row):
+            if cost_model_of(row) not in PLACED_COST_MODELS:
                 continue
             if row["id"] not in rows:
                 rows[row["id"]] = {"row": row, "standing": _standing_of(row, tiers)}

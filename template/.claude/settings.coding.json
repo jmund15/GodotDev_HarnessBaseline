@@ -8,9 +8,7 @@
       "Skill(plan_check:*)",
       "Skill(sync_subsystems)",
       "Skill(session_audit)",
-      "Skill(review_pr)",
-      "Skill(pr_pipeline)",
-      "Skill(merge_pr)"
+      "Skill(pr_pipeline)"
     ]
   }
 }

@@ -226,7 +226,7 @@ def main():
                   "[budget-posture]" in out and "7d Surplus: 40% used" in out
                   and "resets in 3d 12h" in out))
     cases.append(("the pace line carries no provider rows or routing advice",
-                  "codex" not in out and "orchestration §5" not in out and "free pool" not in out))
+                  "codex" not in out and "orchestration §5" not in out))
 
     # The pace line reaches the session before its first dispatch: no dispatch, no transcript, still speaks.
     write_capture(tmp, "bpc00020", 40.0)

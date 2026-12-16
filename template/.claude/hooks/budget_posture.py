@@ -9,7 +9,7 @@ and `quota_bands.py`, the shared formatter and risk reduction; this hook supplie
 capture's windows.
 
 A provider seat (`CLAUDE_CODE_TRANSPORT` naming another transport) emits no Anthropic pace line.
-Provider rows, warm, the free pool, routing advice and the lean offer live at the point of
+Provider rows, warm, routing advice and the lean offer live at the point of
 dispatch (`provider_bands.py for-role`, the launcher's preflight), not here.
 
 The line speaks at the first prompt of a session, again after a compaction, and whenever a

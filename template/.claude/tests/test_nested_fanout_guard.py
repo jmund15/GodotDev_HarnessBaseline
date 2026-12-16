@@ -143,8 +143,8 @@ def main():
 
     # Each of these briefs once denied. The decision no longer reads a brief, so each is admitted.
     cases = [
-        ("agent told to execute /review_pr", ALLOW, agent(
-            "You are reviewing PR #7. Read `.claude/commands/review_pr.md` for the complete review procedure, then execute it step by step.")),
+        ("agent told to execute /session_audit", ALLOW, agent(
+            "You are reviewing PR #7. Read `.claude/commands/session_audit.md` for the complete review procedure, then execute it step by step.")),
         ("agent told to use /delegate", ALLOW, agent(
             "Use /delegate to run the remaining review lenses.")),
         ("agent told to fan out through review_fanout.js", ALLOW, agent(

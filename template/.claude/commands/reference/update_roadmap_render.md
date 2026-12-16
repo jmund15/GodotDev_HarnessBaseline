@@ -10,10 +10,6 @@ Read at Steps 4 and 5 of [`update_roadmap.md`](../update_roadmap.md). Not auto-l
 
 Review the regenerated block in the Step 7 diff; never hand-edit it: fix the Parts table and rerun. By hand, render it from [`common.md`](../../skills/_brainstorm_shared/common.md) §6.4 and replace the block under the `## Current state — Mermaid` heading. The classDef block is §6.4's, emitted verbatim. Palette, classDef discipline, and renderer constraints: see the `mermaid_diagrams` skill.
 
-| Rationalization | Reality |
-|---|---|
-| "Don't regen Mermaid; the old one is close enough" | Mermaid drift is silent and accumulates. Always regen — costs are negligible. |
-
 ## Step 5 — Compute derived views
 
 Review the derived views in the Step 7 diff. By hand, compute them from `common.md` §6.5 and replace the existing derived-view sections.

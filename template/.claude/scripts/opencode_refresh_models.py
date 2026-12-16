@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Refresh the OpenCode Go roster (transport `go`) in reference/external_models.json.
 
-Free opencode CLI models sync with `python3 .claude/tools/free_pool.py sync` (/model_ingest); a run
-without --go refuses and names it.
+A run without --go refuses and names /model_ingest.
 
 Usage:
   python3 scripts/opencode_refresh_models.py --go --protocol <file> --caps <file>
@@ -604,7 +603,7 @@ def main(argv=None):
     ap.add_argument("--registry")
     args = ap.parse_args(argv)
     if not args.go:
-        ap.error("this script refreshes only the OpenCode Go roster (--go); free opencode CLI models "
+        ap.error("this script refreshes only the OpenCode Go roster (--go); other models "
                  "register through /model_ingest")
     if not args.protocol or not args.caps:
         ap.error("--go needs --protocol and --caps")

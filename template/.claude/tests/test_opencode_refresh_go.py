@@ -232,15 +232,13 @@ class GoRefreshTests(unittest.TestCase):
             self.assertEqual(written[row["id"]], row, row["id"])
         self.assertEqual(data["transports"]["opencode"]["status"], report["transports"]["opencode"]["status"])
 
-    def test_without_go_refuses_and_names_the_free_cli_sync(self):
+    def test_without_go_refuses_and_names_model_ingest(self):
         err = io.StringIO()
         with mock.patch.object(refresh, "http_json", side_effect=AssertionError("network call")), \
                 contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
             refresh.main(["--dry-run"])
         self.assertEqual(stop.exception.code, 2)
         self.assertIn("/model_ingest", err.getvalue())
-        # A shared script names no project-local tool: a consuming project would not have it (test_layer_closure.py).
-        self.assertNotIn("free_pool", err.getvalue())
 
 
 GO_PROVIDER = refresh.GO_PROVIDER

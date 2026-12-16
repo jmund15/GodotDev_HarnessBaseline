@@ -42,8 +42,9 @@ Check every item in sections C, D, and S against every changed file:
 2. For each file, walk through the C, D, and S checklist sections
 3. Check cross-file consistency: do new files follow the same patterns as existing files in their directory?
 4. Check API contracts: do public method signatures follow project conventions (testability patterns, early returns, bracket style)?
-5. For each potential finding, classify as FIX/ASK/PLAN and assign a category (bug/rule/improvement) — see the Orchestrator Action Protocol
-6. Apply the reporting filter (`orchestrator_action_protocol.md` §Reporting Filter)
+5. For a rename, move or extraction (deleted code replaced by new code), search the whole codebase for remaining references to the old name or pattern, and flag each un-migrated call site
+6. For each potential finding, classify as FIX/ASK/PLAN and assign a category (bug/rule/improvement) — see the Orchestrator Action Protocol
+7. Apply the reporting filter (`orchestrator_action_protocol.md` §Reporting Filter)
 
 ## Output Format
 Use the shared finding schema from the Orchestrator Action Protocol (/.claude/commands/agents/orchestrator_action_protocol.md):
@@ -173,12 +174,12 @@ Findings per the Orchestrator Action Protocol (/.claude/commands/agents/orchestr
 
 ---
 
-### sa-intuitiveness-testability (Categories: I + T)
+### sa-intuitiveness-testability (Categories: I + T, plus types)
 
-mandates: cq.I, tq
+mandates: cq.I, tq, types
 
 ```
-You are sa-intuitiveness-testability, auditing session code changes for Designer Intuitiveness and Testability.
+You are sa-intuitiveness-testability, auditing session code changes for Designer Intuitiveness, Testability and type design.
 
 **RULES: Do NOT use TodoWrite. Return findings ONLY. Use pushed context first; open a source when a quote, caller, actual current version or refuting evidence needs verification; do not reread unchanged bulk input without a reason.**
 
@@ -195,12 +196,21 @@ Check every item below against changed test and production files:
 Additionally:
 - TDD compliance: was the test written before or alongside the implementation?
 
+## Your Checklist — Types (`types`)
+Check every type definition the change adds or alters:
+- Invariants: are they enforced at construction, or can an invalid instance be created?
+- Encapsulation: mutable internals exposed, or properties that should be read-only?
+- Immutability: a data object that needs a deep copy implements the project's runtime-copy contract.
+- Extensibility: could an enum be an authored-data type for extension, or the reverse?
+- Shared state: an authored-data type holds no mutable instance state that leaks between consumers sharing one data file.
+
 ## Process
 1. Read EVERY changed file fully
 2. For authored-data files: verify field values make sense given the data class's field ranges and defaults
 3. For test files: check coverage of edge cases and boundary conditions
-4. For each potential finding, classify as FIX/ASK/PLAN and assign a category (bug/rule/improvement) — see the Orchestrator Action Protocol
-5. Apply the reporting filter (`orchestrator_action_protocol.md` §Reporting Filter)
+4. For each type definition: walk the Types checklist
+5. For each potential finding, classify as FIX/ASK/PLAN and assign a category (bug/rule/improvement) — see the Orchestrator Action Protocol
+6. Apply the reporting filter (`orchestrator_action_protocol.md` §Reporting Filter)
 
 ## Output Format
 Use the shared finding schema from the Orchestrator Action Protocol (/.claude/commands/agents/orchestrator_action_protocol.md):

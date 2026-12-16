@@ -1,14 +1,13 @@
 """The free OpenCode CLI seat's decisions, computed from facts in process.
 
-`scripts/opencode_run_sidecar.sh` owns the run itself: files, subprocesses, the shared gate ladder.
-Every choice that is a function of facts lives here, so a proof drives the choice directly instead
-of spawning the launcher: the flag and shape refusals, the permission config and its probe verdict,
-the schema gate, the attached-file read caps, the catalog verdict, and the parse of the CLI's event
-stream, its rescue decision and its attestation.
+The launcher script that ran the CLI is retired, and S7 deletes this file. `tools/sidecar_fanout.py` is its
+one remaining importer. Every choice that is a function of facts lives here, so a proof drives the choice
+directly: the flag and shape refusals, the permission config and its probe verdict, the schema gate, the
+attached-file read caps, the catalog verdict, and the parse of the CLI's event stream, its rescue decision
+and its attestation.
 
-The launcher calls the `main()` subcommands and the shell stays orchestration. A refusal the launcher
-routes through `sc_die` prints on stdout and exits 2 (stderr plus the finish row's reason); every other
-failure prints on stderr, because the launcher captures stdout as the subcommand's answer.
+A refusal prints on stdout and exits 2 (stderr plus the finish row's reason); every other failure prints on
+stderr, because a caller captures stdout as the subcommand's answer.
 """
 import json
 import pathlib
@@ -143,7 +142,7 @@ def seat_policy(shape, resolved, disallowed, profile, profiles):
             "toolProfile": record_seat_drops(profile, allowed, drops_bash)}
 
 
-# The launcher whose seat this module configures; a registry transport whose `launcher` names it runs here.
+# The retired launcher's name: `sidecar_fanout.py` still matches a registry transport's `launcher` against it until S7.
 LAUNCHER = "opencode_run_sidecar.sh"
 
 

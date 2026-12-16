@@ -71,6 +71,8 @@ def main():
     scoped = ".claude/hooks/scoped.py"
     redone = ".claude/hooks/redone.py"
     proof = ".claude/tests/test_twice.py"
+    data = ".claude/hooks/rows.json"  # authored data: its fixes are value changes, not a mechanism's decision
+    text = ".claude/rules/twice_rule.md"  # doctrine text is a mechanism: its fixes count and name
     october = ".claude/hooks/october.py"
     # Oldest first: git's --since stops at a skewed date.
     fixed(repo, old, ["fix(hooks): ancient one", "fix(hooks): ancient two"], when="2026-08-01T12:00:00+00:00")
@@ -79,6 +81,8 @@ def main():
     fixed(repo, once, ["fix(hooks): only defect"])
     fixed(repo, scoped, ["fix(review): a", "fix(audit): b", "fix(fold): c"])
     fixed(repo, proof, ["fix(tests): a", "fix(tests): b"])
+    fixed(repo, data, ["fix(hooks): row one", "fix(hooks): row two", "fix(hooks): row three"])
+    fixed(repo, text, ["fix(rules): text one", "fix(rules): text two"])
     fixed(repo, redone, ["fix(hooks): r1", "fix(hooks): r2", "fix(hooks): r3"])
     commit(repo, {redone: "new\n", ".claude/plans/redone.md": "plan\n"},
            "refactor(hooks): redone\n\nRedesigns: %s\nPlan: .claude/plans/redone.md" % redone)
@@ -128,6 +132,9 @@ def main():
         census.MIN_REPEAT_FIXES, census.FIX_SINCE = floor, since
     cases.append(("the repeat floor is the census's", raised))
     cases.append(("the since-date is the census's", widened))
+    cases.append(("a data file with repeated fixes is silent", hook.process(payload(path(data), "s-data")) is None))
+    cases.append(("a doctrine text file with repeated fixes is named",
+                  text in context(hook.process(payload(path(text), "s-text")))))
     cases.append(("a proof file is not a runtime harness file", hook.process(payload(path(proof), "s-proof")) is None))
     cases.append(("a path outside .claude is silent, whatever its history",
                   hook.process(payload(path("Scripts/Thing.cs"), "s-cs")) is None))

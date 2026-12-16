@@ -13,7 +13,7 @@ class DoctrinePaths(unittest.TestCase):
         for path, expected in (
             (".claude/CLAUDE.core.md", True), (".claude/rules/x.md", True),
             (".claude/commands/x.md", True), (".claude/reference/x.md", True),
-            (".claude/pending_harness_edits.md", True), (".claude/auto-memory/x.md", False),
+            (".claude/pending_harness_edits.md", False), (".claude/auto-memory/x.md", False),
             (".claude/plans/x.md", False), (".claude/scratch/x.md", False),
             (".claude/worklog-titles.md", False), (".claude/hooks/x.py", False),
             (".claude/settings.json", False), ("README.md", False),

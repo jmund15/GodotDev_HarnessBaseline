@@ -297,11 +297,6 @@
       "sync": "offer"
     },
     {
-      "path": ".claude/auto-memory/archive/feedback_pathspec_commit_stage_infra_deps.md",
-      "layer": "pure",
-      "sync": "offer"
-    },
-    {
       "path": ".claude/auto-memory/archive/feedback_pin_derivations_across_parameter_sweep.md",
       "layer": "coding",
       "sync": "offer"
@@ -947,11 +942,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/commands/agents/review_agents_godot.md",
-      "layer": "godot",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/commands/agents/review_fold.md",
       "layer": "pure",
       "sync": "auto"
@@ -979,11 +969,6 @@
     {
       "path": ".claude/commands/analyze_godot_logs.md",
       "layer": "godot",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/commands/apply_harness_edits.md",
-      "layer": "pure",
       "sync": "auto"
     },
     {
@@ -1063,16 +1048,6 @@
     },
     {
       "path": ".claude/commands/doc_architecture.md",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/commands/doc_architecture_audit.md",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/commands/doc_audit_fix.md",
       "layer": "pure",
       "sync": "auto"
     },
@@ -1229,16 +1204,6 @@
     {
       "path": ".claude/commands/reference/create_pr_jmodot.md",
       "layer": "godot",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/commands/reference/doc_architecture_audit_report.md",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/commands/reference/doc_audit_fix_hierarchy.md",
-      "layer": "pure",
       "sync": "auto"
     },
     {
@@ -1457,11 +1422,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/commands/salvage_fanout.md",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/commands/session_audit.md",
       "layer": "coding",
       "sync": "auto"
@@ -1509,11 +1469,6 @@
     {
       "path": ".claude/commands/test_compact.md",
       "layer": "godot",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/commands/test_skill.md",
-      "layer": "pure",
       "sync": "auto"
     },
     {
@@ -2402,11 +2357,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/reference/opencode_run_preamble.md",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/reference/project_stack.md",
       "layer": "pure",
       "sync": "seed"
@@ -2923,11 +2873,6 @@
     },
     {
       "path": ".claude/scripts/opencode_refresh_models.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/scripts/opencode_run_sidecar.sh",
       "layer": "pure",
       "sync": "auto"
     },
@@ -3702,11 +3647,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/_free_pool_planted.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tests/_gate_fixture.ps1",
       "layer": "godot",
       "sync": "auto"
@@ -3768,6 +3708,11 @@
     },
     {
       "path": ".claude/tests/_om_session_fixture.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/_opencode_seat_fixtures.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -3923,11 +3868,6 @@
     },
     {
       "path": ".claude/tests/dispatch_verifier_note_test.js",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/doc_architecture_audit_claims_test.js",
       "layer": "pure",
       "sync": "auto"
     },
@@ -4817,21 +4757,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/opencode_rescue/attached_context.md",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/opencode_rescue/t1d_empty_last_turn.jsonl",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/opencode_rescue/t2_extra_data_answer.jsonl",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tests/read_coverage_corpus.json",
       "layer": "pure",
       "sync": "auto"
@@ -5622,16 +5547,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_free_pool.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/test_free_pool_surface.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tests/test_freesound_fetch.py",
       "layer": "pure",
       "sync": "auto"
@@ -6318,21 +6233,6 @@
     },
     {
       "path": ".claude/tests/test_opencode_refresh_models.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/test_opencode_run_rescue.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/test_opencode_run_sidecar.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/test_opencode_run_sidecar_timing.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -8367,11 +8267,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tools/free_pool.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tools/gate_cadence.py",
       "layer": "pure",
       "sync": "auto"
@@ -8927,27 +8822,12 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/workflows/agenttype_input_cost_probe.js",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/workflows/dispatch.js",
       "layer": "pure",
       "sync": "auto"
     },
     {
       "path": ".claude/workflows/dispatch_chains.js",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/workflows/doc_architecture_audit.js",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/workflows/harness_bloat_probe.js",
       "layer": "pure",
       "sync": "auto"
     },
@@ -8963,11 +8843,6 @@
     },
     {
       "path": ".claude/workflows/test_agents_fixtures.js",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/workflows/test_skill_pressure.js",
       "layer": "pure",
       "sync": "auto"
     },

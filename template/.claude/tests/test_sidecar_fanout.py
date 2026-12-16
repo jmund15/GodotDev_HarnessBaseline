@@ -113,16 +113,6 @@ PLAN_DATA = {
 }
 PLAN_JOB = dict(JOB, alias="h-exec", effort="high")
 
-# The free CLI seat (`opencode_run_sidecar.sh`) runs no hooks, so it withholds Bash from a read-only kind.
-SEAT_DATA = {
-    "transports": dict(DATA["transports"], **{
-        "opencode-cli": {"costModel": "marginal-usd", "launcher": ".claude/scripts/opencode_run_sidecar.sh",
-                         "effortValues": ["low", "medium", "high"]}}),
-    "models": DATA["models"] + [{"transport": "opencode-cli", "id": "zen-free-1", "alias": "zen",
-                                 "roles": []}],
-}
-
-
 # A route whose vocabulary carries `max` and whose rows differ on it: `effort.avoid` is a fact about a row.
 AVOID_DATA = {
     "transports": dict(DATA["transports"], anthropic={
@@ -477,11 +467,6 @@ CASES = [
      lambda: flag(plan(dict(JOB, runs=["git log -S x"]))[1], "-G") == "reviewer"),
     ("a reviewer whose delta drops Bash and declares a command is refused, naming Bash",
      lambda: refuses(dict(JOB, tools="-Bash", runs=["git log -S x"]), "needs Bash")),
-    ("a reviewer declaring a command on the free CLI seat, which withholds a read-only kind's Bash, is refused",
-     lambda: refuses_on(dict(JOB, alias="zen", effort="high", runs=["git log -S x"]), "needs Bash", SEAT_DATA)),
-    ("...an author declaring a command on that seat plans",
-     lambda: plan_on(dict(JOB, alias="zen", effort="high", kind="author", runs=["git log -S x"]),
-                     SEAT_DATA)[1][1].endswith("opencode_run_sidecar.sh")),
     ("a declared MCP server the kind does not hold is refused, naming the server",
      lambda: refuses(dict(JOB, kind="author", runs=["mcp:git/log"]), "`git` MCP server")),
     ("a declared MCP tool the kind denies is refused",

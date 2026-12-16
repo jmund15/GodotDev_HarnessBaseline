@@ -95,6 +95,12 @@ def case_the_shipped_table_is_well_formed_and_no_shipped_adaptation_file_holds_a
                 assert adaptation.retired_keys(json.load(fh)) == [], name
 
 
+def case_the_retired_free_seat_key_is_named_and_no_longer_a_key():
+    got = adaptation.retired_keys({"seat_forbidden_trees": ["TreeA"]})
+    assert len(got) == 1 and got[0].startswith("seat_forbidden_trees"), got
+    assert "seat_forbidden_trees" not in adaptation.DEFAULTS and "seat_forbidden_trees" not in adaptation._TYPES, "still a key"
+
+
 def main():
     cases = []
     failures = []
@@ -106,6 +112,7 @@ def main():
     for case in (case_retired_keys_are_named_with_where_and_replacement,
                  case_a_table_row_is_one_path_and_walks_nested_lists,
                  case_a_path_ending_in_a_list_names_each_row_and_never_crashes,
+                 case_the_retired_free_seat_key_is_named_and_no_longer_a_key,
                  case_the_shipped_table_is_well_formed_and_no_shipped_adaptation_file_holds_a_retired_key):
         try:
             case()
@@ -414,7 +421,7 @@ def main():
         bad_cmd = "%s -c \"import sys; sys.exit(3)\"" % sys.executable.replace("\\", "/")
         with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
             json.dump({"index_prebuild": [bad_cmd, ok_cmd], "tests_root": "T", "usage_reset": {"weekday": "monday", "hour": 2},
-                       "gate_cadence": good, "seat_forbidden_trees": ["TreeA", "TreeB"]}, fh)
+                       "gate_cadence": good, "regenerable_ignored": ["TreeA", "TreeB"]}, fh)
         tools_copy = os.path.join(cdir, "tools")
         copy_closure(cdir, "tools/adaptation.py", "tools/gate_cadence.py", "hooks/_msys.py")
 
@@ -430,10 +437,10 @@ def main():
                       code == 0 and len(out.splitlines()) == 1 and json.loads(out) == {"weekday": "monday", "hour": 2}))
         code, out, _ = cli("get", "tests_root")
         cases.append(("get prints a scalar as is", code == 0 and out.strip() == "T"))
-        # A `|`-joined reader (`scripts/opencode_run_sidecar.sh`) splits list output on newlines, so a value
+        # A `|`-joined reader splits list output on newlines, so a value
         # that crosses the process boundary must carry no platform CR. Read the raw bytes: the text-mode helper
         # above translates newlines and would hide it.
-        raw = subprocess.run([sys.executable, os.path.join(tools_copy, "adaptation.py"), "get", "seat_forbidden_trees"],
+        raw = subprocess.run([sys.executable, os.path.join(tools_copy, "adaptation.py"), "get", "regenerable_ignored"],
                              capture_output=True, cwd=tmp)
         cases.append(("get prints a list with LF endings on this host",
                       raw.returncode == 0 and b"\r" not in raw.stdout
@@ -500,20 +507,20 @@ def main():
         cases.append(("get of a dotted name under an unknown key exits 2", code == 2))
         code, out, _ = cli("get", "instruction_scope.rows_dir")
         cases.append(("a dotted entry that holds null prints it rather than exiting 2", code == 0 and out.strip() == "None"))
-        # A boundary reader must tell an unset key from a config it could not read: the seat's confinement
-        # is the one consumer that cannot launch on a defaulted answer.
+        # A boundary reader must tell an unset key from a config it could not read: a confinement list
+        # is a consumer that cannot proceed on a defaulted answer.
         with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
             json.dump({"tests_root": "T"}, fh)
-        code, out, err = cli("get", "seat_forbidden_trees")
+        code, out, err = cli("get", "regenerable_ignored")
         cases.append(("an unset key prints nothing and exits 0", code == 0 and out == "" and err == ""))
         with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
             fh.write("{not json")
-        code, out, err = cli("get", "seat_forbidden_trees")
+        code, out, err = cli("get", "regenerable_ignored")
         cases.append(("an unparseable config exits 1 naming the file, with no value on stdout",
                       code == 1 and out == "" and "unparseable" in err and "adaptation.json" in err))
         with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
-            json.dump({"seat_forbidden_trees": "TreeA"}, fh)
-        code, out, err = cli("get", "seat_forbidden_trees")
+            json.dump({"regenerable_ignored": "TreeA"}, fh)
+        code, out, err = cli("get", "regenerable_ignored")
         cases.append(("a wrong-typed key exits 1 rather than reading as its default",
                       code == 1 and out == "" and "wrong-typed" in err))
         plugin_cases(cases, tmp)

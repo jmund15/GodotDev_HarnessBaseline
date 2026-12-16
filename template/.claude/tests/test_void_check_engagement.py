@@ -76,25 +76,6 @@ CASES.append(('wrong same-basename path', 'VOID',
               w('wrong.jsonl', captured_events('Read', {'file_path': f'{ROOT}/other/{BASE}'})),
               'no successful read'))
 
-def cli_call(tool, given, status='completed', cid='c0'):
-    """One event of the free CLI seat's stream: the call, its input and its result in one `tool_use` event."""
-    state = {'status': status, 'input': given}
-    state['error' if status == 'error' else 'output'] = 'x' if status == 'error' else 'text'
-    return {'type': 'tool_use', 'part': {'type': 'tool', 'tool': tool, 'callID': cid, 'state': state}}
-
-
-# The free CLI seat names its tools in lower case and puts a Read's path under `filePath`.
-CASES.append(('cli stream: successful read of the required input', 'VALID',
-              w('cli-read.jsonl', [cli_call('read', {'filePath': TARGET}), captured_mention(ROOT)]), 'successful reads'))
-CASES.append(('cli stream: successful bash cat of the required input', 'VALID',
-              w('cli-bash.jsonl', [cli_call('bash', {'command': f"cat '{TARGET}'"}), captured_mention(ROOT)]), 'successful reads'))
-CASES.append(('cli stream: the read was refused', 'VOID',
-              w('cli-refused.jsonl', [cli_call('read', {'filePath': TARGET}, status='error'), captured_mention(ROOT)]),
-              'no successful read'))
-CASES.append(('cli stream: another file was read, not the required input', 'VOID',
-              w('cli-other.jsonl', [cli_call('read', {'filePath': f'{ROOT}/other.md'}), captured_mention(ROOT)]),
-              'no successful read'))
-
 EXTERNAL = os.path.join(TMP, 'input.md').replace('\\', '/')
 MSYS_EXTERNAL = '/' + EXTERNAL[0] + EXTERNAL[2:] if EXTERNAL[1:2] == ':' else EXTERNAL
 for tool, given in (('Read', {'file_path': EXTERNAL}),

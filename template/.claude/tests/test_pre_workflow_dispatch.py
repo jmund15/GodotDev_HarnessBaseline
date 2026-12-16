@@ -113,7 +113,7 @@ class World:
         self.env = dict(
             os.environ, HOME=str(self.home), USERPROFILE=str(self.home), CLAUDE_PROJECT_DIR=str(REPO),
             CLAUDE_CODE_TRANSPORT="anthropic", PROVIDER_CAPACITY_CACHE=str(cache),
-            HARNESS_HOOK_STATE_DIR=self.state, HARNESS_PROVIDER_GUARD_LOG=str(self.root / "guard.jsonl"))
+            HARNESS_HOOK_STATE_DIR=self.state)
         for name in ("CLAUDE_CODE_SIDECAR", "CLAUDE_CODE_ENTRYPOINT", "HARNESS_WORKFLOW_ARGS_OWNER", "CLAUDE_CONFIG_DIR"):
             self.env.pop(name, None)
 

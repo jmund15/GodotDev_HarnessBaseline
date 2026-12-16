@@ -145,7 +145,7 @@ for kind, route, tools in (("arm", "anthropic", "Read,Glob,Grep"), ("arm", "code
           p.get("gitInstructions"))
 
 # --- no policy: the profile the table gave before
-for transport in (None, "", "antigravity", "opencode-cli"):
+for transport in (None, "", "antigravity"):
     p = resolve("author", transport)
     check("transport %r: author is unchanged" % (transport,), (["Read", "Glob", "Grep", "Edit", "Write", "Bash"],
                                                                  ["semantic-search", "ai-worker"], [], None),

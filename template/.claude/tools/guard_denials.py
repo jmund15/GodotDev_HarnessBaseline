@@ -30,7 +30,7 @@ SIGNATURE_WINDOW = 700
 
 # The denial category table; the per-hook rows below do not use it.
 SIGNATURES = [
-    ('index-write', re.compile(r'an index write runs in its own Bash call')),
+    ('index-write', re.compile(r'(an index write|a git write before a commit the hook does not re-check) runs in its own Bash call')),
     ('commit-stamp', re.compile(r'BLOCKED (git )?commit')),
     ('recursive-grep', re.compile(r'RECURSIVE GREP DENIED')),
     ('sleep-wait', re.compile(r'Blocked: sleep')),

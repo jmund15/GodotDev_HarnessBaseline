@@ -9,7 +9,7 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'remaining-engines-'))
 fs.writeFileSync(path.join(temp, 'fixture'), 'true quote\n')
 const liveStart = fs.readFileSync(path.resolve(__dirname, 'fixtures/evidence/review/journal.jsonl'), 'utf8').trim().split('\n').map(JSON.parse).find(row => row.type === 'started')
 const root = path.resolve(__dirname, '../..')
-const engines = ['dispatch', 'review_fanout', 'doc_architecture_audit', 'dispatch_chains', 'worklog_relevance']
+const engines = ['dispatch', 'review_fanout', 'dispatch_chains', 'worklog_relevance']
 const base = { __transport: { ids: ['producer', 'checker'] }, checker: { model: 'checker', effort: 'low' }, __toolProfiles: { verify: { agentType: 'lane-verify', tier: 'fanout' } } }
 // Every closeCheck argument must reach the verifier command in every engine: each engine carries its own
 // copy of the block, and a copy that drops an argument runs a weaker check without failing anywhere else.
@@ -96,7 +96,6 @@ async function missingFlags(file, transform = source => source) {
     const claim = (subject, index) => ({subject, claim: subject, polarity: 'exists', bearing: index ? 'premise-contradiction' : 'context', evidence: index === 2 ? [] : [{file: path.join(temp, 'fixture'), quote: index ? 'fake quote' : 'true quote'}], confidence: 'verified'})
     const specs = {
       review_fanout: {args: {resultMode: 'full', agents: [{key: 'lens', prompt: 'scan', model: 'producer', effort: 'low', kind: 'reviewer', mustRead: [{path: 'fixture', lines: 1}]}]}, reply: {findings: [0,1,2].map(i => ({agent: 'lens', action: 'FIX', category: 'bug', critical: false, file: 'fixture:' + (i+1), description: ['true','fake','empty'][i], old: null, new: null, question: null, options: null, scope: null, rationale: 'why', evidence: claim('x', i).evidence})), checked: checkedSource}, member: 'findings'},
-      doc_architecture_audit: {args: {context: 'context', model: 'producer', effort: 'low', tier: 'fanout', kind: 'reviewer'}, reply: {findings: [0,1,2].map(i => ({agent: 'da-structural', check: 'S2', severity: i === 1 ? 'critical' : 'warning', action: 'FIX', system: null, description: ['true','fake','empty'][i], recommendation: 'fix', handler: null, options: null, scope: [], evidence: claim('x',i).evidence}))}, member: 'findings'},
       dispatch_chains: {args: {chains: [{name: 'lane', jobs: [{label: 'job', promptPath: 'brief', model: 'producer', effort: 'low', kind: 'reviewer'}]}]}, reply: '```claims\n' + [claim('true',0),claim('fake',1),claim('empty',2)].map(JSON.stringify).join('\n') + '\n```', member: null},
       worklog_relevance: {args: {kind: 'reviewer', scope: 'scope', model: 'producer', effort: 'low'}, reply: {overlaps: [0,1,2].map(i => ({title: ['true','fake','empty'][i], domain: 'domain', relation: 'same-scope', why: 'why', recommendation: 'read-first', evidence: claim('x',i).evidence})), checked: {indexRead: true, obsidianOpened: true, shortlisted: ['true', 'fake', 'empty'], stoppedAt: 'verified-overlaps', basis: 'read', evidence}}, member: 'overlaps'},
     }
@@ -161,7 +160,6 @@ async function missingFlags(file, transform = source => source) {
           if (process.env.DEBUG_CLOSE) console.error(name, JSON.stringify(report))
           return {status: report.status, counts: report.counts, verdicts: Object.fromEntries(Object.entries(report.verdicts).map(([key, row]) => [key, row.verdict])), report: prompt.match(/--out (\S+)/)[1]}
         }
-        if (name === 'doc_architecture_audit' && opts.label !== 'da-structural') return record({findings: []})
         const rows = spec.reply.claims || spec.reply.findings || spec.reply.overlaps || [0,1,2]
         rows.forEach((row, index) => {
           const key = name === 'review_fanout' ? 'F' + (index+1) : opts.label + '#' + (index+1)

@@ -2,9 +2,8 @@
 
 Every case drives a decision function in process: the flag and shape refusals, the permission
 config and its probe verdict, the schema gate and the answer validator, the event parse, the rescue
-decision and the attestation. The spawned boundaries (the CLI spawn, the stream, the stall watch,
-detach, the timeout kill, the own-checkout refusal) stay with the launcher's proof,
-`test_opencode_run_sidecar.py`, whose fixtures this file imports.
+decision and the attestation. Its fixtures live in `_opencode_seat_fixtures.py`; the launcher script that
+spawned the CLI is retired, and `tools/sidecar_fanout.py` is its one remaining importer.
 
     python3 .claude/tests/test_opencode_seat.py
 """
@@ -22,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / ".claude" / "tools"))
 import opencode_seat  # noqa: E402
-from test_opencode_run_sidecar import (  # noqa: E402
+from _opencode_seat_fixtures import (  # noqa: E402
     export_for, native, offered_tools, profiles_table, resolve, rules_from,
 )
 

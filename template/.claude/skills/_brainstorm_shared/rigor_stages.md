@@ -15,7 +15,6 @@ What rigor changes at each stage this layer adds, beyond every panel's rule in `
 | Spec verifier | `skills/_brainstorm_shared/drive_execution.md` §Slices | Nothing. It checks a probation executor's conformance to the slice plan, not a graded review. |
 | `/session_audit` | `commands/session_audit.md` | Each axis verdict reads counting findings. A Phase 1.5 parity finding is `critical` and holds at every level. |
 | `/pr_ready` | `commands/pr_ready.md` | Findings carry `critical` and `minRigor`; a critical finding holds at every level. A NOT RUN or unverified check is a coverage gap and stays open. Each lens's outcome uses the protocol's verdict scale. |
-| `/review_pr` | `commands/review_pr.md` | APPROVE reads counting findings only. |
 | `/overnight` | `commands/overnight.md` | Nothing. Its bound is a failed-twice halt, not a review. |
 | `/worklog drive` | `commands/worklog.md` | Nothing. The stages it enters read rigor. |
 | H5 | `skills/_brainstorm_shared/drive_spine.md` | Nothing: a supported critical blocks convergence at every level. |

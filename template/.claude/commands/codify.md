@@ -85,9 +85,9 @@ The admission standard, the byte measurement, the focused audit and the cap resp
 
 **Done: admission reason, byte delta, hard-cap status and audit result are recorded, or the item is re-routed.**
 
-## Step 6 — Write, or queue
+## Step 6 — Write
 
-Direct `Edit` for skills, rules, commands, hooks, cold memory. A memory landing follows [`codify_memory.md`](reference/codify_memory.md), including its `How to apply:` rule; read it at this step.
+Direct `Edit` for skills, rules, commands, hooks, cold memory. A memory landing follows [`codify_memory.md`](reference/codify_memory.md), including its `How to apply:` rule; read it at this step, before the first write: the hook also delivers it with the first write under `auto-memory/` in a context window, after that write's content is composed, so it backs up the read and never replaces it.
 
 **Write the verdict, not the incident.** The landed text is the rule, its trigger, and the one clause that makes it non-obvious. Its evidence goes to `auto-memory/archive/` or Obsidian, cited by name (`instruction_quality` §5).
 
@@ -97,13 +97,13 @@ State every landing's byte delta. Focused audit admission and growth handling fo
 
 **Otherwise, record a retirement trigger only when the rule can become wrong for a named reason.** With no known invalidating condition, write no marker, omit the report row, and write no permanence label; never invent a generic "architecture/model changes" trigger.
 
-Read [`codify_landing.md`](reference/codify_landing.md) at this step for the rest of the landing: where a trigger goes, its kinds in order and the reach of each location (§Retirement trigger); the amendment each running job gets when the rule rules its brief wrong (§Running jobs); the queue for a non-load-bearing CLAUDE.md edit (§Queued edits); and the shared-doctrine flag for a touched path whose `baseline.lock.json` row is `status: tracked` (§Baseline status).
+Read [`codify_landing.md`](reference/codify_landing.md) at this step for the rest of the landing: where a trigger goes, its kinds in order and the reach of each location (§Retirement trigger); the amendment each running job gets when the rule rules its brief wrong (§Running jobs); and the shared-doctrine flag for a touched path whose `baseline.lock.json` row is `status: tracked` (§Baseline status).
 
 Record the pass, landed or not, unless `/autolearn` records it as a packet row: `python3 .claude/tools/autolearn_outcomes.py record --date <YYYY-MM-DD> --session <id> --target <home path> --signal <the choice that went wrong> --recommended apply --outcome applied|recorded --fix text|reach|tool|hook|remove|none --reason <why this fix; for a repeat, why the earlier one failed> [--held-if <the Held-if line, if any>]`. `/autolearn` reads that line later, so an observation left out of the row has no reader. A `recorded` row prints the earlier rows nearest its signal, by shared words and paths, of any date, target or outcome. A listed `declined` row is the owner's ruling against a fix for that choice, and it holds while its reason and signal do ([`autolearn`](autolearn.md) *Packet outcomes*). Judge same-choice from them and from Step 0 item 5's search by the choice, since a same choice in other words is not listed. When one is the same choice, the row just written wrongly recorded a first slip: run Step 6 on the repeat and record its landing, naming that row in `--reason`.
 
 **Review the diff before the commit,** against the owner's words on the correction and against what the landing removes, sized to the change. Run the registered harness lens's audit (`orchestration` §4) over the uncommitted landing, scoped with `--files <its changed paths>`, and fold or rule each finding before committing. The review compensates the session judging its own landing under the momentum that produced the mistake, and retires when a run of landings reports no finding.
 
-**Done: the diff is applied or the queue entry written, each running job the rule rules wrong is amended, the pass is recorded, any justified retirement trigger is recorded (or the lifecycle row omitted when none is justified), the baseline status of every touched path is stated, and the review's findings are folded or ruled.**
+**Done: the diff is applied, each running job the rule rules wrong is amended, the pass is recorded, any justified retirement trigger is recorded (or the lifecycle row omitted when none is justified), the baseline status of every touched path is stated, and the review's findings are folded or ruled.**
 
 ## Step 7 — Prove it fires
 
@@ -121,7 +121,7 @@ Rule:   <generalized statement>
 Surface: <row>  — rejected above it: <row: reason>, ...
 Admission and audit: <pre-trigger decision and reason; byte delta; hard-cap status; audit result> | not applicable
 Surface delta: added <rules, files, checks, steps> / removed <same>
-Landed: <path> (<±bytes>) | queued: <entry>   [baseline: tracked | untracked]
+Landed: <path> (<±bytes>)   [baseline: tracked | untracked]
 Lifecycle: retire-when: <trigger> | basis: <marker> | review-by: <date>   (omit this row when no marker was recorded)
 Proof:  <check run> → <result>
 Held-if: <the observation in later real sessions that shows the fix held, and the step or tool that reads it>

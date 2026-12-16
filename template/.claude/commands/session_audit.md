@@ -38,7 +38,7 @@ Batch the complete audit when full context exceeds the bound, per `review_agents
 
 ### 1b. Assemble the seats' file list
 
-Each seat's brief carries its must-read list: the files the ledger left uncovered for it, written by `prepare` (§Ledger plan), by path, with each `.tres` beside its Resource class (`review_agents.md` *Context fit*). A kept seat reviews every file in its list, including pairs another of its mandates already covers. `sa-cross-unit` takes its files from `{{UNIT_LIST}}` instead (§Cross-unit Trigger).
+Each seat's brief carries its must-read list: the files the ledger left uncovered for it, written by `prepare` (§Ledger plan), by path, with each `.tres` beside its Resource class (`review_agents.md` *Context fit*). A kept seat reviews every file in its list, including pairs another of its mandates already covers. When the subject moves the `Jmodot` gitlink (a range's `git diff --name-only` shows the gitlink, never its files), the Jmodot diff joins the subject per `review_agents.md` §Submodule Review. `sa-cross-unit` takes its files from `{{UNIT_LIST}}` instead (§Cross-unit Trigger).
 
 ---
 

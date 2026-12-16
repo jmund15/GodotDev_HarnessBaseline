@@ -26,8 +26,6 @@ const ENGINES = {
   'review_fanout.js': { perJob: true, labels: ['review:k'],
     build: (kind) => ({ agents: [{ key: 'k', promptPath: 'p.md', model: 'fable', effort: 'medium', kind, mustRead: [{ path: 'x', lines: 1 }] }],
       __toolProfiles: kind ? { k: P[kind], ...PROFILED } : { ...PROFILED } }) },
-  'doc_architecture_audit.js': { labels: ['da-structural', 'da-crossref', 'da-domain'],
-    build: (kind) => ({ context: 'ctx', docRoot: 'root', model: 'sonnet', effort: 'medium', tier: 'fanout', kind, __kindProfile: kind ? P[kind] : undefined }) },
   'idea_fanout.js': { labels: ['gen:t', 'gen:u'],
     build: (kind) => ({ generators: [{ key: 't', instr: 'i' }, { key: 'u', instr: 'j' }], contextPrefix: 'ctx', kind, __kindProfile: kind ? P[kind] : undefined }) },
   'worklog_relevance.js': { labels: ['worklog:relevance'],
@@ -95,27 +93,6 @@ const ENGINES = {
 
   const CODEX = { name: 'codex', ids: ['gpt-test-native'],
     efforts: ['low', 'medium', 'high', 'max'] }
-  const auditArgs = { context: 'fixture manifest', docRoot: 'vault', model: 'gpt-test-native',
-    effort: 'high', tier: 'fanout', checker: { model: 'gpt-test-native', effort: 'medium' }, __transport: CODEX,
-    kind: 'reviewer', __kindProfile: P.reviewer }
-  const audit = await run('doc_architecture_audit.js', auditArgs)
-  check('doc audit: caller pin reaches all three lenses on a provider session',
-    audit.calls.length === 3 && audit.calls.every(c => c.model === 'gpt-test-native' && c.effort === 'high')
-    && audit.result.lensesCompleted === 3 && Array.isArray(audit.result.findings), JSON.stringify(audit.result))
-  const badAudit = await run('doc_architecture_audit.js', { ...auditArgs, model: 'sonnet' })
-  check('doc audit: incompatible literal model starts no lens',
-    badAudit.calls.length === 0 && /model/.test(badAudit.result.error || ''), JSON.stringify(badAudit.result))
-  const missingAudit = await run('doc_architecture_audit.js', { ...auditArgs, effort: undefined })
-  check('doc audit: absent effort starts no lens',
-    missingAudit.calls.length === 0 && /effort/.test(missingAudit.result.error || ''), JSON.stringify(missingAudit.result))
-  const emptyAudit = await run('doc_architecture_audit.js', auditArgs, () => 'lens failed')
-  const emptyResult = emptyAudit.result || {}
-  check('doc audit: three failed lenses return an explicit zero-lens partial result',
-    emptyAudit.calls.length === 3 && emptyResult.lensesCompleted === 0
-    && JSON.stringify(emptyResult.failedLenses) === JSON.stringify(['structural', 'crossref', 'domain'])
-    && Array.isArray(emptyResult.findings) && emptyResult.findings.length === 0 && emptyResult.linkGraph === null
-    && emptyAudit.logs.some(m => /PARTIAL: only 0\/3 lenses/.test(m)), JSON.stringify(emptyResult))
-
   const ideas = { generators: [{ key: 'one', instr: 'x' }, { key: 'two', instr: 'y' }],
     contextPrefix: 'fixture', critic: { model: 'gpt-test-native', effort: 'medium' }, __transport: CODEX,
     kind: 'scout', __kindProfile: P.scout }
@@ -169,12 +146,10 @@ const ENGINES = {
   check('agent fixtures: an invalid explicit effort starts no dispatch',
     badFixtureEffort.calls.length === 0 && /effort/.test(badFixtureEffort.result.error || ''), JSON.stringify(badFixtureEffort.result))
 
-  // The probe engines that took their profile from __toolProfileDefaults: two take one call-level kind;
-  // the two that measure agent types (a cell's own agentType is the variable) log a measurement row instead.
+  // A probe engine takes one call-level kind and reads no __toolProfileDefaults.
   const pins = { model: 'sonnet', effort: 'medium' }
   const SINGLE = {
     'test_agents_fixtures.js': { fixtures: [{ id: 'one', agent: 'reviewer', expected: { minCount: 0, maxCount: 1, required: [], forbidden: [] }, ...pins }], validator: pins },
-    'test_skill_pressure.js': { skillContent: 'Rule: x. rationalization: y.', subject: pins, scorer: pins, validator: pins },
   }
   for (const [file, base] of Object.entries(SINGLE)) {
     const name = file.replace(/\.js$/, '')
@@ -190,21 +165,7 @@ const ENGINES = {
     check(name + ': TOOL-PROFILES records the kind row as agent-type',
       rec.enforcement === 'agent-type' && rec.agentType === 'lane-review', JSON.stringify(line))
   }
-  const MEASURED = {
-    'agenttype_input_cost_probe.js': { models: ['sonnet'] },
-    'harness_bloat_probe.js': {},
-  }
-  for (const [file, base] of Object.entries(MEASURED)) {
-    const name = file.replace(/\.js$/, '')
-    const r = await run(file, base, null, null, { loose: true })
-    const line = toolProfilesLine(r.logs) || {}
-    check(name + ': runs without a kind and records each cell as a measurement row',
-      r.calls.length > 0 && Object.keys(line).length === r.calls.length && Object.values(line).every((v) => v && v.enforcement === 'measurement'),
-      errOf(r) || JSON.stringify(line).slice(0, 300))
-    check(name + ': a cell keeps the agentType it measures',
-      r.calls.every((c) => (line[c.label] || {}).agentType === (c.agentType || 'default')), JSON.stringify(r.calls.map((c) => [c.label, c.agentType])))
-  }
-  for (const file of [...Object.keys(SINGLE), ...Object.keys(MEASURED)]) {
+  for (const file of Object.keys(SINGLE)) {
     check(file + ': reads no __toolProfileDefaults',
       !/__toolProfileDefaults|TOOLP\.f\[/.test(fs.readFileSync(path.join(__dirname, '../workflows', file), 'utf8')), '')
   }

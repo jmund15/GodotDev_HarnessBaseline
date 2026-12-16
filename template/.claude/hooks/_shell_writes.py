@@ -333,7 +333,7 @@ _GIT_INERT_KEYS = ("user.name", "user.email", "core.quotepath", "core.autocrlf",
                    "init.defaultbranch")
 _GIT_INERT_SECTIONS = ("color.", "advice.")
 # The git subcommands that write no path outside the repository's git directory, whose index, refs and configuration
-# the floor's git checks own (`_index_git_write`, `_ref_effects`, `_hook_config_change`); `init` creates a git
+# the floor's git checks own (its same-call rule reads `_commit_scope.writes_git_state`); `init` creates a git
 # directory and overwrites no file.
 _GIT_INSIDE = frozenset((
     "status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree", "cat-file", "merge-base", "blame", "describe",

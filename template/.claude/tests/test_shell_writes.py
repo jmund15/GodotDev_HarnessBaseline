@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
-import _git_commit  # noqa: E402
 import _shell_lex  # noqa: E402
 import _shell_walk  # noqa: E402
 import _shell_writes as writes  # noqa: E402
@@ -158,11 +157,6 @@ def test_a_sort_output_option_with_no_value_names_no_file(command):
     """round 7 F12: sort refuses it and writes nothing, so the grammar holds no target and no operand index past the
     words."""
     assert writes.segment_writes(_shell_lex.lex(command)[0], {}) == [], command
-
-
-def test_a_sort_with_no_output_value_never_stops_the_commit_checks(tmp_path):
-    calls = _git_commit.git_invocations("sort -o && git commit -q -m x", str(tmp_path))
-    assert calls and calls[0].report.writes(calls[0], [str(tmp_path / "f")]) is False
 
 
 @pytest.mark.parametrize("rest,expected", [

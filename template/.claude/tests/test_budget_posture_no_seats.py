@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
 
 SHIPPED_REGISTRY = os.path.join(HERE, "..", "reference", "external_models.json")
 FORBIDDEN = ("codex", "warming", "UNIDENTIFIED", "another plan", "spend: lean available",
-             "free pool", "lane", "room ")
+             "lane", "room ")
 
 
 def run_hook(tmp_path, used, registry, cache=None):

@@ -408,10 +408,10 @@ class RunCostTests(unittest.TestCase):
         self.assertIn("1.99.0", model_registry.usage_unmeasured(dict(base, proxyVersion="1.99.0"), self.data))
         for good in (floor, above, "litellm v" + floor):
             self.assertIsNone(model_registry.usage_unmeasured(dict(base, proxyVersion=good), self.data), good)
-        cli = next(m for m in self.data["models"] if m["transport"] == "opencode-cli")
-        cli["apiMode"] = "chat"
+        host = next(m for m in self.data["models"] if m["transport"] == "anthropic")
+        host["apiMode"] = "chat"
         self.assertIsNone(model_registry.usage_unmeasured(
-            {"transport": "opencode-cli", "servedModel": cli["id"]}, self.data))
+            {"transport": "anthropic", "servedModel": host["id"]}, self.data))
         self.assertIsNone(model_registry.usage_unmeasured({"servedModel": "zz-chat-go"}, self.data))
 
 

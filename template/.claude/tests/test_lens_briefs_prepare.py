@@ -62,7 +62,7 @@ EFFORT = "medium" if "medium" in EFFORTS else EFFORTS[0]
 EFFORT_HI = "high" if "high" in EFFORTS else EFFORTS[-1]
 # A consumer owns its review-lens prefix (adaptation `lens_prefixes`), and the shipped redteam registry may still
 # carry an unrendered project-name placeholder in `rt-boundary`: the proof names the prefixed seat and a placeholder-free lens.
-REVIEW_SEAT = lens.REGISTRIES["review"][1] + "code-reviewer"
+REVIEW_SEAT = "sa-design-semantics"
 RT_SEAT = "rt-abstraction"
 FAILURES = []
 SHIPPED = set(lens.shipped())

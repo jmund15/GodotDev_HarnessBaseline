@@ -92,6 +92,7 @@ from _hook_state import stat_present  # noqa: E402
 
 STALE_DAYS = 32
 CODE_EXT = (".py", ".ps1", ".sh", ".js", ".mjs")
+MECHANISM_EXT = (".md", ".cjs", ".yml")  # beside CODE_EXT: the files whose text or code decides something
 FIX_RE = re.compile(r"^fix(\(|:)")
 PROOF_RE = re.compile(r"(^|/)(test_[^/]+\.(py|sh|ps1)|[^/]+_test\.\w+)$")
 CLEARING_KINDS = ("proof-only", "other-only", "both", "same-head", "unpaired")
@@ -489,6 +490,14 @@ def counted_fixes(repo, ref, since, paths=HISTORY_PATHS):
     return fixes, {path: commits[i]["date"] for path, i in restart.items()}
 
 
+def mechanism_path(path: str) -> bool:
+    """Whether a runtime file's fixes repeat a decision: its code, doctrine text, workflow or git hook decides
+    something. A data file (settings, a lock, a registry) changes a value, so it joins neither the census's
+    most-fixed listing nor the edit notice (`hooks/repeat_fix_notice.py`)."""
+    return runtime_harness_path(path) and (path.lower().endswith(MECHANISM_EXT + CODE_EXT)
+                                           or "/githooks/" in "/" + path)
+
+
 def _tracked_harness_files(repo, ref):
     return {p for p in git(repo, "ls-tree", "-rz", "--name-only", ref, "--", *HISTORY_PATHS).split("\0")
             if runtime_harness_path(p)}
@@ -529,11 +538,11 @@ def _fix_history(repo, paths, ref, reading, date, tracked, fixes, redesigned):
 
 
 def most_fixed(repo, ref, prior, today):
-    """Top `ceil(TOP_SHARE x population)` of tracked runtime files with counted fixes; at least `MIN_REPEAT_FIXES`,
+    """Top `ceil(TOP_SHARE x population)` of tracked mechanism files (`mechanism_path`) with counted fixes; at least `MIN_REPEAT_FIXES`,
     ties at the cut included."""
     fixes, redesigned = counted_fixes(repo, ref, FIX_SINCE)
     tracked = _tracked_harness_files(repo, ref)
-    counts = {p: len(v) for p, v in fixes.items() if p in tracked}
+    counts = {p: len(v) for p, v in fixes.items() if p in tracked and mechanism_path(p)}
     cut = math.ceil(TOP_SHARE * len(counts))
     eligible = sorted((p for p in counts if counts[p] >= MIN_REPEAT_FIXES), key=lambda p: -counts[p])
     if not eligible or cut == 0:

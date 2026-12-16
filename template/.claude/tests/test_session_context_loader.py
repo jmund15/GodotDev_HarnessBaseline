@@ -337,12 +337,13 @@ def main():
         advisory = types.SimpleNamespace(nudge_lines=lambda results, cloud: ["", "STEP-NUDGE"],
                                          report_lines=lambda root: ["", "STEP-REPORT"])
         banners = dict(patches, ladder_banner=lambda root: "BANNER-LADDER",
-                       free_catalog_line=lambda root, source: "BANNER-CATALOG",
                        skill_listing_banner=lambda root, data: "BANNER-LISTING")
         owner_out = run_main(owner_root, banners, step_modules=(advisory,))
         check("an owner session gets the nudge, the report, the pending-worklog line and the banners",
               all(text in owner_out for text in ("STEP-NUDGE", "STEP-REPORT", "Cloud worklog: 1 pending",
-                                                 "BANNER-LADDER", "BANNER-CATALOG", "BANNER-LISTING")), owner_out[-500:])
+                                                 "BANNER-LADDER", "BANNER-LISTING")), owner_out[-500:])
+        check("an owner session prints no free-catalog line: the free CLI seat is retired",
+              "free catalog" not in owner_out, owner_out[-500:])
         for who, env, extra in (("a launcher child", {"CLAUDE_CODE_SIDECAR": "1"}, {}),
                                 ("a claude -p child", {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, {}),
                                 ("a native subagent", {}, {"agent_id": "a1"})):
