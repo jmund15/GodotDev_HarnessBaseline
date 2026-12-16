@@ -1,7 +1,6 @@
 import argparse
 import fnmatch
 import io
-import json
 import os
 import posixpath
 import re
@@ -34,6 +33,9 @@ CORPUS = {
     "test_layer_closure.py": (".claude",),
     "test_nested_root_git_forms.py": (".claude/tools", ".claude/scripts"),
     "test_cli_usage.py": (".claude/tools", ".claude/scripts", ".claude/hooks"),
+    "test_git_optional_locks.py": (".claude/hooks",),
+    "test_native_caller_contracts.py": (".claude/commands", ".claude/workflows"),
+    "test_doc_tool_flags.py": (".claude/commands", ".claude/skills", ".claude/reference", ".claude/tools", ".claude/hooks"),
     "test_rigor_doctrine.py": (".claude/commands", ".claude/skills", ".claude/tools"),
     "test_workflow_tool_profiles.py": (".claude/workflows",),
     "test_tool_profiles.py": (".claude/guards", ".claude/tools", ".claude/hooks"),
@@ -135,14 +137,6 @@ def shipped_row(path):
              (ext in ('.js', '.mjs') and stem.endswith('_test') and len(stem) > len('_test'))))
 
 
-def _object(text):
-    try:
-        doc = json.loads(text)
-    except (TypeError, ValueError):
-        return {}
-    return doc if isinstance(doc, dict) else {}
-
-
 def _table(doc, key):
     rows = doc.get(key, {})
     return rows if isinstance(rows, dict) else {}
@@ -175,17 +169,13 @@ class Policy(NamedTuple):
         claude = view.full('.claude')
         if view.tree is None:
             return cls.read_worktree(claude)
-        return cls.from_document(_object(view.text(norm(adaptation.adaptation_path('.claude')))))
+        files = (norm(path) for path in adaptation.adaptation_files('.claude'))
+        return cls.from_document(adaptation.merge(adaptation.parse_values(path, text) for path in files
+                                                  if (text := view.text(path)).strip()))
 
     @classmethod
     def read_worktree(cls, claude):
-        try:
-            text = adaptation.adaptation_path(claude).read_text(encoding='utf-8')
-        except OSError:
-            text = ''
-        doc = _object(text)
-        doc.update({key: adaptation.get(claude, key) for key in ('proof_excluded', 'proof_heavy', 'proof_serial', 'proof_corpus')})
-        return cls.from_document(doc)
+        return cls.from_document(adaptation.load(claude))
 
     @classmethod
     def from_document(cls, doc):

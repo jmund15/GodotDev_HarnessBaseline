@@ -88,9 +88,8 @@ from _proof_runner import attempt as _attempt, authority as _authority, catalog 
 _DEFAULT_STAMP = os.path.join(_CLAUDE_DIR, "logs", "harness_tests_stamp.json")
 STAMP_PATH = os.environ.get("HARNESS_TEST_STAMP") or _DEFAULT_STAMP
 
-# The template ships no excluded proofs and one built-in timeout, for its own slowest proof. A
-# consumer adds project entries via `adaptation.json` `proof_excluded` / `proof_timeouts` (Design
-# Doc §8, owner ruling R1) -- never by editing these dicts directly.
+# These start empty: rows come from the adopted layers' `adaptation.<layer>.defaults.json` (a shipped proof's
+# rows), then the project's `adaptation.json` (its own proofs' rows) -- never from editing these dicts directly.
 EXCLUDED = {}
 HEAVY = {}
 SERIAL = {}
@@ -222,7 +221,7 @@ def _launch_options(path, root, keyed, reusable):
 
 
 def _merge_adaptation_proof_config(claude_dir=_CLAUDE_DIR) -> None:
-    """Merge `claude_dir`'s `adaptation.json` `proof_excluded` into `EXCLUDED`, `proof_heavy` into `HEAVY` and
+    """Merge `claude_dir`'s adaptation values (the layer defaults, then `adaptation.json`): `proof_excluded` into `EXCLUDED`, `proof_heavy` into `HEAVY` and
     `proof_serial` into `SERIAL` and `proof_timeouts` into `_PROOF_TIMEOUTS`. A `proof_timeouts` value that is not a positive int is skipped with
     one stderr line, as is a `proof_corpus` value that is not a list of paths; `proof_excluded` values are reasons and need no
     further validation. `proof_bindings` fills `PROOF_BINDINGS`; `proof_corpus` fills `PROOF_CORPUS`."""
@@ -288,11 +287,9 @@ _GIT_LOCAL_ENV_FALLBACK = (
 
 def git_local_env_vars():
     """Git's own list of repository-local environment variables (`git rev-parse
-    --local-env-vars`), or `_GIT_LOCAL_ENV_FALLBACK` when git cannot answer."""
-    text = _git_run.soft_text(["rev-parse", "--local-env-vars"], timeout=None,
-                              env={name: None for name in _GIT_LOCAL_ENV_FALLBACK})
-    names = tuple(line.strip() for line in (text or "").splitlines() if line.strip())
-    return names or _GIT_LOCAL_ENV_FALLBACK
+    --local-env-vars`), or `_GIT_LOCAL_ENV_FALLBACK` when git cannot answer. Asked once per git binary across
+    this process and its children (`_git_run.local_env_vars`), not once per process that imports the runner."""
+    return _git_run.local_env_vars(env={name: None for name in _GIT_LOCAL_ENV_FALLBACK}) or _GIT_LOCAL_ENV_FALLBACK
 
 
 GIT_REPO_ENV = git_local_env_vars()

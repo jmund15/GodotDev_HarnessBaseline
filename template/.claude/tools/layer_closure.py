@@ -801,7 +801,69 @@ def _scan_script(tree: Tree, source: str, text: str):
                 yield found
 
 
+ADAPTATION_DEFAULTS = re.compile(r"\.claude/skills/project_subsystems/adaptation\.(?:%s)\.defaults\.json" % "|".join(LAYERS))
+PROOF_TABLES = ("proof_excluded", "proof_heavy", "proof_serial", "proof_timeouts", "proof_shards", "proof_quarantine",
+                "proof_corpus", "proof_bindings")
+_TESTS = ".claude/tests/"
+
+
+def _rows(doc, key):
+    value = doc.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def _names(value):
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def adaptation_entries(doc, tables=None):
+    """`(table, files)` for each entry of a parsed adaptation document that names files; `files` are the repo-relative
+    paths the consumers of the document's layer must hold for the entry to mean anything. A proof table names a proof by
+    its file name under `tests/`. `proof_bindings` names a file and each proof bound to it, one entry per pair, so a
+    caller can tell a pair that ships from one that does not. A `lens_preloads` path, a `review_mandates` home (its
+    `#anchor` cut) and `login_provider` are relative to `.claude/`. `tables` limits the keys read (default: all)."""
+    entries = []
+
+    def take(table, *files):
+        if tables is None or table in tables:
+            entries.append((table, tuple(files)))
+
+    for table in PROOF_TABLES:
+        for name, value in _rows(doc, table).items():
+            if table != "proof_bindings":
+                take(table, _TESTS + name)
+            else:
+                entries.extend((table, (posixpath.normpath(name), _TESTS + proof)) for proof in _names(value)
+                               if tables is None or table in tables)
+    for paths in _rows(doc, "lens_preloads").values():
+        for path in _names(paths):
+            take("lens_preloads", ".claude/" + path)
+    for row in _rows(doc, "review_mandates").values():
+        home = row.get("home") if isinstance(row, dict) else None
+        if isinstance(home, str) and home.split("#")[0]:
+            take("review_mandates", ".claude/" + home.split("#")[0])
+    if isinstance(doc.get("login_provider"), str) and doc["login_provider"]:
+        take("login_provider", ".claude/" + doc["login_provider"])
+    return entries
+
+
+def _scan_adaptation_defaults(tree: Tree, source: str, text: str):
+    """A layer's defaults file ships to every consumer of that layer, so each file one of its entries names must ship
+    at that layer or below. A file that does not parse is the loader's finding, not a citation."""
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return
+    for _table, files in adaptation_entries(doc if isinstance(doc, dict) else {}):
+        for rel in files:
+            found = _judge(tree, source, [rel], rel, path_shaped=True)
+            if found:
+                yield found
+
+
 def _scan_text(tree: Tree, source: str, text: str):
+    if ADAPTATION_DEFAULTS.fullmatch(source):
+        return _scan_adaptation_defaults(tree, source, text)
     if source.endswith(".md"):
         return _scan_doc(tree, source, text)
     if source.endswith(".py"):

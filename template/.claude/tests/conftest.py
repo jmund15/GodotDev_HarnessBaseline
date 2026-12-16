@@ -93,6 +93,9 @@ _QUARANTINE = _adaptation.get(str(CLAUDE), "proof_quarantine")
 # The recorded passes every deadline is read from: the same shared file a local run writes, and empty in a
 # checkout with no recorded run, where every proof keeps the default bound.
 _KNOWN = _deadline.read_known(str(CLAUDE))
+# Git's list of repository-local variables belongs to the installed git. The master asks it here, before a worker
+# starts, and every worker and proof child inherits the answer in its environment (`_git_run.local_env_vars`).
+_deadline._git_run.local_env_vars()
 # The run's pace: this worker's own passes until `pytest_configure` names the file the workers share.
 _PACE = _deadline.LivePace(None)
 

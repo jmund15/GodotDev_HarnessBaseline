@@ -897,14 +897,15 @@ class Live(RepoCase):
 
 class DoctrineProof(unittest.TestCase):
     def test_doc_bindings_are_declared(self):
-        data = json.loads((ROOT / '.claude/skills/project_subsystems/adaptation.json').read_text())
-        if 'proof_bindings' not in data:
-            self.skipTest("this checkout's adaptation.json is consumer-local and declares no proof_bindings, "
-                          "so it binds no doc to a proof")
+        sys.path.insert(0, str(ROOT / '.claude/tools'))
+        import adaptation
+        bindings = adaptation.get(str(ROOT / '.claude'), 'proof_bindings')
         required = {'test_claude_core_standalone.py', 'test_claudemd_citations.py',
                     'test_load_census_live_budgets.py'}
         for name in ('CLAUDE.md', 'CLAUDE.core.md', 'CLAUDE.coding.md', 'CLAUDE.godot.md'):
-            actual = set(data['proof_bindings'].get('.claude/' + name, []))
+            actual = set(bindings.get('.claude/' + name, []))
+            if not (ROOT / '.claude' / name).is_file() or (name == 'CLAUDE.md' and not actual):
+                continue  # a layer this checkout lacks; its own CLAUDE.md binds only where it adds a row
             want = required | ({'test_verify_findings.py'} if name == 'CLAUDE.md' else set())
             self.assertTrue(want <= actual, '%s lacks %s' % (name, sorted(want - actual)))
 

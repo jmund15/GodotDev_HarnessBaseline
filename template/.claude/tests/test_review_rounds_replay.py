@@ -253,10 +253,9 @@ class Replay(unittest.TestCase):
 
 class Binding(unittest.TestCase):
     def test_replay_is_bound_to_every_ja_code_artifact(self):
-        data = json.loads((CLAUDE / "skills/project_subsystems/adaptation.json").read_text())
-        if "proof_bindings" not in data:  # each consumer's adaptation.json binds its own proofs; the template's never ships this table
-            self.skipTest("this checkout's adaptation.json carries no proof_bindings")
-        binding = {path for path, proofs in data["proof_bindings"].items()
+        sys.path.insert(0, str(CLAUDE / "tools"))
+        import adaptation
+        binding = {path for path, proofs in adaptation.get(str(CLAUDE), "proof_bindings").items()
                    if "test_review_rounds_replay.py" in proofs}
         self.assertEqual(binding, {".claude/tools/review_ledger.py", ".claude/tools/post_check.py",
                                    ".claude/tools/fold_check.py"})

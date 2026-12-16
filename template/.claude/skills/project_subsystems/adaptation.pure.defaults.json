@@ -38,20 +38,16 @@
     ]
   },
   "proof_timeouts": {
-    "test_runtime_slots.ps1": 1560,
-    "test_review_ledger.py": 1440,
+    "test_review_ledger.py": 300,
     "test_main_check.py": 480,
     "test_baseline_publish.py": 1200,
     "test_scratch_prune.py": 600,
     "test_harness_tests_pass_cache.py": 960,
-    "test_CommentOnlyGate.py": 960,
     "test_semantic_search_idle_proxy.mjs": 720,
     "test_script_proofs.py": 600,
-    "test_lens_briefs_prepare.py": 600,
     "test_anthropic_console_credentials.sh": 540,
     "test_sidecar_tool_profiles.sh": 480,
     "test_baseline_sync.py": 480,
-    "test_regression_gate_reuse.py": 480,
     "test_baseline_classification_guard.py": 420,
     "test_wide_test_guard.py": 300,
     "test_index_commit.py": 300,
@@ -64,7 +60,8 @@
     "test_sidecar_tools_limit.sh": 300,
     "test_sidecar_usage_limit.sh": 300,
     "test_vault_sync_sync.py": 300,
-    "test_session_digest_workflow_results.py": 300
+    "test_session_digest_workflow_results.py": 300,
+    "test_anthropic_sidecar_plan.py": 340
   },
   "proof_shards": {
     "test_baseline_publish.py": 2,
@@ -76,5 +73,55 @@
     "test_review_ledger.py": 3,
     "test_sidecar_common_registration.py": 2,
     "test_sidecar_dispatch_context.py": 4
+  },
+  "proof_excluded": {
+    "test_ai_worker_metrics.py": "usage report; no guard reads it",
+    "test_claude_profile_functions.ps1": "profile convenience function",
+    "test_extract_subagent_tools.py": "tool listing from transcripts",
+    "test_freesound_fetch.py": "media fetch convenience script",
+    "test_freesound_search.py": "media search convenience script",
+    "test_go_plan_cap_display.py": "roster display of a plan cap",
+    "test_orchestration_metrics_all_time.py": "report sweep flag",
+    "test_orchestration_metrics_candidates.py": "candidate report loop",
+    "test_orchestration_metrics_failed_retry.py": "dispatch count in a report",
+    "test_orchestration_metrics_resource_lifetime.py": "report tool closes its input files",
+    "test_orchestration_metrics_rollup.py": "session pricing report",
+    "test_orchestration_metrics_session_id.py": "report session lookup",
+    "test_scan_fixtures.py": "tests the proof helper _scan_fixtures.py, not a guard",
+    "test_sidecar_list_cost.sh": "list-price cost field on a run record",
+    "test_sidecar_rate_limit_record.sh": "rate-limit field on a run record; only the launcher reads it",
+    "test_sidecar_record_rescues.sh": "rescues field on a run record for the board",
+    "test_sidecar_turn1_plan_root.sh": "turn-1 context field on a run record for the board",
+    "test_video_frames.py": "video contact-sheet convenience script",
+    "test_watch_records_pane.py": "owner pane view; the wake logic is proven in test_watch_records.py",
+    "test_yt_transcript.py": "transcript convenience tool"
+  },
+  "proof_bindings": {
+    ".claude/hooks/workflow_provider_guard.py": ["test_workflow_provider_guard_citers.py", "test_workflow_provider_guard_returns.py"],
+    ".claude/tools/citer_coverage.py": ["test_citer_coverage.py", "test_workflow_provider_guard_citers.py", "test_sidecar_fanout.py"],
+    ".claude/tests/_citer_boundary_cases.py": ["test_workflow_provider_guard_citers.py", "test_sidecar_fanout.py"],
+    ".claude/tools/dispatch_result.py": ["test_dispatch_result.py", "test_dispatch_result_completion.py"],
+    ".claude/tools/sidecar_completion.py": ["test_sidecar_completion.py"],
+    ".claude/tools/sidecar_fanout.py": ["test_sidecar_fanout_completion.py", "test_sidecar_review_cli.py"],
+    ".claude/scripts/lib/sidecar_common.sh": ["test_sidecar_completion.py"],
+    ".claude/reference/sidecar_dispatch.md": ["test_sidecar_completion.py"],
+    ".claude/tools/review_result.py": ["test_review_result_defer.py", "test_sidecar_review_cli.py", "test_finding_ids.py"],
+    ".claude/tools/fold_check.py": ["test_fold_check_reuse.py", "test_fold_writes_attribution.py", "test_sidecar_review_cli.py", "test_review_rounds_replay.py"],
+    ".claude/tools/post_check.py": ["test_post_check.py", "test_post_check_reuse.py", "test_review_rounds_replay.py", "test_post_check_engine_adapters.py", "engine_close_check_remaining_test.js"],
+    ".claude/tools/review_ledger.py": ["test_review_rounds_replay.py"],
+    ".claude/workflows/dispatch.js": ["engine_close_check_test.js", "engine_close_check_remaining_test.js", "schema_parity_evidence_test.js"],
+    ".claude/workflows/dispatch_chains.js": ["engine_close_check_remaining_test.js", "schema_parity_evidence_test.js"],
+    ".claude/workflows/worklog_relevance.js": ["engine_close_check_remaining_test.js", "schema_parity_evidence_test.js"],
+    ".claude/scripts/schema_parity.js": ["schema_parity_evidence_test.js", "schema_parity_blocks_test.js"],
+    ".claude/scripts/engine_src/common.js": ["schema_parity_evidence_test.js", "schema_parity_blocks_test.js"],
+    ".claude/schemas/evidence.json": ["schema_parity_evidence_test.js"],
+    ".claude/workflows/worklog_relevance.schema.json": ["schema_parity_evidence_test.js"],
+    ".claude/CLAUDE.core.md": ["test_claude_core_standalone.py", "test_claudemd_citations.py", "test_load_census_live_budgets.py"],
+    ".claude/rules/harness_tooling.md": ["test_rule_paths_match_stamp.py"],
+    ".claude/commands/commit_push.md": ["test_push_command_contract.py", "test_prose_adaptation_seams.py"],
+    ".claude/commands/clean_push.md": ["test_push_command_contract.py", "test_prose_adaptation_seams.py"]
+  },
+  "proof_heavy": {
+    "test_semantic_search_idle_proxy.mjs": "~3-4 min with real semantic-search backends; runs when its files change and with --all"
   }
 }

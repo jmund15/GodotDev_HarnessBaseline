@@ -311,6 +311,128 @@ def case_an_uncapped_call_ends_when_its_http_transfer_stalls():
     assert seen.get("env") is None or "GIT_HTTP_LOW_SPEED_TIME" not in seen["env"], seen.get("env")
 
 
+def _plant_git(size):
+    """A folder holding one `git` binary of `size` bytes, never run (every spawn here is faked); its PATH entry."""
+    folder = tempfile.mkdtemp(prefix="gitrun_bin_")
+    path = os.path.join(folder, "git.exe" if os.name == "nt" else "git")
+    with open(path, "wb") as fh:
+        fh.write(b"x" * size)
+    os.chmod(path, 0o755)
+    return folder, path
+
+
+def _local_env_world(folder):
+    """A process that has never asked git for its local variables, whose `git` is the one in `folder`."""
+    return (mock.patch.dict(os.environ, {"PATH": folder}), mock.patch.dict(gr._local_env_names, clear=True),
+            mock.patch.object(gr, "_WINDOWS", False))
+
+
+def _spawns(stdout=b"GIT_DIR\nGIT_INDEX_FILE\n", returncode=0):
+    count = []
+
+    def run(argv, **kwargs):
+        count.append(list(argv))
+        return subprocess.CompletedProcess(argv, returncode, stdout, b"")
+
+    return run, count
+
+
+def case_local_env_vars_are_asked_of_git_once_per_binary():
+    folder, _ = _plant_git(10)
+    fake, count = _spawns()
+    worlds = _local_env_world(folder)
+    try:
+        with worlds[0], worlds[1], worlds[2], mock.patch.object(subprocess, "run", fake):
+            os.environ.pop(gr.LOCAL_ENV_KEY, None)
+            first, second = gr.local_env_vars(), gr.local_env_vars()
+        assert first == second == ("GIT_DIR", "GIT_INDEX_FILE"), (first, second)
+        assert count == [["git", "rev-parse", "--local-env-vars"]], count
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def case_a_child_process_reads_the_answer_its_parent_exported():
+    """A process starts with no memory of its own: the answer travels in the environment, keyed on the binary."""
+    folder, _ = _plant_git(10)
+    fake, count = _spawns()
+    worlds = _local_env_world(folder)
+    try:
+        with worlds[0], worlds[1], worlds[2], mock.patch.object(subprocess, "run", fake):
+            os.environ.pop(gr.LOCAL_ENV_KEY, None)
+            gr.local_env_vars()
+            handed_down = os.environ.get(gr.LOCAL_ENV_KEY)
+            assert handed_down, "the answer was not exported for child processes"
+            gr._local_env_names.clear()  # the child: a fresh memo, the parent's environment
+            child = gr.local_env_vars()
+        assert child == ("GIT_DIR", "GIT_INDEX_FILE") and len(count) == 1, (child, count)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def case_local_env_vars_are_asked_again_when_the_git_binary_changes():
+    """An upgraded git (the same path, other bytes) or another git on PATH is not the git the answer came from."""
+    folder, exe = _plant_git(10)
+    other, _ = _plant_git(20)
+    fake, count = _spawns()
+    worlds = _local_env_world(folder)
+    try:
+        with worlds[0], worlds[1], worlds[2], mock.patch.object(subprocess, "run", fake):
+            os.environ.pop(gr.LOCAL_ENV_KEY, None)
+            gr.local_env_vars()
+            with open(exe, "ab") as fh:
+                fh.write(b"upgraded")
+            gr.local_env_vars()
+            assert len(count) == 2, ("same path, new size", count)
+            gr._local_env_names.clear()
+            gr.local_env_vars()
+            assert len(count) == 2, ("the exported answer names the upgraded binary", count)
+            os.environ["PATH"] = other
+            gr.local_env_vars()
+            assert len(count) == 3, ("another git on PATH", count)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+        shutil.rmtree(other, ignore_errors=True)
+
+
+def case_a_git_that_cannot_answer_is_none_and_never_kept():
+    folder, _ = _plant_git(10)
+    worlds = _local_env_world(folder)
+
+    def boom(*_a, **_k):
+        raise OSError("no git")
+
+    try:
+        with worlds[0], worlds[1], worlds[2]:
+            os.environ.pop(gr.LOCAL_ENV_KEY, None)
+            with mock.patch.object(subprocess, "run", boom):
+                assert gr.local_env_vars() is None
+            for stdout, code in ((b"", 0), (b"GIT_DIR\n", 1)):
+                fake, _count = _spawns(stdout, code)
+                with mock.patch.object(subprocess, "run", fake):
+                    assert gr.local_env_vars() is None, (stdout, code)
+            assert gr.LOCAL_ENV_KEY not in os.environ and not gr._local_env_names
+            fake, count = _spawns()
+            with mock.patch.object(subprocess, "run", fake):
+                assert gr.local_env_vars() == ("GIT_DIR", "GIT_INDEX_FILE") and len(count) == 1
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def case_a_damaged_exported_answer_is_asked_again():
+    folder, _ = _plant_git(10)
+    fake, count = _spawns()
+    worlds = _local_env_world(folder)
+    try:
+        with worlds[0], worlds[1], worlds[2], mock.patch.object(subprocess, "run", fake):
+            for damaged in ("", "not json", "[]", '["x"]', '[1, ["A"]]', '["x", "A"]', '["x", []]'):
+                os.environ[gr.LOCAL_ENV_KEY] = damaged
+                gr._local_env_names.clear()
+                assert gr.local_env_vars() == ("GIT_DIR", "GIT_INDEX_FILE"), damaged
+        assert len(count) == 7, count
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def main():
     failed = 0
     for name, fn in sorted(globals().items()):

@@ -312,12 +312,12 @@ def _claude_dir() -> Path:
     return Path(os.environ.get("HARNESS_REVIEW_CLAUDE_DIR") or CLAUDE_DIR)
 
 
-def _adaptation(key: str, claude_dir: Path | None = None) -> dict:
-    return _import("adaptation").get(claude_dir or _claude_dir(), key)
+def _adaptation(key: str, claude_dir: Path | None = None, through_layer: str | None = None) -> dict:
+    return _import("adaptation").get(claude_dir or _claude_dir(), key, through_layer=through_layer)
 
 
-def load_catalog(claude_dir: Path | None = None) -> dict:
-    return _adaptation("review_mandates", claude_dir)
+def load_catalog(claude_dir: Path | None = None, through_layer: str | None = None) -> dict:
+    return _adaptation("review_mandates", claude_dir, through_layer)
 
 
 # ---- PR scope (the retired pr_review_record.py's computation) -------------------------------------------

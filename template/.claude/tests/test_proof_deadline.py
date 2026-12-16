@@ -8,6 +8,7 @@ passing proofs ran well over their recorded time.
     python3 .claude/tests/test_proof_deadline.py
 """
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -263,6 +264,106 @@ def case_the_runner_reads_the_same_durations_file(failures):
                         % (runner.durations_path(), deadline.durations_path(CLAUDE)))
 
 
+def _common_dir_world(answers):
+    """A process with no memory and no inherited answer; `deadline.shared_path` asks a stub git that answers from
+    `{claude dir: common dir or None}` and records each ask."""
+    asked = []
+
+    def soft_text(call, **_kw):
+        asked.append(call[1])
+        return answers.get(call[1])
+
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")}
+    env.pop("HARNESS_GIT_COMMON_DIR", None)
+    return asked, (patch.dict(os.environ, env, clear=True), patch.dict(deadline._COMMON_DIRS, clear=True),
+                   patch.object(deadline._git_run, "soft_text", soft_text))
+
+
+def case_a_child_process_reads_the_common_dir_its_parent_asked_for(failures):
+    """Every proof process asks git for the common dir once, and 772 of them run in a main check. The first process
+    of a run hands its answer down in the environment, so a child that reads the same checkout starts no git."""
+    tmp = tempfile.mkdtemp(prefix="proof_common_")
+    mine, other = os.path.join(tmp, "a", ".claude"), os.path.join(tmp, "b", ".claude")
+    common_a, common_b = os.path.join(tmp, "a", ".git"), os.path.join(tmp, "b", ".git")
+    for folder in (common_a, common_b):
+        os.makedirs(folder)
+    asked, worlds = _common_dir_world({mine: common_a, other: common_b})
+    with worlds[0], worlds[1], worlds[2]:
+        first = deadline.shared_path(mine, "x.json")
+        deadline._COMMON_DIRS.clear()  # the child: a fresh process memory, the parent's environment
+        child = deadline.shared_path(mine, "x.json")
+        elsewhere = deadline.shared_path(other, "x.json")
+        handed_on = deadline.shared_path(mine, "x.json")
+    want = os.path.join(common_a, "harness", "x.json")
+    ok = (first == child == handed_on == want and elsewhere == os.path.join(common_b, "harness", "x.json")
+          and asked == [mine, other])
+    print("%-4s a child process reads the common dir its parent asked for" % ("ok" if ok else "FAIL"))
+    if not ok:
+        failures.append("common dir hand-down: paths=%r asked=%r" % ((first, child, elsewhere, handed_on), asked))
+
+
+def case_a_handed_down_common_dir_is_asked_again_when_it_cannot_hold(failures):
+    """The hint is for one checkout and no redirect. A git dir redirected by the environment, a hint whose folder is
+    gone and a hint that is not an answer all send the process back to git."""
+    tmp = tempfile.mkdtemp(prefix="proof_common_")
+    mine = os.path.join(tmp, "a", ".claude")
+    common = os.path.join(tmp, "a", ".git")
+    os.makedirs(common)
+    got = {}
+    asked, worlds = _common_dir_world({mine: common})
+    with worlds[0], worlds[1], worlds[2]:
+        deadline.shared_path(mine, "x.json")
+        hint = os.environ["HARNESS_GIT_COMMON_DIR"]
+        for label, value, redirect in (("redirected", hint, "GIT_DIR"), ("folder gone", json.dumps([json.loads(hint)[0], os.path.join(tmp, "gone", ".git")]), None),
+                                       ("not json", "nope", None), ("wrong shape", "[1]", None)):
+            deadline._COMMON_DIRS.clear()
+            with patch.dict(os.environ, {"HARNESS_GIT_COMMON_DIR": value, **({redirect: tmp} if redirect else {})}):
+                before = len(asked)
+                deadline.shared_path(mine, "x.json")
+                got[label] = len(asked) - before
+    ok = got == {"redirected": 1, "folder gone": 1, "not json": 1, "wrong shape": 1}
+    print("%-4s a handed-down common dir is asked again when it cannot hold" % ("ok" if ok else "FAIL"))
+    if not ok:
+        failures.append("hint rejected: asks per case %r" % got)
+
+
+def case_an_unanswered_common_dir_is_not_handed_down(failures):
+    tmp = tempfile.mkdtemp(prefix="proof_common_")
+    mine = os.path.join(tmp, "a", ".claude")
+    asked, worlds = _common_dir_world({})
+    with worlds[0], worlds[1], worlds[2]:
+        beside = deadline.shared_path(mine, "x.json")
+        kept = "HARNESS_GIT_COMMON_DIR" in os.environ
+        deadline.shared_path(mine, "x.json")
+    ok = (beside == os.path.join(os.path.abspath(mine), "logs", "harness_x.json") and not kept and len(asked) == 2)
+    print("%-4s an unanswered common dir is not handed down" % ("ok" if ok else "FAIL"))
+    if not ok:
+        failures.append("unanswered: path=%r handed=%r asked=%r" % (beside, kept, asked))
+
+
+def case_the_bridge_asks_git_for_its_variable_list_before_its_workers_start(failures):
+    """The pytest master loads the bridge before it starts a worker, and every worker and proof child inherits the
+    master's environment: the list git reads as a repository's own is asked there once, not by each proof that
+    imports the runner."""
+    code = ("import importlib.util, os, sys\n"
+            "spec = importlib.util.spec_from_file_location('bridge_conftest', %r)\n"
+            "module = importlib.util.module_from_spec(spec)\n"
+            "sys.modules[spec.name] = module\n"
+            "spec.loader.exec_module(module)\n"
+            "print(os.environ.get('HARNESS_GIT_LOCAL_ENV', ''))\n" % os.path.join(HERE, "conftest.py"))
+    env = {k: v for k, v in os.environ.items() if k != "HARNESS_GIT_LOCAL_ENV"}
+    done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    try:
+        held = json.loads(done.stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        held = None
+    ok = isinstance(held, list) and len(held) == 2 and "GIT_DIR" in held[1]
+    print("%-4s the bridge asks git for its variable list before its workers start" % ("ok" if ok else "FAIL"))
+    if not ok:
+        failures.append("bridge import left no variable list: rc=%s out=%r err=%r"
+                        % (done.returncode, done.stdout[-200:], done.stderr[-200:]))
+
+
 CASES = (
     case_a_peers_pass_stretches_the_proof_already_running,
     case_a_line_caught_mid_append_is_not_a_ratio,
@@ -276,6 +377,10 @@ CASES = (
     case_the_bridge_stretches_its_proof_and_feeds_the_pace,
     case_the_watchdog_ends_a_hang_at_the_stretched_bound,
     case_the_runner_reads_the_same_durations_file,
+    case_a_child_process_reads_the_common_dir_its_parent_asked_for,
+    case_a_handed_down_common_dir_is_asked_again_when_it_cannot_hold,
+    case_an_unanswered_common_dir_is_not_handed_down,
+    case_the_bridge_asks_git_for_its_variable_list_before_its_workers_start,
 )
 
 

@@ -5127,11 +5127,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_cli_usage_module.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tests/test_close_predicates.py",
       "layer": "pure",
       "sync": "auto"
@@ -6122,11 +6117,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_model_registry_ladder_slice.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tests/test_model_registry_launch_fields.py",
       "layer": "pure",
       "sync": "auto"
@@ -6567,6 +6557,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_provider_bands_route_hint.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_provider_capacity.py",
       "layer": "pure",
       "sync": "auto"
@@ -6923,11 +6918,6 @@
     },
     {
       "path": ".claude/tests/test_semantic_search_idle_install.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/test_semantic_search_idle_install_contract.py",
       "layer": "pure",
       "sync": "auto"
     },

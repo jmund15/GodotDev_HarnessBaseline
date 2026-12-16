@@ -13,10 +13,17 @@ function check(mutate) {
   vm.runInNewContext(fs.readFileSync(file, 'utf8'), {require: name => name === 'fs' ? fakeFs : require(name), __dirname: path.dirname(file), console: {log() {}, error() {}}, process: {argv: ['node', file], exit: n => {code = n}}})
   return code
 }
-// adaptation.json is consumer-local: a consumer whose copy carries no `proof_bindings` (the key this
-// project authors to bind its workflows to proofs) binds no engine here, so only the schema checks run.
-const adaptation = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../skills/project_subsystems/adaptation.json'), 'utf8'))
-const bindings = adaptation.proof_bindings || {}
+// `proof_bindings` is layered (tools/adaptation.py): each layer's defaults file, then the project's adaptation.json, union per file.
+// A checkout whose files bind no workflow to the engine proof binds no engine here, so only the schema checks run.
+const skills = path.resolve(__dirname, '../skills/project_subsystems')
+const bindings = {}
+for (const name of ['adaptation.pure.defaults.json', 'adaptation.coding.defaults.json', 'adaptation.godot.defaults.json', 'adaptation.json']) {
+  const file = path.join(skills, name)
+  if (!fs.existsSync(file)) continue
+  for (const [key, proofs] of Object.entries(JSON.parse(fs.readFileSync(file, 'utf8')).proof_bindings || {})) {
+    bindings[key] = [...new Set([...(bindings[key] || []), ...proofs])]
+  }
+}
 const bound = Object.keys(bindings).filter(k => k.startsWith('.claude/workflows/') && bindings[k].includes('engine_close_check_remaining_test.js')).map(k => path.basename(k, '.js'))
 for (const engine of bound) {
   const twin = path.resolve(__dirname, '../workflows', engine + '.schema.json')
@@ -35,8 +42,7 @@ if (Object.keys(bindings).length) {
   for (const engine of bound) {
     assert.ok(fs.existsSync(path.resolve(__dirname, '../workflows', engine + '.js')), engine + ': a bound engine must exist')
   }
-  assert.ok((adaptation.proof_corpus || {})['test_native_caller_contracts.py'].includes('.claude/workflows'))
 } else {
-  console.log('SKIP proof bindings: this consumer\'s adaptation.json carries no proof_bindings')
+  console.log('SKIP proof bindings: no layer defaults file or adaptation.json binds a proof')
 }
 console.log('PASS schema parity: schema twins and evidence schema semantics, descriptions ignored, one rules text, schema drift rejected, proof bindings')

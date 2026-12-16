@@ -45,7 +45,7 @@ holds that census's head and date. Commit `.claude/census_readings.jsonl` with t
 
 For each approved cut, in this order:
 1. `git grep -n '<the cut file's path>'` for live callers. A caller keeps the file; the cut is not taken.
-2. Remove the proof's `proof_excluded` entry from `.claude/skills/project_subsystems/adaptation.json`.
+2. Remove the proof's `proof_excluded` entry from the file that holds it: a shipped proof's row is in its layer's `.claude/skills/project_subsystems/adaptation.<layer>.defaults.json`, any other proof's in `adaptation.json`.
 3. A file the baseline ships is retired by publishing its deletion: delete it, `baseline_sync.py judge <path>
    --verdict push`, and publish it with its push-judged dependents (`/sync_baseline` §Publish). A local deletion
    alone returns with the next pull, and a shipped tool left without its proof goes unproven. Any other file's row

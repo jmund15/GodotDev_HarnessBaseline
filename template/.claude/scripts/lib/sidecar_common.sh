@@ -1244,6 +1244,26 @@ sc_settings_with_bench_guard() { # <settings-json-or-empty> -> merged json on st
 # first; the spawn below is a fallback for a caller whose facts block lacked it. The read is
 # `provider_capacity.py`'s: cache first, so the gates of one launch share a single usage-endpoint read per
 # cache life.
+# A refusal of a pay-per-token launch whose only next step is to pay or override also names the plan routes that
+# serve the refused row's ladder row (the fan-out takes a plan with room before pay-per-token; a hand-picked
+# launcher skips that). The refusals that call it: sc_gate_band (below floor, invalid band), sc_gate_capacity
+# (insufficient balance, balance below the floor) and sc_gate_price_window (peak, in --check too). The rest are not
+# in the class: an exhausted or dispatch-floor plan, an auth error and every unreadable-capacity or lookup failure
+# are repaired or waited out, not paid or overridden. `model_registry.py route-hint` owns the facts and reads the
+# cache only; a row with no plan route, or a registry that cannot answer, leaves the refusal as it was.
+sc_route_hint() { # [<seat>] -> SC_ROUTE_HINT: the hint's lines, none when there is nothing to name
+  SC_ROUTE_HINT=()
+  local seat="${1:-${SC_SEAT_PLAN:-}}" out line
+  [ -n "$seat" ] || seat="$(python3 "$SC_ROOT/hooks/_session_transport.py" --plan 2>/dev/null)" || return 0
+  [ -n "$seat" ] || return 0
+  out="$(python3 "$SC_REGISTRY_CLI" route-hint "$SC_MODEL" --from "$seat" 2>/dev/null)" || return 0
+  while IFS= read -r line; do
+    line="${line%$'\r'}"
+    [ -z "$line" ] || SC_ROUTE_HINT+=("$line")
+  done <<< "$out"
+  return 0
+}
+
 sc_gate_band() {
   # A row with no floor is on a free route: nothing about the host's own plan bears on it.
   [ -n "${SC_MIN_BAND:-}" ] || return 0
@@ -1299,10 +1319,14 @@ sc_gate_band() {
   fi
   case "${satisfies:-2}" in
     0) return 0 ;;
-    1) sc_die 5 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): host band $SC_BAND (pressure ${SC_BAND_P:-?}) for seat $seat is below floor $SC_MIN_BAND." \
+    1) sc_route_hint "$seat"
+       sc_die 5 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): host band $SC_BAND (pressure ${SC_BAND_P:-?}) for seat $seat is below floor $SC_MIN_BAND." \
          "  Surplus < On pace < Ahead < Hot; spend expiring plan quota before marginal dollars." \
+         ${SC_ROUTE_HINT[@]+"${SC_ROUTE_HINT[@]}"} \
          "  Override deliberate off-quota spend with -A." ;;
-    *) sc_die 5 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): host band '$SC_BAND' for seat $seat is invalid." \
+    *) sc_route_hint "$seat"
+       sc_die 5 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): host band '$SC_BAND' for seat $seat is invalid." \
+         ${SC_ROUTE_HINT[@]+"${SC_ROUTE_HINT[@]}"} \
          "  Override deliberate off-quota spend with -A." ;;
   esac
 }
@@ -1333,7 +1357,9 @@ sc_gate_capacity() {
     exhausted)
       sc_die 10 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): $SC_TRANSPORT plan allowance is exhausted." ;;
     insufficient)
-      sc_die 6 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): $SC_TRANSPORT balance is insufficient." ;;
+      sc_route_hint
+      sc_die 6 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): $SC_TRANSPORT balance is insufficient." \
+        ${SC_ROUTE_HINT[@]+"${SC_ROUTE_HINT[@]}"} ;;
     auth-error)
       sc_die 3 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): $SC_TRANSPORT authentication failed." ;;
     unsupported)
@@ -1380,7 +1406,9 @@ sc_gate_capacity() {
       sc_die 8 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): provider capacity has no required balance."
     }
     if ! awk -v b="$amount" -v f="$SC_MIN_BALANCE" 'BEGIN{exit !(b+0 >= f+0)}'; then
-      sc_die 6 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): balance \$$amount is below the \$$SC_MIN_BALANCE floor."
+      sc_route_hint
+      sc_die 6 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): balance \$$amount is below the \$$SC_MIN_BALANCE floor." \
+        ${SC_ROUTE_HINT[@]+"${SC_ROUTE_HINT[@]}"}
     fi
   fi
   return 0
@@ -1409,12 +1437,15 @@ sc_gate_price_window() {
   fi
   SC_PRICE_SUMMARY="window=$SC_PRICE_WINDOW until $hhmm UTC, output \$$out_rate/1M"
   if [ "$SC_PRICE_WINDOW" = "peak" ] && [ "$policy" = "refuse" ] && [ "$SC_PEAK_AUTHORIZED" -ne 1 ]; then
+    sc_route_hint
     if [ "${SC_CHECK_MODE:-0}" = 1 ]; then
       echo "UNAVAILABLE (peak pricing window until $hhmm UTC; -W only on the user's word)"
+      [ "${#SC_ROUTE_HINT[@]}" -eq 0 ] || printf '%s\n' "${SC_ROUTE_HINT[@]}" >&2
       exit 11
     fi
     sc_die 11 \
       "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): peak pricing window until $hhmm UTC ($SC_PRICE_SUMMARY)." \
+      ${SC_ROUTE_HINT[@]+"${SC_ROUTE_HINT[@]}"} \
       "  The registry sets gate.peakPolicy=refuse for this model. Wait for off-peak, or re-run with -W" \
       "  ONLY if the user explicitly authorized peak pricing for this dispatch. -A does not override this."
   fi

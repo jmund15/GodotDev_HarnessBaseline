@@ -604,6 +604,31 @@ def main():
         got = lc.dependents(Path(tmp), {rel: "pure" for rel in users}, users, {".claude/tools/b_other.py"})
     check("dependents of a row nothing cites is empty", got == {".claude/tools/b_other.py": []}, got)
 
+    defaults = ".claude/skills/project_subsystems/adaptation.%s.defaults.json"
+    pure_file, godot_file = defaults % "pure", defaults % "godot"
+    own, high, ghost, local = (".claude/tests/test_" + n + ".py" for n in ("own", "high", "ghost", "local"))
+    layers = {pure_file: "pure", godot_file: "godot", own: "pure", high: "godot"}
+    rows = {"proof_timeouts": {"test_own.py": 400}, "proof_excluded": {"test_high.py": "a reason"},
+            "proof_shards": {"test_ghost.py": 2}, "proof_heavy": {"test_local.py": "slow"}}
+    got = kinds(planted({pure_file: json.dumps(rows), godot_file: "{}"}, layers, extra=(local,)))
+    check("a defaults row names a proof its layer's consumers lack: higher layer, absent file, unshipped file",
+          got == [(pure_file, "local-only", local), (pure_file, "missing", ghost), (pure_file, "needs-godot", high)], got)
+    check("a defaults row naming a proof at or below its layer is closed",
+          kinds(planted({godot_file: json.dumps(rows), pure_file: "{}"}, {**layers, ghost: "pure", local: "pure"})) == [], rows)
+    entries = {"proof_bindings": {".claude/tools/helper.py": ["test_own.py", "test_high.py"]},
+               "proof_corpus": {"test_high.py": [".claude/tools"]},
+               "lens_preloads": {"lens-a": ["rules/absent.md"]},
+               "review_mandates": {"m": {"home": "commands/absent.md#Anchor (A)"}},
+               "login_provider": "tools/absent_provider.py",
+               "proof_excluded": {"test_own.py": "merged into test_ghost.py, see " + ghost}}
+    got = kinds(planted({pure_file: json.dumps(entries), godot_file: "{}"}, {**layers, ".claude/tools/helper.py": "pure"}))
+    check("every key that names a file is read, and a reason that mentions one is not",
+          got == [(pure_file, "missing", ".claude/commands/absent.md"), (pure_file, "missing", ".claude/rules/absent.md"),
+                  (pure_file, "missing", ".claude/tools/absent_provider.py"),
+                  (pure_file, "needs-godot", high)], got)
+    check("an unparseable defaults file is no finding here: the loader names it",
+          kinds(planted({pure_file: "{"}, {pure_file: "pure"})) == [])
+
     lock_path = REPO / ".claude" / "baseline.lock.json"
     if not lock_path.exists():
         print("skip live: no consumer lock in this tree (a baseline checkout runs audit_baseline instead)")

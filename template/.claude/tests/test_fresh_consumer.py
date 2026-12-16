@@ -59,19 +59,34 @@ def case1():
     check(label, not error, error)
 
 
-def case2():
-    label = "2 every declared mandates key is in the catalog"
+def undeclared_mandates(claude, rows):
+    """`(key, file)` for each `mandates:` key a doc under `commands/` declares that its consumers cannot resolve.
+    A doc the lock ships (`tracked`, at a layer) resolves only against that layer's shipped rows; any other
+    doc may also use this project's `adaptation.json` rows."""
     import review_ledger
-    catalog = review_ledger.load_catalog(CLAUDE)
-    declared = {}
-    for path in sorted((CLAUDE / "commands").rglob("*.md")):
+    project_catalog = review_ledger.load_catalog(claude)
+    root = claude.parent
+    missing = []
+    for path in sorted((claude / "commands").rglob("*.md")):
+        row = (rows or {}).get(path.relative_to(root).as_posix()) or {}
+        layer = row.get("layer") if row.get("status") == "tracked" else None
+        catalog = review_ledger.load_catalog(claude, layer) if layer else project_catalog
         for line in path.read_text(encoding="utf-8").splitlines():
             match = re.match(r"^mandates:\s*(.+?)\s*$", line)
             if match:
                 for key in match.group(1).split(","):
-                    declared.setdefault(key.strip(), path.name)
-    missing = sorted(k for k in declared if k not in catalog)
-    check(label, not missing, ", ".join("%s (%s)" % (k, declared[k]) for k in missing))
+                    if key.strip() not in catalog and (key.strip(), path.name) not in missing:
+                        missing.append((key.strip(), path.name))
+    return missing
+
+
+def case2(rows):
+    label = "2 every declared mandates key is in the catalog its consumers receive"
+    import review_ledger
+    catalog = review_ledger.load_catalog(CLAUDE)
+    missing = undeclared_mandates(CLAUDE, rows)
+    check(label, not missing, ", ".join("%s (%s)" % item for item in missing))
+    check("2 a shipped doc naming a key only the project file holds is flagged", planted_fixture_flags())
     unhashed = []
     for key in sorted(catalog):
         try:
@@ -80,6 +95,31 @@ def case2():
         except Exception as exc:  # noqa: BLE001
             unhashed.append("%s (%s)" % (key, exc))
     check("2 every composed catalog key's rule_hash computes", not unhashed, ", ".join(unhashed))
+
+
+def planted_fixture_flags():
+    """A tracked coding doc declares `only-project` (a row only `adaptation.json` holds) and `shared`
+    (a coding default); a forked doc declares `only-project` too. Only the tracked one is flagged."""
+    with tempfile.TemporaryDirectory() as tmp:
+        claude = Path(tmp) / ".claude"
+        skills = claude / "skills" / "project_subsystems"
+        (claude / "commands").mkdir(parents=True)
+        skills.mkdir(parents=True)
+        row = {"description": "x", "rule": "x"}
+        (skills / "adaptation.coding.defaults.json").write_text(
+            json.dumps({"review_mandates": {"shared": row}}), encoding="utf-8")
+        (skills / "adaptation.json").write_text(
+            json.dumps({"review_mandates": {"only-project": row}}), encoding="utf-8")
+        for name in ("shipped", "owned"):
+            (claude / "commands" / (name + ".md")).write_text(
+                "mandates: shared, only-project\n", encoding="utf-8")
+        rows = {".claude/commands/shipped.md": {"layer": "coding", "status": "tracked"},
+                ".claude/commands/owned.md": {"layer": "coding", "status": "forked"}}
+        import adaptation
+        adaptation._CACHE.clear()
+        found = undeclared_mandates(claude, rows)
+        adaptation._CACHE.clear()
+    return found == [("only-project", "shipped.md")]
 
 
 def case3(rows):
@@ -180,8 +220,8 @@ def case9():
 
 def main():
     case1()
-    case2()
     rows = _lock_rows.rows()
+    case2(rows)
     lock_path = CLAUDE / "baseline.lock.json"
     if rows is None:
         for n in (3, 4, 5):
