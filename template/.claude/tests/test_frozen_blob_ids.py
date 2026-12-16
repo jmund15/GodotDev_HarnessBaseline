@@ -62,6 +62,9 @@ def command_word_lines(source):
                and node.func.id in ("set", "frozenset") for arg in node.args
                if isinstance(arg, (ast.Tuple, ast.List, ast.Set))]
     listed = {id(element) for table in tables for element in table.elts}
+    # A comparison (`sub == "hash-object"`, `word in rest`) tests a word the caller already holds.
+    listed.update(id(operand) for node in ast.walk(tree) if isinstance(node, ast.Compare)
+                  for operand in [node.left, *node.comparators])
     return {node.lineno for node in ast.walk(tree)
             if isinstance(node, ast.Constant) and node.value == WORD and id(node) not in listed} - prose
 
@@ -171,6 +174,19 @@ class FrozenBlobIds(unittest.TestCase):
                                                'blob = git(root, "hash-object", "--", path)\n', encoding="utf-8")
             found = unwritten_calls(td, [".claude/tools"])
         self.assertEqual(sorted(p for p, _ in found), [".claude/tools/recorder.py"] * 2)
+
+    def test_a_comparison_against_the_subcommand_name_is_no_call_site(self):
+        """`if sub == "hash-object":` classifies a word a caller already holds; it runs nothing. The same word as
+        an argument of a call or an element of a list a call receives runs it."""
+        with tempfile.TemporaryDirectory() as td:
+            tools = Path(td) / ".claude/tools"
+            tools.mkdir(parents=True)
+            (tools / "classify.py").write_text(
+                'def writes(sub, rest):\n    if sub == "hash-object":\n        return "-w" in rest\n'
+                '    return "hash-object" in rest or sub != "hash-object"\n', encoding="utf-8")
+            (tools / "recorder.py").write_text('blob = git(root, "hash-object", "--", path)\n', encoding="utf-8")
+            found = unwritten_calls(td, [".claude/tools"])
+        self.assertEqual([p for p, _ in found], [".claude/tools/recorder.py"])
 
 
 if __name__ == "__main__":

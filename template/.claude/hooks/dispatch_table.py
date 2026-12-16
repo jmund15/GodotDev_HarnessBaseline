@@ -187,8 +187,7 @@ _STOP_STARTED = time.monotonic()
 # test_dispatch_table_verification.py --measure: 12 fixed-cost Stops, max 0.127 s.
 # Twice that maximum, rounded up, reserves startup/source/report/state costs after commands.
 AUDIT_RESERVE = 0.26
-CHECKED_ENGINES = {"explore_fanout", "review_fanout", "doc_architecture_audit",
-                   "key_reachability", "worklog_relevance"}
+CHECKED_ENGINES = {"explore_fanout", "review_fanout", "key_reachability", "worklog_relevance"}
 # A row carrying none of these is a result table row, never a claim or finding (evidence_contract.md).
 CLAIM_FIELDS = frozenset({"evidence", "claim", "subject", "quote", "polarity", "bearing", "description", "verdict"})
 
@@ -445,6 +444,20 @@ def _sidecar_fold_specs(verification, payload):
     return json.loads(jobs_path.read_text(encoding="utf-8")) if jobs_path.is_file() else []
 
 
+def _rerun_verification(directory):
+    """The verification a run's `verification_rerun.json` stands for, in the in-run block's shape, or None.
+    The file is the report of a rerun of the close check over the run's directory (`_verifier_gap` names the
+    command), so its status, counts and verdicts are the run's own."""
+    path = directory / "verification_rerun.json"
+    rerun = _read_json(str(path))
+    verdicts = rerun.get("verdicts")
+    if not isinstance(rerun.get("status"), str) or not isinstance(verdicts, dict):
+        return None
+    return {"status": rerun["status"], "counts": rerun.get("counts"), "report": str(path),
+            "verdicts": {key: (item.get("verdict") if isinstance(item, dict) else item)
+                         for key, item in verdicts.items()}}
+
+
 def _audit_source(entry, session, payload):
     """(rows, applied rows, verification, report path, source errors), or None for no claims."""
     from pathlib import Path
@@ -477,6 +490,11 @@ def _audit_source(entry, session, payload):
             closed = _read_json(str(directory / "review_close.json"))
             if isinstance(closed.get("verification"), dict):
                 value, verification = closed, closed["verification"]
+        rerun = None
+        if verification is None:
+            # The rerun this audit's own message names writes `verification_rerun.json` into the run directory.
+            rerun = _rerun_verification(directory)
+            verification = rerun
         # The close check records the mode and source it read; replaying them keeps the recompute on the
         # same rows and keys. A report from before that record falls back to what the engines' checks read.
         in_run = _in_run_report(verification, payload) if isinstance(verification, dict) else {}
@@ -527,6 +545,12 @@ def _audit_source(entry, session, payload):
             # Structured engines may consolidate directly; check every returned item, and keep
             # the source-read error rather than pretending the original set was recovered.
             original = applied
+        if rerun is not None:
+            # The result applied no verdicts: the rerun is the verdict of record for every source row.
+            stored = rerun["verdicts"]
+            applied = [dict(row, verdict=stored.get(row.get("id")),
+                            confidence="verified" if stored.get(row.get("id")) == "VERIFIED" else "unverified")
+                       for row in original]
         if mode == "review" and isinstance(value, dict):
             counts = value.get("counts") or {}
             # `raw` counts the host's valid source findings; `total` counts consolidated views, fewer after a merge.

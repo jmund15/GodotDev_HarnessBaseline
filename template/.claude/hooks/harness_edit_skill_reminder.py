@@ -21,6 +21,8 @@ What it does:
   first Read of a governed file in a window where the skill is absent, so the deny rarely fires. When that Read
   already delivered the class reference, the line drops its read-this-reference clause.
 - Once loaded: emits the gates-summary reminder as `hookSpecificOutput.additionalContext`, once per compaction.
+- A Write or Edit of a memory file (`auto-memory/**.md`, not `archive/`) delivers `codify_memory.md` whole once per
+  context window; a memory Read delivers nothing, because a read does not decide a landing.
 - Adds a maintained artifact's editing note on the first edit of that path in a context window; a compaction
   re-arms it. An OWNED_NOTES note is its owner's `## ` section, read when the edit fires: a maintaining
   command's, or for an always-loaded layer file `layers.md` §Layers.
@@ -31,7 +33,7 @@ and the first-Read notice.
 - IN:  `.md` under DOCTRINE_DIRS, the CLAUDE chain (`CLAUDE*.md`) and DOCTRINE_ROOT_FILES.
 - OUT: every other path, including a directory no one has named yet. Code, `settings*.json` (OF6 O1), state,
   evidence and generated files are not agent-facing text; auto-memory/** is governed by consolidate-memory /
-  memory_audit (see instruction_quality "Composition with other tools").
+  memory_audit (see instruction_quality "Composition with other tools") and takes no instruction_quality gate.
 - Path scope uses `_claude_scope.harness_tail`, which rebases a worktree root before classifying the checkout's own `.claude/`.
 
 Wired in: pre_edit_dispatch on Write|Edit; `main()` also supports standalone use.
@@ -80,9 +82,8 @@ EDIT_NOTES = {
 # sessions/, scripts/, tools/, hooks/, cache/, plans/, tests/, scratch/, auto-memory/) is never doctrine by default.
 DOCTRINE_DIRS = ("agents", "commands", "guards", "output-styles", "reference", "rules", "skills", "user_scope",
                  "workflows")
-# Root files: the CLAUDE chain, plus queued CLAUDE.md/MEMORY.md content awaiting /apply_harness_edits (guidance in
-# transit: authoring errors land verbatim in the injected files) and the project's harness goal.
-DOCTRINE_ROOT_FILES = ("pending_harness_edits.md", "harness-goal.md")
+# Root files: the CLAUDE chain, plus the project's harness goal.
+DOCTRINE_ROOT_FILES = ("harness-goal.md",)
 
 
 def is_harness_file(file_path: str) -> bool:
@@ -328,6 +329,33 @@ def _note_once(session_id, note_key, room=HOOK_TEXT_CAP, agent_id=""):
     return home
 
 
+MEMORY_LANDING_REL = "commands/reference/codify_memory.md"
+MEMORY_LATCH = "memory_landing"
+
+
+def is_memory_landing_path(file_path: str) -> bool:
+    """True for a hot memory file under `.claude/auto-memory/` (`.md`); the cold `archive/` evidence is search-only."""
+    tail = (harness_tail(file_path) or "").lower()
+    return tail.startswith("auto-memory/") and tail.endswith(".md") and not tail.startswith("auto-memory/archive/")
+
+
+def memory_landing_note(file_path: str, session_id: str, agent_id: str = "") -> str:
+    """`codify_memory.md` whole, under a line naming it, once per context window for this agent; the naming line
+    alone when the file passes `HOOK_TEXT_CAP`; "" when this window holds it or the file cannot be read (the latch is
+    spent only on a delivery)."""
+    import _reach
+    root = governing_root(file_path) or os.path.normpath(os.path.join(CLAUDE_DIR, ".."))
+    text = _reach.read_text(os.path.join(root, ".claude", *MEMORY_LANDING_REL.split("/")), newline="")
+    if text is None or not _reach.body_of(text).strip():
+        return ""
+    if not fire_once_since_compaction(session_id, MEMORY_LATCH + _agent_suffix(agent_id)):
+        return ""
+    name = harness_tail(file_path) or file_path
+    head = f"Memory write `.claude/{name}`: `{MEMORY_LANDING_REL}` governs this landing"
+    note = f"{head}:\n\n{_reach.body_of(text).strip()}"
+    return note if len(note) <= HOOK_TEXT_CAP else f"{head}; read it before this write."
+
+
 def process(input_data):
     """Dispatcher entry: `{"deny": reason}`, `{"context": reminder}` or None.
 
@@ -341,6 +369,9 @@ def process(input_data):
     file_path = (input_data.get("tool_input") or {}).get("file_path") or ""
     note_key = next((k for k in (file_path.replace('\\', '/'), harness_tail(file_path))
                      if k in EDIT_NOTES or k in OWNED_NOTES), None)
+    if is_memory_landing_path(file_path):
+        note = memory_landing_note(file_path, session_id, agent_id)
+        return {"context": note} if note else None
     if not is_harness_file(file_path):
         note = _note_once(session_id, note_key, agent_id=agent_id)
         return {"context": note} if note else None

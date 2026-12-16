@@ -23,7 +23,7 @@ CLAUDE.md *Development Philosophy: Hybrid TDD* owns the Iron Law. Production log
 
 **Refusal stance for every row:** state the rule as non-negotiable, then prescribe the action. Don't justify it technically under pushback; don't frame Logic-Domain TDD as a tradeoff.
 
-Catching yourself thinking any of these ⇒ **stop, delete, restart with a failing test**. The other seven excuses are tabled under `## detailed` at the end of this file:
+Catching yourself thinking any of these ⇒ **stop, delete, restart with a failing test**. The other excuses are tabled under `## detailed` at the end of this file:
 
 | Excuse | Reality |
 |---|---|
@@ -50,11 +50,9 @@ Read this section only if your session tier line says `detailed`.
 
 | Excuse | Reality |
 |---|---|
-| "Too simple to test" | Simple code breaks. |
 | "I'll test after" | Tests written after pass immediately — that proves nothing. |
 | "Keep as reference, write tests first" | You'll adapt it. That's testing-after with extra steps. |
 | "Tests after achieve the same goals" | Tests-after document existing behavior including bugs; tests-first specify intended behavior. Descriptive, not specificational. |
 | "TDD will slow me down" | TDD is faster than debugging. The shortcut is the long way around. |
-| "TDD will slow me down" | TDD is faster than debugging. |
 | "Existing code has no tests" | You're changing it — tests for the logic you modify ship in the same change, not a future sweep. |
 | "It's a small refactor" | If logic changes, behavior changes. Test the change. |

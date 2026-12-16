@@ -67,7 +67,7 @@ for bad in 9999 10000000 abc 1.5 -1 '' 999999999999999999999999; do
   override_for "$bad" >/dev/null; rc=$?
   check "-K refuses '$bad'" 2 "$rc"
 done
-for transport in anthropic anthropic-secondary codex deepseek opencode opencode-cli; do
+for transport in anthropic anthropic-secondary codex deepseek opencode; do
   ( SC_TRANSPORT="$transport"; . "$LIB" >/dev/null 2>&1
     export SIDECAR_COMPACT_AT_TOKENS=967000
     sc_parse_flags -m haiku -G scout >/dev/null 2>&1

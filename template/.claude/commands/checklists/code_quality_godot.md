@@ -30,6 +30,7 @@ Godot and Jmodot items for [`code_quality.md`](code_quality.md), which reads thi
 - [ ] **Error propagation**: Configuration errors not throwing `NodeConfigurationException` / `ResourceConfigurationException`
 - [ ] **Event teardown**: `_ExitTree` missing unsubscription for C# event handlers subscribed in `_Ready`/`_EnterTree`
 - [ ] **IsInstanceValid**: Godot node references accessed after potential `Free()`/`QueueFree()` without `GodotObject.IsInstanceValid()` check
+- [ ] **Physics callback safety**: `Monitoring` or `Monitorable` assigned directly inside a physics callback or a method it calls (use `SetDeferred`); signal connection or disconnection in a physics callback without a guard
 
 ## Godot Performance (P)
 

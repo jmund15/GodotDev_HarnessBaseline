@@ -164,6 +164,13 @@ def call_env(call):
         os.chdir(here)
 
 
+def short_clamp():
+    """The clamp of a child with no 1-hour cache: `wait_clamp_ms` read with the cache lifetime cleared, so the
+    expected value never depends on the cache this process itself runs on."""
+    with call_env(Call("true")):
+        return _guard.wait_clamp_ms()
+
+
 def guard_run(call):
     """The guard's `main()` on the call's payload in this process: (exit code, stdout, stderr)."""
     saved = (sys.stdin, sys.stdout, sys.stderr)
@@ -193,6 +200,10 @@ def channel_spawned(call, raw=False):
                CLAUDE_CODE_ENTRYPOINT=call.entrypoint, CLAUDE_PROJECT_DIR=REPO, CLAUDE_CODE_SIDECAR=call.sidecar)
     if call.stamp:
         env["HARNESS_TEST_STAMP"] = call.stamp
+    if call.ttl:
+        env["CLAUDE_CODE_PROMPT_CACHE_TTL"] = call.ttl
+    else:
+        env.pop("CLAUDE_CODE_PROMPT_CACHE_TTL", None)  # the caller's own cache lifetime is not this call's
     r = subprocess.run([sys.executable, DISPATCH], input=json.dumps(payload_for(call)), capture_output=True,
                        text=True, encoding="utf-8", timeout=120, env=env, cwd=REPO)
     return _classify(call, r.returncode, r.stdout, r.stderr, raw)
@@ -847,7 +858,7 @@ def runner_wait_cases():
 
 def _runner_wait_rows():
     rows = []
-    clamp = _guard.wait_clamp_ms()
+    clamp = short_clamp()
     for label, loop, rest in RUN_WAIT_LOOPS:
         code, out, err = raw(Call(loop + rest, timeout_ms=600000, entrypoint="sdk-cli", session="rw-%d" % len(rows)))
         updated = out.get("updatedInput") or {}
@@ -885,7 +896,7 @@ def _runner_wait_rows():
 
 def exit_line_cases():
     rows = []
-    clamp = _guard.wait_clamp_ms()
+    clamp = short_clamp()
 
     def bash_background(command, entrypoint, session):
         return Call(command, background=True, entrypoint=entrypoint, session=session, timeout_ms=1800000)
@@ -912,6 +923,23 @@ def exit_line_cases():
     ok = code == 0 and out.get("permissionDecision") is None and out.get("updatedInput") is None
     rows.append((ok, "the woken orchestrator's background call is left as sent: its wake carries the exit code",
                  "" if ok else "  (%s)" % err[-200:]))
+    # The wait recipe lives in the guard's notes, not in the rail: the first clamp tells a never-woken caller how to
+    # start a long job and how to wait on it, and the first background call tells it to bound the call.
+    code, out, err = raw(Call("python3 long_job.py", entrypoint="sdk-cli", session="recipe-1", timeout_ms=1800000))
+    context = out.get("additionalContext") or ""
+    ok = code == 0 and "run_in_background" in context and "run_wait.py" in context and "`timeout`" in context
+    rows.append((ok, "a never-woken caller's first clamped foreground call is told to start a long job with "
+                     "run_in_background and a covering timeout, and to wait with run_wait.py",
+                 "" if ok else "  (%s)" % context[:300]))
+    code, out, err = raw(Call("python3 long_job.py", entrypoint="sdk-cli", session="recipe-1", timeout_ms=1800000))
+    context = out.get("additionalContext") or ""
+    ok = code == 0 and out.get("updatedInput") is not None and "Clamped" in context and "run_wait.py" not in context
+    rows.append((ok, "a later clamped call in the window is still clamped and repeats no wait recipe",
+                 "" if ok else "  (%s)" % context[:300]))
+    cites = sorted(name for name, value in vars(_guard).items()
+                   if not name.startswith("__") and isinstance(value, str) and "guards/common.md" in value)
+    rows.append((not cites, "no note the guard prints sends the reader to the rail for the wait recipe",
+                 "" if not cites else "  (%s)" % ", ".join(cites)))
     return rows
 
 
@@ -919,7 +947,7 @@ def cache_ttl_cases():
     """The clamp is the child's prompt-cache lifetime: a child on the 1-hour cache waits to the Bash ceiling, a
     5-minute or unknown one keeps the cache bound."""
     rows = []
-    for ttl, want in (("1h", 590000), ("5m", _guard.wait_clamp_ms()), ("", _guard.wait_clamp_ms())):
+    for ttl, want in (("1h", 590000), ("5m", short_clamp()), ("", short_clamp())):
         for shape, command in (("command", RENDER), ("until-loop", GREP_WAIT)):
             call = Call(command, timeout_ms=590000, entrypoint="sdk-cli", ttl=ttl, session="ttl-%s-%s" % (ttl or "none", shape))
             code, out, err = raw(call)
@@ -940,7 +968,7 @@ def wait_total_cases():
                for _ in range(8)]
         verdicts = [(code, (out.get("updatedInput") or {}).get("timeout"), out.get("permissionDecision"))
                     for code, out, _ in got]
-        ok = all(code == 0 and timeout == _guard.wait_clamp_ms() and verdict is None
+        ok = all(code == 0 and timeout == short_clamp() and verdict is None
                  for code, timeout, verdict in verdicts)
         rows.append((ok, label + " eight clamped waits on its own run's output are never denied for their length",
                      "" if ok else "  (%s)" % verdicts))
@@ -950,7 +978,7 @@ def wait_total_cases():
 def for_loop_case():
     code, out, err = raw(Call(FOR_WAIT, timeout_ms=600000, entrypoint="sdk-cli", session="for-loop"))
     updated = out.get("updatedInput") or {}
-    ok = (code == 0 and updated.get("timeout") == _guard.wait_clamp_ms() and updated.get("command") == FOR_WAIT)
+    ok = (code == 0 and updated.get("timeout") == short_clamp() and updated.get("command") == FOR_WAIT)
     return [(ok, "a for-loop wait is a wait loop: clamped, command kept",
              "" if ok else "  (%s)" % json.dumps(updated)[:240])]
 

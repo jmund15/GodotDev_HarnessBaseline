@@ -93,8 +93,8 @@ and whose completion notification in the session transcript does not postdate it
 counts only while its transcript changed in the last LIVE_SECONDS. The deny names quota left, window left and the UTC reset when Hot or Exhausted, the live jobs, and per job a launcher invocation serving its tier (`model_registry.route_rows`):
 another plan paying for this route's row first, since it runs the same model, else a cross-transport
 row; or the wait (for a live run or the reset) where neither exists. A hot window that admits the
-call adds nothing: the posture line states the rule before the call. An unreadable window or transcript tree adds no deny;
-the guard log records it under `fiveHour`/`fiveHourLive`.
+call adds nothing: the posture line states the rule before the call. An unreadable window adds no deny and leaves no record. An unreadable transcript tree on a hot window admits the
+call and adds one advisory line naming what could not be read.
 
 OWNER OVERRIDE: an `owner:` statement (`args.currency: "<session transport>"` with
 `args.currencyReason: "owner: <words>"`, or an Agent prompt line `CURRENCY: <transport> — owner:
@@ -115,8 +115,7 @@ engines hold no model vocabulary of their own.
 FAIL POSTURE: a Workflow call the guard cannot finish checking is denied with the error and a retry
 hint, because it would otherwise pass without `__transport` and the engine refuses it. An Agent call
 has no vocabulary to receive and keeps its allow. The band read feeds only RULE 5: a timeout leaves
-the 5-hour window unread and never costs the injection. Every invocation appends one record (outcome, phase
-seconds, error) to logs/workflow_provider_guard.jsonl; HARNESS_PROVIDER_GUARD_LOG overrides the path.
+the 5-hour window unread and never costs the injection. The hook keeps no run log.
 
 DEATH RESUME: the hook does no resume stat work. The engine/rails staleness check is a step before the
 call, owned by commands/agents/orchestrator_action_protocol.md#death-resume.
@@ -176,10 +175,10 @@ EFFORT_NOT_TIER = ("raise effort before tier (orchestration §5 Effort); if the 
 OWNER_CLASS = "owner"
 # The one class a statement may open with: a verified owner quote. Any other text is not a lift.
 _CLASS_RE = re.compile(r"^\s*(%s)\s*:\s*(.*)$" % OWNER_CLASS, re.S)
-LOG_NAME = "workflow_provider_guard.jsonl"
-LOG_ENV = "HARNESS_PROVIDER_GUARD_LOG"
-# This invocation's diagnosis record: main() resets it, the phases fill it, main() appends it.
-_TRACE = {}
+# This invocation's state: main() resets it. "decided" marks that check() already printed a verdict;
+# "band_error" is the band read's failure text and "live_error" is what RULE 5's live-job scan could not read;
+# the advisory carries both.
+_STATE = {}
 # settings.json kills this hook at 60 s, and a killed hook leaves no verdict and no record. The capacity
 # probe may spend up to 40 s, so the advisory band read only gets the time left before this mark; the
 # rest of the window covers interpreter start and imports, which run before this clock starts.
@@ -199,11 +198,11 @@ def band_and_pressure(session_id=None):
     """
     budget = 10.0 if _deadline is None else min(10.0, _deadline - time.monotonic())
     if budget < 0.5:
-        _TRACE["band_error"] = "skipped: %.1f s left before the hook's timeout" % max(budget, 0.0)
+        _STATE["band_error"] = "skipped: %.1f s left before the hook's timeout" % max(budget, 0.0)
         return None, None
     out, err = _dispatch_checks.band_run(session_id, budget)
     if out is None:
-        _TRACE["band_error"] = err
+        _STATE["band_error"] = err
         return None, None
     parts = out.stdout.strip("\r\n").split("\t")
     _five_hour.update(_dispatch_checks.five_hour_fields(parts[2:4], parts[5:6]))
@@ -821,9 +820,7 @@ def five_hour_rule(payload, pins, data, seat, owner=None, plan=None):
     owner override names; `plan` (default `seat`) seats each job's next step in `route_rows`."""
     pressure, reset, used = five_hour_window(payload.get("session_id"))
     if pressure is None:
-        _TRACE["fiveHour"] = "unreadable: the band read carried no 5h window"
         return None, None
-    _TRACE["fiveHour"] = round(pressure, 2)
     if _dispatch_checks.native_room(pressure, 0) is None:
         return None, None
     hhmm, when = _clock(reset)
@@ -837,13 +834,11 @@ def five_hour_rule(payload, pins, data, seat, owner=None, plan=None):
             {"name": "five_hour", "usedPercent": used, "band": band, "resetsAt": reset,
              "windowDurationMins": quota_bands.FIVE_HOUR_SECONDS / 60}, now)
     if owner:
-        _TRACE["fiveHourLifted"] = "owner override"
         return None, None
     live, note = live_native_jobs(payload)
     if note:
-        _TRACE["fiveHourLive"] = "unmeasured, counted none live: " + note
+        _STATE["live_error"] = note
     width = dispatch_width(payload)
-    _TRACE["fiveHourLiveCount"], _TRACE["fiveHourWidth"] = len(live), width
     if width <= _dispatch_checks.native_room(pressure, len(live)):
         return None, None
     running = "; ".join(f"{j['run']} {j['label']}" for j in live[:8]) or "none"
@@ -995,10 +990,10 @@ def _driver_notes(payload, data):
 
 # Engines whose one call runs every child on one kind: `args.kind` names it, and the hook injects the
 # resolved row as `args.__kindProfile`. The four job engines take `kind` per job instead.
-CALL_KIND_ENGINES = ("doc_architecture_audit", "doc_npc_all", "idea_fanout", "key_reachability",
+CALL_KIND_ENGINES = ("doc_npc_all", "idea_fanout", "key_reachability",
                      "worklog_relevance", "calibrate_cloud", "cloud_sdf",
                      "mine_sdf_corpus", "rebuild_agentic", "rebuild_sdf", "w13_cloud_ceiling",
-                     "w_axis_and_floors", "test_agents_fixtures", "test_skill_pressure")
+                     "w_axis_and_floors", "test_agents_fixtures")
 
 
 def _call_kind_engine(tool_input):
@@ -1567,7 +1562,7 @@ def _emit_advice(parts, updated=None):
         out["updatedInput"] = updated
     if len(out) > 1:
         print(json.dumps({"hookSpecificOutput": out}))
-    _TRACE["outcome"] = "inject" if updated is not None else ("advise" if parts else "silent")
+    _STATE["decided"] = True
 
 
 def _cross_plan_route(payload, transport, data, plan=None):
@@ -1630,17 +1625,7 @@ def _deny(reason):
         "permissionDecision": "deny",
         "permissionDecisionReason": reason,
     }}))
-    _TRACE["outcome"] = "deny"
-    _TRACE["reason"] = reason[:300]
-
-
-def _timed(key, fn, *args):
-    """fn(*args), with its wall seconds traced under `key` whether it returns or raises."""
-    started = time.monotonic()
-    try:
-        return fn(*args)
-    finally:
-        _TRACE[key] = round(time.monotonic() - started, 2)
+    _STATE["decided"] = True
 
 
 def _unchecked(payload, exc):
@@ -1649,29 +1634,13 @@ def _unchecked(payload, exc):
     frame = traceback.extract_tb(exc.__traceback__)[-1] if exc.__traceback__ else None
     where = " at %s:%s in %s" % (os.path.basename(frame.filename), frame.lineno, frame.name) if frame else ""
     error = "%s: %s%s" % (type(exc).__name__, str(exc)[:300], where)
-    _TRACE["error"] = error
-    if payload.get("tool_name") != "Workflow" or "outcome" in _TRACE:
-        _TRACE.setdefault("outcome", "error-allowed")
+    if payload.get("tool_name") != "Workflow" or _STATE.get("decided"):
         return
     _deny(
         f"The provider guard failed while checking this Workflow call ({error}; orchestration §5), so it could not "
         f"inject `args.__transport`, the model vocabulary every engine refuses to run without. "
         f"Nothing was dispatched. Re-issue the same call once; if it fails again, the failure is "
-        f"not transient: run `python3 .claude/tests/test_workflow_provider_guard.py` and read "
-        f"logs/{LOG_NAME}.")
-
-
-def _log(payload, elapsed):
-    """Append this invocation's record to the guard log. Never raises: the log is diagnosis only."""
-    if _hook_state is None:
-        return
-    ti = payload.get("tool_input") or {}
-    record = {"t": round(time.time(), 3), "sid": str(payload.get("session_id") or "")[:8],
-              "tool": payload.get("tool_name"),
-              "engine": _engine_of(ti) if payload.get("tool_name") == "Workflow" else None,
-              "elapsed": round(elapsed, 2)}
-    record.update(_TRACE)
-    _hook_state.append_jsonl_rotating(_hook_state.log_path(LOG_NAME, LOG_ENV), [record])
+        f"not transient: run `python3 .claude/tests/test_workflow_provider_guard.py`.")
 
 
 def _load_registry():
@@ -1686,7 +1655,7 @@ def main():
     if payload.get("tool_name") not in ("Workflow", "Agent"):
         return
     global _deadline
-    _TRACE.clear()
+    _STATE.clear()
     _five_hour.clear()
     started = time.monotonic()
     _deadline = started + DEADLINE_SECONDS
@@ -1695,7 +1664,6 @@ def main():
         check(payload)
     except Exception as exc:
         _unchecked(payload, exc)
-    _log(payload, time.monotonic() - started)
 
 
 def check(payload):
@@ -1725,7 +1693,6 @@ def check(payload):
 
     transport, source = (_session_transport.resolve() if _session_transport
                          else (None, "resolver-unavailable"))
-    _TRACE["transport"] = transport
     data = _load_registry() if model_registry else None
     payload, alias_notes, alias_reason = tier_alias_fixes(payload, transport, data)
     if alias_reason:
@@ -1768,13 +1735,12 @@ def check(payload):
 
     # RULE 2 — capacity, read for the plan paying for this session.
     plan = _session_plan()
-    _TRACE["plan"] = plan
     if _session_transport is not None and plan == _session_transport.UNKNOWN:
         _deny(unknown_plan_refusal(transport, data))
         return
     capacity_warning = None
     if provider_capacity_guard:
-        capacity_reason, capacity_warning = _timed("capacitySeconds", provider_capacity_guard.assess, plan)
+        capacity_reason, capacity_warning = provider_capacity_guard.assess(plan)
     else:
         capacity_reason = "Provider capacity guard is unavailable; native dispatch is blocked"
     if capacity_reason:
@@ -1796,9 +1762,9 @@ def check(payload):
         _emit_advice(list(t_body) + guard_notes, updated)
         return
 
-    band, _pressure = _timed("bandSeconds", band_and_pressure, payload.get("session_id"))
-    if band is None and _TRACE.get("band_error"):
-        t_body = list(t_body) + [f"band read failed ({_TRACE['band_error'][:120]}) — the 5-hour window was not read"]
+    band, _pressure = band_and_pressure(payload.get("session_id"))
+    if band is None and _STATE.get("band_error"):
+        t_body = list(t_body) + [f"band read failed ({_STATE['band_error'][:120]}) — the 5-hour window was not read"]
     state_path, state, _record = _session_record(payload)
     reason = stated_reason(payload, transport) or ""
     cls = override_class(reason)
@@ -1809,11 +1775,12 @@ def check(payload):
         _hook_state.update_json_locked(state_path, lambda latest: latest.__setitem__("ownerOverride", held))
 
     # RULE 5 — the 5-hour window bounds the session's live native jobs.
-    width_verdict, width_text = _timed("fiveHourSeconds", five_hour_rule, payload, pins, data,
-                                       transport, owner, plan)
+    width_verdict, width_text = five_hour_rule(payload, pins, data, transport, owner, plan)
     if width_verdict == "deny":
         _deny(width_text)
         return
+    if _STATE.get("live_error"):
+        t_body = list(t_body) + [f"live native jobs not read ({_STATE['live_error'][:120]}) — RULE 5 counted none live"]
     _emit_advice(list(t_body) + guard_notes, updated)
 
 

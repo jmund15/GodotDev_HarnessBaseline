@@ -700,7 +700,7 @@ def test_crash_is_advisory_and_other_entries_are_not_hidden():
 def test_a_result_table_without_claim_fields_is_no_claims():
     sys.path.insert(0, str(REPO / '.claude/hooks'))
     import dispatch_table as dt
-    # Cut from agenttype_input_cost_probe run wf_99ae3898-08b: a probe returns measurement cells, not claims.
+    # A measurement probe returns cells, not claims.
     probe = {'cells': [{'label': 'explore-model-a-low', 'agentType': 'Explore', 'model': 'model-a',
                         'effort': 'low', 'outcome': 'ok', 'answer': 'ok'}],
              'note': 'input-token counts live in the transcript dir agent-*.jsonl, not here'}
@@ -991,6 +991,38 @@ def test_native_review_with_no_close_still_blocks():
     e, run_dir, root = native_close_run(closed=False, edited=False)
     e.run(stop_in(root), '--complete')
     assert e.body.get('decision') == 'block', 'a review whose close never ran owes a verification block'
+
+
+def _write_rerun(run_dir, *, drop=None, **fields):
+    """The report the audit's own rerun command writes beside the run: the in-run report's shape."""
+    rerun = dict(dict(_close_fixture('post_check.json'), status='pass', errors=[]), **fields)
+    if drop:
+        rerun['verdicts'] = {k: v for k, v in rerun['verdicts'].items() if k != drop}
+        rerun['counts'] = dict(rerun['counts'], VERIFIED=len(rerun['verdicts']))
+    (run_dir / 'verification_rerun.json').write_text(json.dumps(rerun), encoding='utf-8')
+
+
+def test_a_passing_rerun_beside_a_run_with_no_verification_clears_stop():
+    e, run_dir, root = native_close_run(closed=False, edited=False)
+    _write_rerun(run_dir)
+    e.run(stop_in(root), '--complete')
+    audit = json.loads((run_dir / 'verification_audit.json').read_text())
+    assert not e.body and audit['outcome'] == 'match', (audit['mismatches'], audit['errors'], audit.get('verifier'))
+    assert sorted(audit['verdicts']) == ['F1', 'F2', 'F3', 'F4', 'F5']
+
+
+def test_a_rerun_that_misses_a_source_row_still_blocks():
+    e, run_dir, root = native_close_run(closed=False, edited=False)
+    _write_rerun(run_dir, drop='F5')
+    e.run(stop_in(root), '--complete')
+    assert e.body.get('decision') == 'block', 'a rerun over fewer rows than the source holds checks nothing for the rest'
+
+
+def test_an_unavailable_rerun_still_blocks_and_names_its_status():
+    e, run_dir, root = native_close_run(closed=False, edited=False)
+    _write_rerun(run_dir, status='unavailable')
+    e.run(stop_in(root), '--complete')
+    assert e.body.get('decision') == 'block' and 'unavailable' in e.body['reason'], e.body
 
 
 def test_text_edited_after_the_close_does_not_unverify_the_closes_claims():

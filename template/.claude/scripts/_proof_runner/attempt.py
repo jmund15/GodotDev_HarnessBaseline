@@ -430,7 +430,6 @@ def proof_env(temp_root, timeout, root=None, reuse_cases=None, *, pytest_lane=Fa
         env["HARNESS_CASES_REUSED"] = json.dumps(sorted(reuse_cases))
     if os.environ.get("GIT_INDEX_FILE"):
         env[_STAMP_INDEX_ENV] = os.environ["GIT_INDEX_FILE"]
-    env.setdefault("HARNESS_PROVIDER_GUARD_LOG", os.path.join(temp_root, "workflow_provider_guard.jsonl"))
     env.setdefault("HARNESS_USAGE_SAMPLES", os.path.join(temp_root, "usage_samples.jsonl"))
     live_capacity = os.environ.get("PROVIDER_CAPACITY_CACHE") or os.path.expanduser(
         "~/.claude/.cache/provider_capacity.json")
@@ -509,7 +508,6 @@ _PROFILE_PER_RUN = {
     "HARNESS_LANE_CORES": "the core share this run's lane handed the proof",
     "HARNESS_PROOF_TIMEOUT_S": "this attempt's deadline, which the measured pace stretches",
     "HARNESS_STAMP_INDEX": "the private git index path this run planted",
-    "HARNESS_PROVIDER_GUARD_LOG": "the run's own guard log path",
     "HARNESS_USAGE_SAMPLES": "the run's own usage-sample path",
     "PYTEST_XDIST_TESTRUNUID": "xdist's own id for this run",
     "PYTEST_XDIST_WORKER": "xdist's id for the worker this pass ran on",

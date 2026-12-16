@@ -3,7 +3,7 @@ description: Check OLD-versus-NEW behavior parity over a refactor or a retired f
 ---
 
 # Shared Parity Checklist
-<!-- Used by: /pr_ready (the `parity` seat), /review_pr (its code-review seat), /session_audit §1.5b. One home for the `parity` mandate key. -->
+<!-- Used by: /pr_ready (the `parity` seat), /session_audit §1.5b. One home for the `parity` mandate key. -->
 
 ## Mandate
 

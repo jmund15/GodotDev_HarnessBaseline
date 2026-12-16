@@ -1,8 +1,8 @@
 """Parity with main: each check this batch removed or replaced in `.claude/hooks` (`git diff origin/main...HEAD --
 .claude/hooks`) keeps denying the shapes main denied, spelled as main read them. A shape plan §7 lists as a
 deliberate change is not here (VC6, VC8, VC39 and §4.6's `~` reading are the rows main's own floor proofs still
-deny). The hook-waiver text gate's rows are `test_floor_commit_index.py`'s
-`test_the_hook_waiver_holds_only_while_the_config_git_reads_is_unchanged` (round 3 F3).
+deny). The hook waiver's configuration read is held by `test_floor_commit_index.py`'s
+`test_the_hook_waiver_reads_the_configuration_git_sees`.
 """
 import tempfile
 from pathlib import Path

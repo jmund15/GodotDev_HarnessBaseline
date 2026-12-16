@@ -29,13 +29,13 @@ def workflow_sources():
 
 
 LEDGER_TOOLS = ('review_ledger', 'pr_scripted_checks', 'post_check')
-LEDGER_GRANTED = ('commands/session_audit.md', 'commands/review_pr.md', 'commands/pr_ready.md',
+LEDGER_GRANTED = ('commands/session_audit.md', 'commands/pr_ready.md',
                   'commands/pr_pipeline.md', 'commands/plan_check.md',
                   'commands/architecture_brainstorm_redteam.md')
 SNAPSHOT_COMMANDS = ('architecture_brainstorm_redteam', 'plan_check', 'pr_pipeline',
-                     'review_pr', 'session_audit', 'structure_audit', 'rule_consistency')
+                     'session_audit', 'structure_audit', 'rule_consistency')
 ROUND_STOP_OWNER = 'later_rounds.md'
-ROUND_LOOP_COMMANDS = ('commands/review_pr.md', 'commands/pr_pipeline.md')
+ROUND_LOOP_COMMANDS = ('commands/pr_pipeline.md',)
 
 
 def round_stop_errors(texts):

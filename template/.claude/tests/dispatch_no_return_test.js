@@ -40,7 +40,7 @@ ck('1c nothing logged on a clean run', r.logs.length === 0, JSON.stringify(r.log
 r = await run({ jobs: [J('a'), J('dead')], results: [['a', 'ok-a'], ['dead', null]] })
 ck('2a a null result FIRES the guard', !!r.ret.noReturn, JSON.stringify(r.ret))
 ck('2b it names exactly the dead label', JSON.stringify(r.ret.noReturn && r.ret.noReturn.labels) === '["dead"]')
-ck('2c the recovery route names /salvage_fanout with the label', /\/salvage_fanout <transcriptDir> dead/.test(r.ret.noReturn && r.ret.noReturn.recover))
+ck('2c with no spill file or findings file the route names no file path and no retired command', /^dead -> /.test(r.ret.noReturn && r.ret.noReturn.recover) && !/[\\/]/.test(r.ret.noReturn.recover) && !/salvage_fanout/.test(r.ret.noReturn.recover), r.ret.noReturn && r.ret.noReturn.recover)
 ck('2d the live label is untouched beside it', r.ret.a === 'ok-a')
 ck('2e NO-RETURN is logged for the narrator too', r.logs.some(l => /^NO-RETURN dead/.test(l)), JSON.stringify(r.logs))
 
@@ -52,16 +52,16 @@ ck('3 a label missing from results is flagged', JSON.stringify(r.ret.noReturn &&
 r = await run({ jobs: [J('a'), J('dead')], results: [['a', 'd-a'], ['dead', null]], spillDir: '/tmp/spill' })
 ck('4a spill run: noReturn rides beside digests', !!r.ret.noReturn && !!r.ret.digests)
 ck('4b spill run: digests carries no noReturn/__noReturn key', !('noReturn' in r.ret.digests) && !('__noReturn' in r.ret.digests))
-ck('4c spill run: route names the spill file before salvage', /\/tmp\/spill\/dead\.md else \/salvage_fanout/.test(r.ret.noReturn.recover), r.ret.noReturn.recover)
+ck('4c spill run: route names the spill file', /^dead -> \/tmp\/spill\/dead\.md$/.test(r.ret.noReturn.recover), r.ret.noReturn.recover)
 
-// an Explore job has no spill file, so its route is salvage only
+// an Explore job has no spill file, so its route names none
 r = await run({ jobs: [J('scout', 'Explore')], results: [['scout', null]], spillDir: '/tmp/spill' })
-ck('5 a no-write agent type routes straight to salvage (no spill path)', /^scout -> \/salvage_fanout/.test(r.ret.noReturn.recover), r.ret.noReturn.recover)
+ck('5 a no-write agent type has no spill path in its route', /^scout -> /.test(r.ret.noReturn.recover) && !/\/tmp\/spill/.test(r.ret.noReturn.recover), r.ret.noReturn.recover)
 
-// a review seat (a schema job with a brief) records findings beside its brief: the route names that file before salvage
+// a review seat (a schema job with a brief) records findings beside its brief: the route names the spill file, then that file
 r = await run({ jobs: [Object.assign(J('seat'), { schema: { type: 'object' }, promptPath: '/runs/p/brief_seat.md' })], results: [['seat', null]], spillDir: '/tmp/spill' })
-ck('6a a dead review seat names the findings file beside its brief before salvage',
-  /\/runs\/p\/brief_seat\.findings\.jsonl .* else \/salvage_fanout <transcriptDir> seat/.test(r.ret.noReturn.recover), r.ret.noReturn.recover)
+ck('6a a dead review seat names its spill file, then the findings file beside its brief',
+  /^seat -> \/tmp\/spill\/seat\.md else \/runs\/p\/brief_seat\.findings\.jsonl\b/.test(r.ret.noReturn.recover), r.ret.noReturn.recover)
 r = await run({ jobs: [Object.assign(J('plain'), { promptPath: '/runs/p/brief_plain.md' })], results: [['plain', null]] })
 ck('6b a job with no schema names no findings file', !/findings\.jsonl/.test(r.ret.noReturn.recover), r.ret.noReturn.recover)
 

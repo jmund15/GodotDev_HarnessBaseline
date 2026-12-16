@@ -15,9 +15,6 @@
     ],
     "rows_dir": ".claude/instruction_rows"
   },
-  "proof_serial": {
-    "test_opencode_run_sidecar_timing.py": "asserts --check finishes within the 45 s hook deadline, which fails when another proof shares the machine"
-  },
   "gate_cadence": {
     "slice": ["for `.claude/**` units: the edited unit's proof file, run directly"],
     "merge": [],

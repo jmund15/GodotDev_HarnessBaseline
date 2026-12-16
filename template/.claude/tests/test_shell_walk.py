@@ -778,52 +778,6 @@ def test_a_loop_that_reaches_its_bound_reads_unknown(monkeypatch):
     assert "D" not in inside and inside.get(walk._STICKY)  # F10: the points inside the loop read unknown too
 
 
-@pytest.mark.parametrize("command, changes", [
-    ("printf x > f", True),      # a redirection writes it
-    ("cp a f", True),            # a copy's destination
-    ("mv f aside", True),        # a move removes its source
-    ("rm -f f", True),           # a removal changes the file the reader judged
-    ("rm -rf $D", True),         # a remover's unread operand may be it
-    ("cat f", False),            # a reader changes nothing
-    ("cp f backup", False),      # a copy leaves its source in place
-    ("{ printf x; } > f", True),  # a group's redirect, performed at the group's entry state
-    ("{ printf x; } > g", False),  # the same group writing another file
-    ("printf x > dir/${s}_tool.py", True),   # round-5 F1: an unread last part may carry `/` and `..`: no directory
-    ("printf x > dir/x_tool.py", False),     # control: a literal one stays in `dir/`
-    ("printf x > ${s}", True),   # a bare unread word may expand to any absolute path
-    # F3: one operand grammar with `_shell_writes`: a target-directory operand names where each source lands.
-    ("cp -t . other/f", True), ("cp --target-directory=. other/f", True), ("cp --target . other/f", True),
-    ("cp -at . other/f", True), ("install -m 644 -t . other/f", True), ("ln -sft . other/f", True),
-    ("cp -t sub f", False),      # the copy lands at `sub/f`, and its source stays in place
-    ("env X=1 cp a f", True),    # a wrapper runs its operand program
-    ("python3 -c \"open('f', 'w')\"", True),  # an interpreter's inline code, as `_shell_writes` reads it
-    ("python3 -c \"$CODE\"", True),           # inline code the walk cannot read may write anything
-    # Placement (§4.4): a body runs where its segment does, a loop repeats, pipeline stages and a `&` job run
-    # alongside, and a command after the reader runs after it.
-    ("X=$(rm f); git commit -q -m x", True), ("bash -c 'rm f'; git commit -q -m x", True),
-    ("git commit -q -m \"$(rm f)\"", True), ("git commit -q -m x > f", True),
-    ("for i in 1 2; do git commit -q -m x; rm f; done", True), ("git commit -q -m x | rm f", True),
-    ("git commit -q -m x & rm f", True), ("git commit -q -m x; rm f", False),
-    ("git commit -q -m x && { rm f; }", False),
-    ("source ./tool.sh", True), ('eval "$STEP"', True),  # code the walk does not read may write any path
-    # A target whose last component the words fix lands at a path of that name, wherever its directory is: a
-    # quoted expansion never splits, and bash refuses a redirection target that would.
-    ('printf x > "$NO_SUCH_DIR/m2.txt"', False), ("printf x > $NO_SUCH_DIR/m2.txt", False),
-    ('cp a "$NO_SUCH_DIR/m2.txt"', False), ('printf x > "$NO_SUCH_DIR/f"', True),
-    ("cp a $NO_SUCH_DIR/m2.txt", True),  # an unquoted operand may split into a word that is any path
-    ('printf x > "$NO_SUCH_DIR/.."', True), ('printf x > "$NO_SUCH_DIR"', True),
-])
-def test_the_call_report_counts_a_removal_and_a_moves_source(tmp_path, command, changes):
-    """R1's class: a reader asks whether a command that may run before it in the same call may change its file. A
-    removal or a move's source changes it as a write does; a program that only reads, or a copy's source, does not.
-    The call's one reading answers (`_git_commit.CallReport`), from the call's own start directory."""
-    import _git_commit
-    if "git commit" not in command:
-        command += "\ngit commit -q -m x"
-    call = next(one for one in _git_commit.git_invocations(command, str(tmp_path)) if one.sub == "commit")
-    assert call.report.writes(call, [str(tmp_path / "f")]) is changes
-
-
 def test_three_nested_loops_over_a_pipeline_settle_below_their_bounds():
     """The worst case §4.4 names. Its time goes in the commit message, never an assertion."""
     command = ('for a in 1 2; do for b in 1 2; do for c in 1 2; do echo $c | cat; X=$a; '

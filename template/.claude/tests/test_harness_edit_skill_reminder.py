@@ -62,6 +62,8 @@ LAYERS_LINES = owner_lines("skills/instruction_quality/reference/layers.md", "La
 assert LAYERS_LINES
 LAYER_FILES = ("CLAUDE.md", "CLAUDE.core.md", "CLAUDE.coding.md", "CLAUDE.godot.md", "CLAUDE.interactive.md",
                "guards/common.md", "guards/common.godot.md")
+MEMORY_LANDING_LINES = [line for line in owner_lines("commands/reference/codify_memory.md", "Memory landing")[:3]]
+assert MEMORY_LANDING_LINES
 CMDS_REF_LINE = reference_line("skills_and_commands.md", "Read in full when the edit changes a skill")
 assert CMDS_REF_LINE
 
@@ -302,8 +304,25 @@ def main():
     # Negatives.
     got, _ = edit(NOT_HARNESS, env)
     cases.append(("a production .cs file is not a harness surface", got == ALLOW))
-    got, _ = edit(MEMORY, env)
-    cases.append(("auto-memory is excluded", got == ALLOW))
+    # A write under auto-memory/ delivers the memory-landing reference whole, once per window; it is not a harness
+    # surface, so the skill's absence denies nothing, and a Read of a memory file delivers nothing.
+    mem_session = "hesrmem1"
+    got, reason = edit(MEMORY, env, session=mem_session)
+    cases.append(("a memory write with the skill absent is not denied and carries the memory-landing reference whole",
+                  got == NUDGE and MEMORY_LANDING_LINES and all(line in reason for line in MEMORY_LANDING_LINES)))
+    got, _ = edit(MEMORY, env, session=mem_session)
+    cases.append(("a second memory write in the same window is silent", got == ALLOW))
+    got, _ = edit("C:/repo/.claude/auto-memory/MEMORY.md", env, session=mem_session)
+    cases.append(("and so is a MEMORY.md write: the reference arrives once", got == ALLOW))
+    compact_start(env, mem_session)
+    got, reason = edit(MEMORY, env, session=mem_session, tool="Write")
+    cases.append(("a compaction re-arms the memory delivery for a Write", got == NUDGE and MEMORY_LANDING_LINES[0] in reason))
+    got, reason = edit(MEMORY, env, session=mem_session, agent="sub1")
+    cases.append(("a subagent's first memory write carries its own copy", got == NUDGE and MEMORY_LANDING_LINES[0] in reason))
+    got, _ = edit("C:/repo/.claude/auto-memory/archive/evidence_x.md", env, session="hesrmem2")
+    cases.append(("a cold archive/ evidence file is no memory landing: silent", got == ALLOW))
+    cases.append(("a Read of a memory file delivers no memory-landing reference",
+                  MEMORY_LANDING_LINES[0] not in read(MEMORY, env, "hesrmem3")))
     got, _ = run(HOOK, {"tool_name": "Bash", "session_id": SID,
                         "tool_input": {"command": "ls"}}, env)
     cases.append(("an adjacent tool is untouched", got == ALLOW))
@@ -477,6 +496,13 @@ def main():
         tight = [call("latch-tight"), call("latch-tight")]
         cases.append(("L2: a note that never fits a whole cap is told once as its home line",
                       home in tight[0] and tight[1] == ""))
+        hook.HOOK_TEXT_CAP = real_cap
+        whole = hook.memory_landing_note(MEMORY, "memcapwhole1")
+        hook.HOOK_TEXT_CAP = len(whole) - 1
+        cut = hook.memory_landing_note(MEMORY, "memcapcut2")
+        cases.append(("a memory landing reference past the cap becomes its home line, which fits",
+                      whole and cut and hook.MEMORY_LANDING_REL in cut and len(cut) <= hook.HOOK_TEXT_CAP
+                      and cut != whole))
     finally:
         hook.HOOK_TEXT_CAP, hook.skill_in_context = real_cap, real_in_context
         if latch_env is None:

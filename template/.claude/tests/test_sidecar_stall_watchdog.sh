@@ -4,8 +4,7 @@
 #      work event writes `resumed` and the run reaches its own end with rc=0 (never 9);
 #   2. SC_STALL_SEC=0 writes no row and no marker;
 #   3. SIDECAR_TIMEOUT unset leaves the wall-clock kill OFF (SC_TIMEOUT empty); the opt-in still reaches
-#      the launcher's `timeout` guard — the kill itself is proved end-to-end by
-#      test_opencode_run_sidecar.py::test_killed_run_writes_durable_record (SIDECAR_TIMEOUT=2, rc 124).
+#      the launcher's `timeout` guard.
 #   4. `-R` without `-P` defaults the progress stream to <record>.stream so the watchdog runs; an
 #      explicit `-P` is kept and neither flag keeps the unwatched run;
 #   5. a stream-silent child burning CPU is alive: no marker, rc 0;

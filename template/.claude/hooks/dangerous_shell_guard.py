@@ -40,8 +40,9 @@ Blocks, each judged on the resolved target and never on the command's wording:
 - Peer losses at commit: a private index over a moved stage base (`stage_record_loss`), an index whose blobs
   revert a peer's newer commit (`stale_loss`), an amend of a HEAD this session did not make (`amend_loss`), an
   index the floor cannot read (#16), a publish whose repository cannot be proved (`UNPROVED_TARGET`), and a
-  commit an index write precedes in the same command where git's commit-msg hook cannot re-check it with every
-  check the chain ran (`SAME_COMMAND_WRITE`, `_unhooked_publish`).
+  commit a git write precedes in the same command and repository where git's commit-msg hook cannot re-check it
+  with every check the chain ran (`SAME_COMMAND_WRITE`, `_unhooked_publish`). That is the floor's one same-call
+  rule: a push and a non-git program are outside it.
 
 Every command is read through `_shell_lex` (a quoted span is one word, a heredoc body is data unless a shell reads it,
 each body a launcher or substitution runs is judged too); `git` parsing goes through `_git_commit.py`.
@@ -78,16 +79,15 @@ import _git_commit  # noqa: E402
 if _git_commit.lex is None:
     raise ImportError("_shell_lex failed to import: %s" % _git_commit.LEXER_ERROR)
 from _shell_walk import (GLOB, bare_uses, expand_literal, literal_values, literal_word,  # noqa: E402
-                         resolve_cd, resolve_path, _git_env_at, _head, _UNPROVABLE, changed_environment,
-                         command_environment, moves_configuration)
+                         resolve_cd, resolve_path, _git_env_at, _UNPROVABLE, moves_configuration)
 from _git_commit import (common_dir, git_invocations, run_git, resolve_index, in_project, parse_commit_args,
-                         _pathspec_file, commit_options, canonical_path)
+                         _pathspec_file, commit_options)
 from _git_options import GIT_OPTIONS, leading  # noqa: E402
 from _commit_scope import (publication, publishes_index, stage_record_base, stage_record_path,  # noqa: E402
-                           writes_index)
+                           writes_git_state, writes_index)
 from _git_commit import bypass_declared, ref_names_created, ref_resolves, refs_created, unexpanded_hint  # noqa: E402
 from _checkout_root import in_checkout, nearest_checkout, worktree_chain  # noqa: E402
-from _shell_writes import _PROGRAMS, _RECURSIVE, git_config_form  # noqa: E402
+from _shell_writes import _PROGRAMS, _RECURSIVE  # noqa: E402
 import _git_run  # noqa: E402
 from _transcript_calls import Call, Result, session_events  # noqa: E402
 
@@ -1059,501 +1059,30 @@ UNPROVED_TARGET = {
     "wrapper": ("the call runs behind env, sudo, xargs, a trap, watch or a shell body, which own its directory and "
                 "environment.", " Drop the wrapper and run `git -C <absolute path> %(sub)s ...` directly."),
 }
-# Every commit check reads the index before the command runs, so a write earlier in the same command
-# lands after they judged the commit.
-SAME_COMMAND_WRITE = ("BLOCKED commit (CLAUDE.core.md §Shell Discipline: an index write runs in its own Bash call) — `%s` "
-                      "runs earlier in this command, and every commit guard reads the index before the command "
-                      "runs, so they would judge this commit without that write; git's commit-msg hook cannot "
-                      "re-check it here (%s). Run the `%s` in its own Bash call, then commit.")
-# A file a commit guard reads when the hook runs, written earlier in the same call: the guard judged content git
-# will not read, so nothing can name the paths this commit publishes (R1).
-SAME_CALL_FILE_WRITE = ("BLOCKED harness `git commit` (CLAUDE.core.md §Shell Discipline: a prep step runs in its own "
-                        "Bash call before the guard-gated call) — `--pathspec-from-file=%s` is written earlier in "
-                        "this command, and every commit guard reads that file when the hook runs, so it judged "
-                        "content git will never see. Write the pathspec file in its own Bash call, then commit.")
-
-
-def _same_call_spec_write(call):
-    """The deny for a commit whose `--pathspec-from-file` file a command that may run before it in the same call may
-    write, or None. A write the walk cannot place counts as possibly that file (R1). The file is read from the git
-    target directory, which the call's one reading compares against."""
-    spec = _pathspec_file(call.rest)
-    if not spec or spec == _UNPROVABLE or call.cwd is None or call.report is None:
-        return None
-    if not call.report.writes(call, [resolve_path(call.cwd, spec)]):
-        return None
-    return SAME_CALL_FILE_WRITE % spec
-
-
-# --- R1's class: inputs the command consumes, changed earlier in the same call -------------------------------------
-# Each guard reads these when the hook runs and the command reads them after it, so a command of the same call that
-# may run before it and changes one makes the guard judge a state the command never acts on. Every check asks the
-# call's one reading (`_git_commit.CallReport`), and none skips on the command's text. The commit-msg entry re-runs
-# the commit checks against the index git writes, so an index or ref write before a hooked commit keeps D-IW's allow;
-# the entry itself is what that re-check runs, so a same-call write to it can never be re-checked.
-SAME_CALL_INDEX_WRITE = (
-    "BLOCKED commit (CLAUDE.core.md §Shell Discipline: an index write runs in its own Bash call) — %s runs earlier "
-    "in this command, and every commit guard reads the index before the command runs, so they would judge this "
-    "commit without that change; git's commit-msg hook cannot re-check it here (%s). Run the write in its own Bash "
-    "call, then commit.")
-SAME_CALL_HOOK_WRITE = (
-    "BLOCKED `git commit` (CLAUDE.core.md §Shell Discipline: an index or ref write runs in its own Bash call) — %s "
-    "runs earlier in this command and may change `%s`, the commit-time entry git runs, which is what re-runs every "
-    "commit judge against the index the commit publishes. Run that command in its own Bash call, then commit.")
-SAME_CALL_REF_WRITE = (
-    "BLOCKED `%s` (CLAUDE.core.md §Shell Discipline: index and ref writes run in their own Bash call) — `%s` runs "
-    "earlier in this command and may write `%s`, a ref this %s reads before the command runs, so it would judge a "
-    "different commit than the one git acts on. Run the ref write in its own Bash call, then %s.")
-_INDEX_TOOL = "index_commit.py"
-
-
-def _shown(target, path):
-    """`path` for a deny: its place in the repository, else the absolute path."""
-    try:
-        rel = os.path.relpath(path, target)
-    except ValueError:  # another drive: no relative form
-        return path
-    return path if rel.startswith("..") else rel.replace("\\", "/")
-
-
-def _default_index(cwd, git_env):
-    """The index a commit publishes when no GIT_INDEX_FILE names one: git's own path for it, or None."""
-    out = run_git(["rev-parse", "--git-path", "index"], cwd, git_env)
-    return resolve_path(cwd, out.strip()) if out and out.strip() else None
-
-
-def _flag_value(words, readings, start, flag):
-    """The reading of the operand a `--flag <value>` or `--flag=<value>` after `start` names, or None."""
-    for index in range(start, len(words)):
-        token = words[index].value
-        if token == flag and index + 1 < len(words):
-            return readings[index + 1]
-        if token.startswith(flag + "="):
-            reading = readings[index]
-            return reading[len(flag) + 1:] if reading and reading.startswith(flag + "=") else None
-    return None
-
-
-def _index_program_write(call, index):
-    """Why a command that may run before `call` may write `index` though no path it names is the index: the staging
-    tool building that index, or a non-git program run with a GIT_INDEX_FILE that may name it (one naming it, a value
-    the shell does not hold, or a relative value where the shell's directory is unknown). None when none does."""
-    stem = os.path.basename(index)
-    for act, own in call.report.before(call):
-        if own:
-            continue
-        state, words = act.state, list(act.segment.words)
-        at = _head(words)
-        if at >= len(words):
-            continue
-        readings = [literal_word(word, state) for word in words]
-        head = readings[at]
-        tool = next((k for k, reading in enumerate(readings)
-                     if reading is not None and os.path.basename(reading.replace("\\", "/")) == _INDEX_TOOL), None)
-        # The tool is the program itself or the interpreter's script operand, never another program's argument.
-        if tool not in (at, at + 1) or (tool == at + 1 and os.path.basename(
-                str(head or "").replace("\\", "/")).lower() not in ("python", "python3", "py")):
-            tool = None
-        if tool is not None and tool + 1 < len(words) and readings[tool + 1] in ("stage", "resync"):
-            sub = readings[tool + 1]
-            name = _flag_value(words, readings, tool + 1, "--name")
-            if (sub == "resync" and stem == "index") or (sub == "stage" and name and stem == "index-" + name):
-                return "`%s %s`" % (words[tool].value, sub)
-        if head is None or os.path.basename(str(head).replace("\\", "/")).lower() == "git":
-            continue  # an unread program word is the report's unread write; git's own writes are `_index_git_write`'s
-        named = command_environment(state, words, at).get("GIT_INDEX_FILE")
-        if not named:
-            continue
-        here = state.get("PWD")
-        if named == _UNPROVABLE or (here is None and not os.path.isabs(named)) \
-                or canonical_path(resolve_path(here or "", named)) == canonical_path(index):
-            return "`%s` (run with GIT_INDEX_FILE=%s)" % (head, named)
-    return None
-
-
-def _index_identity(git):
-    """The index location the git invocation `git` reads and writes (`canonical_path`): its GIT_INDEX_FILE, else git's
-    own path for its repository. None when that is not provable (an unknown directory, a value the shell does not
-    hold, a repository git cannot name when the hook runs)."""
-    if git.cwd is None:
-        return None
-    named = (git.git_env or {}).get("GIT_INDEX_FILE")
-    if named == _UNPROVABLE or (named and ("$" in named or "`" in named)):
-        return None
-    return canonical_path(resolve_path(git.cwd, named) if named else _default_index(git.cwd, git.git_env))
-
-
-def _index_git_write(call, reader):
-    """The git command that may run before `call` in the same call and write the index `reader()` names, as the deny
-    names it, or None: a git index writer (`writes_index`) whose own index is that one or cannot be proved. The
-    reader's index is read only once a writer exists; None (it cannot be named) is no proof the writer's differs,
-    so every writer counts."""
-    wanted, read = None, False
-    for act, own in call.report.before(call):
-        git = act.call
-        if own or git is None or not writes_index([git.sub] + list(git.rest)):
-            continue
-        if not read:
-            wanted, read = canonical_path(reader()), True
-        theirs = _index_identity(git)
-        if wanted is None or theirs is None or theirs == wanted:
-            return "git " + git.sub
-    return None
-
-
-def _commit_index(target, git_env):
-    """(the index a commit in `target` with `git_env` publishes, True when GIT_INDEX_FILE names it), or None when the
-    guard cannot read which (`resolve_index` denies that commit on its own)."""
-    resolved, problem = resolve_index(git_env, target)
-    if problem:
-        return None
-    index = (resolved or {}).get("GIT_INDEX_FILE")
-    if index:
-        return index, True
-    index = _default_index(target, resolved)
-    return (index, False) if index else None
-
-
-def _same_call_git_index_write(call, sub, target, git_env):
-    """The deny for a publication whose index a git index writer that may run before it in the same call writes, or
-    None. The writer's index is compared with the one the publication reads, so a writer of another index or
-    repository is no change, and one whose index cannot be proved counts. The deny follows `_unhooked_publish`
-    (D-IW)."""
-    if call.cwd is None or call.report is None:
-        return None
-    writer = _index_git_write(call, lambda: (_commit_index(target, git_env) or (None,))[0])
-    if writer is None:
-        return None
-    unhooked = _unhooked_publish([sub] + list(call.rest), target, git_env, call)
-    return SAME_COMMAND_WRITE % (writer, unhooked, writer) if unhooked else None
-
-
-def _unnamed_writer(call, worktree=False):
-    """A deny's cause for a command that may run before `call` and write paths its words do not name (code the walk
-    does not read, a program it does not model, and with `worktree` a git work-tree writer), or None."""
-    for act, own in call.report.before(call):
-        if not own and (act.unread or worktree and any(row.bound == "worktree" for row in act.rows())):
-            return "`%s`, whose writes the guard does not name," % act.shown
-    return None
-
-
-def _same_call_index_write(call, sub, target, git_env):
-    """The deny for a commit whose index, or the stage record beside it, a command that may run before it in the same
-    call may change through a path, or None: a write to its path, or a program run against it (a git writer is
-    `_same_call_git_index_write`'s). The commit-msg entry re-runs the commit checks against the index git writes, so
-    the deny follows `_unhooked_publish` (D-IW). Its one shortcut is the reading's own fact: no command before it may
-    change a path."""
-    if call.cwd is None or call.report is None or not call.report.changes(call):
-        return None
-    read = _commit_index(target, git_env)
-    if read is None:
-        return None
-    index, explicit = read
-    cause = None
-    if call.report.writes(call, [index]):
-        cause = _unnamed_writer(call) or "a write to the index `%s`" % _shown(target, index)
-    elif explicit and call.report.writes(call, [str(index) + ".paths.json"]):
-        cause = "a change to the stage record `%s`" % _shown(target, str(index) + ".paths.json")
-    if cause is None:
-        cause = _index_program_write(call, index)
-    if cause is None:
-        return None
-    unhooked = _unhooked_publish([sub] + list(call.rest), target, git_env, call)
-    return SAME_CALL_INDEX_WRITE % (cause, unhooked) if unhooked else None
-
-
-def _ref_key(name):
-    """The ref a name denotes, so a writer's target and the ref a guard read compare as one: `refs/heads/x`,
-    `heads/x` and `x` read as `heads/x`, `refs/tags/x` and `tags/x` as `tags/x`, HEAD as HEAD. None for a word the
-    shell does not hold or a wildcard."""
-    if not name or name == _UNPROVABLE or any(mark in str(name) for mark in "$`*?"):
-        return None
-    name = str(name).strip()
-    if name == "HEAD":
-        return "HEAD"
-    for prefix, short in (("refs/heads/", "heads/"), ("refs/tags/", "tags/"), ("refs/remotes/", "remotes/"),
-                          ("heads/", "heads/"), ("tags/", "tags/")):
-        if name.startswith(prefix):
-            return short + name[len(prefix):]
-    return name if name.startswith("refs/") else "heads/" + name
-
-
-# `git tag`'s options that put it in list mode (`--sort` and `--format` do not: `git tag --sort=x v1` creates v1), and
-# the ones that create, sign or delete a tag.
-_TAG_LISTERS = frozenset(("l", "n", "contains", "no-contains", "points-at", "merged", "no-merged"))
-_TAG_MAKERS = frozenset(("a", "s", "u", "f", "m", "F", "e", "d", "cleanup", "trailer", "create-reflog"))
-
-
-def _ref_writer(git):
-    """(the ref keys the git invocation `git` writes | None when it may write any, the command as it reads) for one
-    that writes HEAD or a ref, or None. Its words are the ones bash passes (`read_rest`). `reset`/`checkout`/`switch`
-    move HEAD (and the branch `-b`/`-B` names); a rename or an unread operand may write any ref."""
-    sub = git.sub
-    rest = list(git.rest) if git.read_rest is None else [_UNPROVABLE if w is None else w for w in git.read_rest]
-    if sub not in ("update-ref", "symbolic-ref", "branch", "reset", "checkout", "switch", "tag"):
-        return None
-    if sub == "tag":
-        parsed = _git_opts("tag", rest)
-        if not parsed.flags & _TAG_MAKERS and parsed.flags & (_TAG_LISTERS | {"v"}):
-            return None  # list mode or a verify reads; git refuses a filter beside a creating or deleting option
-        names = parsed.operands if "d" in parsed.flags else parsed.operands[:1]
-        if not names:
-            return None
-        keys = {_ref_key("refs/tags/" + name) if name != _UNPROVABLE else None for name in names}
-        return (None if None in keys else keys), "git tag %s" % " ".join(names)
-    parsed = _git_opts(sub, rest)
-    if sub in ("update-ref", "symbolic-ref"):
-        if "stdin" in parsed.flags and sub == "update-ref":
-            return None, "git update-ref --stdin"
-        ref = parsed.operands[0] if parsed.operands else None
-        if not ref:
-            return None
-        key = _ref_key(ref)
-        return ({key} if key else None), "git %s %s" % (sub, ref)
-    if sub == "branch":
-        if parsed.flags & {"f", "force"}:
-            name = parsed.operands[0] if parsed.operands else None
-            key = _ref_key(name) if name else None
-            return ({key} if key else None), "git branch -f %s" % (name or "")
-        return None  # create, delete and rename write a name the guard did not read
-    if sub == "reset":
-        if not parsed.operands:
-            return None  # no commit operand: the index is reset to HEAD and no ref moves
-        return {"HEAD"}, "git reset %s" % parsed.operands[0]
-    # `-b`/`-c` (`--create`) makes a branch at HEAD, so HEAD's commit stays; `-B`/`-C` (`--force-create`) moves that
-    # branch, and a start operand (`checkout -b <new> <start>`) moves HEAD too.
-    keys = set()
-    made = False
-    for key, moves in (("b", False), ("c", False), ("create", False), ("B", True), ("C", True),
-                       ("force-create", True)):
-        for name in filter(None, parsed.values.get(key, ())):
-            made = True
-            if (ref := _ref_key(name)):
-                keys.add(ref)
-            if moves or parsed.operands:
-                keys.add("HEAD")
-    if not made:
-        if "--" in rest:
-            return None  # a pathspec checkout restores files; HEAD stays where it is
-        keys.add("HEAD")  # a branch name, a commit or a path moves HEAD to a different commit
-    return keys, "git %s" % sub
-
-
-def _commit_refs(target, git_env):
-    """The refs a commit reads before it runs: HEAD and the branch HEAD names."""
-    refs = {"HEAD"}
-    branch = run_git(["symbolic-ref", "-q", "--short", "HEAD"], target, git_env)
-    if branch and branch.strip():
-        refs.add("heads/" + branch.strip())
-    return refs
-
-
-def _record_reads(record):
-    """The ref keys one resolved push record (`PushRef`) reads when the hook runs: the local refs it reads its commit
-    from, and the upstream `remotes/<remote>/<target>` its outgoing range is read against."""
-    return set(record.refs) | {"remotes/%s/%s" % (record.remote, record.target)}
-
-
-def _push_reads(planned):
-    """The ref keys a push reads, from its resolved plan (`_planned_push`): each record's (`_record_reads`), plus its
-    wide keys (`*` when it names every ref, `tags/` for `--tags`). `*` for a push the resolution cannot read; empty
-    for a push that sends nothing."""
-    plan, error = planned
-    if error is not None:
-        return {"*"}  # a push the resolution cannot read may publish any ref
-    if plan is None:
-        return set()
-    records, wide = plan
-    refs = set(wide)
-    for record in records:
-        refs |= _record_reads(record)
-    return refs
-
-
-def _key_overlap(one, other):
-    """True when two ref keys may name a common ref: either is any (`*`), they are equal, or one is a namespace bound
-    (a key ending in `/`, such as `tags/` or `remotes/`) the other lies under. Symmetric."""
-    return (one == "*" or other == "*" or one == other or (one.endswith("/") and other.startswith(one))
-            or (other.endswith("/") and one.startswith(other)))
-
-
-def _ref_overlap(written, read):
-    """The first key of `written` (None: any ref) that may name a ref in `read`, for a deny to show, else None. The
-    one overlap operation every ref check reads, whichever side holds a namespace bound."""
-    for key in sorted(read if written is None else written):
-        if any(_key_overlap(key, other) for other in read):
-            return key
-    return None
-
-
-def _same_repo(here, env, target, git_env):
-    """True or False whether the writer's repository is the commit's or push's; None when either cannot be proved."""
-    if here is None:
-        return None
-    theirs, ours = common_dir(here, env), common_dir(target, git_env)
-    return None if theirs is None or ours is None else theirs == ours
-
-
-# The git subcommands that make a commit and so move HEAD's branch.
-_COMMIT_MAKERS = ("commit", "merge", "rebase", "am", "cherry-pick", "revert")
-
-
-# One ref write a command that may run before a git call makes in its repository: `keys` the ref keys it may write
-# (`_ref_key`'s spelling, or a namespace bound ending in `/`), None for any ref; `writer` the command as it reads;
-# `kind` "ref" (a ref writer, a fetch's local ref writes), "unread" (code the walk does not read), "commit" (a
-# commit-making call: HEAD and its branch) or "fetch" (a fetch's or pull's remote-tracking update, `remotes/`).
-RefEffect = namedtuple("RefEffect", "keys writer kind")
-
-
-def _ref_effects(call, target, git_env):
-    """[`RefEffect`] for each command that may run before `call` in the same call: the one ref-effect set of the
-    invocation, which every ref check reads, each choosing by `kind` at its verdict. A git call in another repository
-    moves none of `target`'s refs."""
-    found = []
-    for act, own in call.report.before(call):
-        if own:
-            continue
-        git = act.call
-        if git is None:
-            if act.unread:
-                found.append(RefEffect(None, act.shown, "unread"))
-            continue
-        if _same_repo(git.cwd, git.git_env or {}, target, git_env) is False:
-            continue
-        shown = "git " + git.sub
-        if git.sub in ("fetch", "pull"):
-            written = _fetch_writes(git, target, git_env)
-            found.append(RefEffect(None if written is None else frozenset(written), shown, "ref"))
-            found.append(RefEffect(frozenset({"remotes/"}), shown, "fetch"))
-        if git.sub in _COMMIT_MAKERS or git.sub == "pull":
-            found.append(RefEffect(frozenset(_commit_refs(git.cwd or target, git.git_env or git_env)), shown, "commit"))
-        elif git.sub != "fetch":
-            written = _ref_writer(git)
-            if written is not None:
-                found.append(RefEffect(None if written[0] is None else frozenset(written[0]), written[1], "ref"))
-    return found
-
-
-def _fetch_writes(git, target, git_env):
-    """The local ref keys a `git fetch`, or a pull's fetch, writes outside the remote-tracking refs: FETCH_HEAD, each
-    destination its refspecs name (the command line's, and the configured `remote.<r>.fetch` and `--refmap` ones git
-    updates opportunistically), and the bound `tags/` for `--tags`, `--prune-tags` or a tag wildcard. Its
-    remote-tracking writes are the invocation's "fetch" effect (`_ref_effects`). None when it may write any: an unread
-    word, refspecs read from stdin, or a wildcard destination outside refs/tags/ and refs/remotes/."""
-    rest = [_UNPROVABLE if word is None else word for word in _read_rest(git)]
-    parsed = _git_opts(git.sub, rest)
-    if "stdin" in parsed.flags:
-        return None
-    keys = {"FETCH_HEAD"} | ({"tags/"} if parsed.flags & {"t", "tags", "prune-tags"} else set())
-    operands = list(parsed.operands)
-    specs = [] if parsed.flags & {"all", "multiple"} else operands[1:]
-    if _UNPROVABLE in operands:
-        return None  # an unread remote or refspec
-    configured = run_git(["config", "--get-regexp", r"^remote\..*\.fetch$"], git.cwd or target,
-                         git.git_env if git.cwd else git_env) or ""
-    specs += [line.split(" ", 1)[1] for line in configured.splitlines() if " " in line]
-    specs += parsed.values.get("refmap", [])
-    words = iter(specs)
-    for spec in words:
-        if spec == "tag":
-            spec = "refs/tags/%s:refs/tags/%s" % ((next(words, "*"),) * 2)
-        spec = spec.lstrip("+")
-        if spec.startswith("^") or ":" not in spec:
-            continue  # a negative refspec, or one that stores only FETCH_HEAD
-        dst = spec.split(":", 1)[1]
-        if not dst or dst.startswith("refs/remotes/"):
-            continue
-        if "*" in dst:
-            if not dst.startswith("refs/tags/"):
-                return None
-            keys.add("tags/")
-            continue
-        key = _ref_key(dst)
-        if key is None:
-            return None
-        keys.add(key)
-    return keys
-
-
-def _same_call_ref_write(call, sub, rest, target, git_env, planned=None, effects=None):
-    """The deny for a commit or push whose refs a command that may run before it in the same call writes, or None.
-    It reads the invocation's ref effects (`effects`, `_ref_effects`) of kind "ref" or "unread": a commit-making call
-    and a fetch's remote-tracking update move refs as git's own commit and fetch do, and only the close reader
-    (`_same_call_refs_moved`) counts them. A push's refs are its resolved plan's (`planned`, `_planned_push`,
-    `_push_reads`). A commit's deny follows `_unhooked_publish` (D-IW, and it reports every amend); a push has no
-    commit-time re-check."""
-    if call.cwd is None or call.report is None:
-        return None
-    effects = _ref_effects(call, target, git_env) if effects is None else effects
-    moves = [effect for effect in effects if effect.kind in ("ref", "unread")]
-    if not moves:
-        return None
-    commit_side = publishes_index(sub, rest)
-    acted = _commit_refs(target, git_env) if commit_side else _push_reads(
-        planned if planned is not None else _planned_push(rest, target, git_env))
-    if not acted:
-        return None
-    for written, writer, _kind in moves:
-        key = _ref_overlap(written, acted)
-        if key is None:
-            continue
-        if commit_side and not _unhooked_publish([sub] + list(rest), target, git_env, call):
-            return None  # the commit-msg entry re-runs the commit checks against the index git writes (D-IW)
-        shown = "HEAD" if key == "HEAD" else ("every ref" if key == "*" else "refs/" + key)
-        return SAME_CALL_REF_WRITE % (sub, writer, shown, "commit" if commit_side else "push",
-                                      "commit" if commit_side else "push")
-    return None
-
-
-_FULL_SHA = re.compile(r"[0-9a-f]{40}")
-_OBJECT_NAME = re.compile(r"[0-9a-f]{4,64}")  # a full or abbreviated object name, SHA-1 or SHA-256
-
-
-def _same_call_refs_moved(call, target, git_env, effects=None):
-    """The ref keys every ref effect of the invocation (`effects`, `_ref_effects`) may move, in `_ref_key`'s spelling
-    or as a namespace bound, `*` for one that may move any ref. A stored green close proved the refs when the hook
-    ran; a reader of that close reads the proved commit as unproved where one of these keys overlaps (`_ref_overlap`)
-    a ref the push reads (`_record_reads`)."""
-    if call.cwd is None or call.report is None:
-        return frozenset()
-    moved = set()
-    for keys, _writer, _kind in (_ref_effects(call, target, git_env) if effects is None else effects):
-        moved |= {"*"} if keys is None else keys
-    return frozenset(moved)
-
-
-# The refs git tries, in order, for a short name on the source side of a push (`git help revisions`): a source name
-# resolves through the first that exists, so its dependency is every one that exists.
-_SOURCE_RULES = ("%s", "refs/%s", "refs/tags/%s", "refs/heads/%s", "refs/remotes/%s", "refs/remotes/%s/HEAD")
+# The floor's one same-call rule: a commit git's commit-msg hook will not re-check runs with no other git write before
+# it in the same call and repository. Every commit check reads the index and HEAD before the command runs, so a git
+# write earlier in the same command lands after they judged the commit; the hook re-checks only a plain `git commit`
+# in a repository that runs this harness's commit-time entry (`_unhooked_publish`). A non-git program is not the
+# rule's: the floor stops an agent's honest mistake, and an honest tool does not rewrite `.git` behind its own commit
+# (`work/overhaul/s9-d1-floor-design.md` §1).
+SAME_COMMAND_WRITE = ("BLOCKED commit (CLAUDE.core.md §Shell Discipline: a git write before a commit the hook does not "
+                      "re-check runs in its own Bash call) — %s runs earlier in this command, and every commit "
+                      "guard reads the index and HEAD before the command runs, so they would judge this commit "
+                      "without that write; git's commit-msg hook cannot re-check it here (%s). Run %s in its "
+                      "own Bash call, then commit.")
+# A push that follows a git write in the same call: the stored close proved the state the hook read, not the one git pushes.
+SAME_COMMAND_WRITE_PUSH = ("BLOCKED harness push (rules/harness_tooling.md) — %s runs earlier in this command, and the "
+                           "guard judges the repository before the command runs, so the close it read is not the "
+                           "state git pushes. Run %s in its own Bash call, then push.")
 
 
 def _resolve_source(source, root, git_env):
-    """(the commit git pushes for `source`, the local ref keys it reads that commit from) as git resolves them in
-    `root` when the hook runs. The commit is None where git cannot resolve it. The keys are HEAD and its branch for
-    `HEAD`, every ref a name may resolve to by git's rules, none for a full sha (it sends that commit whatever any ref
-    says), and `*` (any ref) for a word the shell does not hold, a revision expression the guard does not trace and a
-    source no ref and no object answers."""
+    """The commit git pushes for the push source `source`, as git resolves it in `root` when the hook runs, or None
+    where git cannot resolve it: a word the shell does not hold, a wildcard, a name no ref or object answers."""
     if source == _UNPROVABLE or any(mark in source for mark in "$`*?"):
-        return None, frozenset({"*"})
+        return None
     rev = run_git(["rev-parse", "--verify", "--quiet", source + "^{commit}"], root, git_env)
-    commit = rev.strip() if rev and rev.strip() else None
-    if _FULL_SHA.fullmatch(source):
-        return commit, frozenset()
-    if source in ("HEAD", "@"):
-        return commit, frozenset(_commit_refs(root, git_env))
-    base = re.split(r"[~^]", source, maxsplit=1)[0]
-    if not base or any(mark in base for mark in "@{}:"):
-        return commit, frozenset({"*"})
-    candidates = [rule % base for rule in _SOURCE_RULES if (rule % base).startswith("refs/")]
-    listed = run_git(["for-each-ref", "--format=%(refname)"] + candidates, root, git_env) or ""
-    found = {line.strip() for line in listed.splitlines()} & set(candidates)
-    keys = {_ref_key(name) for name in found}
-    if commit is not None and not keys and _OBJECT_NAME.fullmatch(base):
-        named = run_git(["rev-parse", "--verify", "--quiet", base], root, git_env)
-        if named and named.strip().startswith(base):
-            return commit, frozenset()  # an object name, which no ref move changes
-    # Any other name no `refs/` entry answers (FETCH_HEAD, ORIG_HEAD, MERGE_HEAD) is a file a command may rewrite.
-    return commit, frozenset(keys) if keys and None not in keys else frozenset({"*"})
+    return rev.strip() if rev and rev.strip() else None
 
 
 def _harness_hooks(cwd, git_env):
@@ -1565,26 +1094,6 @@ def _harness_hooks(cwd, git_env):
         return None
     configured = run_git(["config", "--get", "core.hooksPath"], cwd, git_env)
     return bool(configured) and configured.strip().replace("\\", "/").rstrip("/") == ".claude/githooks"
-
-
-def _same_call_hook_write(call, rest, target, git_env):
-    """The deny for a commit whose commit-time entry a command that may run before it in the same call writes, or
-    None: git runs that entry when it writes the commit and it is what re-runs every commit judge there, so the guard
-    read a hook the commit will not run. A commit that skips the hook, or one git runs with a hooks path that is not
-    this harness's, runs no such entry."""
-    if _skips_hooks(rest) or call.cwd is None or call.report is None or not call.report.changes(call):
-        return None
-    top = run_git(["rev-parse", "--show-toplevel"], target, git_env)
-    if not top or not top.strip():
-        return None
-    root = resolve_path(target, top.strip())
-    rel = next((rel for rel in _COMMIT_TIME_FILES
-                if call.report.writes(call, [os.path.join(root, ".claude", *rel.split("/"))])), None)
-    if rel is None:
-        return None
-    if _harness_hooks(target, git_env) is False and not _hook_config_change(call, target, git_env):
-        return None  # git runs another hooks path, and nothing earlier in the call may change that
-    return SAME_CALL_HOOK_WRITE % (_unnamed_writer(call, worktree=True) or "a write to `%s`" % rel, rel)
 
 
 # The options of each git subcommand a discard case reads, as git's parse-options reads them (`_shell_lex.options`:
@@ -2493,12 +2002,12 @@ def _skips_hooks(rest):
     return "n" in commit_options(rest).flags
 
 
-def _unhooked_publish(args, cwd, git_env, call=None):
+def _unhooked_publish(args, cwd, git_env):
     """Why git's commit-msg hook cannot re-check what this publication commits with every check the chain ran, or
-    None when it can (D-IW, owner 2026-11-23: an index write may precede a commit only where the hook re-checks).
+    None when it can (D-IW: a git write may precede a commit only where the hook re-checks).
     The hook re-runs them (`pre_bash_dispatch.commit_time`) only for a plain `git commit` it runs in a repository
-    whose commit-time entry is this harness's own, by the configuration git reads when the commit runs: with `call`,
-    a change to it earlier in the same call withholds the waiver (`_hook_config_change`)."""
+    whose commit-time entry is this harness's own, by the configuration git reads (`git_env` included) when the hook
+    runs."""
     if args[0] != "commit":
         return "git runs the commit-msg hook for `git commit`, not for `git %s`" % args[0]
     if _skips_hooks(args[1:]):
@@ -2511,112 +2020,12 @@ def _unhooked_publish(args, cwd, git_env, call=None):
     if hooks is None:
         return ("git reads a configuration the guard does not hold (a GIT_CONFIG_* value, HOME or XDG_CONFIG_HOME the "
                 "shell does not hold)")
-    changed = _hook_config_change(call, cwd, git_env) if call is not None else None
-    if changed:
-        return changed + ", so the hooks path git runs is not the one the guard read"
     top = run_git(["rev-parse", "--show-toplevel"], cwd, git_env)
     if not hooks or not top:
         return "the hooks path git runs is not .claude/githooks"
     if not _same_commit_time_entry(Path(top.strip()) / ".claude"):
         return ("the repository's commit-time entry is not this checkout's: its githooks/commit-msg, "
                 "hooks/pre_bash_dispatch.py or commit judges differ, as in an older lane")
-    return None
-
-
-# --- The configuration git reads for the hooks path, changed earlier in the same call (round 3 F3) -----------------
-# The hook-recheck waiver rests on git running this harness's commit-time entry, which `_harness_hooks` reads from
-# the configuration when the hook runs. A command that may run before the commit and change that configuration makes
-# the read stale: a config write on this repository or a scope it reads, a write to a file git reads it from, an
-# environment change that moves those files, or code the walk does not read.
-_HOOK_CONFIG_SECTIONS = ("core", "include", "includeif")
-
-
-def _hook_key(name, section_only=False):
-    """True when the config key (or section) `name` may decide the hooks path git runs: `core.hooksPath` and every
-    include, by git's case rule for section and key names. An unread name may be any."""
-    if name is None or name == _UNPROVABLE:
-        return True
-    section, _, rest = name.partition(".")
-    section = section.lower()
-    if section_only or section in ("include", "includeif"):
-        return section in _HOOK_CONFIG_SECTIONS
-    return section == "core" and rest.rpartition(".")[2].lower() == "hookspath"
-
-
-def _config_files(target, git_env):
-    """The normalized files git reads configuration from for a command in `target` with `git_env`: the repository's
-    and the worktree's, the global ones, and every file `--show-origin` names (includes and the system file)."""
-    env = dict(os.environ, **{k: v for k, v in (git_env or {}).items() if v is not None})
-    files = []
-    for name in ("config", "config.worktree"):
-        out = run_git(["rev-parse", "--git-path", name], target, git_env)
-        if out and out.strip():
-            files.append(resolve_path(target, out.strip()))
-    if env.get("GIT_CONFIG_GLOBAL"):
-        files.append(env["GIT_CONFIG_GLOBAL"])
-    elif env.get("HOME"):
-        files.append(os.path.join(env["HOME"], ".gitconfig"))
-    xdg = env.get("XDG_CONFIG_HOME") or (os.path.join(env["HOME"], ".config") if env.get("HOME") else None)
-    if xdg:
-        files.append(os.path.join(xdg, "git", "config"))
-    listed = run_git(["config", "--list", "--show-origin", "--includes"], target, git_env) or ""
-    for line in listed.splitlines():
-        origin = line.split("\t", 1)[0]
-        if origin.startswith("file:"):
-            files.append(resolve_path(target, origin[len("file:"):]))
-    return [os.path.normcase(os.path.abspath(path)) for path in files]
-
-
-def _config_write(git, target, git_env, files):
-    """True when the git invocation `git` may change a setting that decides the hooks path git runs for `target`:
-    a `git config` write of such a key on that repository, on a scope every repository reads, or to a file in
-    `files`. The words fix the key, the scope and the mode where they hold them; an unread word may be any."""
-    if git.sub != "config":
-        return False
-    rest = [_UNPROVABLE if word is None else word for word in _read_rest(git)]
-    sub, writes, operands, flags, scope_file = git_config_form(rest, _UNPROVABLE)
-    if not writes:
-        return False
-    if scope_file is not None:
-        if scope_file != _UNPROVABLE and git.cwd is not None and os.path.normcase(
-                os.path.abspath(resolve_path(git.cwd, scope_file))) not in files:
-            return False
-    elif not flags & {"global", "system"} and _same_repo(git.cwd, git.git_env or {}, target, git_env) is False:
-        return False
-    if sub in ("edit",) or flags & {"e", "edit"}:
-        return True
-    if sub == "rename-section" or "rename-section" in flags:
-        # A rename moves the old section's keys into the new one: either name may be one git reads for the hooks
-        # path (renaming into `include` or `includeIf.*` creates an include git reads).
-        names = operands[:2] if len(operands) >= 2 else [None]
-        return any(_hook_key(name, section_only=True) for name in names)
-    sections = sub == "remove-section" or "remove-section" in flags
-    return _hook_key(operands[0] if operands else None, section_only=sections)
-
-
-def _hook_config_change(call, target, git_env):
-    """What may change, before `call` in the same call, the configuration git reads for `target`'s hooks path, as a
-    deny names it, or None: an earlier config write, a write to a file git reads it from (code the walk does not
-    read included), or an environment value that moves those files. The environment is the one git runs with
-    (`git_env`, the invocation's one environment, whose shell part is `call.config_env`): an inline prefix counts, a
-    name the shell never exports does not."""
-    if call.report is None:
-        return None
-    files, env = None, git_env
-    for act, own in call.report.before(call):
-        if own or act.call is None or act.call.sub != "config":
-            continue
-        if files is None:
-            files = _config_files(target, env)
-        if _config_write(act.call, target, git_env, files):
-            return "`git config` runs earlier in this command"
-    if call.report.changes(call) and call.report.writes(
-            call, files if files is not None else _config_files(target, env)):
-        return "an earlier command of this call may write a file git reads its configuration from"
-    shell = call.config_env  # git's own `-c` is read by the hooks-path query itself
-    if shell is None or any(moves_configuration(name) for name in changed_environment(shell, call.assignments)):
-        return ("this call changes the environment git finds its configuration by (a GIT_CONFIG_* value, HOME or "
-                "XDG_CONFIG_HOME)")
     return None
 
 
@@ -2777,19 +2186,16 @@ def scope_verdict(sub, rest, cwd, git_env=None, inline_env=None, refs_pending=()
 
 # --- The harness push close (v1 `git_guardrails.harness_push_verdict`, a floor guard) -----------------------------
 # One refspec git pushes, resolved once: the remote, the source as the command spells it (diagnostics only), the
-# destination branch, the commit git sends (None where git cannot resolve the source) and the local ref keys that
-# commit is read from (`_resolve_source`). The upstream the close reads is `refs/remotes/<remote>/<target>`.
-PushRef = namedtuple("PushRef", "remote source target commit refs", defaults=(None, frozenset({"*"})))
+# destination branch and the commit git sends (`_resolve_source`; None where git cannot resolve the source). The
+# upstream the close reads is `refs/remotes/<remote>/<target>`.
+PushRef = namedtuple("PushRef", "remote source target commit", defaults=(None,))
 
 
 def _push_plan(rest, root, git_env, push_range):
-    """(records, wide) for `git push <rest>`: one `PushRef` per refspec git pushes, resolved as git resolves them
-    (`--repo`, the first operand, the configured `remote.<r>.push`, then `push.default`) down to the commit it sends
-    and the local refs it reads that commit from, and `wide` holding `*` when the push names every ref (`--all`,
-    `--mirror`, a matching `:`) and the bound `tags/` for `--tags`. None for a push that runs no transfer (a dry run,
-    a delete),
-    and `([], wide)` for one `push.default=nothing` leaves with no refspec. The one push parse: the outgoing range,
-    the close it is read against, the same-call ref check and the acted-ref reader all read these records."""
+    """[`PushRef`] for `git push <rest>`: one per refspec git pushes, resolved as git resolves them (`--repo`, the
+    first operand, the configured `remote.<r>.push`, then `push.default`) down to the commit it sends. None for a
+    push that runs no transfer (a dry run, a delete), and `[]` for one `push.default=nothing` leaves with no refspec.
+    The one push parse: the outgoing range and the close it is read against read these records."""
     parsed = _git_opts("push", rest)
     # A long name counts only spelled in full: a prefix read as a dry run or a delete would skip the close.
     if parsed.flags & {"n", "d"} or parsed.exact & {"dry-run", "delete"}:
@@ -2801,7 +2207,7 @@ def _push_plan(rest, root, git_env, push_range):
         return (run_git(["config", "--get", key], root, git_env) or "").strip()
     if remote is None:
         remote = operands.pop(0) if operands else push_range.push_destination(root, git_env)[0]
-    specs, args, wide = [], iter(operands), set()
+    specs, args = [], iter(operands)
     for arg in args:
         if arg == "tag":
             name = next(args, None)
@@ -2811,11 +2217,9 @@ def _push_plan(rest, root, git_env, push_range):
         else:
             specs.append(arg)
     if "--all" in rest or "--mirror" in rest:
-        wide.add("*")
         namespace = "refs" if "--mirror" in rest else "refs/heads"
         specs += (run_git(["for-each-ref", "--format=%(refname)", namespace], root, git_env) or "").splitlines()
     if "--tags" in rest:
-        wide.add("tags/")
         specs += (run_git(["for-each-ref", "--format=%(refname)", "refs/tags"], root, git_env) or "").splitlines()
     if not specs:
         specs = (run_git(["config", "--get-all", "remote." + remote + ".push"], root, git_env) or "").splitlines()
@@ -2824,16 +2228,15 @@ def _push_plan(rest, root, git_env, push_range):
         if mode == "matching":
             specs = [":"]
         elif mode == "nothing":
-            return [], wide
+            return []
         else:
             target = config("branch." + branch + ".merge") if mode in ("simple", "upstream") else ""
             specs = ["HEAD:" + (target or "refs/heads/" + branch)]
     records = []
     for spec in specs:
         if spec.lstrip("+") == ":":
-            wide.add("*")
             heads = (run_git(["for-each-ref", "--format=%(refname)", "refs/heads"], root, git_env) or "").splitlines()
-            records += [PushRef(remote, ref, ref.removeprefix("refs/heads/"), *_resolve_source(ref, root, git_env))
+            records += [PushRef(remote, ref, ref.removeprefix("refs/heads/"), _resolve_source(ref, root, git_env))
                         for ref in heads if run_git(["rev-parse", "--verify", "refs/remotes/" + remote + "/"
                                                      + ref.removeprefix("refs/heads/")], root, git_env)]
             continue
@@ -2843,8 +2246,8 @@ def _push_plan(rest, root, git_env, push_range):
         target = (target or source).removeprefix("refs/heads/")
         if target == "HEAD":
             target = branch
-        records.append(PushRef(remote, source, target, *_resolve_source(source, root, git_env)))
-    return records, wide
+        records.append(PushRef(remote, source, target, _resolve_source(source, root, git_env)))
+    return records
 
 
 def _planned_push(rest, root, git_env):
@@ -2864,7 +2267,7 @@ def _push_ranges(planned, root, git_env, push_range, records=None):
     if error is not None:
         raise error
     ranges = []
-    for record in (plan[0] if plan else ()):
+    for record in plan or ():
         if record.commit is None:
             raise RuntimeError("cannot resolve push source " + record.source)
         ref = "refs/remotes/" + record.remote + "/" + record.target
@@ -2881,16 +2284,16 @@ def _adaptation_str(key):
     return value if isinstance(value, str) else ""
 
 
-def harness_push_verdict(rest, cwd, inline_env=None, git_env=None, moved=None, planned=None):
+def harness_push_verdict(rest, cwd, inline_env=None, git_env=None, moved=False, planned=None):
     """The deny for `git push <rest>`, or None. Where the project declares no `adaptation.json` `main_check`, each
     outgoing harness ref must be the commit a green close proved, with its base and paths; a commit landed after the
     close stays local, and the push names the proven commit. A push to a branch under `land_prefix` passes: the land
     runner integrates it and the close is not its job. Where `main_check` is declared the default branch is proved
     after the push, so no close is required; a push source the guard cannot resolve is still denied.
-    `moved` is `_same_call_refs_moved`: the refs an earlier command of the same call may move. Where one of them is
-    a ref this push reads its commit from or the upstream ref its range reads, the close's facts are the ones the
-    hook read and not the ones git acts on, so the push takes the path it takes with no stored close. `planned` is
-    the push's one resolution (`_planned_push`), resolved here when the caller holds none.
+    `moved` names the git writes that run earlier in the same call and repository, or is empty: the close's facts
+    are then the ones the hook read and not the ones git acts on, so the push is denied by the write, and the close
+    step is named only where no close is stored. That is the only same-call reading of a push (`work/overhaul/s9-d1-floor-design.md` D1-a). `planned` is the push's
+    one resolution (`_planned_push`), resolved here when the caller holds none.
     `approving_gates.py` still approves only a push of a stored green close's commit."""
     if bypass_declared(inline_env, SCOPE_BYPASS):
         return None
@@ -2928,24 +2331,25 @@ def harness_push_verdict(rest, cwd, inline_env=None, git_env=None, moved=None, p
         return next_step % "cannot resolve the outgoing harness range"
     if declared:
         return None
+    moved = moved if isinstance(moved, str) else "a git write" if moved else ""
     harness = [(base, rev, paths, record) for (base, rev, paths), record in zip(outgoing, records)
                if paths and not (land and record.target.removeprefix("refs/heads/").startswith(land))]
     if not harness:
         return None
-    close = push_range.green_close(root)
+    close = None if moved else push_range.green_close(root)
     proven = close.get("head") if close else None
-    moved = frozenset(moved or ())
     for base, rev, paths, record in harness:
         remote, target = record.remote, record.target
-        if moved and _ref_overlap(moved, _record_reads(record)) is not None:
-            close, proven = None, None  # the refs the close proved are not the ones this push acts on
         if proven and rev != proven:
             return ("BLOCKED harness push (rules/harness_tooling.md) — the green close proved %s, not the pushed "
                     "%s; push the proven commit: `git push %s %s:%s`, or check that ref out and run `python3 "
                     ".claude/scripts/harness_tests.py --close` in the background there."
                     % (proven[:12], rev[:12], remote, proven, target))
         if not push_range.close_covers(close, base, rev, paths, root, remote, git_env):
-            return next_step % ("no green close result covers %s, its outgoing base and paths" % rev[:12])
+            if moved and push_range.green_close(root):
+                return SAME_COMMAND_WRITE_PUSH % (moved, moved)
+            return next_step % (("%s runs earlier in this command, and " % moved if moved else "")
+                                + "no green close result covers %s, its outgoing base and paths" % rev[:12])
     return None
 
 
@@ -2993,6 +2397,30 @@ def git_verdict(command, cwd, transcript_path=None, session_id=None, mode=None, 
     project_root = _project_root()
     ref_makers = {}  # repo -> ref names an earlier invocation of this command creates there
     asking = None  # the first `Ask` of a call; a later call's deny outranks it
+    writes = []  # (repository, the call as a deny names it) for each git write so far, in execution order
+
+    def earlier_writes(target, git_env):
+        """Every git write the call runs before this point in `target`'s repository, in execution order and once
+        by name, as a deny names it (`SAME_COMMAND_WRITE`'s rule); [] when none. A repository is its common dir, so
+        a worktree is its main checkout's; one the guard cannot name, on either side, counts as the same."""
+        ours, found = None, []
+        for theirs, shown in writes:
+            if theirs is not None:
+                if ours is None:
+                    ours = common_dir(target, git_env) or ""
+                if ours and theirs != ours:
+                    continue
+            if shown not in found:
+                found.append(shown)
+        return found
+
+    def named(names):
+        return ", ".join("`%s`" % name for name in names)
+
+    def wrote(sub, rest, repository):
+        if writes_git_state(sub, rest):
+            writes.append((repository, "git" if sub == _UNPROVABLE else "git " + sub))
+
     for call in git_invocations(command, cwd):
         args = [call.sub] + call.rest
         target, git_env = call.cwd, call.git_env
@@ -3007,6 +2435,7 @@ def git_verdict(command, cwd, transcript_path=None, session_id=None, mode=None, 
                 message = (_UNPROVED_PREFIX + cause + step) % {"sub": call.sub}
             if message:
                 return message
+            wrote(call.sub, [_UNPROVABLE if word is None else word for word in _read_rest(call)], None)
             continue
 
         # Each argument word as the one word bash passes; one that is not reads as unprovable, never as its text.
@@ -3028,15 +2457,15 @@ def git_verdict(command, cwd, transcript_path=None, session_id=None, mode=None, 
             # A repository this same command's `git init` creates holds only this command's commits: no harness
             # checkout exists yet for the close to prove, and its path is not on disk for the close to read.
             # The push source role comes from the resolved view; an unread source keeps the text it will expand to.
+            # An earlier git write is outside the rule for a push (D1-a); the close alone reads it.
             planned = _planned_push(_source_words(args[1:], call.raw_rest), target, git_env)
-            effects = _ref_effects(call, target, git_env) if call.report is not None else []
             message = harness_push_verdict(_source_words(args[1:], call.raw_rest), target, call.inline_env, git_env,
-                                           _same_call_refs_moved(call, target, git_env, effects), planned)
-            if not message:
-                # A push reads the refs it sends when the hook runs; no commit-time entry re-checks them (R1's class).
-                message = _same_call_ref_write(call, args[0], args[1:], target, git_env, planned, effects)
+                                           named(earlier_writes(target, git_env)), planned)
         if not message and key not in born and key not in initialized and publishes_index(args[0], args[1:]):
-            message = _same_call_git_index_write(call, args[0], target, git_env)
+            writers = named(earlier_writes(target, git_env))
+            unhooked = writers and _unhooked_publish(args, target, git_env)
+            if unhooked:
+                message = SAME_COMMAND_WRITE % (writers, unhooked, writers)
         if (not message and (args[0] in ("commit", "merge", "cherry-pick", "revert")
                              or publishes_index(args[0], args[1:])) and key not in born):
             git_env, problem = resolve_index(git_env, target)
@@ -3044,21 +2473,15 @@ def git_verdict(command, cwd, transcript_path=None, session_id=None, mode=None, 
                 message = "BLOCKED commit (memory gotcha_concurrent_session_hazards #16) — %s." % problem
             elif args[0] == "commit":
                 message = commit_verdict(args[1:], target, git_env, session_id)
-            if not message and args[0] == "commit":
-                message = _same_call_spec_write(call)
             if not message:
                 message = scope_verdict(args[0], args[1:], target, git_env, call.inline_env,
                                         ref_makers.get(key, ()), raw_rest=call.raw_rest)
-            if not message and publishes_index(args[0], args[1:]):
-                message = _same_call_ref_write(call, args[0], args[1:], target, git_env)
-            if not message and publishes_index(args[0], args[1:]):
-                message = _same_call_index_write(call, args[0], target, git_env)
-            if not message and args[0] == "commit":
-                message = _same_call_hook_write(call, args[1:], target, git_env)
         if args[0] in REF_MAKERS:
             ref_makers.setdefault(key, set()).update(refs_created(args[0], args[1:]))
         if message:
             return message
+        # A repository the call creates is no other repository, whatever the guard can read of it yet (A4).
+        wrote(call.sub, read[1:], ("born", key) if key in born else common_dir(target, call.git_env))
     return asking
 
 

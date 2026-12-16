@@ -835,7 +835,10 @@ def claims_rows(args):
         results = [(path.stem, value)]
     rows, errors = [], []
     for label, value in results:
-        has_block = isinstance(value, str) and _BLOCK.search(value)
+        # A seat's structured return is its deliverable; its spill file is prose that stands in only for text.
+        returned_rows = isinstance(value, list) or (
+            isinstance(value, dict) and any(isinstance(value.get(key), list) for key in CLAIM_MEMBERS))
+        has_block = returned_rows or (isinstance(value, str) and _BLOCK.search(value))
         if not has_block and args.spill_dir:
             spill = Path(args.spill_dir) / f'{label}.md'
             if spill.is_file():

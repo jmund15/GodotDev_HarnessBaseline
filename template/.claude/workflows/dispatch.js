@@ -438,8 +438,8 @@ const results = await parallel(jobs.map(j => () => {
 // exemption visible only in the progress narrator is the same silent omission this guard exists to end.
 const out = Object.fromEntries(results.filter(Boolean))
 // A null result is a dead or stalled agent, not an empty deliverable. Name it and the recovery
-// route in the RETURN value: the work it paid for sits in its spill file or transcript, and
-// `/salvage_fanout` lives in commands/, which a caller reaching this engine directly never read.
+// route in the RETURN value: the work it paid for sits in its spill file or transcript.
+// The route is written here because a caller reaching this engine directly reads no command text.
 // A dead agent still yields the truthy pair [label, null], so filter(Boolean) keeps it and it
 // lands in `out` as label: null — test the VALUE, not membership.
 const NO_RETURN_JOBS = jobs.filter(j => !(j.label in out) || out[j.label] == null)
@@ -447,9 +447,12 @@ const NO_RETURN = NO_RETURN_JOBS.map(j => j.label)
 let noReturn = null
 if (NO_RETURN.length > 0) {
   // A review seat records each finding beside its brief (tools/seat_findings.py), so a failed return keeps them.
-  const route = NO_RETURN_JOBS.map(j => j.label + ' -> ' + (spills(j) ? spillPath(j.label) + ' else ' : '')
-    + (j.schema && j.promptPath ? findingsPathOf(j.promptPath) + ' (its recorded findings; `--review-close` reads them) else ' : '')
-    + '/salvage_fanout <transcriptDir> ' + j.label).join('; ')
+  const route = NO_RETURN_JOBS.map(j => {
+    const files = []
+    if (spills(j)) files.push(spillPath(j.label))
+    if (j.schema && j.promptPath) files.push(findingsPathOf(j.promptPath) + ' (its recorded findings; `--review-close` reads them)')
+    return j.label + ' -> ' + (files.length ? files.join(' else ') : 'no spill file or recorded findings')
+  }).join('; ')
   log('NO-RETURN ' + NO_RETURN.join(', ') + ' — recover before re-dispatching: ' + route)
   noReturn = { labels: NO_RETURN, recover: route }
 }

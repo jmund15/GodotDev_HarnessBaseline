@@ -345,21 +345,6 @@ def roster_health(root: Path) -> str:
         return f"UNKNOWN ({type(error).__name__}: {error})"
 
 
-def free_catalog_line(root: Path, source: str) -> str:
-    """`free catalog: +<id> -<id>` when the live opencode catalog differs from the free pool's registry rows
-    (free_pool.catalog_line), else "". The live read takes seconds, so only an owner's fresh session (startup or
-    /clear) pays it: a resume and a compaction print nothing, and `main` prints it to an owner session only. A failed read prints its own line; this
-    never raises."""
-    if source not in ("startup", "clear"):
-        return ""
-    try:
-        sys.path.insert(0, str(root / ".claude" / "tools"))
-        import free_pool
-        return free_pool.catalog_line()
-    except Exception as err:
-        return f"free catalog: check failed ({err})"
-
-
 def ladder_banner(root: Path) -> str:
     """One line when a board task has cells the model ladder was not swept for, or a ladder row's model version moved since its clauses were audited; empty when current. `main` prints it to an owner session only."""
     try:
@@ -844,9 +829,6 @@ def main():
         ladder_line = ladder_banner(root)
         if ladder_line:
             output_lines.append(ladder_line)
-        catalog_line = free_catalog_line(root, str(input_data.get("source") or "startup"))
-        if catalog_line:
-            output_lines.append(catalog_line)
     listing_line = skill_listing_banner(root, input_data) if owner_view else ""
     if listing_line:
         output_lines.append(listing_line)

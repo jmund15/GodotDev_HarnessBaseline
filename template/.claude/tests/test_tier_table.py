@@ -208,20 +208,17 @@ class PlanFilterTests(unittest.TestCase):
         self.assertIn("box-exec", text)
         self.assertIn("pay per token: pay-exec", text)
 
-    def test_a_cooled_free_pool_member_is_dropped_like_an_exhausted_plan(self):
-        import free_pool
-        from unittest.mock import patch
+    def test_a_row_naming_a_free_pool_is_placed_like_any_other_row(self):
         data = registry()
         data["transports"]["cli"] = {"costModel": "free", "launcher": LAUNCHER,
                                      "capacityUnsupported": {"reason": "no amount endpoint"}}
         data["models"] += [{"transport": "cli", "id": "cli/%s" % n, "alias": n, "roles": ["executor"], "pool": "free",
                             "limits": PLAN_LIMITS} for n in ("warm", "cold")]
-        with patch.object(free_pool, "member_state",
-                          lambda alias, registry_path=None: ("cooled", "300") if alias == "cold" else ("ready", "")):
-            got = pb.tier_table(["executor"], "anthropic", data=data, now=NOW, draw=draw, read=reader(self.ROOMY))
+        got = pb.tier_table(["executor"], "anthropic", data=data, now=NOW, draw=draw, read=reader(self.ROOMY))
         text = pb.render_tier_table(got)
         self.assertIn("  warm", text)
-        self.assertNotIn("  cold", text)
+        self.assertIn("  cold", text)
+        self.assertNotIn("cooling", text)
 
     def test_groups_print_in_registry_order(self):
         got, text, _ = self.table({"anthropic": reading("anthropic"),

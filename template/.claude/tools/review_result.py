@@ -409,26 +409,6 @@ def read_span(offset, limit):
     return first, first + count - 1
 
 
-# The free CLI seat's stream (`opencode run --format json`) has one `tool_use` event per call: lower-case tool,
-# the call's input and its status in `part.state`. Each maps to the Claude tool and input names CALL_INPUTS reads.
-_CLI_TOOLS = {"read": ("Read", {"filePath": "file_path", "offset": "offset", "limit": "limit"}),
-              "grep": ("Grep", {"path": "path"}), "glob": ("Glob", {"path": "path"}),
-              "bash": ("Bash", {"command": "command"})}
-
-
-def _cli_call(entry):
-    """`(Claude tool name, input)` for a completed call event of the free CLI seat, else None."""
-    part = entry.get("part") if isinstance(entry, dict) and entry.get("type") == "tool_use" else None
-    state = part.get("state") if isinstance(part, dict) else None
-    mapped = _CLI_TOOLS.get(str(part.get("tool", "")).lower()) if isinstance(state, dict) else None
-    if not mapped or state.get("status") != "completed" or not isinstance(state.get("input"), dict):
-        return None
-    name, keys = mapped
-    given = {to: state["input"][frm] for frm, to in keys.items() if frm in state["input"]}
-    output = state.get("output")
-    return (name, given, output if isinstance(output, str) else "") if _text(given.get(CALL_INPUTS[name])) else None
-
-
 def _agy_call(entry):
     """`(Claude tool name, input, output)` for a finished tool step of the Antigravity seat's stream
     (`agy_seat.py run`), else None. The bridge's table maps it, so this credits the read its hooks judged."""
@@ -470,9 +450,9 @@ def _successful_calls(stream_path):
                     entry = json.loads(line)
                 except ValueError:
                     continue
-                cli = _cli_call(entry) or _agy_call(entry)
-                if cli:
-                    out.append(cli)
+                agy = _agy_call(entry)
+                if agy:
+                    out.append(agy)
                     continue
                 message = entry.get("message") if isinstance(entry, dict) else None
                 content = message.get("content") if isinstance(message, dict) else None

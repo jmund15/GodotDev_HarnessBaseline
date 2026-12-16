@@ -3,7 +3,7 @@
 
 A Workflow-dispatched agent has neither the Workflow tool nor the Agent tool, and an Agent-tool
 subagent has no Workflow tool (measured 2026-09-03, both arms). So a batch orchestrator cannot
-delegate "run /review_pr" and expect the inner lens fan-out to happen under pins. The flat shape is:
+delegate "run the review command" and expect the inner lens fan-out to happen under pins. The flat shape is:
 the orchestrator materializes every lens prompt as a file, dispatches all lenses in ONE dispatch.js
 run (kind reviewer, spillDir), and a second run consolidates. This tool does the materialization so no
 prompt byte travels through Workflow `args` (gotcha_workflow_args_generation_fidelity).

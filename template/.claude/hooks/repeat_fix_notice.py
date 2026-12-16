@@ -8,9 +8,11 @@ decision it informs is the edit, and the fact it needs is the file's own fix his
 the edit happens: `mechanism_census.counted_fixes` counts the file's fix commits since `FIX_SINCE`
 (every fix counts; a redesign commit with its plan restarts the count). Two or
 more is a repeat (`mechanism_census.MIN_REPEAT_FIXES`, the census's own floor for listing a file). The notice reports facts only: the
-count, the newest fix subjects and the clause's pointer. Whether the clause binds this file (it binds the files the
-census lists as most-fixed) and what to do is the author's; the hook does not order a redesign. Once per path, agent
-and compaction window.
+count, the newest fix subjects and the clause's pointer. The clause's history read binds every mechanism and its
+redesign route only the files the census lists as most-fixed; which applies and what to do is the author's, and the
+hook does not order a redesign. A data file (`mechanism_census.mechanism_path` is the one definition, shared with the
+census's listing) is silent: its fixes change a value, so no decision of a mechanism repeats. Once per path, agent and
+compaction window.
 
 Not read: a recorded census reading. It is written by a manual review step and absent where that
 step has not run, which left the earlier Read-time notice silent.
@@ -46,7 +48,7 @@ def process(input_data):
         return None
     import mechanism_census
     rel = ".claude/" + tail
-    if not mechanism_census.runtime_harness_path(rel):
+    if not mechanism_census.mechanism_path(rel):
         return None
     root = normalize(os.path.abspath(path))[:-len(rel)]
     if not os.path.isdir(root):
@@ -60,8 +62,8 @@ def process(input_data):
     subjects = "; ".join("%s %s" % (f["sha"], f["subject"][:SUBJECT_CAP]) for f in fixes[:SHOWN_SUBJECTS])
     return {"context": (
         f"[repeat-fix] {rel} has {len(fixes)} counted fix commits, newest first: "
-        f"{subjects}. Clause: reference/mechanism_litmus.md, A fix re-asks the litmus "
-        "(binds the files the census lists as most-fixed)."
+        f"{subjects}. Clause: reference/mechanism_litmus.md, A fix re-asks the litmus. Its history read binds "
+        "any mechanism; its redesign route binds the files the census lists as most-fixed."
     )}
 
 

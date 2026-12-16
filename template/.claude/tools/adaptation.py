@@ -86,10 +86,6 @@ takes the row whose prefix is longest among those that start its path, and a fil
 read by `hooks/test_suite_gate_coverage_guard.py` (empty: every directory must be gated; an entry whose rationale is
 not a non-empty string is no exclusion).
 `drift_scan` is the config of `tools/drift_scan.py` ({sources, consumers, min_length, ignore}; empty: not configured).
-`seat_forbidden_trees` is the tree-name fragments a scoped free-CLI seat must not reach
-(`scripts/opencode_run_sidecar.sh` passes them to `tools/opencode_seat.py`; empty: no tree is denied),
-so a project names its vault, holdout and bench cell trees there and the shipped seat carries no
-project's names.
 `floor_replay_plant` is a project's optional replay-plant hook module, a path relative to `.claude/`
 (`tools/floor_replay.py` loads it by path; empty: the replay plants nothing and reports nothing), so a
 project that owns an area outside the floor plants it without the shared replay naming that project's module.
@@ -170,7 +166,6 @@ DEFAULTS: dict = {
     "worktree_create_tools": [],
     "gate_cadence": {"slice": [], "merge": [], "close": [], "wide": []},
     "drift_scan": {},
-    "seat_forbidden_trees": [],
     "floor_replay_plant": "",
     "declared_logins": [],
     "login_provider": "",
@@ -231,7 +226,6 @@ _TYPES: dict = {
     "worktree_create_tools": list,
     "gate_cadence": dict,
     "drift_scan": dict,
-    "seat_forbidden_trees": list,
     "floor_replay_plant": str,
     "declared_logins": list,
     "login_provider": str,
@@ -313,6 +307,8 @@ RETIRED_KEYS: list = [
      "replacement": "delete it: its only reader, prompt_memory_loader's drive branch, was removed"},
     {"path": "instruction_scope.behavior_paths",
      "replacement": "delete it: its only reader, rule_units' behavior-claim ledger, was removed (`paths` and `rows_dir` stay)"},
+    {"path": "seat_forbidden_trees",
+     "replacement": "delete it: its only reader, the free OpenCode CLI launcher (`opencode_run_sidecar.sh`), was removed"},
 ]
 _ROW_NAME_LIMIT = 5
 
@@ -568,8 +564,8 @@ def plugin_entry(claude_dir, name: str):
 def main(argv=None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
-            # `newline="\n"`: a list prints one item per line for readers that split on `\n` and join with `|`
-            # (`scripts/opencode_run_sidecar.sh`), so the value must not pick up a platform CR.
+            # `newline="\n"`: a list prints one item per line for readers that split on `\n` and join with `|`,
+            # so the value must not pick up a platform CR.
             stream.reconfigure(encoding="utf-8", errors="replace", newline="\n")
     args = list(sys.argv[1:] if argv is None else argv)
     if len(args) != 2 or args[0] not in ("get", "run", "plugin"):
@@ -592,7 +588,7 @@ def main(argv=None) -> int:
         print(f"adaptation: unknown key '{key}'", file=sys.stderr)
         return 2
     if problems:
-        # A boundary reader (`scripts/opencode_run_sidecar.sh`) must tell "unset" from "unreadable", and a
+        # A boundary reader must tell "unset" from "unreadable", and a
         # defaulted answer cannot. The lines above name each file; this line names the refusal.
         print(f"adaptation: {key} refused: a config file could not be read (see above)", file=sys.stderr)
         return 1

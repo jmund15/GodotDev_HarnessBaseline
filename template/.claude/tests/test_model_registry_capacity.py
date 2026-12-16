@@ -53,8 +53,8 @@ def main():
     # `free`: a route that spends neither plan quota nor dollars (a local GPU, a free cloud tier).
     def free_row(doc):
         return next(row for row in doc["models"] if row.get("alias") == "inkling-local")
-    cases.append(("local, opencode and opencode-cli are registered free", all(
-        live["transports"][name]["costModel"] == "free" for name in ("local", "opencode", "opencode-cli"))))
+    cases.append(("local and opencode are registered free", all(
+        live["transports"][name]["costModel"] == "free" for name in ("local", "opencode"))))
     cases.append(("no row on a free route declares a host-band floor", not [
         row["id"] for row in live["models"]
         if live["transports"][row["transport"]]["costModel"] == "free" and "minBand" in row["gate"]]))

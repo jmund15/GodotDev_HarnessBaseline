@@ -47,7 +47,7 @@ def run():
                             "decide_vocabulary": (None, None), "invalid_effort_pins": [],
                             "_session_plan": "anthropic", "decide_tiers": (None, [], []),
                             "transport_injection": None,
-                            "band_and_pressure": (None, None), "five_hour_rule": (None, None), "_log": None,
+                            "band_and_pressure": (None, None), "five_hour_rule": (None, None),
                         }.items():
                             stack.enter_context(patch.object(guard, name, return_value=value))
                         stack.enter_context(patch.object(guard._session_transport, "resolve", return_value=("anthropic", "fixture")))

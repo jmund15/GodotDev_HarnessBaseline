@@ -59,8 +59,8 @@ any of them, it matches the noun.
 Once a guard holds a resolved reading of the call (the shell walk's segments, words and effects), every check
 reads that reading, and no pattern over the raw text decides whether a check runs. A quoted, escaped or held
 spelling (`ha""sh`, `r""m`, `G=git; $G`) runs the same program and slips past any raw-text gate, so the
-check behind it never sees the call. A check skips work only on a fact the reading reports (`report.changes(call)`,
-a word's resolved value); a cost bound belongs inside the reading, never in front of it. *Litmus:* respell the
+check behind it never sees the call. A check skips work only on a fact the reading reports (a word's resolved value,
+the subcommand git runs); a cost bound belongs inside the reading, never in front of it. *Litmus:* respell the
 program word with an empty quote pair (`ha""sh`); if any check's verdict changes, a raw-text gate decides it.
 
 ## Every guard has a re-runnable proof, or it is a hope

@@ -108,4 +108,4 @@ Prefer established terms to coinages; pair a prohibition with the correct action
 
 ## Composition with other tools
 
-Use `/rule_consistency` for contradictions, `/test_skill` for content resistance, `/memory_audit` for retention. A review of actively changing inputs records drift and rechecks affected claims, not a clean verdict or a blind rerun.
+Use `/rule_consistency` for contradictions and `/memory_audit` for retention. A review of actively changing inputs records drift and rechecks affected claims, not a clean verdict or a blind rerun.

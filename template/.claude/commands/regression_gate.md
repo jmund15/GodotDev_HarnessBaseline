@@ -5,7 +5,7 @@ allowed-tools: Bash, Monitor
 
 ## Purpose
 
-Single source of truth for regression verification. Called by the main check and `/review_pr`; also standalone. Rationale and non-negotiables: `change_control`. All mechanics live in `.claude/scripts/regression_gate.ps1`, whose header documents each invariant. **This file owns judgment only:** when the gate applies, failure adjudication, verdict rendering.
+Single source of truth for regression verification. Called by the main check and `/pr_pipeline`; also standalone. Rationale and non-negotiables: `change_control`. All mechanics live in `.claude/scripts/regression_gate.ps1`, whose header documents each invariant. **This file owns judgment only:** when the gate applies, failure adjudication, verdict rendering.
 
 **Phase order:** the gate holds the checkout through build and tests. After the build, a headless `--import` refreshes the cache (`IMPORT_GATE`). Sanity runs first, alone, as the GdUnit4 recompile pass; a red Sanity ends the gate `FAIL` before the pool. Logic and pending Integration batches then run in one held pool, headless. Logic runs as units (`LOGIC units=<n>`): `regression_gate.ps1` owns the partition (`$script:LogicGroups` plus `Logic_rest` for every test no group names). The gate prints one summed `SUITE Logic` line. A unit that ran no tests or hit the silent-skip signature makes Logic `INVALID`, and the sum is tiered against the baseline, so a test no unit ran cannot `PASS`; `[RequiresRenderer]` classes run windowed as `Render`, the one unit a locked desktop (`SESSION=LOCKED`) slows. §Retry policy owns retry eligibility. Every run writes its TRX under `TestResults/runs/gate-<runId>/`, printed as `TRX_DIR=<path>`; `python3 .claude/tools/test_profile.py <TRX_DIR>` lists the slowest tests.
 
@@ -129,7 +129,7 @@ Baseline: Tests/regression_baseline.json (updated | unchanged)
 ```
 Example deltas: `[+12]`, `[unchanged]`, `[-3 — drop acknowledged]`.
 
-**7b. Pre-Commit Checklist** (canonical format — also rendered by `/session_end` Phase 7 and `/merge_pr` Step 6):
+**7b. Pre-Commit Checklist** (canonical format — also rendered by `/session_end` Phase 7 and `/pr_pipeline` Phase 3a):
 
 ```
 ## Pre-Commit Checklist

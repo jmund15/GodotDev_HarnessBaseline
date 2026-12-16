@@ -3679,39 +3679,39 @@ class RecordTests(RecordBase):
         as the session journals it."""
         # The ledger expands this seat through the live review registry, which each consumer forks (keep-local): a
         # checkout whose registry carries no such lens never ships this project's lens, so there is nothing to run.
-        if "cq.C" not in (load_module(TOOLS / "lens.py").seat_mandates("lane-code-reviewer") or []):
-            self.skipTest("this checkout's review registry has no lane-code-reviewer lens")
+        if "cq.C" not in (load_module(TOOLS / "lens.py").seat_mandates("sa-design-semantics") or []):
+            self.skipTest("this checkout's review registry has no sa-design-semantics lens")
         session = self.root / "sessions" / "sess1"
         (session / "workflows").mkdir(parents=True, exist_ok=True)
         spill = ".claude/scratch/pr1/spill"
-        lens_job = {"label": "pr1-lane-code-reviewer", "seat": "lane-code-reviewer", "mandates": ["lane-code-reviewer"],
+        lens_job = {"label": "pr1-sa-design-semantics", "seat": "sa-design-semantics", "mandates": ["sa-design-semantics"],
                     "promptPath": "p.md", "model": "m", "effort": "high", "tier": "executor"}
         if must_read is not None:
             lens_job["mustRead"] = must_read
         jobs = [lens_job,
                 {"label": "conflicts", "promptPath": "c.md", "model": "m", "effort": "low", "tier": "fanout"}]
-        pins = {"pr1-lane-code-reviewer": "m/high/general-purpose tier:executor", "conflicts": "m/low tier:fanout"}
+        pins = {"pr1-sa-design-semantics": "m/high/general-purpose tier:executor", "conflicts": "m/low tier:fanout"}
         text = json.dumps(deliverable)
-        digest = ("digest\ncouldNotSatisfy: none\nFULL: %s/pr1-lane-code-reviewer.md" % spill) if spilled else text
+        digest = ("digest\ncouldNotSatisfy: none\nFULL: %s/pr1-sa-design-semantics.md" % spill) if spilled else text
         journal = {"runId": name, "workflowName": "dispatch", "args": json.dumps({"jobs": jobs, "spillDir": spill}),
                    "logs": ["PINS " + json.dumps(pins)],
-                   "result": {"spillDir": spill, "digests": {"pr1-lane-code-reviewer": digest, "conflicts": "none"}},
-                   "workflowProgress": [{"type": "workflow_agent", "agentId": "a1", "label": "pr1-lane-code-reviewer",
+                   "result": {"spillDir": spill, "digests": {"pr1-sa-design-semantics": digest, "conflicts": "none"}},
+                   "workflowProgress": [{"type": "workflow_agent", "agentId": "a1", "label": "pr1-sa-design-semantics",
                                          "model": "claude-x", "state": "completed"}]}
         (session / "workflows" / (name + ".json")).write_text(json.dumps(journal), encoding="utf-8")
         sub = session / "subagents" / "workflows" / name
         sub.mkdir(parents=True, exist_ok=True)
-        events = [{"type": "started", "agentId": "a1", "label": "pr1-lane-code-reviewer"},
+        events = [{"type": "started", "agentId": "a1", "label": "pr1-sa-design-semantics"},
                   {"type": "result", "agentId": "a1", "result": digest},
                   {"type": "started", "agentId": "a2", "label": "conflicts"},
                   {"type": "result", "agentId": "a2", "result": "none"}]
         (sub / "journal.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
         if spilled:
-            path = self.repo / spill / "pr1-lane-code-reviewer.md"
+            path = self.repo / spill / "pr1-sa-design-semantics.md"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("```json\n" + text + "\n```\n", encoding="utf-8")
 
-    DISPATCH_FINDING = {"agent": "lane-code-reviewer", "action": "FIX", "category": "bug", "file": "src/a.cs:1",
+    DISPATCH_FINDING = {"agent": "sa-design-semantics", "action": "FIX", "category": "bug", "file": "src/a.cs:1",
                         "description": "d", "rationale": "r", "evidence": []}
 
     def test_a_dispatch_run_enters_the_ledger_through_its_journal_one_seat_per_lens_job(self):
@@ -3720,8 +3720,8 @@ class RecordTests(RecordBase):
         result = self.record("--run", "wf_dispatch", "--files", "src/a.cs", stage="pre-merge", subject="pr:1")
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         rows = {r["mandate"]: r for r in self.rows()}
-        self.assertTrue({"cq.C", "cq.D", "parity"} <= set(rows), sorted(rows))
-        self.assertEqual({r["seat"] for r in rows.values()}, {"lane-code-reviewer"})
+        self.assertTrue({"cq.C", "cq.D"} <= set(rows), sorted(rows))
+        self.assertEqual({r["seat"] for r in rows.values()}, {"sa-design-semantics"})
         self.assertEqual({r["outcome"] for r in rows.values()}, {"findings"})
         self.assertEqual({(r["tier"], r["effort"]) for r in rows.values()}, {("executor", "high")})
         self.assertEqual({tuple(r["findingFiles"]) for r in rows.values()}, {("src/a.cs",)})
@@ -3870,7 +3870,7 @@ class RecordTests(RecordBase):
             with self.subTest(name):
                 self.reset_ledger()
                 checked = {"toolsUsed": ["Read:%s:1-%d" % (self.DIFF, last)], "basis": "read the diff",
-                           "stoppedAt": "exhausted-leads", "mandates": {"lane-code-reviewer": "clean"}}
+                           "stoppedAt": "exhausted-leads", "mandates": {"sa-design-semantics": "clean"}}
                 self._dispatch_run("wf_ddiff_" + name, {"findings": [], "gaps": gaps, "checked": checked},
                                    must_read=[{"path": self.DIFF, "lines": 13}])
                 self._transcript("wf_ddiff_" + name, [(self.DIFF, 1, last)])
@@ -3881,7 +3881,7 @@ class RecordTests(RecordBase):
 
     def test_a_dispatch_job_whose_spill_is_missing_records_its_seat_as_not_reached(self):
         self._dispatch_run("wf_lost", {"findings": [], "checked": {}})
-        (self.repo / ".claude/scratch/pr1/spill/pr1-lane-code-reviewer.md").unlink()
+        (self.repo / ".claude/scratch/pr1/spill/pr1-sa-design-semantics.md").unlink()
         result = self.record("--run", "wf_lost", "--files", "src/a.cs")
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         self.assertTrue(self.rows())
@@ -4499,7 +4499,7 @@ class CrossFamilyTests(LedgerFixture):
         asked = []
         pick = {"_pick": lambda tier: asked.append(tier) or {"transport": None, "room": None, "payOptions": [],
                                                               "ranked": []}}
-        for key, expected in (("lane-code-reviewer", "executor"), ("lane-code-reviewer-lite", "architect"),
+        for key, expected in (("sa-design-semantics", "executor"), ("sa-design-semantics-lite", "architect"),
                               ("decode-reviewer", "architect")):
             with self.subTest(key=key):
                 del asked[:]

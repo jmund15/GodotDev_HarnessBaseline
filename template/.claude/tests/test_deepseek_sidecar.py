@@ -46,6 +46,7 @@ def contract(temp_root):
     env_file.write_text("set DEEPSEEK_API_KEY=sk-planted-proof-key\n", encoding="utf-8", newline="\n")
     ok = run_bash(LAUNCHER, ROOT, env, ["--check"])
     assert ok.returncode == 0 and ok.stdout.rstrip().splitlines()[-1].startswith("OK"), (ok.returncode, ok.stdout[-300:])
+    assert not (temp_root / "argv.log").exists(), "--check and its refusals made a model request"
 
     # A dispatch runs the stub child with the flash model on its argv.
     run = run_bash(LAUNCHER, temp_root, env, ["-d", str(temp_root), "-G", "bench-review", "-t", "-Glob,-Grep,-mcp:semantic-search,-mcp:ai-worker", "--", "Reply with the single word OK."])

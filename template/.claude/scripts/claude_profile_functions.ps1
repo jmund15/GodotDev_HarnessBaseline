@@ -523,7 +523,7 @@ function Invoke-ClaudeOpenCode {
     $model = Get-ExternalModel -Alias $Alias
     if (-not $model -or $model.transport -ne 'opencode') {
         $known = Get-OpencodeAliases
-        Write-Error "opencode model '$Alias' not in .claude/reference/external_models.json (available: $($known -join ' | ')). New free models register through /model_ingest, which serves them on the opencode CLI seat."; return
+        Write-Error "opencode model '$Alias' not in .claude/reference/external_models.json (available: $($known -join ' | ')). New free models register through /model_ingest."; return
     }
     $companion = Get-ExternalModel -Alias $SmallFast
     if (-not $companion -or $companion.transport -ne 'opencode') { $companion = $model }

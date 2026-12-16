@@ -1718,7 +1718,7 @@ def _pick(tier: str) -> dict:
         return {"transport": None, "room": None, "payOptions": [], "ranked": [], "reason": f"unreadable: {exc}"}
 
 
-CODE_REVIEW_SEAT = "lane-code-reviewer"
+CODE_REVIEW_SEAT = "sa-design-semantics"
 
 
 def _load_roster(path: str, catalog: dict) -> list[dict]:
