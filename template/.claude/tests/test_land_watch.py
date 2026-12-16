@@ -618,6 +618,24 @@ def mc_red_naming_only_other_sessions_exits_0():
     return mc_verdict(mc_doc(rows=[mc_row('test_b.py', session='other')]))[1] == 0
 
 
+MC_MAIN = 'd' * 40
+
+
+def mc_a_sha_main_does_not_hold_exits_2_naming_the_landed_sha():
+    """A land that rebased gives the commit a new sha, so a check never covers the pushed one: waiting on it ends only
+    at the timeout. Main not holding the sha says so at once."""
+    held = {('a' * 40, MC_TIP): False, ('a' * 40, MC_MAIN): False}
+    line, code = land_watch.main_check_verdict('a' * 40, mc_doc(), lambda sha, tip: held[(sha, tip)], MC_SESSION,
+                                               main=MC_MAIN)
+    return code == 2 and 'LANDED' in line
+
+
+def mc_a_landed_sha_the_check_has_not_reached_waits():
+    held = {('a' * 40, MC_TIP): False, ('a' * 40, MC_MAIN): True}
+    return land_watch.main_check_verdict('a' * 40, mc_doc(), lambda sha, tip: held[(sha, tip)], MC_SESSION,
+                                         main=MC_MAIN) is None
+
+
 
 
 CASES = [
@@ -630,6 +648,9 @@ CASES = [
      mc_red_names_the_rerun_and_green_does_not),
     ('main-check: a live later run keeps the finished verdict for the covered sha',
      mc_a_live_later_run_keeps_the_finished_verdict),
+    ('main-check: a sha main does not hold exits 2 at once, naming the landed sha to pass',
+     mc_a_sha_main_does_not_hold_exits_2_naming_the_landed_sha),
+    ('main-check: a landed sha no finished check covers yet keeps waiting', mc_a_landed_sha_the_check_has_not_reached_waits),
     ('behind with no local commits: fast-forwards and keeps an unrelated dirty file', moves_behind_keeping_dirty),
     ('diverged, every local commit upstream by patch: keep-resets onto origin, keeping uncommitted edits',
      keep_resets_patch_equivalent),

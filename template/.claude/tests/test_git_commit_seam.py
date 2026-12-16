@@ -502,19 +502,36 @@ def _run():
 
     # The class, against git's own grammar: `git <sub> -h` shows `--name <v>` for a value that may be the next word
     # and `--name[=<v>]` for an attached one only.
+    def _wrong_options(sub, usage):
+        """The option words of `usage` (a `git <sub> -h` text) the table reads with the wrong value shape, or None for no rows."""
+        rows = re.findall(r"^\s+(?:-(\w), )?--(?:\[no-\])?([\w-]+)( <| \(|\[=)", usage, re.M)
+        wrong = []
+        for short, name, shape in rows:
+            want = ["V", "R"] if shape == "[=" else ["R"]
+            wrong += [word for word in ["--" + name] + (["-" + short] if short else [])
+                      if options([word, "V", "R"], *GIT_OPTIONS[sub]).operands != want]
+        return wrong if rows else None
+
     for sub in ("fetch", "push", "pull"):
         wrong = []
         def _option_grammar(sub=sub, wrong=wrong):
             usage = subprocess.run(["git", sub, "-h"], capture_output=True, text=True, cwd=repo).stdout
-            rows = re.findall(r"^\s+(?:-(\w), )?--(?:\[no-\])?([\w-]+)( <| \(|\[=)", usage, re.M)
-            for short, name, shape in rows:
-                want = ["V", "R"] if shape == "[=" else ["R"]
-                wrong += [word for word in ["--" + name] + (["-" + short] if short else [])
-                          if options([word, "V", "R"], *GIT_OPTIONS[sub]).operands != want]
-            return bool(rows) and not wrong
+            found = _wrong_options(sub, usage)
+            wrong[:] = found or []
+            return found == []
         _record(cases, lambda sub=sub, wrong=wrong:
                 "git %s -h: every option takes its value as git does (wrong: %s)" % (sub, wrong),
                 _option_grammar)
+
+    # The installed git shows only its own options, so a release newer than the machine's is proved from its rows:
+    # git 2.56 `fetch -h` (builtin/fetch.c) adds these two value options, and `pull` takes them from fetch.
+    newer_rows = ("    --negotiation-restrict <revision>\n                          report that we have only objects "
+                  "reachable from this object\n    --negotiation-include <revision>\n                          "
+                  "ensure this ref is always sent as a negotiation have\n")
+    for sub in ("fetch", "pull"):
+        _record(cases, lambda sub=sub: "git %s as git 2.56 prints it: every option takes its value (wrong: %s)"
+                % (sub, _wrong_options(sub, newer_rows)),
+                lambda sub=sub: _wrong_options(sub, newer_rows) == [])
 
     # --- bypass_declared ----------------------------------------------------------------
     os.environ.pop("HARNESS_X_TEST", None)

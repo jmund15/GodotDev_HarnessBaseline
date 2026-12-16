@@ -15,7 +15,10 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOK = os.path.join(HERE, "..", "hooks", "harness_shell_write_guard.py")
 DISPATCH = os.path.join(HERE, "..", "hooks", "pre_bash_dispatch.py")
-REPO = "C:/repo"
+# An absolute path the host reads as one: a `C:/` path is relative on POSIX, so there it would name a folder of the
+# real checkout the hook runs in.
+REPO = "C:/repo" if os.name == "nt" else "/repo"
+ELSEWHERE = "C:/elsewhere" if os.name == "nt" else "/elsewhere"
 
 ALLOW, DENY, CRASH = "allow", "deny", "crash"
 
@@ -23,8 +26,12 @@ ALLOW, DENY, CRASH = "allow", "deny", "crash"
 def run(command, tool="Bash", cwd=REPO, hook=HOOK):
     payload = {"session_id": "hswg0001", "tool_name": tool, "cwd": cwd,
                "tool_input": {"command": command}, "hook_event_name": "PreToolUse"}
+    # The guard reads `$env:TEMP` from its environment, as the shell would; Windows always sets it, a bare POSIX host
+    # may not.
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=REPO)
+    env.setdefault("TEMP", tempfile.gettempdir())
     r = subprocess.run([sys.executable, hook], input=json.dumps(payload),
-                       capture_output=True, text=True, timeout=60, env=dict(os.environ, CLAUDE_PROJECT_DIR=REPO))
+                       capture_output=True, text=True, timeout=60, env=env)
     if r.returncode not in (0, 2) or "Traceback" in r.stderr:
         return CRASH, r.stderr
     out = (r.stdout or "").strip()
@@ -137,7 +144,7 @@ VARIABLE_CASES = [
     ("$TEMP is allowed", 'printf x > "$TEMP/r/%s"' % RULE, "Bash", ALLOW),
     ("the user's own ~/.claude is allowed", 'printf x > "$HOME/.claude/CLAUDE.md"', "Bash", ALLOW),
     ("top level of another directory is allowed",
-     'cd C:/elsewhere && echo x > "$(git rev-parse --show-toplevel)/%s"' % RULE, "Bash", ALLOW),
+     'cd %s && echo x > "$(git rev-parse --show-toplevel)/%s"' % (ELSEWHERE, RULE), "Bash", ALLOW),
     ("single mention of a variable write", "echo 'x > $PWD/%s' > .claude/scratch/n.txt" % RULE, "Bash", ALLOW),
 ]
 
@@ -250,7 +257,7 @@ CASES = VARIABLE_CASES + SCRIPT_CASES + FIXTURE_CASES + POSITION_CASES + [
     ("install -m into scratch", "install -m 644 .claude/rules/x.md .claude/scratch/x.md", "Bash", ALLOW),
     ("sed -i script naming a hook path, file outside", "sed -i 's#a#.claude/hooks/x.py#' /tmp/f.txt", "Bash", ALLOW),
     ("python -c open w on hook .py", "python3 -c \"open('.claude/hooks/x.py','w').write('y')\"", "Bash", ALLOW),
-    ("absolute settings redirect (OF6 O1)", "echo '{}' > C:/repo/.claude/settings.json", "Bash", ALLOW),
+    ("absolute settings redirect (OF6 O1)", "echo '{}' > %s/.claude/settings.json" % REPO, "Bash", ALLOW),
     ("worktree hook .py redirect", "echo x > .claude/worktrees/wt1/.claude/hooks/y.py", "Bash", ALLOW),
     ("relative write from inside .claude", "echo x > guards/common.md", "Bash", DENY, REPO + "/.claude"),
     ("PowerShell Set-Content", "Set-Content -Path .claude/skills/x/SKILL.md -Value 'y'", "PowerShell", DENY),
@@ -310,7 +317,7 @@ CASES = VARIABLE_CASES + SCRIPT_CASES + FIXTURE_CASES + POSITION_CASES + [
      "cat > .claude/scratch/units.py <<'EOF'\n"
      "print(\"\\\"open('.claude/rules/x.md','w')\\\"\")\n"
      "EOF\npython3 .claude/scratch/units.py", "Bash", ALLOW),
-    ("absolute path inside the checkout is denied", "echo x > C:/repo/.claude/rules/x.md", "Bash", DENY),
+    ("absolute path inside the checkout is denied", "echo x > %s/.claude/rules/x.md" % REPO, "Bash", DENY),
     ("script written by heredoc and run in the same call is denied",
      "cat > .claude/scratch/edit.py <<'EOF'\n"
      "from pathlib import Path\n"

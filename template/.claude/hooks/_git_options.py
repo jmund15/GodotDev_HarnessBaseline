@@ -67,7 +67,8 @@ _FETCH_LONG = ("all", "multiple", "append", "atomic", "force", "keep", "prefetch
                "ipv4", "ipv6", "show-forced-updates", "no-show-forced-updates", "auto-maintenance", "auto-gc",
                "set-upstream", "porcelain", "stdin")
 _FETCH_VALUES = ("depth", "deepen", "shallow-since", "shallow-exclude", "refmap", "upload-pack", "exec", "jobs",
-                 "server-option", "negotiation-tip", "filter", "recurse-submodules-default", "submodule-prefix")
+                 "server-option", "negotiation-tip", "negotiation-restrict", "negotiation-include", "filter",
+                 "recurse-submodules-default", "submodule-prefix")
 # The diff family's `--output=<file>` writes a file; its other options are read as flags.
 _DIFF = ("", (), ("output",))
 

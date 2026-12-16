@@ -17,7 +17,7 @@ started; a second re-run of a run already in progress is refused by GitHub and i
 
 `main-check` waits for the main check that covers a landed sha (`main_check.json` on the state branch: `checkedTo`
 contains the sha; only a finished run moves it, and a no-verdict run never does) and prints one terminal line:
-`MAIN CHECK green` when no open row names the sha's `Claude-Session` trailer (exit 0), `MAIN CHECK red` naming this
+`NOT LANDED <sha>` (exit 2) when origin's main does not hold the sha, as when a land rebased it and the pushed sha was passed, else `MAIN CHECK green` when no open row names the sha's `Claude-Session` trailer (exit 0), `MAIN CHECK red` naming this
 session's open rows and `main_check.RED_NEXT`, the next step on a red (exit 1), or `TIMEOUT` (exit 2). A run still live leaves the rows the last finished one wrote, so its
 own `run` fields are never read. Its default timeout sits under one background call's ceiling; a check that outlasts it is waited for by
 starting the stage again. GitHub reports a red main check as a successful run, so the state branch holds the verdict.
@@ -275,11 +275,15 @@ def watch(branch, sha, timeout_min, no_match_min=NO_MATCH_MIN):
     return 2
 
 
-def main_check_verdict(sha, doc, contains, session):
-    """(line, exit code) once a finished main check covers `sha`, else None. `contains(sha, tip)` answers whether `tip`
-    holds `sha`; `session` is the landing session's Claude-Session value."""
+def main_check_verdict(sha, doc, contains, session, main=None):
+    """(line, exit code) once a finished main check covers `sha`, or once `main` (origin's default branch tip) is known
+    not to hold it, else None. `contains(sha, tip)` answers whether `tip` holds `sha`; `session` is the landing session's
+    Claude-Session value."""
     checked = (doc or {}).get('checkedTo')
     if not checked or not contains(sha, checked):
+        if main and not contains(sha, main):
+            return ('NOT LANDED %s: origin\'s main does not hold it, so no main check will cover it; a land that rebased '
+                    'gave it a new sha: pass the sha `watch` printed after LANDED' % sha[:12]), 2
         return None
     mine = sorted({row['name'] for row in doc.get('rows', [])
                    if row.get('clearedAt') is None and session and row.get('session') == session})
@@ -306,11 +310,11 @@ def main_check(sha, timeout_min):
     deadline = time.time() + timeout_min * 60
     while time.time() < deadline:
         try:
-            _, doc, _ = mc.load_state(repo, with_main=True)
+            _, doc, main = mc.load_state(repo, with_main=True)
         except Exception as err:
             print('UNREAD main-check state: %s; polling again' % err, flush=True)
-            doc = None
-        verdict = main_check_verdict(sha, doc, contains, session)
+            doc, main = None, None
+        verdict = main_check_verdict(sha, doc, contains, session, main)
         if verdict:
             print(verdict[0])
             return verdict[1]
