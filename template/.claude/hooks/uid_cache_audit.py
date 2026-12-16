@@ -32,7 +32,7 @@ import sys
 
 
 def _git_path(cwd: pathlib.Path, *args: str) -> pathlib.Path:
-    out = subprocess.run(["git", "--no-optional-locks", "-C", str(cwd), *args], capture_output=True, text=True).stdout.strip()
+    out = subprocess.run(["git", "--no-optional-locks", "-C", str(cwd), *args], capture_output=True, stdin=subprocess.DEVNULL, text=True).stdout.strip()
     if not out:
         sys.exit(f"uid_cache_audit: {cwd} is not inside a git checkout; pass --repo <checkout>")
     return pathlib.Path(out).resolve()
@@ -106,11 +106,11 @@ SKIPPED_DIRTY: set[str] = set()
 def tracked_files():
     out = subprocess.run(
         ["git", "-C", str(REPO), "ls-files", "--", "*.tres", "*.tscn"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
     ).stdout.splitlines()
     dirty = set(subprocess.run(
         ["git", "--no-optional-locks", "-C", str(REPO), "status", "--porcelain", "--", "*.tres", "*.tscn"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
     ).stdout.splitlines())
     dirty_paths = set()
     for line in dirty:
@@ -126,7 +126,7 @@ def staged_new_files():
     """Files added to the index and absent from HEAD: the only files a header backfill may stamp."""
     return subprocess.run(
         ["git", "--no-optional-locks", "-C", str(REPO), "diff", "--cached", "--name-only", "--diff-filter=A", "--", "*.tres", "*.tscn"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
     ).stdout.splitlines()
 
 
