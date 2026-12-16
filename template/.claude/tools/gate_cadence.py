@@ -12,7 +12,8 @@
     path}), `reach_exempt` (globs) and `reach_fallback` (the full form): the table `tools/reach_run.py` runs a slice from.
   - `main` ({command: argv list, retry_exits: [int], outputs: [path]}): the gate `scripts/main_check.py` runs on the
     default branch after a land (absent: the project runs none). Exit 0 passes, exit 1 fails and names each failed
-    test as a `FAILED_TEST=<id>` stdout line, an exit in `retry_exits` is rerun once, any other exit is no verdict,
+    test as a `FAILED_TEST=<id>` stdout line (and may list each test it saw pass as a `PASSED_TEST=<id>` line, which
+    clears that open row on a red run), an exit in `retry_exits` is rerun once, any other exit is no verdict,
     and `outputs` are paths the gate writes, which owe no gate when a range changes only them and harness paths.
 
 `errors(value)` returns the shape errors of a merged table, [] when it is valid; an unknown key is one. `load()`

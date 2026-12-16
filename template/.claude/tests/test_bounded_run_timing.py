@@ -66,8 +66,10 @@ class BoundedRunTimingTests(unittest.TestCase):
                                "while not os.path.exists(%r):\n    time.sleep(0.05)\n"
                                "print('held', flush=True)\ntime.sleep(60)\n"
                                % (grand.as_posix(), pid_file.as_posix()), encoding="utf-8")
+            # The session is what `ProcessTree` ends on POSIX, as `run_bounded` starts its command.
             proc = subprocess.Popen([sidecar_launch.git_bash(), "-c", 'python3 "%s"' % spawner.as_posix()],
-                                    stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True)
+                                    stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True,
+                                    start_new_session=(os.name != "nt"))
             tree = _bounded_run.ProcessTree(proc)
             try:
                 held = proc.stdout.readline().strip()

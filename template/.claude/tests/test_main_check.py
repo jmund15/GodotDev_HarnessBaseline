@@ -308,13 +308,15 @@ class MainCheckCase(RepoCase):
     def red(self, proof, detail='FAIL: unit regressed\n'):
         return {'proof': proof, 'detail': detail}
 
-    def gate_step(self, kind, ident=None, tip=None, failed=None, exit=None):
-        """One gate invocation: the verdict's exit code and the `FAILED_TEST=` lines a FAIL names."""
+    def gate_step(self, kind, ident=None, tip=None, failed=None, exit=None, passed=None):
+        """One gate invocation: the verdict's exit code, the `FAILED_TEST=` lines a FAIL names and the `PASSED_TEST=` lines
+        of the tests it saw pass (a gate that keeps no pass list prints none)."""
         if kind == 'IMPORT_FAIL':
             kind, failed = 'FAIL', []
         if failed is None and kind == 'FAIL':
             failed = ['Planted.Tests.Default_Fails']
-        lines = ['STAGE planted gate'] + ['FAILED_TEST=' + i for i in failed or []] + ['VERDICT=' + kind]
+        lines = (['STAGE planted gate'] + ['FAILED_TEST=' + i for i in failed or []]
+                 + ['PASSED_TEST=' + i for i in passed or []] + ['VERDICT=' + kind])
         return {'stdout': '\n'.join(lines) + '\n', 'exit': EXIT_CODES[kind] if exit is None else exit}
 
     def plan_gate(self, *steps):
@@ -590,6 +592,39 @@ class Verdict(StageCase):
         for name in ('A.B.One', 'A.B.Two'):
             self.assertTrue(rows[name]['clearedAt'] and rows[name]['clearedBy'] == self.tips[-1], out)
         self.assertIsNone(rows['test_x.py']['clearedAt'], 'a full gate PASS clears gate rows only: ' + out)
+
+    def test_a_red_gate_clears_the_open_gate_rows_its_own_pass_list_names_and_only_those(self):
+        self.project_range()
+        self.seed_state(self.base, rows=[self.row('A.passed', kind='gate'), self.row('A.failed', kind='gate'),
+                                          self.row('A.skipped', kind='gate'), self.row('A.both', kind='gate')])
+        self.plan_gate(self.gate_step('FAIL', failed=['A.failed', 'A.both'], passed=['A.passed', 'A.both', 'A.unknown']))
+        rc, out = self.run_planted('r1')
+        rows = {}
+        for r in self.state['rows']:
+            rows.setdefault(r['name'], []).append(r)
+        self.assertTrue(rows['A.passed'][0]['clearedAt'] and rows['A.passed'][0]['clearedBy'] == self.tips[-1], out)
+        for name in ('A.failed', 'A.skipped', 'A.both'):
+            self.assertIsNone(rows[name][0]['clearedAt'], name + ' stays open: ' + out)
+        self.assertNotIn('A.unknown', rows, 'a pass for a test with no row opens none: ' + out)
+        self.assertEqual(self.state['run']['outcome'], 'red', out)
+
+    def test_a_red_gate_that_prints_no_pass_list_clears_no_gate_row(self):
+        self.project_range()
+        self.seed_state(self.base, rows=[self.row('A.old', kind='gate')])
+        self.plan_gate(self.gate_step('FAIL', failed=['A.failed']))
+        rc, out = self.run_planted('r1')
+        old = next(r for r in self.state['rows'] if r['name'] == 'A.old')
+        self.assertIsNone(old['clearedAt'], out)
+
+    def test_a_pass_list_without_a_gate_verdict_clears_nothing(self):
+        self.project_range()
+        for kind in ('FAIL', 'WARN'):
+            with self.variant(kind):
+                self.seed_state(self.base, rows=[self.row('A.old', kind='gate')])
+                self.plan_gate(self.gate_step(kind, failed=[] if kind == 'FAIL' else None, passed=['A.old']))
+                rc, out = self.run_planted('r-' + kind)
+                old = next(r for r in self.state['rows'] if r['name'] == 'A.old')
+                self.assertIsNone(old['clearedAt'], 'a gate that names no verdict proves no row: ' + out)
 
     def test_each_no_verdict_gate_outcome_leaves_checked_to_writes_no_row_and_records_the_outcome(self):
         self.project_range()

@@ -4,6 +4,8 @@ Git Bash), and the same delete then passes. A leftover checkout whose files git 
 """
 import re
 import subprocess
+import time
+from pathlib import Path
 
 from _sidecar_launch import bash_exe
 from conftest import git, write
@@ -38,8 +40,9 @@ def removable(command, project):
 
 
 def lonely(folder, name="probe"):
-    """A repository with no remote, one commit and one untracked file."""
-    repo = seeded(folder, name, {"p.txt": "committed here only: %s\n" % name})
+    """A repository with no remote, one commit and one untracked file. Its commit is its own: the folder is in the
+    text, so no bundle saved for another row's checkout of this name holds it."""
+    repo = seeded(folder, name, {"p.txt": "committed here only: %s/%s\n" % (Path(folder).name, name)})
     write(repo, "notes.txt", "untracked: %s\n" % name)
     return repo
 
@@ -72,7 +75,12 @@ def test_a_folder_holding_only_a_clean_pushed_clone_needs_no_step(at):
     removable("rm -rf .claude/scratch/pushed", at)
 
 
-def test_a_saved_copy_inside_the_delete_saves_nothing(at):
+def test_a_saved_copy_inside_the_delete_saves_nothing(at, monkeypatch):
+    # A commit's id carries its second, so two checkouts of one name made in one second hold one commit: a fast
+    # machine makes that the rule. The decoy is another checkout's bundle, saved outside the delete.
+    monkeypatch.setattr(time, "time", lambda: 1_800_000_000.0)
+    decoy = lonely(at.scratch / "elsewhere")
+    git(decoy, "bundle", "create", "-q", str(at.scratch / "probe.elsewhere.bundle"), "--all")
     repo = lonely(at.scratch / "inside")
     (at.scratch / "inside" / "copies").mkdir()
     git(repo, "bundle", "create", "-q", str(at.scratch / "inside" / "copies" / "probe.bundle"), "--all")
