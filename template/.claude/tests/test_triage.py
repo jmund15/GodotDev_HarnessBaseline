@@ -320,7 +320,7 @@ def raise_lines():
     check("only reach and oracle are compared", all(r.field in ("reach", "oracle") for r in got))
 
 
-def rederive_range():
+def commit_changes():
     with tempfile.TemporaryDirectory() as root:
         claude_dir = claude_dir_with(root, [tag("guard", ["hooks/**"], sets={"reach": "shared"})])
         git(root, "init", "-q")
@@ -331,7 +331,6 @@ def rederive_range():
             fh.write("seed\n")
         git(root, "add", "seed.txt")
         git(root, "commit", "-q", "-m", "seed")
-        base = git(root, "rev-parse", "HEAD").strip()
         trailer_line = "Triage: reach=%s reversibility=clean design=settled grounding=verified oracle=gate size=one-context"
         shas = []
         for name, reach in (("a.py", "shared"), ("b.py", "local")):
@@ -340,9 +339,6 @@ def rederive_range():
             git(root, "add", "-A")
             git(root, "commit", "-q", "-m", "feat: %s\n\n%s" % (name, trailer_line % reach))
             shas.append(git(root, "rev-parse", "HEAD").strip())
-        got = triage.rederive(root, "%s..HEAD" % base, triage.load_tags(claude_dir))
-        flagged = [item[0] for item in got]
-        check("rederive flags only the commit whose trailer sits below its diff", flagged == [shas[1]], (flagged, shas))
         changes = triage.changes_from_commit(root, shas[1])
         check("changes_from_commit reads status, path and added lines",
               [(c.path, c.status) for c in changes] == [("hooks/b.py", "A")] and "x = 1" in (changes[0].hunk or ""), changes)
@@ -391,35 +387,6 @@ def failed_patch_read():
         finally:
             triage._git_commit.run_git = real
         check("a failed patch read raises OSError, not an empty hunk", outcome == "OSError", outcome)
-
-
-def empty_task_oracle():
-    from pathlib import Path
-    from unittest.mock import patch
-    with tempfile.TemporaryDirectory() as root, patch.dict(os.environ):
-        claude = claude_dir_with(root, [tag("oracle", ["notes.txt"], sets={"oracle": "new-test"})])
-        git(root, "init", "-q")
-        git(root, "config", "user.email", "t@t")
-        git(root, "config", "user.name", "t")
-        Path(root, "notes.txt").write_text("note\n", encoding="utf-8")
-        git(root, "add", "notes.txt")
-        git(root, "commit", "-qm", "plain")
-        sha = git(root, "rev-parse", "HEAD").strip()
-        directory = Path(root, "records")
-        directory.mkdir()
-        os.environ["HARNESS_TASK_RECORD_DIR"] = str(directory)
-        fields = dict(reach="local", reversibility="clean", design="settled", grounding="verified",
-                      oracle=[], size="parts", kind="mechanical")
-        (directory / "task.json").write_text(json.dumps({"sha": sha, "triage": {"fields": fields}}), encoding="utf-8")
-        recorded = triage._task_triage(root, sha)
-        check("empty task oracle survives trailer serialization", recorded == dict(fields, oracle=frozenset()), recorded)
-        got = triage.rederive(root, "HEAD", triage.load_tags(claude))
-        check("rederive flags an oracle above an empty task trailer instead of skipping it",
-              len(got) == 1 and got[0][0] == sha and [(r.field, r.derived) for r in got[0][1]] == [("oracle", "new-test")], got)
-        line = "Triage: reach=local design=settled grounding=verified oracle=none size=parts"
-        git(root, "commit", "--amend", "-qm", "recorded\n\n" + line)
-        got = triage.rederive(root, "HEAD", triage.load_tags(claude))
-        check("rederive flags a recorded oracle=none trailer", len(got) == 1 and got[0][1][0].derived == "new-test", got)
 
 
 def oracle_grammar():
@@ -524,28 +491,21 @@ def test_standing_reach_and_kind_trailer(tmp_path, monkeypatch):
     assert triage.parse_trailer(line + " kind=unknown")[0] is None
     git(root, "commit", "-qm", "mechanical\n\n" + line + " kind=mechanical")
     assert triage.derive(triage.changes_from_commit(str(root), "HEAD"), tags, root=root).reach == "standing"
-    assert triage.sentences(root, rev="HEAD") == [{
-        "path": ".claude/CLAUDE.core.md", "added": ["Use the new rule."], "removed": ["Keep the old rule."]}]
     assert "kind=mechanical" in triage.trailer_text(parsed)
 
 
-def test_an_unknown_revision_is_refused_with_the_shape_and_an_example(tmp_path, _monkeypatch):
-    git(tmp_path, "init", "-q")
-    git(tmp_path, "config", "user.email", "t@t")
-    git(tmp_path, "config", "user.name", "t")
-    git(tmp_path, "commit", "-q", "--allow-empty", "-m", "seed")
+def test_a_retired_subcommand_is_refused_and_names_its_stand_in(tmp_path, _monkeypatch):
     tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "triage.py")
-    for argv in (["rederive", "nosuch..HEAD", "--repo", str(tmp_path)], ["rederive", "nosuch", "--repo", str(tmp_path)],
-                 ["sentences", "--rev", "nosuch", "--repo", str(tmp_path)]):
-        done = subprocess.run([sys.executable, tool] + argv, capture_output=True, text=True, cwd=str(tmp_path),
-                              env=dict(os.environ, CLAUDE_PROJECT_DIR=str(tmp_path)))
-        assert done.returncode == 2 and "accepts: " in done.stderr and "example: " in done.stderr \
-            and "Traceback" not in done.stderr, (argv, done.returncode, done.stderr[-400:])
+    for name, stand_in in (("rederive", "lookup"), ("sentences", "git diff")):
+        done = subprocess.run([sys.executable, tool, name, "HEAD"], capture_output=True, text=True,
+                              cwd=str(tmp_path), env=dict(os.environ, CLAUDE_PROJECT_DIR=str(tmp_path)))
+        assert done.returncode == 2 and name in done.stderr and stand_in in done.stderr \
+            and "Traceback" not in done.stderr, (name, done.returncode, done.stderr[-400:])
 
 
 def main():
-    for case in (globs, conditions, invalid_entries, trailer, raise_lines, rederive_range, index_changes,
-                 failed_patch_read, oracle_grammar, empty_task_oracle, live_registry,
+    for case in (globs, conditions, invalid_entries, trailer, raise_lines, commit_changes, index_changes,
+                 failed_patch_read, oracle_grammar, live_registry,
                  test_contract_refactor_does_not_inherit_owner_from_spell_directory,
                  test_changed_tuning_or_explicit_criterion_admits_owner,
                  test_lookup_requires_subjective_acceptance_judgment,
@@ -560,7 +520,7 @@ def main():
     from unittest.mock import patch
     for case in (test_rigor_recorded_level, test_rigor_record_and_defaults,
                  test_standing_reach_and_kind_trailer,
-                 test_an_unknown_revision_is_refused_with_the_shape_and_an_example):
+                 test_a_retired_subcommand_is_refused_and_names_its_stand_in):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ):
             try:
                 case(Path(root), SimpleNamespace(setenv=lambda k, v: os.environ.__setitem__(k, v)))

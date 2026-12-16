@@ -36,9 +36,8 @@ class Conformance(unittest.TestCase):
             incomplete = " ".join(t for t in TRAILER.split() if not t.startswith(key + "="))
             self.assertIsNotNone(triage.parse_trailer(incomplete)[1])
 
-    def test_rv6_consumers_and_full_task_schema(self):
+    def test_rv6_consumers(self):
         import escape_log
-        import review_calibration
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             skill = root / ".claude/skills/project_subsystems"
@@ -63,9 +62,12 @@ class Conformance(unittest.TestCase):
                 text = escape_log._triage_text(sha)
             self.assertNotEqual(text, "unrecorded")
             self.assertNotIn("reversibility", text)
-            findings = review_calibration._triage_rules([{"id": "optional", "triage": text, "paths": ["hook.py"]}], str(root / ".claude"))
-            self.assertEqual(len(findings), 1)
-            self.assertIn("reach local -> shared", findings[0]["evidence"])
+            recorded, error = triage.parse_trailer("Triage: %s" % text)
+            self.assertIsNone(error)
+            derived = triage.derive(triage.planned_changes(["hook.py"]), triage.load_tags(str(root / ".claude")))
+            raised = triage.raises(recorded, derived)
+            self.assertEqual(len(raised), 1)
+            self.assertIn("reach local -> shared", triage.describe(raised[0]))
 
     def test_v25_only_off_or_review_disarms(self):
         for text in ("/overnight", "/overnight   ",
@@ -134,42 +136,6 @@ class Conformance(unittest.TestCase):
         for command in commands:
             self.assertIn(command, out["reason"])
         self.assertNotIn(denial_coach.KEY, state)
-
-    def test_v02_task_linked_fallback(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            def git(*args):
-                return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
-            git("init", "-q")
-            git("config", "user.name", "proof")
-            git("config", "user.email", "proof@example.invalid")
-            (root / "seed").write_text("seed")
-            git("add", "seed")
-            git("commit", "-qm", "seed")
-            base = git("rev-parse", "HEAD")
-            (root / "hook.py").write_text("x = 1")
-            git("add", "hook.py")
-            git("commit", "-qm", "no trailer")
-            sha = git("rev-parse", "HEAD")
-            tasks = root / ".claude/logs/tasks"
-            tasks.mkdir(parents=True)
-            fields = dict(triage.parse_trailer(TRAILER + " reversibility=clean")[0])
-            fields["oracle"] = list(fields["oracle"])
-            record = {"accepted_artifacts": [{"text": "landed " + sha}], "triage": {"fields": fields}}
-            (tasks / "linked.json").write_text(json.dumps(record))
-            tag, error = triage._validate({"id": "hook", "paths": ["hook.py"], "sets": {"reach": "shared"}, "source": "fixture"}, set())
-            self.assertIsNone(error)
-            tags = triage.Tags([tag], [])
-            with patch.dict(os.environ, {"HARNESS_TASK_RECORD_DIR": str(tasks)}):
-                got = triage.rederive(str(root), base + "..HEAD", tags)
-                self.assertEqual([s for s, _ in got], [sha])
-                self.assertEqual(got[0][1][0].recorded, "local")
-                (tasks / "linked.json").write_text('{"commit": "' + sha + '", broken')
-                output = io.StringIO()
-                with contextlib.redirect_stderr(output):
-                    self.assertEqual(triage.rederive(str(root), base + "..HEAD", tags), [])
-                self.assertIn("malformed", output.getvalue())
-                self.assertIn(sha[:9], output.getvalue())
 
 
 if __name__ == "__main__":

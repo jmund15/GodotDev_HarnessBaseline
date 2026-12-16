@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-"""Keep throwaway prototype files off every non-`prototype/*` branch.
+"""Keep the prototype registry total at commit time: two checks of one commit, both read from `.claude/prototype_registry.md`.
+
+1. CONTAINMENT. Keep throwaway prototype files off every non-`prototype/*` branch.
+2. TOTALITY. Every `// PROVISIONAL(<slug>)` marker staged in a `.cs` file must have a registry entry (documented
+   home: `.claude/skills/prototype/SKILL.md` -> `## PROVISIONAL`). The guard sees `.cs` markers only: a scene-only
+   provisional surface has no marker to key on, so its registry obligation is author discipline plus the promotion
+   sweep (SKILL.md -> `## Promotion`). Registry presence is read from the commit's own tree (index first, HEAD
+   fallback), so a marker backfill onto an existing slug needs no registry restage.
+
+Both checks run on every commit and a deny from either blocks it; two denies share one reason. Each is fail-open on
+its own, so a fault in one never silences the other.
 
 `prototypes/` (lowercase, plural, repo root) is the throwaway home owned by the
 `prototype` skill -- code written to answer one question, usually never merged. The
@@ -57,7 +67,10 @@ Mode:
                                             #   ADVISORY (allow) naming non-prototype
                                             #   paths staged ON a `prototype/*` branch --
                                             #   they land only there and die at parking
-                                            #   (SKILL.md -> ## Extraction)
+                                            #   (SKILL.md -> ## Extraction);
+                                            #   deny a staged PROVISIONAL marker whose
+                                            #   slug has no registry entry; ADVISORY
+                                            #   when the registry is staged with no marker
 
 Commit scope is `hooks/_commit_scope.py`: it names the invocations that publish the index and the
 paths a merge authors.
@@ -86,6 +99,7 @@ REGISTRY_ROW = re.compile(r"^\|\s*([a-z0-9-]+)\s*\|.*\|\s*([a-z]+)\s*\|\s*$")
 # column contract defines exactly active -> absorbing -> absorbed, so any value outside this
 # set -- including a misspelled `absorbed` that still matches REGISTRY_ROW -- must deny.
 SHIPPING_STATUSES = ("active", "absorbing")
+MARKER_RE = re.compile(r"PROVISIONAL\(([a-z0-9-]+)\)")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _git_run  # noqa: E402
@@ -161,9 +175,9 @@ def allow():
     return 0
 
 
-def deny(branch, paths):
+def _deny_unregistered(branch, paths):
     listing = "".join(f"\n  {p}" for p in paths)
-    reason = (
+    return (
         f"Blocked: {len(paths)} staged path(s) under `prototypes/` on branch `{branch}` "
         f"whose slug is not a shipped entry in {REGISTRY_PATH}."
         f"{listing}\n\n"
@@ -177,28 +191,127 @@ def deny(branch, paths):
         "condition that retires it -- and opt the slug into compilation in "
         "{{PROJECT_NAME}}.csproj. Rule: .claude/skills/prototype/SKILL.md -> ## Containment."
     )
-    print(json.dumps({"hookSpecificOutput": {
-        "hookEventName": "PreToolUse",
-        "permissionDecision": "deny",
-        "permissionDecisionReason": reason,
-    }}))
-    return 0
 
 
-def warn(paths, branch):
+def _warn_prototype_branch(paths, branch):
     """Advisory on a prototype branch: non-prototype paths staged there die at parking."""
     listing = "".join(f"\n  {p}" for p in paths)
-    message = (
+    return (
         f"On prototype branch `{branch}`: staged non-prototype paths land only on this "
         f"branch and die when it is parked:{listing}\n\n"
         "If any are main-worthy (a production fix, harness/memory write, incidental "
         "fix), extract them to main per .claude/skills/prototype/SKILL.md -> "
         "## Extraction. The branch itself is never merged."
     )
-    print(json.dumps({"hookSpecificOutput": {
-        "hookEventName": "PreToolUse",
-        "additionalContext": message,
-    }}))
+
+
+def _deny_unmarked(missing):
+    return (
+        f"Blocked: staged .cs file(s) carry PROVISIONAL marker(s) with no registry "
+        f"entry: {', '.join(missing)}.\n\n"
+        "Every // PROVISIONAL(<slug>) marker needs a matching row in "
+        "`.claude/prototype_registry.md` (read from the commit's own tree — an entry "
+        "already in HEAD counts). Add the row to this commit, or reword the marker. "
+        "Rule: .claude/skills/prototype/SKILL.md -> ## PROVISIONAL."
+    )
+
+
+def _index_text(path, repo=None):
+    """Content of `path` in the index; None when unstaged or git failed."""
+    return _git(["show", ":" + path], repo)
+
+
+def _registry_text(repo=None):
+    """Registry from the commit's own tree: index first, HEAD fallback."""
+    text = _index_text(REGISTRY_PATH, repo)
+    if text is None:
+        text = _git(["show", "HEAD:" + REGISTRY_PATH], repo)
+    return text
+
+
+def _marker_slugs(repo=None):
+    """Slugs of PROVISIONAL markers across the staged .cs contents THIS commit authors; None on
+    git failure. A merge re-commits a parent's markers, which were judged on the parent's ref."""
+    paths = staged_paths(repo)
+    if paths is None:
+        return None
+    paths = publication("commit", (), repo or ".", _COMMIT_GIT_ENV).authored(paths)
+    slugs = []
+    for path in paths:
+        if not path.lower().endswith(".cs"):
+            continue
+        text = _index_text(path, repo)
+        if text is None:
+            continue  # deleted .cs or git failure on this file — skip, not deny
+        for match in MARKER_RE.finditer(text):
+            if match.group(1) not in slugs:
+                slugs.append(match.group(1))
+    return slugs
+
+
+def _missing_slugs(slugs, registry):
+    if not registry:
+        return list(slugs)
+    return [s for s in slugs if not re.search(rf"\b{s}\b", registry)]
+
+
+def _containment(commit):
+    """`("deny" | "advise", text)` for the commit's `prototypes/` paths, or None."""
+    repo = commit.cwd
+    branch = current_branch(repo)
+    if not branch or branch == "HEAD":
+        return None
+    published = publication(commit.sub, commit.rest, repo, commit.git_env)
+    paths, _failed = published.selection
+    if paths is None:
+        return None
+    paths = published.authored(sorted(paths))
+    if branch.startswith(PROTOTYPE_BRANCH_PREFIX):
+        non_proto = [p for p in paths if not p.startswith(PROTOTYPES_DIR)]
+        return ("advise", _warn_prototype_branch(non_proto, branch)) if non_proto else None
+    proto_paths = [p for p in paths if p.startswith(PROTOTYPES_DIR)]
+    if proto_paths:
+        shipped = registered_slugs(repo)
+        unregistered = [p for p in proto_paths if path_slug(p) not in shipped]
+        if unregistered:
+            return ("deny", _deny_unregistered(branch, unregistered))
+    return None
+
+
+def _totality(commit):
+    """`("deny" | "advise", text)` for the commit's PROVISIONAL markers and registry, or None."""
+    repo = commit.cwd
+    paths = staged_paths(repo, commit.rest)
+    if paths is None:
+        return None
+    paths = publication("commit", (), repo or ".", _COMMIT_GIT_ENV).authored(paths)
+    slugs = _marker_slugs(repo)
+    if slugs is None:
+        return None
+    if slugs:
+        missing = _missing_slugs(slugs, _registry_text(repo))
+        return ("deny", _deny_unmarked(missing)) if missing else None
+    if any(p == REGISTRY_PATH for p in paths):
+        return ("advise",
+                "Registry staged with no PROVISIONAL markers in this commit — fine "
+                "for a scene-only provisional surface; ensure the entry's Surface "
+                "column names the files. Rule: .claude/skills/prototype/SKILL.md -> "
+                "## PROVISIONAL.")
+    return None
+
+
+def _verdict(results):
+    """Print one hook answer for the checks' results: every deny joined, else every advisory joined, else `{}`."""
+    denies = [text for kind, text in results if kind == "deny"]
+    if denies:
+        output = {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                  "permissionDecisionReason": "\n\n".join(denies)}
+    else:
+        advice = [text for _kind, text in results]
+        if not advice:
+            return allow()
+        output = {"hookEventName": "PreToolUse", "additionalContext": "\n\n".join(advice)}
+    print(json.dumps({"hookSpecificOutput": output}))
     return 0
 
 
@@ -215,30 +328,19 @@ def hook():
         commit = commits[-1]
         global _COMMIT_GIT_ENV
         _COMMIT_GIT_ENV = commit.git_env
-        repo = commit.cwd
-        branch = current_branch(repo)
-        if not branch or branch == "HEAD":
-            return allow()
-        published = publication(commit.sub, commit.rest, repo, commit.git_env)
-        paths, _failed = published.selection
-        if paths is None:
-            return allow()
-        paths = published.authored(sorted(paths))
-        if branch.startswith(PROTOTYPE_BRANCH_PREFIX):
-            non_proto = [p for p in paths if not p.startswith(PROTOTYPES_DIR)]
-            if non_proto:
-                return warn(non_proto, branch)
-            return allow()
-        proto_paths = [p for p in paths if p.startswith(PROTOTYPES_DIR)]
-        if proto_paths:
-            shipped = registered_slugs(repo)
-            unregistered = [p for p in proto_paths if path_slug(p) not in shipped]
-            if unregistered:
-                return deny(branch, unregistered)
-        return allow()
     except Exception as exc:  # fail-open: a wedged Bash matcher is worse than a missed catch
         print(f"[prototype-containment-guard] fail-open, allowing: {exc!r}", file=sys.stderr)
         return allow()
+    results = []
+    for check in (_containment, _totality):
+        try:
+            result = check(commit)
+        except Exception as exc:  # each check fails open alone
+            print(f"[prototype-containment-guard] {check.__name__} fail-open, allowing: {exc!r}", file=sys.stderr)
+            continue
+        if result is not None:
+            results.append(result)
+    return _verdict(results)
 
 
 def main():

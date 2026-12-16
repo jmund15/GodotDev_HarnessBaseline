@@ -18,7 +18,7 @@ Godot and Jmodot items for [`code_quality.md`](code_quality.md), which reads thi
 - [ ] **Signals vs Events**: Godot signals used for gameplay logic (should be C# events) or C# events used for UI/engine interaction (should be Godot signals)
 - [ ] **StringName**: String literals used in lookups, `SetDeferred` calls, or signal names where `StringName`/`PropertyName.*`/`SignalName.*` constants should be preferred
 - [ ] **`[Tool]` on Resources**: A `[GlobalClass]` Resource missing `[Tool]` (blanket policy `[GlobalClass, Tool]`). Policy: `rules/csharp_patterns.md` §`[Tool]` Attribute
-- [ ] **Unguarded test accessors**: An `internal` test helper (`Set<Prop>`, `_Test*`, `Simulate*`, `ResetForTesting`, `SetTestValues`) reachable outside `#if TOOLS`. Policy: `rules/csharp_patterns.md` §Test Helper Setters; sweep: `/audit_test_accessors`
+- [ ] **Unguarded test accessors**: An `internal` test helper (`Set<Prop>`, `_Test*`, `Simulate*`, `ResetForTesting`, `SetTestValues`) reachable outside `#if TOOLS`. Policy: `rules/csharp_patterns.md` §Test Helper Setters; sweep: Grep production `.cs` (not `Tests/`, `addons/` or a submodule listed in `.gitmodules`) for `internal .*(_Test\w+|SetTest\w+|ResetForTesting|ForTest\w*|Simulate\w+|Set[A-Z]\w+)\(`, drop hits already inside `#if TOOLS`, then Grep each remaining name's callers outside `Tests/`; a production caller is a defect to refactor before guarding.
 
 ## Godot Design (D)
 

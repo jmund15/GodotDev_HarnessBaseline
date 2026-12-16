@@ -55,13 +55,10 @@ The pass is done when the parent has reconciled the table's distinct IDs and cou
 Codified rules may carry a retirement trigger (`/codify` Step 6). A missing marker is intentional when no invalidating condition is known; it is not malformed and implies no permanence. Scan the declared triggers and propose only rows whose supplied evidence says they fired, so the pass removes as well as adds:
 
 ```bash
-python3 .claude/tools/load_census.py --budgets --json .claude/logs/load_census.json
-python3 .claude/tools/rule_retirement.py --client-version <this client's version> \
-  --tools <comma list of the tool names in your live schema> \
-  --census .claude/logs/load_census.json --json logs/rule_retirement.json
+python3 .claude/tools/rule_retirement.py --json logs/rule_retirement.json
 ```
 
-Each `fired` row becomes one proposed retirement in the review packet, naming the rule, its trigger and the reason it fired. A fired `review-by` row is proposed as keep (renew the date to when the rule's evidence could next plausibly change, stating that reason in the renewal row), retire, or demote to `.claude/auto-memory/archive/`, citing `git log -1 --format=%cs -- <path>`. A fired `evidence` row is proposed as confirm (delete the marker), revise (rewrite the rule and re-date `since:`), or retire, citing the rows `rule_retirement.py` counted. Each `malformed` row becomes a proposed trigger repair — a trigger no kind matches retires nothing. Report the `undecidable` count with the evidence that was not supplied; do not read it as "still needed".
+Each `fired` row becomes one proposed retirement in the review packet, naming the rule, its trigger and the reason it fired. A fired `review-by` row is proposed as keep (renew the date to when the rule's evidence could next plausibly change, stating that reason in the renewal row), retire, or demote to `.claude/auto-memory/archive/`, citing `git log -1 --format=%cs -- <path>`. A fired `evidence` row is proposed as confirm (delete the marker), revise (rewrite the rule and re-date `since:`), or retire, citing the rows `rule_retirement.py` counted. Each `malformed` row becomes a proposed trigger repair — a trigger no kind matches retires nothing. Report the `undecidable` count with the evidence that was not supplied; do not read it as "still needed". The `driver_notes` listing holds each registry driver note with its `removeWhen`: propose removing a note only when the evidence you hold meets that observation.
 
 ## Signal detection
 

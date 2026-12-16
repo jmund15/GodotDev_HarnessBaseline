@@ -4,7 +4,7 @@ disable-model-invocation: true
 
 # `/worklog` — DRIVE recipe: execute the fill-set
 
-Read at DRIVE Step 5, when 4g proceeds. Selection and the plan body live in `worklog_drive.md`; per-item close-out runs `worklog_complete.md`. Stages and halts follow [`drive_spine.md`](../../skills/_brainstorm_shared/drive_spine.md); slices follow [`drive_execution.md`](../../skills/_brainstorm_shared/drive_execution.md) and close [`drive_close.md`](../../skills/_brainstorm_shared/drive_close.md).
+Read at DRIVE Step 5, when 4f proceeds. Selection and the plan body live in `worklog_drive.md`; per-item close-out runs `worklog_complete.md`. Stages and halts follow [`drive_spine.md`](../../skills/_brainstorm_shared/drive_spine.md); slices follow [`drive_execution.md`](../../skills/_brainstorm_shared/drive_execution.md) and close [`drive_close.md`](../../skills/_brainstorm_shared/drive_close.md).
 
 ### Step 5 — Execute the fill-set
 

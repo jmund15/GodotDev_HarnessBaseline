@@ -38,11 +38,9 @@ CLI:
   tool_profiles.py mcp-config <CSV or name list> [config-dir]   # --mcp-config's own builder
   tool_profiles.py table
   tool_profiles.py agents [--write] [--check] [--table P] [--agents-dir D]
-  tool_profiles.py command-coverage [<command.md>...] [--include <path>...]
 
-`command-coverage` audits each command's body against its own `allowed-tools` line
-(`command_coverage`) and exits 1 when any invoked tool is not granted. `allowed-tools`
-pre-approves tools; it never bounds the actions inside them.
+`command-coverage` is retired and exits 2: its prose scan flagged commands that have no gap, and no judge
+reads it now. `allowed-tools` pre-approves tools; it never bounds the actions inside them.
 
 `agents` renders one `.claude/agents/<agentType>.md` per kind `agentType` and per `variants` entry: a generated
 agent type carrying exactly that row's tools, so a Workflow engine can launch a delegate on the
@@ -50,7 +48,6 @@ kind's inventory. The files are generated from the table and never hand-edited. 
 the command exits 1 when a rendered file differs from disk; `--check` only suppresses the preview.
 """
 import argparse
-import fnmatch
 import json
 import os
 import re
@@ -856,144 +853,12 @@ def tool_spec(profile, keys):
     return ",".join(list(profile["builtins"]) + [LEGACY_MCP_PREFIX + norm(k) for k in keys])
 
 
-# ------------------------------------------------------------------- command-body scan
-# `_scan` reads a slash command's body for the tools it invokes, for the `command_coverage` audit. No
-# launch or dispatch check reads it: a job's tools are checked against its declared `runs`/`writes`
-# (`operations_refusal`), never against what its brief's prose seems to order.
-#
-# Two regions of a body are DATA, never an instruction, and are dropped before the scan: a quoted
-# line (`without_quoted_data`) and a `Workflow({...})`/`args: {...}` object (`_drop_data_regions`).
-# The scan keeps its own fence rule — a bare fence is still instructions, only a ```json fence is data.
-
-_COMMAND = (r"(?:git(?:\s+-C\s+\S+)?\s+(?:diff|show|log|blame|grep|status|ls-files|rev-parse)"
-            r"|gh|npm|npx|python3?|node|pytest|dotnet|bash|pwsh|powershell)(?=\s|$)")
-# A command stands at a code segment's start, after a shell connector, or after a `$ ` prompt.
-_CODE_COMMAND = re.compile(r"(?:^|[|;&(]|\$ )\s*(?:\$\s+)?(?P<cmd>" + _COMMAND + ")")
-# In prose it stands only at the line's start or after a `$ ` prompt.
-_PROSE_COMMAND = re.compile(r"(?:^\s*|\$ )(?:\$\s+)?(?P<cmd>" + _COMMAND + ")")
-_IMPERATIVE_COMMAND = re.compile(
-    r"^\s*(?:[-*+]\s+)?(?:run|execute|invoke)\s*:?[ \t]+`?(?P<cmd>" + _COMMAND + ")", re.I)
-_CODE_SPAN = re.compile(r"(`+)(.+?)\1")
-_SCRIPT = re.compile(r"(?:[\w.-]+/)+[\w.-]+\.(?:sh|ps1|py)(?=\s+\S)")
-_WRITE = re.compile(r"\b(?:write|spill|save|dump)\b(?:[^.;\n]|\.(?!\s|$)){0,80}?\b(?:to|into|under)\s+"
-                    r"(?P<path>`[^`\s]+`|<[^>\s]+>\S*|\S+)", re.I)
-_NEGATION = re.compile(r"(?<!\bor )\b(?:not|never)\b|n't\b", re.I)  # "present or not" negates nothing
-# A command the sentence reports as already run ("`npm run verify:merge` ran in ...: 833 passed") is a
-# status fact. `failed`/`passed` are absent on purpose: a real order ends "with 0 failed and 0 flaky".
-_PAST_RUN = re.compile(r"\b(?:ran|reran)\b|\b(?:was|were|has|have|had|been)\s+(?:run|rerun|executed)\b", re.I)
-_PROHIBITION_LIST = re.compile(r"^\W*no\b", re.I)  # "No commits, no stash, no X": a clause that opens with "No"
-_CLAUSE_END = re.compile(r"[.;:!?](?=\s|$)|—| -- ")
-def _is_path(token):
-    return ("/" in token or "\\" in token) and bool(re.search(r"\.[A-Za-z0-9]{1,6}$", token))
-
-
-def _negated(line, start):
-    clause = _CLAUSE_END.split(line[:start])[-1]
-    return bool(_NEGATION.search(clause) or _PROHIBITION_LIST.match(clause))
-
-
-def _reported(line, after):
-    """True when the clause after a command reports it as already run, so it is a status fact."""
-    return bool(_PAST_RUN.search(_CLAUSE_END.split(line[after:])[0]))
-
-
-# A Workflow call's args object, or any `args: {...}` literal, carries data for a script (a judged
-# deliverable, a quoted diff), never an instruction to the child; so does a ```json fence.
-_DATA_OPEN = re.compile(r"(?:\bWorkflow\s*\(\s*|[\"']?\bargs[\"']?\s*:\s*)\{")
-
-
-def _brace_delta(fragment):
-    """Net `{` minus `}` outside quoted strings."""
-    depth, quote, escaped = 0, None, False
-    for ch in fragment:
-        if escaped:
-            escaped = False
-        elif ch == "\\":
-            escaped = True
-        elif quote:
-            if ch == quote:
-                quote = None
-        elif ch in "\"'":
-            quote = ch
-        elif ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-    return depth
-
-
-# Quoted DATA the child judges, never an instruction to it: a blockquote, a task-list item
-# (`- [ ] …`) and that item's indented sub-bullets. The command-body audit (`command_coverage`) and
-# `nested_fanout_hits` read it; no launch check does.
-QUOTED_DATA_RE = re.compile(
-    r"^(?P<indent>[ \t]*)(?:>|[-*+]\s+\[[ xX]\]|\d+[.)]\s+\[[ xX]\])"
-)
-
-
-def _indent_width(line):
-    return len(line) - len(line.lstrip(" \t"))
-
-
-def without_quoted_data(text):
-    """Blank blockquotes, task-list items and their sub-bullets, and serialized JSON records.
-
-    A whole line parsed as an object or an array of objects is data, including its string values.
-    Line structure is kept (the line is blanked, not removed), so a caller's line numbers still
-    point at the source line.
-    """
-    out, item_indent = [], None
-    for line in text.split("\n"):
-        match = QUOTED_DATA_RE.match(line)
-        if match:
-            item_indent = _indent_width(match.group("indent"))
-            out.append("")
-            continue
-        if item_indent is not None:
-            if not line.strip() or _indent_width(line) > item_indent:
-                out.append("")
-                continue
-            item_indent = None
-        if line.lstrip().startswith(("{", "[")):
-            try:
-                value = json.loads(line)
-            except ValueError:
-                pass
-            else:
-                if isinstance(value, dict) or (isinstance(value, list) and all(isinstance(row, dict) for row in value)):
-                    out.append("")
-                    continue
-        out.append(line)
-    return "\n".join(out)
-
-
-def _drop_data_regions(text):
-    """`text` with every `Workflow({...})` / `args: {...}` brace region blanked to its closing brace.
-
-    Line structure is kept, so the scan's line numbers still point at the source line.
-    """
-    out, depth = [], 0
-    for line in text.split("\n"):
-        if depth > 0:
-            depth = max(0, depth + _brace_delta(line))
-            out.append("")
-            continue
-        opener = _DATA_OPEN.search(line)
-        if opener:
-            depth = max(0, _brace_delta(line[opener.end() - 1:]))
-            out.append(line[:opener.start()])
-            continue
-        out.append(line)
-    return "\n".join(out)
-
-
 # ------------------------------------------------------------------- slash commands and fan-out
 # A command's `allowed-tools` frontmatter line is the one home of what running it needs, and the
 # fan-out set derives from it: a grant of Workflow or Agent (`Task` is Agent's older name) makes a
-# command a fan-out, which no delegate profile carries (orchestration §0). Two readers use it. A
-# job's declared `runs` entry `/<name>` is checked against `command_grants` (`operations_refusal`):
-# the launch decision, which reads no prose. `command_coverage` audits a command body with the
-# grammar below, which reads prose for the places a body tells its reader to run a command; its
-# output is a report a judge reads (`/instruction_audit`), never a launch check.
+# command a fan-out, which no delegate profile carries (orchestration §0). A job's declared `runs`
+# entry `/<name>` is checked against `command_grants` (`operations_refusal`): the launch decision, which
+# reads no prose.
 _GRANT_ALIASES = {"Task": "Agent"}
 
 
@@ -1061,295 +926,6 @@ def command_grants(name, root=None):
         if builtin and not builtin.startswith(LEGACY_MCP_PREFIX) and builtin not in out:
             out.append(builtin)
     return out
-
-
-def _command_names(root=None):
-    try:
-        return sorted(f[:-3] for f in os.listdir(_commands_dir(root)) if f.endswith(".md"))
-    except OSError:
-        return []
-
-
-# The dispatch grammar. A verb is a whole word outside any path or identifier (`part_execute.md`,
-# `sidecar-dispatch`, `sidecar/dispatch work` name things) in imperative position: line/sentence
-# start, after an addressing word (`you need to`, `you must`), or after a step lead (`next,`,
-# `then`). A word glued to `:<id>` is a key (`run:<id>` heads a ledger unit row), never a verb.
-# Descriptive proximity never matches: the target alone is a noun a brief may cite, and a
-# verb in a negated clause (`do not run it`) is no instruction.
-_ENGINE_TARGET = r"review_fanout\.js|dispatch\.js|dispatch_chains\.js|\bWorkflow\(\s*\{"
-_CLAUSE_LEAD = (r"[:)]\s+|\b(?:you\s+(?:need\s+to\s+|to\s+)?|"
-                r"(?:then|please|now|must|should|will|otherwise)\s*,?\s+)")
-VERB_LEAD = r"(?:^[ \t]*(?:[-*+]\s+)?(?:next\s*,\s*)?|[.;!?]\s+|" + _CLAUSE_LEAD + r")"
-VERB_WORD = r"(?<![\w/\-])(?:dispatch|fan[- ]?out|spawn|launch|invoke|execute|run|use)\b(?!:\S)"
-DISPATCH_VERB = VERB_LEAD + VERB_WORD
-# A verb and its target share one sentence: the gap between them crosses no sentence end, `;` or
-# dash, and a verb after its target stands in imperative position inside that sentence ("then
-# execute it"), never as a noun ("a /x run records it").
-_SAME_SENTENCE = r"(?:(?![.;!?](?:\s|$)|—| -- )[^\n])"
-_MENTION = re.compile(r"(?<![\w.\-/])/([A-Za-z0-9_]+)\b(?!/)|commands/([A-Za-z0-9_]+)\.md")
-# DATA the reader judges, never an instruction to it: fenced blocks (a diff of a command file, a
-# quoted brief) and the quoted lines `without_quoted_data` blanks. A lens over harness hunks
-# legitimately carries "run X" lines.
-FENCED_RE = re.compile(r"```.*?```", re.S)
-# An engine file inside a code span that a shell tool opens (`node --check …/review_fanout.js`,
-# `git diff -- …/dispatch.js`) is a file being checked or read, never a dispatch.
-SHELL_SPAN_RE = re.compile(r"`\s*(?:node|python3?|git|cat|grep|rg|sed|head|tail|wc|ls|diff)\b[^`\n]*$")
-# A label of two or three words whose line holds only paths after its colon (`- Dispatch
-# verification: tools/x.py, workflows/dispatch.js`) lists files; its first word is a noun.
-PATH_LIST_LABEL_RE = re.compile(r"^[ \t]*(?:[-*+]\s+)?\w+(?:[ \t]+\w+){1,2}:[ \t]+"
-                                r"`?[\w./\-]+`?(?:[ \t]*,[ \t]*`?[\w./\-]+`?)*[ \t]*$")
-
-
-# A ui_ledger evidence line (`- [date kind id] "quote" (tag)`, `ui_ledger.word_line`) quotes an owner's
-# word and its reader tag: data the reader judges.
-LEDGER_EVIDENCE_RE = re.compile(r'^[ \t]*[-*+][ \t]+\[[^\]\n]*\][ \t]+".*$', re.M)
-
-
-def instruction_text(text):
-    """The instruction half of a brief: fenced blocks blanked, ledger evidence lines blanked, quoted data
-    blanked, lines kept."""
-    unfenced = FENCED_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
-    return without_quoted_data(LEDGER_EVIDENCE_RE.sub("", unfenced))
-
-
-def _grammar(names, engines):
-    """(the dispatch regex, the target regex) recognising the commands `names`, and the engines
-    when `engines` is set."""
-    alternation = "|".join(sorted((re.escape(n) for n in names), key=len, reverse=True)) or r"(?!)"
-    commands = "(?:" + alternation + ")"
-    engine = (_ENGINE_TARGET + "|") if engines else ""
-    target = (r"(?:" + engine + r"commands/" + commands + r"\.md|(?<![\w.\-/])/"
-              + commands + r"\b(?!/))")
-    nested = re.compile(
-        r"(?im)(?:" + DISPATCH_VERB + _SAME_SENTENCE + r"{0,160}?" + target
-        + r"|" + target + _SAME_SENTENCE + r"{0,200}?(?:" + _CLAUSE_LEAD
-        + r"|\band\s+)(?<![\w/\-])(?:execute|run|follow)\b[^\n]{0,40}\b"
-        r"(?:it|them|step by step|the procedure|this)\b)")
-    named = re.compile(r"(?:" + engine + r"commands/(?P<md>" + commands + r")\.md"
-                       r"|(?<![\w.\-/])/(?P<slash>" + commands + r")\b(?!/))", re.I)
-    return nested, named
-
-
-def _shell_argument(text, match, target_re):
-    last = None
-    for t in target_re.finditer(match.group(0)):
-        last = t
-    if last is None:
-        return False
-    line_start = text.rfind("\n", 0, match.start()) + 1
-    before = text[line_start:match.start() + last.start()]
-    return before.count("`") % 2 == 1 and bool(SHELL_SPAN_RE.search(before))
-
-
-def _path_list_label(text, match):
-    line_start = text.rfind("\n", 0, match.start()) + 1
-    line_end = text.find("\n", match.start())
-    return bool(PATH_LIST_LABEL_RE.match(text[line_start:line_end if line_end >= 0 else len(text)]))
-
-
-_VERB_ANY = re.compile(r"(?<![\w/\-])(?:dispatch|fan[- ]?out|spawn|launch|invoke|execute|run|use|follow)\b", re.I)
-
-
-# A verb followed at once by a closed read/search command span ("Run `git grep` over … for:") orders
-# that search; an engine named after the span is a search term, unless another verb stands between.
-READ_SPAN_RE = re.compile(r"(?:" + VERB_WORD + r")\s+`\s*(?:git\s+(?:grep|log|show|diff)|rg|grep|cat|sed|head|tail|ls|diff)\b[^`\n]*`", re.I)
-
-
-_SECOND_ORDER = re.compile(DISPATCH_VERB, re.I)
-
-
-def _searched_target(match, target_re):
-    """True when the match's verb orders a read command and the first target is a term of that
-    search: no second dispatch verb between the command span and the target."""
-    body = match.group(0)
-    span = READ_SPAN_RE.search(body)
-    first = target_re.search(body)
-    return bool(span and first and first.start() >= span.end()
-                and not _SECOND_ORDER.search(body[span.end():first.start()]))
-
-
-def _negated_dispatch(text, match, target_re):
-    """True when the match's dispatch verb sits in a negated clause ("do not run it")."""
-    body = match.group(0)
-    first = target_re.search(body)
-    if first is None:
-        return False
-    verbs = list(_VERB_ANY.finditer(body))
-    before = [v for v in verbs if v.end() <= first.start()]
-    after = [v for v in verbs if v.start() >= first.end()]
-    verb = before[0] if before else (after[0] if after else None)
-    if verb is None:
-        return False
-    at = match.start() + verb.start()
-    line_start = text.rfind("\n", 0, at) + 1
-    return _negated(text[line_start:at], at - line_start)
-
-
-def nested_fanout_hits(text, root=None, fanout=True):
-    """Each place `text`'s instruction half tells its reader to dispatch through an engine or to
-    run a command, as `{"tools", "command", "line", "snippet"}`.
-
-    `tools` is what the hit needs: Workflow for an engine target (`command` None), else the
-    command's `command_grants` that a profile can carry. With `fanout`, only engines and commands
-    granting Workflow or Agent are recognised; without it, only commands granting neither. The two
-    sets run as separate passes so a command of one kind never hides a later one of the other on
-    the same line. A text that mentions no command reads no command file.
-    """
-    body = instruction_text(text)
-    mentioned = {slash or md for slash, md in _MENTION.findall(body)}
-    carried = _profile_builtins() if mentioned else set()
-    grants = {}
-    for name in mentioned:
-        needed = [g for g in command_grants(name, root) if g in carried]
-        if needed and any(g in RESERVED_BUILTINS for g in needed) == fanout:
-            grants[name] = needed
-    if not grants and not fanout:
-        return []
-    nested, named = _grammar(grants, engines=fanout)
-    hits = []
-    for m in nested.finditer(body):
-        if (_shell_argument(body, m, named) or _negated_dispatch(body, m, named)
-                or _path_list_label(body, m) or _searched_target(m, named)):
-            continue
-        targets = list(named.finditer(m.group(0)))
-        target = targets[-1] if targets[-1].end() == len(m.group(0)) else targets[0]
-        command = target.group("md") or target.group("slash")
-        hits.append({"tools": grants[command] if command else ["Workflow"], "command": command,
-                     "line": body.count("\n", 0, m.start() + target.start()) + 1,
-                     "snippet": m.group(0)[:120].replace("\n", " ")})
-    return hits
-
-
-def _scan(source, text, out, commands=None):
-    """Append one match per tool per line of `text` to `out`. With `commands`, also append
-    `(line, command text)` for each Bash hit, so a grant's prefix can be checked against it."""
-    fenced = data_fence = False
-    for number, line in enumerate(text.splitlines(), 1):
-        stripped = line.lstrip()
-        if stripped.startswith(("```", "~~~")):
-            fenced = not fenced
-            data_fence = fenced and stripped[3:].strip().lower().startswith("json")
-            continue
-        if data_fence:
-            continue
-        hits = []
-        if fenced:
-            hits += [("Bash", m.start("cmd"), len(line), m.end("cmd")) for m in _CODE_COMMAND.finditer(line)]
-        else:
-            hits += [("Bash", m.start("cmd"), len(line), m.end("cmd")) for m in _PROSE_COMMAND.finditer(line)]
-            hits += [("Bash", m.start("cmd"), len(line), m.end("cmd"))
-                     for m in _IMPERATIVE_COMMAND.finditer(line)]
-            for m in _WRITE.finditer(line):
-                if _is_path(m.group("path").strip("`<>").rstrip(".,;:)")):
-                    hits.append(("Write", m.start(), m.end(), m.end()))
-        # A backtick span is scanned the same way fenced or not: a mandate sentence can quote a
-        # command inside a fenced example without the fence's own shell text being one.
-        for span in _CODE_SPAN.finditer(line):
-            hits += [("Bash", span.start(2) + m.start("cmd"), span.end(2), span.end(2))
-                     for m in _CODE_COMMAND.finditer(span.group(2))]
-            script = _SCRIPT.match(span.group(2))
-            if script:
-                hits.append(("Bash", span.start(2) + script.start(), span.end(2), span.end(2)))
-        if commands is not None:
-            commands.extend((number, line[start:end].strip().rstrip("`.,;:"))
-                            for tool, start, end, stop in hits
-                            if tool == "Bash" and not _negated(line, start) and not _reported(line, stop))
-        seen = set()
-        for tool, start, _end, _stop in sorted(hits, key=lambda h: h[1]):
-            if tool in seen:
-                continue
-            seen.add(tool)
-            out.append({"tool": tool, "source": source, "line": number, "text": line.strip(),
-                        "negated": _negated(line, start)})
-
-
-def _command_matches(source, text, root, out):
-    """Append one match per tool per slash-command or engine hit in `text` to `out`."""
-    lines = text.split("\n")
-    for fanout in (True, False):
-        for hit in nested_fanout_hits(text, root, fanout):
-            for tool in hit["tools"]:
-                row = {"tool": tool, "source": source, "line": hit["line"],
-                       "text": lines[hit["line"] - 1].strip(), "negated": False}
-                if row not in out:
-                    out.append(row)
-
-
-# ------------------------------------------------------------------- command grant audit
-_WORKFLOW_CALL = re.compile(r"^\s*Workflow\(\s*\{", re.M)
-
-
-def _body(text):
-    """`text` with its frontmatter blanked, lines kept."""
-    if not text.startswith("---"):
-        return text
-    end = text.find("\n---", 3)
-    if end < 0:
-        return text
-    return "\n" * text.count("\n", 0, end + 4) + text[end + 4:]
-
-
-def _bash_covered(command, entries):
-    for entry in entries:
-        if entry == "Bash":
-            return True
-        if entry.startswith("Bash(") and entry.endswith(")"):
-            pattern = entry[5:-1]
-            pattern = pattern[:-2] + "*" if pattern.endswith(":*") else pattern
-            if fnmatch.fnmatchcase(command, pattern):
-                return True
-    return False
-
-
-def command_coverage(path, includes=(), root=None):
-    """`{command, grants, gaps, lines}` for one command file: the tools its body invokes against
-    its `allowed-tools` grants.
-
-    Invoked tools are `_scan`'s matches (no pointer hop; `includes` names each linked
-    procedure file to scan with it) plus Workflow for a line-start `Workflow({` call. A slash
-    command the body runs adds only its Workflow or Agent grant: running a fan-out command makes
-    this command a fan-out too, while its other tools are pre-approved by its own line. `Bash` covers
-    every command and `Bash(<prefix>:*)` a command starting with `<prefix>`. A command with no
-    `allowed-tools` line has a gap only for Workflow or Agent, because the preflight derives the
-    fan-out set from grants. `gaps` lists each ungranted tool once; `lines` holds its evidence.
-    """
-    sources = [path] + list(includes)
-    entries = _frontmatter_grants(path)
-    granted = {_grant_builtin(e) for e in entries or []}
-    matches, commands, lines = [], [], []
-    for source in sources:
-        with open(source, encoding="utf-8", errors="replace") as fh:
-            text = _body(fh.read())
-        found, shell, nested = [], [], []
-        _scan(source, _drop_data_regions(without_quoted_data(text)), found, shell)
-        _command_matches(source, text, root, nested)
-        found += [m for m in nested if m["tool"] in RESERVED_BUILTINS]
-        for number in sorted({text.count("\n", 0, m.start()) + 1
-                              for m in _WORKFLOW_CALL.finditer(text)}):
-            found.append({"tool": "Workflow", "source": source, "line": number,
-                          "text": text.split("\n")[number - 1].strip(), "negated": False})
-        matches += [m for m in found if not m["negated"]]
-        commands += [(source, number, command) for number, command in shell]
-    gaps = []
-    for m in matches:
-        tool = m["tool"]
-        if entries is None and tool not in RESERVED_BUILTINS:
-            continue
-        if tool == "Bash" and "Bash" in granted:
-            continue
-        if tool != "Bash" and tool in granted:
-            continue
-        lines.append("%s:%d: %s (%s)" % (m["source"], m["line"], m["text"][:160], tool))
-        if tool not in gaps:
-            gaps.append(tool)
-    if entries is not None and "Bash" in granted:
-        for source, number, command in commands:
-            if not _bash_covered(command, entries):
-                lines.append("%s:%d: %s (Bash)" % (source, number, command[:160]))
-                if "Bash" not in gaps:
-                    gaps.append("Bash")
-    name = os.path.splitext(os.path.basename(path))[0]
-    return {"command": name, "grants": entries, "gaps": gaps, "lines": lines}
 
 
 # ------------------------------------------------------------------- generated agent types
@@ -1493,20 +1069,6 @@ def mcp_config_for(spec, config_dir="", workdir=""):
     return strict_mcp_config(keys, candidates)
 
 
-def _print_command_coverage(paths, includes):
-    """Print each command with a gap and its evidence lines; 1 when any command has a gap."""
-    paths = paths or [os.path.join(_commands_dir(), n + ".md") for n in _command_names()]
-    gapped = 0
-    for path in paths:
-        result = command_coverage(path, includes)
-        if not result["gaps"]:
-            continue
-        gapped += 1
-        print("%s: invokes %s without a grant" % (result["command"], ", ".join(result["gaps"])))
-        for line in result["lines"]:
-            print("  " + line)
-    print("command-coverage: %d command(s), %d with a gap" % (len(paths), gapped))
-    return 1 if gapped else 0
 
 
 RETIRED_FLAGS = ("resolve", "--brief", "--widen")
@@ -1514,6 +1076,10 @@ RETIRED_FLAGS = ("resolve", "--brief", "--widen")
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["command-coverage"]:
+        print("tool_profiles: command-coverage retired: its prose scan flagged commands that have no gap, and no "
+              "judge reads its output now", file=sys.stderr)
+        return 2
     retired = [a for i, a in enumerate(argv) if a.split("=")[0] in RETIRED_FLAGS and (a != "resolve" or i == 0)]
     if retired:
         print("tool_profiles: %s retired: a brief no longer sets tools. Declare `kind` (resolve-kind --kind <kind>); "
@@ -1547,15 +1113,8 @@ def main(argv=None):
                      help="suppress the rendered preview; drift exits 1 with or without it")
     ags.add_argument("--table", default=None)
     ags.add_argument("--agents-dir", default=None)
-    cov = sub.add_parser("command-coverage")
-    cov.add_argument("commands", nargs="*",
-                     help="command files to audit (default: every .claude/commands/*.md)")
-    cov.add_argument("--include", action="append", default=[],
-                     help="a linked procedure file scanned with each command (repeatable)")
     args = parser.parse_args(argv)
     try:
-        if args.cmd == "command-coverage":
-            return _print_command_coverage(args.commands, args.include)
         if args.cmd == "table":
             print(json.dumps(load_table(), indent=2))
             return 0

@@ -11,7 +11,6 @@ For indexed file types and tool guidance, see CLAUDE.core.md §9.
 ## When to run
 
 - After a meaningful code shift (rebase, branch switch, large multi-file edit, large `.tres` re-save).
-- Automatically as Phase 8 of `/session_end` (kept fresh per work block — see `session_end.md`).
 - On demand if `mcp__plugin_semantic-search_semantic-search__search` returns stale-looking results or has been silently degraded by index drift.
 
 ## Procedure

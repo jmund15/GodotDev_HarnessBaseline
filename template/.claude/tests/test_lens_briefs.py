@@ -232,7 +232,7 @@ def packet_placeholder_defaults():
             encoding="utf-8")
         plan = root / "plan.json"
         plan.write_text(json.dumps({"roster": [{"key": "seat-a"}]}), encoding="utf-8")
-        body = ["```\n", "Doctrine: {{DOCTRINE_COMMITS}}\nHunks: {{HARNESS_HUNKS}}\nHot: {{HOT_SET}}\n", "```\n"]
+        body = ["```\n", "Doctrine: {{DOCTRINE_COMMITS}}\nHunks: {{HARNESS_HUNKS}}\n", "```\n"]
         found = {"seat-a": types.SimpleNamespace(registry="review", lines=body, kfm=False, citers=False, fixes="",
                                                  mandates=["harness-quality"])}
         saved = (lens.catalog, lens.doctrine, lens.seat_tier, lens_briefs.lens_tier_refusal, lens_briefs.seat_overage)
@@ -255,7 +255,6 @@ def packet_placeholder_defaults():
     check("the brief leaves no session-audit placeholder unresolved", "{{" not in brief, brief[:600])
     check("the doctrine pointer names the packet's frozen commit artifact", doctrine.as_posix() in brief, brief[:600])
     check("the harness-hunks list names the packet's subject diff", diff.as_posix() in brief, brief[:600])
-    check("a HOT_SET the packet does not fill reads none", "Hot: none" in brief, brief[:600])
 
 
 def bar_checks():

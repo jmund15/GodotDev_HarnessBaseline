@@ -20,6 +20,7 @@
 import path from 'node:path'
 import net from 'node:net'
 import { createHash } from 'node:crypto'
+import { constants as osConstants, setPriority } from 'node:os'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
@@ -246,6 +247,21 @@ class StdioBackend {
 		this.client = client
 		this.pid = transport.pid ?? null
 		debug(`backend-start pid=${this.pid} cwd=${this.opts.cwd}`)
+		this.yieldCpu()
+	}
+
+	/**
+	 * A search embeds every changed file on all the cores the backend sees, and it starts that work only on
+	 * the first call, after this runs. Idle priority leaves the cores to admitted work (`machine_slots` lanes)
+	 * and takes only free ones; a refresh under load finishes later, and the search that asked waits for it.
+	 */
+	yieldCpu() {
+		try {
+			setPriority(this.pid, osConstants.priority.PRIORITY_LOW)
+			debug(`backend-priority pid=${this.pid} idle`)
+		} catch (err) {
+			debug(`backend-priority pid=${this.pid} unchanged: ${err instanceof Error ? err.message : String(err)}`)
+		}
 	}
 
 	callSearch(params, signal, timeoutMs) {

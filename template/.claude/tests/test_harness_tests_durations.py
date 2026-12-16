@@ -92,8 +92,7 @@ class Durations(unittest.TestCase):
         rows = {}
         options = runner.RunOptions(mode='for', row=rows)
         runner._record_durations({'test_a.py': ('pass', 3.0, '')})
-        with patch.object(runner, '_behavior_plan', return_value={}), \
-                patch.object(runner, '_launch', return_value=('pass', 510.0, '')), \
+        with patch.object(runner, '_launch', return_value=('pass', 510.0, '')), \
                 patch.object(runner, '_record_run'), patch.object(runner, '_machine_slots', return_value=0), \
                 patch.object(runner, '_jobs', return_value=1), \
                 contextlib.redirect_stdout(io.StringIO()):

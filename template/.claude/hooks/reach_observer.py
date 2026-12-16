@@ -6,8 +6,9 @@ reference units an earlier event had no room for (`reach_carry`), which it does 
 
 At each committing call a key family covers, it appends one row to `<state_dir>/reach_log.jsonl` saying which declared
 units were in context (`_reach.observe`): `launch` (a Workflow call, a sidecar or fan-out launcher), `harness-edit` (a
-Write or Edit of a file `instruction_quality` governs) and `worktree-retire` (a `git worktree remove`). The census reads
-the rows; the call is never changed. Before logging, and at every call the dispatcher admits (a family or not), it
+Write or Edit of a file `instruction_quality` governs) and `worktree-retire` (a `git worktree remove`). A call whose keys
+declare no unit logs no row, and a row lists only keys some declared unit holds. The census reads the rows; the call is
+never changed. Before logging, and at every call the dispatcher admits (a family or not), it
 delivers the agent's pending units that fit one value behind the notes the dispatcher's earlier members hold (the
 payload's `_hook_parts.HELD_FIELD`): a launch's own PreToolUse is one of the events that carries them, ahead of the launch.
 

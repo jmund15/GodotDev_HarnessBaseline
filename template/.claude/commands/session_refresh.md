@@ -1,6 +1,6 @@
 ---
 disable-model-invocation: true
-allowed-tools: Read
+allowed-tools: Read, Bash(git rev-parse:*), Bash(git status:*), Bash(git log:*), Bash(git rev-list:*), Bash(git submodule status:*), Bash(git -C * rev-parse:*), Bash(git -C * log:*)
 description: Re-inject SessionStart-equivalent context (branch, working tree, recent commits, worklog, optional build) without /clear-and-resume.
 ---
 

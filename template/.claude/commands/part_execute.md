@@ -5,7 +5,7 @@ description: Autonomously execute an approved, converged plan as a TDD slice loo
 
 # /part_execute — Autonomous Plan-Execution Loop
 
-**Input:** an approved, converged plan path: `/part_execute <plan-file-path>`, adopted through [`/plan_handoff`](plan_handoff.md), with enough usable context to verify the plan and diff.
+**Input:** an approved, converged plan path: `/part_execute <plan-file-path>`, with enough usable context to verify the plan and diff.
 **Enters at:** execute.
 **Owner stop:** none, because approval was the gate.
 
@@ -15,7 +15,9 @@ Start a fresh session when it cuts context cost or isolates an approved handoff;
 
 ## Handoff
 
-Run `/plan_handoff <plan-file-path>` and adopt its execution stance for the rest of the run. A load-bearing empirical claim that fails that stance's verification rule is spine H1. If the plan path is missing or unreadable, abort exactly as `plan_handoff` specifies and stop; that abort fires before the loop and is not a halt.
+Read the plan at `<plan-file-path>`. If the path is missing, empty or unreadable, abort with `Plan file not found or unreadable: <path>.` and stop; that abort fires before the loop and is not a halt.
+
+The plan file is the authority for scope: read no prior session transcript or memory snapshot. Verify each load-bearing empirical claim it makes (a file path, a type's existence, a prior-art assertion) before acting on it; one that fails is spine H1. Auto-memory `arch_rule_*` and `gotcha_*` entries and path-scoped `.claude/rules` stay in force: consult them when a slice introduces something the plan did not describe (a new type, authored configuration field or scene or UI element), because the plan bounds what you build and never which design rules apply.
 
 ## Slice board
 

@@ -70,7 +70,6 @@ import sys
 import tarfile
 import tempfile
 import threading
-import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -658,10 +657,10 @@ class Fixture:
 
 @contextlib.contextmanager
 def run_fixture(count):
-    """The one run environment a replay and a timing share: a home template carrying the optional plant hook's
+    """The one run environment a replay's judges share: a home template carrying the optional plant hook's
     environment and the checkout's run-start index snapshot, then `count` identical copies of it, each with its
-    judge's environment. Yields a `Fixture` and removes the homes when the block ends, so every run prices and
-    judges the same fixture."""
+    judge's environment. Yields a `Fixture` and removes the homes when the block ends, so every judge decides
+    against the same fixture."""
     template = _home_template()
     homes = []
     try:
@@ -725,114 +724,6 @@ def _plant_args(fixture):
 def judge_tree(tree, calls, evidence=False):
     """`[Result]` for `calls` decided by the floor in `tree` (a `.claude` directory), one per call, in order."""
     return judge_trees([tree], calls, evidence)[0]
-
-
-def time_trees(trees, calls):
-    """`[[{delete_ms, full_ms, git}]]`, one list per tree: every call in `calls` timed by the floor in each tree (a
-    `.claude` directory) from the one run fixture `judge_trees` gives the judges — one home template, one run-start
-    index snapshot for every revision — one tree at a time so the numbers are not two runs
-    competing for the CPU. `delete_ms` is the time the guard's PreToolUse entry spent in `check_bash_command`,
-    `full_ms` that whole entry, and `git` whether the row reached the Git phase. It is `tools/floor_time.py`'s child
-    side: the timing harness itself, no verdicts."""
-    with run_fixture(len(trees)) as fixture:
-        return [time_tree(tree, calls, fixture, position) for position, tree in enumerate(trees)]
-
-
-def time_tree(tree, calls, fixture, position=0):
-    """`[{delete_ms, full_ms, git}]` for `calls` through one `.claude` directory, in the home and environment `fixture`
-    holds at `position`. A caller that times its trees one at a time (`tools/floor_time.py`, which prints each
-    revision as it finishes) builds the fixture once for all of them and passes each tree its own position."""
-    return _time_tree(Path(tree).resolve(), calls, fixture.envs[position], fixture.plant)
-
-
-def _time_row(call):
-    """(command, cwd) for a `Call` or for a `{command, cwd}` dict (the frozen corpus `tools/floor_time.py` holds)."""
-    if isinstance(call, dict):
-        return call["command"], call.get("cwd")
-    return call.command, call.cwd
-
-
-def _time_tree(tree, calls, env, plant=None):
-    rows = "".join(json.dumps({"command": command, "cwd": cwd}) + "\n" for command, cwd in map(_time_row, calls))
-    proc = subprocess.Popen([sys.executable, str(TOOL), "--time", str(tree), *(["--plant", plant] if plant else [])],
-                            stdin=subprocess.PIPE,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                            env=env)
-    try:
-        out, err = proc.communicate(rows)
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-    if proc.returncode:
-        sys.exit("floor timing: the timer at %s failed (exit %s):\n%s"
-                 % (tree, proc.returncode, (err or "").strip()[-2000:]))
-    parsed = [json.loads(line) for line in out.splitlines() if line.strip()]
-    if len(parsed) != len(calls):
-        sys.exit("floor timing: the timer at %s answered %d of %d calls" % (tree, len(parsed), len(calls)))
-    return parsed
-
-
-def time_stream(tree, plant=None):
-    """Read `{command, cwd}` rows on stdin and write one `{delete_ms, full_ms, git}` line per row: the child side of
-    `time_trees`. The tree's own hooks are imported and its guard's PreToolUse entry (`check`, the function
-    `pre_bash_dispatch` reaches through the guard's `main`) decides each row, so the timed route is the live one: a
-    delete that blocks stops the row before the Git phase, and a rewritten delete is re-checked. `delete_ms` is the
-    time that entry spent in `check_bash_command`, `full_ms` the whole entry, and `git` whether the row reached the
-    Git phase. Each row opens its own memo, as one live hook call does, and its git reads take the run-start index
-    snapshot as `judge_stream` describes."""
-    tree = Path(tree).resolve()
-    for part in ("hooks", "tools"):
-        sys.path.insert(0, str(Path(tree) / part))
-    import dangerous_shell_guard as guard
-    reached = []
-
-    def counting(*args, **kwargs):
-        answer = original_gate(*args, **kwargs)
-        reached.append(answer if gate is not None else answer is not None)
-        return answer
-    gate = getattr(guard, "_names_git", None)
-    original_gate = gate if gate is not None else getattr(guard, "git_verdict", None)
-    if original_gate is not None:
-        setattr(guard, "_names_git" if gate is not None else "git_verdict", counting)
-    real_check = guard.check_bash_command
-    delete = []
-
-    def timed(*args, **kwargs):
-        start = time.perf_counter()
-        try:
-            return real_check(*args, **kwargs)
-        finally:
-            delete.append(time.perf_counter() - start)
-    guard.check_bash_command = timed
-    entry = guard.check
-    seam = getattr(guard, "_git_commit", None)
-    memo = getattr(seam, "memoized", None)
-    fixed_index = os.environ.pop("GIT_INDEX_FILE", None)
-    snapshot_source = os.environ.pop(SNAPSHOT_SOURCE_ENV, None)
-    _trace_git_reads(tree, fixed_index=fixed_index, snapshot_source=snapshot_source)
-    hook = load_plant(plant) if plant else None
-    refresh = getattr(hook, "replay_refresh", None) if hook is not None else None
-    for line in sys.stdin:
-        if not line.strip():
-            continue
-        if callable(refresh):
-            refresh()
-        row = json.loads(line)
-        command, cwd = row["command"], row.get("cwd")
-        payload = {"tool_name": "Bash", "tool_input": {"command": command}, "hook_event_name": "PreToolUse"}
-        if cwd:
-            payload["cwd"] = cwd
-        with (memo() if memo else contextlib.nullcontext()):
-            # `pre_bash_dispatch.dispatch` holds one memo for the chain: the entry reads one repo state, as the live
-            # hook's call does.
-            del reached[:]
-            del delete[:]
-            start = time.perf_counter()
-            entry(payload)
-            end = time.perf_counter()
-        sys.stdout.write(json.dumps({"delete_ms": sum(delete) * 1000.0, "full_ms": (end - start) * 1000.0,
-                                     "git": any(reached)}) + "\n")
-        sys.stdout.flush()
 
 
 def _spellings(place):
@@ -1104,16 +995,11 @@ def main(argv):
                              "state then answers from replay-time state, so the default omits them and both sides "
                              "fail closed alike")
     parser.add_argument("--plant", metavar="PATH",
-                        help="the plant module the parent resolved (--judge and --time children only)")
+                        help="the plant module the parent resolved (--judge children only)")
     parser.add_argument("--judge", metavar="TREE", help="judge calls as JSON lines on stdin with TREE's floor")
-    parser.add_argument("--time", metavar="TREE",
-                        help="time each call on stdin through TREE's floor (tools/floor_time.py's child side)")
     args = parser.parse_args(argv)
     if args.judge:
         judge_stream(args.judge, args.plant)
-        return 0
-    if args.time:
-        time_stream(args.time, args.plant)
         return 0
     root = Path(harness_root())
     stores = args.store or transcript_stores(root)

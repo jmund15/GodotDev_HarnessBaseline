@@ -8,7 +8,6 @@ no project path: every project fact lives in that data.
     triage.py lookup <path>... [--acceptance owner-criterion|feel|visuals|tuning]
                                         derive over planned paths; unknown predicates stay conditional
     triage.py check-registry             validate every registry entry; exit 1 on an invalid one
-    triage.py rederive <rev-range>       flag each commit whose Triage: trailer sits below its own diff
     triage.py rigor [--task ID] [--set LEVEL]
                                         print the rigor in force, or record LEVEL on the task or session record
     triage.py mode [--task ID] [--set MODE]
@@ -29,7 +28,6 @@ The other five keys are required; the last `Triage:` line of a message counts:
     kind           decision | mechanical (optional)
 
 Standing reach is derived from load_census's standing files and imports, never declared.
-`sentences (--staged | --rev R)` prints changed doctrine sentences using sentence_diff.
 
 Callers read one shape: `derive(changes, tags)` over `planned_changes`, `changes_from_index` or
 `changes_from_commit`; `raises(fields, result)` compares reach and oracle, the path-derivable fields.
@@ -40,7 +38,6 @@ The tool prints facts and admits nothing: a drive states its sizing by judgment 
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
 import os
 import re
@@ -53,8 +50,6 @@ if _HOOKS not in sys.path:
     sys.path.insert(0, _HOOKS)
 import adaptation  # noqa: E402
 import _git_commit  # noqa: E402
-import cli_usage  # noqa: E402
-import _hook_state  # noqa: E402
 from _checkout_root import harness_root  # noqa: E402
 
 FIELDS = {
@@ -76,6 +71,10 @@ _ID = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _ENTRY_KEYS = {"id", "paths", "hunk", "file", "status", "sets", "probe", "probe_validated", "source", "acceptance", "file_attributes"}
 OWNER_ACCEPTANCE = ("owner-criterion", "feel", "visuals", "tuning")
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+RETIRED_COMMANDS = {
+    "rederive": "read each commit's trailer beside `triage.py lookup <the commit's paths>`",
+    "sentences": "read the doctrine diff with `git diff` (the sentence comparison lives in `sentence_diff.py`)",
+}
 UNTAGGED = "untagged"
 
 
@@ -694,105 +693,6 @@ def describe(raise_):
     return "oracle adds %s%s%s" % (raise_.derived, at, probe)
 
 
-# --- rederive -----------------------------------------------------------------------------------------------
-
-def _task_triage(repo, sha):
-    """Newest task naming the full sha, using escape_log's textual commit-link convention.
-
-    Task records still require all six fields. Bad evidence is diagnostic, not a guessed triage.
-    """
-    import task_record
-    directory = Path(task_record.record_dir(repo))
-    try:
-        paths = _hook_state.by_mtime(directory.glob("*.json"), newest_first=True)
-    except OSError as exc:
-        print("%s task triage unavailable: %s" % (sha[:9], exc), file=sys.stderr)
-        return None
-    for path in paths:
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeError) as exc:
-            print("%s task triage unavailable at %s: %s" % (sha[:9], path, exc), file=sys.stderr)
-            continue
-        if sha not in text:
-            continue
-        try:
-            record = json.loads(text)
-            fields = record["triage"]["fields"]
-            if not isinstance(fields, dict) or not set(FIELDS) <= set(fields) or set(fields) - set(FIELDS | OPTIONAL_FIELDS):
-                raise ValueError("task triage requires all six fields")
-            tokens = []
-            for key, value in fields.items():
-                if key == "oracle":
-                    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-                        raise ValueError("task oracle must be a list of strings")
-                    value = _format_oracle(value)
-                if not isinstance(value, str):
-                    raise ValueError("task field %s must be text" % key)
-                tokens.append("%s=%s" % (key, value))
-            parsed, error = parse_trailer("Triage: " + " ".join(tokens))
-            if error:
-                raise ValueError(error)
-            return parsed
-        except (ValueError, KeyError, TypeError) as exc:
-            print("%s malformed task triage at %s: %s" % (sha[:9], path, exc), file=sys.stderr)
-            return None
-    return None
-
-
-def rederive(repo, rev_range, tags):
-    """[(sha, [Raise])] for recorded triage below its diff's floor.
-
-    A readable trailer wins; otherwise use the newest commit-linked task record.
-    Malformed trailers/records remain visible on stderr.
-    """
-    shas = _git_commit.run_git(["rev-list", "--reverse", rev_range], repo)
-    if shas is None:
-        raise OSError("git rev-list %s" % rev_range)
-    flagged = []
-    for sha in shas.split():
-        message = _git_commit.run_git(["log", "-1", "--format=%B", sha], repo) or ""
-        fields, error = parse_trailer(message)
-        if error:
-            print("%s malformed Triage trailer: %s" % (sha[:9], error), file=sys.stderr)
-        if fields is None:
-            fields = _task_triage(repo, sha)
-        if fields is None:
-            continue
-        found = raises(fields, derive(changes_from_commit(repo, sha), tags, root=repo))
-        if found:
-            flagged.append((sha, found))
-    return flagged
-
-
-def sentences(root: Path, *, rev: str | None = None, staged: bool = False) -> list:
-    """Added and removed doctrine sentences, using the shared sentence_diff."""
-    import sentence_diff
-    root = str(root)
-    if rev:
-        changes = changes_from_commit(root, rev)
-        parent = _git_commit.run_git(["rev-parse", "-q", "--verify", rev + "^"], root)
-        before_ref = parent.strip() if parent else _EMPTY_TREE
-    elif staged:
-        paths, error = _git_commit.staged_paths([], root)
-        if paths is None:
-            raise OSError("cannot read index: %s" % error)
-        changes = changes_from_index(root, paths, {}, [])
-        before_ref = "HEAD"
-    else:
-        raise ValueError("sentences needs --staged or --rev")
-    rows = []
-    for change in changes:
-        if not sentence_diff.in_doctrine_scope(change.path):
-            continue
-        before = _git_commit.run_git(["show", before_ref + ":./" + change.path], root) or ""
-        after = change.file_text or ""
-        rows.append({"path": change.path,
-                     "added": [s for s, _ in sentence_diff.removed(after, before)],
-                     "removed": [s for s, _ in sentence_diff.removed(before, after)]})
-    return rows
-
-
 # --- CLI ----------------------------------------------------------------------------------------------------
 
 def _format_oracle(values):
@@ -823,18 +723,6 @@ def _cmd_check(_args, tags):
         return 1
     print("registry ok: %d tags" % len(tags.valid))
     return 0
-
-
-def _cmd_rederive(args, tags):
-    try:
-        flagged = rederive(args.repo or harness_root(), args.rev_range, tags)
-    except OSError as exc:
-        print("error: %s" % exc, file=sys.stderr)
-        return 1
-    for sha, found in flagged:
-        for r in found:
-            print("%s %s" % (sha[:9], describe(r)))
-    return 1 if flagged else 0
 
 
 def _record_run_condition(value, task, title, key):
@@ -883,24 +771,6 @@ def _cmd_mode(args):
         return 1
 
 
-def _bad_revision(args):
-    """The refusal for a revision argument git cannot resolve, or ''."""
-    if args.cmd == "rederive":
-        given, check = args.rev_range, ["rev-list", "--max-count=0", "--end-of-options", args.rev_range]
-        accepts, example = "a revision range", "python3 .claude/tools/triage.py rederive HEAD~5..HEAD"
-    elif getattr(args, "rev", None) is not None:
-        given, check = args.rev, ["rev-parse", "--verify", "--end-of-options", args.rev + "^{commit}"]
-        accepts = "--rev <commit>"
-        example = "python3 .claude/tools/triage.py %s --rev HEAD" % (
-            "sentences" if args.cmd == "sentences" else "admits " + args.check)
-    else:
-        return ""
-    repo = getattr(args, "repo", None) or os.environ.get("CLAUDE_PROJECT_DIR") or harness_root()
-    if _git_commit.run_git(check, repo) is not None:
-        return ""
-    return "error: git cannot resolve %r in %s\n%s" % (given, repo, cli_usage.refusal(accepts, example))
-
-
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Work triage lookup.", epilog=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -912,39 +782,25 @@ def main(argv=None):
     p.add_argument("--acceptance", choices=OWNER_ACCEPTANCE,
                    help="changed subjective player-facing acceptance; omit for contract-only work")
     sub.add_parser("check-registry", help="validate every registry entry")
-    p = sub.add_parser("rederive", help="flag commits whose trailer sits below their diff")
-    p.add_argument("rev_range")
-    p.add_argument("--repo", default=None, help="default: the harness root the cwd lies in")
-    p = sub.add_parser("sentences", help="print added and removed doctrine sentences")
-    source = p.add_mutually_exclusive_group(required=True)
-    source.add_argument("--staged", action="store_true")
-    source.add_argument("--rev")
-    p.add_argument("--repo", default=None, help="default: the harness root the cwd lies in")
     p = sub.add_parser("rigor", help="print the drive rigor in force, or record it with --set")
     p.add_argument("--task", help="task id; without it, this session's record")
     p.add_argument("--set", dest="set_level", choices=RIGORS, help="record this level")
     p = sub.add_parser("mode", help="print the drive mode in force, or record it with --set")
     p.add_argument("--task", help="task id; without it, this session's record")
     p.add_argument("--set", dest="set_mode", choices=MODES, help="record this mode")
+    argv = sys.argv[1:] if argv is None else list(argv)
+    command = (argv[2:] if argv[:1] == ["--claude-dir"] else argv)[:1]
+    if command and command[0] in RETIRED_COMMANDS:
+        sys.stderr.write("error: `%s` is retired; %s\n" % (command[0], RETIRED_COMMANDS[command[0]]))
+        return 2
     args = ap.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8", errors="replace", newline="\n")
-    refused = _bad_revision(args)
-    if refused:
-        sys.stderr.write(refused)
-        return 2
     if args.cmd == "rigor":
         return _cmd_rigor(args)
     if args.cmd == "mode":
         return _cmd_mode(args)
-    if args.cmd == "sentences":
-        for row in sentences(Path(args.repo or harness_root()), rev=args.rev, staged=args.staged):
-            print(row["path"])
-            for key, marker in (("removed", "-"), ("added", "+")):
-                for sentence in row[key]:
-                    print("%s %s" % (marker, sentence))
-        return 0
     tags = load_tags(args.claude_dir)
-    return {"lookup": _cmd_lookup, "check-registry": _cmd_check, "rederive": _cmd_rederive}[args.cmd](args, tags)
+    return {"lookup": _cmd_lookup, "check-registry": _cmd_check}[args.cmd](args, tags)
 
 
 if __name__ == "__main__":

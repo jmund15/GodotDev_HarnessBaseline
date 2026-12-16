@@ -10,7 +10,7 @@ disable-model-invocation: true
 
 Run the stages and halts in [`drive_spine.md`](../../skills/_brainstorm_shared/drive_spine.md), slices in [`drive_execution.md`](../../skills/_brainstorm_shared/drive_execution.md), and close in [`drive_close.md`](../../skills/_brainstorm_shared/drive_close.md). This file holds only the selection and plan body a worklog item adds.
 
-Read at a `/worklog drive` invocation and execute from these steps. Execution continues in `worklog_drive_execute.md` at Step 5; `--plan-only` stops after 4e, before tackle-history is written. This file owns the `drive` form; `commands/worklog.md` owns the tier model and the cross-cutting rules; entry formats live in `worklog_formats.md`.
+Read at a `/worklog drive` invocation and execute from these steps. Execution continues in `worklog_drive_execute.md` at Step 5; `--plan-only` stops after 4e. This file owns the `drive` form; `commands/worklog.md` owns the tier model and the cross-cutting rules; entry formats live in `worklog_formats.md`.
 
 The agentic prioritization-and-execution op: read the worklog, select logged items, drive them to commits. **Execution is the default**: the invocation is the execution directive (spine §Stages). The 4b packet still asks when the fill-set is contested; that is the one selection gate.
 
@@ -20,7 +20,7 @@ The agentic prioritization-and-execution op: read the worklog, select logged ite
 2. **The WHOLE argument matches `^(\d+|scope:\d+|items:\d+)(\s+(scope:\d+|items:\d+))*$` → Budget.** Bare `<N>` ≡ `scope:N`. `scope:` and `items:` combine; the **more restrictive** user-supplied limit binds — stop filling as soon as either is hit. Use the user's limits as budgets, not ranking signals. Then continue into execution.
 3. **Otherwise → Named-items.** Comma-split, fuzzy-match each name against ready Active + Ledger items (multi-match → ask, like COMPLETE). Selection is the user's; do not rank the named items. Then execute.
 
-**`--plan-only`** (any mode with a selection): stop after 4e's drafted plan and any surfaced pre-execution gate, before 4f logs a `tackle` event. A plan that did not run has nothing to log. `drive 3 --plan-only` is the single-session plan-to-approval default.
+**`--plan-only`** (any mode with a selection): stop after 4e's drafted plan and any surfaced pre-execution gate, before 4f proceeds to execution. `drive 3 --plan-only` is the single-session plan-to-approval default.
 
 Each selected item is driven at the depth its sizing states ([`_brainstorm_shared/drive_spine.md`](../../skills/_brainstorm_shared/drive_spine.md) §Sizing).
 
@@ -39,7 +39,7 @@ Inspect evidence for each shortlisted candidate and contested item:
 - Flag an item as stale when its named source, owner, dependency or expected behavior changed; age alone does not establish rot.
 - Treat items sharing an actual change seam or verification surface as cohesion candidates; domain labels alone do not make a batch.
 - Record each signal with its evidence; Step 3 owns how they rank.
-- Inspect tackle history by title and date to identify a prior incomplete attempt. A recently tackled item remains eligible when its blocker or diagnostic state changed; otherwise surface the prior attempt and avoid blind thrash.
+- Read the same commits for a prior incomplete attempt at the item. An item attempted recently remains eligible when its blocker or diagnostic state changed; otherwise surface the prior attempt and avoid blind thrash.
 
 ### Step 3 — Prioritize every ready item
 
@@ -47,7 +47,7 @@ Inspect evidence for each shortlisted candidate and contested item:
 
 ### Step 4 — Fork on mode
 
-Empty argument → **Step 4-Survey**; budget target → **Step 4-Budget** (4a–4g); named items → 4a's named path, then 4c–4g.
+Empty argument → **Step 4-Survey**; budget target → **Step 4-Budget** (4a–4f); named items → 4a's named path, then 4c–4f.
 
 ---
 
@@ -79,9 +79,7 @@ Pick a batch to drive, or re-run with `<N>` / `items:N` to go straight in.
 ```
 Rationales cite the matched paths, dependency, user flag or shared change/verification surface, and name the trade-off. Do not use an arbitrary score or batch count.
 
-**On batch pick:** re-enter at 4a with that batch's items as the fill-set, then 4c–4g and execute. Its context blocks are already loaded — don't re-read them.
-
-Survey mode does **not** log to tackle-history — it commits to nothing until a batch is picked.
+**On batch pick:** re-enter at 4a with that batch's items as the fill-set, then 4c–4f and execute. Its context blocks are already loaded — don't re-read them.
 
 ---
 
@@ -160,34 +158,11 @@ Decide plan check for **each** drafted plan from the sizing (`drive_spine.md` §
   ```
 - **Not admitted → omit the block and proceed.**
 
-#### 4f — Log to tackle-history
-
-Append one `tackle` line **per fill-set item** to `.claude/worklog-tackle-history.jsonl` (committed; the first append creates it):
-```json
-{"event": "tackle", "date": "YYYY-MM-DD", "title": "<title verbatim>", "domain": "<domain>", "class": "<class>", "scope": <n>, "mode": "auto-confirm|choose-among|named"}
-```
-Use `printf '...\n' >> .claude/worklog-tackle-history.jsonl`, NOT `echo` (OS-dependent line endings). `title` MUST be verbatim so COMPLETE's pair-matching works. One line per item, so pairing tracks per item.
-
-##### JSONL schema reference
-
-Two event shapes, both carrying `event` and `date`:
-
-| Event | Required fields | Written by |
-|-------|-----------------|------------|
-| `tackle` | `event`, `date`, `title`, `domain`, `class`, `scope`, `mode` | DRIVE 4f |
-| `completion` | `event`, `date`, `title` | COMPLETE Step 9 (`worklog_complete.md`) |
-
-The event name `tackle` is historical, retained because live history lines pair on it; the emitter is DRIVE.
-
-**Pairing semantics:** an item is "completed after a tackle" iff a `completion` event for the same `title` has a `date` ≥ the most recent `tackle` event's `date` for that title. Read historical tackle records by title and date; do not use historical scores.
-
-**Append-only.** Never rewrite or compact this file inline. When append-only history slows its readers or state size becomes material, introduce an archival operation that preserves tackle/completion pairing and lets the current reader cover the required interval.
-
-#### 4g — Proceed to execution
+#### 4f — Proceed to execution
 
 On the proceed path, announce in one line — `Selection settled. Driving <n> item(s) now.` — and continue into Step 5.
 
-`--plan-only` has already stopped after 4e, before 4f writes tackle history. Report `Plan drafted. Say the word when ready to start, or refine first.` If 4e surfaced a pre-execution gate, use `Plan drafted with pre-execution gate flagged. Recommend running /plan_check before starting.` instead.
+`--plan-only` has already stopped after 4e. Report `Plan drafted. Say the word when ready to start, or refine first.` If 4e surfaced a pre-execution gate, use `Plan drafted with pre-execution gate flagged. Recommend running /plan_check before starting.` instead.
 
 ### Edge cases for DRIVE
 

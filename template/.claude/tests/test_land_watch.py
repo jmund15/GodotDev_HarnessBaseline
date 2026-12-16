@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""land_watch re-runs a land job the runner lost and never one land_run.ps1 judged.
+"""land_watch reads a land run's outcome: a lost job ends as LOST, a judged one as its LAND_RESULT line.
 
 Job records are cut from live `gh api .../attempts/<n>/jobs` output: run 40906965306 attempt 1 (the runner killed
 its worker before any step ran), run 40872523078 (land_run.ps1 judged the commit red) and run 41090216622 (the run
@@ -47,30 +47,23 @@ def check(name, ok):
         failures.append(name)
 
 
-def run_retry(jobs, attempt, log=(0, '', '')):
-    """retry over `jobs`, with `log` as the `gh run view --log` reply."""
-    calls = []
-    saved, land_watch.attempt_jobs = land_watch.attempt_jobs, lambda run, n: jobs
-    land_watch.gh = lambda *a: (calls.append(a), log if a[:2] == ('run', 'view') else (0, '', ''))[1]
-    try:
-        land_watch.retry('1', attempt)
-    finally:
-        land_watch.attempt_jobs = saved
-    return [c for c in calls if c[:2] == ('run', 'rerun')]
+def settled(jobs, log=(0, '', '')):
+    """settle over `jobs` classified, with `log` as the `gh run view --log` reply."""
+    land_watch.gh = lambda *a: log
+    return land_watch.settle('1', 1, land_watch.classify(jobs))
 
 
 check('a job with no step run is lost', land_watch.classify(LOST) == 'lost')
 check('a failed checkout is lost', land_watch.classify(CHECKOUT_FAILED) == 'lost')
 check('a red from land_run.ps1 is judged', land_watch.classify(JUDGED_RED) == 'judged')
-check('a lost attempt is re-run', run_retry(LOST, 1) == [('run', 'rerun', '1')])
-check('a judged red is never re-run', run_retry(JUDGED_RED, 1) == [])
-check('re-runs stop at MAX_ATTEMPTS', run_retry(LOST, land_watch.MAX_ATTEMPTS) == [])
 check('a job still running is pending, not lost', land_watch.classify(STILL_RUNNING) == 'pending')
-check('a job still running is never re-run', run_retry(STILL_RUNNING, 1) == [])
-check('a run whose log carries LAND_RESULT is never re-run, though GitHub left its land step unrecorded',
-      run_retry(JUDGED_STEP_UNRECORDED, 1, log=(0, RED_LOG % ('a' * 40), '')) == [])
-check('a run whose log cannot be read is never re-run',
-      run_retry(JUDGED_STEP_UNRECORDED, 1, log=(1, '', 'gh: Server Error (HTTP 502)')) == [])
+check('a lost read stays lost when its log carries no LAND_RESULT line', settled(LOST) == 'lost')
+check('a run whose log carries LAND_RESULT is judged, though GitHub left its land step unrecorded',
+      settled(JUDGED_STEP_UNRECORDED, log=(0, RED_LOG % ('a' * 40), '')) == 'judged')
+check('a run whose log cannot be read is unread, never lost',
+      settled(JUDGED_STEP_UNRECORDED, log=(1, '', 'gh: Server Error (HTTP 502)')) == 'unread')
+check('no re-run path remains: land_watch has no retry and no MAX_ATTEMPTS',
+      not hasattr(land_watch, 'retry') and not hasattr(land_watch, 'MAX_ATTEMPTS'))
 
 PUSHED = 'a' * 40
 REBASED = 'b' * 40
@@ -210,6 +203,26 @@ rc, out, calls = run_watch_jobs([BAD_GATEWAY, STILL_RUNNING, BAD_GATEWAY, JUDGED
 check('a 502 and a job still running between them never crash the watch or re-run a judged red',
       rc == 1 and out.splitlines()[-1].startswith('RED red stage=close')
       and not [c for c in calls if c[:2] == ('run', 'rerun')])
+lost_calls = []
+
+
+def lost_gh(*a):
+    lost_calls.append(a)
+    if a[:2] == ('run', 'list'):
+        return 0, json.dumps([{'databaseId': 7, 'headSha': PUSHED, 'status': 'completed',
+                               'conclusion': 'failure', 'attempt': 1}]), ''
+    if a[:1] == ('api',):
+        return 0, json.dumps({'jobs': LOST}), ''
+    return 0, 'runner lost its worker\n', ''
+
+
+land_watch.gh = lost_gh
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc = land_watch.watch('land/t1', PUSHED, 1)
+check('a run whose job never ran ends at once as LOST, exit 1, and re-runs nothing',
+      rc == 1 and buf.getvalue().splitlines()[-1].startswith('LOST run 7')
+      and not [c for c in lost_calls if c[:2] == ('run', 'rerun')])
 rc, out, calls = run_watch_jobs([JUDGED_STEP_UNRECORDED])
 check('watch prints RED from the log when GitHub left the land step unrecorded, and re-runs nothing',
       rc == 1 and out.splitlines()[-1].startswith('RED red stage=close')

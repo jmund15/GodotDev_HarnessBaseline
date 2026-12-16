@@ -17,7 +17,7 @@ import { mkdirSync, rmSync, rmdirSync, writeFileSync, readFileSync, existsSync, 
 import net from 'node:net'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { homedir, tmpdir } from 'node:os'
+import { constants as osConstants, getPriority, homedir, tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -610,6 +610,23 @@ test('S2.1 an idle window closes the backend child, the frontend survives, and t
 		assert.notEqual(pids[0], pids[1], 'the second search must boot a fresh child')
 		OWNED_PIDS.add(pids[1])
 		assert.equal(resultText(second), resultText(first), 'the same query returns the same result after a cold boot')
+	} finally {
+		await fe.close()
+	}
+})
+
+test('S2.13 the backend child runs at idle priority and the frontend keeps its own', async () => {
+	// The backend embeds changed files on a search, on every core it sees. At normal priority that load
+	// competes with the timed proofs a machine-slot lease admitted (r6load.md); at idle it takes only free CPU.
+	const fe = await startFrontend({ cwd: ownRoot('s2-13'), env: { SEMANTIC_SEARCH_IDLE_DEBUG: '1', ...IDLE_ENV } })
+	try {
+		const res = await callSearch(fe, { query: 'magma reaction pressure', searchDir: '.', limit: 3 })
+		assert.notEqual(res.isError, true, `unexpected error: ${resultText(res)}`)
+		const [pid] = fe.pids()
+		assert.ok(pid, 'expected a backend child after the first search')
+		OWNED_PIDS.add(pid)
+		assert.equal(getPriority(pid), osConstants.priority.PRIORITY_LOW, 'the backend child must run at idle priority')
+		assert.equal(getPriority(fe.pid), getPriority(process.pid), 'the frontend keeps the priority its client gave it')
 	} finally {
 		await fe.close()
 	}

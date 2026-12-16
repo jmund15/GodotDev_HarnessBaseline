@@ -17,14 +17,18 @@ HOOKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks")
 
 # `head` is committed; `staged` is what the commit publishes.
 PLANTED = {
-    "provisional_totality_guard.py": {
-        "head": {},
-        "staged": {"Game/Planted.cs": "// PROVISIONAL(planted-slug)\nclass Planted {}\n"},
-    },
-    "prototype_containment_guard.py": {
-        "head": {},
-        "staged": {"prototypes/planted/scene.tscn": "[gd_scene format=3]\n"},
-    },
+    # One guard holds two registry checks, so its entry is a tuple of specs: an unregistered `prototypes/` path, then
+    # a `// PROVISIONAL(<slug>)` marker with no registry row.
+    "prototype_containment_guard.py": (
+        {
+            "head": {},
+            "staged": {"prototypes/planted/scene.tscn": "[gd_scene format=3]\n"},
+        },
+        {
+            "head": {},
+            "staged": {"Game/Planted.cs": "// PROVISIONAL(planted-slug)\nclass Planted {}\n"},
+        },
+    ),
     "tres_script_strip_guard.py": {
         "head": {"Data/planted.tres": '[gd_resource type="Resource" format=3]\n\n[resource]\nscript = ExtResource("1_x")\n'},
         "staged": {"Data/planted.tres": '[gd_resource type="Resource" format=3]\n\n[resource]\n'},
@@ -128,7 +132,9 @@ def run_for(hook):
     ]
     cases = [(label, payload, repo, "allow") for label, payload in cases]
     if hook in PLANTED:
-        cases += _planted_cases(PLANTED[hook])
+        specs = PLANTED[hook]
+        for spec in (specs,) if isinstance(specs, dict) else specs:
+            cases += _planted_cases(spec)
     failures = []
     for label, payload, cwd, expected in cases:
         verdict, tail = _run(hook, payload, cwd)

@@ -1659,17 +1659,81 @@ def test_triage_relists_a_fork_edited_since_its_verdict() -> None:
 def test_v2_forget_success_refusal_and_repeat() -> None:
     rel = ".claude/tools/forget.py"
     with _fixture() as path:
-        root, _baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {rel: {"upstream": b"value = 1\n"}}
+        root, baseline, _remote_path, _commit_sha = _v2_fixture(
+            path, {rel: {"upstream": b"value = 1\n", "manifest": False}}
         )
-        refusal = _run(root, "forget", rel)
+        refusal = _run_baseline(root, baseline, "forget", rel)
         assert refusal.returncode == 1
-        first = _run(root, "forget", rel, "--force")
+        first = _run_baseline(root, baseline, "forget", rel, "--force")
         assert first.returncode == 0, first.stderr.decode(errors="replace")
         assert rel not in _load_lock(root)["files"]
-        repeat = _run(root, "forget", rel)
+        repeat = _run_baseline(root, baseline, "forget", rel)
         assert repeat.returncode == 0
         assert "no change" in (repeat.stdout + repeat.stderr).decode().lower()
+
+
+def test_v2_forget_refuses_a_row_the_pinned_base_still_ships() -> None:
+    """Forgetting a shipped row makes the next bare `pull` write the file back as `new-upstream`:
+    the project either publishes the deletion or declines the file. `--force` waives only the
+    row-file-exists check, so it never bypasses this refusal."""
+    shipped = ".claude/tools/shipped_gone.py"
+    unshipped = ".claude/tools/unshipped_gone.py"
+    with _fixture() as path:
+        root, baseline, _remote_path, _commit_sha = _v2_fixture(
+            path, {shipped: {"local": None}, unshipped: {"local": None, "manifest": False}}
+        )
+        for extra in ((), ("--force",)):
+            refusal = _run_baseline(root, baseline, "forget", shipped, *extra)
+            text = (refusal.stdout + refusal.stderr).decode(errors="replace")
+            assert refusal.returncode == 1, text
+            assert f"judge {shipped} --verdict push" in text, text
+            assert f"classify {shipped} --status local" in text, text
+            assert shipped in _load_lock(root)["files"]
+        mixed = _run_baseline(root, baseline, "forget", unshipped, shipped)
+        assert mixed.returncode == 1
+        assert unshipped in _load_lock(root)["files"]
+        ok = _run_baseline(root, baseline, "forget", unshipped)
+        assert ok.returncode == 0, ok.stderr.decode(errors="replace")
+        assert unshipped not in _load_lock(root)["files"]
+        assert shipped in _load_lock(root)["files"]
+
+
+def _republish_manifest(baseline: Path, paths: list[str]) -> None:
+    """A new baseline head whose manifest ships exactly `paths`, after the lock's pin."""
+    _write_json(baseline / "baseline.manifest.json",
+                {"version": 2, "files": [{"path": p, "layer": "pure", "sync": "auto"} for p in paths]})
+    _commit(baseline, "head after the pin")
+
+
+def test_v2_forget_decides_from_the_head_the_next_pull_adopts() -> None:
+    """The pull adopts the fetched head, so a row upstream removed after the pin is forgotten, and a
+    row the head ships (even one the pin did not) is refused."""
+    removed = ".claude/tools/removed_after_pin.py"
+    added = ".claude/tools/added_after_pin.py"
+    with _fixture() as path:
+        root, baseline, _remote_path, _commit_sha = _v2_fixture(
+            path, {removed: {"local": None}, added: {"local": None, "manifest": False}}
+        )
+        _republish_manifest(baseline, [added])
+        refused = _run_baseline(root, baseline, "forget", added)
+        assert refused.returncode == 1, (refused.stdout + refused.stderr).decode(errors="replace")
+        assert added in _load_lock(root)["files"]
+        ok = _run_baseline(root, baseline, "forget", removed)
+        assert ok.returncode == 0, (ok.stdout + ok.stderr).decode(errors="replace")
+        assert removed not in _load_lock(root)["files"]
+
+
+def test_v2_forget_fails_closed_when_the_pinned_base_cannot_be_read() -> None:
+    rel = ".claude/tools/unreadable_gone.py"
+    with _fixture() as path:
+        root, _baseline, _remote_path, _commit_sha = _v2_fixture(
+            path, {rel: {"local": None, "manifest": False}}
+        )
+        result = _run(root, "forget", rel)
+        text = (result.stdout + result.stderr).decode(errors="replace")
+        assert result.returncode == 1, text
+        assert "--baseline-dir" in text, text
+        assert rel in _load_lock(root)["files"]
 
 
 def test_v2_gc_success_refusal_and_repeat() -> None:
@@ -1687,6 +1751,7 @@ def test_v2_gc_success_refusal_and_repeat() -> None:
         assert result.returncode == 0, result.stderr.decode(errors="replace")
         output = (result.stdout + result.stderr).decode()
         assert "drop" in output and "keep-tracked" in output
+        assert f"judge {keep} --verdict push" in output and f"classify {keep} --status local" in output
         apply_result = _run(root, "gc", "--apply")
         assert apply_result.returncode == 0, apply_result.stderr.decode(errors="replace")
         lock = _load_lock(root)
@@ -2001,7 +2066,6 @@ def test_v2_migrate_covers_every_status_mapping_source_row() -> None:
         ".claude/hooks/plan_memory_reminder.py",
         ".claude/skills/architecture_philosophy/structure_rules.md",
         ".claude/commands/structure_audit.md",
-        ".claude/commands/plan_part.md",
         ".claude/commands/agents/structure_audit_agents.md",
         ".claude/commands/session_end.md",
         ".claude/commands/pr_test_checklist.md",
@@ -2009,11 +2073,9 @@ def test_v2_migrate_covers_every_status_mapping_source_row() -> None:
         ".claude/commands/reindex_search.md",
         ".claude/skills/worklog_reference/SKILL.md",
         ".claude/rules/godot_files.md",
-        ".claude/commands/audit_test_accessors.md",
         ".claude/commands/sync_subsystems.md",
         ".claude/tools/extract_subagent_tools.py",
         ".claude/commands/sync_baseline.md",
-        ".claude/commands/aiworker_write_doc_audit.md",
     ]
     rels = {
         ".claude/tracked.py": {"status": "tracked"},
@@ -5932,6 +5994,9 @@ def main() -> int:
         test_carry_names_the_shipped_rows_that_cite_a_name_the_range_removes,
         test_v2_triage_json_fields_and_truncation,
         test_v2_forget_success_refusal_and_repeat,
+        test_v2_forget_refuses_a_row_the_pinned_base_still_ships,
+        test_v2_forget_decides_from_the_head_the_next_pull_adopts,
+        test_v2_forget_fails_closed_when_the_pinned_base_cannot_be_read,
         test_v2_gc_success_refusal_and_repeat,
         test_v2_classify_local_declines_an_upstream_only_path,
         test_v2_fork_success_and_repeat,

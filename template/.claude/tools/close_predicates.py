@@ -7,7 +7,8 @@ Output is `{"<stem>": {"value": true | false | null, "predicate": "<text>", "bas
 `false` skips the phase and the skip records this predicate (`session_end_check.py --record <stem>
 --status skipped --predicate <file>`). `true` and `null` run the phase: an input the predicate cannot
 read is `null`, never `false`. A predicate that raises is `null` with `basis.error`; the tool still exits 0.
-No `--only` evaluates every gated stem; an unknown stem exits 2 with usage.
+No `--only` evaluates every gated stem; an unknown stem exits 2 with usage. Only the stems in `PREDICATES` are
+gated: every other phase (autolearn, the dispatch ratings, the worklog sweep) runs on every close.
 
 `--scope` is the one owner of the session's scope: it writes `{"identity", "commits", "files", "basis",
 "error"}` and exits 0, or exits 1 with `files: null` and the reason in `error` when the scope cannot be read.
@@ -110,7 +111,6 @@ class Ctx:
         self._transcript = transcript
         self._digest = None
         self._changed = None
-        self._own = None
         self.git_basis = {}
         self.commits = None
 
@@ -118,18 +118,6 @@ class Ctx:
         if self._transcript is None and self.session:
             self._transcript = _load_tool("session_end_check").transcript_for(self.session, str(self.repo))
         return self._transcript
-
-    def own_additions(self):
-        """How many open worklog items this session added (`worklog.session_additions`), or None when the
-        worklog cannot be read."""
-        if self._own is None and self.session:
-            try:
-                worklog = _load_tool("worklog")
-                text = worklog.read_text(str(worklog.vault_todo(self.repo) / worklog.WORKLOG_NAME))
-                self._own = len(worklog.session_additions(text, self.session))
-            except Exception:
-                return None
-        return self._own
 
     def sid8(self):
         transcript = self.transcript()
@@ -375,26 +363,6 @@ def _status_paths(porcelain):
             if entry[0] in "RC":
                 next(fields, None)
 
-def predicate_autolearn(ctx):
-    data, reason = ctx.digest()
-    if data is None:
-        return None, {"error": reason}
-    friction = data.get("friction") or []
-    signalled = [m for m in (data.get("user_messages") or []) if isinstance(m, dict) and m.get("signals")]
-    return bool(friction or signalled), {"friction": len(friction), "prompt_signals": len(signalled)}
-
-
-def predicate_orchestration_metrics(ctx):
-    metrics = _load_tool("orchestration_metrics")
-    session_dir = metrics.find_session_dir(ctx.session)
-    if not session_dir:
-        return None, {"error": "no session directory found"}
-    workflows = Path(session_dir) / "workflows"
-    runs = len(list(workflows.glob("*.json"))) if workflows.is_dir() else 0
-    sidecar = len(metrics.collect_session_sidecar(session_dir))
-    return bool(runs or sidecar), {"session_dir": str(session_dir), "workflow_runs": runs, "sidecar_rows": sidecar}
-
-
 _PATHS_LIST = re.compile(r"reserved_paths:\s*\[([^\]]*)\]")
 _PATHS_ROW = re.compile(r"^\s+paths:\s*\[([^\]]*)\]", re.M)
 _SUBSYSTEM_ID = re.compile(r"^\s*-\s*id:\s*(\S+)", re.M)
@@ -440,92 +408,24 @@ def predicate_sync_subsystems(ctx):
                                     **ctx.git_basis}
 
 
-def predicate_regression_gate(ctx):
-    """Whether the session changed a path the main check's gate covers (`main_check.paths_owe_gate` owns that
-    decision, so a project data or build file the gate covers owes it too). A `.gitattributes` edit is not read for the
-    attribute-line exception, so one that changes only `.claude/` patterns still owes the gate."""
+def owing_files(ctx):
+    """(the repo-relative files the session changed that the main check's gate covers, None) or (None, reason).
+    `main_check.paths_owe_gate` owns that decision, so a project data or build file the gate covers owes it too. A
+    `.gitattributes` edit is not read for the attribute-line exception, so one that changes only `.claude/` patterns
+    still owes the gate."""
     files, reason = ctx.changed_files()
     if files is None:
-        return None, {"error": reason, **ctx.git_basis}
+        return None, reason
     main_check = _load_script("main_check")
     outputs = main_check.gate_outputs(ctx.repo)
-    owing = sorted(f for f in files if not main_check.HARNESS_PATH.search(f) and f.lower() not in outputs)
-    return bool(owing), {"owing_files": len(owing), "sample": owing[:5], **ctx.git_basis}
+    return sorted(f for f in files if not main_check.HARNESS_PATH.search(f) and f.lower() not in outputs), None
 
 
-_REINDEX_SUFFIXES = frozenset({"md", "markdown", "rst", "txt", "tscn", "scn", "tres", "res",
-                               "json", "yaml", "yml", "gdshader"})
-_WORKLOG_PATH = re.compile(r"(?:^|[\\/])(?:TODO[\\/]Worklog(?:-Archive)?\.md|"
-                           r"\.claude[\\/]worklog-(?:titles|pending)\.md)\b", re.I)
-_DEFERRAL = re.compile(r"\b(?:defer(?:red|ring)?|park(?:ed|ing)|postpon(?:e|ed|ing)|follow[- ]up)\b", re.I)
-
-
-def predicate_reindex(ctx):
-    files, reason = ctx.changed_files()
-    if files is None:
+def predicate_regression_gate(ctx):
+    owing, reason = owing_files(ctx)
+    if owing is None:
         return None, {"error": reason, **ctx.git_basis}
-    changed = sorted(f for f in files if Path(f).suffix.lower().lstrip(".") in _REINDEX_SUFFIXES
-                     or f.startswith(".claude/auto-memory/"))
-    return bool(changed), {"indexed_files": len(changed), "sample": changed[:5], **ctx.git_basis}
-
-
-def predicate_worklog_sweep(ctx):
-    """Gate each half independently: worklog paths touched, and assistant-recorded deferral signals; the
-    session's own open additions (`own_open`) also open the phase, whose close step re-runs the Do-now gate.
-
-    Deferral wording is a candidate signal, not a disposition; the add-sweep judges it. Missing or
-    malformed evidence leaves the affected half null, so that half runs rather than silently skipping.
-    """
-    files, reason = ctx.changed_files()
-    completion = None if files is None else any(_WORKLOG_PATH.search(f) for f in files)
-    basis = {"completion": completion, "add": None, "deferral_signals": 0}
-    if reason:
-        basis["scope_error"] = reason
-    transcript = ctx.transcript()
-    if not transcript:
-        return (True if completion else None), {**basis, "error": "transcript not found"}
-    records = malformed = deferrals = 0
-    with open(transcript, encoding="utf-8", errors="strict") as fh:
-        for line in fh:
-            if not line.strip():
-                continue
-            try:
-                record = json.loads(line)
-            except ValueError:
-                malformed += 1
-                continue
-            if not isinstance(record, dict):
-                malformed += 1
-                continue
-            records += 1
-            if record.get("type") != "assistant" or record.get("isSidechain"):
-                continue
-            message = record.get("message")
-            content = message.get("content") if isinstance(message, dict) else None
-            blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
-            if not isinstance(blocks, list):
-                continue
-            for block in blocks:
-                if not isinstance(block, dict):
-                    continue
-                if block.get("type") == "text" and isinstance(block.get("text"), str):
-                    deferrals += bool(_DEFERRAL.search(block["text"]))
-                elif block.get("type") == "tool_use" and isinstance(block.get("input"), dict):
-                    inp = block["input"]
-                    targets = [inp.get(k) for k in ("file_path", "path", "command")]
-                    if any(isinstance(t, str) and _WORKLOG_PATH.search(t) for t in targets):
-                        completion = True
-                    if (block.get("name", "").split(".")[-1] == "Skill"
-                            and inp.get("skill") == "worklog"):
-                        completion = True
-    if (malformed or not records) and completion is not True:
-        completion = None
-    add = True if deferrals else (None if malformed or not records else False)
-    own = ctx.own_additions()
-    basis.update(completion=completion, add=add, deferral_signals=deferrals,
-                 records=records, malformed=malformed, own_open=own)
-    value = True if completion or add or own else (None if completion is None or add is None else False)
-    return value, basis
+    return bool(owing), {"owing_files": len(owing), "sample": owing[:5], **ctx.git_basis}
 
 
 _PLAN_REF = re.compile(r"\.claude[\\/]plans[\\/]([A-Za-z0-9_.-]+\.md)")
@@ -640,40 +540,41 @@ def _git_hashes(repo, options, specs):
     return listed.split()
 
 
+# `/harness_prune` runs at close only at or past these counts; below them it runs on demand. PRUNE_LIVE_PLANS: of 65
+# saved prune receipts, 9 of the 12 closes that archived 3 or more plans (with a recorded live count) listed 20 or more
+# live plans, as did 12 of the 35 other closes. PRUNE_SCRATCH_ENTRIES: a proxy, since no receipt recorded the entry
+# count before its run; 18 of the 65 closes deleted 20 or more entries.
+PRUNE_LIVE_PLANS = 20
+PRUNE_SCRATCH_ENTRIES = 50
+
+
 def predicate_harness_prune(ctx):
     try:
         tracked = _git(ctx.repo, "ls-files", "--", ":(top,glob).claude/plans/*.md").split()
         untracked = _git(ctx.repo, "ls-files", "--others", "--exclude-standard", "--", ":(top,glob).claude/plans/*.md").split()
-        worktrees = [l for l in _git(ctx.repo, "worktree", "list", "--porcelain").splitlines() if l.startswith("worktree ")]
     except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
         return None, {"error": str(exc)}
     scratch = ctx.repo / ".claude" / "scratch"
     owned = _load_tool("scratch_prune").TOOL_OWNED_SCRATCH
     entries = len([e for e in scratch.iterdir() if e.name not in owned]) if scratch.is_dir() else 0
-    extra = max(len(worktrees) - 1, 0)
-    return bool(tracked or untracked or extra or entries), {
-        "plans": len(tracked) + len(untracked), "extra_worktrees": extra, "scratch_entries": entries}
+    plans = len(tracked) + len(untracked)
+    return plans >= PRUNE_LIVE_PLANS or entries >= PRUNE_SCRATCH_ENTRIES, {
+        "plans": plans, "scratch_entries": entries,
+        "thresholds": {"plans": PRUNE_LIVE_PLANS, "scratch_entries": PRUNE_SCRATCH_ENTRIES}}
 
 
 # Every gated stem: (predicate, the text a skip records). `session_end_check.GATED` derives from these keys.
 _ROADMAP_TEXT = "the transcript names a roadmap-bound plan, a vault roadmap.md or /update_roadmap"
 PREDICATES = {
-    "autolearn": (predicate_autolearn,
-                  "the Phase 0 digest holds a friction row or a prompt row with signals"),
-    "orchestration_metrics": (predicate_orchestration_metrics,
-                              "the session has a Workflow run record or an attributable sidecar row"),
     "sync_subsystems": (predicate_sync_subsystems,
                         "a changed path outside the registry's top-level folders, or "
                         f"{DENSITY_THRESHOLD} or more changed files under one subsystem"),
     "regression_gate": (predicate_regression_gate, "the session changed a source-code file outside .claude/"),
     "roadmap_atlas": (predicate_roadmap_atlas, _ROADMAP_TEXT),
     "update_roadmap": (predicate_update_roadmap, _ROADMAP_TEXT),
-    "worklog": (predicate_worklog_sweep,
-                "the session touched worklog items (completion half) or recorded a deferral signal (add half)"),
-    "reindex_search": (predicate_reindex, "the session changed docs, memory, scenes or resources"),
     "harness_prune": (predicate_harness_prune,
-                      "a top-level plan, a worktree beyond the primary checkout or a top-level scratch entry "
-                      "other than a tool-owned folder exists"),
+                      f"{PRUNE_LIVE_PLANS} or more top-level plans, or {PRUNE_SCRATCH_ENTRIES} or more top-level scratch "
+                      "entries other than tool-owned folders"),
 }
 
 

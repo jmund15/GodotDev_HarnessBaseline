@@ -794,7 +794,7 @@ def check_claims(rows, *, root=REPO, session_id=None, manifest=None, command_tim
 
 
 def store_blobs(report):
-    """Write each checked file's blob into its own object store (`harness_tooling` §shared state: a content id a
+    """Write each checked file's blob into its own object store (`reference/rules/harness_python_state_and_paths.md`: a content id a
     later step resolves is stored when computed), so a Stop audit replays the bytes this check verified instead of
     the file a hand edit or a fold left. One call per enclosing repository. A store that refuses is not the
     check's verdict to fail: the audit then falls back to the path on disk, as it always did."""

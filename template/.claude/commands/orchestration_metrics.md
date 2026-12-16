@@ -1,5 +1,5 @@
 ---
-description: Measure this session's dispatch cost per effort pin and archive it; /delegation_usage reports all-time usage
+description: Measure this session's dispatch cost per effort pin and archive it; `orchestration_metrics.py --all-time` reports all-time usage
 ---
 
 Measures *what each effort pin cost*, from what the runs recorded.

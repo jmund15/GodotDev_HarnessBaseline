@@ -16,7 +16,7 @@ Single source of truth for regression verification. Called by the main check and
 
 ## When Exempt
 
-- Pure meta commits (`.claude/`, `skills/`, `CLAUDE.md`, docs) — harness pushes follow `rules/harness_tooling.md` §Land and main check.
+- Pure meta commits (`.claude/`, `skills/`, `CLAUDE.md`, docs) — harness pushes follow `reference/rules/harness_land_and_close.md` §Land and main check.
 - Pure configuration/asset commits with no code coupling
 
 A cloud session runs this gate too: start `pwsh -NoProfile -File .claude/scripts/regression_gate.ps1` as a detached job (`rules/cloud_dev.md` §Works).

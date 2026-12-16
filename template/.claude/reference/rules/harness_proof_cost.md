@@ -1,0 +1,30 @@
+---
+decision: it changes a proof's cost, time bound, quarantine or recorded growth
+reach:
+  - path: .claude/tests/**
+  - path: .claude/scripts/_proof_runner/**
+  - path: .claude/tools/gate_growth.py
+---
+
+# Proof cost, time bounds and quarantine
+
+A close ends with a `close growth:` line naming each proof that stays above its own earlier recorded time range, load divided out (one slow run is load or chance, and names nothing), and a `close reuse:` line counting its reruns by cause. A grown proof the changed work owns is that work's defect: bring it back into its range before the line of work closes. Every other open entry (`python3 .claude/tools/gate_growth.py` lists them) is surfaced work under the worklog's do-now gate. That line sees lasting drift after the land and never what one change added: a new proof has no range, and a changed one is named only after two later passes top a range deep enough that chance cannot name it. A change's own cost is measured at the change (`reference/mechanism_litmus.md` L3).
+
+**A slow suite is fixed at its cause, never trimmed to a number.** Read the per-test timings and name the cause they show, because a number can be met while the cause stays and by cutting a case that earns its run. The usual causes are:
+
+- **Too many tests.** Cut a case whose subject is gone or that `reference/mechanism_litmus.md` does not admit,
+  because every run pays for it and no decision depends on it.
+- **Repeated tests.** Cut a case a cheaper one already catches (L3), because the second run of one decision buys nothing.
+- **Heavy tests.** Make the case cheaper, in process where the decision allows, because spawning and building can cost
+  far more than the decision they check.
+- **Run too often.** A valuable heavy case that needs no verdict on every run moves to a scheduled run, because
+  its value does not grow with the number of runs.
+
+More parallel lanes speed a suite and fix none of these.
+
+**A fixture copies only what its test reads**, never a tree that can hold worktrees, scratch or caches. Such a tree
+grows as the machine is used, so the copy's time and disk grow with no change to the test, and can fill the disk.
+
+**A test runs under a time bound, and a flaky one is quarantined, never retried.** Every test has one, decided for the runner and the main check alike by `scripts/_proof_runner/deadline.py`: its `adaptation.json` `proof_timeouts` entry (file name: seconds), else a multiple of its last recorded pass when that beats the 120 s default, else the default, stretched while it runs by the run's measured pace; an expiry is a red that names the test. A named entry pins the bound where no recorded pass sets it (a hosted runner records none), so an ordinary peer load stays green and a hang does not. A test seen flaky is a `proof_quarantine` entry (file name: its cause): it runs as `xfail(strict=False)`, still reports, and the main check prints each entry with its cause and result. The quarantine list is what a retry phase would have hidden. A red the runner observed on a machine with no room (CPU at or above 90% across the attempt, `machine_slots.Room`) is not yet a verdict on the test: its alone retry waits for the machine to quiet, and a test that fails again while crowded is `contended` (exit 2), rerun when the machine is quiet. A test that fails with room is FAIL, so a hang is still caught.
+
+A gate phase that runs units one at a time (a retry, a rerun, a bisect step) prints a line as each starts, and a wrapper that filters a gate's output passes those lines: a silent phase reads as a hang, and its time reaches nobody.

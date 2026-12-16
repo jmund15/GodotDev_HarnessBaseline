@@ -45,6 +45,18 @@ def main():
             tr.add_item("export", "requirement", "Every suite stays fast")
             tr.add_item("export", "exclusion", "No new guard")
             tr.set_fields("export", phase="PHASE-MARK")
+            ended_log = os.path.join(root, "bench.log")
+            with open(ended_log, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write("stage1 go\nEND stage1-t2e halt\n")
+            live_log = os.path.join(root, "live.log")
+            with open(live_log, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write("still going\n")
+            tr.add_job("export", run_id="d1", label="bench-roster", source="workflow", state="running", log=ended_log)
+            tr.add_job("export", run_id="d2", label="live-job", source="workflow", state="running", log=live_log)
+            tr.add_job("export", run_id="d3", label="gone-job", source="workflow", state="running",
+                       log=os.path.join(root, "nope.log"))
+            tr.add_job("export", run_id="d4", label="nolog-job", source="workflow", state="running")
+            tr.add_job("export", run_id="d5", label="finished-job", source="workflow", state="done", log=ended_log)
         finally:
             os.environ.clear()
             os.environ.update(saved)
@@ -56,6 +68,18 @@ def main():
               code == 0 and all(t in context for t in ("Export writes every format", "Every suite stays fast",
                                                          "No new guard")), (code, out, err))
         check("the goal carries no drifting state", "PHASE-MARK" not in context, context)
+
+        lines = context.splitlines()
+        row = lambda label: next((l for l in lines if label in l), "")  # noqa: E731
+        check("a running job with a log shows the log's terminal line",
+              "END stage1-t2e halt" in row("bench-roster") and ended_log in row("bench-roster"), context)
+        check("a log with no terminal line shows its last write age",
+              "no terminal line, last write" in row("live-job"), context)
+        check("a missing log is named missing", "missing" in row("gone-job"), context)
+        check("a job row with no log and a finished job print no line", not row("nolog-job") and not row("finished-job"),
+              context)
+        check("the job lines follow the requirement lines",
+              lines.index(row("bench-roster")) > lines.index(row("No new guard")), context)
 
         typed = dict(wake, prompt="Goal progress?")
         code, out, err, output = _hook_call.call(HOOK, typed, env=env)

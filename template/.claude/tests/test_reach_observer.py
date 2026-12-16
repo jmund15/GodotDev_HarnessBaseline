@@ -173,6 +173,19 @@ def test_a_worktree_retire_through_the_bash_dispatcher_logs_a_row_and_a_denied_c
 ART_ROWS = ".claude/skills/orchestration/reference/art_rows.md"
 
 
+def test_a_call_whose_keys_declare_no_unit_logs_no_row():
+    plant = Plant()
+    plant.write(IQ_HOOKS, "No frontmatter, so this reference declares no key.\n")
+    plant.use()
+    import _reach
+    row = _reach.observe("harness-edit", rule_edit(plant))
+    assert row["units"] == [] and row["keys"] == [], row
+    assert plant.log_rows() == [], "no declared unit means nothing to deliver and nothing to count"
+    plant.write(IQ_HOOKS, "---\ndecision: d\nreach:\n  - companion: instruction_quality\n---\n# T\nUNITBODY-IQ-HOOKS\n")
+    _reach.observe("harness-edit", rule_edit(plant))
+    assert len(plant.log_rows()) == 1, "a declared unit is logged"
+
+
 def test_a_launch_row_lists_the_artifact_keys_its_named_files_carry_and_their_units():
     from _reach_plant import reference
     plant = Plant()
@@ -182,7 +195,7 @@ def test_a_launch_row_lists_the_artifact_keys_its_named_files_carry_and_their_un
     plant.use()
     import _reach
     row = _reach.observe("launch", plant.payload("Workflow", {"script": "x", "args": {"jobsFile": ".claude/scratch/jobs.json"}}))
-    assert row["keys"] == [["companion", "orchestration"], ["artifact", "rows"], ["artifact", "slice-rows"]], row
+    assert row["keys"] == [["companion", "orchestration"], ["artifact", "rows"]], "a key no declared unit holds is not logged"
     assert {u["path"]: u["keys"] for u in row["units"]} == {
         ORCH_ROWS: [["companion", "orchestration"]], ART_ROWS: [["artifact", "rows"]]}, row
     assert not any(u["in_context"] for u in row["units"]), row
@@ -201,15 +214,16 @@ def test_a_rows_launch_keys_the_lean_field_only_while_the_session_is_lean():
     plant.use()
     import _reach
     import _reach_artifact
-    launch = lambda jobs: _reach.observe("launch", plant.payload("Workflow", {"script": "x", "args": {"jobsFile": jobs}}))
-    assert ["artifact", "lean"] not in launch(".claude/scratch/jobs.json")["keys"], "a normal session keys no lean"
+    launch = lambda jobs: [list(k) for k in _reach._launch_keys(
+        plant.payload("Workflow", {"script": "x", "args": {"jobsFile": jobs}}))]
+    assert ["artifact", "lean"] not in launch(".claude/scratch/jobs.json"), "a normal session keys no lean"
     asked = []
     real = _reach_artifact.session_is_lean
     _reach_artifact.session_is_lean = lambda session_id: asked.append(session_id) or True
     try:
-        assert ["artifact", "lean"] in launch(".claude/scratch/jobs.json")["keys"], "a lean rows launch keys lean"
+        assert ["artifact", "lean"] in launch(".claude/scratch/jobs.json"), "a lean rows launch keys lean"
         asked.clear()
-        assert ["artifact", "lean"] not in launch(".claude/scratch/plain.json")["keys"], "lean alone is no rows launch"
+        assert ["artifact", "lean"] not in launch(".claude/scratch/plain.json"), "lean alone is no rows launch"
         assert asked == [], "a launch with no rows field never reads the posture"
     finally:
         _reach_artifact.session_is_lean = real

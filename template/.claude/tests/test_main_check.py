@@ -1,5 +1,5 @@
 """Proof: the main check (`.claude/scripts/main_check.py`) proves a landed range on `main` and records its verdict as
-rows on the `main-check-state` branch (rules/harness_tooling.md §Land and main check).
+rows on the `main-check-state` branch (reference/rules/harness_land_and_close.md §Land and main check).
 
 Two kinds of case, split at the boundary each one decides on:
 
@@ -270,10 +270,11 @@ class MainCheckCase(RepoCase):
         tree = self.plumb(['mktree'], '100644 blob %s\tmain_check.json\n' % blob)
         return self.plumb(['commit-tree', tree, '-m', 'planted state'])
 
-    def seed_state(self, checked_to, rows=(), run=None, full='fresh'):
-        """The state branch of the remote reset to a root commit holding the state document: one `fast-import`."""
+    def seed_state(self, checked_to, rows=(), run=None, full='fresh', extra=None):
+        """The state branch of the remote reset to a root commit holding the state document (and any `extra` files a
+        peer workflow keeps on that branch): one `fast-import`."""
         text = json.dumps(self.state_doc(checked_to, rows, run, full), indent=1) + '\n'
-        _git_fixture.history(self.remote, ({'main_check.json': text}, 'planted state', 0),
+        _git_fixture.history(self.remote, ({'main_check.json': text, **(extra or {})}, 'planted state', 0),
                              ref='refs/heads/main-check-state', root=True, force=True)
 
     def remote_ref(self, branch):
@@ -1079,7 +1080,7 @@ class Status(StageCase):
 @unittest.skipIf(PLATFORM == 'linux', 'the baseline Linux lane stands in for Linux only where the main check runs off Linux')
 class BaselineLinuxSource(StageCase):
     """The finalize stage reads the baseline repo's Linux lanes for the lock's `synced_commit` and records their
-    reds as `platform: linux` rows (rules/harness_tooling.md §Land and main check). Each case plants a fake `gh`; no case
+    reds as `platform: linux` rows (reference/rules/harness_land_and_close.md §Land and main check). Each case plants a fake `gh`; no case
     reaches the network."""
 
     def install_fake_gh(self, plan):
@@ -1373,6 +1374,31 @@ class RunLogged(unittest.TestCase):
         self.assertIn('FAILED planted::proof - fail', out)
         self.assertEqual(shown.getvalue().splitlines(), ['  FAILED planted::proof - fail'])
 
+    def test_load_summary_names_the_machines_busy_share_and_the_cpu_outside_the_pass(self):
+        # r6cost: a proof cost 2x its old time because 14.7 cores ran outside the pool; a slow close now names its load.
+        got = main_check.load_summary(100.0, (0, 0), (870, 1000), 680.0, 24)
+        self.assertEqual(got, {'cores': 24, 'wall_s': 100.0, 'machine_busy': 0.87, 'pass_cores': 6.8, 'outside_cores': 14.08})
+        self.assertEqual(main_check.load_line(got), 'load: machine 87% busy, the pass 6.8 cores, outside it 14.1 of 24 cores')
+        quiet = main_check.load_summary(100.0, (0, 0), (100, 1000), 680.0, 24)
+        self.assertEqual(quiet['outside_cores'], 0.0, 'a pass that used more than the machine counted leaves no negative outside load')
+        unread = main_check.load_summary(100.0, None, (870, 1000), None, 24)
+        self.assertIsNone(unread['machine_busy'], 'an unreadable counter is named unreadable, never zero')
+        self.assertIsNone(unread['outside_cores'])
+        self.assertEqual(main_check.load_line(unread), 'load: unreadable')
+
+    def test_a_real_pass_fills_its_load(self):
+        child = [sys.executable, '-c', 'import time; t = time.time()\nwhile time.time() - t < 2: pass']
+        load = {}
+        with tempfile.TemporaryDirectory(prefix='run_logged_', ignore_cleanup_errors=True) as tmp:
+            code, _ = REAL_RUN_LOGGED(child, cwd=tmp, env=dict(os.environ), log_path=os.path.join(tmp, 'log', 'x.log'),
+                                      echo=main_check.CLOSE_ECHO, cap_seconds=30, load=load)
+        self.assertEqual(code, 0)
+        self.assertEqual(set(load), {'cores', 'wall_s', 'machine_busy', 'pass_cores', 'outside_cores'})
+        self.assertGreaterEqual(load['wall_s'], 2.0)
+        if os.name == 'nt':
+            self.assertGreater(load['pass_cores'], 0.5, 'the spinning child is the pass: its job counts its CPU')
+            self.assertIsNotNone(load['machine_busy'])
+
 
 def priority_of(proc):
     """The Windows priority class (a nice value elsewhere) of `proc`, or of this process for None."""
@@ -1518,8 +1544,49 @@ class CloseStage(MainCheckCase):
                                      'MAIN_CHECK_WORKERS': '4'}), patch.object(main_check, 'run_logged', charged):
             os.environ.pop('HARNESS_SLOT_BUDGET', None)
             self.stage('close', 'r1')
-        self.assertEqual(seen, [(4, '1'), (5, '1')], 'the 4-worker pass holds 4 lanes, the serial pass all but the reserve')
+        self.assertEqual(seen, [(5, '1'), (5, '1')], 'a close with a serial pass holds all but the reserve for both passes')
         self.assertEqual(machine_slots.busy_lanes(pool, 6, []), 0, 'the close returns its lanes')
+
+    def test_the_close_keeps_its_lanes_between_its_passes(self):
+        # Run 49670867691's serial pass waited 165 s: the close freed its lanes after the parallel pass, queued
+        # session proofs took them, and the serial pass waited for those proofs to end.
+        import machine_slots
+        self.write(ADAPTATION, json.dumps({'proof_serial': {'test_alone.py': 'alone'}}))
+        self.commit_as('serial')
+        self.push()
+        self.plan_close({'proofs': ['test_alone.py'], 'red': []})
+        pool = Path(self.aux.name) / 'slots'
+        released = []
+
+        def charged(cmd, *, env, **kwargs):
+            rows = [json.loads(line) for line in (pool / 'leases.jsonl').read_text(encoding='utf-8').splitlines()]
+            released.append(sum(row.get('event') == 'end' for row in rows))
+            return self.run_child(cmd, env=env, **kwargs)
+        with patch.dict(os.environ, {'HARNESS_SLOT_DIR': str(pool), 'HARNESS_MACHINE_ROOT': str(pool),
+                                     'HARNESS_MACHINE_SLOTS': '6', 'MAIN_CHECK_WORKERS': '4'}), \
+                patch.object(main_check, 'run_logged', charged):
+            os.environ.pop('HARNESS_SLOT_BUDGET', None)
+            self.stage('close', 'r1')
+        self.assertEqual(released, [0, 0], 'no lease of the close ends before its serial pass starts')
+        self.assertEqual(machine_slots.busy_lanes(str(pool), 6, []), 0, 'the close returns its lanes')
+
+    def test_a_close_with_no_serial_pass_holds_only_its_worker_count(self):
+        import machine_slots
+        self.write(ADAPTATION, json.dumps({}))
+        self.commit_as('seed')
+        self.push()
+        self.plan_close()
+        pool = str(Path(self.aux.name) / 'slots')
+        seen = []
+
+        def charged(cmd, *, env, **kwargs):
+            seen.append(machine_slots.busy_lanes(pool, 6, []))
+            return self.run_child(cmd, env=env, **kwargs)
+        with patch.dict(os.environ, {'HARNESS_SLOT_DIR': pool, 'HARNESS_MACHINE_ROOT': pool, 'HARNESS_MACHINE_SLOTS': '6',
+                                     'MAIN_CHECK_WORKERS': '4'}), patch.object(main_check, 'run_logged', charged):
+            os.environ.pop('HARNESS_SLOT_BUDGET', None)
+            self.stage('close', 'r1')
+        self.assertEqual(seen, [4])
 
     def test_a_pass_whose_lanes_never_came_does_not_run_and_the_close_has_no_verdict(self):
         self.write(ADAPTATION, json.dumps({}))
@@ -1553,6 +1620,22 @@ class CloseStage(MainCheckCase):
         self.assertEqual(probed, ['close_parallel.starvation.txt', 'close_serial.starvation.txt'])
         self.assertEqual(doc['starved'], {'parallel': {'stalls': 1, 'seconds': 1.25, 'longest': 1.25},
                                           'serial': {'stalls': 1, 'seconds': 1.25, 'longest': 1.25}})
+
+    def test_the_close_record_and_exit_line_carry_each_passs_load(self):
+        self.write(ADAPTATION, json.dumps({'proof_serial': {'test_alone.py': 'alone'}}))
+        self.commit_as('serial')
+        self.push()
+        self.plan_close({'proofs': ['test_alone.py'], 'red': []})
+        planted = {'cores': 24, 'wall_s': 100.0, 'machine_busy': 0.87, 'pass_cores': 6.8, 'outside_cores': 14.08}
+
+        def loaded(cmd, *, load=None, **kwargs):
+            load.update(planted)
+            return self.run_child(cmd, **kwargs)
+        with patch.object(main_check, 'run_logged', loaded):
+            _, out = self.stage('close', 'r1')
+        doc = self.record('r1', 'close')
+        self.assertEqual(doc['load'], {'parallel': planted, 'serial': planted})
+        self.assertRegex(out, r'pytest parallel pass exit 0: .*; load: machine 87% busy, the pass 6\.8 cores, outside it 14\.1 of 24 cores')
 
     def test_a_real_pytest_run_becomes_red_rows_and_quarantine_lines_in_the_close_record(self):
         # The live child boundary once: no close plan, so a real pytest runs the planted tests and the junit file it wrote is read.
@@ -1599,7 +1682,7 @@ class CloseStage(MainCheckCase):
         wall, deadline = time.time() - began, 600 * main_check.DEADLINE_SHARE
         (_, cap, options), = self.caps
         self.assertTrue(deadline - wall - 1 <= cap <= deadline, 'the close hands its child the rest of its deadline: %r' % cap)
-        self.assertEqual(options, {}, 'the close runs its pytest passes at the priority its caller has')
+        self.assertEqual(set(options) - {'load'}, set(), 'the close runs its pytest passes at the priority its caller has')
         self.assertEqual(json.loads(seen.read_text()), {'MC_PROBE': 'project', 'MC_BOTH': 'project'})
         self.assertEqual(asked, [({'test_main_check_planted.py': 'alone', 'test_gone.py': 'a file no longer there'}, '5')])
 
@@ -1653,7 +1736,8 @@ class StateBranch(MainCheckCase):
         self.git('config', 'remote.origin.uploadpack', 'sh ' + wrapper.as_posix())
         return mark
 
-    def test_two_whole_runs_chain_over_a_real_remote_and_the_state_commit_holds_only_the_state(self):
+    def test_two_whole_runs_chain_over_a_real_remote_and_the_state_commit_keeps_the_branchs_other_files(self):
+        self.seed_state(self.base, extra={'mechanism_census.json': '{"census": 1}\n'})
         old = self.run_dir('ancient')
         old.mkdir(parents=True)
         (old / 'start.json').write_text('{}')
@@ -1672,7 +1756,7 @@ class StateBranch(MainCheckCase):
         self.assertEqual(live - started, JOB_MINUTES * 60, 'the start carries the workflow job\'s cap: ' + out)
         self.assertFalse(old.exists(), 'a close sweeps the run folders older than two weeks')
         self.assertTrue(self.run_dir('r1').exists())
-        # A state commit sits on the state it read, holds only the state file and leaves no ref behind.
+        # A state commit sits on the state it read, keeps the branch's other files (the monthly census) and leaves no ref behind.
         after = self.remote_ref('main-check-state')
         remote = ['git', '--git-dir', str(self.remote)]
         chain = subprocess.run(remote + ['rev-list', '--first-parent', after], capture_output=True, text=True,
@@ -1680,7 +1764,7 @@ class StateBranch(MainCheckCase):
         self.assertEqual(chain[-1], before, 'the writes chain onto the seeded state: ' + out)
         tree = subprocess.run(remote + ['ls-tree', '--name-only', after], capture_output=True, text=True,
                               check=True).stdout.split()
-        self.assertEqual(tree, ['main_check.json'], out)
+        self.assertEqual(sorted(tree), ['main_check.json', 'mechanism_census.json'], out)
         refs = self.plumb(['for-each-ref', '--format=%(refname)']).split()
         self.assertEqual([r for r in refs if not r.startswith(('refs/heads/', 'refs/remotes/'))], [], out)
         self.land('second', **{'.claude__notes.md': 'b\n'})

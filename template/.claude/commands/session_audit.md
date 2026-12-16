@@ -1,6 +1,6 @@
 ---
 description: Review session changes, a named diff or the always-loaded guidance
-allowed-tools: Bash(python3 .claude/tools/lens.py:*), Bash(python3 .claude/tools/task_record.py:*), Bash(python3 .claude/tools/load_census.py:*), Bash(python3 .claude/tools/deleted_origins.py:*), Bash(git show:*), Bash(git diff:*), Bash(git ls-files:*), Bash(git log:*), Bash(git cat-file:*), Bash(python3 .claude/tools/review_ledger.py:*), Bash(python3 .claude/tools/session_audit_inputs.py:*), Bash(python3 .claude/tools/post_check.py:*), Glob, Grep, Read, Write, Workflow
+allowed-tools: Bash(python3 .claude/tools/lens.py:*), Bash(python3 .claude/tools/lens_briefs.py:*), Bash(python3 .claude/tools/task_record.py:*), Bash(python3 .claude/tools/load_census.py:*), Bash(python3 .claude/tools/deleted_origins.py:*), Bash(git show:*), Bash(git diff:*), Bash(git ls-files:*), Bash(git log:*), Bash(git cat-file:*), Bash(python3 .claude/tools/review_ledger.py:*), Bash(python3 .claude/tools/session_audit_inputs.py:*), Bash(python3 .claude/tools/post_check.py:*), Glob, Grep, Read, Write, Workflow
 ---
 
 Audit all code changes from this session for code smells, sub-optimal design, and substantive improvements. Delegates analysis to the seats of its seat map, running in parallel, then consolidates findings.
@@ -10,30 +10,29 @@ Audit all code changes from this session for code smells, sub-optimal design, an
 ## Arguments
 
 `/session_audit [<base>..<head> | --files <path>... | --files-from <file>] [--plan <path>] [--lens <name>...] [--task <id>] [--ignore-ledger]`
-`/session_audit --hot-set <sizes file>`
 
 - A range or a file list is the subject in place of the Session File Identification Procedure: a drive's delegates edit in worktrees and a resumed drive spans sessions. With neither, the subject is the session-owned files.
 - `--files-from <file>` names the same subject as `--files`, one repo-relative path per line; a list past the system's command-line limit (about 32 KB on Windows, which refuses it as `Argument list too long`) travels this way.
 - `--plan <path>` fills `sa-architecture-sweep`'s `{{SHORT_PLAN}}`. With `--task` and no `--plan`, run `python3 .claude/tools/task_record.py show <id>` and use the first plan path in `scope.files` (`.claude/plans/*.md` or a `short_plan.md`, including absolute spellings). If the record holds no plan, print this usage and refuse before scoping or dispatch. Standalone audits without `--task` retain optional `--plan`; without it the placeholder is the word `none`.
 - `--lens <name>...` restricts the roster to the named lenses and still reads the ledger. An unknown lens name prints this usage and dispatches nothing.
 - `--task <id>` is passed as `--task <id>` to the §1.5b `record` call and rides in `args.ledger.task` in Phase 3, so a drive's reviews list as one unit under `review_ledger.py rows --units`. A drive passes `--task`; `--plan` overrides the record's plan.
-- `--hot-set <sizes file>` (the `sizes.json` `/session_end`'s final check writes beside its receipts when a size passed its recorded baseline) reviews the always-loaded set as a whole, which no hunk review answered. Read [`session_audit_seats.md`](reference/session_audit_seats.md) §Hot-set mode for its subject, roster and placeholders.
+- `--hot-set` is retired: review the growth of a size past its recorded baseline with `<baselineCommit>..HEAD --lens sa-harness-quality`, the commit the close report's size readout prints for that row. It prints this usage and dispatches nothing.
 - `--ignore-ledger` seats every lens the roster builds and passes `--ignore-ledger` to `plan` (the owner-named audit scope). With both flags, `--lens` picks the seats and `--ignore-ledger` skips coverage.
 
 ## Phase 1: Scope & Load
 
 ### 1a. Identify the subject files
 
-With a range, `--files`, `--files-from` or `--hot-set`, the subject is the list that argument names. Otherwise the subject is the session files the [Session File Identification Procedure](agents/session_file_identification.md) reconciles (its Step 4), never conversation memory, which compaction truncates. Keep two sets: the **code set** (the suffixes in `tools/lens_briefs.py` `PRODUCTION_SUFFIXES`) and the **harness set** (`.claude/**`, `CLAUDE.md`, `MEMORY.md`, committed or not).
+With a range, `--files` or `--files-from`, the subject is the list that argument names. Otherwise the subject is the session files the [Session File Identification Procedure](agents/session_file_identification.md) reconciles (its Step 4), never conversation memory, which compaction truncates. Keep two sets: the **code set** (the suffixes in `tools/lens_briefs.py` `PRODUCTION_SUFFIXES`) and the **harness set** (`.claude/**`, `CLAUDE.md`, `MEMORY.md`, committed or not).
 
-**Scoping rule (every subject but `--hot-set`):** A dirty file outside the procedure's session files belongs to another session — **exclude it** and note it. With a range, `--files` or `--files-from`, that is the only exclusion, so committed work from a resumed drive's earlier sessions stays in the subject:
+**Scoping rule:** A dirty file outside the procedure's session files belongs to another session — **exclude it** and note it. With a range, `--files` or `--files-from`, that is the only exclusion, so committed work from a resumed drive's earlier sessions stays in the subject:
 ```
 Excluded from audit (not modified this session): [list of files]
 ```
 
 Whenever the roster includes `sa-harness-quality`, read [`session_audit_seats.md`](reference/session_audit_seats.md) §Frozen inputs and freeze them before either the empty-subject exit or any ledger check.
 
-If both sets are empty and no harness seat is admitted, report "No changes to audit" and exit. Under `--hot-set`, skip the ledger check below and audit the whole subject. Otherwise write the subject to `.claude/scratch/session_audit_<sid8>_subject.txt`, one repo-relative path per line, unless `--files-from` names it, and run `python3 .claude/tools/review_ledger.py uncovered --files-from <that file> --mandates candidate --roster <the roster>` and audit only the files it prints, plus the harness subject retained above (`--ignore-ledger` audits them all); a `--lens` run passes `--mandates <the named lenses' mandates>` in place of `candidate`. When it prints nothing and no harness seat is admitted, report "All session files covered by the review ledger" and exit, so `/session_end` records skipped-with-basis. A printed pair's optional third field marks how it is uncovered: `depth-unchecked` when only panel rows cover it and no roster seat can judge their depth, and `after:<blob>` when a row covered the file at that earlier blob. An `after:<blob>` pair is a later round (`orchestration` §2 *Later rounds*), sized from the change between that blob (`git cat-file -p <blob>`) and the current file, and `orchestration` reference `later_rounds.md` decides when a rewritten core design takes the full panel again. `/instruction_audit` stays the per-file deep audit for cross-reference rot and structure, suggested per file when that lens returns a structural ASK.
+If both sets are empty and no harness seat is admitted, report "No changes to audit" and exit. Otherwise write the subject to `.claude/scratch/session_audit_<sid8>_subject.txt`, one repo-relative path per line, unless `--files-from` names it, and run `python3 .claude/tools/review_ledger.py uncovered --files-from <that file> --mandates candidate --roster <the roster>` and audit only the files it prints, plus the harness subject retained above (`--ignore-ledger` audits them all); a `--lens` run passes `--mandates <the named lenses' mandates>` in place of `candidate`. When it prints nothing and no harness seat is admitted, report "All session files covered by the review ledger" and exit, so `/session_end` records skipped-with-basis. A printed pair's optional third field marks how it is uncovered: `depth-unchecked` when only panel rows cover it and no roster seat can judge their depth, and `after:<blob>` when a row covered the file at that earlier blob. An `after:<blob>` pair is a later round (`orchestration` §2 *Later rounds*), sized from the change between that blob (`git cat-file -p <blob>`) and the current file, and `orchestration` reference `later_rounds.md` decides when a rewritten core design takes the full panel again.
 
 Batch the complete audit when full context exceeds the bound, per `review_agents.md` *Batching*.
 

@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Check session-close evidence, not mentions of phase instructions.
 
-Receipt completion is author-recorded and freshness-checked, not a semantic audit.
-Read/Skill/tool-success observations alone never prove that a full phase finished.
-Default check is precommit; --stage final additionally checks commit and reindex, and prints one line per
+A receipt is one status line per phase: its status, reason, the artifact it wrote and the time it recorded.
+Completion is author-recorded, never a semantic audit, and Read/Skill/tool-success observations alone never prove that
+a full phase finished. Default check is precommit; --stage final additionally checks commit, prints one line per
 shared-checkout artifact the session changed (index, lock rows, model registry, composed settings) with its check's
-result (`shared_artifact_lines`), then the open worklog items this session added (`worklog_session_lines`); the lines report and leave the exit code to the phases.
+result (`shared_artifact_lines`), each size past its recorded baseline (`size_readout`), then the open worklog items
+this session added (`worklog_session_lines`); the lines report and leave the exit code to the phases.
 --resume reports gaps without failing. --record stores one session-scoped receipt.
+Two direct facts, never hashes, read a completed receipt as stale: friction rows that appeared after `autolearn`
+recorded (`friction_rows_now` against the count the receipt stored), and a file the regression gate covers that
+changed after `regression_gate` recorded (`newest_gate_input`). A fact that cannot be read prints an `unchecked:`
+line and never fails the close.
 A gated phase (`GATED`) skips only on `--predicate <file>`: the predicate object `close_predicates.py`
 wrote for that stem, stored in the receipt. A false predicate is the skip; a true or null predicate ran
 the phase, so its skip needs an in-body `--reason`. Every check, `--resume` included, re-evaluates each
@@ -16,24 +21,15 @@ facts behind it do.
 A completed commit_push needs the branch pushed (`[unpushed]` otherwise). A skipped commit_push stands only
 while the unpushed range holds a commit whose Claude-Session trailer is not this session's
 (`unpublished_peer_sessions`): Phase 7a's deferred push. Any other skip of a mandatory phase is invalid.
-A dependency binds to the parent's conclusion (`_conclusion_hash`): phase, status, reason, the refreshes
-that changed more than inputs, and the evidence snapshot. A parent refreshed for an input-only change
-leaves its dependents current; changed evidence stales them. A dependency hash stored as the old
-whole-receipt hash still reads current. `--resume` names each stale receipt's delta
-(`changed:` inputs, evidence, dependencies; `missing:` files that no longer exist).
---refresh <stem> --reason "<what the delta changed>" re-snapshots that receipt's declared inputs and
-evidence (extra --input/--evidence paths join the set), re-binds its dependencies, keeps its phase,
-status, original reason and dependency stems, and appends {reason, at, changed} to `refreshes`. It
-refuses with no receipt, a blocked receipt, a dependency that is not current, or no change.
 --plan evaluates every gated predicate in one call, writes `plan.json` beside the receipts, records each
 false-predicate skip, and records each owner switch (`--no <switch> --quote "<the owner's words>"`) as a skip
 holding the quote and the owner turn that holds it (`task_record`'s owner-turn lookup). Only the owner switches a
 phase off: a switch outside `OWNER_SWITCHES`, a quote no owner turn of the session holds, or a delegate caller
-refuses the whole call and records nothing. An owner skip is never re-evaluated as stale. --stage final also
-prints each size past its recorded baseline (`load_census.over_baseline`) as a readout.
+refuses the whole call and records nothing. An owner skip is never re-evaluated as stale.
+Retired: --refresh, --input and --depends (a receipt holds no hashes or dependencies), `--no reindex` and the
+reindex phase (run `/reindex_search`), --current-inputs (use `review_ledger.py uncovered`).
 """
 import argparse
-import hashlib
 import importlib.util
 import json
 import os
@@ -41,6 +37,7 @@ import re
 import subprocess
 import sys
 import datetime
+from pathlib import Path
 
 # (phase, command stem, mandatory) — mirrors commands/session_end.md, which owns the phase list.
 PHASES = [
@@ -55,7 +52,6 @@ PHASES = [
     ("5.6 Harness prune",         "harness_prune",         True),
     ("6   Worklog sweep",         "worklog",               True),
     ("7   Commit",                "commit_push",           True),
-    ("8   Reindex search",        "reindex_search",        False),
 ]
 # A mandatory phase that runs a project command binds only where the project ships that command, as
 # Phase 5.4 binds only with an atlas generator: without it the phase records blocked and the close goes on.
@@ -88,10 +84,17 @@ OWNER_SWITCHES = {
     "roadmap": ("roadmap_atlas", "update_roadmap"),
     "prune": ("harness_prune",),
     "worklog-completion": (),
-    "reindex": ("reindex_search",),
+}
+# A retired name refuses and names its stand-in.
+RETIRED_SWITCHES = {"reindex": "Phase 8 is gone: run `/reindex_search` when the index needs a refresh"}
+RETIRED_PHASES = {"reindex_search": RETIRED_SWITCHES["reindex"]}
+RETIRED_FLAGS = {
+    "--refresh": "a receipt holds no hashes, so it never goes stale by content: record the phase again with --record",
+    "--input": "a receipt holds no input hashes: record the phase with --record <stem> --status ... --reason ...",
+    "--depends": "a receipt holds no dependencies: record the phase with --record <stem> --status ... --reason ...",
 }
 # The phases with no switch, and why: skipping one lands unreviewed or unverified work, or loses what the next
-# session or the ladder reads. Each still runs only when its predicate finds work.
+# session or the ladder reads.
 ALWAYS_RUN = {
     "digest": "the digest always runs: the audit, autolearn and the recap read it",
     "ratings": "the dispatch ratings always run: the ladder reads them",
@@ -184,16 +187,8 @@ def session_id_of(path):
     return os.path.splitext(os.path.basename(path))[0]
 
 
-def _file_hash(path):
-    digest = hashlib.sha256()
-    with open(path, 'rb') as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _harness_prune_evidence_ok(receipt):
-    for path in (receipt.get('evidence') or {}):
+    for path in (receipt.get('evidence') or ()):
         try:
             with open(path, encoding='utf-8') as stream:
                 text = stream.read()
@@ -204,26 +199,6 @@ def _harness_prune_evidence_ok(receipt):
         if all(section and section.group(1).strip() for section in sections):
             return True
     return False
-
-
-def _receipt_hash(receipt):
-    return hashlib.sha256(json.dumps(receipt, sort_keys=True).encode('utf-8')).hexdigest()
-
-
-def _conclusion_hash(receipt):
-    """What a dependent binds to: the parent's conclusion, never its input snapshot."""
-    inputs = receipt.get('inputs') if isinstance(receipt.get('inputs'), dict) else {}
-    refreshes = receipt.get('refreshes') if isinstance(receipt.get('refreshes'), list) else []
-    moved = [entry for entry in refreshes if isinstance(entry, dict)
-             and any(item not in inputs for item in entry.get('changed') or ())]
-    conclusion = {key: receipt.get(key) for key in ('phase', 'status', 'reason', 'evidence')}
-    conclusion['refreshes'] = moved
-    return hashlib.sha256(json.dumps(conclusion, sort_keys=True).encode('utf-8')).hexdigest()
-
-
-def _binds(expected, parent):
-    """A stored dependency hash matches the parent's conclusion or, in the old format, its whole receipt."""
-    return expected in (_conclusion_hash(parent), _receipt_hash(parent))
 
 
 def _predicate_problem(phase, status, reason, predicate):
@@ -241,8 +216,18 @@ def _predicate_problem(phase, status, reason, predicate):
     return None
 
 
-def make_receipt(sid, phase, status, input_paths, evidence_paths, reason, dependencies=None, available=None,
-                 predicate=None):
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def epoch_of(stamp):
+    """Seconds since the epoch of a receipt's `recorded_at`."""
+    return datetime.datetime.fromisoformat(stamp).timestamp()
+
+
+def make_receipt(sid, phase, status, evidence_paths, reason, predicate=None, facts=None, now=None):
+    """One receipt: the status line a phase leaves. `evidence_paths` are the artifacts the phase wrote, each of which
+    must exist; `facts` are the direct facts read at record time (`record_facts`); `now` plants the clock."""
     if not isinstance(sid, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', sid):
         raise ValueError('receipt requires exact session identity')
     if not isinstance(phase, str) or phase not in {stem for _, stem, _ in PHASES} or status not in ('completed', 'skipped', 'blocked'):
@@ -252,27 +237,24 @@ def make_receipt(sid, phase, status, input_paths, evidence_paths, reason, depend
     problem = _predicate_problem(phase, status, reason, predicate)
     if problem:
         raise ValueError(problem)
-    if status in ('completed', 'skipped') and not input_paths:
-        raise ValueError('terminal receipt needs the checked input scope')
     if status == 'completed' and not evidence_paths:
         raise ValueError('completed receipt needs result evidence')
-    snapshots = {}
-    for key, paths in (('inputs', input_paths), ('evidence', evidence_paths)):
-        snapshots[key] = {os.path.abspath(path): _file_hash(path) for path in paths}
-    dependencies = dependencies or {}
-    for stem, receipt in dependencies.items():
-        if receipt.get('phase') != stem or receipt_status(receipt, sid, available or dependencies) not in ('completed', 'skipped'):
-            raise ValueError('dependency is not current: ' + stem)
+    for path in evidence_paths:
+        if not os.path.exists(path):
+            raise ValueError('evidence does not exist: ' + str(path))
     receipt = dict(version=1, session_id=sid, phase=phase, status=status, reason=reason.strip(),
-                   basis='author-recorded; file hashes verify freshness, not semantic quality',
-                   dependencies={stem: _conclusion_hash(receipt) for stem, receipt in dependencies.items()},
-                   **snapshots)
+                   recorded_at=(now or _now()).isoformat(),
+                   evidence=[os.path.abspath(path) for path in evidence_paths])
     if predicate is not None:
         receipt['predicate'] = predicate
+    if facts:
+        receipt['facts'] = facts
     return receipt
 
 
-def receipt_status(receipt, sid, receipts=None, visiting=None):
+def receipt_status(receipt, sid):
+    """The receipt's status as the file states it, or `unknown` when it is malformed, another session's or names an
+    artifact that no longer exists. A receipt holds no hash, so its freshness is `fact_notes`'s two facts alone."""
     if not isinstance(receipt, dict) or type(receipt.get('version')) is not int or receipt.get('version') != 1 or receipt.get('session_id') != sid:
         return 'unknown'
     phase, status = receipt.get('phase'), receipt.get('status')
@@ -280,108 +262,17 @@ def receipt_status(receipt, sid, receipts=None, visiting=None):
         return 'unknown'
     if not isinstance(receipt.get('reason'), str) or not receipt['reason'].strip():
         return 'unknown'
-    for key in ('inputs', 'evidence'):
-        snapshots = receipt.get(key)
-        if not isinstance(snapshots, dict):
+    evidence = receipt.get('evidence')
+    if not isinstance(evidence, list) or not all(isinstance(path, str) for path in evidence):
+        return 'unknown'
+    if status == 'completed' and not evidence:
+        return 'unknown'
+    for path in evidence:
+        if not os.path.isabs(path) or not os.path.exists(path):
             return 'unknown'
-        if not snapshots and (status == 'completed' or (status == 'skipped' and key == 'inputs')):
-            return 'unknown'
-        for path, expected in snapshots.items():
-            try:
-                if not os.path.isabs(path) or _file_hash(path) != expected:
-                    return 'stale'
-            except (OSError, ValueError, TypeError):
-                return 'stale'
     if phase == 'harness_prune' and status == 'completed' and not _harness_prune_evidence_ok(receipt):
         return 'unknown'
-    deps = receipt.get('dependencies')
-    if not isinstance(deps, dict):
-        return 'unknown'
-    visiting = set(visiting or ())
-    if phase in visiting:
-        return 'unknown'
-    visiting.add(phase)
-    for stem, expected in deps.items():
-        parent = (receipts or {}).get(stem)
-        if not isinstance(parent, dict) or parent.get('phase') != stem or not _binds(expected, parent):
-            return 'stale'
-        if receipt_status(parent, sid, receipts, visiting) not in ('completed', 'skipped'):
-            return 'stale'
     return status
-
-
-def receipt_delta(receipt, sid, receipts):
-    """What a stale receipt's declared scope lost: {'changed': [(kind, path)], 'missing': [(kind, path)]},
-    kind being inputs, evidence or dependency (a dependency's path is its stem)."""
-    changed, missing = [], []
-    for kind in ('inputs', 'evidence'):
-        for path, expected in (receipt.get(kind) or {}).items():
-            try:
-                if _file_hash(path) != expected:
-                    changed.append((kind, path))
-            except (OSError, ValueError, TypeError):
-                missing.append((kind, path))
-    for stem, expected in (receipt.get('dependencies') or {}).items():
-        parent = (receipts or {}).get(stem)
-        if not isinstance(parent, dict) or parent.get('phase') != stem:
-            missing.append(('dependency', stem))
-        elif not _binds(expected, parent) or receipt_status(parent, sid, receipts) not in ('completed', 'skipped'):
-            changed.append(('dependency', stem))
-    return {'changed': changed, 'missing': missing}
-
-
-def refresh_receipt(receipt, sid, receipts, reason, input_paths=(), evidence_paths=()):
-    """The receipt re-snapshotted for its delta, with the refresh appended to `refreshes`."""
-    if not isinstance(receipt, dict):
-        raise ValueError('no receipt to refresh')
-    if not isinstance(reason, str) or not reason.strip():
-        raise ValueError('refresh needs a reason naming what the delta changed')
-    if receipt.get('status') == 'blocked':
-        raise ValueError('a blocked receipt is re-recorded, not refreshed')
-    stem = receipt.get('phase')
-    for dep in receipt.get('dependencies') or {}:
-        parent = (receipts or {}).get(dep)
-        if (not isinstance(parent, dict) or parent.get('phase') != dep
-                or receipt_status(parent, sid, receipts) not in ('completed', 'skipped')):
-            raise ValueError('dependency is not current: ' + dep)
-    delta = receipt_delta(receipt, sid, receipts)
-    changed = [path for kind, path in delta['changed'] if kind != 'dependency']
-    moved = [name for kind, name in delta['changed'] if kind == 'dependency']
-    snapshots = {}
-    for key, extra in (('inputs', input_paths), ('evidence', evidence_paths)):
-        paths = list(receipt.get(key) or {}) + [os.path.abspath(path) for path in extra]
-        snapshots[key] = {path: _file_hash(path) for path in dict.fromkeys(paths)}
-        changed += [path for path in snapshots[key] if path not in (receipt.get(key) or {})]
-    changed = list(dict.fromkeys(changed))
-    if not changed and not moved:
-        raise ValueError('nothing changed since the receipt')
-    refreshed = dict(receipt, **snapshots)
-    refreshed['dependencies'] = {dep: _conclusion_hash(receipts[dep]) for dep in receipt.get('dependencies') or {}}
-    refreshed['refreshes'] = list(receipt.get('refreshes') or []) + [dict(
-        reason=reason.strip(), at=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'),
-        changed=changed + moved)]
-    if receipt_status(refreshed, sid, dict(receipts, **{stem: refreshed})) not in ('completed', 'skipped'):
-        raise ValueError('refreshed receipt does not read current')
-    return refreshed
-
-
-def delta_text(delta, repo):
-    def show(path):
-        try:
-            under = os.path.relpath(path, repo)
-        except ValueError:
-            return path
-        return path if under.startswith('..') else under.replace(os.sep, '/')
-    parts = []
-    for label in ('changed', 'missing'):
-        kinds = []
-        for kind in ('inputs', 'evidence', 'dependency'):
-            names = [path if kind == 'dependency' else show(path) for k, path in delta[label] if k == kind]
-            if names:
-                kinds.append(kind + ' ' + ', '.join(names))
-        if kinds:
-            parts.append(label + ': ' + '; '.join(kinds))
-    return '; '.join(parts)
 
 
 def gated_skip_invalid(receipt):
@@ -412,8 +303,67 @@ def stale_skips(receipts, stems, repo, sid, transcript):
             if not isinstance(now, dict) or not isinstance(now.get(stem), dict) or now[stem].get('value') is not False}
 
 
+def friction_rows_now(transcript):
+    """The friction rows the transcript holds now, counted by `session_digest`'s own builder, or None when they
+    cannot be counted."""
+    try:
+        import session_digest
+        return len(session_digest._digest_dict(Path(transcript)).get('friction') or [])
+    except Exception:  # noqa: BLE001 - an unreadable count is reported as unchecked, never as zero
+        return None
+
+
+def newest_gate_input(repo, sid, transcript):
+    """(modification time, repo-relative path) of the newest file the session changed that the regression gate
+    covers (`close_predicates.owing_files`), or None when it changed none. Raises when the scope cannot be read."""
+    ctx = close_predicates.Ctx(repo, sid, transcript, sid == os.environ.get('CLAUDE_CODE_SESSION_ID'))
+    owing, reason = close_predicates.owing_files(ctx)
+    if owing is None:
+        raise ValueError(reason)
+    newest = None
+    for rel in owing:
+        try:
+            stamp = os.stat(os.path.join(repo, rel)).st_mtime
+        except OSError:  # a deleted file leaves no change to outrun the gate
+            continue
+        if newest is None or stamp > newest[0]:
+            newest = (stamp, rel)
+    return newest
+
+
+def record_facts(stem, transcript):
+    """The direct facts a receipt stores when it records: the friction rows `autolearn` dispositioned."""
+    if stem != 'autolearn':
+        return None
+    rows = friction_rows_now(transcript)
+    return {'friction_rows': rows} if rows is not None else None
+
+
+def fact_notes(receipts, repo, sid, transcript):
+    """({stem: note}, [unchecked line]): each completed receipt a direct fact now contradicts, and each fact that
+    could not be read."""
+    notes, unchecked = {}, []
+    auto = receipts.get('autolearn')
+    if (isinstance(auto, dict) and auto.get('status') == 'completed' and not auto.get('owner')
+            and isinstance((auto.get('facts') or {}).get('friction_rows'), int)):
+        now = friction_rows_now(transcript)
+        if now is None:
+            unchecked.append('unchecked: friction rows since autolearn recorded (the transcript could not be counted)')
+        elif now > auto['facts']['friction_rows']:
+            notes['autolearn'] = '%d friction rows appeared after it recorded' % (now - auto['facts']['friction_rows'])
+    gate = receipts.get('regression_gate')
+    if isinstance(gate, dict) and gate.get('status') == 'completed' and isinstance(gate.get('recorded_at'), str):
+        try:
+            newest = newest_gate_input(repo, sid, transcript)
+            if newest and newest[0] > epoch_of(gate['recorded_at']):
+                notes['regression_gate'] = '%s changed after the gate recorded' % newest[1]
+        except Exception as error:  # noqa: BLE001 - a lost check is reported, never read as clean
+            unchecked.append('unchecked: gated changes since the gate recorded (%s)' % error)
+    return notes, unchecked
+
+
 def required_phases(stage='precommit'):
-    return [stem for _, stem, _ in PHASES if stage == 'final' or stem not in ('commit_push', 'reindex_search')]
+    return [stem for _, stem, _ in PHASES if stage == 'final' or stem != 'commit_push']
 
 
 def load_receipts(directory, sid):
@@ -607,15 +557,16 @@ def render(path, sid, receipts=None, stage='precommit', repo=None):
     observations, receipts = phase_observations(path), receipts or {}
     print('session_end evidence — ' + sid)
     print('transcript: ' + os.path.basename(path))
-    print('Completion is author-recorded; only declared inputs, evidence and dependencies are freshness-checked.')
+    print('Completion is author-recorded; only two direct facts (friction rows, gated changes) read a receipt stale.')
     missing, resume_label = [], None
     stale = stale_skips(receipts, required_phases(stage), repo, sid, path)
+    notes, unchecked = fact_notes(receipts, repo or harness_root(), sid, path)
     for label, stem, mandatory in PHASES:
         if stem not in required_phases(stage):
             continue
         mandatory = phase_mandatory(stem, mandatory, repo)
         receipt = receipts.get(stem)
-        status = receipt_status(receipt, sid, receipts)
+        status = receipt_status(receipt, sid)
         if stem in GATED:
             if (status in ('skipped', 'unknown') and isinstance(receipt, dict)
                     and receipt.get('status') == 'skipped' and gated_skip_invalid(receipt)):
@@ -630,20 +581,23 @@ def render(path, sid, receipts=None, stage='precommit', repo=None):
         if stem == 'commit_push' and status == 'completed' and repo and unpushed_commits(repo) != 0:
             status = 'unpushed'
         seen = observations[stem]
-        note = delta_text(receipt_delta(receipt, sid, receipts), repo or harness_root()) if status == 'stale' else ''
+        if status == 'completed' and stem in notes:
+            status = 'stale'
+        note = notes.get(stem, '') if status == 'stale' else ''
         print(f'  [{status}] {label} ({stem}) — accessed={seen["accessed"]}, invoked={seen["invoked"]}'
               + (' — ' + note if note else ''))
-        # A non-mandatory phase (Phase 8) may end blocked without failing the close.
+        # A non-mandatory phase (the roadmap atlas, the subsystem sync) may end blocked without failing the close.
         if status not in ('completed', 'skipped') and not (status == 'blocked' and not mandatory):
             missing.append(label.strip())
             resume_label = resume_label or label
+    for line in unchecked:
+        print('  ' + line)
     return missing, resume_label
 
 
-def size_readout(repo, directory=None):
+def size_readout(repo):
     """One line per size past its recorded baseline (`load_census.over_baseline`): a readout the close report
-    prints, never a phase or a failure. An unreadable census reads unknown and names why. With `directory`, rows
-    past their baseline are also written to `sizes.json` there, the file `/session_audit --hot-set` reads."""
+    prints, never a phase or a failure. An unreadable census reads unknown and names why."""
     try:
         import load_census
         from pathlib import Path
@@ -653,20 +607,15 @@ def size_readout(repo, directory=None):
     except Exception as error:  # noqa: BLE001 - a readout never fails the close
         return ['sizes past their recorded baseline: unknown (%s)' % error]
     lines = ['sizes past their recorded baseline: %d' % len(rows)]
-    if directory:
-        sizes = os.path.join(directory, 'sizes.json')
-        if rows:
-            os.makedirs(directory, exist_ok=True)
-            _write_receipt(sizes, {'rows': rows})
-        elif os.path.exists(sizes):
-            os.remove(sizes)
     for row in rows:
         files = ', '.join(row.get('files') or [])
         if row.get('error'):
             lines.append('  - %s: %s' % (row['budget'], row['error']))
         else:
-            lines.append('  - %s: %s B, baseline %s B (+%s)%s' % (row['budget'], row['measured'], row['baseline'],
-                                                                 row['delta'], ' — ' + files if files else ''))
+            commit = row.get('baselineCommit')
+            lines.append('  - %s: %s B, baseline %s B (+%s)%s%s' % (
+                row['budget'], row['measured'], row['baseline'], row['delta'],
+                ' — ' + files if files else '', ', baselineCommit ' + commit if commit else ''))
     return lines
 
 
@@ -684,7 +633,9 @@ def plan_close(path, sid, repo, directory, switches, quote):
     from _prompt_provenance import in_delegate
     problems = []
     for word in switches:
-        if word in ALWAYS_RUN:
+        if word in RETIRED_SWITCHES:
+            problems.append('--no-%s: retired: %s' % (word, RETIRED_SWITCHES[word]))
+        elif word in ALWAYS_RUN:
             problems.append('--no-%s: %s' % (word, ALWAYS_RUN[word]))
         elif word not in OWNER_SWITCHES:
             problems.append('--no-%s: no such switch' % word)
@@ -701,7 +652,7 @@ def plan_close(path, sid, repo, directory, switches, quote):
     if problems:
         return 2, (['REFUSED plan: ' + problem for problem in problems]
                    + ['accepts: --plan [--no <%s> ...] --quote "<the owner\'s words>"' % '|'.join(OWNER_SWITCHES),
-                      'example: session_end_check.py --session <id> --plan --no reindex --quote "skip the reindex"'])
+                      'example: session_end_check.py --session <id> --plan --no prune --quote "skip the prune"'])
     predicates = current_predicates(sorted(GATED), repo, sid, path)
     owned = {stem for word in switches for stem in OWNER_SWITCHES[word]}
     owner = {'quote': quote.strip(), 'message_id': message_id} if switches else None
@@ -711,10 +662,7 @@ def plan_close(path, sid, repo, directory, switches, quote):
         value = (row.get('predicate') or {}).get('value') if stem in GATED else True
         row['action'] = 'owner-skip' if stem in owned else ('skip' if value is False else 'run')
         if stem == 'worklog':
-            basis = (row.get('predicate') or {}).get('basis') or {}
-            row['halves'] = {'add': 'skip' if basis.get('add') is False else 'run',
-                             'completion': 'owner-skip' if 'worklog-completion' in switches
-                             else ('skip' if basis.get('completion') is False else 'run')}
+            row['halves'] = {'add': 'run', 'completion': 'owner-skip' if 'worklog-completion' in switches else 'run'}
         plan[stem] = row
     if owner:
         plan['owner'] = owner
@@ -734,7 +682,7 @@ def plan_close(path, sid, repo, directory, switches, quote):
             continue
         reason = ('owner skip: ' + owner['quote']) if row['action'] == 'owner-skip' else \
             str((row.get('predicate') or {}).get('predicate') or 'predicate false')
-        receipt = make_receipt(sid, stem, 'skipped', [plan_path], [], reason, predicate=row.get('predicate'))
+        receipt = make_receipt(sid, stem, 'skipped', [], reason, predicate=row.get('predicate'))
         if row['action'] == 'owner-skip':
             receipt['owner'] = owner
         _write_receipt(os.path.join(directory, stem + '.json'), receipt)
@@ -761,14 +709,13 @@ def main():
                      help="print the table + RESUME AT line; always exits 0")
     ap.add_argument('--stage', choices=('precommit', 'final'), default='precommit')
     ap.add_argument('--receipts', help='session receipt directory')
-    ap.add_argument('--record', choices=[stem for _, stem, _ in PHASES])
-    ap.add_argument('--refresh', choices=[stem for _, stem, _ in PHASES],
-                    help='re-snapshot a stale receipt for its delta; needs --reason naming what the delta changed')
+    ap.add_argument('--record', metavar='STEM', help='phase stem: ' + ', '.join(stem for _, stem, _ in PHASES))
     ap.add_argument('--status', choices=('completed', 'skipped', 'blocked'))
-    ap.add_argument('--input', action='append', default=[])
-    ap.add_argument('--evidence', action='append', default=[])
-    ap.add_argument('--depends', action='append', default=[])
+    ap.add_argument('--evidence', action='append', default=[],
+                    help='an artifact the phase wrote; it must exist, and a completed receipt needs one')
     ap.add_argument('--reason', default='')
+    for flag in RETIRED_FLAGS:
+        ap.add_argument(flag, nargs='?', const='', default=None, help=argparse.SUPPRESS)
     ap.add_argument('--predicate', metavar='FILE',
                     help='gated phases: the close_predicates.py output naming this stem; required to skip one')
     ap.add_argument('--current-inputs', metavar='PHASE',
@@ -780,6 +727,19 @@ def main():
     ap.add_argument('--quote', help="with --no: the owner's words that asked for the switch")
     a = ap.parse_args()
 
+    for flag, stand_in in RETIRED_FLAGS.items():
+        if getattr(a, flag.lstrip('-')) is not None:
+            print('REFUSED: %s is retired: %s' % (flag, stand_in))
+            return 2
+    if a.record in RETIRED_PHASES:
+        print('REFUSED: %s is retired: %s' % (a.record, RETIRED_PHASES[a.record]))
+        return 2
+    if a.record and a.record not in {stem for _, stem, _ in PHASES}:
+        print('REFUSED: no such phase: %s' % a.record)
+        print('accepts: --record <%s>' % '|'.join(stem for _, stem, _ in PHASES))
+        print('example: session_end_check.py --session <id> --record session_digest --status completed '
+              '--evidence <file> --reason "<observed result>"')
+        return 2
     if a.current_inputs:
         print('retired: use review_ledger.py uncovered (session_end.md Phase 1)')
         return 2
@@ -790,7 +750,7 @@ def main():
         return 2
 
     sid = session_id_of(path)
-    if a.transcript and ((a.session is not None and a.session != sid) or ((a.record or a.refresh) and not a.session)):
+    if a.transcript and ((a.session is not None and a.session != sid) or (a.record and not a.session)):
         print('REFUSED: --transcript requires matching exact session identity when supplied or recording.')
         return 2
     directory = a.receipts or os.path.join(a.repo, '.claude', 'scratch', 'session_end', sid)
@@ -802,20 +762,8 @@ def main():
         print('\n'.join(lines))
         return rc
     receipts = load_receipts(directory, sid)
-    if a.refresh:
-        try:
-            if a.record:
-                raise ValueError('--refresh and --record are separate operations')
-            receipt = refresh_receipt(receipts.get(a.refresh), sid, receipts, a.reason, a.input, a.evidence)
-            _write_receipt(os.path.join(directory, a.refresh + '.json'), receipt)
-        except (OSError, ValueError, KeyError) as error:
-            print('REFUSED refresh: ' + str(error))
-            return 2
-        print('Refreshed ' + a.refresh + ': ' + str(receipt['status']))
-        return 0
     if a.record:
         try:
-            dependencies = {stem: receipts[stem] for stem in a.depends}
             predicate = None
             if a.predicate:
                 with open(a.predicate, encoding='utf-8') as stream:
@@ -823,8 +771,8 @@ def main():
                 predicate = named.get(a.record) if isinstance(named, dict) else None
                 if predicate is None:
                     raise ValueError('predicate file does not name ' + a.record)
-            receipt = make_receipt(sid, a.record, a.status, a.input, a.evidence, a.reason, dependencies, receipts,
-                                   predicate)
+            receipt = make_receipt(sid, a.record, a.status, a.evidence, a.reason, predicate,
+                                   record_facts(a.record, path) if a.status == 'completed' else None)
             target = os.path.join(directory, a.record + '.json')
             if os.path.exists(target) and a.record not in receipts:
                 raise ValueError('existing receipt has unknown or foreign ownership')
@@ -845,7 +793,7 @@ def main():
         changed, why = artifact_changes(a.repo, sid, path)
         print()
         print('\n'.join(shared_artifact_lines(a.repo, changed, why)))
-        print('\n'.join(size_readout(a.repo, directory)))
+        print('\n'.join(size_readout(a.repo)))
         print('\n'.join(worklog_session_lines(sid, a.repo)))
 
     print()

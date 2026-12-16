@@ -2162,26 +2162,6 @@ def case_the_close_sweep_drops_dead_rows_and_aged_files():
         harness_tests.PASSES_PATH = saved
 
 
-def case_the_run_log_keeps_no_behavior_report():
-    """The behavior report was 98% of `harness_runs.json` and no reader opens it from disk; the caller's
-    own row keeps it."""
-    parent = tempfile.mkdtemp(prefix="harnessruns_")
-    saved = harness_tests.RUNS_PATH
-    harness_tests.RUNS_PATH = os.path.join(parent, "runs.json")
-    try:
-        with open(harness_tests.RUNS_PATH, "w", encoding="utf-8") as fh:
-            json.dump({"runs": [{"mode": "old", "behavior": {"claims": [1, 2]}, "wall_s": 1.0}]}, fh)
-        row = {"mode": "close", "behavior": {"claims": [3]}, "wall_s": 2.0, "reused": 4}
-        harness_tests._record_run(row)
-        with open(harness_tests.RUNS_PATH, encoding="utf-8") as fh:
-            stored = json.load(fh)["runs"]
-        check("a recorded run keeps its figures and drops the behavior report, old rows included",
-              [r["mode"] for r in stored] == ["old", "close"] and stored[1]["reused"] == 4
-              and not any("behavior" in r for r in stored) and "behavior" in row, str(stored))
-    finally:
-        harness_tests.RUNS_PATH = saved
-
-
 def case_an_unparseable_spawn_marks_the_manifest_opaque():
     """A real close died on a spawned command line with an unbalanced quote (`No closing quotation`):
     the manifest builder must mark such reads opaque, never raise into the run."""
@@ -2251,8 +2231,8 @@ def case_a_row_recorded_under_another_key_scheme_is_never_reused():
 
 
 def case_a_lookup_matches_once():
-    """A reuse check asks the row matcher once: the receipts travel with the match, so a hit is not looked up
-    twice. The pass cache's `hit` and `observations` each called `_matched` on HEAD."""
+    """A reuse check asks the row matcher once: the row travels with the match, so a hit is not looked up
+    twice."""
     repo, proof, _counter = make_repo()
     parent, saved = with_private_store()
     try:
@@ -2264,12 +2244,36 @@ def case_a_lookup_matches_once():
         hit = evidence.lookup(cache, proof, "k")
         after_hit = len(calls)
         missed = evidence.lookup(cache, proof, "other")
-        check("a lookup answers a Hit carrying the receipts from one match",
-              isinstance(hit, evidence.Hit) and hit.receipts == () and after_hit == 1,
+        check("a lookup answers a Hit carrying the row from one match",
+              isinstance(hit, evidence.Hit) and hit.row and hit.row.get("key") == "k" and after_hit == 1,
               "%r, %d match(es)" % (hit, after_hit))
         check("a lookup that misses is a typed Miss naming the part, still from one match",
               isinstance(missed, evidence.Miss) and missed.reasons == ("static",) and len(calls) == after_hit + 1,
               "%r, %d match(es)" % (missed, len(calls) - after_hit))
+    finally:
+        harness_tests.PASSES_PATH = saved
+
+
+def case_a_row_stored_with_an_observations_key_still_reuses():
+    """A row written before the receipts plumbing was removed carries an `observations` list; the matcher
+    (`_PassCache._matched`, read by `evidence.lookup`) ignores the key, so the pass still reuses."""
+    repo, proof, _counter = make_repo()
+    parent, saved = with_private_store()
+    try:
+        from _proof_runner import evidence
+        cache = harness_tests._PassCache(repo)
+        cache.record(proof, key="k")
+        rel = os.path.relpath(proof, repo).replace(os.sep, "/")
+        path = store_file(rel)
+        with open(path, encoding="utf-8") as fh:
+            rows = json.load(fh)
+        row = rows[harness_tests._scope_name(rel)][0]
+        check("a fresh record writes no observations key", "observations" not in row, "row=%r" % (row,))
+        row["observations"] = [{"caseId": "c", "status": "pass"}]
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(rows, fh)
+        hit = evidence.lookup(harness_tests._PassCache(repo), proof, "k")
+        check("a legacy row carrying observations is still a Hit", isinstance(hit, evidence.Hit), "%r" % (hit,))
     finally:
         harness_tests.PASSES_PATH = saved
 
@@ -2306,8 +2310,7 @@ def case_whole_and_case_rows_round_trip_through_one_codec():
         manifest = {"files": [".claude/tools/beta.py"], "probes": [], "dirs": [], "static": [], "git": False,
                     "opaque": False}
         cache = harness_tests._PassCache(repo)
-        cache.record(proof, key="k", manifest=manifest,
-                     observations=[{"proof": "p", "caseId": "c", "inputKey": "i", "status": "pass"}])
+        cache.record(proof, key="k", manifest=manifest)
         cache.record_cases(proof, {"one": manifest})
         rel = os.path.relpath(proof, repo).replace(os.sep, "/")
         with open(store_file(rel), encoding="utf-8") as fh:
@@ -2317,8 +2320,7 @@ def case_whole_and_case_rows_round_trip_through_one_codec():
         decoded = evidence.unpack_manifest(row)
         check("a whole row and a case row decode through the one codec",
               isinstance(decoded, dict) and decoded.get("files") == manifest["files"]
-              and isinstance(hit, evidence.Hit) and hit.receipts == ({"proof": "p", "caseId": "c",
-                                                                     "inputKey": "i", "status": "pass"},)
+              and isinstance(hit, evidence.Hit)
               and isinstance(cases, evidence.CaseReuse) and sorted(cases.held) == ["one"],
               "row=%r hit=%r cases=%r" % (decoded, hit, cases))
         check("a stored row re-packs to its bytes through the codec",
@@ -2481,21 +2483,26 @@ def case_a_runner_with_no_width_set_adopts_the_recorded_width():
     check("with no width recorded and none set, the width is the default 4", fresh == 4, "fresh=%r" % (fresh,))
 
 
-def case_the_behavior_plan_is_built_once_per_cache():
-    """Every proof's key folds in its behavior binding, and the plan behind it scans the whole repo: built per
-    proof, a scoped run spends minutes before its first proof starts."""
-    repo, proof, counter = make_repo()
-    real, calls = harness_tests._behavior_plan, []
-    harness_tests._behavior_plan = lambda root, paths=None: calls.append(paths) or real(root, paths)
-    try:
-        cache = harness_tests._PassCache(repo)
-        rel = os.path.relpath(proof, repo).replace(os.sep, "/")
-        manifest = {"files": [rel], "probes": [], "dirs": [], "static": [], "git": False, "opaque": False}
-        keys = [cache.observed_key(proof, manifest) for _ in range(3)]
-        check("three proof keys build the behavior plan once", len(calls) == 1 and len(set(keys)) == 1,
-              str(calls))
-    finally:
-        harness_tests._behavior_plan = real
+def case_no_behavior_plan_seam_remains_and_the_key_holds_no_behavior_member():
+    """No behavior-claim ledger exists, so a plan would always be empty: the runner, the catalog and a proof's key
+    carry no behavior member."""
+    repo, proof, _counter = make_repo()
+    cache = harness_tests._PassCache(repo)
+    rel = os.path.relpath(proof, repo).replace(os.sep, "/")
+    manifest = {"files": [rel], "probes": [], "dirs": [], "static": [], "git": False, "opaque": False}
+    parts = cache.observed_parts(proof, manifest)
+    check("an observed key folds in no behavior member", parts is not None and "behavior" not in parts,
+          repr(sorted(parts or ())))
+    check("the runner and the catalog define no behavior plan",
+          not hasattr(harness_tests, "_behavior_plan") and not hasattr(harness_tests._catalog, "behavior_plan"),
+          "runner %r catalog %r" % (hasattr(harness_tests, "_behavior_plan"),
+                                    hasattr(harness_tests._catalog, "behavior_plan")))
+    select = harness_tests._catalog.Catalog.select
+    full = harness_tests._catalog.Catalog.full_selection
+    check("Catalog.select and full_selection take no behavior argument",
+          "behavior" not in select.__code__.co_varnames[:select.__code__.co_argcount + select.__code__.co_kwonlyargcount]
+          and "behavior" not in full.__code__.co_varnames[:full.__code__.co_argcount + full.__code__.co_kwonlyargcount],
+          "%r %r" % (select.__code__.co_varnames, full.__code__.co_varnames))
 
 
 def case_a_run_asks_git_each_distinct_read_of_its_snapshot_once():

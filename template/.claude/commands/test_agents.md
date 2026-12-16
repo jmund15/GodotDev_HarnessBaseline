@@ -1,6 +1,6 @@
 ---
 disable-model-invocation: true
-allowed-tools: Glob, Read, Grep, Workflow
+allowed-tools: Bash(python3 .claude/tools/lens.py:*), Glob, Read, Grep, Workflow
 description: Run integration tests for review/audit agents using synthetic fixtures
 ---
 

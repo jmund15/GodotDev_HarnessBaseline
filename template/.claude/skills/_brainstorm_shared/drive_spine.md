@@ -32,13 +32,13 @@ Every drive runs these stages in order. Each hands over what its **Complete when
 **Ground.** Put in front of the design every fact its decisions will rest on, verified, as wide as the change reaches, so design is judgment and not discovery.
 - Delivers: checked claims, from the session's own reads for a narrow change or from `/explore`, on whatever the design's decisions rest on. The usual ground, as examples and not a list to clear: what already owns this concern; what consumes what would change; why each piece the change edits or removes exists (its origin commit, the owner's words or design it cites, its fix history); what the owner has designed, said and ruled on the subject; where else the change runs (another project, other platforms, concurrent sessions, other providers; in a game, every entity that can carry the trait, effect or system); what the engine, library, tests and data show now; and defects in the code the change touches.
 - Complete when: each fact a decision will rest on that a read can settle is settled, or listed UNCOVERED with its reason; it holds no recommendation; a Ground the session ran inline is in the task record (`task_record.py add <task_id> artifact "ground: <one line>" --evidence <path>`, or a `decision` with its evidence items), so plan check's preflight finds it.
-- Depth: how much the decisions rest on facts not verified this session, and how far the change reaches. A question one read or script settles is answered inline; a question that needs a survey goes to `/explore`, which owns how its lenses are seated.
+- Depth: the Grounding row's weighing (`execution_depth.md` §What each element weighs). A question one read or script settles is answered inline; a question that needs a survey goes to `/explore`, which owns how its lenses are seated.
 - Hand-off: the result reaches the design job through the engine's hand-off (under `/explore`, its checked dossier, which `/explore` owns); the session neither restates nor filters it.
 
 **Design.** Decide the ideal solution from those facts: the smallest system that meets every requirement and holds beyond the case it targets.
 - Delivers: `design_contract.md` clause 9's hand-off.
 - Complete when: no decision rests on an unverified fact (each element the design adds is checked by its own reads, or comes back as a ground request naming the survey it needs); the whole-design answers are in the design, not left to review; each open item is a fork with options or an uncertainty naming what settles it.
-- Depth: how open the design is and what a wrong direction would cost. A design the owner approved, a known root cause or a pattern the codebase already uses is the session's to record: the simpler-path line and the decisions go in the task record (`orchestration` reference `brief_checks.md` §Gather, then judge). An open design is one design job's, and a part-sized one is `/design_drive`'s design doc, its challenge and its roadmap. You judge which the work is, and say why in the sizing.
+- Depth: how open the design is (`execution_depth.md` §Fields Design) and what a wrong direction would cost. A settled design is the session's to record: the simpler-path line and the decisions go in the task record (`orchestration` reference `brief_checks.md` §Gather, then judge). You judge which the work is, and say why in the sizing.
 
 **Plan.** Make the design executable by a cold executor without the conversation.
 - Delivers: the plan file (`plan_file_format.md`), or a short plan in the record when one sitting carries the work.
@@ -48,7 +48,7 @@ Every drive runs these stages in order. Each hands over what its **Complete when
 **Check.** Read the design or plan as someone who did not write it: its frame, whole, against the owner's words, over everything it touches (`/plan_check`; the design challenge at size parts).
 - Delivers: findings with evidence, each saying whether the subject's inputs held what it turns on.
 - Complete when: `/plan_check` Phase 3's stop holds, and each finding judged the subject against the task record's requirements and exclusions, never against its author's summary of them.
-- Depth: whether the subject holds a decision no reviewer has seen, what a miss costs once executed, and how much the author's frame could hide. A plan holding a decision no reviewer has seen (such as a new type, export, authored surface, family or rule; you judge what counts as one) gets `/plan_check` with its holistic seat, because an author cannot see the frame it wrote in. A check after a checked design reads only what the plan adds (`/plan_check` Phase 2). Seats and their pins are chosen per job, never copied from an earlier run.
+- Depth: the Plan check row (`execution_depth.md` §What each element weighs). A plan it admits gets `/plan_check` with its holistic seat, because an author cannot see the frame it wrote in. A check after a checked design reads only what the plan adds (`/plan_check` Phase 2). Seats and their pins are chosen per job, never copied from an earlier run.
 
 **Revise.** Answer each finding at the stage that owns it (`orchestrator_action_protocol.md` Step 4).
 - Complete when: each set ruling and literal text fix is folded; a verified fact is reused, and only missing evidence is gathered before its decision is re-ruled; each finding whose answer adds material design went back to Design under `later_rounds.md`'s rule, and Design checked what it adds; each owner-class finding reached the owner.
@@ -57,7 +57,7 @@ Every drive runs these stages in order. Each hands over what its **Complete when
 
 ## Sizing
 
-Each entry command states the sizing in its first report, before Ground runs: each stage's planned depth with one reason, read from the work's facts (reach, whether the design is settled, what will show it works, size, the rigor in force; `execution_depth.md` §Fields), with `triage.py lookup`'s derived reach and oracle beside it; a sizing below a derived value says why. The floors stay: `/design_drive`'s existing-doc check and design-lock, and plan check for a plan holding a decision no reviewer has seen. A stage whose return changes a later stage's depth re-sizes it, and the next report says so.
+Each entry command states the sizing in its first report, before Ground runs: each stage's planned depth with one reason, read from the work's facts (reach, whether the design is settled, what will show it works, size, the rigor in force; `execution_depth.md` §Fields), with `triage.py lookup`'s derived reach and oracle beside it; a sizing below a derived value says why. The floors stay: `/design_drive`'s existing-doc check and design-lock, and the Plan check row's floor. A stage whose return changes a later stage's depth re-sizes it, and the next report says so.
 
 **Plan drafts.** Dispatch the plan draft to an architect-tier arm in a multi-Part chain, or when the session model sits above the architect tier on the ladder. A standalone Part on an architect-tier session drafts inline: dispatching your own tier is round-trip overhead with no gain at matched effort. At elevated session effort, dispatch the converged chunk at the ladder's tight-spec cell, own tier included, with its runs (`orchestration` §11), and keep review in-session. A thin design surface is the drive's halt rule H1, never grounds for a stronger author. Choose the architect effort from the ladder for the unresolved design load, state the input fact, and dispatch it through `/delegate` at the resolved model and effort. The pointer brief holds the design-section anchors, the exploration dossier path, memory constraints and the plan-file format, because over a chain the driving session's context is the binding constraint and the arm reads sources in its own.
 
@@ -86,8 +86,8 @@ RED-first test above all, move out of the tree into `<plan>.<slice>.patch` besid
 that patch as its resume point. A red test left in the tree fails every other session's close gate.
 
 - **H1: a load-bearing premise failed verification.** State it as "plan says X / reality is Y", and name the stage
-  whose Complete-when line owed the premise (§Leaks). Examples: `/plan_part`
-  macro drift, a plan-named file or type that is missing, a depended-on deliverable that is present but behaves wrong,
+  whose Complete-when line owed the premise (§Leaks). Examples: a Part's
+  macro drift (`part_drive.md` §Brief), a plan-named file or type that is missing, a depended-on deliverable that is present but behaves wrong,
   a needed decision the plan lacks. A claim that confirms the plan does not halt. Residual design ambiguity found
   mid-drive is a kick-back signal, never grounds for an effort raise (session effort: §Sizing *Plan drafts*).
 - **H2: scope cannot be bounded.** The file list cannot be bounded at plan time, or execution finds the work
@@ -129,5 +129,5 @@ that patch as its resume point. A red test left in the tree fails every other se
 | "Criticals remain but I've run enough rounds — present the plan anyway." | Approval-ready and known-critical are mutually exclusive. | H5 |
 | "Run every slice in parallel to finish sooner." | Coupled slices serialize; only independent lanes run as dispatch chains, and execution state stays in the task record. | `drive_execution.md` §Slices |
 | "The design is in the conversation, so skip the plan file." | Conversation context dies at compaction; the plan, in a file or in the record, is what survives it. | §Stages Plan |
-| "We discussed it thoroughly, so skip /plan_check." | A resolved design is not an audited plan; whether a check runs is the sizing's call, stated with its reason, and a plan holding a decision no reviewer has seen always gets one. | §Sizing |
+| "We discussed it thoroughly, so skip /plan_check." | A resolved design is not an audited plan; whether a check runs is the sizing's call, stated with its reason, and a plan the Plan check row's floor admits always gets one. | §Sizing |
 | "It grew, but we're mid-drive, so keep going." | Growth re-plans the milestones; scope with a milestone that cannot be planned until earlier work lands halts and proposes promotion to parts. | H2 |

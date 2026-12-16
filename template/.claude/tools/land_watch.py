@@ -1,19 +1,11 @@
 #!/usr/bin/env python3
-"""Finish a land: re-run a land job the runner lost before it ran, and report the land's outcome.
+"""Report a land's outcome: wait for a pushed commit's land run, or for the main check that covers a landed sha.
 
-  python3 .claude/tools/land_watch.py retry --run <run id> --attempt <n>
   python3 .claude/tools/land_watch.py watch --branch land/<name> --sha <commit> [--timeout-min 240]
   python3 .claude/tools/land_watch.py main-check --sha <landed sha> [--timeout-min 110]
 
-`retry` runs from `.github/workflows/land-retry.yml` after every failed land run, so a lost job re-runs with no
-session awake. A job is lost when it ends with no step run (the runner could not start its worker, or dropped it)
-or its checkout step failed, and its log carries no LAND_RESULT line: the land script never judged the commit. A
-red from `land_run.ps1` is never re-run, and neither is a job still running or a run whose log cannot be read.
-Re-runs stop after MAX_ATTEMPTS, so a runner that keeps dropping jobs ends red instead of looping.
-
 `watch` waits for the land run of one pushed commit and prints one terminal line: `LANDED <sha>` (the `landed=` sha when the runner rebased, else the pushed one),
-`RED <stage line>`, `CANCELLED run <id>` (cancelled on purpose, so never re-run), `LOST <run> after <n> attempts` or `UNREAD run <id>` (its log cannot be read or has no LAND_RESULT line: exit 2, never LANDED from the pushed sha); at `--timeout-min` it prints `TIMEOUT` and exits 2. When the branch has runs but none for `--sha`, it prints `NO RUN matches <sha> among <runs seen>` once and, if that holds for NO_MATCH_MIN minutes, prints it again and exits 2; a branch with no runs at all keeps waiting. It re-runs a lost job itself too, which covers a land-retry workflow that never
-started; a second re-run of a run already in progress is refused by GitHub and ignored here. After LANDED it moves the shared checkout onto the new `origin/<default>` when that loses nothing.
+`RED <stage line>`, `CANCELLED run <id>` (cancelled on purpose), `LOST run <id> attempt <n>` (a job ended with no step run, or its checkout failed, and its log carries no LAND_RESULT line: the land script never judged the commit; nothing re-runs it, so the session lands again) or `UNREAD run <id>` (its log cannot be read or has no LAND_RESULT line: exit 2, never LANDED from the pushed sha); at `--timeout-min` it prints `TIMEOUT` and exits 2. When the branch has runs but none for `--sha`, it prints `NO RUN matches <sha> among <runs seen>` once and, if that holds for NO_MATCH_MIN minutes, prints it again and exits 2; a branch with no runs at all keeps waiting. After LANDED it moves the shared checkout onto the new `origin/<default>` when that loses nothing.
 
 `main-check` waits for the main check that covers a landed sha (`main_check.json` on the state branch: `checkedTo`
 contains the sha; only a finished run moves it, and a no-verdict run never does) and prints one terminal line:
@@ -33,7 +25,6 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'hooks'))
 from _git_run import run as git_run  # noqa: E402
 
-MAX_ATTEMPTS = 3
 WORKFLOW = 'land.yml'
 LAND_STEP = 'Land'
 NO_MATCH_MIN = 5
@@ -69,29 +60,15 @@ def attempt_jobs(run, attempt, tries=3):
 
 
 def settle(run, attempt, state):
-    """A `lost` read confirmed against that attempt's log before anything re-runs: GitHub can leave the land step's
+    """A `lost` read confirmed against that attempt's log before the watch calls it lost: GitHub can leave the land step's
     conclusion unrecorded on a run land_run.ps1 judged, but the judgement always prints a LAND_RESULT line.
-    An unreadable log is `unread`: nothing re-runs on a guess, and the watch ends rather than poll a lost run."""
+    An unreadable log is `unread`: the watch ends rather than call a run lost on a guess."""
     if state != 'lost':
         return state
     rc, out, _ = gh('run', 'view', str(run), '--attempt', str(attempt), '--log')
     if rc:
         return 'unread'
     return 'judged' if 'LAND_RESULT=' in out else 'lost'
-
-
-def retry(run, attempt):
-    """Re-run a lost attempt; True when a re-run was requested."""
-    state = settle(run, attempt, classify(attempt_jobs(run, attempt)))
-    if state != 'lost':
-        print('%s run %s attempt %s: not re-run' % (state.upper(), run, attempt))
-        return False
-    if attempt >= MAX_ATTEMPTS:
-        print('LOST run %s after %s attempts' % (run, attempt))
-        return False
-    rc, _, err = gh('run', 'rerun', str(run))
-    print('RERUN run %s after lost attempt %s%s' % (run, attempt, '' if rc == 0 else ' refused: ' + err.strip()))
-    return rc == 0
 
 
 def land_line(run):
@@ -263,13 +240,8 @@ def watch(branch, sha, timeout_min, no_match_min=NO_MATCH_MIN):
                 if state == 'pending':
                     time.sleep(60)
                     continue
-                if r['attempt'] >= MAX_ATTEMPTS:
-                    print('LOST run %s after %s attempts' % (r['databaseId'], r['attempt']))
-                    return 1
-                try:
-                    retry(r['databaseId'], r['attempt'])
-                except RuntimeError as err:
-                    print('UNREAD %s; polling again' % err, flush=True)
+                print('LOST run %s attempt %s' % (r['databaseId'], r['attempt']))
+                return 1
         time.sleep(60)
     print('TIMEOUT no terminal land run for %s after %s min' % (sha, timeout_min))
     return 2
@@ -326,9 +298,6 @@ def main_check(sha, timeout_min):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest='cmd', required=True)
-    r = sub.add_parser('retry')
-    r.add_argument('--run', required=True)
-    r.add_argument('--attempt', required=True, type=int)
     w = sub.add_parser('watch')
     w.add_argument('--branch', required=True)
     w.add_argument('--sha', required=True)
@@ -337,9 +306,6 @@ def main(argv=None):
     m.add_argument('--sha', required=True)
     m.add_argument('--timeout-min', type=int, default=110)
     a = p.parse_args(argv)
-    if a.cmd == 'retry':
-        retry(a.run, a.attempt)
-        return 0
     if a.cmd == 'main-check':
         return main_check(a.sha, a.timeout_min)
     return watch(a.branch, a.sha, a.timeout_min)

@@ -273,8 +273,7 @@ def test_actual_destructive_member_fault_fails_closed(monkeypatch):
 
 
 GODOT_MEMBERS = ('cloud_test_enforcer', 'editor_live_build_guard', 'pattern_enforcer',
-                 'prototype_containment_guard', 'provisional_totality_guard', 'tres_nullstrip_guard',
-                 'tres_script_strip_guard')
+                 'prototype_containment_guard', 'tres_nullstrip_guard', 'tres_script_strip_guard')
 
 
 _PURE = {}
@@ -447,7 +446,7 @@ def test_router_fault_reaches_model(monkeypatch):
 def test_launcher_commit_reaches_each_guard(monkeypatch, tmp_path):
     import shlex
     names = ('baseline_classification_guard', 'prototype_containment_guard',
-             'provisional_totality_guard', 'tres_nullstrip_guard', 'tres_script_strip_guard')
+             'tres_nullstrip_guard', 'tres_script_strip_guard')
     names = [name for name in names if name not in GODOT_MEMBERS or getattr(pre_bash_dispatch, name) is not None]
     monkeypatch.setattr(pre_bash_dispatch.run_call_router, 'route', lambda _: ({}, []))
     original = pre_bash_dispatch._git_commit.commit_invocations
@@ -753,10 +752,15 @@ def test_sidecar_doctrine_fault_denies_any_call_and_its_failed_import_only_a_lau
     assert code == 0, (code, out, err)
 
 
-def test_the_sidecar_doctrine_gate_runs_in_the_bash_chain_and_is_not_listed_unwired():
+def test_the_sidecar_doctrine_gate_runs_in_the_bash_chain():
     # D27: a sidecar launch is denied until the doctrine is in context; the denial is test_sidecar_dispatch_context's.
     wired = [getattr(m, '__name__', '') for m, _ in pre_bash_dispatch.HOOKS]
-    assert 'sidecar_dispatch_context' in wired and 'sidecar_dispatch_context' not in pre_bash_dispatch.UNWIRED, wired
+    assert 'sidecar_dispatch_context' in wired, wired
+
+
+def test_the_dispatcher_keeps_no_list_of_unwired_hooks():
+    # An unwired hook is deleted with its file; a list of names that nothing runs only hides a dead file from the registration check.
+    assert not hasattr(pre_bash_dispatch, 'UNWIRED')
 
 
 if __name__ == "__main__":

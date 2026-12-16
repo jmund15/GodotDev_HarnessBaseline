@@ -50,6 +50,10 @@ class DeletedOrigins(unittest.TestCase):
         self.repo = Path(self.tmp.name) / "repo"
         self.repo.mkdir()
         git(self.repo, "init", "-q", "-b", "main")
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("CLAUDE_PROJECT_DIR", None)
         self.before = os.getcwd()
         os.chdir(self.repo)
         # The tool's default root is `CLAUDE_PROJECT_DIR`, which the runner points at the live checkout.

@@ -95,8 +95,6 @@ class Admission(unittest.TestCase):
                            ("DURATIONS_PATH", os.path.join(self.root, "durations.json")),
                            ("EXCLUDED", {}), ("HEAVY", {}), ("SERIAL", {})]:
             patch.object(runner, key, value, create=True).start()
-        patch.object(runner, "_behavior_plan",
-                     lambda root, paths=None: {"proofs": [], "cases": {}, "unresolved": []}).start()
 
     def test_publish_checks_and_a_proof_run_share_the_slot_budget(self):
         worktree = Path(self.root) / "publish"

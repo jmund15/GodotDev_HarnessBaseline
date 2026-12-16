@@ -632,7 +632,7 @@ def _run():
             lambda: message(["-F", "absent.txt"], msg_repo) is None)
 
     # --- in_project: the one home for "does this commit belong to this project" -------------------
-    # `triage_commit_check` gates on it; a second copy would drift.
+    # `dangerous_shell_guard` gates on it; a second copy would drift.
     def in_project(cwd_path, root):
         return gc.in_project(cwd_path, root)
 

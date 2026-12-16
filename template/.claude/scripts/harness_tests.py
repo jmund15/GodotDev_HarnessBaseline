@@ -209,16 +209,13 @@ def _retry_timeout(path, known, timed_out):
     return _timeout_for(path, known) * (_LOAD_FACTOR if timed_out and not capped else 1)
 
 
-def _launch_options(path, root, behavior_root, cases, receipts, keyed, reusable):
-    """`_launch`'s keywords for one proof `_run_selected` runs: the checkout it runs in, its behavior `cases` with
-    their `receipts` sink (run from `behavior_root`), the read recorder's sink for a `keyed` Python or node proof,
-    and for such a Python proof with no behavior cases, `reusable()`, the `_case_pool` cases it skips."""
+def _launch_options(path, root, keyed, reusable):
+    """`_launch`'s keywords for one proof `_run_selected` runs: the checkout it runs in, the read recorder's sink for a
+    `keyed` Python or node proof, and for such a Python proof, `reusable()`, the `_case_pool` cases it skips."""
     options = {"root": root} if root else {}
-    if cases:
-        options.update(behavior_cases=cases, receipt_sink=receipts, root=behavior_root)
     if keyed and path.endswith(_attempt.RECORDABLE):
         options["reads_sink"] = {}
-        if path.endswith(".py") and not cases:
+        if path.endswith(".py"):
             options["reuse_cases"] = reusable
     return options
 
@@ -307,22 +304,20 @@ _remove_temp_root = _attempt._remove_temp_root
 _chmod_and_retry = _attempt._chmod_and_retry
 
 
-def run_proof(path, timeout=None, root=None, *, behavior_cases=None, receipt_sink=None, reads_sink=None,
-              reuse_cases=None, stretch=None, typed=False, shard=None, shards=None):
+def run_proof(path, timeout=None, root=None, *, reads_sink=None, reuse_cases=None, stretch=None, typed=False,
+              shard=None, shards=None):
     """(status, seconds, detail), or the typed `AttemptResult` with `typed=True`. The timeout policy lives with
     the runner's proof tables, so it resolves here; everything else is `_proof_runner.attempt.run_proof`."""
     if timeout is None:
         timeout = _timeout_for(path, _known_durations())
-    return _attempt.run_proof(path, timeout, root, behavior_cases=behavior_cases, receipt_sink=receipt_sink,
-                              reads_sink=reads_sink, reuse_cases=reuse_cases, stretch=stretch, typed=typed,
-                              shard=shard, shards=shards)
+    return _attempt.run_proof(path, timeout, root, reads_sink=reads_sink, reuse_cases=reuse_cases, stretch=stretch,
+                              typed=typed, shard=shard, shards=shards)
 
 
 def _default_launch(job):
     """The context's launch function, looked up here so a proof that stubs `run_proof` at module level still
     intercepts the scheduler's calls."""
-    return run_proof(job.proof, job.timeout, job.root, behavior_cases=job.behavior_cases,
-                     receipt_sink=job.receipt_sink, reads_sink=job.reads_sink, reuse_cases=job.reuse_cases,
+    return run_proof(job.proof, job.timeout, job.root, reads_sink=job.reads_sink, reuse_cases=job.reuse_cases,
                      stretch=job.stretch, typed=True, shards=job.shards)
 
 
@@ -460,7 +455,6 @@ def _write_stamp(repo_root, run, passed, excluded_list, indeterminate=(), entrie
 
 _norm = _catalog.norm
 _named_for = _catalog.named_for
-_behavior_plan = _catalog.behavior_plan
 
 
 def _corpus_dirs(name):
@@ -500,7 +494,7 @@ def shipped_proofs(repo_root, tool):
 
 
 def select_for(repo_root, touched, include_excluded=False, proofs=None, view=None):
-    return _open_catalog(repo_root, proofs, view).full_selection(touched, include_excluded, behavior=_behavior_plan)
+    return _open_catalog(repo_root, proofs, view).full_selection(touched, include_excluded)
 
 
 # Every proof's verdict passes through the controller's own modules (the bridge, the launcher, the read recorder, the
@@ -547,7 +541,7 @@ def range_selection(repo_root, start, end, also=()):
         battery = [p for p in catalog.proofs + catalog.floor if p.rsplit("/", 1)[-1] not in skipped]
         result = {"pass": "range", "proofs": [], "battery": len(battery), "changed": len(changed), "why": []}
         observed = catalog.observed
-        selection = catalog.select(changed, behavior=_behavior_plan) if changed else None
+        selection = catalog.select(changed) if changed else None
         hub_paths = _hub_paths(os.path.join(repo_root, ".claude"))
         why, code_changed, members = [], False, set(battery)
         if hub_paths is None:
@@ -581,13 +575,11 @@ def _recorded_passes(repo_root, bound, cache):
     """The members of `bound` whose recorded pass still holds under `cache`: reusing one costs no run."""
     if cache is None or not bound:
         return set()
-    rels = {p: _norm(os.path.relpath(p, repo_root)) for p in bound}
-    cases = _behavior_plan(repo_root, list(rels.values())).get("cases", {})
     held = set()
-    for proof, rel in rels.items():
+    for proof in bound:
         try:
             key = cache.lazy_key(proof)
-            if key and isinstance(_evidence.lookup(cache, proof, key, cases.get(rel)), _evidence.Hit):
+            if key and isinstance(_evidence.lookup(cache, proof, key), _evidence.Hit):
                 held.add(proof)
         except Exception:  # noqa: BLE001 - a cache fault leaves the proof to the budgets
             continue
@@ -809,16 +801,15 @@ def _slot_guard(exclusive=False, count=1):
         _slot_pool.release_all(handles)
 
 
-def _launch(path, timeout=None, root=None, recheck=None, timing=None, *, ctx=None, behavior_cases=None,
-            receipt_sink=None, reads_sink=None, reuse_cases=None):
+def _launch(path, timeout=None, root=None, recheck=None, timing=None, *, ctx=None, reads_sink=None,
+            reuse_cases=None):
     """Start one proof after admission, through `_proof_runner.attempt.run`; only `SERIAL` proofs take all slots,
     if not already held. Nested runners spend the inherited lane serially. Queue time is outside the proof timeout
     and lands in `timing.wait_s`. A missing slot store is cannot-run; an expired run deadline is skipped."""
     if ctx is None:
         ctx = _run_context(root=root)
     job = _attempt.AttemptJob(proof=path, purpose="first", timeout=timeout, root=root or ctx.root,
-                              recheck=recheck, behavior_cases=behavior_cases, receipt_sink=receipt_sink,
-                              reads_sink=reads_sink, reuse_cases=reuse_cases,
+                              recheck=recheck, reads_sink=reads_sink, reuse_cases=reuse_cases,
                               exclusive=os.path.basename(path) in SERIAL)
     result = _attempt.run(ctx, job)
     if timing is not None:
@@ -1170,7 +1161,6 @@ class _PassCache(_evidence.Reach):
         self._temp_real = self._real(tempfile.gettempdir())
         self.runner = _launch_fingerprint()
         self._profile = _PROFILE_UNSET
-        self._behavior, self._behavior_lock = None, threading.Lock()
 
     @property
     def profile(self):
@@ -1180,21 +1170,6 @@ class _PassCache(_evidence.Reach):
         if self._profile is _PROFILE_UNSET:
             self._profile = _attempt.profile_digest(self.root, pytest_lane=self.lane)
         return self._profile
-
-    def _behavior_dependencies(self):
-        """Each behavior proof's binding, built once per cache: a proof's entry reads only its own rows and
-        reach, so the whole-repo plan answers every proof, and building it per proof is a repo scan each."""
-        with self._behavior_lock:
-            if self._behavior is None:
-                self._behavior = _behavior_plan(self.root).get("dependencies", {})
-            return self._behavior
-
-    def _behavior_of(self, rel, fresh):
-        """`rel`'s behavior binding; `fresh` rebuilds it, as fresh digests re-read bytes, for a bound proof only."""
-        dependencies = self._behavior_dependencies()
-        if fresh and rel in dependencies:
-            return _behavior_plan(self.root).get("dependencies", {}).get(rel, {})
-        return dependencies.get(rel, {})
 
     def _read_digest(self, rel, full=None):
         """The file's digest, None when it is absent, `_UNREADABLE` when it is there and cannot be read: the two are
@@ -1959,7 +1934,6 @@ class _PassCache(_evidence.Reach):
         runner = _launch_fingerprint() if fresh else self.runner
         recorder = [self._digest("<recorder>", os.path.join(_RECORDER_DIR, "sitecustomize.py")),
                     self._digest("<node-recorder>", _NODE_RECORDER)]
-        behavior = self._behavior_of(rel, fresh)
         keyed = sorted([r, None if r in hidden else digest(r), r in self.tracked] for r in used)
         unreadable = [r for r, d, _ in keyed if d == _UNREADABLE]
         if _UNREADABLE in recorder:
@@ -1977,8 +1951,7 @@ class _PassCache(_evidence.Reach):
             "files": keyed,
             "probes": [[r, kind(r)] for r in probed],
             "dirs": [[r, listing(r)] for r in manifest.get("dirs", [])],
-            "state": state, "tracked": names, "untracked": loose,
-            "behavior": [behavior.get("inputKey"), behavior.get("bindingHash")]}
+            "state": state, "tracked": names, "untracked": loose}
         for name in ("head", "changes", "refs", "config", "worktrees", "upstream"):
             if name in held:
                 parts[name] = held[name]
@@ -2024,9 +1997,7 @@ class _PassCache(_evidence.Reach):
         digest = self._read_digest if fresh else self._digest
         rows = sorted([rel, digest(rel), rel in self.tracked] for rel in self.reach(proof))
         runner = _launch_fingerprint() if fresh else self.runner
-        rel = _norm(os.path.relpath(proof, self.root))
-        behavior = self._behavior_of(rel, fresh)
-        blob = json.dumps([runner, rows, behavior.get("inputKey"), behavior.get("bindingHash")]).encode("utf-8")
+        blob = json.dumps([runner, rows]).encode("utf-8")
         return hashlib.sha256(blob).hexdigest()
 
     def _checkout_name(self):
@@ -2189,7 +2160,7 @@ class _PassCache(_evidence.Reach):
 
     def matched(self, proof, key, shard=None, shards=1):
         """The proof's row for one run scope when its key still holds (`_matched`); one lookup asks this once and
-        carries the row's receipts, so a caller never asks a second time for them."""
+        carries the row, so a caller never asks a second time for it."""
         return self._matched(proof, key, shard, shards)
 
     def miss_reasons(self, proof, shard=None, shards=1):
@@ -2225,15 +2196,10 @@ class _PassCache(_evidence.Reach):
                 return {"unobserved": row["why"]}
         return {}
 
-    def observations(self, proof, key, cases=None, shard=None, shards=1):
-        """The row's receipts, or None when the row or one of `cases`' receipts does not hold."""
-        found = _evidence.lookup(self, proof, key, cases, shard, shards)
-        return list(found.receipts) if isinstance(found, _evidence.Hit) else None
+    def hit(self, proof, key, shard=None, shards=1):
+        return bool(key) and isinstance(_evidence.lookup(self, proof, key, shard, shards), _evidence.Hit)
 
-    def hit(self, proof, key, cases=None, shard=None, shards=1):
-        return bool(key) and isinstance(_evidence.lookup(self, proof, key, cases, shard, shards), _evidence.Hit)
-
-    def record(self, proof, key=None, observations=None, manifest=None, observable=False, why=None, tip=None, run=None,
+    def record(self, proof, key=None, manifest=None, observable=False, why=None, tip=None, run=None,
                shard=None, shards=1):
         """Store this pass for one run scope (`shard` of `shards`, or a whole run). Returns the reason it was stored
         with no observed key, when an observable run could not key what it ran on (the row then never reuses); else
@@ -2246,7 +2212,7 @@ class _PassCache(_evidence.Reach):
         keyed, parts_why = [], []
         parts = self.observed_parts(proof, manifest, fresh=True, files=keyed, why=parts_why) if manifest else None
         okey = self._combine(parts) if parts else None
-        row = {"key": key, "observations": observations or []}
+        row = {"key": key}
         if tip:
             row["tip"] = tip
         if run:
@@ -2418,13 +2384,10 @@ _LOG_LOCK_SECONDS = 2.0
 
 
 def _record_run(row):
-    """Append one run row to `harness_runs.json`, keeping the newest `_RUNS_KEPT`; best-effort. The row's
-    `behavior` report (98% of the file's bytes, read by nobody from disk) stays in memory, not in the file."""
+    """Append one run row to `harness_runs.json`, keeping the newest `_RUNS_KEPT`; best-effort."""
     def update(state):
         runs = state.get("runs")
-        runs = [{k: v for k, v in r.items() if k != "behavior"} if isinstance(r, dict) else r
-                for r in (runs if isinstance(runs, list) else [])]
-        runs = runs + [{k: v for k, v in row.items() if k != "behavior"}]
+        runs = (runs if isinstance(runs, list) else []) + [row]
         if len(runs) > _RUNS_KEPT:
             state["folded"] = _fold_runs(state.get("folded"), runs[:-_RUNS_KEPT])
         state["runs"] = runs[-_RUNS_KEPT:]
@@ -2739,7 +2702,6 @@ class RunOptions(NamedTuple):
     stop: object = None
     paths: object = None
     base: object = "HEAD"
-    behavior_out: object = None
     repo: object = None
     red: object = RedRule.always_red()
     no_retry: object = ()
@@ -2804,10 +2766,6 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
     run_pace = ctx.pace
     run_pace.reset()
     cache, root, mode = options.cache, options.root, options.mode
-    behavior_root = options.repo or root or getattr(cache, 'root', REPO_ROOT)
-    plan = _behavior_plan(behavior_root, [_norm(os.path.relpath(p, behavior_root)) for p in selected])
-    cases = {p: plan.get('cases', {}).get(_norm(os.path.relpath(p, behavior_root)), []) for p in selected}
-    observations = {p: [] for p in selected}
     known = _known_durations()
     keys = {}
     deadline = _deadline()
@@ -2835,8 +2793,7 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
         def reusable():
             held.update(_evidence.lookup_cases(cache, path).held)
             return sorted(held)
-        launch_options = _launch_options(path, root, behavior_root, cases[path], observations[path], bool(lazy),
-                                         reusable)
+        launch_options = _launch_options(path, root, bool(lazy), reusable)
         recordable = "reads_sink" in launch_options
         timing = {}
 
@@ -2848,8 +2805,8 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
                 options["reads_sink"] = sink
             return _launch(path, timeout, recheck=recheck, timing=timing, ctx=ctx, **options)
 
-        outcome = _evidence.attempt(cache, path, launch, lazy=lazy, cases=cases[path] or None,
-                                    receipts=observations[path], observable=recordable, reused_cases=held,
+        outcome = _evidence.attempt(cache, path, launch, lazy=lazy,
+                                    observable=recordable, reused_cases=held,
                                     stopped=stop)
         result = outcome.result
         if stop:
@@ -2966,10 +2923,6 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
                      _last_line(results[path][2])))
         if crowded:
             wait_for_room(path, first)
-        if cases[path]:
-            # A behavior proof's retry is the one whose receipts count: the failed attempt's partial case evidence
-            # must not be recorded beside a retry that passes.
-            observations[path].clear()
         again = attempt(path, _retry_timeout(path, known, timed_out))
         if crowded and again.status == "fail" and _crowded(again):
             again = _contended(first, again)
@@ -2997,11 +2950,11 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
         phases["serial"] = time.time() - phase_start
     pool_s = time.time() - start
     # Try the likely reds first: assertion failures before timeouts, shortest recorded first. A proof that ran
-    # crowded gets its alone retry on every path that ran it: a behavior-case proof and a close's `--also` proof
-    # included, since a crowded red is not a verdict wherever it ran.
+    # crowded gets its alone retry on every path that ran it: a close's `--also` proof included, since a crowded
+    # red is not a verdict wherever it ran.
     retrying[:] = sorted((p for p in selected if results[p][0] == "fail"
                           and (os.path.basename(p) in known or _timed_out(results[p]) or _crowded(results[p]))
-                          and (_crowded(results[p]) or (not cases[p] and p not in no_retry))),
+                          and (_crowded(results[p]) or p not in no_retry)),
                          key=lambda p: (_timed_out(results[p]), expected(p)))
     # A confirmation takes its own lane as a pool proof did, and the batch that starved it has ended. They run
     # at the pool's width except where the latch can fire: only an assertion confirmation can fail alone and, under
@@ -3056,48 +3009,9 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
             indeterminate.append(path)
         else:
             failed += 1
-    receipts = [r for p in selected for r in observations[p]]
-    behavior_report = None
-    behavior_acceptance = 'pass'
-    if mode is not None or receipts or options.behavior_out or plan.get('proofs'):
-        try:
-            import rule_units
-        except ImportError:
-            behavior_report = {'status': 'uncovered', 'counts': {'uncovered': 1}, 'units': [], 'claims': [],
-                'uncovered': [{'status': 'uncovered', 'reason': 'behavior checker unavailable'}],
-                'scope': {'affected': [], 'changedUnits': [], 'initialDebt': [],
-                          'errors': ['behavior checker unavailable']}}
-        else:
-            behavior_report = rule_units.behavior_report(behavior_root, paths=options.paths,
-                base=options.base or 'HEAD', proof_results={'observations': receipts})
-        behavior_report['observations'] = receipts
-        if options.behavior_out:
-            os.makedirs(os.path.dirname(os.path.abspath(options.behavior_out)), exist_ok=True)
-            with open(options.behavior_out, 'w', encoding='utf-8') as sink:
-                json.dump(behavior_report, sink, indent=2)
-        affected = set(behavior_report.get('scope', {}).get('affected', []))
-        # Obligations are affected claims, never changed units no claim names: the claim census does not run,
-        # so those units stay advisory in the report (doctrine-tool-conformance cut list T2.11).
-        obligations = [r for r in behavior_report.get('claims', []) if r.get('claimId') in affected]
-        obligations += [dict(u, status=u.get('status', 'uncovered')) for u in plan.get('unresolved', []) if u.get('claimId')]
-        if options.behavior_out and behavior_report.get('scope', {}).get('errors'):
-            obligations.append({'status': 'uncovered'})
-        if any(r.get('status') == 'fail' for r in receipts + obligations):
-            behavior_acceptance = 'fail'
-            failed += 1
-        elif any(r.get('status') != 'pass' for r in receipts + obligations):
-            behavior_acceptance = 'uncovered'
-            indeterminate.append('<behavior claims>')
-            open_rows = [r for r in receipts + obligations if r.get('status') != 'pass']
-            print("harness_tests: <behavior claims> cannot-run: %s" % "; ".join(
-                "%s %s %s (%s)" % (os.path.basename(str(r.get('proof') or r.get('path') or '')),
-                                   r.get('caseId') or r.get('claimId') or '', r.get('status'),
-                                   ", ".join(r['evidence']) if isinstance(r.get('evidence'), list)
-                                   else r.get('reason') or '') for r in open_rows), flush=True)
     wall = time.time() - start
     if mode is not None:
         record = options.row if options.row is not None else {}
-        record.update({'observations': receipts, 'behavior': behavior_report, 'behaviorAcceptance': behavior_acceptance})
         try:
             head = _git(cache.root if cache else options.repo or root or REPO_ROOT, ["rev-parse", "HEAD"]).strip()
         except (RuntimeError, OSError):
@@ -3515,7 +3429,7 @@ def sweep_store_temp(store_dir, max_age_s=STALE_TEMP_AGE_S):
     return removed
 
 
-def run_close(repo_root, base=None, verbose=False, behavior_out=None, now=False, ranged=False, also=()):
+def run_close(repo_root, base=None, verbose=False, now=False, ranged=False, also=()):
     """Wait for this session's writers in this checkout, then prove the committed HEAD of that moment, once.
 
     A later commit never restarts the run: the private checkout keeps the started commit's results
@@ -3563,8 +3477,7 @@ def run_close(repo_root, base=None, verbose=False, behavior_out=None, now=False,
         deadline = _deadline()
         if deadline is not None and time.time() >= deadline:
             raise RuntimeError("HARNESS_DEADLINE passed during close")
-        return _close_once(repo_root, base, verbose, claim, ranged=ranged, also=also,
-                           **({"behavior_out": behavior_out} if behavior_out else {}))
+        return _close_once(repo_root, base, verbose, claim, ranged=ranged, also=also)
     except (RuntimeError, OSError, TimeoutError, ValueError) as exc:
         print("harness_tests: close INCOMPLETE: %s" % exc)
         return 2
@@ -3715,7 +3628,7 @@ def _proof_paths(repo_root, names):
     return found
 
 
-def _close_once(repo_root, base=None, verbose=False, claim=None, behavior_out=None, ranged=False, also=()):
+def _close_once(repo_root, base=None, verbose=False, claim=None, ranged=False, also=()):
     """Prove the committed HEAD of this moment; 2 without a verdict when a newer close supersedes it.
 
     `ranged` (the main check's `--range-start` mode) runs every proof: no red stops another proof's retry,
@@ -3765,7 +3678,7 @@ def _close_once(repo_root, base=None, verbose=False, claim=None, behavior_out=No
             _run_selected(selected, verbose, statuses, details,
                           # A ranged close runs every retry: its reds are classified once, after the run, against
                           # the base, so no confirmation may stop a later one.
-                          RunOptions(cache, snapshot, "close", row, superseded, paths, base, behavior_out,
+                          RunOptions(cache, snapshot, "close", row, superseded, paths, base,
                                      red=RedRule.never_red() if ranged else RedRule.judge(blocks),
                                      no_retry=frozenset(also_paths)))
             if superseded():
@@ -3858,18 +3771,13 @@ def _close_once(repo_root, base=None, verbose=False, claim=None, behavior_out=No
                 _progress("red handling after the run: %ds for %d red"
                           % (time.time() - red_started, len(failing)))
             incomplete = [os.path.basename(p) for p in _authority.reduce_statuses(selected, statuses).incomplete]
-            if row.get('behaviorAcceptance') == 'fail':
-                new_red.append({'proof': '<behavior claims>', 'detail': row.get('behavior')})
-            elif row.get('behaviorAcceptance') == 'uncovered':
-                incomplete.append('<behavior claims>')
         if superseded():
             print("harness_tests: a newer close superseded this one; it stops without a verdict", flush=True)
             return 2
         verdict = "red" if new_red else "incomplete" if incomplete else "green"
         result = {"ts": time.time(), "head": head, "base": base, "verdict": verdict,
                   "red": new_red, "preExisting": old_red, "cannotRun": incomplete, "uncommittedProofRed": untracked_red,
-                  "paths": paths, "proofs": [os.path.basename(p) for p in selected],
-                  "behavior": row.get('behavior'), "observations": row.get('observations', [])}
+                  "paths": paths, "proofs": [os.path.basename(p) for p in selected]}
         if not _authority.publish(claim, STAMP_PATH, result):
             print("harness_tests: a newer close superseded this one; it stops without a verdict", flush=True)
             return 2
@@ -3910,7 +3818,7 @@ def _overlay_digests(entries, repo_root, paths):
                 entries[path] = hashlib.sha256(source.read()).hexdigest()
 
 
-def run_scoped(repo_root, touched, verbose=False, mode="for", base=None, behavior_out=None):
+def run_scoped(repo_root, touched, verbose=False, mode="for", base=None):
     """Run bound proofs on demand and retain per-file results, not push coverage.
 
     Reds whose non-empty failure lines all appear at the comparison revision are reported as
@@ -3938,7 +3846,7 @@ def run_scoped(repo_root, touched, verbose=False, mode="for", base=None, behavio
         print("harness_tests: none of the given paths is a stamped harness input: %s" % ", ".join(touched))
         return 1
     catalog = _open_catalog(repo_root)
-    selection = catalog.select(in_scope, behavior=_behavior_plan)
+    selection = catalog.select(in_scope)
     bound = _full_bindings(catalog, selection.obligations)
     selected = [catalog.view.full(p) for p in selection.proofs]
     if not selected:
@@ -3962,9 +3870,8 @@ def run_scoped(repo_root, touched, verbose=False, mode="for", base=None, behavio
             return True
     passed, failed, indeterminate, elapsed_total = _run_selected(
         selected, verbose, statuses, details, RunOptions(_pass_cache(repo_root, selected), repo=repo_root,
-            mode=mode, paths=in_scope, base=base or 'HEAD', behavior_out=behavior_out, red=RedRule.judge(blocks)))
+            mode=mode, paths=in_scope, base=base or 'HEAD', red=RedRule.judge(blocks)))
     reduction = _authority.reduce_statuses(selected, statuses)
-    extra_incomplete = len([p for p in indeterminate if p not in statuses])  # a `<behavior claims>` row
     failing = [p for p in selected if statuses.get(p) == "fail"]
     skipped = reduction.skipped
     if failing and carried:
@@ -4000,7 +3907,7 @@ def run_scoped(repo_root, touched, verbose=False, mode="for", base=None, behavio
         print("harness_tests: HEAD unknown, every red proof keeps blocking")
     print("harness_tests: scoped to %d input(s): %d run, %d pass, %d fail, %d cannot-run, %.1fs wall, %d jobs"
           % (len(in_scope), len(selected), passed, failed,
-             len(reduction.cannot_run) + len(reduction.skipped) + extra_incomplete, elapsed_total, _jobs()))
+             len(reduction.cannot_run) + len(reduction.skipped), elapsed_total, _jobs()))
     blocked = {}
     for t in in_scope:
         red = [os.path.basename(p) for p in bound[t] if statuses.get(p) not in ("pass", "pre-existing-red")]
@@ -4061,7 +3968,7 @@ def _heavy_bound(repo_root, entries, heavy_proofs):
     return {path for path, proofs in bound.items() if proofs}
 
 
-def run_all(repo_root, include_excluded=False, verbose=False, behavior_out=None):
+def run_all(repo_root, include_excluded=False, verbose=False):
     tested_entries = tree_entries(repo_root)
     tested_head = _head(repo_root)
     tests_dir = os.path.join(repo_root, ".claude", "tests")
@@ -4106,8 +4013,7 @@ def run_all(repo_root, include_excluded=False, verbose=False, behavior_out=None)
     # A caller that asks (the publish battery) reuses recorded passes; a bare `--all` stays fresh.
     cache = _pass_cache(repo_root, selected) if os.environ.get("HARNESS_REUSE_PASSES") else None
     passed, failed, indeterminate, elapsed_total = _run_selected(
-        selected, verbose, statuses, options=RunOptions(cache=cache, root=repo_root, repo=repo_root, mode="all",
-                                                         behavior_out=behavior_out))
+        selected, verbose, statuses, options=RunOptions(cache=cache, root=repo_root, repo=repo_root, mode="all"))
     skipped = [p for p in indeterminate if statuses.get(p) == "skipped"]
     indeterminate = [p for p in indeterminate if statuses.get(p) != "skipped"]
 
@@ -4177,6 +4083,10 @@ def build_parser():
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.behavior_report:
+        print("harness_tests: --behavior-report is retired with the behavior-claim ledger: check a claim against "
+              "the code it names (`instruction_quality` §17); the run record keeps no case observations.")
+        return 2
     if args.base and not (args.close or args.for_paths):
         parser.error("--base requires --close or --for")
     if args.range_start and not args.close:
@@ -4197,9 +4107,8 @@ def main(argv=None):
         print(json.dumps(rows, indent=2) if args.json else format_tiers(rows))
         return 0
     if args.close:
-        extra = dict(behavior_out=args.behavior_report) if args.behavior_report else {}
         return run_close(args.repo, args.range_start or args.base, args.verbose, now=args.now,
-                         ranged=bool(args.range_start), also=args.also or (), **extra)
+                         ranged=bool(args.range_start), also=args.also or ())
     if args.proofs_for_paths:
         args.proofs_for_paths = _proof_paths(args.repo, args.proofs_for_paths)
         if args.proofs_for_paths is None:
@@ -4213,10 +4122,10 @@ def main(argv=None):
         passed, failed, indeterminate, elapsed_total = _run_selected(
             selected, verbose=True, statuses=statuses,
             options=RunOptions(cache, root=args.repo, repo=args.repo, mode="proofs-for",
-                               paths=args.proofs_for_paths, behavior_out=args.behavior_report))
+                               paths=args.proofs_for_paths))
         reduction = _authority.reduce_statuses(selected, statuses)
         skipped = reduction.skipped
-        incomplete = list(reduction.cannot_run) + [p for p in indeterminate if p not in statuses]
+        incomplete = list(reduction.cannot_run)
         print("harness_tests: scoped: %d run, %d pass, %d fail, %d cannot-run, %d skipped, %.1fs wall, %d jobs"
               % (len(selected), passed, failed, len(incomplete), len(skipped), elapsed_total, _jobs()))
         if failed:
@@ -4229,14 +4138,8 @@ def main(argv=None):
             return 2
         return 0
     if args.for_paths:
-        return run_scoped(args.repo, args.for_paths, verbose=args.verbose, base=args.base,
-                          behavior_out=args.behavior_report)
-    return run_all(
-        args.repo,
-        include_excluded=args.all,
-        verbose=args.verbose,
-        **({'behavior_out': args.behavior_report} if args.behavior_report else {}),
-    )
+        return run_scoped(args.repo, args.for_paths, verbose=args.verbose, base=args.base)
+    return run_all(args.repo, include_excluded=args.all, verbose=args.verbose)
 
 
 if __name__ == "__main__":

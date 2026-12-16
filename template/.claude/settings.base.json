@@ -504,7 +504,6 @@
       "Skill(sync_baseline)",
       "Skill(sync_permissions)",
       "Skill(session_end)",
-      "Skill(memory_graph)",
       "Skill(commit_push)",
       "Skill(clean_push)",
       "Skill(clean_pull)",

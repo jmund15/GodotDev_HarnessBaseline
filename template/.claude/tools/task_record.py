@@ -18,8 +18,9 @@ Workflow record, a sidecar `-R` record or the writing session's transcript, neve
 `slice` upserts one row of the plan's ordered slices; a resumed drive reads these rows, and the `TaskCreate`
 board is only the owner's view of them.
 
-The record holds no sizing: a drive states its sizing in its first report (`drive_spine.md` §Sizing), and a
-triage block a record written before that still holds is read only by `triage_for_session`. Every write binds the
+No spec key carries the sizing: a drive states it in its first report (`drive_spine.md` §Sizing) and records the
+same line as an `artifact` item `sizing: <line>` (`execution_depth.md` §Stating the sizing). A triage block a
+record written before that still holds is read only by `triage_for_session`. Every write binds the
 record to the writer's session (`CLAUDE_CODE_SESSION_ID`): the session writing a record is driving it, so a drive
 picked up by a new session is re-injected at that session's compactions. A delegate's write (`in_delegate`) binds
 nothing: a delegate works for the session driving the record, which keeps it.
@@ -41,7 +42,7 @@ commands are never executed.
     task_record.py add <task_id> requirement|exclusion|decision|artifact "<text>" [--evidence P ...] [--provenance owner|approved|agent]
     task_record.py add <task_id> decision "<text>" --evidence-item '<json>' [--evidence-item '<json>' ...] [--supersedes <Dn> ...]
     task_record.py supersede <task_id> <Dn> --by <Dm>
-    task_record.py job <task_id> --run RID --label L --source workflow|sidecar|session --state S
+    task_record.py job <task_id> --run RID --label L --source workflow|sidecar|session --state launched|running|<a FINISHED_JOB_STATES word> [--log PATH]
                        [--role architect|drafter|transcriber|executor|fold] [--subject PATH]... [--input PATH]...
     task_record.py slice <task_id> --id S --state pending|in_progress|completed
     task_record.py condition <task_id> --kind urgency|request|spend --quote TEXT --effect TEXT [--until ISO]
@@ -106,6 +107,7 @@ ITEM_KINDS = {"requirement": "requirements", "exclusion": "exclusions", "decisio
 SHOW = "python3 .claude/tools/task_record.py show %s"
 SLICE_STATES = ("pending", "in_progress", "completed")
 FINISHED_JOB_STATES = {"done", "accepted", "failed", "discarded", "stopped", "cancelled", "rejected"}
+JOB_STATES = ("launched", "running") + tuple(sorted(FINISHED_JOB_STATES))
 
 
 class RecordTooLarge(Exception):
@@ -413,7 +415,7 @@ def _validate_spec(spec):
     missing = sorted(set(SPEC_KEYS) - set(spec))
     if "triage" in extra:
         raise _spec_refusal("spec key triage is retired: state the sizing in the drive's first report "
-                            "(drive_spine.md §Sizing), never in the record")
+                            "(drive_spine.md §Sizing) and record it with `add <task_id> artifact \"sizing: <line>\"`")
     if extra:
         raise _spec_refusal("spec names unknown keys: %s" % ", ".join(extra))
     if missing:
@@ -692,14 +694,15 @@ def _job_blobs(repo, state, subject, inputs):
 
 
 def add_job(task_id, run_id, label, source, state, role=None, subject=None, *, base_files=None,
-            inputs=None, units=None, origins=None):
+            inputs=None, units=None, origins=None, log=None):
     """Upsert acceptance on the dispatch row, retaining bases even across the append-only archive.
 
     Subjects use review_ledger's blob owner; acceptance reads the index for staged paths, disk otherwise.
     Inline session authorship is bound to the writing session's transcript, never a caller-supplied model.
     inputs (CLI --input) captures consumed blobs through that same owner. units and origins carry only
     the checker's per-path unit names and digest source/ledger references; omitted fields retain earlier
-    values. base_files is the checked fold's reviewed snapshot, not HEAD or caller-supplied output hashes.
+    values. log is the path of a log or record file the job writes, which the per-prompt goal hook reads for the job's
+    terminal line; omitted, an earlier path stays. base_files is the checked fold's reviewed snapshot, not HEAD or caller-supplied output hashes.
     Explicit acceptance with role, subjects and runtime evidence also backfills a legacy done row.
     """
     if role is not None and role not in JOB_ROLES:
@@ -778,6 +781,8 @@ def add_job(task_id, run_id, label, source, state, role=None, subject=None, *, b
         for field, value in (("inputFiles", input_files), ("units", units), ("origins", origins)):
             if value is not None:
                 matched[field] = copy.deepcopy(value)
+        if log is not None:
+            matched["log"] = log
         if identity is not None:
             matched.update(model=identity["model"], identityBasis=identity["basis"], modelObserved=identity["modelObserved"])
         return matched
@@ -1206,7 +1211,9 @@ def main(argv=None):
     p.add_argument("--role", choices=JOB_ROLES)
     p.add_argument("--subject", action="append")
     p.add_argument("--input", action="append", dest="inputs")
-    p.add_argument("--state", required=True)
+    p.add_argument("--log", help="a log or record file the job writes; the per-prompt goal line reports its end")
+    p.add_argument("--state", required=True, choices=JOB_STATES,
+                   help="a finished state leaves the active jobs; launched and running stay active")
     p = sub.add_parser("slice"); p.add_argument("task_id"); p.add_argument("--id", required=True)
     p.add_argument("--state", required=True)
     p = sub.add_parser("show"); p.add_argument("task_id")
@@ -1248,7 +1255,7 @@ def main(argv=None):
                                       provenance=a.provenance), indent=1))
         elif a.cmd == "job":
             print(json.dumps(add_job(a.task_id, a.run, a.label, a.source, a.state, role=a.role,
-                                     subject=a.subject, inputs=a.inputs), indent=1))
+                                     subject=a.subject, inputs=a.inputs, log=a.log), indent=1))
         elif a.cmd == "slice":
             print(json.dumps(add_slice(a.task_id, a.id, a.state), indent=1))
         elif a.cmd == "show":

@@ -68,125 +68,58 @@ class CloseEvidenceTests(unittest.TestCase):
         self.assertTrue(observations['session_audit']['invoked'])
         self.assertFalse(observations['session_audit']['completed'])
 
-    def test_receipt_requires_unchanged_inputs_and_evidence(self):
-        source = self.root / 'input.py'
-        source.write_text('before')
+    def test_receipt_names_its_artifact_and_reads_unknown_once_it_is_gone(self):
         evidence = self.root / 'audit.json'
         evidence.write_text('{"findings":[]}')
         receipt = check.make_receipt('own-session', 'session_audit', 'completed',
-                                     [str(source)], [str(evidence)], 'Audit consumed; no findings')
+                                     [str(evidence)], 'Audit consumed; no findings')
         self.assertEqual('completed', check.receipt_status(receipt, 'own-session'))
-        source.write_text('after')
-        self.assertEqual('stale', check.receipt_status(receipt, 'own-session'))
-
-    def test_peer_receipt_is_not_our_completion(self):
-        source = self.root / 'input.py'
-        source.write_text('source')
-        evidence = self.root / 'audit.json'
-        evidence.write_text('{}')
-        receipt = check.make_receipt('peer', 'session_audit', 'completed',
-                                     [str(source)], [str(evidence)], 'Audit consumed')
+        evidence.write_text('{"changed": true}')
+        self.assertEqual('completed', check.receipt_status(receipt, 'own-session'),
+                         'a receipt holds no hash, so a rewritten artifact is not a stale receipt')
+        evidence.unlink()
         self.assertEqual('unknown', check.receipt_status(receipt, 'own-session'))
 
-    def test_completed_receipt_needs_inputs_and_evidence(self):
+    def test_peer_receipt_is_not_our_completion(self):
+        evidence = self.root / 'audit.json'
+        evidence.write_text('{}')
+        receipt = check.make_receipt('peer', 'session_audit', 'completed', [str(evidence)], 'Audit consumed')
+        self.assertEqual('unknown', check.receipt_status(receipt, 'own-session'))
+
+    def test_completed_receipt_needs_an_artifact(self):
         with self.assertRaises(ValueError):
-            check.make_receipt('own-session', 'session_audit', 'completed', [], [], 'claimed')
+            check.make_receipt('own-session', 'session_audit', 'completed', [], 'claimed')
 
     def test_skipped_receipt_needs_a_reason(self):
         with self.assertRaises(ValueError):
-            check.make_receipt('own-session', 'sync_subsystems', 'skipped', [], [], '')
-
-
-    def test_evidence_mutation_stales_receipt(self):
-        source, evidence = self.root / 'input.py', self.root / 'audit.json'
-        source.write_text('source')
-        evidence.write_text('{}')
-        receipt = check.make_receipt('own-session', 'session_audit', 'completed',
-                                     [str(source)], [str(evidence)], 'Audit consumed')
-        evidence.write_text('{"changed": true}')
-        self.assertEqual('stale', check.receipt_status(receipt, 'own-session'))
-
-    def test_dependency_change_invalidates_downstream(self):
-        source, evidence = self.root / 'input.py', self.root / 'audit.json'
-        source.write_text('source')
-        evidence.write_text('{}')
-        upstream = check.make_receipt('own-session', 'session_digest', 'completed',
-                                      [str(source)], [str(evidence)], 'Full digest consumed')
-        downstream = check.make_receipt('own-session', 'session_audit', 'completed',
-                                        [str(evidence)], [str(evidence)], 'Audit consumed',
-                                        dependencies={'session_digest': upstream})
-        source.write_text('changed')
-        self.assertEqual('stale', check.receipt_status(downstream, 'own-session',
-                                                     {'session_digest': upstream}))
+            check.make_receipt('own-session', 'sync_subsystems', 'skipped', [], '')
 
     def test_malformed_receipt_fields_return_unknown(self):
-        source, evidence = self.root / 'source.py', self.root / 'audit.json'
-        source.write_text('source')
+        evidence = self.root / 'audit.json'
         evidence.write_text('{}')
-        good = check.make_receipt('own-session', 'session_audit', 'completed',
-                                 [str(source)], [str(evidence)], 'Audit checked')
-        for field, value in (('phase', []), ('phase', {}), ('status', []),
-                             ('version', True), ('dependencies', [])):
+        good = check.make_receipt('own-session', 'session_audit', 'completed', [str(evidence)], 'Audit checked')
+        for field, value in (('phase', []), ('phase', {}), ('status', []), ('version', True), ('evidence', {})):
             with self.subTest(field=field, value=value):
                 self.assertEqual('unknown', check.receipt_status(dict(good, **{field: value}), 'own-session'))
 
-    def test_dependency_cannot_use_another_phase_receipt(self):
-        source, evidence = self.root / 'source.py', self.root / 'audit.json'
-        source.write_text('source')
-        evidence.write_text('{}')
-        upstream = check.make_receipt('own-session', 'session_digest', 'completed',
-                                     [str(source)], [str(evidence)], 'Digest checked')
-        downstream = check.make_receipt('own-session', 'autolearn', 'completed',
-                                       [str(source)], [str(evidence)], 'Learnings checked')
-        downstream['dependencies'] = {'session_audit': check._receipt_hash(upstream)}
-        self.assertNotEqual('completed', check.receipt_status(downstream, 'own-session',
-                                                             {'session_audit': upstream}))
-
     def test_precommit_does_not_require_future_phases(self):
         self.assertNotIn('commit_push', check.required_phases('precommit'))
-        self.assertNotIn('reindex_search', check.required_phases('precommit'))
         self.assertIn('harness_prune', check.required_phases('precommit'))
         self.assertIn('commit_push', check.required_phases('final'))
+        self.assertNotIn('reindex_search', check.required_phases('final'))
 
-    def test_harness_prune_receipt_requires_both_report_sections(self):
-        source = self.root / 'harness_prune.md'
-        source.write_text('source')
+    def test_harness_prune_receipt_requires_the_three_report_sections(self):
         report = self.root / 'harness_prune_report.md'
-        report.write_text('### Plans\nplan rows only\n')
-        receipt = check.make_receipt('own-session', 'harness_prune', 'completed',
-                                     [str(source)], [str(report)], 'Prune ran')
-        self.assertNotEqual('completed', check.receipt_status(
-            receipt, 'own-session', {'harness_prune': receipt}))
-        report.write_text('### Plans\n\n### Worktrees\n\n')
-        receipt = check.make_receipt('own-session', 'harness_prune', 'completed',
-                                     [str(source)], [str(report)], 'Prune ran')
-        self.assertNotEqual('completed', check.receipt_status(
-            receipt, 'own-session', {'harness_prune': receipt}))
-        report.write_text('### Plans\nplan rows\n\n### Worktrees\nworktree rows\n\n### Scratch\nbucket table\n')
-        receipt = check.make_receipt('own-session', 'harness_prune', 'completed',
-                                     [str(source)], [str(report)], 'Prune ran')
-        self.assertEqual('completed', check.receipt_status(
-            receipt, 'own-session', {'harness_prune': receipt}))
-
-    def test_harness_prune_receipt_requires_scratch_section(self):
-        source = self.root / 'harness_prune.md'
-        source.write_text('source')
-        report = self.root / 'harness_prune_report.md'
-        report.write_text('### Plans\nplan rows\n\n### Worktrees\nworktree rows\n')
-        receipt = check.make_receipt('own-session', 'harness_prune', 'completed',
-                                     [str(source)], [str(report)], 'Prune ran')
-        self.assertNotEqual('completed', check.receipt_status(
-            receipt, 'own-session', {'harness_prune': receipt}))
-        report.write_text('### Plans\nplan rows\n\n### Worktrees\nworktree rows\n\n### Scratch\n\n')
-        receipt = check.make_receipt('own-session', 'harness_prune', 'completed',
-                                     [str(source)], [str(report)], 'Prune ran')
-        self.assertNotEqual('completed', check.receipt_status(
-            receipt, 'own-session', {'harness_prune': receipt}))
-        report.write_text('### Plans\nplan rows\n\n### Worktrees\nworktree rows\n\n### Scratch\nbucket table\n')
-        receipt = check.make_receipt('own-session', 'harness_prune', 'completed',
-                                     [str(source)], [str(report)], 'Prune ran')
-        self.assertEqual('completed', check.receipt_status(
-            receipt, 'own-session', {'harness_prune': receipt}))
+        for text, expected in (
+                ('### Plans\nplan rows only\n', 'unknown'),
+                ('### Plans\n\n### Worktrees\n\n', 'unknown'),
+                ('### Plans\nplan rows\n\n### Worktrees\nworktree rows\n', 'unknown'),
+                ('### Plans\nplan rows\n\n### Worktrees\nworktree rows\n\n### Scratch\n\n', 'unknown'),
+                ('### Plans\nplan rows\n\n### Worktrees\nworktree rows\n\n### Scratch\nbucket table\n', 'completed')):
+            with self.subTest(text=text):
+                report.write_text(text)
+                receipt = check.make_receipt('own-session', 'harness_prune', 'completed', [str(report)], 'Prune ran')
+                self.assertEqual(expected, check.receipt_status(receipt, 'own-session'))
 
     def test_harness_prune_binds_only_where_the_project_ships_its_command(self):
         self.assertFalse(check.phase_mandatory('harness_prune', True, str(self.root)))
@@ -195,17 +128,15 @@ class CloseEvidenceTests(unittest.TestCase):
         command.write_text('# /harness_prune\n')
         self.assertTrue(check.phase_mandatory('harness_prune', True, str(self.root)))
         self.assertTrue(check.phase_mandatory('worklog', True, str(self.root)))
-        self.assertFalse(check.phase_mandatory('reindex_search', False, str(self.root)))
+        self.assertFalse(check.phase_mandatory('orchestration_metrics', False, str(self.root)))
 
     def test_nonterminal_receipt_never_finishes_phase(self):
-        receipt = check.make_receipt('own-session', 'session_audit', 'blocked', [], [], 'Permission denied')
+        receipt = check.make_receipt('own-session', 'session_audit', 'blocked', [], 'Permission denied')
         self.assertEqual('blocked', check.receipt_status(receipt, 'own-session'))
-
 
     def test_cli_checks_receipts_and_excludes_future_phases(self):
         self.write_rows([])
-        source, evidence = self.root / 'source.py', self.root / 'result.json'
-        source.write_text('source')
+        evidence = self.root / 'result.json'
         evidence.write_text('{}')
         directory = self.root / 'receipts'
         directory.mkdir()
@@ -213,8 +144,8 @@ class CloseEvidenceTests(unittest.TestCase):
         prune_report.write_text('### Plans\nfixture\n\n### Worktrees\nfixture\n\n### Scratch\nfixture\n')
         for stem in check.required_phases('precommit'):
             phase_evidence = prune_report if stem == 'harness_prune' else evidence
-            receipt = check.make_receipt('own-session', stem, 'completed',
-                                         [str(source)], [str(phase_evidence)], 'Fixture phase evidence')
+            receipt = check.make_receipt('own-session', stem, 'completed', [str(phase_evidence)],
+                                         'Fixture phase evidence')
             (directory / (stem + '.json')).write_text(json.dumps(receipt))
         args = [sys.executable, '-B', check.__file__, '--transcript', str(self.transcript),
                 '--session', 'own-session', '--repo', str(self.root), '--receipts', str(directory)]
@@ -225,68 +156,34 @@ class CloseEvidenceTests(unittest.TestCase):
                                capture_output=True, text=True, timeout=30)
         self.assertEqual(1, final.returncode, final.stdout + final.stderr)
         self.assertIn('commit_push', final.stdout)
-        source.write_text('changed')
-        stale = subprocess.run(args, env=environment, capture_output=True, text=True, timeout=30)
-        self.assertEqual(1, stale.returncode, stale.stdout + stale.stderr)
-        self.assertIn('stale', stale.stdout)
+        evidence.unlink()
+        gone = subprocess.run(args, env=environment, capture_output=True, text=True, timeout=30)
+        self.assertEqual(1, gone.returncode, gone.stdout + gone.stderr)
+        self.assertIn('unknown', gone.stdout)
 
     def test_cli_records_one_owned_receipt(self):
         self.write_rows([])
-        source, evidence = self.root / 'source.py', self.root / 'result.json'
-        source.write_text('source')
+        evidence = self.root / 'result.json'
         evidence.write_text('{}')
         directory = self.root / 'receipts'
         args = [sys.executable, '-B', check.__file__, '--transcript', str(self.transcript),
                 '--session', 'own-session', '--repo', str(self.root), '--receipts', str(directory), '--record', 'session_digest',
-                '--status', 'completed', '--input', str(source), '--evidence', str(evidence),
-                '--reason', 'Fixture completed']
+                '--status', 'completed', '--evidence', str(evidence), '--reason', 'Fixture completed']
         environment = dict(os.environ, CLAUDE_PROJECT_DIR=str(ROOT), PYTHONDONTWRITEBYTECODE='1')
         result = subprocess.run(args, env=environment, capture_output=True, text=True, timeout=30)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         receipt = json.loads((directory / 'session_digest.json').read_text())
         self.assertEqual('completed', check.receipt_status(receipt, 'own-session'))
 
-
-    def test_transitive_dependencies_can_be_recorded_and_checked(self):
-        source, evidence = self.root / 'source.py', self.root / 'result.json'
-        source.write_text('source')
-        evidence.write_text('{}')
-        receipts = {}
-        receipts['session_digest'] = check.make_receipt('own-session', 'session_digest', 'completed',
-            [str(source)], [str(evidence)], 'Digest checked')
-        receipts['session_audit'] = check.make_receipt('own-session', 'session_audit', 'completed',
-            [str(source)], [str(evidence)], 'Audit checked', dependencies=receipts)
-        receipt = check.make_receipt('own-session', 'autolearn', 'completed',
-            [str(source)], [str(evidence)], 'Learnings checked',
-            dependencies={'session_audit': receipts['session_audit']}, available=receipts)
-        self.assertEqual('completed', check.receipt_status(receipt, 'own-session', receipts))
-
-    def test_unavailable_search_plugin_is_a_valid_documented_skip(self):
-        self.write_rows([])
-        source = self.root / 'scope.json'
-        source.write_text('{"search_plugin": "unavailable"}')
-        with self.assertRaisesRegex(ValueError, 'needs --predicate'):
-            check.make_receipt('own-session', 'reindex_search', 'skipped', [str(source)], [],
-                               'Plugin is unavailable in this session')
-        predicate = check.current_predicates(['reindex_search'], str(self.root),
-                                             'own-session', str(self.transcript))['reindex_search']
-        receipt = check.make_receipt('own-session', 'reindex_search', 'skipped', [str(source)], [],
-                                     'Plugin is unavailable in this session', predicate=predicate)
-        with contextlib.redirect_stdout(io.StringIO()) as output:
-            check.render(str(self.transcript), 'own-session',
-                         {'reindex_search': receipt}, 'final')
-        self.assertNotIn('invalid-skip', output.getvalue())
-
-
     def test_cli_refuses_transcript_identity_mismatch_before_receipt_write(self):
         self.write_rows([])
-        source = self.root / 'source.py'
-        source.write_text('fixture')
+        evidence = self.root / 'source.py'
+        evidence.write_text('fixture')
         directory = self.root / 'receipts'
         args = [sys.executable, '-B', check.__file__, '--transcript', str(self.transcript),
                 '--session', 'different-session', '--repo', str(self.root),
                 '--receipts', str(directory), '--record', 'session_digest',
-                '--status', 'completed', '--input', str(source), '--evidence', str(source),
+                '--status', 'completed', '--evidence', str(evidence),
                 '--reason', 'Synthetic mismatched identity']
         environment = dict(os.environ, CLAUDE_PROJECT_DIR=str(ROOT), PYTHONDONTWRITEBYTECODE='1')
         result = subprocess.run(args, env=environment, capture_output=True, text=True, timeout=30)

@@ -58,8 +58,7 @@ def write_receipts(tmpdir, sid):
     prune.write_text('### Plans\nfixture\n\n### Worktrees\nfixture\n\n### Scratch\nfixture\n')
     for stem in checker.required_phases('precommit'):
         phase_evidence = prune if stem == 'harness_prune' else evidence
-        receipt = checker.make_receipt(sid, stem, 'completed', [str(evidence)],
-            [str(phase_evidence)], 'Synthetic phase proof')
+        receipt = checker.make_receipt(sid, stem, 'completed', [str(phase_evidence)], 'Synthetic phase proof')
         (directory / (stem + '.json')).write_text(json.dumps(receipt))
 
 
@@ -93,10 +92,14 @@ def run_check(argv, repo):
     return 0, ''
 checker._run_check = run_check
 checker.artifact_changes = lambda repo, sid, transcript: (set(json.loads(os.environ.get('PLANT_CHANGED', '[]'))), None)
+# The two direct facts read the transcript and the repo's git state; a fixture has neither, so the run binds the
+# friction count now to PLANT_FRICTION and the newest gate input to PLANT_GATE_INPUT ([mtime, path]).
+checker.friction_rows_now = lambda transcript: int(os.environ.get('PLANT_FRICTION', '0'))
+checker.newest_gate_input = lambda repo, sid, transcript: (
+    tuple(json.loads(os.environ['PLANT_GATE_INPUT'])) if 'PLANT_GATE_INPUT' in os.environ else None)
 sys.argv = [sys.argv[1]] + sys.argv[4:]
 sys.exit(checker.main())
 """
-
 
 def run(args, now=None, calls=None, env=None):
     transcript = Path(args[args.index('--transcript') + 1])
@@ -132,16 +135,15 @@ def line_with(out, needle):
 PARTIAL_LINES = [
     tool_use("read", ".claude/commands/session_audit.md"),
     tool_use("bash", "cat .claude/commands/autolearn.md"),
-    tool_use("bash", "python3 .claude/scripts/roadmap_atlas.py --render --json"),
+    tool_use("bash", "python3 .claude/scripts/roadmap_atlas.py --render"),
     tool_use("read", ".claude/commands/regression_gate.md"),
     tool_use("read", ".claude/commands/worklog.md"),
     tool_use("read", ".claude/commands/commit_push.md"),
-    # session_digest (Phase 0) and reindex_search (Phase 8) never opened.
+    # session_digest (Phase 0) never opened.
 ]
 
 ALL_MANDATORY_LINES = PARTIAL_LINES + [
     tool_use("bash", "python3 .claude/tools/session_digest.py --prompt-tail session_end"),
-    tool_use("read", ".claude/commands/reindex_search.md"),
 ]
 
 
@@ -262,159 +264,118 @@ def main():
                   ("UNKNOWN" in text and "transcript:" not in text), detail=text)
             check(label + ": selected transcript determines exit code", rc == expected_rc, detail=str(rc))
 
-    # --- receipt freshness propagates only through declared inputs/dependencies --------
+    # --- a receipt is one status line: no hashes, no dependencies, so only the two direct facts can stale it ---
     with tempfile.TemporaryDirectory() as tmp:
-        checked_input = Path(tmp) / "checked-input.txt"
-        upstream_evidence = Path(tmp) / "upstream-result.json"
-        downstream_evidence = Path(tmp) / "downstream-result.json"
-        checked_input.write_text("v1", encoding="utf-8")
-        upstream_evidence.write_text("{}", encoding="utf-8")
-        downstream_evidence.write_text("{}", encoding="utf-8")
+        evidence = Path(tmp) / "result.json"
+        evidence.write_text("v1", encoding="utf-8")
+        receipt = checker.make_receipt(SID, "session_digest", "completed", [str(evidence)], "digest complete")
+        check("a receipt carries no input, dependency or hash field",
+              not any(key in receipt for key in ("inputs", "dependencies", "basis", "refreshes")), detail=repr(receipt))
+        check("a fresh receipt reads completed", checker.receipt_status(receipt, SID) == "completed")
+        evidence.write_text("v2", encoding="utf-8")
+        check("a changed result artifact does not stale the receipt: no content is hashed",
+              checker.receipt_status(receipt, SID) == "completed")
+        evidence.unlink()
+        check("a result artifact that no longer exists reads unknown, never completed",
+              checker.receipt_status(receipt, SID) == "unknown")
+        check("a receipt of another session is not this session's",
+              checker.receipt_status(receipt, OTHER_SID) == "unknown")
+        for field, value in (("phase", []), ("status", []), ("version", True), ("evidence", {})):
+            check("a malformed %s reads unknown" % field,
+                  checker.receipt_status(dict(receipt, **{field: value}), SID) == "unknown")
+        for args, label in (((SID, "session_audit", "completed", [], "claimed"), "a completed receipt with no artifact"),
+                            ((SID, "sync_subsystems", "skipped", [], ""), "a skip with no reason")):
+            try:
+                checker.make_receipt(*args)
+                refused = False
+            except ValueError:
+                refused = True
+            check(label + " is refused", refused)
 
-        upstream = checker.make_receipt(
-            SID, "session_digest", "completed", [str(checked_input)],
-            [str(upstream_evidence)], "digest complete")
-        downstream = checker.make_receipt(
-            SID, "session_audit", "completed", [str(checked_input)],
-            [str(downstream_evidence)], "audit complete",
-            dependencies={"session_digest": upstream},
-            available={"session_digest": upstream})
-        receipts = {"session_digest": upstream, "session_audit": downstream}
-        check("fresh declared inputs and dependencies keep both receipts current",
-              checker.receipt_status(upstream, SID, receipts) == "completed"
-              and checker.receipt_status(downstream, SID, receipts) == "completed")
-        checked_input.write_text("v2", encoding="utf-8")
-        check("a changed checked input invalidates its receipt",
-              checker.receipt_status(upstream, SID, receipts) == "stale")
-        check("a changed upstream input invalidates dependent phase receipts",
-              checker.receipt_status(downstream, SID, receipts) == "stale")
-
-    # --- stale receipts are handled by their delta: named, refreshed, conclusion-bound -----
+    # --- retired surfaces refuse and name their stand-in ---
     with tempfile.TemporaryDirectory() as tmp:
-        rsid = "refr0000-0000-0000-0000-000000000004"
-        rpath = write_transcript(tmp, [], sid=rsid)
-        rdir = Path(tmp) / (rsid + ".receipts")
-        rdir.mkdir()
-        r_in, r_ev = Path(tmp) / "digest-input.txt", Path(tmp) / "digest-result.json"
-        a_in, a_ev = Path(tmp) / "audit-input.txt", Path(tmp) / "audit-result.json"
-        extra = Path(tmp) / "extra-input.txt"
-        for f in (r_in, r_ev, a_in, a_ev, extra):
-            f.write_text("v1", encoding="utf-8")
+        retired_path = write_transcript(tmp, ALL_MANDATORY_LINES, sid=SID + "-retired")
+        for flag in ("--refresh", "--input", "--depends"):
+            rc, out = run(["--transcript", retired_path, flag, "session_digest"])
+            check("%s is retired and names --record" % flag, rc == 2 and "retired" in out and "--record" in out,
+                  detail=out[-300:])
+        rc, out = run(["--transcript", retired_path, "--record", "reindex_search", "--status", "blocked", "--reason", "x"])
+        check("recording the retired reindex phase names /reindex_search", rc == 2 and "/reindex_search" in out,
+              detail=out[-300:])
+        rc, out = run(["--transcript", retired_path, "--plan", "--no", "reindex", "--quote", "skip it"], env=owner_env())
+        check("--no reindex is retired and names /reindex_search", rc == 2 and "/reindex_search" in out,
+              detail=out[-300:])
+        check("the phase list holds no reindex phase",
+              all(stem != "reindex_search" for _, stem, _ in checker.PHASES)
+              and "reindex_search" not in checker.required_phases("final")
+              and "reindex" not in checker.OWNER_SWITCHES)
 
-        def record_pair():
-            digest = checker.make_receipt(rsid, "session_digest", "completed", [str(r_in)], [str(r_ev)], "digest ok")
-            audit = checker.make_receipt(rsid, "session_audit", "completed", [str(a_in)], [str(a_ev)], "audit ok",
-                                         dependencies={"session_digest": digest}, available={"session_digest": digest})
-            (rdir / "session_digest.json").write_text(json.dumps(digest))
-            (rdir / "session_audit.json").write_text(json.dumps(audit))
+    # --- the two direct facts: friction rows since autolearn recorded, and the gate against the newest gated change ---
+    with tempfile.TemporaryDirectory() as tmp:
+        fact_sid = "fact0000-0000-0000-0000-000000000006"
+        fact_path = write_transcript(tmp, ALL_MANDATORY_LINES, sid=fact_sid)
+        receipts_dir = Path(tmp) / (fact_sid + ".receipts")
+        result = Path(tmp) / "result.json"
+        result.write_text("{}")
 
-        def stored(stem):
-            return json.loads((rdir / (stem + ".json")).read_text())
+        def record(stem, plant=None):
+            return run(["--transcript", fact_path, "--record", stem, "--status", "completed",
+                        "--evidence", str(result), "--reason", "ran"], env=dict(owner_env(), **(plant or {})))
 
-        def refresh(*args):
-            return run(["--transcript", rpath, "--refresh", *args])
+        def line(stem, plant=None):
+            return line_with(run(["--transcript", fact_path, "--resume"], env=dict(owner_env(), **(plant or {})))[1],
+                             "(" + stem + ")")
 
-        record_pair()
-        r_in.write_text("v2", encoding="utf-8")
-        _, out = run(["--transcript", rpath, "--resume"])
-        line = line_with(out, "(session_digest)")
-        check("A1 --resume names the changed input on a stale receipt",
-              "[stale]" in line and "changed: inputs digest-input.txt" in line, detail=line)
-        check("A1 --resume names only changed declared paths",
-              "evidence" not in line and "digest-result.json" not in line, detail=line)
-        r_in.unlink()
-        _, out = run(["--transcript", rpath, "--resume"])
-        line = line_with(out, "(session_digest)")
-        check("A1 a missing file reads as missing, not changed",
-              "missing: inputs digest-input.txt" in line and "changed" not in line, detail=line)
-        r_in.write_text("v2", encoding="utf-8")
+        rc, out = record("autolearn", {"PLANT_FRICTION": "2"})
+        stored = json.loads((receipts_dir / "autolearn.json").read_text())
+        check("recording autolearn stores the friction rows the transcript holds then",
+              rc == 0 and stored.get("facts", {}).get("friction_rows") == 2, detail=out + repr(stored))
+        same = line("autolearn", {"PLANT_FRICTION": "2"})
+        check("the same friction count keeps autolearn completed", "[completed]" in same, detail=same)
+        late = line("autolearn", {"PLANT_FRICTION": "5"})
+        check("friction rows that appeared after autolearn recorded make it stale, naming how many",
+              "[stale]" in late and "3 friction" in late, detail=late)
+        rc, out = run(["--transcript", fact_path, "--stage", "final"], env=dict(owner_env(), PLANT_FRICTION="5"))
+        check("...and that fails the close", rc == 1 and "[stale]" in line_with(out, "(autolearn)"), detail=out[-400:])
 
-        before = stored("session_digest")
-        rc, out = refresh("session_digest", "--reason", "late commit; conclusion unchanged", "--input", str(extra))
-        after = stored("session_digest")
-        check("A2 refresh exits 0 and keeps phase, status, original reason, dependency stems",
-              rc == 0 and all(after[k] == before[k] for k in ("phase", "status", "reason", "dependencies")), detail=out)
-        check("A2 refresh appends {reason, at, changed} and adds the extra input",
-              len(after.get("refreshes", [])) == 1
-              and after["refreshes"][0]["reason"] == "late commit; conclusion unchanged"
-              and after["refreshes"][0]["at"] and str(r_in) in after["refreshes"][0]["changed"]
-              and str(extra) in after["inputs"], detail=json.dumps(after.get("refreshes")))
-        _, out = run(["--transcript", rpath, "--resume"])
-        check("A2 a refreshed receipt reads current", "[completed]" in line_with(out, "(session_digest)"), detail=out)
-        check("A3 an input-only refresh leaves the dependent current", "[completed]" in line_with(out, "(session_audit)"),
-              detail=line_with(out, "(session_audit)"))
-        extra.write_text("v2", encoding="utf-8")
-        refresh("session_digest", "--reason", "second late change")
-        check("A2 a second refresh appends to the history",
-              [e["reason"] for e in stored("session_digest").get("refreshes", [])]
-              == ["late commit; conclusion unchanged", "second late change"])
+        record("regression_gate")
+        check("a gate with no gated change after it stays completed", "[completed]" in line("regression_gate"))
+        gate_at = json.loads((receipts_dir / "regression_gate.json").read_text())["recorded_at"]
+        newer = [checker.epoch_of(gate_at) + 3600, "src/Gated.cs"]
+        stale_gate = line("regression_gate", {"PLANT_GATE_INPUT": json.dumps(newer)})
+        check("a gated file changed after the gate recorded makes it stale, naming the file",
+              "[stale]" in stale_gate and "src/Gated.cs" in stale_gate, detail=stale_gate)
+        older = [checker.epoch_of(gate_at) - 3600, "src/Gated.cs"]
+        check("a gated file changed before the gate recorded leaves it completed",
+              "[completed]" in line("regression_gate", {"PLANT_GATE_INPUT": json.dumps(older)}))
+        owner_skip = checker.make_receipt(fact_sid, "autolearn", "skipped", [], "owner skip: no autolearn")
+        owner_skip["owner"] = {"quote": "no autolearn", "message_id": "u1"}
+        (receipts_dir / "autolearn.json").write_text(json.dumps(owner_skip))
+        check("an owner-skipped autolearn is never checked against friction",
+              "[skipped]" in line("autolearn", {"PLANT_FRICTION": "9"}))
 
-        rc, out = refresh("session_digest", "--reason", "nothing moved")
-        check("A2 refresh refuses when nothing changed", rc == 2 and "REFUSED" in out, detail=out)
-        rc, out = refresh("autolearn", "--reason", "no receipt")
-        check("A2 refresh refuses when there is no receipt", rc == 2 and "REFUSED" in out, detail=out)
-
-        r_ev.write_text("v2", encoding="utf-8")
-        parents = checker.load_receipts(str(rdir), rsid)
-        check("A3 changed parent evidence stales the dependent (before refresh)",
-              checker.receipt_status(parents["session_audit"], rsid, parents) == "stale")
-        refresh("session_digest", "--reason", "evidence changed")
-        _, out = run(["--transcript", rpath, "--resume"])
-        line = line_with(out, "(session_audit)")
-        check("A3 refreshed parent with new evidence still stales the dependent, naming the dependency",
-              "[stale]" in line and "dependency session_digest" in line, detail=line)
-        rc, out = refresh("session_audit", "--reason", "digest moved")
-        check("A2 refresh re-binds dependencies and the dependent reads current",
-              rc == 0 and "[completed]" in line_with(run(["--transcript", rpath, "--resume"])[1], "(session_audit)"),
-              detail=out)
-
-        old_parent = stored("session_digest")
-        old_child = stored("session_audit")
-        old_child["dependencies"] = {"session_digest": checker._receipt_hash(old_parent)}
-        check("A3 a dependency stored as the old whole-receipt hash still reads current",
-              checker.receipt_status(old_child, rsid, {"session_digest": old_parent}) == "completed")
-
-        record_pair()
-        blocked = checker.make_receipt(rsid, "autolearn", "blocked", [], [], "waiting on peer")
-        (rdir / "autolearn.json").write_text(json.dumps(blocked))
-        a_in.write_text("v2", encoding="utf-8")
-        rc, out = refresh("autolearn", "--reason", "try")
-        check("A2 refresh refuses a blocked receipt", rc == 2 and "REFUSED" in out and "blocked" in out, detail=out)
-        r_in.write_text("v3", encoding="utf-8")
-        rc, out = refresh("session_audit", "--reason", "parent is stale")
-        check("A2 refresh refuses when a dependency is not current",
-              rc == 2 and "REFUSED" in out and "session_digest" in out, detail=out)
 
     # --- cold replay records and resumes only inside an isolated fixture ----------------
     with tempfile.TemporaryDirectory() as tmp:
         cold_sid = "cold0000-0000-0000-0000-000000000003"
         cold_path = write_transcript(tmp, ALL_MANDATORY_LINES, sid=cold_sid)
         recorded = {}
-        dependency_map = {
-            "session_audit": ["session_digest"],
-            "autolearn": ["session_digest", "session_audit"],
-            "update_roadmap": ["roadmap_atlas"],
-        }
         for _, stem, mandatory in checker.PHASES:
             if stem not in checker.required_phases("precommit"):
                 continue
-            input_path = Path(tmp) / (stem + "-input.txt")
             evidence_path = Path(tmp) / (stem + "-result.json")
-            input_path.write_text(stem, encoding="utf-8")
             evidence_path.write_text(
                 "### Plans\nfixture\n\n### Worktrees\nfixture\n\n### Scratch\nfixture\n"
                 if stem == "harness_prune" else "{}", encoding="utf-8")
             status = "completed" if mandatory else "skipped"
             args = ["--transcript", cold_path, "--record", stem, "--status", status,
-                    "--input", str(input_path), "--reason", "isolated cold replay"]
+                    "--reason", "isolated cold replay"]
             if status == "skipped" and stem in checker.GATED:
                 predicate_path = Path(tmp) / (stem + "-predicate.json")
                 predicate_path.write_text(json.dumps({stem: {"value": False, "predicate": "fixture", "basis": {}}}))
                 args += ["--predicate", str(predicate_path)]
             if status == "completed":
                 args += ["--evidence", str(evidence_path)]
-            for dependency in dependency_map.get(stem, []):
-                args += ["--depends", dependency]
             rc, out = run(args)
             recorded[stem] = (rc, out)
         check("cold replay records every precommit phase without shared state",
@@ -446,7 +407,7 @@ def main():
         prune = Path(tmp) / 'final-harness-prune.md'
         prune.write_text('### Plans\nfixture\n\n### Worktrees\nfixture\n\n### Scratch\nfixture\n')
         for stem in checker.required_phases('final'):
-            receipt = checker.make_receipt(final_sid, stem, 'completed', [str(ev)],
+            receipt = checker.make_receipt(final_sid, stem, 'completed',
                                            [str(prune if stem == 'harness_prune' else ev)], 'Synthetic phase proof')
             (receipts_dir / (stem + '.json')).write_text(json.dumps(receipt))
 
@@ -511,7 +472,7 @@ def main():
         write_transcript(tmp, ALL_MANDATORY_LINES + [{
             "type": "attachment", "timestamp": "2026-10-12T00:00:00Z",
             "attachment": {"type": "remote_session_change", "commit": "Claude-Session: " + own}}], sid=final_sid)
-        skip = checker.make_receipt(final_sid, "commit_push", "skipped", [str(ev)], [str(ev)], "7a: peers open")
+        skip = checker.make_receipt(final_sid, "commit_push", "skipped", [], "7a: peers open")
         (receipts_dir / "commit_push.json").write_text(json.dumps(skip))
         Path(repo, "a.txt").write_text("3")
         git(repo, "commit", "-q", "-am", "own\n\nClaude-Session: " + own)
@@ -528,17 +489,10 @@ def main():
         check("...and is invalid when the transcript names no trailer of its own (fails closed)",
               rc == 1 and "[invalid-skip]" in line_with(out, "commit_push"), detail=out[-500:])
         git(repo, "push", "-q")
-        done = checker.make_receipt(final_sid, "commit_push", "completed", [str(ev)], [str(ev)], 'Synthetic phase proof')
+        done = checker.make_receipt(final_sid, "commit_push", "completed", [str(ev)], 'Synthetic phase proof')
         (receipts_dir / "commit_push.json").write_text(json.dumps(done))
-        # Phase 8 is hygiene: a concurrent session's lock on the index blocks it, never the close.
-        blocked = checker.make_receipt(final_sid, "reindex_search", "blocked", [str(ev)], [str(ev)],
-                                       "EBUSY: another session holds search.db")
-        (receipts_dir / "reindex_search.json").write_text(json.dumps(blocked))
-        rc, out = run_final()
-        check("a blocked reindex does not fail the final close",
-              rc == 0 and "[blocked]" in line_with(out, "reindex_search"), detail=out[-500:])
         # Phase 5.4's errors are non-blocking, and a project that ships no atlas generator can only block it.
-        atlas = checker.make_receipt(final_sid, "roadmap_atlas", "blocked", [str(ev)], [str(ev)],
+        atlas = checker.make_receipt(final_sid, "roadmap_atlas", "blocked", [],
                                      "the project ships no roadmap-atlas generator")
         (receipts_dir / "roadmap_atlas.json").write_text(json.dumps(atlas))
         rc, out = run_final()
@@ -546,7 +500,7 @@ def main():
               rc == 0 and "[blocked]" in line_with(out, "roadmap_atlas"), detail=out[-500:])
         gate_path = receipts_dir / "regression_gate.json"
         gate_before = gate_path.read_bytes() if gate_path.exists() else None
-        gate_blocked = checker.make_receipt(final_sid, "regression_gate", "blocked", [str(ev)], [str(ev)],
+        gate_blocked = checker.make_receipt(final_sid, "regression_gate", "blocked", [],
                                             "red gate left unfixed")
         gate_path.write_text(json.dumps(gate_blocked))
         rc, out = run_final()
@@ -556,7 +510,7 @@ def main():
             gate_path.unlink()
         else:
             gate_path.write_bytes(gate_before)
-        mandatory_blocked = checker.make_receipt(final_sid, "worklog", "blocked", [str(ev)], [str(ev)], "x")
+        mandatory_blocked = checker.make_receipt(final_sid, "worklog", "blocked", [], "x")
         (receipts_dir / "worklog.json").write_text(json.dumps(mandatory_blocked))
         rc, out = run_final()
         check("...while a blocked mandatory phase still does", rc == 1, detail=out[-500:])
@@ -565,8 +519,6 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         gate_sid = "gate0000-0000-0000-0000-000000000004"
         gate_path = write_transcript(tmp, ALL_MANDATORY_LINES, sid=gate_sid)
-        gate_input = Path(tmp) / "gate-input.txt"
-        gate_input.write_text("scope")
 
         def predicate_file(stem, value, name=None):
             path = Path(tmp) / (name or stem + "-predicate.json")
@@ -575,7 +527,7 @@ def main():
 
         def record_skip(stem, predicate=None, reason="the predicate text"):
             args = ["--transcript", gate_path, "--record", stem, "--status", "skipped",
-                    "--input", str(gate_input), "--reason", reason]
+                    "--reason", reason]
             if predicate:
                 args += ["--predicate", predicate]
             return run(args)
@@ -583,23 +535,23 @@ def main():
         def phase_line(stem, now=None):
             return line_with(run(["--transcript", gate_path, "--resume"], now)[1], "(" + stem + ")")
 
-        rc, out = record_skip("autolearn")
+        rc, out = record_skip("sync_subsystems")
         check("a gated skip without --predicate exits 2", rc == 2, detail=out)
         for value in (True, None):
-            rc, out = run(["--transcript", gate_path, "--record", "autolearn", "--status", "skipped",
-                           "--input", str(gate_input), "--predicate", predicate_file("autolearn", value)])
+            rc, out = run(["--transcript", gate_path, "--record", "sync_subsystems", "--status", "skipped",
+                           "--predicate", predicate_file("sync_subsystems", value)])
             check("a gated skip on a %s predicate with no --reason exits 2" % value, rc == 2, detail=out)
-            rc, out = record_skip("autolearn", predicate_file("autolearn", value))
+            rc, out = record_skip("sync_subsystems", predicate_file("sync_subsystems", value))
             check("...and on a %s predicate whose reason only restates it" % value, rc == 2, detail=out)
-        rc, out = record_skip("autolearn", predicate_file("regression_gate", False, "other.json"))
+        rc, out = record_skip("sync_subsystems", predicate_file("regression_gate", False, "other.json"))
         check("a predicate file that names another stem exits 2", rc == 2, detail=out)
-        rc, out = record_skip("autolearn", str(Path(tmp) / "absent.json"))
+        rc, out = record_skip("sync_subsystems", str(Path(tmp) / "absent.json"))
         check("a missing predicate file exits 2", rc == 2, detail=out)
         rc, out = record_skip("session_digest", predicate_file("session_digest", False))
         check("--predicate on a stem that is not gated exits 2", rc == 2, detail=out)
-        rc, out = record_skip("autolearn", predicate_file("autolearn", True), reason="the digest had friction but no action")
+        rc, out = record_skip("sync_subsystems", predicate_file("sync_subsystems", True), reason="the digest had friction but no action")
         check("a true predicate plus an in-body reason records", rc == 0, detail=out)
-        check("...and the final check reads it as skipped", "[skipped]" in phase_line("autolearn"), detail=phase_line("autolearn"))
+        check("...and the final check reads it as skipped", "[skipped]" in phase_line("sync_subsystems"), detail=phase_line("sync_subsystems"))
         rc, out = record_skip("regression_gate", predicate_file("regression_gate", False))
         check("a false predicate records a skip of a mandatory gated phase", rc == 0, detail=out)
         check("...and the final check passes it", "[skipped]" in phase_line("regression_gate"), detail=phase_line("regression_gate"))
@@ -611,8 +563,8 @@ def main():
         check("...and the final check fails on it", rc == 1 and "[stale-skip]" in line_with(out, "(regression_gate)"),
               detail=out[-500:])
         calls = Path(tmp) / "seam-calls.jsonl"
-        line = phase_line("autolearn", {"autolearn": True})
-        run(["--transcript", gate_path, "--resume"], {"autolearn": True}, calls)
+        line = phase_line("sync_subsystems", {"sync_subsystems": True})
+        run(["--transcript", gate_path, "--resume"], {"sync_subsystems": True}, calls)
         asked = [json.loads(l) for l in calls.read_text(encoding="utf-8").splitlines()] if calls.exists() else []
         check("a skip a true predicate already ran stays skipped: only false-predicate skips are re-evaluated",
               "[skipped]" in line and asked == [["regression_gate"]], detail=line + " " + repr(asked))
@@ -630,15 +582,15 @@ def main():
             edit(edited)
             (receipts_dir / (stem + ".json")).write_text(json.dumps(edited))
             return phase_line(stem)
-        line = hand_edit("autolearn", lambda r: r.pop("predicate"))
+        line = hand_edit("sync_subsystems", lambda r: r.pop("predicate"))
         check("a skipped gated receipt with no stored predicate reads invalid-skip", "[invalid-skip]" in line, detail=line)
-        line = hand_edit("autolearn", lambda r: r["predicate"].update(value=True))
+        line = hand_edit("sync_subsystems", lambda r: r["predicate"].update(value=True))
         check("a true predicate whose reason only restates it reads invalid-skip", "[invalid-skip]" in line, detail=line)
-        line = hand_edit("autolearn", lambda r: (r["predicate"].update(value=None), r.update(reason="  ")))
+        line = hand_edit("sync_subsystems", lambda r: (r["predicate"].update(value=None), r.update(reason="  ")))
         check("a null predicate with a blank reason reads invalid-skip", "[invalid-skip]" in line, detail=line)
         def refuses_gated_skip_without_predicate(module):
             try:
-                module.make_receipt(gate_sid, "autolearn", "skipped", [str(gate_input)], [], "no friction")
+                module.make_receipt(gate_sid, "sync_subsystems", "skipped", [], "no change")
             except ValueError:
                 return True
             return False
@@ -652,7 +604,7 @@ def main():
         check("a copy that accepts a gated skip with no predicate is caught",
               refuses_gated_skip_without_predicate(checker) and not refuses_gated_skip_without_predicate(mutant))
         check("every gated stem is a phase", set(checker.GATED) <= {stem for _, stem, _ in checker.PHASES})
-        for stem in ("worklog", "reindex_search"):
+        for stem in ("harness_prune", "roadmap_atlas"):
             rc, out = record_skip(stem, predicate_file(stem, False))
             check("%s accepts a checked false-predicate skip" % stem, rc == 0, detail=out)
             line = line_with(run(["--transcript", gate_path, "--resume", "--stage", "final"],
@@ -661,13 +613,23 @@ def main():
                   "[stale-skip]" in line, detail=line)
         check("the hot-set review is no phase and no gated stem: sizes are a readout",
               all(stem != "hot_set_review" for _, stem, _ in checker.PHASES) and "hot_set_review" not in checker.GATED)
+        for stem in ("autolearn", "orchestration_metrics", "worklog"):
+            check("%s is no gated stem: no predicate decides its skip" % stem, stem not in checker.GATED)
+        rc, out = record_skip("autolearn", predicate_file("autolearn", False))
+        check("--predicate on the ungated autolearn exits 2", rc == 2, detail=out)
+        rc, out = record_skip("autolearn")
+        check("a skipped autolearn with no owner switch is an invalid-skip", "[invalid-skip]" in phase_line("autolearn"),
+              detail=phase_line("autolearn"))
+        check("every gated stem is one of the four with a real skip rate or the prune threshold",
+              set(checker.GATED) == {"sync_subsystems", "regression_gate", "roadmap_atlas", "update_roadmap", "harness_prune"},
+              detail=repr(sorted(checker.GATED)))
 
     with tempfile.TemporaryDirectory() as tmp:
         blocked_sid = "blok0000-0000-0000-0000-000000000005"
         blocked_path = write_transcript(tmp, ALL_MANDATORY_LINES, sid=blocked_sid)
         write_receipts(tmp, blocked_sid)
         evidence = Path(tmp) / "fixture-evidence.json"
-        blocked = checker.make_receipt(blocked_sid, "sync_subsystems", "blocked", [str(evidence)], [str(evidence)],
+        blocked = checker.make_receipt(blocked_sid, "sync_subsystems", "blocked", [],
                                        "registry unreadable")
         (Path(tmp) / (blocked_sid + ".receipts") / "sync_subsystems.json").write_text(json.dumps(blocked))
         rc, out = run(["--transcript", blocked_path])
@@ -677,7 +639,7 @@ def main():
     # --- --plan: one call evaluates every predicate and records each skip; only the owner switches a phase off ---
     with tempfile.TemporaryDirectory() as tmp:
         plan_sid = "plan0000-0000-0000-0000-000000000007"
-        said = "skip autolearn and the reindex tonight"
+        said = "skip autolearn and the prune tonight"
         plan_path = write_transcript(tmp, ALL_MANDATORY_LINES + [owner_turn("u-owner", said)], sid=plan_sid)
         receipts = Path(tmp) / (plan_sid + ".receipts")
 
@@ -691,7 +653,7 @@ def main():
         rc, out = plan("--no", "commit", "--no", "colour", "--quote", said)
         check("a refusal names every refused switch at once",
               rc == 2 and "commit" in out and "colour" in out and "accepts:" in out, detail=out[-400:])
-        rc, out = plan("--no", "commit", "--no", "reindex", "--quote", "words the owner never said")
+        rc, out = plan("--no", "commit", "--no", "prune", "--quote", "words the owner never said")
         check("a refused switch and an unheld quote are named in one refusal",
               rc == 2 and "--no-commit:" in out and "owner turn" in out, detail=out[-400:])
         rc, out = plan("--no", "autolearn", "--quote", "words the owner never said")
@@ -707,7 +669,7 @@ def main():
 
         now = {stem: True for stem in checker.GATED}
         now["sync_subsystems"] = False
-        rc, out = plan("--no", "autolearn", "--no", "reindex", "--quote", said, now=now)
+        rc, out = plan("--no", "autolearn", "--no", "prune", "--quote", said, now=now)
         check("--plan with owner switches exits 0", rc == 0, detail=out[-600:])
         stored = {p.stem: json.loads(p.read_text()) for p in receipts.glob("*.json")} if receipts.exists() else {}
         check("a false predicate is recorded as its skip, with the predicate",
@@ -716,12 +678,12 @@ def main():
         owner = stored.get("autolearn", {}).get("owner") or {}
         check("an owner switch is recorded as a skip holding the quote and the owner turn",
               stored.get("autolearn", {}).get("status") == "skipped" and owner.get("quote") == said
-              and owner.get("message_id") == "u-owner" and stored.get("reindex_search", {}).get("status") == "skipped",
+              and owner.get("message_id") == "u-owner" and stored.get("harness_prune", {}).get("status") == "skipped",
               detail=repr(stored.get("autolearn")))
         in_body = Path(tmp) / "in-body-input.txt"
         in_body.write_text("checked")
         rc_body, out_body = run(["--transcript", plan_path, "--record", "regression_gate", "--status", "skipped",
-                                 "--input", str(in_body), "--predicate", str(receipts / "predicates.json"),
+                                 "--predicate", str(receipts / "predicates.json"),
                                  "--reason", "only harness prose changed; no code gate is owed"], now, env=owner_env())
         check("the plan writes predicates.json, which a phase that skips in its body records against",
               rc_body == 0, detail=out_body[-300:])
@@ -730,7 +692,7 @@ def main():
               "regression_gate" not in stored and "run" in line_with(out, "regression_gate"), detail=out[-600:])
         line = line_with(run(["--transcript", plan_path, "--resume"], now, env=owner_env())[1], "(autolearn)")
         check("an owner skip reads skipped and is never re-evaluated as stale", "[skipped]" in line, detail=line)
-        done = checker.make_receipt(plan_sid, "sync_subsystems", "completed", [str(in_body)], [str(in_body)], "ran")
+        done = checker.make_receipt(plan_sid, "sync_subsystems", "completed", [str(in_body)], "ran")
         (receipts / "sync_subsystems.json").write_text(json.dumps(done))
         plan(now=now)
         check("a second plan call keeps a phase an earlier attempt completed",
@@ -757,14 +719,25 @@ def main():
         check("a plan without the switch leaves the audit to run and records no skip for it",
               rc_b == 0 and not (receipts / "session_audit.json").exists() and "run" in line_with(out_b, "session_audit"),
               detail=out_b[-400:])
-        bare = checker.make_receipt(plan_sid, "session_audit", "skipped", [str(receipts / "plan.json")], [], "nothing to audit")
+        bare = checker.make_receipt(plan_sid, "session_audit", "skipped", [], "nothing to audit")
         (receipts / "session_audit.json").write_text(json.dumps(bare))
         audit_line = line_with(run(["--transcript", plan_path, "--resume", "--stage", "final"], now, env=owner_env())[1], "(session_audit)")
         check("an audit skipped with no owner switch still fails the close as an invalid skip",
               "[invalid-skip]" in audit_line, detail=audit_line)
         (receipts / "session_audit.json").unlink(missing_ok=True)
+        rc_h, out_h = plan(now=now)
+        planned = json.loads((receipts / "plan.json").read_text())
+        written = json.loads((receipts / "predicates.json").read_text())
+        check("without a switch both worklog halves run, with no predicate behind either",
+              rc_h == 0 and planned["worklog"]["halves"] == {"add": "run", "completion": "run"}
+              and "predicate" not in planned["worklog"], detail=repr(planned.get("worklog")))
+        check("the plan's predicate file holds the gated stems alone",
+              set(written) == set(checker.GATED), detail=repr(sorted(written)))
+        check("autolearn and the dispatch ratings are planned to run on every close",
+              planned["autolearn"]["action"] == "run" and planned["orchestration_metrics"]["action"] == "run",
+              detail=repr(planned))
 
-    # --- sizes: a readout at final, and the rows `/session_audit --hot-set` reads ---
+    # --- sizes: a readout at final; it writes no file ---
     with tempfile.TemporaryDirectory() as tmp:
         rows = [{"budget": "standing_bytes", "measured": 120, "baseline": 100, "delta": 20,
                  "files": [".claude/CLAUDE.md"], "baselineCommit": "abc"}]
@@ -777,16 +750,23 @@ def main():
                 return rows
 
         with patch.dict(sys.modules, {"load_census": Census()}):
-            lines = checker.size_readout(tmp, tmp)
-        written = Path(tmp) / "sizes.json"
-        check("the size readout lists each size past its baseline and writes its rows for --hot-set",
-              len(lines) == 2 and "standing_bytes" in lines[1] and written.exists()
-              and json.loads(written.read_text()).get("rows") == rows, detail=repr(lines))
+            lines = checker.size_readout(tmp)
+        check("the size readout lists each size past its baseline and writes no sizes file",
+              len(lines) == 2 and "standing_bytes" in lines[1] and not (Path(tmp) / "sizes.json").exists(),
+              detail=repr(lines))
+        check("a size past its baseline prints the commit that recorded the baseline", "abc" in lines[1],
+              detail=repr(lines))
+        rows = [{"budget": "oversized_body", "measured": 30000, "baseline": 24600, "delta": 5400,
+                 "files": [".claude/rules/x.md"]}]
+        with patch.dict(sys.modules, {"load_census": Census()}):
+            lines = checker.size_readout(tmp)
+        check("a size row with no baseline commit prints no commit", "None" not in lines[1] and "commit" not in lines[1],
+              detail=repr(lines))
         rows = []
         with patch.dict(sys.modules, {"load_census": Census()}):
-            lines = checker.size_readout(tmp, tmp)
-        check("no size past its baseline writes no rows file", lines[0].endswith(": 0") and not written.exists(),
-              detail=repr(lines))
+            lines = checker.size_readout(tmp)
+        check("no size past its baseline reads zero", lines[0].endswith(": 0"), detail=repr(lines))
+
 
     # --- --current-inputs: retired in favour of the review ledger ---
     with tempfile.TemporaryDirectory() as tmp:

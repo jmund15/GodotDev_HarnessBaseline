@@ -57,7 +57,6 @@
     "test_regression_gate_reuse.py": 480,
     "test_baseline_classification_guard.py": 420,
     "test_wide_test_guard.py": 300,
-    "test_conformance_j1.py": 300,
     "test_index_commit.py": 300,
     "test_overnight_ask_guard.py": 300,
     "test_session_audit_inputs.py": 300,

@@ -25,12 +25,11 @@ overlap) writes nothing and exits 2; `--distinct` waives the near-duplicate chec
 
 The vault TODO directory is `<VAULT_ROOT>/DevProjects/<PROJECT_NAME>/Claude/TODO` from
 .claude/baseline.lock.json's substitutions, the same owner hooks/overnight_ask_guard.py reads; a
-lock without them is a refusal that names it. `--worklog`/`--archive`/`--mirror`/`--history`
-override every path.
+lock without them is a refusal that names it. `--worklog`/`--archive`/`--mirror` override every path.
 
-`complete` runs steps 1-7 and 9 of commands/reference/worklog_complete.md: the BLOCK leaves
+`complete` runs steps 1-7 of commands/reference/worklog_complete.md: the BLOCK leaves
 Worklog.md, an XLINE joins Worklog-Archive.md under its domain, both last_updated lines bump,
-the mirror line leaves .claude/worklog-titles.md, and a matching tackle event gets its completion.
+and the mirror line leaves .claude/worklog-titles.md.
 
 Matching: an exact title wins; otherwise a case-insensitive substring over open `- [ ]` items in
 `## Active` and `## Ledger`. Zero or several matches write nothing, list the candidates with line
@@ -56,7 +55,6 @@ SUBSYSTEMS = Path(".claude/skills/project_subsystems/SKILL.md")
 WORKLOG_NAME = "Worklog.md"
 ARCHIVE_NAME = "Worklog-Archive.md"
 MIRROR = Path(".claude/worklog-titles.md")
-HISTORY = Path(".claude/worklog-tackle-history.jsonl")
 
 # worklog_formats.md: BLOCK header, XLINE, archive head. A parenthetical between the title and the dash and
 # any text after `added DATE` are notes: the tool needs title, class, scope and the date, so it reads them
@@ -257,7 +255,7 @@ def find_future_items(lines):
 def complete_future(args, item, ref, paths, text, lines):
     """Close one FSLINE: drop it (and its domain heading when emptied), lower the callout count, archive
     the XLINE. Future Scope has no mirror line, so the mirror is left alone."""
-    worklog_path, archive_path, _mirror_path, history_path = paths
+    worklog_path, archive_path, _mirror_path = paths
     day = args.date or date.today().isoformat()
     xline = XLINE.format(cls=item.cls, scope=item.scope, title=item.title,
                          date=day, ref=", " + ref if ref else "")
@@ -293,10 +291,6 @@ def complete_future(args, item, ref, paths, text, lines):
             break
     bump(lines, LAST_UPDATED, "last_updated: " + date.today().isoformat())
     write_atomic(worklog_path, "\n".join(lines))
-    if Path(history_path).exists():
-        new_history = history_append(read_text(history_path), item.title, day)
-        if new_history is not None:
-            write_atomic(history_path, new_history)
     return "completed", item.title
 
 
@@ -471,30 +465,6 @@ def mirror_plan(text, item):
     bump_count(lines, item.tier, -1)
     bump(lines, LAST_SYNCED, "Last synced: " + date.today().isoformat())
     return "\n".join(lines), removed
-
-
-def history_append(text, title, day):
-    if text is None:
-        return None
-    state = None
-    for raw in text.split("\n"):
-        if not raw.strip():
-            continue
-        try:
-            row = json.loads(raw)
-        except ValueError:
-            continue
-        if row.get("title") != title:
-            continue
-        if row.get("event") == "tackle":
-            state = "tackle"
-        elif row.get("event") == "completion":
-            state = "completion"
-    if state != "tackle":
-        return None
-    row = json.dumps({"event": "completion", "date": day, "title": title}, ensure_ascii=False)
-    prefix = text if not text or text.endswith("\n") else text + "\n"
-    return prefix + row + "\n"
 
 
 def find_future(lines):
@@ -821,7 +791,7 @@ def fields_from_row(row, classes, domains):
 
 
 def add_one(f, paths, distinct, dry_run):
-    worklog_path, _, mirror_path, _ = paths
+    worklog_path, _, mirror_path = paths
     text = read_text(worklog_path)
     items = find_items(text.split("\n")) + find_future(text.split("\n"))
     existing, kind = duplicate_of(items, f["title"], f["domain"], distinct)
@@ -873,7 +843,7 @@ def print_plan(lines, start, end, xline, section, mirror_line):
 
 def complete_one(args, query, ref, paths):
     """(status, label); prints the candidates, the miss or the dry-run plan."""
-    worklog_path, archive_path, mirror_path, history_path = paths
+    worklog_path, archive_path, mirror_path = paths
     text = read_text(worklog_path)
     lines = text.split("\n")
     item, candidates = pick(find_items(lines), query)
@@ -927,12 +897,6 @@ def complete_one(args, query, ref, paths):
     if new_mirror is not None:
         write_atomic(mirror_path, new_mirror)
 
-    if Path(history_path).exists():
-        history_text = read_text(history_path)
-        new_history = history_append(history_text, item.title, day)
-        if new_history is not None:
-            write_atomic(history_path, new_history)
-
     return "completed", item.title
 
 
@@ -950,13 +914,12 @@ def vault_todo(root=None):
 
 
 def resolve_paths(args):
-    if args.worklog and args.archive and args.mirror and args.history:
-        return Path(args.worklog), Path(args.archive), Path(args.mirror), Path(args.history)
+    if args.worklog and args.archive and args.mirror:
+        return Path(args.worklog), Path(args.archive), Path(args.mirror)
     todo = vault_todo()
     return (Path(args.worklog) if args.worklog else todo / WORKLOG_NAME,
             Path(args.archive) if args.archive else todo / ARCHIVE_NAME,
-            Path(args.mirror) if args.mirror else REPO / MIRROR,
-            Path(args.history) if args.history else REPO / HISTORY)
+            Path(args.mirror) if args.mirror else REPO / MIRROR)
 
 
 def iso_day(value):
@@ -1030,7 +993,6 @@ def main(argv=None):
     add.add_argument("--worklog")
     add.add_argument("--archive")
     add.add_argument("--mirror")
-    add.add_argument("--history")
 
     comp = sub.add_parser("complete", help="move an item from Worklog.md to Worklog-Archive.md")
     comp.add_argument("search", nargs="?", help="title or search text")
@@ -1041,7 +1003,6 @@ def main(argv=None):
     comp.add_argument("--worklog")
     comp.add_argument("--archive")
     comp.add_argument("--mirror")
-    comp.add_argument("--history")
     args = parser.parse_args(argv)
 
     if args.command == "add":

@@ -197,7 +197,7 @@ class Resolver:
     def commit_pin_status(self, sha: str, path: str) -> str:
         """`found` when `path` exists at commit `sha` (`git cat-file -e <sha>:./<path>`), else `missing`. The
         path is handed as `./` so git resolves it from the repo root even when the harness root sits below the
-        git toplevel (rules/harness_tooling.md nested-root rule)."""
+        git toplevel (reference/rules/harness_python_state_and_paths.md nested-root rule)."""
         return 'missing' if self.commit_pin_lines(sha, path) is None else 'found'
 
     def commit_pin_lines(self, sha: str, path: str):
