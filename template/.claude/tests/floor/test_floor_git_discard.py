@@ -528,6 +528,65 @@ def test_branch_delete_holders(tmp_path, sq):
     assert bash("git branch -D -r origin/main", held).denied
 
 
+def _plant_blob(repo, ref, name, text):
+    """`refs/preserve/...` at a file's blob: the save `_SAVE_FIRST` suggests, `git update-ref <ref> $(git hash-object -w <path>)`."""
+    write(repo, name, text)
+    blob = git(repo, "hash-object", "-w", name).strip()
+    (repo / name).unlink()
+    git(repo, "update-ref", ref, blob)
+    return blob
+
+
+def test_update_ref_delete_of_a_non_commit_object(tmp_path, sq):
+    """A preserve ref at a blob or tree loses its content, never a commit: the delete passes when another ref's
+    history reaches that object and is denied when this ref is the only one reaching it. Clean (held), planted
+    (held nowhere), clean again (committed on a branch)."""
+    repo = tmp_path / "blobs"
+    copy_repo(sq, repo)
+    delete = "git update-ref -d refs/preserve/%s"
+    # clean: the blob is `uniq`'s u.txt, committed on that branch
+    _plant_blob(repo, "refs/preserve/held", "scratch.txt", "uniq\n")
+    assert bash(delete % "held", repo).kind == "allow"
+    # clean: a tree some branch holds, and a blob some branch held in an older commit and later removed
+    git(repo, "update-ref", "refs/preserve/tree", git(repo, "rev-parse", "uniq^{tree}").strip())
+    assert bash(delete % "tree", repo).kind == "allow"
+    git(repo, "checkout", "-q", "-b", "history", "main")
+    write(repo, "old.txt", "old\n")
+    git(repo, "add", "old.txt")
+    git(repo, "commit", "-q", "-m", "old")
+    git(repo, "rm", "-q", "old.txt")
+    git(repo, "commit", "-q", "-m", "drop old")
+    git(repo, "checkout", "-q", "main")
+    _plant_blob(repo, "refs/preserve/past", "x.txt", "old\n")
+    assert bash(delete % "past", repo).kind == "allow"
+    # planted: content no other ref reaches
+    _plant_blob(repo, "refs/preserve/lone", "novel.txt", "written nowhere else\n")
+    got = bash(delete % "lone", repo)
+    assert got.denied and "refs/preserve/lone" in got.reason
+    # a second preserve ref at the same blob reaches it, so either one may go
+    git(repo, "update-ref", "refs/preserve/twin", "refs/preserve/lone")
+    assert bash(delete % "lone", repo).kind == "allow"
+    assert bash(delete % "twin", repo).kind == "allow"
+    git(repo, "update-ref", "-d", "refs/preserve/twin")
+    assert bash(delete % "lone", repo).denied
+    # clean again: the content is committed on a branch
+    git(repo, "checkout", "-q", "-b", "keep", "main")
+    write(repo, "novel.txt", "written nowhere else\n")
+    git(repo, "add", "novel.txt")
+    git(repo, "commit", "-q", "-m", "keep")
+    assert bash(delete % "lone", repo).kind == "allow"
+
+
+def test_update_ref_delete_of_a_preserve_commit_ref(tmp_path, sq):
+    """A preserve ref at a commit keeps its rule: held by another ref it goes, alone it is denied."""
+    repo = tmp_path / "commits"
+    copy_repo(sq, repo)
+    git(repo, "update-ref", "refs/preserve/c", "uniq")
+    assert bash("git update-ref -d refs/preserve/c", repo).kind == "allow"
+    git(repo, "branch", "-D", "uniq")
+    assert bash("git update-ref -d refs/preserve/c", repo).denied
+
+
 # --- Second consumer: a stash drop whose every change a ref tip already holds -------------------------------------
 STASHED_WORK = {"a.txt": "a-new\n", "b.txt": "b-new\n", "gone.txt": None}
 

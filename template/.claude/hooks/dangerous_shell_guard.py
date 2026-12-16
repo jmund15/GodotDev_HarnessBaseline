@@ -1449,7 +1449,8 @@ def _update_ref_delete(rest):
 def _ref_deletion_problems(d, cwd, git_env):
     """Why `update-ref -d` would lose a commit, as `_branch_deletion_problems` words it: a branch is judged as
     `branch -D` judges it; any other ref (tag, remote-tracking, preserve, stash) is safe when another ref holds its
-    tip. An absent ref removes nothing; a name outside `refs/` or a symbolic ref cannot be proved."""
+    tip; a ref at a blob or tree (a saved file) is safe when another ref's history reaches that object. An absent
+    ref removes nothing; a name outside `refs/` or a symbolic ref cannot be proved."""
     if not cwd or not d.targets:
         return ["no ref is named, or the repository cannot be read"]
     ref = d.targets[0]
@@ -1462,7 +1463,15 @@ def _ref_deletion_problems(d, cwd, git_env):
         return []
     if ref.startswith("refs/heads/"):
         return _branch_deletion_problems([ref[len("refs/heads/"):]], (), cwd, git_env)
-    holders = run_git(["for-each-ref", "--contains", tip.strip(), "--format=%(refname)"], cwd, git_env)
+    tip = tip.strip()
+    if (run_git(["cat-file", "-t", tip], cwd, git_env) or "").strip() in ("blob", "tree"):
+        # `git update-ref refs/preserve/<name> $(git hash-object -w <path>)` is the save the deny suggests: the ref
+        # holds file content, no commit, so what it can lose is that object, which any other ref's history may reach.
+        reached = run_git(["rev-list", "--objects", "--exclude=" + ref, "--all"], cwd, git_env)
+        if reached is not None and any(line.partition(" ")[0] == tip for line in reached.splitlines()):
+            return []
+        return ["`%s` holds content no other ref reaches" % ref]
+    holders = run_git(["for-each-ref", "--contains", tip, "--format=%(refname)"], cwd, git_env)
     if any(r and r != ref for r in (holders or "").splitlines()):
         return []
     return ["`%s` holds commits no other ref has" % ref]
@@ -1559,13 +1568,17 @@ _REF_VERBS = {"branch-delete": ("`git branch -D`", "force-deleting", "delete"),
 def _branch_denial(d, ev):
     call, doing, noun = _REF_VERBS[d.action]
     unreachable = [p for p in ev.problems if p.endswith("holds commits no other ref has")]
+    content = [p for p in ev.problems if p.endswith("holds content no other ref reaches")]
     return ("BLOCKED %s (CLAUDE.core.md §Shell Discipline: unreachable commits would be lost) — " % call
             + ("%s %s" % (doing, ", ".join("`%s`" % t for t in d.targets)) if d.action != "branch-delete" else doing)
-            + " would lose commits: " + "; ".join(ev.problems) + ". "
+            + " would lose %s: " % ("content" if content and len(content) == len(ev.problems) else "commits")
+            + "; ".join(ev.problems) + ". "
             + ("Name only local branches, with no flag beyond `-D`. "
                if d.action == "branch-delete" and len(unreachable) < len(ev.problems) else "")
             + ("Keep each branch's commits reachable with `git update-ref refs/preserve/<name> <branch>`, "
-               "then the same %s passes." % noun if unreachable else ""))
+               "then the same %s passes." % noun if unreachable else "")
+            + (" " if unreachable and content else "")
+            + ("Commit the saved file's content on a branch, then the same %s passes." % noun if content else ""))
 
 
 def _stash_drop_denial(d, ev):
