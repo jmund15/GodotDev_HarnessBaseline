@@ -758,6 +758,59 @@ def _run():
         _record(cases, "memoized: a read-only subcommand after -c options is still cached",
                 lambda: spawns(options_first) == 1)
 
+        # The three facts a repository's location fixes (top level, git dir, common dir) are one read per folder.
+        direct = {flags: gc.run_git(["rev-parse", *flags], own)
+                  for flags in (("--show-toplevel",), ("--git-dir",), ("--git-common-dir",),
+                                ("--git-dir", "--git-common-dir"), ("--git-common-dir", "--show-toplevel"))}
+
+        def location_facts():
+            with memoized():
+                return {flags: gc.run_git(["rev-parse", *flags], own) for flags in direct}
+        _record(cases, "memoized: the location facts of one folder cost one git read whatever flags ask for them",
+                lambda: spawns(location_facts) == 1)
+        _record(cases, "memoized: each location answer is byte-equal to what its own rev-parse prints",
+                lambda: location_facts() == direct and all(direct.values()))
+
+        def location_facts_per_folder():
+            with memoized():
+                for folder in (own, foreign, own, foreign):
+                    gc.run_git(["rev-parse", "--show-toplevel"], folder)
+                    gc.run_git(["rev-parse", "--git-common-dir"], folder)
+        _record(cases, "memoized: the location facts are read once for each folder, not once for the block",
+                lambda: spawns(location_facts_per_folder) == 2)
+
+        def location_facts_per_env():
+            with memoized():
+                gc.run_git(["rev-parse", "--git-dir"], own)
+                gc.run_git(["rev-parse", "--git-common-dir"], own, {"GIT_DIR": os.path.join(foreign, ".git")})
+        _record(cases, "memoized: the location facts under another git environment are read again",
+                lambda: spawns(location_facts_per_env) == 2)
+
+        def location_facts_after_invalidate():
+            with memoized():
+                gc.run_git(["rev-parse", "--git-dir"], own)
+                gc.invalidate()
+                gc.run_git(["rev-parse", "--show-toplevel"], own)
+        _record(cases, "memoized: invalidate() drops the location facts too",
+                lambda: spawns(location_facts_after_invalidate) == 2)
+
+        def location_facts_outside():
+            for flag in ("--git-dir", "--git-common-dir", "--show-toplevel"):
+                gc.run_git(["rev-parse", flag], own)
+        _record(cases, "memoized: outside the block each location query runs git",
+                lambda: spawns(location_facts_outside) == 3)
+
+        inside_git_dir = os.path.join(own, ".git")
+        direct_in_git_dir = gc.run_git(["rev-parse", "--git-dir"], inside_git_dir)
+
+        def location_facts_where_toplevel_fails():
+            with memoized():
+                got = (gc.run_git(["rev-parse", "--show-toplevel"], inside_git_dir),
+                       gc.run_git(["rev-parse", "--git-dir"], inside_git_dir))
+            return got
+        _record(cases, "memoized: a folder whose top level git cannot name still answers --git-dir as git does",
+                lambda: location_facts_where_toplevel_fails() == (None, direct_in_git_dir) and direct_in_git_dir)
+
         def env_overlays():
             with memoized():
                 a = gc.run_git(["rev-parse", "--git-dir"], own, {"GIT_DIR": os.path.join(foreign, ".git")})

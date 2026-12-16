@@ -10,11 +10,11 @@ launch, or not at all.
 `tier`, a registry lens, a job's `kind`) must pin a row serving that tier on the job's OWN transport (native:
 the session's; sidecar: the alias's registry transport). None when it fits or no tier is implied.
 
-A job recorded `pick: owner` passes `tier_fit` and `seat_fit` without holding the tier: the pick is the only pass.
+A job recorded `pick: owner` passes `tier_fit` and `seat_verdicts` without holding the tier: the pick is the only pass.
 Owner words in the transcript never lift a row. A caller passes `owner_pinned` (a seat's `pick`) and a `notes` list;
 each lift appends one `pick: owner` line, so the deviation shows in the dispatch record.
 
-`seat_fit(seats, data)` is the deny for a review panel: it keeps `tier_fit`'s line for a pin holding the
+`seat_verdicts(seats, data)` is the deny for a review panel (`lens_briefs.py prepare` is its caller): it keeps `tier_fit`'s line for a pin holding the
 seat's tier in neither registry `roles` nor `supplementary`, and refuses a pin holding it only in `supplementary`
 unless a qualified seat in the same panel carries every mandate the seat does (ladder Role definitions). The
 weakness: a review seat from such a row alone leaves defects a qualified seat finds, or reports invalid ones.
@@ -341,6 +341,56 @@ def job_tier(kind, written=None):
     return (tier, f"kind `{kind}`") if tier else (None, None)
 
 
+# The one review-findings schema every review seat returns (`schemas/review_findings.json`).
+REVIEW_SCHEMA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "schemas",
+                             "review_findings.json")
+
+
+def _review_schema_content():
+    try:
+        with open(REVIEW_SCHEMA, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def _is_review_schema_file(path):
+    """True when `path` is the review schema or a file holding its content. A relative path is tried against the
+    process cwd and against the project root, because a caller spells it relative to either (`.claude/schemas/...`),
+    with either slash."""
+    spelled = str(path).replace("\\", "/")
+    root = os.path.dirname(os.path.dirname(os.path.dirname(REVIEW_SCHEMA)))
+    candidates = [spelled] if os.path.isabs(spelled) else [spelled, os.path.join(root, spelled)]
+    want = os.path.normcase(os.path.realpath(REVIEW_SCHEMA))
+    try:
+        if any(os.path.normcase(os.path.realpath(candidate)) == want for candidate in candidates):
+            return True
+    except (OSError, ValueError):
+        return False
+    content = _review_schema_content()
+    for candidate in candidates:
+        try:
+            with open(candidate, encoding="utf-8") as fh:
+                if content is not None and json.load(fh) == content:
+                    return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def returns_review_findings(schema=None, schema_file=None):
+    """True when a job's structured return is the review-findings schema: its `schemaFile` names that file (or a file
+    holding its content) in any spelling `_is_review_schema_file` reads, or its inline `schema` equals the file's
+    content. A job's `kind` is a tool profile and says nothing here: a `reviewer` job that returns lineage arithmetic
+    is not a review seat. An unreadable schema file is False."""
+    if schema_file:
+        return _is_review_schema_file(schema_file)
+    if isinstance(schema, dict):
+        content = _review_schema_content()
+        return content is not None and schema == content
+    return False
+
+
 def _pick_note(entry, tier, transport):
     return f"pick: owner runs {entry.get('alias') or entry.get('id')} outside the `{tier}` rows on {transport}"
 
@@ -432,11 +482,6 @@ def seat_verdicts(seats, data, pin_name=None, notes=None):
             f"qualified `{tier}` seat in this call carries {', '.join(missing)}. Add a seat pinning {pins} "
             f"that carries them (`model_registry.py for-role {tier}`; ladder Role definitions)"), True))
     return out
-
-
-def seat_fit(seats, data, pin_name=None, notes=None):
-    """The refusal lines for one review panel's seats, in seat order; [] when every seat fits."""
-    return [line for _seat, line, _rule in seat_verdicts(seats, data, pin_name, notes)]
 
 
 def hop_line(row, data, label, launcher=None):

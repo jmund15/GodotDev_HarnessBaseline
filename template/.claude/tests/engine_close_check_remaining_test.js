@@ -9,7 +9,7 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'remaining-engines-'))
 fs.writeFileSync(path.join(temp, 'fixture'), 'true quote\n')
 const liveStart = fs.readFileSync(path.resolve(__dirname, 'fixtures/evidence/review/journal.jsonl'), 'utf8').trim().split('\n').map(JSON.parse).find(row => row.type === 'started')
 const root = path.resolve(__dirname, '../..')
-const engines = ['dispatch', 'review_fanout', 'dispatch_chains', 'worklog_relevance']
+const engines = ['dispatch', 'dispatch_chains', 'worklog_relevance']
 const base = { __transport: { ids: ['producer', 'checker'] }, checker: { model: 'checker', effort: 'low' }, __toolProfiles: { verify: { agentType: 'lane-verify', tier: 'fanout' } } }
 // Every closeCheck argument must reach the verifier command in every engine: each engine carries its own
 // copy of the block, and a copy that drops an argument runs a weaker check without failing anywhere else.
@@ -95,22 +95,10 @@ async function missingFlags(file, transform = source => source) {
     const evidence = [{file: path.join(temp, 'fixture'), quote: 'true quote'}]
     const claim = (subject, index) => ({subject, claim: subject, polarity: 'exists', bearing: index ? 'premise-contradiction' : 'context', evidence: index === 2 ? [] : [{file: path.join(temp, 'fixture'), quote: index ? 'fake quote' : 'true quote'}], confidence: 'verified'})
     const specs = {
-      review_fanout: {args: {resultMode: 'full', agents: [{key: 'lens', prompt: 'scan', model: 'producer', effort: 'low', kind: 'reviewer', mustRead: [{path: 'fixture', lines: 1}]}]}, reply: {findings: [0,1,2].map(i => ({agent: 'lens', action: 'FIX', category: 'bug', critical: false, file: 'fixture:' + (i+1), description: ['true','fake','empty'][i], old: null, new: null, question: null, options: null, scope: null, rationale: 'why', evidence: claim('x', i).evidence})), checked: checkedSource}, member: 'findings'},
       dispatch_chains: {args: {chains: [{name: 'lane', jobs: [{label: 'job', promptPath: 'brief', model: 'producer', effort: 'low', kind: 'reviewer'}]}]}, reply: '```claims\n' + [claim('true',0),claim('fake',1),claim('empty',2)].map(JSON.stringify).join('\n') + '\n```', member: null},
       worklog_relevance: {args: {kind: 'reviewer', scope: 'scope', model: 'producer', effort: 'low'}, reply: {overlaps: [0,1,2].map(i => ({title: ['true','fake','empty'][i], domain: 'domain', relation: 'same-scope', why: 'why', recommendation: 'read-first', evidence: claim('x',i).evidence})), checked: {indexRead: true, obsidianOpened: true, shortlisted: ['true', 'fake', 'empty'], stoppedAt: 'verified-overlaps', basis: 'read', evidence}}, member: 'overlaps'},
     }
     const spec = specs[name]
-    if (name === 'review_fanout') {
-      spec.args.ledger = {stage:'candidate', subject:'doc:fixture', roster:'roster.json', premiseCommits:'premises.json', head:'a'.repeat(40), blobs:'blobs.json'}
-      for (const field of ['premiseCommits','head','blobs']) {
-        for (const invalid of ['../escape', '/absolute', 'x;bad']) {
-          let calls = 0
-          const refused = await load(file)(withKinds({...base, __transport:transport, ...spec.args, ledger:{...spec.args.ledger, [field]:invalid}}), async () => {calls++; return null}, tasks => Promise.all(tasks.map(fn => fn())), () => {}, () => {})
-          assert.ok(refused.error && refused.error.includes(field), field + ': unsafe input accepted')
-          assert.equal(calls, 0, field + ': validation must precede launch')
-        }
-      }
-    }
     const runFull = async failure => {
       const verdicts = {}
       let verifierCalls = 0
@@ -124,11 +112,6 @@ async function missingFlags(file, transform = source => source) {
         if (opts.label.startsWith('verify-')) {
           verifierCalls++
           if (failure) throw Error('unavailable')
-          if (name === 'review_fanout') {
-            for (const [field, flag] of [['premiseCommits','premise-commits'], ['head','head'], ['blobs','blobs']]) {
-              assert.ok(prompt.includes('--' + flag + " '" + spec.args.ledger[field] + "'"), 'review frozen ' + flag)
-            }
-          }
           const writes = (prompt.split('Run exactly this command with Bash: ')[0].split('in order:\n')[1] || '').split('\n').filter(Boolean)
           assert.ok(writes.length, name + ': missing launched seats write')
           for (const command of writes) {
@@ -147,12 +130,9 @@ async function missingFlags(file, transform = source => source) {
           events.push({...liveStart, key: opts.label, agentId: opts.label, label: opts.label, phase: 'Verify'})
           fs.writeFileSync(path.join(directory, 'journal.jsonl'), events.map(JSON.stringify).join('\n') + '\n')
           const out = path.join(temp, name + '-report.json')
-          const mode = name === 'review_fanout' ? 'review' : 'claims'
-          const argv = ['.claude/tools/post_check.py', mode, '--workflow-dir', directory, '--root', temp, '--out', out]
-          if (mode === 'review') argv.push('--expect-total', '3')
+          const argv = ['.claude/tools/post_check.py', 'claims', '--workflow-dir', directory, '--root', temp, '--out', out]
           const done = spawnSync('python3', argv, {cwd: root, encoding: 'utf8'})
-          // claims mode exits on its claims; review mode exits on its run outcome, here with no failed check
-          const exitCode = mode === 'review' ? 0 : 1
+          const exitCode = 1 // claims mode exits on its claims
           if (done.status !== exitCode) console.error(name + ': checker failed', done.stdout, done.stderr)
           assert.equal(done.status, exitCode, done.stdout + done.stderr)
           const report = JSON.parse(fs.readFileSync(out, 'utf8'))
@@ -162,7 +142,7 @@ async function missingFlags(file, transform = source => source) {
         }
         const rows = spec.reply.claims || spec.reply.findings || spec.reply.overlaps || [0,1,2]
         rows.forEach((row, index) => {
-          const key = name === 'review_fanout' ? 'F' + (index+1) : opts.label + '#' + (index+1)
+          const key = opts.label + '#' + (index+1)
           verdicts[key] = ['VERIFIED','UNVERIFIED','UNCHECKED'][index]
         })
         if (name === 'worklog_relevance') verdicts['worklog:relevance#checked'] = 'VERIFIED'

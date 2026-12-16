@@ -38,7 +38,7 @@ def path_at(root, value):
     return path.resolve() if path.is_absolute() else (Path(root) / path).resolve()
 
 
-def coverage_reason(job, *, review=False, root=REPO, stage=None):
+def coverage_reason(job, *, root=REPO, stage=None):
     if stage not in (None, "plan-check"):
         return None
     names = set()
@@ -47,7 +47,7 @@ def coverage_reason(job, *, review=False, root=REPO, stage=None):
             names.update(key.split("+"))
     import tool_profiles
     declared_seat = bool(names.intersection(citer_keys()))
-    if not review and tool_profiles.kind_guard(job.get("kind")) != "review" and not declared_seat:
+    if tool_profiles.kind_guard(job.get("kind")) != "review" and not declared_seat:
         return None
     label = job.get("key") or job.get("label") or job.get("seat") or "review seat"
     prompt_path = job.get("promptPath") or job.get("promptFile")
@@ -82,15 +82,13 @@ def workflow_reason(payload):
         return None
     ti = payload.get("tool_input") or {}
     engine = str(ti.get("scriptPath") or ti.get("name") or "").replace("-", "_")
-    review = "review_fanout" in engine
-    if not review and "dispatch" not in engine:
+    if "dispatch" not in engine:
         return None
     args = ti.get("args") or {}
     if isinstance(args, str):
         args = json.loads(args)
-    jobs = args.get("agents" if review else "jobs") or []
-    run_stage = args["ledger"].get("stage") if isinstance(args.get("ledger"), dict) else None
+    jobs = args.get("jobs") or []
     reasons = [reason for job in jobs if isinstance(job, dict)
-               if (reason := coverage_reason(job, review=review, stage=(
-                   job["ledger"].get("stage") if isinstance(job.get("ledger"), dict) else run_stage)))]
+               if (reason := coverage_reason(job, stage=(
+                   job["ledger"].get("stage") if isinstance(job.get("ledger"), dict) else None)))]
     return "\n".join(reasons) or None

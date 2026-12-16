@@ -977,8 +977,11 @@ def range_commits(repo: Path, base: str, rev: str) -> list[dict]:
             raws.append((current, meta, path))
     # `--relative` is ignored for a merge's combined diff, so every name arrives toplevel-relative and maps back here.
     def ask_prefix():
-        done = _call(["rev-parse", "--show-prefix"], repo)
-        return "" if isinstance(done, Unreadable) or done.returncode != 0 else _text(done.stdout).strip()
+        try:
+            found = layout(repo)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return found.prefix if found else ""
     inside = _root_relative(fact("prefix", repo, ask_prefix) if raws else "", [path for _, _, path in raws])
     for current, meta, raw in raws:
         if raw not in inside:

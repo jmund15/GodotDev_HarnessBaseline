@@ -38,7 +38,7 @@ def checked_run(args, **kwargs):
     return result
 
 
-def run(payload, ladder=True, cwd=None, project_dir=None, skill=True):
+def run(payload, ladder=True, cwd=None, project_dir=None, skill=True, spawned=False):
     if isinstance(payload, dict) and payload.get("tool_name") in ("Workflow", "Agent") and (ladder or skill):
         root = project_dir or os.environ.get("CLAUDE_PROJECT_DIR") or cwd or os.getcwd()
         _hook_call.arm_doctrine(payload.get("session_id") or "", STATE, root=root, skill=skill, ladder=ladder)
@@ -51,8 +51,15 @@ def run(payload, ladder=True, cwd=None, project_dir=None, skill=True):
         env["CLAUDE_PROJECT_DIR"] = project_dir
     if cwd and isinstance(payload, dict):
         payload = dict(payload, cwd=cwd)
-    r = checked_run([sys.executable, HOOK], input=json.dumps(payload),
-                    capture_output=True, text=True, timeout=60, env=env, cwd=cwd)
+    if spawned:
+        r = checked_run([sys.executable, HOOK], input=json.dumps(payload),
+                        capture_output=True, text=True, timeout=60, env=env, cwd=cwd)
+    else:
+        # The hook's `main()` in this process (`_hook_call.call`); `spawned=True` starts it as a command.
+        code, stdout, stderr, _ = _hook_call.call(HOOK, payload, env=env, cwd=cwd)
+        r = subprocess.CompletedProcess([HOOK], code, stdout, stderr)
+        if code not in (0, 2) or "Traceback (most recent call last)" in stdout + stderr:
+            raise RuntimeError("hook failed (exit %d): %s" % (code, (stdout + "\n" + stderr)[-1000:]))
     out = (r.stdout or "").strip()
     if not out or out == "{}":
         return ALLOW, ""
@@ -314,6 +321,14 @@ def test_a_workflow_granting_command_without_skill_or_read_is_found():
 def main():
     tmp = tempfile.mkdtemp(prefix="dispatchguard_")
     failures = []
+    # The hook run as a command answers what its in-process call answers: the one case that starts the process.
+    spawn_tx = transcript(tmp, "spawn_parity.jsonl", NO_CANON)
+    spawn_payload = dispatch("Workflow", spawn_tx)
+    in_process = run(spawn_payload, ladder=False, skill=False)
+    spawn_ok = in_process[0] == DENY and run(spawn_payload, ladder=False, skill=False, spawned=True) == in_process
+    print("%-4s %s" % ("ok" if spawn_ok else "FAIL", "the hook run as a command denies what the in-process call denies"))
+    if not spawn_ok:
+        failures.append("the hook run as a command denies what the in-process call denies")
     s13_proofs = (test_s13_unreadable_transcript_allows_without_inspection,
                   test_a_brief_is_never_read_so_its_size_and_wording_decide_nothing,
                                     test_unloaded_orchestration_denies_and_compaction_reasks,

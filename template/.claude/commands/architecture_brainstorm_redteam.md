@@ -66,21 +66,21 @@ The core lenses (+ any Step 0.5 additions), each judging the pushed input. The m
 python3 .claude/tools/lens_briefs.py prepare --spec <run dir>/spec.json --out <run dir>
 ```
 
-`prepare` launches the panel (`reference/sidecar_dispatch.md` owns the recipe). Issue the `NATIVE` Workflow call it prints for the seats on this session's plan; the `--review-close` call it prints consolidates every seat once they have all ended. `"target": "native"` keeps the `review_fanout.js` call, every seat on the session's plan.
+`prepare` launches the panel (`reference/sidecar_dispatch.md` owns the recipe). Issue the `NATIVE` Workflow call it prints for the seats on this session's plan; the `--review-close` call it prints consolidates every seat once they have all ended.
 
 `prepare` briefs only the seats the ledger returns. The scope file holds `{"files": ["<design path>"]}` so a pass with no fold still records its rows over the design. The design path is each seat's must-read entry; write a design that is not yet a file to a scratch file first and name it in `subjectFiles`. Consume the result per [`orchestrator_action_protocol.md`](agents/orchestrator_action_protocol.md) Step 1.5.
 
-**Dispatch.** `reference/sidecar_dispatch.md` owns the fan-out recipe; the `native` target's flat `args` shape is `review_fanout.js` §USAGE CONTRACT's.
+**Dispatch.** `reference/sidecar_dispatch.md` owns the fan-out recipe.
 Phase-scoped subsets and Step 0.5 additions are the spec's `seats`; a bespoke lens with no registry key carries its mandate text as that seat's `brief`. A purely mechanical bespoke lens may take the fanout tier; the orchestrator tier only by an explicit per-seat pin.
 
-**Liveness is mandatory — a silent-empty round is NOT a clean round.** The review marks a lens that errors, times out or returns an invalid shape `failed` or `uncovered` in its `coverage` (`perAgent` on the `native` target) and raises a flag. Before reporting or converging, confirm every dispatched lens key reads as returned. A merged seat reports each mandate's coverage per `orchestration` §2 *Sizing the width*, and a mandate it did not reach counts as missing. Any missing lens is INCOMPLETE, never APPROVE: surface `panel incomplete — N/<dispatched> lenses returned; cannot certify` and re-dispatch the missing lenses or halt.
+**Liveness is mandatory — a silent-empty round is NOT a clean round.** The review marks a lens that errors, times out or returns an invalid shape `failed` or `uncovered` in the round's `coverage` and raises a flag. Before reporting or converging, confirm every dispatched lens key reads as returned. A merged seat reports each mandate's coverage per `orchestration` §2 *Sizing the width*, and a mandate it did not reach counts as missing. Any missing lens is INCOMPLETE, never APPROVE: surface `panel incomplete — N/<dispatched> lenses returned; cannot certify` and re-dispatch the missing lenses or halt.
 
 Each lens returns findings per the schema, classified by the registry's shared rule (design-hole → `FIX`/`PLAN`, taste-fork → `ASK`). One more class:
 - **Dead-end** → a design-hole with **no addressable fix within the design's constraints** (e.g. "cannot satisfy invariant X without breaking the framework boundary"). Encoded as `critical: true, action: PLAN` and named DEAD-END in the description. A design-hole with a named fix is FIX or a non-critical PLAN; `critical: true, action: PLAN` is reserved for DEAD-END: in this command `critical` marks a dead-end and overrides the protocol's §Critical Flag, so a severe design-hole states its weight in `minRigor`. It halts (see below) — it is not a taste-fork.
 
 ## Step 2: Report
 
-The post-check recorded the pass from `args.ledger`.
+The post-check recorded the pass from the ledger flags `prepare` passed.
 
 ### Mode A — the structured hand-off block
 
@@ -129,7 +129,7 @@ Routing back into `/architecture_brainstorm`: **design-holes** adjust the curren
 `/architecture_brainstorm_redteam <design> --auto` runs a bounded **generate ↔ critique ↔ revise** loop for topics you trust the agents to harden. (When reached via `/architecture_brainstorm --red_team --auto`, this loop runs as the **Step-7 Mode A pass**; the interleaved Mode B steps still run human-gated, never in `--auto`.) Per round: snapshot the design as a blob subject ([protocol Step 4 *Fold subject*](agents/orchestrator_action_protocol.md#fold-subject)): root `.`, files `<design path>`, out `<snapshot manifest>`. Then dispatch the panel with `args.spillDir` and `args.fold` set to one `subjects` entry `{root: ".", snapshot, files: [<design path>]}`; the fold addresses **design-holes only**, and the session consumes the round per `orchestrator_action_protocol.md` Step 1.5 → **every** taste-fork accumulates into a running batch as an **open placeholder the design is parameterized over** — load-bearing or not, NEVER absorbed as a resolved decision. Each round after the first judges only the units revised since the previous round (delta review, per `orchestration` §2 *Later rounds*). Converge on complete, live lens coverage with no new design-holes that count at the run's rigor; halt on a dead-end or on non-convergence (`_brainstorm_shared/drive_spine.md` §Halts).
 
 **Machine-checked valves (each closes a fabrication path the audit identified — do NOT rely on prose alone):**
-- **Liveness valve.** Before treating "0 new design-holes that count at the run's rigor" as convergence, assert the round's `perAgent` shows every lens the round seated returned. Any missing lens is the INCOMPLETE verdict above: HALT `panel incomplete — N/<seated> returned; cannot certify convergence`.
+- **Liveness valve.** Before treating "0 new design-holes that count at the run's rigor" as convergence, assert the round's seat coverage shows every lens the round seated returned. Any missing lens is the INCOMPLETE verdict above: HALT `panel incomplete — N/<seated> returned; cannot certify convergence`.
 - **Dead-end valve.** After each round, scan returned findings for `critical === true && action === 'PLAN'`. Any hit → HALT unconditionally (this IS the dead-end shape per Step 1; do not depend on noticing the word "DEAD-END" in a description string). Reframe, don't iterate.
 - **No-owner ASK valve.** **In `--auto` there is no owner present:** `ASK` findings are NEVER auto-resolved — they only accumulate into the taste-batch (`_brainstorm_shared/appetite_invariant.md`).
 
@@ -145,7 +145,7 @@ Routing back into `/architecture_brainstorm`: **design-holes** adjust the curren
 | "Run the full panel between every Socratic question." | Most core lenses need committed design shape — early-Step-2 they no-op. Mode B runs the phase-scoped subset (Step 1 table). Full panel is Step 5 / Mode A. |
 | "This question looks analytical, the critic can just answer it." | If its answer depends on coupling/scope/risk/feel appetite, it's taste — present options, never pick. Erring toward taste is the safe default (`_brainstorm_shared/appetite_invariant.md`). |
 | "`--auto` converged, so the design is ready." | `--auto` output is a draft for review. Convergence ≠ approval; the user still answers the taste-batch and approves. |
-| "Zero findings came back — the design is clean." | A missing `perAgent` lens is INCOMPLETE, not APPROVE (Step 1 liveness). |
+| "Zero findings came back — the design is clean." | A missing lens in the seat coverage is INCOMPLETE, not APPROVE (Step 1 liveness). |
 | "This taste fork doesn't block the current design, fold it in quietly." | Any fork that sets a convention/default/naming precedent is load-bearing-for-downstream → surfaced, never absorbed. |
 | "It's a dead-end but let me keep the `--auto` loop iterating to fix it." | The dead-end valve HALTs on any `critical PLAN` (Step 1). |
 | "Push the whole design into each critic prompt to be thorough." | Push it through the shared `contextPrefix` and keep prompts to mandates (Step 1 dispatch; `gotcha_workflow_args_generation_fidelity`). |

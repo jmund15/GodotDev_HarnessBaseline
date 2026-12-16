@@ -32,7 +32,7 @@
             "type": "command"
           }
         ],
-        "matcher": "Write|Edit|Bash|Workflow"
+        "matcher": "Write|Edit|Bash|PowerShell|Workflow"
       },
       {
         "hooks": [

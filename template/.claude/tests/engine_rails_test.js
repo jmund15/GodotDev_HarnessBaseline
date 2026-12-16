@@ -16,7 +16,6 @@ const JOB = { label: 'j', promptPath: 'p.md', model: 'fable', effort: 'medium', 
 const ENGINES = {
   'dispatch.js': (extra) => ({ jobs: [{ ...JOB }], ...extra }),
   'dispatch_chains.js': (extra) => ({ chains: [{ name: 'c', jobs: [{ ...JOB }] }], ...extra }),
-  'review_fanout.js': (extra) => ({ agents: [{ key: 'k', promptPath: 'p.md', model: 'fable', effort: 'medium', kind: 'reviewer', mustRead: [{ path: 'x', lines: 1 }] }], ...extra }),
 }
 
 async function prompts(file, args, logs) {
@@ -59,8 +58,7 @@ async function prompts(file, args, logs) {
   }
   // Inline delivery: the hook supplies `__railsText` for the pairs a call uses; each engine pastes it
   // after the brief under a standing-rules header, and keeps the pointer only as the fallback.
-  const INLINE_KEY = { 'dispatch.js': 'review/minimal', 'dispatch_chains.js': 'review/minimal',
-    'review_fanout.js': 'review/minimal' }
+  const INLINE_KEY = { 'dispatch.js': 'review/minimal', 'dispatch_chains.js': 'review/minimal' }
   for (const [file, build] of Object.entries(ENGINES)) {
     const logs = []
     const inline = await prompts(file, build({ __rails: RAILS, __railsText: { [INLINE_KEY[file]]: 'RAILS-BODY-XYZ' } }), logs)
@@ -125,10 +123,14 @@ async function prompts(file, args, logs) {
         && !/before returning, Read/.test(amended),
       amended.slice(-300))
   }
-  // A reviewer lens read from a promptPath gets the same amend line as an author job.
-  const lensAmended = (await prompts('review_fanout.js', ENGINES['review_fanout.js']({}))).seen[0] || ''
-  check('review_fanout.js: a lens with a promptPath carries the amendment key line',
-    /Amendments: the harness delivers \S*p\.md\.amend\.md to you when your parent writes or changes it/.test(lensAmended), lensAmended.slice(-300))
+  // Every job with a brief is amended through the same file (orchestration §4), so a reviewer job carries the line too.
+  for (const [file, args] of [['dispatch.js', { jobs: [{ ...JOB }] }],
+                              ['dispatch_chains.js', { chains: [{ name: 'c', jobs: [{ ...JOB }] }] }]]) {
+    const reviewerAmended = (await prompts(file, args)).seen[0] || ''
+    check(file + ': a reviewer job carries the amendment key line',
+      /Amendments: the harness delivers \S*p\.md\.amend\.md to you when your parent writes or changes it/.test(reviewerAmended),
+      reviewerAmended.slice(-300))
+  }
   console.log('\n' + (total - failed) + '/' + total + ' passed')
   process.exit(failed ? 1 : 0)
 })()

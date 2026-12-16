@@ -19,14 +19,21 @@ import time
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import _hook_call  # noqa: E402
 TOOL = os.path.join(HERE, "..", "tools", "dispatch_result.py")
 TMP = tempfile.mkdtemp(prefix="dispatch_result_")
 
 
-def cli(*args):
-    r = subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True,
-                       encoding="utf-8", errors="replace")
-    return r.returncode, r.stdout, r.stderr
+def cli(*args, spawned=False):
+    """The tool's `main()` in this process (`_hook_call.call`); `spawned` starts the interpreter, for the one case whose
+    subject is the process."""
+    if spawned:
+        r = subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
+        return r.returncode, r.stdout, r.stderr
+    code, out, err, _ = _hook_call.call(TOOL, "", argv=args, script=True)
+    return code, out, err
 
 
 # The checkout a consume judges writeSet paths in: planted, so no git runs on the live checkout.
@@ -902,6 +909,8 @@ case("a fan-out inventory that vanishes between the listing and its stat is skip
 
 def main():
     failed = 0
+    CASES.append(("the spawned CLI imports, runs and agrees with its in-process run on a usage error",
+                  lambda: cli("no-such-command", spawned=True)[0] == cli("no-such-command")[0] != 0))
     for name, fn in CASES:
         try:
             ok, detail = bool(fn()), ""

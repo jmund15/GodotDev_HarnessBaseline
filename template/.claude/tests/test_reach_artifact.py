@@ -302,7 +302,7 @@ def test_launch_artifacts_reads_the_files_a_launch_names_though_they_were_writte
     workflow = pairs("Workflow", {"scriptPath": script, "args": {"jobsFile": SCRATCH + "jobs.json"}})
     assert workflow == {script.replace("\\", "/"): "// probe\n", jobs_path: jobs_text}, workflow
     argsfile = pairs("Workflow", {"script": "x", "args": {"argsFile": SCRATCH + "args.json"}})
-    assert list(argsfile) == [os.path.join(plant.root, SCRATCH + "args.json").replace("\\", "/")], argsfile
+    assert list(argsfile) == [], "argsFile is retired: its path names no launch artifact"
     direct = pairs("Bash", {"command": "bash .claude/tools/claude_sidecar.sh -m m1 -l a -f %sb.md" % SCRATCH})
     assert direct == {brief: TASK_BRIEF % ""}, direct
     union = set().union(*(artifact.fields(path, text) for path, text in fanout.items()))
@@ -481,14 +481,13 @@ def main():
     print("\nall passed")
 
 
-def test_a_launch_names_its_jobs_and_args_files_after_the_dispatcher_expands_them():
-    """The Workflow dispatcher replaces `args.jobsFile` and `args.argsFile` with the files' contents before the
-    launch's readers run, so the expansion keeps each path as a hook-injected key and the launch still names its
-    files: their `artifact:` fields fire at the launch. A launch whose args were inline names no file."""
+def test_a_launch_names_its_jobs_file_after_the_dispatcher_expands_it():
+    """The Workflow dispatcher replaces `args.jobsFile` with the file's contents before the launch's readers run, so
+    the expansion keeps the path as a hook-injected key and the launch still names its file: its `artifact:` fields
+    fire at the launch. A launch whose args were inline names no file."""
     plant = _planted_tree()
     _, artifact, _ = _modules()
     import _dispatch_pins
-    import pre_workflow_dispatch
     rel = ".claude/scratch/jf/native.args.json"
     plant.write(rel, json.dumps({"jobs": [{"label": "a", "kind": "scout", "rows": {"m1": "high"}}],
                                  "spillDir": ".claude/scratch/jf/out"}))
@@ -496,12 +495,6 @@ def test_a_launch_names_its_jobs_and_args_files_after_the_dispatcher_expands_the
     assert expanded and "jobsFile" not in expanded, expanded
     named = [p.replace("\\", "/") for p, _ in artifact.launch_artifacts(plant.payload("Workflow", {"args": expanded}))]
     assert any(p.endswith(rel) for p in named), named
-    given = ".claude/scratch/af/args.json"
-    plant.write(given, json.dumps({"jobs": [{"label": "b", "kind": "scout"}]}))
-    out = pre_workflow_dispatch.expand_args_file(plant.payload("Workflow", {"args": {"argsFile": given}}), plant.root)
-    args = out["updatedInput"]["args"]
-    named = [p.replace("\\", "/") for p, _ in artifact.launch_artifacts(plant.payload("Workflow", {"args": args}))]
-    assert any(p.endswith(given) for p in named), named
     inline = plant.payload("Workflow", {"args": {"jobs": [{"label": "c", "kind": "scout"}]}})
     assert artifact.launch_artifacts(inline) == [], "inline args name no file"
 

@@ -59,7 +59,9 @@ SC_TRANSPORT="opencode"
 # snapshot copy under a scratch dir with no lib/ next to it, so sourcing via a fresh
 # `dirname "${BASH_SOURCE[0]}"` on the SECOND run would look for the lib beside the snapshot and
 # fail (measured 2026-09-14, D1: "No such file or directory").
-_sc_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# dirname without its process start; a backslash or doubled-slash path (a Windows caller's) keeps dirname.
+case "${BASH_SOURCE[0]}" in *'\'*|*//*) _sc_dir="$(dirname "${BASH_SOURCE[0]}")" ;; */*) _sc_dir="${BASH_SOURCE[0]%/*}" ;; *) _sc_dir=. ;; esac
+_sc_here="$(cd "${_sc_dir:-/}" && pwd)"
 # An inherited SC_LAUNCHER_DIR that equals SC_LAUNCHER_DIR_RUN is a parent launcher's own export, not a caller's choice.
 case "$_sc_here" in */sidecar-snapshots) ;; *) if [ "${SC_LAUNCHER_DIR:-}" = "${SC_LAUNCHER_DIR_RUN:-}" ]; then unset SC_LAUNCHER_DIR; fi ;; esac
 SC_LAUNCHER_DIR="${SC_LAUNCHER_DIR:-$_sc_here}"
@@ -148,10 +150,8 @@ sys.exit(0 if t('$ver') >= t('$OC_LITELLM_MIN_VERSION') else 1)
 # Credential policy (see AUTH above): free tier rides `public`; a real OPENCODE_API_KEY in
 # the shared CMD-format env file wins when present. Same parse rules as ds_read_key (CR +
 # quote stripping — the file has Windows line endings).
-oc_read_key() {
-  grep -iE '^[[:space:]]*set[[:space:]]+OPENCODE_API_KEY=' "$ENV_FILE" 2>/dev/null \
-    | head -1 | sed -E 's/^[[:space:]]*set[[:space:]]+OPENCODE_API_KEY=//' \
-    | tr -d '\r' | sed -E 's/^"(.*)"$/\1/'
+oc_read_key() { # VAR -- sets VAR
+  sc_cmd_env_value "$1" "$ENV_FILE" OPENCODE_API_KEY
 }
 
 # Same HOME caveat as OC_USER_HOME, applied to the shared resolver: its $HOME fallbacks miss
@@ -168,13 +168,13 @@ oc_claude_bin() {
 
 # SC_UPSTREAM_KEY: a wrapping launcher whose upstream is not Zen (local_llama_sidecar.sh) sets the key itself, so the
 # env file's OPENCODE_API_KEY never reaches that upstream.
-oc_credential() {
+oc_credential() { # VAR -- sets VAR
   local k
-  [ -n "${SC_UPSTREAM_KEY:-}" ] && { printf '%s' "$SC_UPSTREAM_KEY"; return 0; }
-  k="$(oc_read_key)"
+  [ -z "${SC_UPSTREAM_KEY:-}" ] || { printf -v "$1" '%s' "$SC_UPSTREAM_KEY"; return 0; }
+  oc_read_key k
   case "$k" in
-    ""|"<redacted>"|"your-key-here") printf '%s' "public" ;;
-    *) printf '%s' "$k" ;;
+    ""|"<redacted>"|"your-key-here") printf -v "$1" '%s' "public" ;;
+    *) printf -v "$1" '%s' "$k" ;;
   esac
 }
 
@@ -241,7 +241,8 @@ oc_proxy_start() {
   [ "$SC_API_MODE" = "responses" ] && { oc_litellm_version_ok "$bin" || return 4; }
   SC_PROXY_VERSION="$(oc_litellm_version "$bin")"   # the run record names it; the registry decides what it measures
   OC_PORT="$(python3 "$OC_PROBE" freeport)"
-  mkdir -p "$(dirname "$OC_LOG")"
+  sc_dirname _oc_logdir "$OC_LOG"
+  mkdir -p "$_oc_logdir"
 
   # The config lives in the STATE DIR, not `mktemp`: the proxy is a native Windows exe that
   # cannot read a POSIX-side /tmp when this script runs under WSL, and a drive-letter path
@@ -276,7 +277,8 @@ oc_proxy_start() {
     # OC_COMPACTION_EFFORT / OC_COMPACTION_THINK_BUDGET: the client's compaction requests run at their own
     # reasoning effort and thinking budget (lib/litellm_compaction_hook.py); every other request is unchanged.
     if [ -n "${OC_COMPACTION_EFFORT:-}${OC_COMPACTION_THINK_BUDGET:-}" ]; then
-      cp "$SC_LAUNCHER_DIR/lib/litellm_compaction_hook.py" "$(dirname "$cfg")/oc_compaction_hook_$$.py"
+      sc_dirname _oc_cfgdir "$cfg"
+      cp "$SC_LAUNCHER_DIR/lib/litellm_compaction_hook.py" "$_oc_cfgdir/oc_compaction_hook_$$.py"
       printf '  callbacks: oc_compaction_hook_%s.proxy_handler_instance\n' "$$"
     fi
   } > "$cfg"
@@ -311,7 +313,7 @@ oc_proxy_start() {
 # --check: zero-argument availability probe. Prints ONE line, exits, dispatches nothing.
 if [ "${1:-}" = "--check" ]; then
   sc_check_model_override "$@"
-  _check_cred="$(oc_credential)"
+  oc_credential _check_cred
   SC_CREDENTIAL="$_check_cred"
   oc_select_row || { _check_rc=$?
     [ "$_check_rc" = 2 ] && echo "UNAVAILABLE (model '$SC_MODEL' does not resolve in the registry)" \
@@ -334,7 +336,7 @@ if [ "${1:-}" = "--check" ]; then
       *) echo "UNAVAILABLE (model '$OC_UPSTREAM_MODEL' not in zen's live catalog)"; exit 2 ;;
     esac
   fi
-  _check_cred="$(oc_credential)"
+  oc_credential _check_cred
   _check_keylabel="public-tier"; [ "$_check_cred" != "public" ] && _check_keylabel="real-key"
   _check_model="$OC_UPSTREAM_MODEL"
   _check_live="$(oc_live_probe "$_check_model" "$_check_apimode" "$_check_cred")" || {
@@ -359,7 +361,7 @@ sc_admit_launch
 
 SC_CLAUDE="$(oc_claude_bin)" || sc_die 4 "claude CLI not found (set CLAUDE_BIN)"
 
-SC_CREDENTIAL="$(oc_credential)"
+oc_credential SC_CREDENTIAL
 oc_select_row || exit $?
 sc_resolve_model
 sc_gate_availability
@@ -367,7 +369,7 @@ sc_validate_common
 
 # Credential BEFORE the gates (house order): a future gated row with no real key is a
 # configuration fault and must not read as a band refusal.
-SC_CREDENTIAL="$(oc_credential)"
+oc_credential SC_CREDENTIAL
 if [ "$SC_AUTH_TIER" = "gated" ] && [ "$SC_CREDENTIAL" = "public" ]; then
   sc_die 3 "model $SC_ALIAS ($SC_MODEL) is gated: populate OPENCODE_API_KEY in $ENV_FILE"
 fi
@@ -396,7 +398,7 @@ EXTRA_ARGS=()
 [ "$SC_PERSIST" -eq 1 ] || EXTRA_ARGS+=(--no-session-persistence)
 [ -n "$SC_RESUME" ] && EXTRA_ARGS+=(--resume "$SC_RESUME")
 [ -n "$SC_PERM_MODE" ] && EXTRA_ARGS+=(--permission-mode "$SC_PERM_MODE")
-[ -n "$SC_SCHEMA_FILE" ] && EXTRA_ARGS+=(--json-schema "$(cat "$SC_SCHEMA_FILE")")
+if [ -n "$SC_SCHEMA_FILE" ]; then sc_slurp oc_schema "$SC_SCHEMA_FILE" || oc_schema="$(cat "$SC_SCHEMA_FILE")"; EXTRA_ARGS+=(--json-schema "$oc_schema"); fi
 SC_SETTINGS_JSON="$(sc_settings_with_bench_guard "")" || exit $?
 [ -n "$SC_SETTINGS_JSON" ] && EXTRA_ARGS+=(--settings "$SC_SETTINGS_JSON")
 

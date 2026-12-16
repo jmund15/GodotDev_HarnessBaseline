@@ -3,7 +3,7 @@
 // engine's return as JSON. Every agent() call returns `reply`; `args` without `__transport` gets HOST.
 // A JS proof requires `load` (the script as a callable) and `withHost` (the host transport, given its host).
 //
-//     echo '{"script": ".claude/workflows/review_fanout.js", "args": {...}, "reply": {...}}' | node _engine_run.js
+//     echo '{"script": ".claude/workflows/dispatch.js", "args": {...}, "reply": {...}}' | node _engine_run.js
 const fs = require('fs')
 
 const HOST = { name: 'host', ids: ['fixture-model'] }

@@ -971,7 +971,8 @@ def _validate_table_fields(entry, target):
 
 def _validate_non_thinking(entry, data, target):
     """`effort.nonThinking`: the rungs at which this row does not think, each one its transport
-    forwards, with `effort.nonThinkingRef` citing the evidence. A review engine refuses those rungs."""
+    forwards, with `effort.nonThinkingRef` citing the evidence. `workflow_provider_guard` RULE 0 and
+    `sidecar_fanout.py` `check_row` refuse those rungs for a review seat (a job that returns the review-findings schema)."""
     effort = entry.get("effort") or {}
     if "nonThinking" not in effort:
         return

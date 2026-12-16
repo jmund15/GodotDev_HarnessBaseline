@@ -1987,6 +1987,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/hooks/harness_shell_write_check.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/hooks/harness_shell_write_guard.py",
       "layer": "pure",
       "sync": "auto"
@@ -3887,11 +3892,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/engine_finding_ids_test.js",
-      "layer": "coding",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tests/engine_rails_test.js",
       "layer": "coding",
       "sync": "auto"
@@ -4762,31 +4762,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/review_fanout_lossless_test.js",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/review_fanout_mandate_map_schema_test.js",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/review_fanout_read_coverage_test.js",
-      "layer": "coding",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/review_fanout_schema_parity_test.js",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/review_fanout_spill_test.js",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tests/schema_parity_blocks_test.js",
       "layer": "pure",
       "sync": "auto"
@@ -5542,6 +5517,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_fold_writes_attribution.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_foreground_wait_guard.py",
       "layer": "pure",
       "sync": "auto"
@@ -5709,6 +5689,11 @@
     {
       "path": ".claude/tests/test_harness_push_land.py",
       "layer": "coding",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_harness_shell_write_check.py",
+      "layer": "pure",
       "sync": "auto"
     },
     {
@@ -7942,11 +7927,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_workflow_provider_guard_bar.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tests/test_workflow_provider_guard_citers.py",
       "layer": "pure",
       "sync": "auto"
@@ -8263,6 +8243,11 @@
     },
     {
       "path": ".claude/tools/fold_check.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tools/fold_writes.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -8833,11 +8818,6 @@
     },
     {
       "path": ".claude/workflows/idea_fanout.js",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/workflows/review_fanout.js",
       "layer": "pure",
       "sync": "auto"
     },

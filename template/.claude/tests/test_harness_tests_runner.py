@@ -24,14 +24,13 @@ import harness_tests  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import unittest  # noqa: E402
 from _harness_repo_case import RepoCase  # noqa: E402
+import _git_fixture  # noqa: E402
 
 
 
 def make_repo():
     repo = tempfile.mkdtemp(prefix="harnesstests_")
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-    subprocess.run(["git", "config", "user.email", "t@t"], cwd=repo, check=True)
-    subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True)
+    _git_fixture.init_repo(repo)
     for d in ("hooks", "tools", "scripts", "workflows", "tests"):
         os.makedirs(os.path.join(repo, ".claude", d), exist_ok=True)
     with open(os.path.join(repo, ".claude", "settings.json"), "w", encoding="utf-8", newline="\n") as fh:
@@ -40,8 +39,7 @@ def make_repo():
 
 
 def seed_commit(repo):
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "seed"], cwd=repo, check=True)
+    _git_fixture.commit_all(repo, "seed")
 
 
 def write_proof(repo, name, exit_code):

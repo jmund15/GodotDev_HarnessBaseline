@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import _hook_call
 import _planted_table
 import _scan_fixtures as fx
 
@@ -25,9 +26,9 @@ class OvernightTests(unittest.TestCase):
     def call(self, *args, sid="one", payload=None, env=None):
         env = {**os.environ, "CLAUDE_PROJECT_DIR": str(self.root),
                "CLAUDE_CODE_SESSION_ID": sid, "CLAUDE_SESSION_ID": "", **(env or {})}
-        result = subprocess.run([sys.executable, str(HOOK), *args],
-                                input=json.dumps(payload or {}), text=True, capture_output=True,
-                                env=env, timeout=60)
+        # The hook's `main()` in this process; the `--arm` and `--status` cases below keep the interpreter in.
+        code, out, err, _ = _hook_call.call(HOOK, payload or {}, env=env, argv=args)
+        result = subprocess.CompletedProcess([str(HOOK), *args], code, out, err)
         self.assertNotIn("Traceback", result.stderr)
         return result
 

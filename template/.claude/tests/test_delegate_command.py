@@ -27,7 +27,6 @@ REQUIRED = {
     "native hand-off": r"[Aa] job placed on the session's own plan runs as a native `Workflow` agent through `dispatch\.js`",
     "printed call is issued": r"issue the printed `Workflow` call",
     "sidecar-only fields keep a job a sidecar": r"`workdir` naming a checkout other than the repo root\) keeps? a job a sidecar",
-    "native engine owner": r"`review_fanout\.js` is the one engine the fan-out lacks",
     "fan-out owner": r"`sidecar_fanout\.py` runs the file[^\n]+picks each job's paying plan",
     "specialized command refusal": r"own coverage contract[\s\S]+design grounding, plan drafting or plan review",
     "jobs defer to the orchestration owner": r"Jobs follow `orchestration` §0; a review lens is one mandate",
@@ -35,7 +34,6 @@ REQUIRED = {
     "manifest finalization": r"--manifest-seed[\s\S]+--manifest-out[\s\S]+--session",
     "outcomes recorded before manifest": r"--rate[\s\S]+manifest",
     "exact label count": r"seed count is the required result count",
-    "review mapping carries kind": r"review_fanout\.js[^\n]+agents:[^\n]+kind",
     "review manifest label matches workflow": r"review:<key>",
 }
 

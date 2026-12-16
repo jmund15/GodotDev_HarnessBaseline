@@ -149,5 +149,138 @@ class CheckoutRootTests(unittest.TestCase):
         self.assertEqual(out, "")
 
 
+class LayoutMemoTests(unittest.TestCase):
+    """`layout` asks git once per folder while the repository holding the folder stays as it was, and asks again the
+    moment it does not: a process that plants a repository, moves a worktree or changes directory reads no stale answer."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.base = Path(self.temp.name).resolve()
+        self.addCleanup(self.temp.cleanup)
+
+    def repo(self, name):
+        path = self.base / name
+        path.mkdir()
+        git(path, "init", "-q")
+        git(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+        return path
+
+    def asked(self, fn):
+        """(fn's result, how many git processes it started)."""
+        import _git_run
+        from unittest import mock
+        with mock.patch.object(_git_run, "run", wraps=_git_run.run) as spy:
+            return fn(), spy.call_count
+
+    def test_a_repeated_ask_for_one_folder_starts_git_once(self):
+        import _checkout_root
+        main = self.repo("main")
+        linked = self.base / "linked"
+        git(main, "worktree", "add", "-q", str(linked), "-b", "side")
+        got, starts = self.asked(lambda: [_checkout_root.layout(f) for f in (main, main, linked, main, linked)])
+        self.assertEqual(starts, 2)
+        self.assertEqual(got[0], got[1])
+        self.assertEqual(got[0], got[3])
+        self.assertNotEqual(got[0].git_dir, got[2].git_dir)
+        self.assertEqual(got[0].git_dir, got[0].common_dir)
+
+    def test_a_subfolder_keeps_its_own_prefix(self):
+        import _checkout_root
+        main = self.repo("main")
+        (main / "sub").mkdir()
+        top, below = _checkout_root.layout(main), _checkout_root.layout(main / "sub")
+        self.assertEqual((top.prefix, below.prefix), ("", "sub/"))
+        self.assertEqual(_checkout_root.layout(main / "sub").prefix, "sub/")
+
+    def test_a_folder_in_no_repository_is_asked_once_and_found_once_a_repository_is_planted(self):
+        import _checkout_root
+        plain = self.base / "plain"
+        plain.mkdir()
+        got, starts = self.asked(lambda: [_checkout_root.layout(plain) for _ in range(3)])
+        self.assertEqual((got, starts), ([None, None, None], 1))
+        git(plain, "init", "-q")
+        self.assertTrue(_checkout_root.layout(plain).git_dir.replace("\\", "/").endswith("plain/.git"))
+
+    def test_a_repository_planted_above_a_remembered_non_repository_is_found(self):
+        import _checkout_root
+        deep = self.base / "a" / "b"
+        deep.mkdir(parents=True)
+        self.assertIsNone(_checkout_root.layout(deep))
+        git(self.base, "init", "-q")
+        self.assertEqual(Path(_checkout_root.layout(deep).git_dir), self.base / ".git")
+        self.assertEqual(_checkout_root.layout(deep).prefix, "a/b/")
+
+    def test_a_bare_repository_is_asked_every_time(self):
+        import _checkout_root
+        bare = self.base / "bare.git"
+        bare.mkdir()
+        git(bare, "init", "-q", "--bare")
+        got, starts = self.asked(lambda: [_checkout_root.layout(bare) for _ in range(2)])
+        self.assertEqual(starts, 2)
+        self.assertIsNotNone(got[0])
+
+    def test_a_removed_worktree_replaced_by_a_plain_folder_is_no_repository(self):
+        import _checkout_root
+        main = self.repo("main")
+        linked = self.base / "linked"
+        git(main, "worktree", "add", "-q", str(linked), "-b", "side")
+        self.assertNotEqual(_checkout_root.layout(linked).git_dir, _checkout_root.layout(linked).common_dir)
+        git(main, "worktree", "remove", "--force", str(linked))
+        linked.mkdir()
+        self.assertIsNone(_checkout_root.layout(linked))
+
+    def test_a_git_dir_moved_out_of_the_folder_is_read_again(self):
+        import _checkout_root
+        main = self.repo("main")
+        before = _checkout_root.layout(main)
+        self.assertEqual(before.git_dir, before.common_dir)
+        moved = self.base / "elsewhere.git"
+        git(main, "init", "-q", "--separate-git-dir", str(moved))
+        after = _checkout_root.layout(main)
+        self.assertEqual(Path(after.git_dir), moved)
+
+    def test_a_nested_repository_the_parent_then_stages_reports_its_superproject(self):
+        import _checkout_root
+        outer = self.repo("outer")
+        inner = self.repo("outer/inner")
+        self.assertEqual(_checkout_root.layout(inner).superproject, "")
+        git(outer, "add", "inner")
+        self.assertEqual(Path(_checkout_root.layout(inner).superproject), outer)
+
+    def test_a_relative_start_follows_the_working_directory(self):
+        import os
+        import _checkout_root
+        one, two = self.repo("one"), self.repo("two")
+        here = os.getcwd()
+        try:
+            os.chdir(one)
+            first = _checkout_root.layout(".")
+            os.chdir(two)
+            second = _checkout_root.layout(".")
+        finally:
+            os.chdir(here)
+        self.assertEqual((Path(first.git_dir), Path(second.git_dir)), (one / ".git", two / ".git"))
+
+    def test_a_git_dir_set_in_the_environment_is_never_answered_from_the_folder(self):
+        import os
+        from unittest import mock
+        import _checkout_root
+        one, two = self.repo("one"), self.repo("two")
+        self.assertEqual(Path(_checkout_root.layout(one).git_dir), one / ".git")
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(two / ".git")}):
+            self.assertEqual(Path(_checkout_root.layout(one).git_dir), two / ".git")
+        self.assertEqual(Path(_checkout_root.layout(one).git_dir), one / ".git")
+
+    def test_a_folder_removed_after_it_was_asked_raises_as_git_does(self):
+        import shutil
+        import _checkout_root
+        main = self.repo("main")
+        (main / "sub").mkdir()
+        self.assertIsNotNone(_checkout_root.layout(main / "sub"))
+        shutil.rmtree(main / "sub")
+        with self.assertRaises(OSError):
+            _checkout_root.layout(main / "sub")
+
+
 if __name__ == "__main__":
     unittest.main()

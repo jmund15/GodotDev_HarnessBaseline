@@ -1,5 +1,6 @@
-"""Proof cases for workflow_provider_guard RULE 0 against the LIVE registry: a review_fanout pin at a
-rung its row lists in `effort.nonThinking` is denied on the review engine and nowhere else
+"""Proof cases for workflow_provider_guard RULE 0 against the LIVE registry: a job that returns the review-findings
+schema, pinned at a rung its row lists in `effort.nonThinking`, is denied, and a job that does not (a `reviewer`-kind
+arithmetic job, an author) is not
 (harness_tooling: every guard has a re-runnable proof; the negative cases are the point).
 
 This suite reads the live registry and ladder on purpose: it proves the shipped registry carries a
@@ -78,23 +79,45 @@ def run_hook(payload, transport=HOST):
     return json.loads(out.stdout).get("hookSpecificOutput", {}) if out.stdout.strip() else {}
 
 
-def wf(script, agents):
-    agents = [dict({"kind": "reviewer"}, **a) for a in agents]
-    return {"tool_name": "Workflow", "session_id": "effort-proof", "tool_input": {"scriptPath": script, "args": {"agents": agents}}}
+def wf(script, jobs, kind="reviewer"):
+    """A dispatch.js call whose jobs are `kind` jobs; each row is (label, model, effort[, tier])-shaped dict."""
+    jobs = [dict({"kind": kind}, **{("label" if k == "key" else k): v for k, v in j.items()}) for j in jobs]
+    return {"tool_name": "Workflow", "session_id": "effort-proof", "tool_input": {"scriptPath": script, "args": {"jobs": jobs}}}
 
 
-def test_non_thinking_rung_on_review_fanout_is_denied_and_names_the_key():
-    h = run_hook(wf(".claude/workflows/review_fanout.js", [{"key": "sa-testability", "model": PIN, "effort": COLD},
-                                                           {"key": "sa-design", "model": OTHER, "effort": COLD}]))
+DISPATCH = ".claude/workflows/dispatch.js"
+REVIEW_SCHEMA_FILE = os.path.join(CLAUDE, "schemas", "review_findings.json").replace("\\", "/")
+with open(REVIEW_SCHEMA_FILE, encoding="utf-8") as _fh:
+    REVIEW_SCHEMA = json.load(_fh)
+
+
+def test_non_thinking_rung_on_a_review_seat_is_denied_and_names_the_label():
+    h = run_hook(wf(DISPATCH, [{"key": "sa-testability", "model": PIN, "effort": COLD, "schemaFile": REVIEW_SCHEMA_FILE},
+                               {"key": "sa-design", "model": OTHER, "effort": COLD, "schemaFile": REVIEW_SCHEMA_FILE}]))
     assert h.get("permissionDecision") == "deny", h
     reason = h["permissionDecisionReason"]
     assert "sa-testability" in reason and "sa-design" not in reason, reason
     assert "effort.nonThinking" in reason, reason
 
 
-def test_thinking_rung_and_other_rows_on_review_fanout_pass():
-    h = run_hook(wf(".claude/workflows/review_fanout.js", [{"key": "a", "model": PIN, "effort": WARM, "tier": TIER},
-                                                           {"key": "b", "model": OTHER, "effort": COLD, "tier": OTHER_TIER}]))
+def test_a_seat_returning_the_review_schema_inline_is_a_review_seat():
+    h = run_hook(wf(DISPATCH, [{"key": "inline", "model": PIN, "effort": COLD, "schema": REVIEW_SCHEMA}]))
+    assert h.get("permissionDecision") == "deny", h
+    assert "inline" in h["permissionDecisionReason"], h
+
+
+def test_a_reviewer_kind_job_returning_no_review_schema_may_run_at_a_non_thinking_rung():
+    """`pr_pipeline`'s `conflicts` job is `reviewer`-kind lineage arithmetic: the kind is a tool profile."""
+    h = run_hook(wf(DISPATCH, [{"key": "conflicts", "model": PIN, "effort": COLD, "tier": TIER},
+                               {"key": "other-schema", "model": PIN, "effort": COLD, "tier": TIER,
+                                "schema": {"type": "object"}, "schemaFile": "/elsewhere/other_schema.json"}]))
+    assert h.get("permissionDecision") != "deny", h
+
+
+def test_thinking_rung_and_other_rows_on_a_review_seat_pass():
+    h = run_hook(wf(DISPATCH, [{"key": "a", "model": PIN, "effort": WARM, "tier": TIER, "schemaFile": REVIEW_SCHEMA_FILE},
+                               {"key": "b", "model": OTHER, "effort": COLD, "tier": OTHER_TIER,
+                                "schemaFile": REVIEW_SCHEMA_FILE}]))
     assert h.get("permissionDecision") != "deny", h
 
 
@@ -104,7 +127,7 @@ def test_the_fixture_actually_controls_the_seat():
     Every other case here pins the host transport, which on a host session is indistinguishable from
     pinning nothing. Running one identical payload on a provider seat must deny on VOCABULARY -- if
     this passes, the fixture is inert and the suite silently re-inherits the host."""
-    payload = wf(".claude/workflows/review_fanout.js", [{"key": "a", "model": PIN, "effort": WARM, "tier": TIER}])
+    payload = wf(DISPATCH, [{"key": "a", "model": PIN, "effort": WARM, "tier": TIER}])
     assert run_hook(payload, HOST).get("permissionDecision") != "deny"
     provider = next(t for t in model_registry.transports(_DATA) if model_registry.route_of(t, _DATA) != HOST)
     h = run_hook(payload, provider)
@@ -112,17 +135,24 @@ def test_the_fixture_actually_controls_the_seat():
     assert PIN in h["permissionDecisionReason"]
 
 
-def test_non_thinking_rung_on_dispatch_engine_is_not_denied_by_this_rule():
-    # dispatch.js runs execution jobs, where the ladder allows the non-thinking rung.
-    h = run_hook({"tool_name": "Workflow", "session_id": "effort-proof",
-                  "tool_input": {"scriptPath": ".claude/workflows/dispatch.js", "args": {"jobs": [{"label": "exec", "kind": "author", "model": PIN, "effort": COLD, "tier": TIER}]}}})
+def test_non_thinking_rung_on_an_author_job_is_not_denied_by_this_rule():
+    # An execution job: the ladder allows the non-thinking rung.
+    h = run_hook(wf(DISPATCH, [{"key": "exec", "model": PIN, "effort": COLD, "tier": TIER}], kind="author"))
     assert h.get("permissionDecision") != "deny", h
 
 
 def test_args_as_json_string_are_parsed():
-    p = wf(".claude/workflows/review_fanout.js", [])
-    p["tool_input"]["args"] = json.dumps({"agents": [{"key": "s", "kind": "reviewer", "model": PIN, "effort": COLD}]})
+    p = wf(DISPATCH, [])
+    p["tool_input"]["args"] = json.dumps({"jobs": [{"label": "s", "kind": "reviewer", "model": PIN, "effort": COLD,
+                                                      "schemaFile": REVIEW_SCHEMA_FILE}]})
     assert run_hook(p).get("permissionDecision") == "deny"
+
+
+def test_the_retired_review_engine_is_refused_naming_its_stand_in():
+    h = run_hook(wf(".claude/workflows/review_fanout.js", [{"key": "a", "model": PIN, "effort": WARM, "tier": TIER}]))
+    assert h.get("permissionDecision") == "deny", h
+    reason = h["permissionDecisionReason"]
+    assert "review_fanout" in reason and "lens_briefs.py prepare" in reason, reason
 
 
 def test_model_specific_effort_is_checked_before_dispatch():

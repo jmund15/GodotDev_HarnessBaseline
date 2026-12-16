@@ -11,16 +11,23 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import _hook_call  # noqa: E402
 HOOK = os.path.join(HERE, "..", "hooks", "cloud_test_enforcer.py")
 
 
-def run(command, cloud=True, tool="Bash", flag=None):
+def run(command, cloud=True, tool="Bash", flag=None, spawned=False):
+    """The hook on one payload, from its `main()` in this process (`_hook_call.call`); `spawned` starts it as the client
+    does, for the one case whose subject is the process."""
     payload = {"tool_name": tool, "tool_input": {"command": command}}
     env = dict(os.environ, CLAUDE_CODE_REMOTE="true" if cloud else "false")
     if flag is not None:
         env["CLAUDE_CODE_REMOTE"] = flag
-    return subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True,
-                         text=True, timeout=30, env=env)
+    if spawned:
+        return subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True,
+                              text=True, timeout=30, env=env)
+    code, out, err, _ = _hook_call.call(HOOK, payload, env=env)
+    return subprocess.CompletedProcess([HOOK], code, out, err)
 
 
 def rewritten(result):
@@ -95,6 +102,9 @@ def main():
          lambda r: rewritten(r).startswith("xvfb-run --auto-servernum dotnet test")),
         ("cloud flag 0 does not count as cloud", run("dotnet test", flag="0"),
          lambda r: r.returncode == 0 and r.stdout.strip() == "{}"),
+        ("spawned as its own interpreter, the hook imports and rewrites a cloud bare test",
+         run("dotnet test --filter Tests.Logic", spawned=True),
+         lambda r: rewritten(r).startswith("xvfb-run --auto-servernum dotnet test")),
     )
     for label, result, predicate in cases:
         ok = predicate(result) and "Traceback (most recent call last)" not in result.stderr

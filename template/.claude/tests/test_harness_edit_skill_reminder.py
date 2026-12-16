@@ -79,9 +79,17 @@ WT_LOADED2 = "hesr0004"
 ALLOW, DENY, NUDGE = "allow", "deny", "nudge"
 
 
-def run(hook, payload, env):
-    r = subprocess.run([sys.executable, hook], input=json.dumps(payload),
-                       capture_output=True, text=True, timeout=60, env=env)
+def _spawn(hook, payload, env, spawned):
+    """The hook's `main()` in this process (`_hook_call.call`); `spawned` starts it as a command."""
+    if spawned:
+        return subprocess.run([sys.executable, hook], input=json.dumps(payload),
+                              capture_output=True, text=True, timeout=60, env=env)
+    code, out, err, _ = _hook_call.call(hook, payload, env=env)
+    return subprocess.CompletedProcess([hook], code, out, err)
+
+
+def run(hook, payload, env, spawned=False):
+    r = _spawn(hook, payload, env, spawned)
     assert r.returncode == 0, r.stderr
     assert "Traceback" not in r.stderr, r.stderr
     out = (r.stdout or "").strip()
@@ -113,8 +121,7 @@ def read(path, env, session, tool_input=None):
     payload = {"tool_name": "Read", "session_id": session,
                "tool_input": dict(tool_input or {}, file_path=path),
                "tool_response": {"content": "# Instruction Quality"}}
-    r = subprocess.run([sys.executable, POST_READ], input=json.dumps(payload),
-                       capture_output=True, text=True, timeout=60, env=env)
+    r = _spawn(POST_READ, payload, env, False)
     assert r.returncode == 0, r.stderr
     assert "Traceback" not in r.stderr, r.stderr
     return r.stdout or ""
@@ -125,10 +132,7 @@ def mark_skill_loaded(state_dir, session, agent="", env=None):
     payload = {"tool_name": "Skill", "session_id": session, "tool_input": {"skill": "instruction_quality"}}
     if agent:
         payload["agent_id"] = agent
-    r = subprocess.run([sys.executable, MARKER],
-                       input=json.dumps(payload),
-                       capture_output=True, text=True, timeout=60,
-                       env=dict(env or os.environ, HARNESS_HOOK_STATE_DIR=state_dir, PYTHONIOENCODING="utf-8"))
+    r = _spawn(MARKER, payload, dict(env or os.environ, HARNESS_HOOK_STATE_DIR=state_dir, PYTHONIOENCODING="utf-8"), False)
     assert r.returncode == 0, r.stderr
 
 
@@ -142,6 +146,8 @@ def main():
                   got == DENY and "skills/instruction_quality/SKILL.md" in reason
                   and 'Skill(skill="instruction_quality")' in reason
                   and "reference/principles.md" not in reason.split("\n\n--- ", 1)[0]))
+    spawned_got, _ = run(HOOK, {"tool_name": "Edit", "session_id": SID, "tool_input": {"file_path": HARNESS}}, env, spawned=True)
+    cases.append(("the hook run as a command denies the same edit", spawned_got == DENY))
     got, reason = edit(HOOKPY, env)
     cases.append(("a hook .py edit with the skill absent is allowed (harness code is not agent-facing text)",
                   got == ALLOW))

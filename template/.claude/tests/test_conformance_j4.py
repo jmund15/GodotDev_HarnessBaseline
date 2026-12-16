@@ -4,7 +4,6 @@ import atexit
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -26,11 +25,6 @@ atexit.register(lambda: (os.chdir(_HERE), shutil.rmtree(_CWD, ignore_errors=True
 
 
 class ReviewPreparation(unittest.TestCase):
-    def test_native_fold_preparation(self):
-        proof = Path(__file__).with_name('review_fanout_spill_test.js')
-        result = subprocess.run(['node', str(proof)], capture_output=True, text=True, encoding='utf-8')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
     def test_unicode_reading_uses_decoded_characters(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

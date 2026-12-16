@@ -1,7 +1,7 @@
 """PreToolUse, Stop and SubagentStop: deliver a parent's amendment to the running job it amends.
 
-A parent corrects a running author job by writing `<brief>.amend.md` (`orchestration` reference `integration.md`).
-Each engine ends an author job's prompt with the line `amend_path_in` parses, naming that file; the line is the
+A parent corrects a running job by writing `<brief>.amend.md` (`orchestration` reference `integration.md`).
+Each engine ends every job's prompt with the line `amend_path_in` parses, naming that file; the line is the
 job's key wherever a Claude transcript holds the prompt. A sidecar child is a `claude` process, so payload
 `transcript_path` is its own transcript. A seat with no Claude transcript (agy through `hooks/agy_hook_bridge.py`)
 is keyed by the brief its launcher exports as CLAUDE_CODE_SIDECAR_PROMPT_FILE, the same `<brief>.amend.md` the line

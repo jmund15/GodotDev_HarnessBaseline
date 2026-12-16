@@ -18,6 +18,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _hook_call  # noqa: E402
+
 sys.stdout.reconfigure(encoding="utf-8")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -177,8 +180,12 @@ def build_fired_only_tree(base):
 def run(base, *args):
     out_json = os.path.join(base, "out-%d.json" % run.counter)
     run.counter += 1
-    cmd = [sys.executable, SCANNER, "--root", base, "--json", out_json] + list(args)
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    argv = ["--root", base, "--json", out_json] + list(args)
+    if run.spawned:
+        proc = subprocess.run([sys.executable, SCANNER, *argv], capture_output=True, text=True)
+    else:  # the tool's `main()` in this process
+        code, out, err, _ = _hook_call.call(SCANNER, "", argv=argv, script=True)
+        proc = subprocess.CompletedProcess([SCANNER, *argv], code, out, err)
     if proc.returncode not in (0, 1, 2):
         print(proc.stdout)
         print(proc.stderr)
@@ -192,6 +199,7 @@ def run(base, *args):
 
 
 run.counter = 0
+run.spawned = False
 
 
 def names(rows):
@@ -447,9 +455,13 @@ def retired_cases(base):
         check("the %s row names the stand-in kinds" % name,
               bool(rows) and "review-by" in rows[0]["problem"] and "basis" in rows[0]["problem"],
               str(rows))
-    for flag in RETIRED_FLAGS:
+    for index, flag in enumerate(RETIRED_FLAGS):
         command = [sys.executable, SCANNER, "--root", base, flag, "x"]
-        proc = subprocess.run(command, capture_output=True, text=True)
+        if index == 0:  # the first runs as its own interpreter: the spawned case; the rest decide in process
+            proc = subprocess.run(command, capture_output=True, text=True)
+        else:
+            code, out, err, _ = _hook_call.call(SCANNER, "", argv=command[2:], script=True)
+            proc = subprocess.CompletedProcess(command, code, out, err)
         check("retired flag %s exits 2 and names its stand-in" % flag,
               proc.returncode == 2 and flag in proc.stdout and "review-by" in proc.stdout,
               "exit %d %s %s" % (proc.returncode, proc.stdout, proc.stderr))
@@ -457,6 +469,7 @@ def retired_cases(base):
 
 def driver_note_cases():
     print("case 13 — driver notes are listed from the registry")
+    run.spawned = True  # the cases rewrite one registry file between runs; each run reads it in a fresh interpreter
     import copy
     with open(os.path.join(ROOT, "reference", "external_models.json"), encoding="utf-8") as handle:
         registry = json.load(handle)

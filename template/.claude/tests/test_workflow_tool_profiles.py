@@ -178,11 +178,11 @@ check("a reviewer declaring only reads passes", None,
       guard.declared_operations_refusal(workflow([dict(REVIEW_JOB, runs=["git log -S x"], writes=[])])))
 check("a job declaring nothing is not refused: the preflight names it unchecked", None,
       guard.declared_operations_refusal(workflow([REVIEW_JOB])))
-check("a review_fanout seat declaring a write is refused too", True, "kind author" in (
+check("a dispatch.js reviewer declaring a write, with the args as a JSON string, is refused too", True, "kind author" in (
     guard.declared_operations_refusal({"tool_name": "Workflow", "tool_input": {
-        "scriptPath": ".claude/workflows/review_fanout.js",
-        "args": json.dumps({"agents": [{"key": "a1", "model": "sonnet", "effort": "low", "kind": "reviewer",
-                                        "writes": ["out.md"]}]})}}) or ""))
+        "scriptPath": ".claude/workflows/dispatch.js",
+        "args": json.dumps({"jobs": [{"label": "a1", "model": "sonnet", "effort": "low", "kind": "reviewer",
+                                      "writes": ["out.md"]}]})}}) or ""))
 check("a string `runs` is refused naming the list shape", True, "must be a list" in (
     guard.declared_operations_refusal(workflow([dict(REVIEW_JOB, runs="git log")])) or ""))
 

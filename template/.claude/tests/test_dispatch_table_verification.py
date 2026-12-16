@@ -114,7 +114,7 @@ test_dispatch_table.PROJECT = _planted_project()
 os.chdir(test_dispatch_table.PROJECT)  # the tools a hook imports resolve their repository from the process cwd
 
 
-def plant(verification=None, *, quote='a real quote', applied='VERIFIED', name='explore_fanout', extra=None):
+def plant(verification=None, *, quote='a real quote', applied='VERIFIED', name='explore_fanout', extra=None, mode=None):
     e = Env()
     evidence = Path(e.root) / 'source.txt'
     evidence.write_text('a real quote\n', encoding='utf-8')
@@ -129,7 +129,7 @@ def plant(verification=None, *, quote='a real quote', applied='VERIFIED', name='
         value['verification'] = verification
         checked = verify_claims.check_claims([dict(row, id='seat#0')])
         report = Path(e.root) / 'in-run.json'
-        report.write_text(json.dumps(checked), encoding='utf-8')
+        report.write_text(json.dumps(dict(checked, mode=mode) if mode else checked), encoding='utf-8')
         verification['report'] = str(report)
     if extra:
         value.update(extra)
@@ -429,7 +429,7 @@ def test_exempt_engine_with_claims_is_not_exempt_from_audit():
 
 
 def test_review_uses_finding_ids_and_host_count():
-    e, row, _ = plant(block(key='F1'), name='review_fanout')
+    e, row, _ = plant(block(key='F1'), name='dispatch', mode='review')
     host = Path(e.session) / 'workflows/audit-run.json'
     record = json.loads(host.read_text())
     row.update(id='F1')
@@ -443,7 +443,7 @@ def test_review_uses_finding_ids_and_host_count():
 def test_review_merging_findings_is_not_a_missing_source():
     """`counts.total` counts consolidated views, fewer than the sources when findings merge;
     `counts.raw` is the host's source count, which the recovered sources must match."""
-    e, row, _ = plant(block(key='F1'), name='review_fanout')
+    e, row, _ = plant(block(key='F1'), name='dispatch', mode='review')
     host = Path(e.session) / 'workflows/audit-run.json'
     record = json.loads(host.read_text())
     row.update(id='F1')
@@ -459,11 +459,12 @@ def plant_review_run(name, run_id, *, args, result, report):
     e.plant_run(run_id, 'completed', [])
     if report is not None:
         report_path = Path(e.root) / 'in-run.json'
-        report_path.write_text(json.dumps(report), encoding='utf-8')
+        report_path.write_text(json.dumps(dict(report, mode='review') if name == 'dispatch' else report), encoding='utf-8')
         result = dict(result, verification=dict(result['verification'], report=str(report_path)))
     host = Path(e.session) / 'workflows' / (run_id + '.json')
     record = json.loads(host.read_text())
-    # The host names a run by the engine's meta.name, which hyphenates the script's basename.
+    # The host names a run by the engine's meta.name, which hyphenates the script's basename. A review run is a
+    # dispatch.js run whose close check records `mode: review`.
     record.update(workflowName=name.replace('_', '-'), result=result)
     host.write_text(json.dumps(record), encoding='utf-8')
     payload = workflow_payload(dict(scriptPath=f'.claude/workflows/{name}.js', args=args), run_id)
@@ -475,7 +476,7 @@ def plant_review_run(name, run_id, *, args, result, report):
 def test_foldless_review_reads_the_source_its_close_check_read():
     fixture = HERE / 'fixtures/stop_audit/review_foldless'
     e, run_dir = plant_review_run(
-        'review_fanout', 'wf_review-foldless', args={'spillDir': str(Path(tempfile.mkdtemp()) / 'spill')},
+        'dispatch', 'wf_review-foldless', args={'spillDir': str(Path(tempfile.mkdtemp()) / 'spill')},
         result=json.loads((fixture / 'result.json').read_text(encoding='utf-8')),
         report=json.loads((fixture / 'in_run_report.json').read_text(encoding='utf-8')))
     (run_dir / 'journal.jsonl').write_bytes((fixture / 'journal.jsonl').read_bytes())
@@ -489,7 +490,7 @@ def _rejected_review_audit(counts):
     """The live run wf_281d107b-f78 trimmed: five valid findings plus two the engine rejected, all seven in the journal."""
     fixture = HERE / 'fixtures/stop_audit/review_foldless'
     e, run_dir = plant_review_run(
-        'review_fanout', 'wf_review-rejected', args={'spillDir': str(Path(tempfile.mkdtemp()) / 'spill')},
+        'dispatch', 'wf_review-rejected', args={'spillDir': str(Path(tempfile.mkdtemp()) / 'spill')},
         result=dict(json.loads((fixture / 'result.json').read_text(encoding='utf-8')), counts=counts),
         report=json.loads((fixture / 'in_run_report.json').read_text(encoding='utf-8')))
     (run_dir / 'journal.jsonl').write_bytes((HERE / 'fixtures/evidence/review_rejected/journal.jsonl').read_bytes())
@@ -535,11 +536,11 @@ def test_worklog_checked_item_is_one_applied_item_not_a_container():
 
 
 def test_engine_that_refused_its_args_before_any_agent_is_not_audited():
-    e, run_dir = plant_review_run('review_fanout', 'wf_refused', args={},
+    e, run_dir = plant_review_run('dispatch', 'wf_refused', args={},
                                   result={'verification': {}}, report={})
     host = Path(e.session) / 'workflows/wf_refused.json'
     record = json.loads(host.read_text())
-    record['result'] = {'error': 'review-fanout: args.ledger.subject must be session:<id>'}
+    record['result'] = {'error': 'dispatch: args.ledger.subject must be session:<id>'}
     host.write_text(json.dumps(record), encoding='utf-8')
     e.run(stop_payload(), '--complete')
     assert not e.body, e.body
@@ -548,7 +549,7 @@ def test_engine_that_refused_its_args_before_any_agent_is_not_audited():
 
 def test_a_refusal_that_names_its_bad_jobs_is_not_audited():
     # dispatch.js refuses bad jobs with {error, badJobs}; a launched-only journal holds no agent result.
-    e, run_dir = plant_review_run('review_fanout', 'wf_badjobs', args={},
+    e, run_dir = plant_review_run('dispatch', 'wf_badjobs', args={},
                                   result={'verification': {}}, report={})
     host = Path(e.session) / 'workflows/wf_badjobs.json'
     record = json.loads(host.read_text())
@@ -559,17 +560,16 @@ def test_a_refusal_that_names_its_bad_jobs_is_not_audited():
     assert not e.body, e.body
 
 def test_errored_engine_with_agent_results_is_still_audited():
-    e, run_dir = plant_review_run('review_fanout', 'wf_crashed', args={},
+    # A call that declares its returns expects a verification block, so its crash is audited too.
+    e, run_dir = plant_review_run('dispatch', 'wf_crashed', args={'__returns': {'claims': 'fenced'}},
                                   result={'verification': {}}, report={})
     host = Path(e.session) / 'workflows/wf_crashed.json'
     record = json.loads(host.read_text())
     record['result'] = {'error': 'crashed after the seats returned'}
     host.write_text(json.dumps(record), encoding='utf-8')
-    (run_dir / 'journal.jsonl').write_text(
-        json.dumps(dict(type='started', agentId='a1', key='k1', label='review:seat', phase='Review')) + '\n'
-        + json.dumps(dict(type='result', agentId='a1', key='k1', result=dict(findings=[dict(
-            agent='seat', action='FIX', category='bug', description='d', rationale='r', file='x.md:1')]))) + '\n',
-        encoding='utf-8')
+    (run_dir / 'journal.jsonl').write_text(explore_journal(dict(
+        subject='x.md', polarity='exists', claim='x.md holds the line', bearing='context',
+        evidence=[dict(file='x.md', quote='a line that is not there')])), encoding='utf-8')
     e.run(stop_payload(), '--complete')
     assert e.body.get('decision') == 'block', 'claims that returned without a verification block still block'
 
@@ -832,9 +832,9 @@ NATIVE_FOLD_JOURNAL = HERE / 'fixtures/stop_audit/review_fold_native/journal.jso
 REJECTED_JOURNAL = HERE / 'fixtures/evidence/review_rejected/journal.jsonl'
 
 
-def native_fold_run(snapshot_text, live_text, *, relative=False, repo_root=False, args_file=False):
-    """The captured native review whose fold already edited its subject: seats read `snapshot_text`, disk holds `live_text`.
-    `args_file` launches it as `lens_briefs.py prepare` does: the call's args name only the file holding them."""
+def native_fold_run(snapshot_text, live_text):
+    """The captured native review whose fold already edited its subject: seats read `snapshot_text`, disk holds `live_text`,
+    and the run's args name the fold at run level, where only the retired review engine put it."""
     import fold_check
     fixture = HERE / 'fixtures/stop_audit/review_fold_native'
     root = Path(tempfile.mkdtemp(prefix='fold_native_'))
@@ -845,18 +845,10 @@ def native_fold_run(snapshot_text, live_text, *, relative=False, repo_root=False
     manifest = root / 'snapshot.json'
     manifest.write_text(json.dumps(fold_check.snapshot_blobs(root, [PLAN_REL])), encoding='utf-8')
     plan.write_text(live_text, encoding='utf-8', newline='\n')
-    subject = dict(root='.' if relative else str(root), snapshot='snapshot.json' if relative else str(manifest),
-                   files=[PLAN_REL])
-    args = {'spillDir': str(root / 'spill'),
-            'fold': dict(subjects=[subject], **({'repoRoot': str(root)} if repo_root else {}))}
-    if args_file:
-        named = Path('.claude/scratch') / root.name / 'args.json'
-        target = Path(test_dispatch_table.PROJECT) / named
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(args), encoding='utf-8')
-        args = {'argsFile': named.as_posix()}
+    subject = dict(root=str(root), snapshot=str(manifest), files=[PLAN_REL])
+    args = {'spillDir': str(root / 'spill'), 'fold': dict(subjects=[subject])}
     e, run_dir = plant_review_run(
-        'review_fanout', 'wf_fold-native', args=args,
+        'dispatch', 'wf_fold-native', args=args,
         result=json.loads((fixture / 'result.json').read_text(encoding='utf-8')),
         report=json.loads((fixture / 'in_run_report.json').read_text(encoding='utf-8')))
     (run_dir / 'journal.jsonl').write_bytes((fixture / 'journal.jsonl').read_bytes())
@@ -869,57 +861,12 @@ def stop_in(root):
     return dict(stop_payload(), cwd=str(root))
 
 
-def test_native_fold_audit_replays_the_snapshot_bytes():
+def test_a_run_level_args_fold_is_not_read_by_the_audit():
+    """Only the retired review engine set `args.fold`; the audit replays a snapshot from a sidecar's fold jobs, so a
+    quote the live file no longer holds stays unverified however the run's args name a fold."""
     if not NATIVE_FOLD_JOURNAL.exists():
         return
     e, run_dir, root = native_fold_run('before the fold: ' + QUOTE + '\n', 'after the fold: rewritten\n')
-    e.run(stop_in(root), '--complete')
-    audit = json.loads((run_dir / 'verification_audit.json').read_text())
-    assert audit['verdicts']['F1']['verdict'] == 'VERIFIED', audit['verdicts']['F1']
-    assert not e.body and audit['outcome'] == 'match', (audit['mismatches'], audit['errors'])
-
-
-def test_native_fold_audit_resolves_relative_subject_against_the_payload_cwd():
-    if not NATIVE_FOLD_JOURNAL.exists():
-        return
-    e, run_dir, root = native_fold_run('before the fold: ' + QUOTE + '\n', 'after the fold: rewritten\n', relative=True)
-    e.run(stop_in(root), '--complete')
-    audit = json.loads((run_dir / 'verification_audit.json').read_text())
-    assert audit['verdicts']['F1']['verdict'] == 'VERIFIED', (audit['verdicts']['F1'], audit['errors'])
-
-
-def test_native_fold_audit_resolves_relative_subject_against_the_fold_repo_root():
-    """The session's shell may sit in a subdirectory when Stop fires; args.fold.repoRoot, recorded at dispatch,
-    is the root a relative subject was written against."""
-    if not NATIVE_FOLD_JOURNAL.exists():
-        return
-    e, run_dir, root = native_fold_run('before the fold: ' + QUOTE + '\n', 'after the fold: rewritten\n',
-                                       relative=True, repo_root=True)
-    elsewhere = root / 'sub' / 'dir'
-    elsewhere.mkdir(parents=True)
-    e.run(stop_in(elsewhere), '--complete')
-    audit = json.loads((run_dir / 'verification_audit.json').read_text())
-    assert audit['verdicts']['F1']['verdict'] == 'VERIFIED', (audit['verdicts']['F1'], audit['errors'])
-
-
-def test_native_fold_audit_reads_the_root_from_the_args_file_the_call_names():
-    """`lens_briefs.py prepare` launches a review as `args: {argsFile}`; the root, spill folder and fold live in that
-    file, so a Stop fired from a subdirectory must still resolve relative evidence against them."""
-    if not NATIVE_FOLD_JOURNAL.exists():
-        return
-    e, run_dir, root = native_fold_run('before the fold: ' + QUOTE + '\n', 'after the fold: rewritten\n',
-                                       relative=True, repo_root=True, args_file=True)
-    elsewhere = root / 'sub' / 'dir'
-    elsewhere.mkdir(parents=True)
-    e.run(stop_in(elsewhere), '--complete')
-    audit = json.loads((run_dir / 'verification_audit.json').read_text())
-    assert audit['verdicts']['F1']['verdict'] == 'VERIFIED', (audit['verdicts']['F1'], audit['errors'])
-
-
-def test_native_fold_audit_quote_absent_from_the_snapshot_stays_unverified():
-    if not NATIVE_FOLD_JOURNAL.exists():
-        return
-    e, run_dir, root = native_fold_run('before the fold: no such text\n', 'after the fold: ' + QUOTE + '\n')
     e.run(stop_in(root), '--complete')
     audit = json.loads((run_dir / 'verification_audit.json').read_text())
     assert audit['verdicts']['F1']['verdict'] == 'UNVERIFIED', audit['verdicts']['F1']
@@ -1052,7 +999,7 @@ def foldless_close_run(*, edited=True):
     claims = {'claims': [dict(rows[0], verdict='VERIFIED', confidence='verified')],
               'verification': {'status': 'pass', 'counts': {'VERIFIED': 1, 'UNVERIFIED': 0, 'UNCHECKED': 0},
                                'verdicts': {'F1': 'VERIFIED'}}}
-    e, run_dir = plant_review_run('review_fanout', 'wf_close-no-fold', args={'root': str(root)},
+    e, run_dir = plant_review_run('dispatch', 'wf_close-no-fold', args={'root': str(root)},
                                   result=claims, report=report)
     (run_dir / 'review_close.json').write_text(json.dumps(claims), encoding='utf-8')
     if edited:

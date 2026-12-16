@@ -36,13 +36,13 @@ try:
 except Exception:
     ok = False
 check("free-text args on a non-review engine allow", ok)
-review_text = {"tool_name": "Workflow", "tool_input": {"scriptPath": ".claude/workflows/review_fanout.js", "args": "not json"}}
+review_text = {"tool_name": "Workflow", "tool_input": {"scriptPath": ".claude/workflows/dispatch.js", "args": "not json"}}
 try:
     citer_coverage.workflow_reason(review_text)
     ok = False
 except ValueError:
     ok = True
-check("unparseable args on a review engine stay closed", ok)
+check("unparseable args on a job engine stay closed", ok)
 check("shipped default blocks", getattr(citer_coverage, "BLOCKING", None) is True)
 
 registry = ("# Review agents\n\n## Agent Templates\n\n### citing-lens -- `model: \"opus\"`\nciters: plan\nbody\n\n"

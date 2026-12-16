@@ -42,7 +42,7 @@ Use `critical` for material correctness, safety or silent-failure exposure. Miss
 
 Preserve every original finding with an engine-owned source ID before sorting/grouping. A location is an anchor, never identity. Distinct defects at one line survive; duplicate contributors retain provenance. A later round's findings dedup against the earlier rounds' ledger by `orchestration` reference [`later_rounds.md`](../../skills/orchestration/reference/later_rounds.md).
 
-`review_fanout.js` (the `native` target) and the fan-out's `review.json` return immutable source records plus a derived view. Its optional merger groups source IDs; original facts and edit proposals remain authoritative. Invalid grouping falls back to originals. Report received/valid/grouped counts and missing coverage separately. Grouping is not verification or proof that every member has been fixed.
+The fan-out's `review.json` returns immutable source records plus a derived view. Its optional merger groups source IDs; original facts and edit proposals remain authoritative. Invalid grouping falls back to originals. Report received/valid/grouped counts and missing coverage separately. Grouping is not verification or proof that every member has been fixed.
 
 ### Step 1.5: Verify Findings
 
@@ -95,7 +95,7 @@ Findings from a source with no review engine (an audit report, a lens run on `di
 
 #### Fold subject
 
-Name the subject `{root, files, snapshot}` before a fold: `python3 .claude/tools/post_check.py snapshot --root <root> --files <paths> [--base <sha>] --out <manifest>` (`--base` makes a rev subject, for a worktree). A fold subject lists the existing text files findings route to; code, data and tests are the parent's. On `review_fanout.js`, the workflow guard fills `args.fold.repoRoot` from the session's working directory (a caller passes it only to override): a seat's absolute citation of `<repoRoot>/<root>/<file>` routes to that file, and a citation of any other absolute path, a worktree copy included, never routes.
+Name the subject `{root, files, snapshot}` before a fold: `python3 .claude/tools/post_check.py snapshot --root <root> --files <paths> [--base <sha>] --out <manifest>` (`--base` makes a rev subject, for a worktree). A fold subject lists the existing text files findings route to; code, data and tests are the parent's. `lens_briefs.py prepare` writes each subject's root absolute: a seat's absolute citation of `<root>/<file>` routes to that file, and a citation of any other absolute path, a worktree copy included, never routes.
 
 - ASK: obtain the real owner decision; do not infer an ambiguous answer. An ASK whose `question` names no owner-held input is a mislabeled FIX or PLAN: rule it from the option whose `wins when` holds, else its first option, and write "mislabeled ASK" in its disposition. Keep it an ASK when it is an owner finding (the class in the set ruling above), when that option narrows, defers or declines work the plan or the owner named, or when it rests on a claim about the owner's intent, authored content or directory history that no cited source states. Under `/overnight`, make defensible reversible choices and park actual blockers.
 - PLAN: ratify a resolved PLAN against the subject's constraints, checking its alternative's `wins when` first, and resolve an open PLAN first. Then follow the planning contract. Do not quietly defer an in-scope, addressable item.

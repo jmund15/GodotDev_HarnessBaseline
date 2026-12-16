@@ -78,12 +78,135 @@ def case_a_plain_tree_and_its_edits_commit_as_git_commits_them():
     assert fx.branch_sha(ours) == second
 
 
-def case_a_gitignore_is_handed_to_git_and_still_keeps_the_ignored_file_out():
+def _same_in_process(ours, real, message, force=False, process=True):
+    """`_same`, plus: the commit was written by the fixture itself (`process`) or handed to git (not `process`).
+    `force` is `git add -f --all` on both sides."""
+    handed = []
+    real_fallback = fx.commit_with_git
+    fx.commit_with_git = lambda *args, **kwargs: handed.append(args) or real_fallback(*args, **kwargs)
+    os.environ["GIT_AUTHOR_DATE"] = os.environ["GIT_COMMITTER_DATE"] = "%d +0000" % STAMP
+    try:
+        mine = fx.commit_all(ours, message, force=force)
+        theirs = real_fallback(real, message, force=force)
+    finally:
+        fx.commit_with_git = real_fallback
+        del os.environ["GIT_AUTHOR_DATE"], os.environ["GIT_COMMITTER_DATE"]
+    assert mine == theirs, "commit ids differ: %s vs real git %s\n%s\n%s" % (
+        mine, theirs, fx.git(ours, "ls-files", "-s").decode(), fx.git(real, "ls-files", "-s").decode())
+    assert fx.git(ours, "ls-files", "-s") == fx.git(real, "ls-files", "-s")
+    assert bool(handed) != process, "the commit %s the fallback" % ("took" if handed else "skipped")
+    return mine
+
+
+def case_a_simple_gitignore_is_read_in_process_and_keeps_the_ignored_files_out():
     ours, real = _both()
-    _put({".gitignore": b"skip.txt\nbuild/\n", "keep.txt": b"k\n", "skip.txt": b"s\n", "build/o": b"o\n"}, ours, real)
-    _same(ours, real, "seed")
-    assert b"skip.txt" not in fx.git(ours, "ls-files") and b"keep.txt" in fx.git(ours, "ls-files")
+    rules = (b"# comment\n\nskip.txt\nbuild/\n/rooted.txt\n*.lock\n/harness_*\n.claude/scratch/\na?c\n"
+             b"sub/only.txt\nsub/*.tmp\n")
+    _put({".gitignore": rules, "keep.txt": b"k\n", "skip.txt": b"s\n", "sub/skip.txt": b"s\n", "build/o": b"o\n",
+          "sub/build/o": b"o\n", "x/build": b"a file named like the ignored folder\n", "rooted.txt": b"r\n",
+          "sub/rooted.txt": b"r\n", "z.lock": b"l\n", "d/z.lock": b"l\n", "harness_a": b"h\n", "d/harness_a": b"h\n",
+          ".claude/scratch/x": b"x\n", "other/.claude/scratch/y": b"y\n", "abc": b"1\n", "aXc": b"2\n", "a/c": b"3\n",
+          "sub/only.txt": b"o\n", "d/sub/only.txt": b"o\n", "sub/a.tmp": b"t\n", "sub/deep/a.tmp": b"t\n"}, ours, real)
+    _same_in_process(ours, real, "seed")
+    listed = fx.git(ours, "ls-files").decode().split()
+    for kept in ("keep.txt", "x/build", "sub/rooted.txt", "d/harness_a", "other/.claude/scratch/y", "a/c", "d/sub/only.txt", "sub/deep/a.tmp"):
+        assert kept in listed, (kept, listed)
+    for left in ("skip.txt", "sub/skip.txt", "build/o", "sub/build/o", "rooted.txt", "z.lock", "d/z.lock", "harness_a",
+                 ".claude/scratch/x", "abc", "aXc", "sub/only.txt", "sub/a.tmp"):
+        assert left not in listed, (left, listed)
     _clean(ours)
+    _put({"keep.txt": b"edited\n", "skip.txt": b"edited\n", "new/n.txt": b"n\n", "n.lock": b"l\n"}, ours, real)
+    _same_in_process(ours, real, "second")
+    _clean(ours)
+
+
+def case_a_tracked_file_that_a_later_pattern_matches_stays_tracked():
+    ours, real = _both()
+    _put({"t.log": b"one\n", "keep.txt": b"k\n"}, ours, real)
+    _same_in_process(ours, real, "seed")
+    _put({".gitignore": b"*.log\n", "t.log": b"two\n", "u.log": b"new\n"}, ours, real)
+    _same_in_process(ours, real, "ignore the logs")
+    assert fx.git(ours, "ls-files").decode().split() == [".gitignore", "keep.txt", "t.log"]
+    assert fx.git(ours, "show", "HEAD:t.log") == b"two\n"
+    _clean(ours)
+
+
+def case_a_tracked_file_below_an_ignored_folder_is_handed_to_git():
+    ours, real = _both()
+    _put({"out/t": b"one\n"}, ours, real)
+    _same_in_process(ours, real, "seed")
+    _put({".gitignore": b"out/\n", "out/t": b"two\n", "out/u": b"new\n"}, ours, real)
+    _same_in_process(ours, real, "ignore the folder", process=False)
+    assert fx.git(ours, "show", "HEAD:out/t") == b"two\n"
+
+
+def case_gitignore_forms_whose_matching_git_decides_are_handed_to_git():
+    for number, rules in enumerate((b"*.log\n!keep.log\n", b"**/deep.txt\n", b"[ab].txt\n", b"skip.txt \n", b"a\\ b\n",
+                                    b"/\n", b"sub//x\n", b"\xef\xbb\xbfskip.txt\n")):
+        ours, real = _both()
+        _put({".gitignore": rules, "keep.log": b"k\n", "a.log": b"a\n", "deep.txt": b"d\n", "a.txt": b"a\n",
+              "skip.txt": b"s\n", "a b": b"ab\n", "sub/x": b"x\n"}, ours, real)
+        _same_in_process(ours, real, "seed %d" % number, process=False)
+    ours, real = _both()  # a nested one is read by git, not this module
+    _put({".gitignore": b"skip.txt\n", "sub/.gitignore": b"inner.txt\n", "sub/inner.txt": b"i\n", "skip.txt": b"s\n"},
+         ours, real)
+    _same_in_process(ours, real, "seed", process=False)
+    assert fx.git(ours, "ls-files").decode().split() == [".gitignore", "sub/.gitignore"]
+
+
+def case_the_ignore_match_follows_the_repository_case_setting():
+    for setting in ("true", "false"):
+        ours, real = _both()
+        for repo in (ours, real):
+            fx.git(repo, "config", "core.ignorecase", setting)
+        _put({".gitignore": b"Skip.TXT\nBuild/\n", "skip.txt": b"s\n", "build/o": b"o\n", "keep": b"k\n"}, ours, real)
+        _same_in_process(ours, real, "seed")
+        assert (b"skip.txt" in fx.git(ours, "ls-files")) == (setting == "false"), setting
+
+
+def case_force_adds_what_a_gitignore_names_as_add_f_all_does():
+    ours, real = _both()
+    _put({".gitignore": b"skip.txt\nbuild/\n**/odd\n", "keep.txt": b"k\n", "skip.txt": b"s\n", "build/o": b"o\n",
+          "d/odd": b"x\n"}, ours, real)
+    _same_in_process(ours, real, "seed", force=True)
+    assert set(fx.git(ours, "ls-files").decode().split()) == {".gitignore", "keep.txt", "skip.txt", "build/o", "d/odd"}
+    _clean(ours)
+    _put({"skip.txt": b"edited\n", "sub/.gitignore": b"*\n", "sub/y": b"y\n"}, ours, real)
+    _same_in_process(ours, real, "second", force=True)
+    _put({".gitattributes": b"* text=auto\n", "z": b"z\n"}, ours, real)  # attributes stay git's to apply
+    _same_in_process(ours, real, "attributes", force=True, process=False)
+
+
+def case_commit_tree_writes_the_objects_git_writes_for_hash_object_mktree_and_commit_tree():
+    ours, real = _both()
+    files = {"main_check.json": "{\"a\": 1}\n", "dir/inner.txt": "inner\n", "dir.x/z": "z\n"}
+    os.environ["GIT_AUTHOR_DATE"] = os.environ["GIT_COMMITTER_DATE"] = "%d +0000" % STAMP
+    try:
+        mine = fx.commit_tree(ours, files, "planted state")
+        env = {"GIT_AUTHOR_NAME": "fixture", "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+               "GIT_COMMITTER_NAME": "fixture", "GIT_COMMITTER_EMAIL": "fixture@example.invalid"}
+        saved = {key: os.environ.get(key) for key in env}
+        os.environ.update(env)
+        try:
+            for rel, text in files.items():
+                (real / rel).parent.mkdir(parents=True, exist_ok=True)
+                (real / rel).write_text(text, newline="\n")
+            fx.git(real, "add", "-A")
+            tree = fx.git(real, "write-tree").decode().strip()
+            theirs = fx.git(real, "commit-tree", tree, "-m", "planted state").decode().strip()
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+    finally:
+        del os.environ["GIT_AUTHOR_DATE"], os.environ["GIT_COMMITTER_DATE"]
+    assert mine == theirs, (mine, theirs)
+    fx.git(ours, "fsck", "--strict")
+    child = fx.commit_tree(ours, {"a": "a\n"}, "child", parent=mine)
+    assert fx.git(ours, "rev-parse", child + "^").decode().strip() == mine
+    assert fx.git(ours, "show", child + ":a") == b"a\n"
 
 
 def case_a_file_with_a_carriage_return_is_normalised_as_the_configured_git_does():

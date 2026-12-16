@@ -20,7 +20,9 @@
 # AI_WORKER_DIR overrides the ai-worker checkout (default ~/.config/ai-worker); UV_BIN overrides `uv`.
 
 SC_TRANSPORT="local"
-_sc_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# dirname without its process start; a backslash or doubled-slash path (a Windows caller's) keeps dirname.
+case "${BASH_SOURCE[0]}" in *'\'*|*//*) _sc_dir="$(dirname "${BASH_SOURCE[0]}")" ;; */*) _sc_dir="${BASH_SOURCE[0]%/*}" ;; *) _sc_dir=. ;; esac
+_sc_here="$(cd "${_sc_dir:-/}" && pwd)"
 case "$_sc_here" in */sidecar-snapshots) ;; *) if [ "${SC_LAUNCHER_DIR:-}" = "${SC_LAUNCHER_DIR_RUN:-}" ]; then unset SC_LAUNCHER_DIR; fi ;; esac
 SC_LAUNCHER_DIR="${SC_LAUNCHER_DIR:-$_sc_here}"
 # shellcheck source=lib/sidecar_common.sh
@@ -49,11 +51,8 @@ ll_read_flags() {
   done
 }
 
-ll_win_path() {
-  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi
-}
-
-AIW="${AI_WORKER_DIR:-$(ll_win_path "$HOME")/.config/ai-worker}"
+sc_native_m LL_HOME_W "$HOME"
+AIW="${AI_WORKER_DIR:-$LL_HOME_W/.config/ai-worker}"
 UV="${UV_BIN:-uv}"
 
 # Prints "<upstreamId> <port> <contextTokens>" for the row, else one UNAVAILABLE line and exit 2.
@@ -82,7 +81,7 @@ if [ "${1:-}" = "--check" ]; then
   fields="$(ll_row_fields)" || { echo "$fields"; exit 2; }
   read -r LL_UPSTREAM LL_PORT LL_CTX <<<"$fields"
   command -v claude >/dev/null 2>&1 || [ -n "${CLAUDE_BIN:-}" ] || { echo "UNAVAILABLE (claude CLI not found)"; exit 4; }
-  command -v litellm >/dev/null 2>&1 || [ -x "$(ll_win_path "$HOME")/.local/bin/litellm.exe" ] || [ -n "${OC_LITELLM_BIN:-}" ] || {
+  command -v litellm >/dev/null 2>&1 || [ -x "$LL_HOME_W/.local/bin/litellm.exe" ] || [ -n "${OC_LITELLM_BIN:-}" ] || {
     echo "UNAVAILABLE (litellm not found)"; exit 4; }
   exec "$UV" run --project "$AIW" python -u "$AIW/backend_hold.py" check \
     --backend "$LL_UPSTREAM" --port "$LL_PORT" --ctx "$LL_CTX"
@@ -105,7 +104,7 @@ export SC_MEMORY_CHECKED=1
 export SC_UPSTREAM_KEY="local"
 # backend_hold.py spawns the child from Windows Python, where a bare `bash` resolves to WSL's bash (System32), which
 # cannot open a C:/ path; this shell's own interpreter, by absolute path, runs the child.
-LL_BASH="$(ll_win_path "${BASH:-/usr/bin/bash}")"
+sc_native_m LL_BASH "${BASH:-/usr/bin/bash}"
 # The engine decodes on the CPU cores (r6load.md: 4.6-5.6 cores busy, 5.5 in bursts) and no lane counts that
 # load, so a proof admitted beside it times the engine's load and a bench arm's clock reads the proofs'. The
 # launch holds LL_LANES lanes while the server and the arm it serves run (`run` loans them: HARNESS_SLOT_BUDGET=1).

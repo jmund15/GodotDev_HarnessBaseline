@@ -130,20 +130,51 @@ def main():
     case("an unknown written tier raises ValueError", refused)
     case("a kind with no row and no written tier has no tier", dc.job_tier("nokind") == (None, None))
 
-    # seat_fit: a row holding the tier in `supplementary` fills a review seat only beside a qualified seat.
+    # returns_review_findings: the fact a job is a review seat (its structured return is the review schema).
+    returns = getattr(dc, "returns_review_findings", None)
+    case("hooks/_dispatch_checks.py exposes returns_review_findings", returns is not None)
+    if returns is not None:
+        with open(dc.REVIEW_SCHEMA, encoding="utf-8") as fh:
+            review_schema = json.load(fh)
+        case("a schemaFile naming the review schema is a review seat", returns(schema_file=dc.REVIEW_SCHEMA) is True)
+        case("an inline schema equal to the review schema is a review seat", returns(schema=review_schema) is True)
+        case("another schemaFile is not", returns(schema_file=os.path.join(os.path.dirname(dc.REVIEW_SCHEMA), "other.json")) is False)
+        case("another inline schema is not", returns(schema=dict(review_schema, extra=1)) is False)
+        # The relative spelling `commands/content_integrity.md` documents, from a cwd that is not the project root.
+        spelled = ".claude/schemas/review_findings.json"
+        elsewhere = tempfile.mkdtemp(prefix="dc_cwd_")
+        saved_cwd = os.getcwd()
+        try:
+            os.chdir(elsewhere)
+            for spelling in (spelled, "./" + spelled, spelled.replace("/", "\\"), "./" + spelled.replace("/", "\\"),
+                             dc.REVIEW_SCHEMA.replace("/", "\\")):
+                case("a schemaFile spelled %r is a review seat from a cwd outside the project" % spelling,
+                     returns(schema_file=spelling) is True)
+            case("a relative schemaFile of another name is not", returns(schema_file=".claude/schemas/other.json") is False)
+            copy_dir = os.path.join(elsewhere, "wt", ".claude", "schemas")
+            os.makedirs(copy_dir)
+            with open(os.path.join(copy_dir, "review_findings.json"), "w", encoding="utf-8") as fh:
+                json.dump(review_schema, fh)
+            case("a copy of the review schema in another checkout, spelled relative to the cwd, is a review seat",
+                 returns(schema_file=os.path.join("wt", spelled)) is True)
+            with open(os.path.join(copy_dir, "review_findings.json"), "w", encoding="utf-8") as fh:
+                json.dump(dict(review_schema, extra=1), fh)
+            case("a file at that path holding another schema is not", returns(schema_file=os.path.join("wt", spelled)) is False)
+        finally:
+            os.chdir(saved_cwd)
+        case("no schema at all is not", returns() is False)
+
+    # seat_verdicts: a row holding the tier in `supplementary` fills a review seat only beside a qualified seat.
     sdata = {"transports": DATA["transports"], "models": DATA["models"] + [
         {"transport": "anthropic", "id": "host-sup-1", "alias": "a-sup", "roles": ["fanout"],
          "supplementary": ["architect"]},
         {"transport": "anthropic", "id": "host-both-1", "alias": "a-both", "roles": ["architect", "executor"],
          "supplementary": ["architect"]}]}
-    seat_fit = getattr(dc, "seat_fit", None)
-    case("hooks/_dispatch_checks.py exposes seat_fit", seat_fit is not None)
-
     def seat(label, model, mandates, tier="architect", transport="anthropic"):
         return {"label": label, "model": model, "tier": tier, "mandates": list(mandates), "transport": transport}
 
     def fit(*seats, data=sdata):
-        return seat_fit(list(seats), data) if seat_fit else ["seat_fit missing"]
+        return [line for _seat, line, _rule in dc.seat_verdicts(list(seats), data)]
 
     lone = fit(seat("s1", "a-sup", ["m1"]))
     case("a lone supplementary-only seat is denied, naming the rule and for-role",

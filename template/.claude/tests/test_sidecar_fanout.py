@@ -122,8 +122,11 @@ AVOID_DATA = {
         {"transport": "anthropic", "id": "host-waste-1", "alias": "h-waste", "roles": ["executor"],
          "effort": {"evidence": "see-ladder", "avoid": ["max"], "avoidRef": "planted evidence line"}},
         {"transport": "anthropic", "id": "host-free-1", "alias": "h-free", "roles": ["executor"],
-         "effort": {"evidence": "see-ladder"}}],
+         "effort": {"evidence": "see-ladder"}},
+        {"transport": "anthropic", "id": "host-cold-1", "alias": "h-cold", "roles": ["executor"],
+         "effort": {"evidence": "see-ladder", "nonThinking": ["low"], "nonThinkingRef": "planted cold evidence"}}],
 }
+REVIEW_SCHEMA = os.path.join(HERE, "..", "schemas", "review_findings.json")
 
 
 def with_comparison(value, check):
@@ -587,6 +590,30 @@ CASES = [
          dict(PLAN_JOB, alias="h-waste", effort="max"), AVOID_DATA)[1], "-e") == "max")
              and with_comparison(None, lambda: flag(plan_on(
                  dict(PLAN_JOB, alias="h-waste", effort="xhigh"), AVOID_DATA)[1], "-e") == "xhigh")),
+
+    ("a job returning the review schema is refused at a rung its row lists in effort.nonThinking, naming the evidence",
+     lambda: with_comparison(None, lambda: refuses_on(
+         dict(PLAN_JOB, alias="h-cold", effort="low", kind="author", schemaFile=REVIEW_SCHEMA),
+         "effort.nonThinking", AVOID_DATA)
+         and refuses_on(dict(PLAN_JOB, alias="h-cold", effort="low", kind="author", schemaFile=REVIEW_SCHEMA),
+                        "planted cold evidence", AVOID_DATA))),
+
+    ("a review-guard kind with no schemaFile returns the default review schema, so the same rung is refused",
+     lambda: with_comparison(None, lambda: refuses_on(
+         dict(PLAN_JOB, alias="h-cold", effort="low", kind="reviewer"), "effort.nonThinking", AVOID_DATA))),
+
+    ("a job that returns no review schema may run at the non-thinking rung",
+     lambda: with_comparison(None, lambda: flag(plan_on(
+         dict(PLAN_JOB, alias="h-cold", effort="low", kind="author"), AVOID_DATA)[1], "-e") == "low")),
+
+    ("...and a review seat at a thinking rung of the same row, or under --compare, plans",
+     lambda: with_comparison(None, lambda: flag(plan_on(
+         dict(PLAN_JOB, alias="h-cold", effort="high", kind="reviewer"), AVOID_DATA)[1], "-e") == "high")
+             and with_comparison("1", lambda: flag(plan_on(
+                 dict(PLAN_JOB, alias="h-cold", effort="low", kind="reviewer"), AVOID_DATA)[1], "-e") == "low")),
+
+    ("the review schema the launcher defaults to is the one `_dispatch_checks` recognizes as a review seat's",
+     lambda: os.path.realpath(sf.DEFAULT_REVIEW_SCHEMA) == os.path.realpath(sf._dispatch_checks_module().REVIEW_SCHEMA)),
 
     ("a job with no effort is not refused",
      lambda: "-e" not in plan({k: v for k, v in dict(JOB, alias="luna").items() if k != "effort"})[1]),

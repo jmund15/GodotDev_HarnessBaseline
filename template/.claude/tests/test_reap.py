@@ -2,11 +2,12 @@
 """Proof for tools/reap.py — the sanctioned stop for a process this session owns.
 
 The reaper decides on observed facts only: it kills a process no other session owns (no --reason needed, --why
-only a ledger note), verifies a --reason class when one is named, and refuses a peer's process, a session host,
-shared infra anywhere in the tree, and a kill it cannot record. Whether the owner ordered the stop is the
+only a ledger note), verifies `--reason orphan` when it is named, and refuses a peer's process, a session host,
+shared infra anywhere in the tree, and a kill it cannot record. Every other class, `inspect` and `leftovers` are
+retired and refuse with their stand-in. Whether the owner ordered the stop is the
 auto-mode classifier's to judge, so no case here reads a stop verb, a keep word, a name or a transcript.
 
-The process table and the kill are planted, except where the OS read is the subject (13c, 14, 20). Those decide
+The process table and the kill are planted, except where the OS read is the subject (13c, 14). Those decide
 only on processes this proof starts, so other work on the machine changes no verdict.
 Nothing here stops a process it did not start.
 Run: python3 .claude/tests/test_reap.py
@@ -154,86 +155,6 @@ def run(argv, tbl, env=None, ledger=None, environ=None, transcript="default", se
     return rc, killed, buf.getvalue()
 
 
-LEFTOVERS_PROBE = r'''
-import io, json, sys
-from contextlib import redirect_stdout
-from pathlib import Path
-tools, projects, ledger, sid, pids = sys.argv[1:6]
-sys.path.insert(0, tools)
-import reap
-wanted = [int(p) for p in pids.split(",")]
-real = reap.process_table
-snapshot = real()
-rows = {p: snapshot[p] for p in wanted if p in snapshot}
-reap.process_table = lambda: dict(rows)
-reap.ps_text = lambda: "PID PPID WINPID\n"
-reap.PROJECTS_ROOT = Path(projects)
-reap.LEDGER = Path(ledger)
-out = io.StringIO()
-with redirect_stdout(out):
-    rc = reap.leftovers_main([], env={"CLAUDE_CODE_SESSION_ID": sid})
-after = real()
-alive = {str(p): (p in after and after[p].get("start") == rows.get(p, {}).get("start")) for p in wanted}
-results = []
-try:
-    results = [json.loads(line).get("result") for line in Path(ledger).read_text(encoding="utf-8").splitlines()]
-except (OSError, ValueError):
-    pass
-print(json.dumps({"rc": rc, "out": out.getvalue(), "alive": alive, "ledger": results}))
-'''
-
-
-def leftovers_stops_nothing():
-    """Start a dead-tagged live launcher and its seat, run `reap.py leftovers` over exactly those
-    two rows, and report whether both still run and the listing named both.
-
-    Each child waits on its stdin, so it lives exactly as long as this case holds the pipe; nothing here stops one.
-    The harness spawns them with `detach_options` so they get a hidden console."""
-    sys.path.insert(0, str(HERE.parent / "hooks"))
-    from _bounded_run import detach_options  # noqa: E402
-
-    dead, sid, launch = ("deaddead-1111-2222-3333-444444444444", "leftproof-0001",
-                         "leftproof-launch-0001")
-    td = Path(tempfile.mkdtemp(prefix="reap_leftovers_", dir=SCRATCH))
-    projects = td / "projects"
-    (projects / "C--x-{{PROJECT_NAME}}").mkdir(parents=True)
-    for name in (dead, sid):
-        (projects / "C--x-{{PROJECT_NAME}}" / (name + ".jsonl")).write_text("{}\n", encoding="utf-8")
-    script = td / "proof_sidecar.sh"
-    # Absolute path: a launcher spawned outside Git Bash (the land runner's pwsh) has no /usr/bin on PATH.
-    script.write_text("read -r _\n", encoding="utf-8", newline="\n")
-    # The test session's own tags (this proof may run under a sidecar) would make it a launcher of
-    # some other launch; only the two tags this case sets belong in these children.
-    base = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "SIDECAR", "REAP_"))}
-    quiet = {"stdin": subprocess.PIPE, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-    launcher = subprocess.Popen([reap.git_bash() or "bash", str(script)], **quiet,
-                                **detach_options({**base, "CLAUDE_CODE_SESSION_ID": dead,
-                                                  "SIDECAR_LAUNCH_ID": launch}))
-    seat = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], **quiet,
-                            **detach_options({**base, "SIDECAR_PARENT_SESSION_ID": dead,
-                                              "SIDECAR_LAUNCH_ID": launch}))
-    pids = (launcher.pid, seat.pid)
-    probe = td / "probe.py"
-    probe.write_text(LEFTOVERS_PROBE, encoding="utf-8", newline="\n")
-    try:
-        run = subprocess.run([sys.executable, str(probe), str(HERE.parent / "tools"), str(projects),
-                              str(td / "ledger.jsonl"), sid, "%d,%d" % pids],
-                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-    finally:
-        for child in (launcher, seat):
-            child.stdin.close()
-            child.wait()
-    try:
-        data = json.loads(run.stdout.strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        return False, "probe printed %r / stderr %r" % (run.stdout[-500:], run.stderr[-500:])
-    both_listed = all(str(p) in data["out"] for p in pids)
-    both_alive = all(data["alive"].values())
-    return (both_listed and both_alive and data["rc"] == 0 and "killed" not in data["ledger"]), (
-        "rc=%r listed=%r alive=%r ledger=%r\n%s" % (data["rc"], both_listed, data["alive"],
-                                                    data["ledger"], data["out"][-900:]))
-
-
 def main():
     n = fails = 0
 
@@ -262,18 +183,17 @@ def main():
         else:
             _platform_skip.skip(name, "MSYS links are `ps -W`, a Windows reader; POSIX reads /proc and links nothing")
 
-    # 1. the incident: our own duplicate daemon, twin alive -> whole tree goes, ledger written
+    # 1. the incident: our own daemon -> whole tree goes, ledger written
     with tempfile.TemporaryDirectory() as td:
         ledger = os.path.join(td, "reap_ledger.jsonl")
-        rc, killed, out = run(["101", "--reason", "duplicate", "--twin", "200", "--key", "worker.py opus-gaps",
-                               "--why", "launched twice; 200 continues"], table(), ledger=ledger)
+        rc, killed, out = run(["101", "--why", "launched twice; 200 continues"], table(), ledger=ledger)
         # The verified tree goes member by member, deepest first, never by `taskkill /T` (reused parent pids).
-        ck("own duplicate daemon with a live twin is killed with its verified tree, deepest first, 101/102/103 reported",
+        ck("own daemon is killed with its verified tree, deepest first, 101/102/103 reported",
            rc == 0 and killed == [103, 102, 101] and "[101, 102, 103]" in out, f"rc={rc} killed={killed}\n{out}")
         lines = open(ledger, encoding="utf-8").read().splitlines() if os.path.exists(ledger) else []
         rec = json.loads(lines[-1]) if lines else {}
-        ck("ledger row carries pid, reason, why, proof and the tree",
-           rec.get("pid") == 101 and rec.get("reason") == "duplicate" and "200" in json.dumps(rec.get("evidence"))
+        ck("ledger row carries pid, why, proof and the tree",
+           rec.get("pid") == 101 and rec.get("why") == "launched twice; 200 continues" and rec.get("proof")
            and rec.get("tree") == [101, 102, 103] and rec.get("session") == SID, json.dumps(rec)[:300])
 
     # 1b. a reused parent pid (v2 9091bba): the orphan's recorded parent is a newer process holding the old number,
@@ -300,7 +220,7 @@ def main():
         reap.subprocess.run = real_run
 
     # 2. a peer's process: identical command line, other session -> denied, nothing killed
-    rc, killed, out = run(["901", "--reason", "duplicate", "--twin", "200", "--key", "worker.py", "--why", "x"], table())
+    rc, killed, out = run(["901", "--why", "x"], table())
     ck("a peer session's identical daemon is denied (not ours)", rc == 2 and killed == [] and "NOT OWNED" in out, out[-300:])
 
     # 3. an orphan: parent gone, ownership proven through its dispatch record's parentSessionId
@@ -354,9 +274,7 @@ def main():
         ck("another session's process is denied even when a record on disk names ours",
            rc == 2 and killed == [], out[-300:])
 
-    # 4. ours, but the justification does not hold: twin is dead / not an orphan / no artifact
-    rc, killed, out = run(["101", "--reason", "duplicate", "--twin", "555", "--key", "worker.py", "--why", "x"], table())
-    ck("duplicate with a dead twin is denied (the work would not continue anywhere)", rc == 2 and killed == [], out[-300:])
+    # 4. ours, but the orphan justification does not hold: the parent is alive
     rc, killed, out = run(["101", "--reason", "orphan", "--why", "x"], table())
     ck("orphan claim on a process whose parent is alive is denied", rc == 2 and killed == [], out[-300:])
     # 4b. orphanhood is decided on both parents: an MSYS exec leaves the Windows parent gone while `ps -W` still
@@ -372,75 +290,6 @@ def main():
     rc, killed, out = run(["150", "--reason", "orphan", "--why", "x"], table(exec_child()), ps=ps_dead)
     ck_msys("... and one whose MSYS parent is gone too is still an orphan",
             rc == 0 and killed == [150], f"rc={rc} killed={killed}\n{out[-300:]}")
-    rc, killed, out = run(["101", "--reason", "superseded", "--artifact", "C:/nope/never.json", "--why", "x"], table())
-    ck("superseded claim without the artifact on disk is denied", rc == 2 and killed == [], out[-300:])
-    with tempfile.TemporaryDirectory() as td:
-        own = os.path.join(td, "job.record.json"); open(own, "w").write("{}")
-        other = os.path.join(td, "twin_result.json"); open(other, "w").write("{}")
-        live = row(104, 100, "bash.exe", "bash codex_proxy_sidecar.sh -m luna56 -R %s -l job" % own.replace("\\", "/"))
-        rc, killed, out = run(["104", "--reason", "superseded", "--artifact", own, "--why", "x"], table([live]))
-        ck("superseded: the target's own in-progress output is not a superseding artifact", rc == 2 and killed == [], out[-300:])
-        rc, killed, out = run(["104", "--reason", "superseded", "--artifact", other, "--why", "x"], table([live]))
-        ck("superseded: another job's finished output still qualifies", rc == 0 and killed == [104], out[-300:])
-        sibling = os.path.join(td, "job.out.json"); open(sibling, "w").write("{}")
-        rc, killed, out = run(["104", "--reason", "superseded", "--artifact", sibling, "--why", "x"], table([live]))
-        ck("superseded: a derived sibling of the target's own record is its own output", rc == 2 and killed == [], out[-300:])
-        upper = os.path.join(td, "JOB.RECORD.JSON")
-        rc, killed, out = run(["104", "--reason", "superseded", "--artifact", upper, "--why", "x"], table([live]))
-        ck("superseded: a case-only variant of the target's own output refuses", rc == 2 and killed == [], out[-300:])
-        parent = row(105, 100, "bash.exe", "bash sidecar_fanout.py jobs.json")
-        child = row(106, 105, "bash.exe", "bash codex_proxy_sidecar.sh -R %s -l job" % own.replace("\\", "/"))
-        rc, killed, out = run(["105", "--reason", "superseded", "--artifact", own, "--why", "x"], table([parent, child]))
-        ck("superseded: an artifact named only in a descendant's command line refuses", rc == 2 and killed == [], out[-300:])
-        script = os.path.join(td, "gate_run.ps1"); open(script, "w").write("x")
-        gate = row(107, 100, "pwsh.exe", "pwsh -NoProfile -File gate_run.ps1 -Gate")
-        rc, killed, out = run(["107", "--reason", "superseded", "--artifact", script, "--why", "x"], table([gate]))
-        ck("superseded: a script the target runs is not its output, so a superseded gate is stopped",
-           rc == 0 and killed == [107], out[-300:])
-
-    # 5. stalled: a log that went quiet long enough qualifies; a fresh one does not
-    with tempfile.TemporaryDirectory() as td:
-        log = os.path.join(td, "job.log"); open(log, "w").write("x")
-        old = time.time() - 40 * 60; os.utime(log, (old, old))
-        rc, killed, out = run(["101", "--reason", "stalled", "--log", log, "--idle-min", "30", "--why", "x"], table())
-        ck("stalled: log idle beyond the threshold -> killed", rc == 0 and killed == [103, 102, 101], out[-300:])
-        os.utime(log, None)
-        rc, killed, out = run(["101", "--reason", "stalled", "--log", log, "--idle-min", "30", "--why", "x"], table())
-        ck("stalled: a log written just now -> denied", rc == 2 and killed == [], out[-300:])
-        # A sidecar's stream keeps taking status heartbeats while the run makes no progress; its launcher
-        # measures real silence and appends a `stalled` row. Silence now is that row's idle plus its age.
-        journal = os.path.join(td, "job.record.json.journal.jsonl")
-
-        def write_journal(*rows):
-            open(journal, "w", encoding="utf-8").write("".join(
-                json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stamp)), "schema": 1,
-                            "event": event, "launchId": "L", "record": journal, "session": None,
-                            "label": "job", "call": None, **fields}) + "\n"
-                for event, stamp, fields in rows))
-
-        write_journal(("started", time.time() - 2400, {"pid": 101}),
-                      ("stalled", time.time() - 1200, {"idle": 900}))
-        rc, killed, out = run(["101", "--reason", "stalled", "--log", journal, "--idle-min", "30", "--why", "x"], table())
-        ck("stalled: a 20-min-old stalled row at idle=900 s passes --idle-min 30 (idle plus the row's age)",
-           rc == 0 and killed == [103, 102, 101], out[-300:])
-        write_journal(("started", time.time() - 2400, {"pid": 101}),
-                      ("stalled", time.time() - 1200, {"idle": 900}),
-                      ("resumed", time.time() - 60, {"idle": 5}))
-        rc, killed, out = run(["101", "--reason", "stalled", "--log", journal, "--idle-min", "30", "--why", "x"], table())
-        ck("stalled: a later resumed row refuses", rc == 2 and killed == [], out[-300:])
-        write_journal(("started", time.time() - 2400, {"pid": 101}),
-                      ("stalled", time.time() - 1200, {"idle": 900}),
-                      ("ended", time.time() - 60, {"code": 0}))
-        rc, killed, out = run(["101", "--reason", "stalled", "--log", journal, "--idle-min", "30", "--why", "x"], table())
-        ck("stalled: an ended row refuses", rc == 2 and killed == [], out[-300:])
-        write_journal(("started", time.time() - 60, {"pid": 101}),
-                      ("stalled", time.time() - 30, {"idle": 600}))
-        rc, killed, out = run(["101", "--reason", "stalled", "--log", journal, "--idle-min", "30", "--why", "x"], table())
-        ck("stalled: idle plus a 30 s row age is under the threshold -> denied", rc == 2 and killed == [], out[-300:])
-        open(journal, "w").write("garbage\n")
-        rc, killed, out = run(["101", "--reason", "stalled", "--log", journal, "--idle-min", "30", "--why", "x"], table())
-        ck("stalled: a journal with no standing stalled row -> denied", rc == 2 and killed == [], out[-300:])
-
     # 5z. an unreadable process table proves nothing about any session: it is unknown, never dead.
     ck("session_live over an empty process table is unknown, not dead", reap.session_live({}, SID) is None,
        repr(reap.session_live({}, SID)))
@@ -504,11 +353,6 @@ def main():
     rc, killed, out = run(["53844", "--reason", "orphan", "--why", "x"], table([row(53844, 100, "Godot.exe", "Godot.exe")]))
     ck("a reason you name is still verified: orphan on a process whose parent lives is refused",
        rc == 2 and killed == [] and "parent" in out, out[-300:])
-    rc, killed, out = run(["53844", "--reason", "stalled", "--log", "C:/nope/none.log", "--why", "x"], table([editor]))
-    ck("a named reason whose fact is missing refuses a process no session owns", rc == 2 and killed == [], out[-300:])
-    rc, killed, out = run(["53844", "--reason", "owner", "--why", "x"], table([editor]))
-    ck("--reason owner is retired: refused, and the deny says to omit --reason",
-       rc == 2 and killed == [] and "omit --reason" in out, out[-300:])
     foreign_env = lambda pid: b"CLAUDE_CODE_SESSION_ID=11111111-2222-3333-4444-555555555555\x00"  # noqa: E731
     rc, killed, out = run(["901", "--why", "x"], table(), environ=foreign_env)
     ck("a process whose OWN environment names another session is refused with no reason",
@@ -518,95 +362,17 @@ def main():
     rc, killed, out = run(["901"], table())
     ck("a process inside a peer session's tree is refused with no reason, naming that session",
        rc == 2 and killed == [] and "DIFFERENT session" in out and "11111111" in out, out[-300:])
-    rc, killed, out = run(["901", "--reason", "duplicate", "--twin", "200", "--key", "worker.py", "--why", "x"], table())
-    ck("a peer's process stays refused under a reason whose fact holds", rc == 2 and killed == [], out[-300:])
-    # 7j. queued: an owned job with nothing in flight (no model client or sidecar launcher in its tree)
-    #     loses nothing when stopped, so the fact is its own justification and needs no owner quote.
-    roster = row(130, SESSION_PID, "bash.exe", "bash C:/x/BenchmarkArms/cov-sonnet-xhigh-exec-t6_20261020.sh")
-    waiter = row(131, 130, "sleep.exe", "sleep 30")
-    job = lambda pids: (lambda pid: b"REAP_JOB_ID=roster:cov-x.sh\0" if pid in pids else b"")  # noqa: E731
-    rc, killed, out = run(["130", "--reason", "queued", "--why", "rung corrected"], table([roster, waiter]),
-                          environ=job({130}))
-    ck("queued: an owned roster with a job id and nothing in flight is killed", rc == 0 and killed == [131, 130],
-       out[-300:])
-    rc, killed, out = run(["130", "--reason", "queued", "--why", "x"], table([roster, waiter]))
-    ck("queued: a target carrying no job id refuses (its detached work cannot be seen)",
-       rc == 2 and killed == [] and "no job id" in out, out[-300:])
-    # The live case: a roster kicks its grid off detached (parent gone), outside its tree; the grid inherits the id.
-    grid = row(134, 1, "bash.exe", "bash C:/x/benchmark_campaign/run_grid.sh cov-x", start="2026-09-15 14:05:00")
-    rc, killed, out = run(["130", "--reason", "queued", "--why", "x"], table([roster, waiter, grid]),
-                          environ=job({130, 134}))
-    ck("queued: a detached member carrying the job id is in flight, so the roster refuses",
-       rc == 2 and killed == [] and "134" in out, out[-300:])
-    rc, killed, out = run(["101", "--reason", "queued", "--why", "x"], table())
-    ck("queued: an owned tree with a sidecar launcher and a claude child in flight is refused",
-       rc == 2 and killed == [] and "in flight" in out, out[-300:])
-    peer_roster = row(132, 900, "bash.exe", "bash C:/x/BenchmarkArms/peer_20261020.sh")
-    rc, killed, out = run(["132", "--reason", "queued", "--why", "x"], table([peer_roster]))
-    ck("queued does not stand in for ownership", rc == 2 and killed == [] and "NOT OWNED" in out, out[-300:])
-    # 7k. Self-stop under a sidecar seat: every process of the seat inherits its launch id and the
-    #     fan-out's REAP_JOB_ID, so the calling shell running reap.py is a sibling under the same launch,
-    #     not the target's detached work. A sibling launch of the same fan-out shares only REAP_JOB_ID;
-    #     a member that detached under the target's full identity still refuses.
-    X = "0054bcac-5cf1-4c9a-86a2-2e05bf436896"
-    target_env = (b"PATH=/usr/bin\0CLAUDE_CODE_SESSION_ID=" + SID.encode()
-                  + b"\0SIDECAR_LAUNCH_ID=" + X.encode() + b"\0SIDECAR_SEAT_LAUNCH_ID=" + X.encode()
-                  + b"\0REAP_JOB_ID=job-fanout\0")
-    seat_root_env = (b"PATH=/usr/bin\0SIDECAR_LAUNCH_ID=" + X.encode() + b"\0SIDECAR_SEAT_LAUNCH_ID="
-                     + X.encode() + b"\0REAP_JOB_ID=job-fanout\0")
-    other_launch_env = (b"PATH=/usr/bin\0SIDECAR_LAUNCH_ID=other-launch\0SIDECAR_SEAT_LAUNCH_ID=other-launch"
-                        b"\0REAP_JOB_ID=job-fanout\0")
-
-    def seat_envs(extra=None):
-        envs = {SESSION_PID: seat_root_env, 140: target_env, 143: target_env, 141: target_env, 142: target_env,
-                150: other_launch_env}
-        envs.update(extra or {})
-        return lambda pid: envs.get(pid, b"")
-
-    script = row(140, SESSION_PID, "bash.exe", "bash .claude/scratch/serial_runs.sh")
-    script_kid = row(143, 140, "python3.exe", "python3 machine_slots.py run -- npm.cmd run staging:e2e",
-                     start="2026-09-15 14:00:01")
-    caller = row(141, SESSION_PID, "bash.exe", 'bash -c "source snapshot && python3 reap.py 140"',
-                 start="2026-09-15 14:05:00")
-    caller_py = row(142, 141, "python3.exe", "python3 .claude/tools/reap.py 140 --reason queued",
-                    start="2026-09-15 14:05:01")
-    sibling_seat = row(150, 1, "claude.exe", "claude.exe -p --model x", start="2026-09-15 14:04:00")
-    house = [script, script_kid, caller, caller_py, sibling_seat]
-    rc, killed, out = run(["140", "--reason", "queued", "--why", "my own background script"],
-                          table(house), environ=seat_envs())
-    ck("queued: a session's own background script stops while its sibling shells (the calling shell too) "
-       "carry the seat's launch id",
-       rc == 0 and killed == [143, 140] and 141 not in killed and 150 not in killed,
-       f"rc={rc} killed={killed}\n{out[-400:]}")
-    rc, killed, out = run(["140", "--reason", "queued", "--why", "wrapper exited"],
-                          table([dict(script, ppid=9999), script_kid, caller, caller_py, sibling_seat]),
-                          environ=seat_envs())
-    ck("queued: the same stop holds when the script's wrapper exited and the seat root carries the launch id",
-       rc == 0 and killed == [143, 140], f"rc={rc} killed={killed}\n{out[-400:]}")
-    worker = row(160, 1, "python3.exe", "python3 worker.py", start="2026-09-15 14:06:00")
-    rc, killed, out = run(["140", "--reason", "queued", "--why", "x"], table(house + [worker]),
-                          environ=seat_envs({160: target_env}))
-    ck("queued: a detached member carrying the target's full job identity outside the launch still refuses",
-       rc == 2 and killed == [] and "detached work is live (160" in out
-       and "141" not in out and "150" not in out, f"rc={rc}\n{out[-400:]}")
-    with tempfile.TemporaryDirectory() as td:
-        own = os.path.join(td, "job.record.json"); open(own, "w").write("{}")
-        live = row(133, 100, "bash.exe", "bash codex_proxy_sidecar.sh -m m1 -R %s -l job" % own.replace("\\", "/"))
-        rc, killed, out = run(["133", "--reason", "superseded", "--artifact", own, "--why", "x"], table([live]))
-        ck("superseded's own-output refusal names queued as the next step, never an owner quote",
-           rc == 2 and "--reason queued" in out and "--reason owner" not in out, out[-300:])
-
     # 7b. the NEVER gate covers the whole tree: an owned, justified root with an MCP server underneath is refused
     # The sparing contract: refusing the WHOLE kill would mean a sidecar whose tree merely contains
     # an MCP server could never be stopped at all. Infra is spared; everything else still dies.
     infra_child = row(104, 101, "node.exe", "node semantic-search-mcp.js --port 1")
-    rc, killed, out = run(["101", "--reason", "duplicate", "--twin", "200", "--key", "worker.py", "--why", "x"], table([infra_child]))
+    rc, killed, out = run(["101", "--why", "x"], table([infra_child]))
     ck("a tree holding shared infra kills the root and its ordinary members, sparing the infra",
        rc == 0 and 101 in killed and 102 in killed and 103 in killed and 104 not in killed and "104" in out,
        f"rc={rc} killed={killed}\n{out[-300:]}")
     # ... and a spared member's own subtree goes with it: the MCP server's children are its own.
     infra_grand = row(105, 104, "python3", "python3 semantic-search/worker.py")
-    rc, killed, out = run(["101", "--reason", "duplicate", "--twin", "200", "--key", "worker.py", "--why", "x"], table([infra_child, infra_grand]))
+    rc, killed, out = run(["101", "--why", "x"], table([infra_child, infra_grand]))
     ck("sparing covers the infra member's whole subtree", rc == 0 and 104 not in killed and 105 not in killed, f"killed={killed}\n{out[-300:]}")
     # 7d. no ledger, no kill: the record is part of the contract
     with tempfile.TemporaryDirectory() as td:
@@ -615,11 +381,10 @@ def main():
                               ledger=os.path.join(blocked, "reap_ledger.jsonl"))
         ck("an unwritable ledger refuses the kill (fail closed)", rc == 2 and killed == [] and "LEDGER" in out, out[-300:])
     # 7e. a target inside another target's tree is covered once, and duplicates collapse
-    rc, killed, out = run(["101", "103", "101", "--reason", "duplicate", "--twin", "200", "--key", "worker.py", "--why", "x"], table())
+    rc, killed, out = run(["101", "103", "101", "--why", "x"], table())
     ck("a descendant of another target and a repeated pid are covered by one tree kill (exit 0)",
        rc == 0 and killed == [103, 102, 101], f"rc={rc} killed={killed}\n{out[-300:]}")
-    rc, killed, out = run(["103", "101", "--reason", "duplicate", "--twin", "200", "--key", "worker.py", "--why", "x"],
-                          table())
+    rc, killed, out = run(["103", "101", "--why", "x"], table())
     ck("the reversed request reaches one tree kill too: targets are decided ancestors first (G4)",
        rc == 0 and killed == [103, 102, 101] and "COVERED 103" in out, f"rc={rc} killed={killed}\n{out[-300:]}")
     # 7f. COVERED only by an admitted stop (VD15): a refused root covers nothing, so its child is decided on its own.
@@ -628,7 +393,7 @@ def main():
        rc == 2 and "COVERED 901" not in out and "REFUSED 901" in out and "NOT OWNED" in out, out[-400:])
 
     # 8. dry run kills nothing and prints the plan
-    rc, killed, out = run(["101", "--reason", "duplicate", "--twin", "200", "--key", "worker.py", "--why", "x", "--dry-run"], table())
+    rc, killed, out = run(["101", "--why", "x", "--dry-run"], table())
     ck("--dry-run prints the tree and kills nothing", rc == 0 and killed == [] and "DRY" in out and "103" in out, out[-300:])
 
     # 9. unknown pid and MSYS pid mapping
@@ -643,13 +408,11 @@ def main():
           "     5101    5100    5100      101  ?         197608 13:59:21 /usr/bin/bash\n"
           "     5150    5101    5100      150  ?         197608 13:59:22 /usr/bin/bash\n")
     grid = lambda: [row(150, 7777, "bash.exe", "bash run_grid.snapshot.sh camp spec")]
-    rc, killed, out = run(["101", "--reason", "duplicate", "--twin", "200", "--key", "worker.py", "--why", "x"],
-                          table(grid()), ps=ps)
+    rc, killed, out = run(["101", "--why", "x"], table(grid()), ps=ps)
     ck_msys("an MSYS child outside the Windows tree is killed with its MSYS parent",
             rc == 0 and sorted(killed) == [101, 102, 103, 150] and killed[-1] == 101 and "150" in out,
             f"rc={rc} killed={killed}\n{out[-400:]}")
-    rc, killed, out = run(["101", "--reason", "duplicate", "--twin", "200", "--key", "worker.py", "--why", "x"],
-                          table(grid()), ps=None)
+    rc, killed, out = run(["101", "--why", "x"], table(grid()), ps=None)
     ck_msys("... and an unreadable ps view refuses the stop and kills nothing (P2c/VD17)",
             rc == 2 and killed == [] and "ps -W" in out, f"rc={rc} killed={killed}\n{out[-300:]}")
 
@@ -865,9 +628,7 @@ def main():
                           environ=planted_env)
     ck("... and refused while the seat child carrying the same id is alive",
        rc == 2 and killed == [] and "521" in out, out[-400:])
-    for argv in (["--reason", "orphan"], ["--why", "kill the duplicate judge daemon"],
-                 ["--reason", "duplicate", "--twin", "200", "--key", "serve"],
-                 ["--reason", "superseded", "--artifact", str(HERE)]):
+    for argv in (["--reason", "orphan"], ["--why", "kill the duplicate judge daemon"]):
         rc, killed, out = run(["540"] + argv + (["--why", "x"] if "--why" not in argv else []),
                               table([shared]), environ=planted_env)
         ck("a proxy executable with no launch id stays never-kill under %s" % (argv[1] if argv[0] == "--reason" else "no reason"),
@@ -946,7 +707,7 @@ def main():
     # so discovery runs before the kill. An ancestry-owned launcher never warms its launch id beforehand.
     dead = set()
     owned_launcher = row(520, SESSION_PID, launcher["name"], launcher["cmd"])
-    rc, killed, out = run(["520", "--reason", "superseded", "--artifact", str(HERE), "--why", "x"],
+    rc, killed, out = run(["520", "--why", "x"],
                           table([owned_launcher, d_env, d_seat, d_mcp, d_tool] + servers),
                           kill_ok=lambda pid: dead.add(pid) or True,
                           environ=lambda pid: b"" if pid in dead else seat_envs.get(pid, b""))
@@ -1282,7 +1043,7 @@ def main():
     ck("--dry-run records no stop", killed == [] and stopped_of(path) is None, f"killed={killed} state={stopped_of(path)}")
 
     path = stop_case("refused")
-    rc, killed, out = run(["102", "--reason", "duplicate", "--why", "no twin here"], table(), environ=planted(launcher_env))
+    rc, killed, out = run(["102", "--reason", "orphan", "--why", "its parent lives"], table(), environ=planted(launcher_env))
     ck("a refused-unjustified stop records no stop", rc == 2 and killed == [] and stopped_of(path) is None, out[-300:])
     path = stop_case("foreign")
     peer_env = {901: b"CLAUDE_CODE_SESSION_ID=11111111-2222-3333-4444-555555555555\0SIDECAR_LAUNCH_ID=" + L2.encode() + b"\0"}
@@ -1306,60 +1067,10 @@ def main():
     ck("the same launch id stopped twice is listed once", stopped_of(path) == [L1], f"state={stopped_of(path)}")
     os.environ["HARNESS_HOOK_STATE_DIR"] = HOOK_STATE
 
-    # --- the read-only ownership report. A session may be named only where the target's own tags or
-    # the returned chain carry it; `unknown` is a result, and no case here may kill anything.
     peer_sid = "11111111-2222-3333-4444-555555555555"
     grandchild = (row(104, 100, "python.exe", "python scoring/index_build.py"),)
-
-    def inspect(extra=(), argv=None, environ=None, cpu=None, session=True, sessions=None):
-        seq = iter(cpu or [])
-        reap.cpu_tree_seconds = lambda pid: next(seq, None)
-        reap._cpu_sleep = lambda seconds: None
-        env = environ or (lambda pid: b"")
-        who = None if session else {"CLAUDE_PID": "", "CLAUDE_CODE_SESSION_ID": ""}
-        return run(argv or ["inspect", "104"], table(extra), env=who, environ=env, peb=env, sessions=sessions)
-
-    rc, killed, out = inspect(grandchild, cpu=[4.0, 5.0], argv=["inspect", "104", "--sample", "1"])
-    ck("inspect: a benchmark grandchild is MINE, by its chain to this session's host",
-       rc == 0 and killed == [] and "owner: MINE" in out and "43144 claude.exe" in out
-       and "104 python.exe" in out, f"rc={rc} killed={killed}\n{out[-600:]}")
-    ck("inspect: the sample reports CPU percent over the window", "100% of one core" in out, out[-300:])
-
-    rc, killed, out = inspect(argv=["inspect", str(SESSION_PID)])
-    ck("inspect: the caller's own session host is MINE, not a peer",
-       rc == 0 and "owner: MINE" in out and "PEER" not in out, out[-400:])
-
-    own_tag = {555: b"SIDECAR_PARENT_SESSION_ID=" + SID.encode() + b"\0SIDECAR_LAUNCH_ID=L555\0"}
-    rc, killed, out = inspect((row(555, 999, "python.exe", "python search_server.py"),),
-                              environ=lambda pid: own_tag.get(pid, b""), argv=["inspect", "555"])
-    ck("inspect: a dead launcher leaves its child MINE by the surviving sidecar tag",
-       rc == 0 and killed == [] and "owner: MINE" in out and "parent 999 is gone" in out, out[-600:])
-
-    peer_tag = {600: b"SIDECAR_PARENT_SESSION_ID=" + peer_sid.encode() + b"\0"}
-    rc, killed, out = inspect((row(600, 999, "python.exe", "python search_server.py"),),
-                              environ=lambda pid: peer_tag.get(pid, b""), argv=["inspect", "600"])
-    ck("inspect: a peer's own sidecar tag is PEER, naming that session",
-       rc == 0 and "owner: PEER" in out and peer_sid[:8] in out, out[-600:])
-
-    no_sid = {601: b"SIDECAR_PARENT_SESSION_ID=" + peer_sid.encode() + b"\0"}
-    rc, killed, out = inspect((row(601, 999, "python.exe", "python search_server.py"),),
-                              environ=lambda pid: no_sid.get(pid, b""), argv=["inspect", "601"],
-                              session=False)
-    ck("inspect: with no session id to compare, a tagged session stays UNKNOWN",
-       rc == 0 and "owner: UNKNOWN" in out and peer_sid[:8] in out and "owner: PEER" not in out,
-       out[-600:])
-
-    rc, killed, out = inspect((row(104, 900, "python.exe", "python scoring/index_build.py"),),
-                              argv=["inspect", "104"])
-    ck("inspect: a peer is named only together with its ancestry chain",
-       rc == 0 and "owner: PEER" in out and "pid 900" in out and peer_sid[:8] in out, out[-600:])
-
     # A real interactive host carries a bare command line and a registry row: the row, not the text, names its session.
     bare_peer = row(920, 1, "claude.exe", r'"C:\Users\x\.local\bin\claude.exe"')
-    rc, killed, out = inspect((bare_peer, row(921, 920, "python.exe", "python mystery.py")), argv=["inspect", "921"],
-                              sessions={920: peer_sid})
-    ck("inspect: an untagged child of a peer's registered bare host is PEER, naming that session (R2a)",
-       rc == 0 and "owner: PEER" in out and "pid 920" in out and peer_sid[:8] in out, out[-600:])
     registry = plant_registry({920: peer_sid})
     reap.session_registry_dirs = lambda: [registry]
     chain = table([bare_peer, row(922, 920, "bash.exe", "bash"), row(923, 922, "python.exe", "python x.py"),
@@ -1368,23 +1079,6 @@ def main():
         above, none_above = reap.host_above(chain, 923), reap.host_above(chain, 924)
     ck("host_above: the nearest live registered pid above, stepping over an unregistered ancestor; None when no "
        "registered pid sits above (R2c)", above == [(920, {peer_sid})] and none_above == [], "%r %r" % (above, none_above))
-
-    rc, killed, out = inspect((row(700, 999, "python.exe", "python mystery.py"),), argv=["inspect", "700"])
-    ck("inspect: insufficient evidence is UNKNOWN, never a peer label",
-       rc == 0 and "owner: UNKNOWN" in out and "PEER" not in out, out[-600:])
-
-    rc, killed, out = inspect(grandchild, cpu=[4.0, 5.0], argv=["inspect", "104", "--json", "--sample", "1"])
-    try:
-        report = json.loads(out.strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        report = {}
-    ck("inspect --json returns the report a status surface can consume",
-       report.get("verdict") == "mine" and (report.get("chain") or [{}])[0].get("pid") == 100
-       and (report.get("cpu") or {}).get("percentOneCore") == 100.0, out[-600:])
-
-    rc, killed, out = inspect(argv=["inspect", "4242"])
-    ck("inspect: a pid absent from the table is reported, not crashed on",
-       rc == 3 and "not in the process table" in out, out[-300:])
 
     # A recorded parent that started after its child holds a reused number: the parent is gone.
     reused = [row(5000, 4, "bash.exe", "bash x.sh"), row(5001, 5000, "node.exe", "node work.js")]
@@ -1421,14 +1115,14 @@ def main():
 
     err = io.StringIO()
     with redirect_stderr(err):
-        rc, killed, out = run(["101", "--reason", "stalled", "--why", "x"], table())
-    ck("a refusal missing the reason's evidence states accepts: and example: on stderr",
+        rc, killed, out = run(["101", "--no-such-flag"], table())
+    ck("a malformed call states accepts: and example: on stderr and stops nothing",
        rc == 2 and killed == [] and "accepts:" in err.getvalue() and "example:" in err.getvalue(),
        err.getvalue()[-400:])
 
     err = io.StringIO()
     with redirect_stderr(err):
-        rc, killed, out = run(["999999", "--reason", "stalled", "--why", "x"], table())
+        rc, killed, out = run(["999999", "--reason", "orphan", "--why", "x"], table())
     ck("a refusal on an observed fact (process gone) prints its verdict without accepts: or example:",
        rc == 2 and killed == [] and "REFUSED" in out and "accepts:" not in err.getvalue()
        and "example:" not in err.getvalue(), out[-200:] + err.getvalue()[-300:])
@@ -1473,13 +1167,14 @@ def main():
                           extra_transcripts={"C--x-{{PROJECT_NAME}}": [L]})
     ck("a live session's pane watcher is never stopped", rc == 2 and killed == [] and "DRY" not in out, out[-400:])
 
-    # Compare the explicit leftover proof with the listing on the same inputs.
+    # `leftover_check` is the one decider the explicit path, the stray path and the census call: its proof, or the
+    # code naming what withheld it, on the same inputs.
     S4_KEY, S4_LAUNCH = "C--x-{{PROJECT_NAME}}", "launch-s4-dead"
     s4_pane = row(560, 9999, "bash.exe", PANE)
     s4_launcher = row(563, 7208, "bash.exe", codex % ("C:/x/b4.md", "s4", "C:/x/s4"))
 
     def judge(target, envs, sess=None, others=(), transcripts=(D,), other_project=()):
-        """(explicit proof held, listing status or None) for `target` over this table. `envs` maps pid to block."""
+        """(proof held, the code that withheld it or None) for `target` over this table. `envs` maps pid to block."""
         reap.PROJECTS_ROOT = plant_transcript([owner_row("carry on")])
         for key, ids in ((S4_KEY, transcripts), ("C--y-OtherProject", other_project)):
             (reap.PROJECTS_ROOT / key).mkdir(exist_ok=True)
@@ -1492,47 +1187,46 @@ def main():
         reap.process_exited = lambda pid, start: False
         tbl = table([target, *others])
         with reap.invocation(SID, S4_KEY):
-            explicit = reap.leftover_check(tbl, target["pid"], SID)[0]
-            listed = {f["pid"]: f["status"] for f in reap.leftover_findings(tbl, sid=SID, project_key=S4_KEY)}
-        return bool(explicit), listed.get(target["pid"])
+            proof, blocker = reap.leftover_check(tbl, target["pid"], SID)
+        return bool(proof), blocker and blocker[0]
     s4_host = row(910, 1, "claude.exe", '"C:\\Users\\x\\.local\\bin\\claude.exe"')
     s4_blind = row(911, 1, "claude.exe", '"C:\\Users\\x\\.local\\bin\\claude.exe"')
     s4_child = row(912, 911, "python.exe", "python carrier.py")
     s4_cases = (
-        ("no owner session", s4_pane, {560: env18()}, {}, (False, None)),
-        ("owner is this session", s4_pane, {560: env18(session=SID)}, {}, (False, None)),
+        ("no owner session", s4_pane, {560: env18()}, {}, (False, "no-owner")),
+        ("owner is this session", s4_pane, {560: env18(session=SID)}, {}, (False, "own")),
         ("a live host serves the owner", s4_pane, {560: env18(session=D)}, {"sess": {910: D}, "others": [s4_host]},
          (False, "live")),
         ("an unreadable host leaves the owner unknown", s4_pane, {560: env18(session=D), 912: env18(session=L)},
-         {"others": [s4_blind, s4_child]}, (False, "unproven")),
+         {"others": [s4_blind, s4_child]}, (False, "unknown")),
         ("the owner's transcript is in another project", s4_pane, {560: env18(session=D)},
          {"transcripts": (), "other_project": (D,)}, (False, "other-project")),
         ("a live launcher of the target's launch", s4_pane, {560: env18(S4_LAUNCH, session=D),
                                                             563: env18(S4_LAUNCH, session=D)},
-         {"others": [s4_launcher]}, (False, "unproven")),
-        ("the owner's transcript is in no project: the explicit path proves it, the listing does not", s4_pane,
-         {560: env18(session=D)}, {"transcripts": ()}, (True, "unproven")),
+         {"others": [s4_launcher]}, (False, "live-launcher")),
+        ("the owner's transcript is in no project: the explicit path still proves it", s4_pane,
+         {560: env18(session=D)}, {"transcripts": ()}, (True, None)),
         ("a dead parent session owns the leftover despite its other live tag", s4_pane,
-         {560: env18(session=L, parent=D)}, {}, (True, "dead")))
+         {560: env18(session=L, parent=D)}, {}, (True, None)))
     for label, target, envs, kw, want in s4_cases:
         got = judge(target, envs, **kw)
         ck("one decider: " + label, got == want, "got %r want %r" % (got, want))
 
-    # VD5: a dead session's launcher is its own launch's orphan, never a leftover: the listing no longer calls it dead.
+    # VD5: a dead session's launcher is its own launch's orphan, never a leftover.
     s4_dead_launcher = row(570, 7209, "bash.exe", codex % ("C:/x/b5.md", "s5", "C:/x/s5"))
     got = judge(s4_dead_launcher, {570: env18("launch-s5", session=D)})
-    ck("a dead session's launcher is unproven in the listing, as the explicit path already refuses it (VD5)",
-       got == (False, "unproven"), repr(got))
+    ck("a dead session's launcher is no leftover: it is stopped as its own launch's orphan (VD5)",
+       got == (False, "launcher"), repr(got))
     got = judge(s4_dead_launcher, {570: env18("launch-s5", session=D)}, sess={910: D}, others=[s4_host])
-    ck("... while a live session's launcher stays live: the owner is judged before the launcher fact",
+    ck("... while a live session's launcher reads live: the owner is judged before the launcher fact",
        got == (False, "live"), repr(got))
 
     # VD6: a target below a live registered pid is that session's work, whatever session its own tags carry:
     # a live host's processes from before its `/clear` still name the old id.
     s4_under = row(580, 910, "bash.exe", PANE)
     got = judge(s4_under, {580: env18(session=D)}, sess={910: L}, others=[s4_host])
-    ck("below a live registered host a dead owner's process is no leftover: explicit refuses, the listing says live (VD6)",
-       got == (False, "live"), repr(got))
+    ck("below a live registered host a dead owner's process is no leftover: it is that host's work (VD6)",
+       got == (False, "host-above"), repr(got))
     rc, killed, out = run(["580", "--reason", "orphan", "--dry-run"], table([s4_host, s4_under]),
                           environ=lambda pid: env18(session=D) if pid == 580 else b"", sessions={910: L},
                           extra_transcripts={S4_KEY: [D]})
@@ -1695,8 +1389,6 @@ def main():
     rc, killed, out = run(["901"], table([nested]), environ=lambda pid: env18(session=SID) if pid == 901 else env18())
     ck("F1: the nearer peer host beats outer ancestry and an inherited own tag",
        rc == 2 and not killed and PEER_SID[:8] in out, f"rc={rc} killed={killed}")
-    rc, _, out = run(["inspect", "901"], table([nested]))
-    ck("F1: inspect also names the nearer peer", rc == 0 and "owner: PEER" in out, out[-300:])
     own_inside = {910: row(910, 900, "claude.exe", "claude.exe"), 911: row(911, 910, "bash.exe", PANE)}
     with patch.object(reap, "session_registry_dirs", return_value=[plant_registry({900: PEER_SID, 910: SID})]):
         proof, foreign = reap.ownership(table(own_inside.values()), 911, 910, SID)
@@ -1725,12 +1417,11 @@ def main():
         try:
             ancestor = reap.host_above(table(), 901)
             stopped, _, _ = run(["901", "--dry-run"], table())
-            inspected, _, report = run(["inspect", "901"], table())
-            malformed_outcome = ancestor, stopped, inspected, "owner: UNKNOWN" in report
+            malformed_outcome = ancestor, stopped
         except TypeError as exc:
             malformed_outcome = str(exc)
-    ck("F4/F20: a malformed registry leaves inspect unknown and refuses explicit stop",
-       malformed_outcome == (None, 2, 0, True), repr(malformed_outcome))
+    ck("F4/F20: a malformed registry leaves the host above unknown and refuses explicit stop",
+       malformed_outcome == (None, 2), repr(malformed_outcome))
     with tempfile.TemporaryDirectory() as folder:
         broken_registry = Path(folder) / "models.json"
         broken_registry.write_bytes(b"\xff")
@@ -1753,7 +1444,7 @@ def main():
     got = judge(protected, {561: env18(session=D)})
     rc, killed, _ = run(["561", "--reason", "orphan", "--dry-run"], table([protected]),
                         environ=lambda pid: env18(session=D) if pid == 561 else env18())
-    ck("F6: a never-kill root is not a leftover on either path", got == (False, "infra") and rc == 2 and not killed,
+    ck("F6: a never-kill root is not a leftover on either path", got == (False, "never") and rc == 2 and not killed,
        repr((got, rc, killed)))
     got = judge(s4_dead_launcher, {570: env18("launch-s5", session=D)}, transcripts=(), other_project=(D,))
     ck("F7: a dead foreign-project launcher stays other-project", got == (False, "other-project"), repr(got))
@@ -1797,12 +1488,6 @@ def main():
         process = row(940, 1, "node.exe", command)
         ck("VD12: %s is %sinfra" % (label, "" if infra else "not "),
            bool(reap.never_reason(process, {940: process})) is infra, command)
-
-    # 20. `leftovers` stops nothing. A dead session's live launcher and its seat are NOT targeted
-    #     here, and nothing can prove the pane shell's job is unwanted: the launch is built to
-    #     outlive its session. The case starts its own two children (they expire on their own),
-    #     runs the real listing, and asks the OS afterwards whether both still run.
-    ck_win("leftovers lists a dead session's launcher and its seat and stops neither", *leftovers_stops_nothing())
 
     # 21. `end-seat <launch>` stops the seat by its tag, a process whose parent left the tree included; a dispatch
     #     server and a nested launch's launcher (with its own seat below it) are spared; another launch is untouched.
@@ -1865,15 +1550,12 @@ def main():
                          row(990, 8888, "python.exe", "python leftover.py", start="2026-09-15 13:30:00")]
     kw = dict(environ=lambda pid: {990: env18(session=D), 991: env18("L9", seat=True)}.get(pid, env18()),
               sessions={991: S2}, ps=ps_view((990, 991)), extra_transcripts={"C--x-{{PROJECT_NAME}}": [D]})
-    rc, _, out = run(["leftovers"], table(seat_left()), **kw)
-    listed = [line for line in out.splitlines() if "pid 990" in line]
     rc2, killed, out2 = run(["990", "--reason", "orphan", "--dry-run"], table(seat_left()), **kw)
-    ck_msys("P2b/VD10: the listing reads the linked snapshot, so a leftover below a live seat is live, as on the "
-            "explicit path", rc == 0 and not listed and rc2 == 2 and "991" in out2 and "REFUSED 990" in out2,
-            f"listed={listed} rc2={rc2}\n{out2[-300:]}")
+    ck_msys("P2b/VD10: the explicit path reads the linked snapshot, so a leftover below a live seat is refused, "
+            "naming the seat", rc2 == 2 and "991" in out2 and "REFUSED 990" in out2, f"rc2={rc2}\n{out2[-300:]}")
 
-    rc, killed, out = run(["leftovers"], table(seat_left()), **dict(kw, ps=None))
-    ck_msys("P2d/VD17: an unreadable ps -W view refuses the listing", rc == 2 and "ps -W" in out,
+    rc, killed, out = run(["990", "--reason", "orphan", "--dry-run"], table(seat_left()), **dict(kw, ps=None))
+    ck_msys("P2d/VD17: an unreadable ps -W view refuses the stop", rc == 2 and killed == [] and "ps -W" in out,
             f"rc={rc}\n{out[-300:]}")
 
     def gone_of(rows, ps, envs):
@@ -1902,14 +1584,6 @@ def main():
     rc, killed, out = run(["end-seat", "L1"], seat_l1(), peb=lambda pid: seat_env.get(pid, b""), ps=None)
     ck_msys("VD17: end-seat over an unreadable ps -W view stops nothing and exits 1",
             rc == 1 and killed == [], f"rc={rc} killed={killed} out={out!r}")
-
-    rc, killed, out = run(["inspect", "104", "--sample", "0"], table(grandchild), ps=None)
-    ck_msys("VD17: inspect over an unreadable ps -W view is UNKNOWN, never MINE from the Windows chain alone",
-            rc == 0 and "owner: UNKNOWN" in out and "ps -W" in out, out[-400:])
-    msys_child = (row(104, 8888, "python.exe", "python scoring/index_build.py", start="2026-09-15 14:10:00"),)
-    rc, killed, out = run(["inspect", "104", "--sample", "0"], table(msys_child), ps=ps_view((104, 100)))
-    ck_msys("W3: inspect's chain is the one traversal, so a child linked only by ps -W shows its msys link",
-            rc == 0 and "100 bash.exe [msys]" in out and "owner: MINE" in out, out[-400:])
 
     prompt = "C:/x/j2/prompt.md"
     launch_pair = lambda: table([
@@ -1968,18 +1642,14 @@ def main():
     shell_d = lambda pid: env18(session=D) if pid == 993 else env18()
     host_kw = dict(environ=shell_d, extra_transcripts={"C--x-{{PROJECT_NAME}}": [D]})
     rc, killed, out = run(["993", "--reason", "orphan", "--dry-run"], under_host(), **host_kw)
-    rc2, _, out2 = run(["leftovers"], under_host(), **host_kw)
     with (patch.object(reap, "session_registry_dirs", return_value=[plant_registry({SESSION_PID: SID})]),
           patch.object(reap, "launch_environ", side_effect=shell_d), reap.invocation(SID, "C--x-{{PROJECT_NAME}}")):
         stray_proof = reap._owned_proof(under_host(), 993, SESSION_PID, SID, "orphan")
         blocker = (reap.leftover_check(under_host(), 993, SID)[1] or ("none",))[0]
-    ck("P18/VD16: a live unregistered Claude host above protects its work: the explicit orphan refuses host-above, "
-       "the listing reads live and the stray path finds no proof",
-       rc == 2 and "DRY 993" not in out and blocker == "host-above" and rc2 == 0 and "pid 993" not in out2
-       and stray_proof is None, f"rc={rc} rc2={rc2} blocker={blocker} proof={stray_proof!r}{chr(10)}{out[-300:]}")
-    rc, _, out = run(["inspect", "993", "--sample", "0"], under_host(), **host_kw)
-    ck("P18/VD8: inspect of a worker below an unregistered Claude host is UNKNOWN, never PEER",
-       rc == 0 and "owner: UNKNOWN" in out, out[-300:])
+    ck("P18/VD16: a live unregistered Claude host above protects its work: the explicit orphan refuses host-above "
+       "and the stray path finds no proof",
+       rc == 2 and "DRY 993" not in out and blocker == "host-above" and stray_proof is None,
+       f"rc={rc} blocker={blocker} proof={stray_proof!r}{chr(10)}{out[-300:]}")
 
     # 26. Ownership by partition (plan S8, VD7, VD8): when any chain reaches a Claude host, structure decides by pid:
     #     own only when the first host on every chain is the caller's CLAUDE_PID. A registry row never grants it.
@@ -2006,10 +1676,6 @@ def main():
                               environ=lambda pid, tag=tag: env18(session=tag) if pid == 931 else env18())
         ck("P11/VD8: an unregistered Claude host between the caller's host and the target refuses it (%s)" % label,
            rc == 2 and "DRY 931" not in out, out[-300:])
-    rc, _, out = run(["inspect", "931", "--sample", "0"], nested_host(),
-                     environ=lambda pid: env18(session=PEER_SID) if pid == 931 else env18())
-    ck("P11/VD8: inspect below an unregistered Claude host is UNKNOWN, not PEER", rc == 0 and "owner: UNKNOWN" in out,
-       out[-300:])
     rc, killed, out = run(["970", "--dry-run"], table([row(970, SESSION_PID, "node.exe", "node worker.js")]),
                           environ=lambda pid: env18(session=OLD_ID) if pid == 970 else env18())
     ck("P9/V15: a child of the caller's own host carrying an earlier, pre-/clear id is the caller's",
@@ -2065,13 +1731,37 @@ def main():
        rc == 2 and "broken_models.json" in out and rc2 == 1 and not killed2 and "broken_models.json" in err.getvalue(),
        f"rc={rc} rc2={rc2}\n{out[-300:]}\n{err.getvalue()[-300:]}")
 
+    # 28. The retired surface (S9 M27): only `--reason orphan` is a class. Every cut class refuses with exit 2, names its
+    #     stand-in and stops nothing, even with its old evidence flags on the line; `inspect` and `leftovers` as a
+    #     first word refuse the same way.
+    old_evidence = {"duplicate": ["--twin", "200", "--key", "worker.py"], "stalled": ["--log", "x.log", "--idle-min", "5"],
+                    "superseded": ["--artifact", str(HERE)], "queued": [], "owner": []}
+    for cls, flags in old_evidence.items():
+        rc, killed, out = run(["101", "--reason", cls, *flags, "--why", "x"], table())
+        ck("--reason %s is retired: exit 2, kills nothing, the deny says to omit --reason" % cls,
+           rc == 2 and killed == [] and "retired" in out and "omit --reason" in out, f"rc={rc} killed={killed}\n{out[-300:]}")
+    rc, killed, out = run(["101", "--reason", "nonsense", "--why", "x"], table())
+    ck("an unknown --reason refuses and names orphan as the one class",
+       rc == 2 and killed == [] and "orphan" in out, f"rc={rc} killed={killed}\n{out[-300:]}")
+    rc, killed, out = run(["inspect", "104"], table(grandchild))
+    ck("inspect is retired: exit 2, stops nothing, names --dry-run and tree_cpu.py",
+       rc == 2 and killed == [] and "--dry-run" in out and "tree_cpu.py" in out, f"rc={rc} killed={killed}\n{out[-300:]}")
+    rc, killed, out = run(["leftovers"], table())
+    ck("leftovers is retired: exit 2, stops nothing, names the census and --reason orphan",
+       rc == 2 and killed == [] and "--reason orphan" in out, f"rc={rc} killed={killed}\n{out[-300:]}")
+    run(["101", "--dry-run"], table())  # plants the table, environment and registry the hint below reads
+    with reap.invocation(SID):
+        hint = reap.describe_launches(table(), [(102, "runs prompt p.md")])
+    ck("the duplicate-launch hint for a launch that is not an orphan names the plain stop, never a retired class",
+       "reap.py 102" in hint and "--reason queued" not in hint and "once the owner" not in hint, hint[-300:])
+
     helped = subprocess.run([sys.executable, str(HERE.parent / "tools" / "reap.py"), "--help"],
                             capture_output=True, text=True)
     posted = helped.stdout + helped.stderr
-    ck("reap --help pairs each reason with its evidence flag",
-       helped.returncode == 0 and all(re.search(pattern, posted) for pattern in
-                                      (r"duplicate\s+--twin", r"stalled\s+--log",
-                                       r"superseded\s+--artifact", r"queued\s+no extra flag")), posted[-400:])
+    ck("reap --help exits 0, names orphan as the one class and no retired class or evidence flag",
+       helped.returncode == 0 and "orphan" in posted
+       and not any(word in posted for word in ("--twin", "--key", "--log", "--idle-min", "--artifact",
+                                               "superseded", "stalled", "queued")), posted[-400:])
 
     print(f"\ntest_reap: {n - fails} passed, {fails} failed")
     return 1 if fails else 0

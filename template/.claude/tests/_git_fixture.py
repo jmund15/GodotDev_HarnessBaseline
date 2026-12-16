@@ -6,9 +6,11 @@ per case. `init_repo` copies the layout one real `git init` wrote and
 pays no spawn for its fixture and only the subject's own git reads remain.
 
 `commit_all` takes its real-git fallback (`git add -A`, `git commit`) for every tree whose result git decides, not
-this module: a `.gitignore` or `.gitattributes`, a nested repository, a symlink, a CR in a file, a linked
-worktree, a branch held only in `packed-refs`, an index written by something other than this module or git's
-default version 2. `test_git_fixture.py` proves both paths write what `git add -A && git commit` writes.
+this module: a `.gitattributes`, a nested `.gitignore`, a root `.gitignore` line beyond plain names and `*` / `?` globs
+(a negation, `**`, a bracket, an escape, a space), a tracked file below an ignored folder, a nested repository, a
+symlink, a CR in a file, a linked worktree, a branch held only in `packed-refs`, an index written by something other
+than this module or git's default version 2. `force` is `git add -f --all`: nothing is ignored. `test_git_fixture.py`
+proves both paths write what `git add -A && git commit` writes.
 
 `built` is the one build-once helper: any proof's template tree (a seeded repository, a planted checkout) is built through
 it and copied per case, and the skeleton `init_repo` copies is the first of them. `warm()` pre-builds that skeleton."""
@@ -154,12 +156,26 @@ def branch_sha(path):
     return git(path, "rev-parse", "HEAD").decode().strip()
 
 
-def commit_all(path, message):
-    """`git add -A && git commit -q -m <message>` in `path`; returns the new commit id."""
+def commit_all(path, message, *, force=False):
+    """`git add -A && git commit -q -m <message>` in `path` (`git add -f --all` with `force`); returns the new commit
+    id."""
     path = Path(path)
-    if not _commit_in_process(path, message):
-        commit_with_git(path, message)
+    if not _commit_in_process(path, message, force):
+        commit_with_git(path, message, force=force)
     return branch_sha(path)
+
+
+def commit_tree(repo, files, message, parent=None):
+    """The id of a commit holding exactly `files` ({path: text}) on top of `parent` (none: a root commit), written as
+    `hash-object -w`, `mktree` and `commit-tree` write it. No ref, index or working file changes: the caller names the
+    commit where it needs it. `repo` is a work tree or a bare repository."""
+    repo = Path(repo)
+    git_dir = repo / ".git" if (repo / ".git").is_dir() else repo
+    entries = [(rel, 0o100644, _object(git_dir, b"blob", text.encode("utf-8"))) for rel, text in sorted(files.items())]
+    stamp = "%d +0000" % int(time.time())
+    text = "tree %s\n%s" % (_tree(git_dir, entries).hex(), "parent %s\n" % parent if parent else "")
+    text += "author %s %s\ncommitter %s %s\n\n%s\n" % (_IDENTITY, stamp, _IDENTITY, stamp, message)
+    return _object(git_dir, b"commit", text.encode("utf-8")).hex()
 
 
 def history(repo, *steps, ref=None, root=False, force=False):
@@ -198,9 +214,9 @@ def history(repo, *steps, ref=None, root=False, force=False):
     return [ids[":%d" % n] for n in range(1, len(steps) + 1)]
 
 
-def commit_with_git(path, message):
+def commit_with_git(path, message, *, force=False):
     """The same commit made by git itself: the fallback, and the proof's reference."""
-    git(path, "add", "-A")
+    git(path, "add", *(("-f", "-A") if force else ("-A",)))
     git(path, "commit", "-q", "-m", message)
     return branch_sha(path)
 
@@ -240,29 +256,74 @@ def _index_modes(git_dir):
     return modes
 
 
-def _files(path, git_dir):
-    """[(relative posix path, stat result, bytes)] of the working tree `git add -A` would stage."""
+_PLAIN_RULE = re.compile(r"[A-Za-z0-9_.\-*?/]+\Z")
+
+
+def _ignore_rules(path, ignore_case):
+    """[(regex, anchored, folder_only)] of the root `.gitignore`, for the lines this module matches exactly: a plain name
+    or a glob of `*` and `?` (neither crosses a `/`), with a leading `/` or a middle `/` anchoring it to the root and a
+    trailing `/` limiting it to folders. Any other line is `_Unusual`: git, not this module, decides what it matches."""
+    data = (path / ".gitignore").read_bytes()
+    if b"\r" in data:
+        raise _Unusual("CR")
+    flags = re.IGNORECASE if ignore_case else 0
+    rules = []
+    for line in data.decode("utf-8", "replace").split("\n"):
+        if not line or line.startswith("#"):
+            continue
+        if not _PLAIN_RULE.match(line) or "**" in line or "//" in line or line == "/":
+            raise _Unusual("gitignore line")
+        folder_only = line.endswith("/")
+        body = line[:-1] if folder_only else line
+        anchored = "/" in body
+        body = body.lstrip("/")
+        regex = "".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in body)
+        rules.append((re.compile(regex, flags), anchored, folder_only))
+    return rules
+
+
+def _ignored(rules, rel, name, is_folder):
+    return any((is_folder or not folder_only) and regex.fullmatch(rel if anchored else name)
+               for regex, anchored, folder_only in rules)
+
+
+def _files(path, git_dir, force=False, held=()):
+    """[(relative posix path, stat result, bytes)] of the working tree `git add -A` (`git add -f --all` with `force`)
+    would stage. `held` is the paths the index tracks: a tracked file stays staged whatever `.gitignore` says."""
+    rules = []
+    if not force and (path / ".gitignore").exists():
+        config = (git_dir / "config").read_text(encoding="utf-8").lower()
+        rules = _ignore_rules(path, re.search(r"ignorecase\s*=\s*true", config) is not None)
     found, pending = [], [path]
     while pending:
         folder = pending.pop()
         with os.scandir(folder) as entries:
             for entry in entries:
-                if entry.name in (".gitignore", ".gitattributes") or entry.is_symlink():
+                if entry.name == ".gitattributes" or entry.is_symlink():
                     raise _Unusual(entry.name)
+                if entry.name == ".gitignore" and folder != path and not force:
+                    raise _Unusual("nested .gitignore")
                 if entry.name == ".git":
                     if folder != path or not entry.is_dir(follow_symlinks=False):
                         raise _Unusual("nested repository")
                     continue
-                if entry.is_dir(follow_symlinks=False):
+                rel = Path(entry.path).relative_to(path).as_posix()
+                is_folder = entry.is_dir(follow_symlinks=False)
+                if rules and _ignored(rules, rel, entry.name, is_folder):
+                    if is_folder and any(name.startswith(rel + "/") for name in held):
+                        raise _Unusual("tracked file below an ignored folder")
+                    if is_folder or rel not in held:
+                        continue
+                if is_folder:
                     pending.append(entry.path)
                     continue
                 data = Path(entry.path).read_bytes()
                 if b"\r" in data:
                     raise _Unusual("CR")
-                found.append((Path(entry.path).relative_to(path).as_posix(), entry.stat(follow_symlinks=False), data))
+                found.append((rel, entry.stat(follow_symlinks=False), data))
     exclude = git_dir / "info" / "exclude"
-    if exclude.is_file() and any(line.strip() and not line.startswith("#")
-                                 for line in exclude.read_text(encoding="utf-8").splitlines()):
+    if not force and exclude.is_file() and any(line.strip() and not line.startswith("#")
+                                               for line in exclude.read_text(encoding="utf-8").splitlines()):
         raise _Unusual("exclude")
     return sorted(found)
 
@@ -306,7 +367,7 @@ def _parent_tree(path, commit):
     return git(path, "rev-parse", commit + "^{tree}").decode().strip()
 
 
-def _commit_in_process(path, message):
+def _commit_in_process(path, message, force=False):
     """True when the commit is written; False when git must decide: a tree it must stage, or a tree equal to the
     parent's (an empty root included), which `git commit` refuses and the fallback then raises. No ref or index is
     changed in that case."""
@@ -323,8 +384,9 @@ def _commit_in_process(path, message):
         if parent is None and packed.is_file() and head[5:] in packed.read_text(encoding="utf-8"):
             raise _Unusual("packed ref")
         modes_from_index = "filemode = false" in (git_dir / "config").read_text(encoding="utf-8")
-        held = _index_modes(git_dir) if modes_from_index else {}
-        files = _files(path, git_dir)
+        needs_index = modes_from_index or (not force and (path / ".gitignore").exists())
+        held = _index_modes(git_dir) if needs_index else {}
+        files = _files(path, git_dir, force, held)
     except _Unusual:
         return False
     entries, stats = [], {}

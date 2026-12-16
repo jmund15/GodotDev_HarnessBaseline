@@ -371,6 +371,47 @@ def merged_seat_checks():
           "In `checked.basis`, write one" not in text, "the brief still sends outcomes to the basis")
 
 
+def single_seat_checks():
+    """A one-lens seat's brief names the key its `checked.mandates` reports under, so the seat never falls back on
+    its own checklist's item ids; a seat with no catalog entry is told its lens key."""
+    def brief_of(seat_key, catalog):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            context = root / "context.md"
+            context.write_text("context\n", encoding="utf-8")
+            must = root / "must.txt"
+            must.write_text(str(context) + "\n", encoding="utf-8")
+            plan = root / "plan.json"
+            plan.write_text(json.dumps({"roster": [{"key": seat_key}]}), encoding="utf-8")
+            found = {seat_key: types.SimpleNamespace(registry="review", lines=["```\n", "prompt\n", "```\n"],
+                                                     kfm=False, citers=False, fixes="")}
+            saved = (lens.catalog, lens.doctrine, lens.seat_tier, lens.seat_mandates, lens_briefs.lens_tier_refusal,
+                     lens_briefs.seat_overage)
+            lens.catalog = lambda: ({"review": "preamble"}, found)
+            lens.doctrine = lambda lenses: ""
+            lens.seat_tier = lambda key: None
+            lens.seat_mandates = lambda key: catalog
+            lens_briefs.lens_tier_refusal = lambda **kwargs: []
+            lens_briefs.seat_overage = lambda **kwargs: None
+            try:
+                out = root / "out"
+                outcome = run_main(["--plan", str(plan), "--out", str(out), "--prefix", "p", "--context-path",
+                                    str(context), "--model", sorted(lens_briefs.NATIVE_PINS)[0], "--effort", "medium",
+                                    "--must-read", str(must)])
+                text = "".join(p.read_text(encoding="utf-8") for p in out.glob("*.md")) if out.exists() else ""
+            finally:
+                (lens.catalog, lens.doctrine, lens.seat_tier, lens.seat_mandates, lens_briefs.lens_tier_refusal,
+                 lens_briefs.seat_overage) = saved
+        return outcome, text
+    outcome, text = brief_of("seat-a", ["m.A"])
+    check("the one-lens brief run returns without a refusal", outcome == "returned", str(outcome))
+    check("a one-lens seat's brief names the catalog key its checked.mandates reports under",
+          "`checked.mandates`" in text and "`m.A`" in text, text[-500:])
+    _, bare = brief_of("seat-a", None)
+    check("a one-lens seat with no catalog entry is told its lens key",
+          "`checked.mandates`" in bare and "`seat-a`" in bare, bare[-500:])
+
+
 FIX_JOB_MAP = """# Plan
 
 ## Job map
@@ -571,6 +612,7 @@ def main():
     packet_seat_checks()
     packet_placeholder_defaults()
     merged_seat_checks()
+    single_seat_checks()
     fix_history_checks()
     bar_checks()
     entry_checks()

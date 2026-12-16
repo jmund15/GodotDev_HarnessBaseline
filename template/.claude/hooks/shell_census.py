@@ -19,8 +19,8 @@ Other sessions' shells, watchers and unknown-owner shells emit nothing: no actio
 owner nobody can prove, and `reap.py` refuses it.
 
 PROOF. For an unknown-owner row the hook reads the process's own environment (or a tagged
-ancestor's) for a session id and asks `reap.leftover_check`, the one decider the reaper and its
-`leftovers` listing use: this session's id makes it "own", a live host makes it another session's
+ancestor's) for a session id and asks `reap.leftover_check`, the one decider the reaper's stop
+paths use: this session's id makes it "own", a live host makes it another session's
 shell (silent), and a dead session's leftover the reaper would take makes it "dead": the row prints
 with its session id. A launcher, a row whose launch has a live launcher and a row below a live
 registered pid or Claude host stay silent. A row with no readable tag stays unknown and
@@ -190,7 +190,7 @@ def prove_rows(rows, table, session_id):
     it stays "unknown" and renders nothing.
 
     Only the displayed rows are proved; the tagged population of the machine is never classified
-    here, and nothing is stopped (`leftover_findings` is the on-demand listing)."""
+    here, and nothing is stopped."""
     unknown = [r for r in rows if r.get("owner") == "unknown" and not r.get("watcher")]
     if not unknown:
         return

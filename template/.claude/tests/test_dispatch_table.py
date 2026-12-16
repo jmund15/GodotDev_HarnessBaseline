@@ -312,10 +312,11 @@ def test_background_agent_running_at_launch_stays_pending():
 
 # ---------------------------------------------------------------- Workflow launch
 
-def test_review_fanout_omitted_pins_show_unknown():
+def test_dispatch_omitted_pins_show_unknown():
     e = Env()
-    msg = e.run(workflow_payload({"scriptPath": ".claude/workflows/review_fanout.js",
-                                  "args": {"agents": [{"key": "k1", "model": "opus", "effort": "low"}, {"key": "k2"}]}}),
+    msg = e.run(workflow_payload({"scriptPath": ".claude/workflows/dispatch.js",
+                                  "args": {"jobs": [{"label": "k1", "model": "opus", "effort": "low", "kind": "reviewer"},
+                                                    {"label": "k2", "kind": "reviewer"}]}}),
                 "--launch")
     assert msg.splitlines()[0] == "▶ 2 agents · opus-5-5 low: k1", msg
     assert cells(msg, "k1") == ["k1", "opus-5-5", "low"], msg

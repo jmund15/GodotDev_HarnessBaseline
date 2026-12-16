@@ -23,9 +23,6 @@ const ENGINES = {
   'dispatch_chains.js': { perJob: true, labels: ['j'],
     build: (kind) => ({ chains: [{ name: 'c', jobs: [{ ...JOB, label: 'j', kind }] }],
       __toolProfiles: kind ? { j: P[kind], ...PROFILED } : { ...PROFILED } }) },
-  'review_fanout.js': { perJob: true, labels: ['review:k'],
-    build: (kind) => ({ agents: [{ key: 'k', promptPath: 'p.md', model: 'fable', effort: 'medium', kind, mustRead: [{ path: 'x', lines: 1 }] }],
-      __toolProfiles: kind ? { k: P[kind], ...PROFILED } : { ...PROFILED } }) },
   'idea_fanout.js': { labels: ['gen:t', 'gen:u'],
     build: (kind) => ({ generators: [{ key: 't', instr: 'i' }, { key: 'u', instr: 'j' }], contextPrefix: 'ctx', kind, __kindProfile: kind ? P[kind] : undefined }) },
   'worklog_relevance.js': { labels: ['worklog:relevance'],
@@ -50,8 +47,7 @@ const ENGINES = {
 
   // A job still carrying a retired key is refused with the replacement named, before any agent() call.
   for (const [file, key, value] of [['dispatch.js', 'agentType', 'general-purpose'], ['dispatch.js', 'shape', 'review'],
-    ['dispatch.js', 'readOnly', true], ['dispatch_chains.js', 'agentType', 'Explore'],
-    ['review_fanout.js', 'shape', 'review']]) {
+    ['dispatch.js', 'readOnly', true], ['dispatch_chains.js', 'agentType', 'Explore']]) {
     const a = ENGINES[file].build('reviewer')
     for (const site of ['jobs', 'lenses', 'agents']) if (a[site]) a[site][0][key] = value
     if (a.chains) a.chains[0].jobs[0][key] = value
@@ -61,18 +57,11 @@ const ENGINES = {
   }
 
   // A job whose kind the hook did not resolve (no __toolProfiles entry) fails closed: the engine infers nothing.
-  for (const file of ['dispatch.js', 'dispatch_chains.js', 'review_fanout.js']) {
+  for (const file of ['dispatch.js', 'dispatch_chains.js']) {
     const a = ENGINES[file].build('reviewer')
     a.__toolProfiles = { ...PROFILED }
     const r = await run(file, a)
     check(file + ': a kind with no resolved profile starts no agent', r.calls.length === 0 && /kind/.test(errOf(r)), errOf(r))
-  }
-
-  // An author seat of the review engine runs as lane-author and, holding Write, spills.
-  for (const [file, label] of [['review_fanout.js', 'review:k']]) {
-    const r = await run(file, { ...ENGINES[file].build('author'), spillDir: '.claude/scratch/author_seat' })
-    check(file + ': an author seat runs as lane-author and gets the spill contract',
-      typeOf(r, label) === 'lane-author' && /\.claude\/scratch\/author_seat/.test((r.calls.find((c) => c.label === label) || {}).prompt || ''), errOf(r))
   }
 
   // A tier comes from the kind row: dispatch.js records it on the PINS row over any tier the job writes.
@@ -80,16 +69,6 @@ const ENGINES = {
   const pinsLine = tiered.logs.find((m) => m.startsWith('PINS ')) || ''
   check('dispatch.js: the PINS row records the kind row tier, not a tier the call writes',
     /lane-author tier:executor/.test(pinsLine), pinsLine.slice(0, 300))
-
-  // The concurrency line is chosen by whether the child can write, not by its shell: every public kind holds Bash,
-  // so dispatch.js's writer and read-only variants are dispatch_spill_root_test.js's. This engine is read-only, so
-  // each concurrent child carries the read-only variant, which tells it to run a cited proof through machine_slots.
-  const readOnlyLine = JSON.parse(fs.readFileSync(path.join(__dirname, '../guards/single_flight.json'), 'utf8')).readOnly
-  const concurrent = await run('review_fanout.js', { agents: ['a', 'b'].map((key) => ({ key, promptPath: 'p.md', model: 'sonnet',
-    kind: 'reviewer', mustRead: [{ path: 'x', lines: 1 }] })), __toolProfiles: { a: P.reviewer, b: P.reviewer, ...PROFILED } })
-  check('review_fanout: every concurrent child gets the shared read-only concurrency line',
-    ['review:a', 'review:b'].every((l) => ((concurrent.calls.find((c) => c.label === l) || {}).prompt || '').includes(readOnlyLine)),
-    errOf(concurrent))
 
   const CODEX = { name: 'codex', ids: ['gpt-test-native'],
     efforts: ['low', 'medium', 'high', 'max'] }

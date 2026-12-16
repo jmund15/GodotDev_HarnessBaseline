@@ -11,6 +11,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from _module_closure import copy_closure  # noqa: E402
+import _git_fixture  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / '.claude/tools/vault_sync.py'
@@ -46,16 +47,15 @@ class Mirror(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name)
         self.remote = self.base / 'remote.git'
-        subprocess.run(['git', 'init', '-q', '--bare', str(self.remote)], check=True, capture_output=True)
+        _git_fixture.init_repo(self.remote, bare=True)
+        origin = '[remote "origin"]\n\turl = %s\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n' % self.remote.as_uri()
         self.author = self.base / 'author'
-        self.author.mkdir()
-        git(self.author, 'init', '-q')
-        git(self.author, 'checkout', '-q', '--orphan', 'vault')
-        git(self.author, 'remote', 'add', 'origin', str(self.remote))
+        _git_fixture.init_repo(self.author, branch='vault')  # an unborn `vault`, as `checkout --orphan` leaves it
         self.clone = self.base / 'clone'
-        self.clone.mkdir()
-        git(self.clone, 'init', '-q')
-        git(self.clone, 'remote', 'add', 'origin', str(self.remote))
+        _git_fixture.init_repo(self.clone)
+        for repo in (self.author, self.clone):  # what `git remote add origin <remote>` writes
+            with open(repo / '.git' / 'config', 'a', encoding='utf-8', newline='\n') as config:
+                config.write(origin)
         self.target = self.base / 'home' / 'OneDrive' / 'DevProjects'
 
     def tearDown(self):

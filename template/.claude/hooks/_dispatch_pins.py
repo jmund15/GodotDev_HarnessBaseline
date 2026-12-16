@@ -130,11 +130,6 @@ def _args(tool_input, root=None):
     return a
 
 
-def _is_review_fanout(tool_input):
-    return "review_fanout" in os.path.basename(
-        str(tool_input.get("scriptPath") or tool_input.get("name") or "")).replace("-", "_")
-
-
 def _project_dir(payload=None):
     """The checkout the call runs in (`_checkout_root.call_root`), so a relative `jobsFile`/`scriptPath` is
     read where the call resolves it; the environment's checkout only with no usable payload cwd."""
@@ -193,8 +188,6 @@ def writes(tool_name, tool_input, root=None):
     root = root or _project_dir()
     if tool_name == "Workflow":
         name = os.path.basename(str(ti.get("scriptPath") or ti.get("name") or "")).replace("-", "_")
-        if _is_review_fanout(ti):
-            return bool(_args(ti, root).get("fold"))
         if name in ("dispatch.js", "dispatch_chains.js", "dispatch", "dispatch_chains"):
             return any(author_writes(j, root) for j in dispatch_jobs(
                 {"tool_name": tool_name, "tool_input": ti, "cwd": root}))
@@ -256,6 +249,7 @@ def dispatch_jobs(payload):
                 "railTier": j.get("railTier") or None,
                 "tools": j.get("tools") or None, "promptPath": j.get("promptPath") or None,
                 "prompt": j.get("prompt") or None, "contextFiles": j.get("contextFiles") or None,
+                "schema": j.get("schema") or None, "schemaFile": j.get("schemaFile") or None,
                 **{key: j[key] for key in ("runs", "writes") if key in j}}
 
     for j in a.get("jobs") or []:
@@ -265,8 +259,6 @@ def dispatch_jobs(payload):
             out.append(job(j or {}, "label", "job"))
     for lens in a.get("lenses") or []:
         out.append(job(lens or {}, "key", "lens"))
-    for ag in a.get("agents") or []:
-        out.append(job(ag or {}, "key", "agent"))
     return out
 
 

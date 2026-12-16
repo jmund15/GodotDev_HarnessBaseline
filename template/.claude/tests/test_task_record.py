@@ -14,6 +14,8 @@ import tempfile
 from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import _hook_call  # noqa: E402
 TOOL = os.path.join(HERE, "..", "tools", "task_record.py")
 sys.stdout.reconfigure(encoding="utf-8")
 FAILURES = []
@@ -32,9 +34,15 @@ def load():
     return mod
 
 
-def cli(*args, cwd, env=None):
-    return subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True, encoding="utf-8",
-                          cwd=cwd, timeout=60, env=env)
+def cli(*args, cwd, env=None, spawned=False):
+    """The tool's `main()` in this process (`_hook_call.call`); `spawned` starts the interpreter, for the one case whose
+    subject is the process."""
+    if spawned:
+        return subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True, encoding="utf-8",
+                              cwd=cwd, timeout=60, env=env)
+    code, out, err, _ = _hook_call.call(TOOL, "", env=dict(os.environ) if env is None else env, cwd=str(cwd), argv=args,
+                                        script=True)
+    return subprocess.CompletedProcess([TOOL, *args], code, out, err)
 
 
 def worker(args):
@@ -311,7 +319,8 @@ def test_source_sessions_and_brief_block(tmp_path, monkeypatch):
 def test_rigor_cli(tmp_path, monkeypatch):
     monkeypatch.setenv("HARNESS_TASK_RECORD_DIR", str(tmp_path / "records"))
     env = dict(os.environ, CLAUDE_PROJECT_DIR=str(tmp_path))
-    assert cli("open", "rigor", "--session", "rigor-session", "--title", "Rigor", cwd=tmp_path, env=env).returncode == 0
+    assert cli("open", "rigor", "--session", "rigor-session", "--title", "Rigor", cwd=tmp_path, env=env,
+               spawned=True).returncode == 0
     for level in ("light", "normal", "thorough"):
         r = cli("set", "rigor", "--rigor", level, cwd=tmp_path, env=env)
         assert r.returncode == 0, r.stderr

@@ -67,8 +67,8 @@ Pin the seat to `stra-domain-coherence` and its `seat_tier` (`python3 .claude/to
 structure_audit` lists it), and set its effort through `orchestration` §5 *Effort*, with
 `mustRead: [<must-read entries>]`.
 
-Pass the job to `.claude/workflows/review_fanout.js`. Do not replace a denied fan-out with direct
-Agent calls. Verify that the job returned and that the Workflow journal records the intended model. A
+Pass the job through `/delegate` as one `kind: reviewer` job (`commands/delegate.md`). Do not replace a denied fan-out with direct
+Agent calls. Verify that the job returned and that its record names the intended model. A
 null or missing result is incomplete, not clean.
 
 ## 3. Report

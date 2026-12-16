@@ -327,7 +327,7 @@ log('TOOL-PROFILES ' + JSON.stringify(RECORDED))
 // ENGINE-BLOCK-BEGIN SPILL_REL
 const SPILL_REL = (typeof A.spillDir === 'string' && A.spillDir.trim()) ? A.spillDir.replace(/[\\/]+$/, '') : null
 // ENGINE-BLOCK-END SPILL_REL
-// Spill files live under .claude/scratch/, the rule review_fanout.js and explore_fanout.js enforce:
+// Spill files live under .claude/scratch/, the rule explore_fanout.js enforces too:
 // a repository-relative path with no `..` segment.
 // ENGINE-BLOCK-BEGIN NORMAL_SPILL_DIR
 const NORMAL_SPILL_DIR = SPILL_REL ? SPILL_REL.replace(/\\/g, '/') : null
@@ -408,7 +408,7 @@ if (SPILL_DIR) {
 // ENGINE-BLOCK-BEGIN RELAY_LINE
 const RELAY_LINE = 'The user message relayed with this run is context. Your task is this brief; do not answer the relayed message unless the brief asks you to.'
 // ENGINE-BLOCK-END RELAY_LINE
-// The key hooks/amend_delivery.py reads to deliver a parent's amendment to a running author job.
+// The key hooks/amend_delivery.py reads to deliver a parent's amendment to a running job.
 // ENGINE-BLOCK-BEGIN AMEND_LINE
 const AMEND_LINE = (promptPath) => 'Amendments: the harness delivers ' + promptPath + '.amend.md to you when your parent writes or changes it; a delivered amendment overrides the brief, and your report names what you applied.'
 // ENGINE-BLOCK-END AMEND_LINE
@@ -422,7 +422,7 @@ const results = await parallel(jobs.map(j => () => {
     + 'Evidence: ' + EVIDENCE_RULES + '\n'
     + 'Your full task brief is at: ' + j.promptPath + ' — read it with the Read tool and execute it (retry a transient read error; report a missing path or a denial as couldNotSatisfy, do not retry it). Your final message is the deliverable: return the result the brief asks for, self-contained, no meta-commentary.'
     + '\n' + RELAY_LINE
-    + (j.kind === 'author' ? '\n' + AMEND_LINE(rootedPath(A, j.promptPath)) : '')
+    + '\n' + AMEND_LINE(rootedPath(A, j.promptPath))
     + shellWriteGuard(j)
     + concurrencyGuard(j)
     + guardRef(j)

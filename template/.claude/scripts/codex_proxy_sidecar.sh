@@ -57,7 +57,9 @@ set -uo pipefail
 
 SC_TRANSPORT="codex"
 # shellcheck source=lib/sidecar_common.sh
-_sc_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# dirname without its process start; a backslash or doubled-slash path (a Windows caller's) keeps dirname.
+case "${BASH_SOURCE[0]}" in *'\'*|*//*) _sc_dir="$(dirname "${BASH_SOURCE[0]}")" ;; */*) _sc_dir="${BASH_SOURCE[0]%/*}" ;; *) _sc_dir=. ;; esac
+_sc_here="$(cd "${_sc_dir:-/}" && pwd)"
 # An inherited SC_LAUNCHER_DIR that equals SC_LAUNCHER_DIR_RUN is a parent launcher's own export, not a caller's choice.
 case "$_sc_here" in */sidecar-snapshots) ;; *) if [ "${SC_LAUNCHER_DIR:-}" = "${SC_LAUNCHER_DIR_RUN:-}" ]; then unset SC_LAUNCHER_DIR; fi ;; esac
 SC_LAUNCHER_DIR="${SC_LAUNCHER_DIR:-$_sc_here}"
@@ -89,7 +91,8 @@ ccp_read_facts() {
 # report.
 ccp_start() {
   ccp_read_facts || { echo "[proxy-sidecar] $CCP_FACTS_ERROR" >&2; return 4; }
-  mkdir -p "$(dirname "$CCP_LOG")"
+  sc_dirname _ccp_logdir "$CCP_LOG"
+  mkdir -p "$_ccp_logdir"
   # WebSocket continuation and native compaction are enabled only on tested builds.
   [ "$CCP_CONTINUATION" = 1 ] || { CCP_CONTINUATION=0; echo "[proxy-sidecar] $CCP_EXE predates 0.1.36: continuation OFF, one WebSocket per turn (set CCP_BIN to a 0.1.36+ build)" >&2; }
   [ "$CCP_SERVER_COMPACTION" = 1 ] || CCP_SERVER_COMPACTION=0
@@ -209,7 +212,7 @@ EXTRA_ARGS=()
 [ "$SC_PERSIST" -eq 1 ] || EXTRA_ARGS+=(--no-session-persistence)
 [ -n "$SC_RESUME" ] && EXTRA_ARGS+=(--resume "$SC_RESUME")
 [ -n "$SC_PERM_MODE" ] && EXTRA_ARGS+=(--permission-mode "$SC_PERM_MODE")
-[ -n "$SC_SCHEMA_FILE" ] && EXTRA_ARGS+=(--json-schema "$(cat "$SC_SCHEMA_FILE")")
+if [ -n "$SC_SCHEMA_FILE" ]; then sc_slurp ccp_schema "$SC_SCHEMA_FILE" || ccp_schema="$(cat "$SC_SCHEMA_FILE")"; EXTRA_ARGS+=(--json-schema "$ccp_schema"); fi
 # The re-prompt hook is registered by the merge itself whenever a -f brief is given (a worktree
 # older than the hook has no registration of its own): launch_settings owns the path's native form
 # and the SessionStart/PreCompact pair.

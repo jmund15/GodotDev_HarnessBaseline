@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-// Prove the dispatch engines give every author job an amend line naming <promptPath>.amend.md, the one
-// channel a parent has to correct a running delegate (Workflow agents have no inbox), and give a
-// read-only shape none, so non-author runs pay nothing.
+// Prove the dispatch engines give every job an amend line naming <promptPath>.amend.md, the one
+// channel a parent has to correct a running delegate (Workflow agents have no inbox), whatever its kind.
 const fs = require('fs')
 const path = require('path')
 const os = require('os')
@@ -42,7 +41,7 @@ const jobs = [{ label: 'w', promptPath: 'w.md', kind: 'author' }, { label: 'r', 
       const { result, prompts } = await run(engine, args)
       check(engine + ' dispatches both jobs', !(result && result.error) && prompts.length === 2, JSON.stringify(result).slice(0, 300))
       check(engine + ' gives the author job its amend line', prompts.some(p => p.includes(AMEND('w.md'))))
-      check(engine + ' gives the read-only job none', prompts.some(p => p.includes('r.md')) && !prompts.some(p => p.includes('r.md.amend.md')))
+      check(engine + ' gives the read-only job its amend line too', prompts.some(p => p.includes(AMEND('r.md'))))
     } catch (e) {
       check(engine + ' runs under the stub', false, e.stack)
     }
@@ -65,7 +64,7 @@ const jobs = [{ label: 'w', promptPath: 'w.md', kind: 'author' }, { label: 'r', 
   try {
     const nativeBrief = process.platform === 'win32' ? execFileSync(bash, ['-c', 'cygpath -w "$1"', '_', brief], { encoding: 'utf8' }).trim() : brief
     check('a sidecar author brief ends with its amend line', read('author').includes(AMEND(nativeBrief)))
-    check('a sidecar review brief carries none', !read('review').includes('.amend.md'))
+    check('a sidecar review brief carries its amend line too', read('review').includes(AMEND(nativeBrief)))
   } catch (e) {
     check('sc_read_prompt runs', false, e.stack)
   }

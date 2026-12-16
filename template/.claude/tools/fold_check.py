@@ -51,14 +51,21 @@ other scope fails a post-check's outcome. Post-fold bytes are captured once, so 
 
 A successful child exit, a present digest or a self-reported pass never overrides a failure here.
 
+What the fold changed is read from disk and, when the job's `calls` names the fold's own tool-call record (a sidecar
+launcher's stdout or a Workflow agent transcript, `fold_writes.py`), narrowed to the paths that record says the fold
+wrote: another job editing a subject file in the same checkout is reported as `concurrentChanges`, never as the fold's
+change, and a fold write outside the subject fails from the record even when its digest claims nothing. A job with no
+`calls`, or a record holding a call that can write a file it does not name (Bash), keeps the whole disk diff, and its
+`fold-out-of-subject` text names the concurrent-writer limit.
+
   fold_check.py --findings <path> --subject <root>::<manifest>::<file>[,<file>...][::<new>[,<new>...]]
                 --digest <digest.json> [--subject ... --digest ...] --out <report.json>
-  fold_check.py --workflow-dir <review_fanout transcriptDir> --out <report.json>
+  fold_check.py --workflow-dir <transcriptDir of a run that made a fold-stage prompt> --out <report.json>
 
 A fileless applied entry over several files names its subject-relative `file`; changedPaths alone cannot attribute it.
 Rulings reach this checker only through `post_check.py review --applied ... --ruled`, the parent's own application.
 
-`--workflow-dir` is the native route: each fold agent's first prompt (engine-authored) supplies
+`--workflow-dir` reads a run the retired `review_fanout.js` engine made: each fold agent's first prompt (engine-authored) supplies
 its `Root:`, `Snapshot:`, `Files:` and complete findings, and the journal supplies its returned
 digest; the engine already flagged findings it could not route. A bounded result whose findings
 were shed is refused as a `--findings` input.
@@ -87,6 +94,7 @@ import sys
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import finding_bar  # noqa: E402
+import fold_writes  # noqa: E402
 import review_snapshot  # noqa: E402
 sys.path.insert(0, str(REPO / ".claude" / "hooks"))
 
@@ -376,6 +384,9 @@ class Subject:
         self.manifest_path = str(_abs(manifest_path)) if manifest_path else None
         self._pre = {}
         self._post = {}
+        self._writes = None
+        self.record_source = None
+        self.record_note = "no tool-call record of the fold was passed"
         if not isinstance(snapshot, dict) or snapshot.get("kind") not in ("blobs", "rev"):
             raise Unusable(f"snapshot manifest has no kind blobs|rev: {manifest_path}")
         if snapshot["kind"] == "blobs":
@@ -422,8 +433,29 @@ class Subject:
                 self._post[rel] = None
         return self._post[rel]
 
-    def change_set(self):
-        """The paths that differ from the snapshot, read from disk: never from the digest."""
+    def bind_record(self, calls):
+        """Attribute changes by the fold's own tool-call record at `calls` (`fold_writes.py`). A record that is
+        absent, unreadable or incomplete leaves the disk diff, and `record_note` says why."""
+        if calls is None:
+            return
+        written, why = fold_writes.written_paths(calls)
+        if written is None:
+            self.record_note = why
+            return
+        self.record_source, self._writes = str(calls), {}
+        for item in written:
+            rel = rel_path(item, self.root)
+            self._writes[rel.lower()] = rel
+
+    def recorded_writes(self):
+        """The checkout paths the fold's record says it wrote (a path outside the checkout is no checkout change),
+        or None when no complete record is bound."""
+        if self._writes is None:
+            return None
+        return sorted(rel for rel in self._writes.values() if not Path(rel).is_absolute() and not rel.startswith(".."))
+
+    def _on_disk_changes(self):
+        """The paths that differ from the snapshot, read from disk: whoever wrote them."""
         snap = self.snapshot
         if snap["kind"] == "blobs":
             return sorted(item for item in self.files + [p for p in self.new_paths if p not in self.files]
@@ -446,6 +478,18 @@ class Subject:
         changed.update(item for item in extra.stdout.decode("utf-8", errors="replace").split("\0") if item)
         return sorted(_expand_gitlinks(self.root, snap["base"], changed))
 
+    def change_set(self):
+        """The paths the fold changed: those that differ from the snapshot on disk and, when the fold's tool-call
+        record is bound, that the record says the fold wrote. Never the digest."""
+        changed = self._on_disk_changes()
+        return changed if self._writes is None else [p for p in changed if p.lower() in self._writes]
+
+    def concurrent_changes(self):
+        """Paths that differ on disk but that the bound record does not say the fold wrote: another job's edits."""
+        if self._writes is None:
+            return []
+        return [p for p in self._on_disk_changes() if p.lower() not in self._writes]
+
     def tracked_at_snapshot(self, rel):
         """True when the snapshot's HEAD (or base) tracks `rel`."""
         snap = self.snapshot
@@ -465,7 +509,7 @@ class Subject:
 
     def exact_hits(self, cited):
         """The subject files a cited path names exactly. An absolute citation names a file only when it is that
-        file. Case-insensitive on every OS, as review_fanout.js routedTo; tests/fold_routing_vectors.json holds both."""
+        file. Case-insensitive on every OS, tests/fold_routing_vectors.json holds its vectors."""
         text = self.subject_text(cited)
         if not text:
             return []
@@ -611,7 +655,7 @@ def workflow_jobs(run_dir, required=True):
         artifacts = [field(name) for name in ("Findings file:", "Verdicts file:", "Digest file:", "Prompt file:")
                      if field(name)]
         jobs.append({"subject": subject, "agentId": agent, "digestValue": results[agent], "artifacts": artifacts,
-                     "rows": _validated(rows, transcript)})
+                     "rows": _validated(rows, transcript), "calls": str(transcript)})
     if not jobs and required:
         raise Unusable(f"no fold agent transcript in {run}")
     return jobs
@@ -754,6 +798,8 @@ def check_job(job, rows, independent, failures):
     applied, whatever its kind."""
     subject = job["subject"]
     parent = bool(job.get("parent"))
+    if not parent:
+        subject.bind_record(job.get("calls"))
     fail = lambda kind, detail, **extra: failures.append(scoped_failure(kind, detail, subject, rows, **extra))  # noqa: E731
     ids = [row["id"] for row in rows]
     by_id = {row["id"]: row for row in rows}
@@ -971,14 +1017,20 @@ def _check_out_of_subject(subject, job, digest, change, fail, text_only=False):
                if isinstance(p, str) and rel_path(p, subject.root) not in own
                and not rel_path(p, subject.root).startswith(".claude/scratch/")]
     outside += sorted(p for p in claimed if p not in allowed and p not in outside)
+    recorded = [p for p in subject.recorded_writes() or [] if p not in own and not p.startswith(".claude/scratch/")]
+    outside += sorted(p for p in recorded if p not in allowed and p not in outside)
+    disk_outside = [p for p in outside if p in change]
     held = subject.snapshot.get("files") if subject.snapshot["kind"] == "blobs" else None
     for p in claimed:
         if (held is not None and held.get(p) is None and not is_test_path(p)
                 and subject.tracked_at_snapshot(p) and p not in outside):
             outside.append(p)
     if outside:
-        fail("fold-out-of-subject", "changed or claimed outside the subject's files and new paths: "
-                                    + ", ".join(outside), ids=[], paths=outside)
+        detail = "changed or claimed outside the subject's files and new paths: " + ", ".join(outside)
+        if disk_outside and subject.record_source is None:
+            detail += (f". {', '.join(disk_outside)} was read from disk, and {subject.record_note}: a job writing "
+                       "this checkout at the same time is counted as the fold's change (a concurrent writer)")
+        fail("fold-out-of-subject", detail, ids=[], paths=outside)
 
 
 # ---- run ------------------------------------------------------------------------------------------
@@ -1072,6 +1124,8 @@ def run(findings, jobs, out, *, independent=None, original=None, root=None):
             "independentVerdicts": [{"id": i, "verdict": v} for i, v in independent.items()],
             "independentVerdictPath": verdicts_path,
             "jobs": [dict(job["subject"].describe(), changedFiles=_changed_files(job["subject"]),
+                          foldRecord=job["subject"].record_source,
+                          concurrentChanges=_concurrent_changes(job["subject"]),
                           designFiles=job.get("designFiles", []),
                           **({"agentId": job["agentId"]} if "agentId" in job else {})) for job in jobs]}
 
@@ -1080,6 +1134,14 @@ def _changed_files(subject):
     """The subject files whose bytes differ from the snapshot, read from disk."""
     try:
         return sorted(p for p in subject.change_set() if p in subject.allowed)
+    except Unusable:
+        return []
+
+
+def _concurrent_changes(subject):
+    """Paths that changed on disk while the fold ran but that its tool-call record does not say it wrote."""
+    try:
+        return subject.concurrent_changes()
     except Unusable:
         return []
 

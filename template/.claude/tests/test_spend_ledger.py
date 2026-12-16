@@ -196,7 +196,7 @@ def writer_case():
     led.write_text("x" * (sl.ROTATE_BYTES + 10) + "\n", encoding="utf-8")
     small = fresh("writer-small")
     small.write_text("x\n", encoding="utf-8")
-    script = "sc_to_native() { printf '%s' \"$1\"; }\nSC_ROOT=\"$1\"\nSC_LEDGER_DEFAULT=\"$2\"\n" + found.group(0) \
+    script = "sc_native() { printf -v \"$1\" '%s' \"$2\"; }\nSC_ROOT=\"$1\"\nSC_LEDGER_DEFAULT=\"$2\"\n" + found.group(0) \
         + "sc_rotate_ledger __default__\nsc_rotate_ledger \"$3\"\nsc_rotate_ledger ''\n"
     import _msys  # System32's bash.exe is the WSL shim, which sees neither these paths nor python3
     done = subprocess.run([_msys.tool("bash"), "-c", script, "bash", str(ROOT).replace("\\", "/"), str(led).replace("\\", "/"),

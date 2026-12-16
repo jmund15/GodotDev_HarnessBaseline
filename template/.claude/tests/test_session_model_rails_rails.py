@@ -23,6 +23,8 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import _hook_call  # noqa: E402
 # The hook resolves the skill and ladder paths from CLAUDE_PROJECT_DIR. The proof plants the checkout it tests, so the
 # caller's value (unset, or another checkout's) never changes which text a case reads.
 os.environ["CLAUDE_PROJECT_DIR"] = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -93,7 +95,7 @@ def _profile_env(tier, ai_worker):
             "SC_WORKDIR": os.path.join(root, "nowhere")}
 
 
-def _session_output(model, delegate=False, planted=None, extra=None):
+def _session_output(model, delegate=False, planted=None, extra=None, spawned=False):
     import json
     env = dict(os.environ)
     env.pop("CLAUDE_CODE_SIDECAR", None)
@@ -104,9 +106,11 @@ def _session_output(model, delegate=False, planted=None, extra=None):
         env.update(CLAUDE_CODE_SIDECAR="1", CLAUDE_CODE_SIDECAR_KIND="judge")
     if planted:
         env.update(planted)
-    result = subprocess.run([sys.executable, MOD], input=json.dumps(dict({"model": model}, **(extra or {}))),
-                            capture_output=True, text=True, env=env, timeout=30)
-    return result.stdout
+    payload = dict({"model": model}, **(extra or {}))
+    if spawned:
+        return subprocess.run([sys.executable, MOD], input=json.dumps(payload), capture_output=True, text=True,
+                              env=env, timeout=30).stdout
+    return _hook_call.call(MOD, payload, env=env)[1]  # the hook's `main()` in this process
 
 
 def _delegate_output(model, planted=None):
@@ -176,9 +180,7 @@ def _run_args(args, kind, model=UNREGISTERED, planted=None, extra=None):
     if kind:
         env.update(CLAUDE_CODE_SIDECAR="1", CLAUDE_CODE_SIDECAR_KIND=kind)
     env.update(planted or {})
-    done = subprocess.run([sys.executable, MOD] + list(args), input=json.dumps(dict({"model": model}, **(extra or {}))).encode(),
-                          capture_output=True, env=env, timeout=60)
-    return done.stdout.decode("utf-8")
+    return _hook_call.call(MOD, dict({"model": model}, **(extra or {})), env=env, argv=list(args))[1]
 
 
 def _parts(kind):
@@ -589,6 +591,9 @@ def _delegate_output_compact(model):
 
 def main():
     failed = 0
+    CASES.append(("spawned as its own interpreter, the hook imports and prints the rails the in-process run prints",
+                  lambda: _session_output("claude-opus-4-8", spawned=True) == _session_output("claude-opus-4-8")
+                  and bool(_session_output("claude-opus-4-8"))))
     for name, fn in CASES:
         try:
             ok = bool(fn())

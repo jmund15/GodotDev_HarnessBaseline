@@ -26,11 +26,10 @@ the seat fit, the `kfm` snapshot, the fold snapshot, the briefs and `<run dir>/j
 seat by the ladder's selection line, native on the session's plan through a Workflow call it prints, a sidecar
 elsewhere, then `--review-close` consolidates every seat. A sidecar-routed panel (every review mode, and `explore`) is
 launched by `prepare` itself through `launch_fanout`, the fan-out's own preflight refusing with nothing started;
-`--no-launch` stops after the prep and prints the call as `next:`. The `native` target launches nothing here.
-`"target": "native"` is the explicit `review_fanout.js`
-engine path: it writes `<run dir>/args.json`, the engine args `Workflow({scriptPath, args: {argsFile}})` expands, and
-every seat pays the session's plan. A registry-less seat (`brief`) is pinned to a registry row like the others, and its
-`tools` (a signed delta such as `+mcp:godot`) rides in the job. Mode `explore` has no Workflow engine: it writes
+`--no-launch` stops after the prep and prints the call as `next:`. The `review_fanout.js` workflow is retired: a spec
+naming `target: "native"`, `engine`, `checker` or `transcriptDir` is refused, because the fan-out above places every
+seat. A registry-less seat (`brief`) is pinned to a registry row like the others, and its
+`tools` (a signed delta such as `+mcp:godot`) rides in the job. Mode `explore` writes
 `<run dir>/jobs_<prefix>.json` for `sidecar_fanout.py`, each lens listing its `rows` (`{alias: effort}`, from the
 seat's `rows` or its pin and effort) and no plan, so the fan-out places it; `explore_result.py` then consolidates
 the lenses of every transport. Spec keys: `mode` (`explore`, `session-audit`,
@@ -38,8 +37,8 @@ the lenses of every transport. Spec keys: `mode` (`explore`, `session-audit`,
 (`{key, mandates?, tier?, effort?, pin?, mustRead?, brief?}`) or `roster` or `lenses`, `pins`,
 `efforts`, `tiers`, `fold`, `subjectFiles`, `seatFiles`, `subjectPlans`, `context`, `task` (default: the session's
 active task record as each seat's acceptance test; `false` opts out),
-`sessionAudit`, `ledger`, `spillDir`, `transcriptDir`, `checker`, `target`, `subs`, `root`,
-`engine`, `prNum`, `branch`, `session`, `commands`.
+`sessionAudit`, `ledger`, `spillDir`, `subs`, `root`,
+`prNum`, `branch`, `session`, `commands`.
 `mode: "delegate"` is the ad-hoc dispatch shape (`commands/delegate.md`): `jobs` in the fan-out's own fields, each
 with its `brief` file and an optional `worktree`; it writes `<run dir>/jobs.json`, makes the worktrees, runs the
 size preflight, launches the fan-out over that file and prints each job's return call (`--no-launch`: the call as
@@ -62,8 +61,8 @@ catalogs own no model pins: the caller resolves them through `orchestration` and
 the panel plus `--model-for KEY=MODEL` per lens. A seat's tier is `--tier-for`, else the panel
 `--tier`, else its lenses' tier (`lens.seat_tier`). Each job carries its `tier`, which the provider
 guard checks the pin against. A seat's pin must also be a row serving its lenses' tier (the strongest of a
-merged key), whatever `--tier` or `--tier-for` the job writes: `workflow_provider_guard` RULE 3 enforces that
-tier through `_dispatch_checks.seat_fit`, and a pin outside it refuses the panel before any brief is built. The
+merged key), whatever `--tier` or `--tier-for` the job writes: `prepare` enforces that
+tier through `_dispatch_checks.seat_verdicts`, and a pin outside it refuses the panel before any brief is built. The
 one exception is a pin that holds the lens tier only in registry `supplementary`: it fills a seat only beside a
 qualified seat in the same panel that carries every mandate the seat does, and refuses alone. On the sidecar
 target a written `--tier` or `--tier-for` is also checked against the pin's registry `roles` alone. A native job also carries its `seat` key and `mandates` (its lens keys), the
@@ -86,7 +85,7 @@ list and `--must-read-for KEY=<list file>` replaces it for one seat; a seat with
 list rides in the job as `mustRead`, one `{"path", "lines"}` entry per file with the line count the Read
 tool numbers (0 for a path that does not exist), and in the brief as its done condition: the seat's Read
 ranges cover every line of each entry. `must-read <list file>` prints those entries as JSON for a caller
-that builds a `review_fanout.js` agents array by hand. `--must-read-from <packet.json>` takes a seat's list
+that writes a job's `mustRead` by hand. `--must-read-from <packet.json>` takes a seat's list
 from a frozen `session_audit_inputs.py` packet instead of a list file: the union of the packet's views for
 the seat's mandates, each exact artifact once, so no caller parses a `subject-N` filename or copies the
 whole frozen corpus into one seat. A packet with no per-mandate views, or a view naming an artifact that is
@@ -637,12 +636,12 @@ def seat_overage(*, key: str, token: str, body: str, context_path: str, entries:
 def lens_tier_refusal(*, panel: dict, native: bool, data: dict, owner_keys=frozenset()) -> list[str]:
     """The refusal lines for a panel `{seat key: pin}`, in seat order; [] when every seat fits.
 
-    The lens tier (`lens.seat_tier`, the strongest of a merged `a+b` key) is the tier `workflow_provider_guard`
-    RULE 3 enforces on a review_fanout seat, through the same `_dispatch_checks.seat_fit` on the pin's own
+    The lens tier (`lens.seat_tier`, the strongest of a merged `a+b` key) is the tier this refusal enforces
+    on a reviewer seat, through `_dispatch_checks.seat_verdicts` on the pin's own
     transport: a pin outside the tier's rows is refused, and a pin holding the tier only as `supplementary` is
     refused unless a qualified seat in the panel carries every mandate the seat does. A seat whose key is in
     `owner_keys` (its job records `pick: owner`) may pin outside the tier. A `--tier` or `--tier-for`
-    is the job's written claim: the guard never lets it replace the lens tier, so it does not excuse the pin
+    is the job's written claim: it never replaces the lens tier, so it does not excuse the pin
     here. A pin the registry does not resolve is `seat_overage`'s refusal.
     """
     seats = []
@@ -745,13 +744,6 @@ def acceptance_for(task: str | bool | None, session: str | None = None,
 
 
 PREP_MODES = ("explore", "session-audit", "plan-check", "pr-review", "design-redteam", "pr-ready")
-# The Workflow engines that ship beside this tool. `explore` has none: its lenses are fan-out jobs, consolidated by
-# `explore_result.py`.
-PREP_ENGINES = {"session-audit": ".claude/workflows/review_fanout.js",
-                "plan-check": ".claude/workflows/review_fanout.js",
-                "pr-review": ".claude/workflows/review_fanout.js",
-                "design-redteam": ".claude/workflows/review_fanout.js",
-                "pr-ready": ".claude/workflows/review_fanout.js"}
 PREP_STAGES = {"session-audit": "candidate", "plan-check": "plan-check", "pr-review": "pr-review",
                "design-redteam": "design", "pr-ready": "pr-ready"}
 # The one kind each mode's jobs run as (guards/tool_profiles.json `kinds`; reference/sidecar_dispatch.md
@@ -930,7 +922,6 @@ def _note_context(brief: str, files: list[str]) -> None:
     Path(brief).write_text(text.rstrip("\n") + "\n" + "\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
-PRODUCTION_SUFFIXES = (".cs", ".tres")  # `/session_audit` §1a's code set
 _SIDECAR_LEDGER_FLAGS = (("stage", "--ledger-stage"), ("subject", "--ledger-subject"),
                          ("roster", "--ledger-roster"), ("scopeJson", "--ledger-scope-json"),
                          ("premiseCommits", "--ledger-premise-commits"), ("head", "--ledger-head"),
@@ -1119,7 +1110,7 @@ def _write_briefs(root: Path, spec: dict, out: Path, prefix: str, registry: list
         params = BriefParams(
             plan=str(roster), out=str(out), prefix=prefix, context_path=str(context), model=panel_pin,
             effort=panel_effort,
-            target="explore" if spec["mode"] == "explore" else _target(spec),
+            target="explore" if spec["mode"] == "explore" else "sidecar",
             pr_num=None if spec.get("prNum") is None else str(spec["prNum"]),
             branch=str(spec["branch"]) if spec.get("branch") else None,
             subject_plan=[str(plan_arg) for plan_arg in spec.get("subjectPlans") or []],
@@ -1201,27 +1192,6 @@ def _fanout_jobs(spec: dict, seats: list[dict], jobs: list[dict], context: Path,
     return converted
 
 
-def _engine_args(spec: dict, root: Path, out: Path, prefix: str, context: Path, jobs: list[dict],
-                 fold: dict | None, ledger: dict | None) -> dict:
-    agents = [{"key": job.get("seat") or job.get("key"), "label": job["label"],
-               "mandates": job.get("mandates"), "mustRead": job.get("mustRead"),
-               "promptPath": job.get("promptPath") or job.get("promptFile"),
-               "model": job.get("model") or job.get("alias"), "effort": job["effort"],
-               "kind": job["kind"]}
-              for job in jobs]
-    args = {"agents": agents, "contextPrefixPath": str(context)}
-    if fold:
-        args["fold"] = fold
-    if ledger:
-        args["ledger"] = ledger
-    spill = Path(spec.get("spillDir") or (out / "spill")).resolve()
-    spill.mkdir(parents=True, exist_ok=True)
-    args["spillDir"] = _rel(spill, root)
-    if spec.get("transcriptDir"):
-        args["transcriptDir"] = str(spec["transcriptDir"])
-    return args
-
-
 def _explore_rows(seat: dict, pins: dict, efforts: dict) -> dict[str, str]:
     """The rows a lens may run on, `{alias: effort}`: the seat's own `rows`, else its pin and effort (the panel's when the seat has none)."""
     rows = seat.get("rows")
@@ -1286,15 +1256,19 @@ def _receipt_line(spec: dict, pinned: list[str]) -> str:
     return line
 
 
-def _target(spec: dict) -> str:
-    """`native` only when the spec asks for the `review_fanout.js` engine; every other review panel is the fan-out's
-    jobs file (`sidecar` names that job schema), so `sidecar_fanout.py` places each seat by the ladder's selection."""
-    return "native" if spec.get("target") == "native" else "sidecar"
-
-
 def _refuse_retired_keys(spec: dict) -> None:
     """Refuse a spec naming a retired key, with its replacement, instead of silently dropping it: `agentType`
-    (the job's `kind` sets the agent type) and `round` (a later round's change diff is the ledger's `delta.json`)."""
+    (the job's `kind` sets the agent type), `round` (a later round's change diff is the ledger's `delta.json`) and
+    the keys of the retired `review_fanout.js` workflow (`target: "native"`, `engine`, `checker`, `transcriptDir`)."""
+    retired = [name for name in ("engine", "checker", "transcriptDir") if name in spec]
+    if spec.get("target") == "native":
+        retired.insert(0, 'target: "native"')
+    if retired:
+        sys.exit("prepare: the spec names " + ", ".join(f"`{name}`" for name in retired) + ", which only the retired "
+                 "`review_fanout.js` workflow read. `sidecar_fanout.py` now places every seat by the ladder's selection "
+                 "line and prints the NATIVE Workflow call for the seats it keeps on this session's plan; pass its "
+                 "`--workflow-dir` the transcript directory of that call to `--review-close`. Drop the key"
+                 + ("s" if len(retired) > 1 else "") + ".")
     if "round" in spec:
         sys.exit("prepare: the spec names `round`; a later round's change diff is the ledger's `<run dir>/delta.json`, "
                  "which the seats the ledger keeps read. Drop `round`.")
@@ -1313,9 +1287,8 @@ def _refuse_retired_keys(spec: dict) -> None:
 
 def _refuse_bad_spec(spec: dict, root: Path) -> None:
     """Refuse a spec the later steps would fail on, before prepare writes any file."""
-    if spec.get("target") not in (None, "sidecar", "native"):
-        sys.exit(f"prepare: target {spec.get('target')!r} is not one of sidecar (the default: the fan-out places "
-                 "each seat) or native (the review_fanout.js engine, every seat on the session's plan)")
+    if spec.get("target") not in (None, "sidecar"):
+        sys.exit(f"prepare: target {spec.get('target')!r} is not `sidecar`, the only target (the fan-out places each seat)")
     fold = spec.get("fold")
     if fold and not (fold.get("subjects") if isinstance(fold, dict) else None) and not spec.get("subjectFiles"):
         sys.exit("prepare: the fold needs `subjectFiles` (or `fold.subjects`)")
@@ -1328,16 +1301,13 @@ def _refuse_bad_spec(spec: dict, root: Path) -> None:
 
 def prepare_command(argv: list[str]) -> None:
     """One prep call: compose the ledger plan, the frozen inputs, the briefs, the fold snapshot and the
-    `args.json` the `argsFile` member expands. Prints the bounded summary, the delta artifact path when a
-    later-round pair exists, and the call it launches (`--no-launch`: the call as `next:`), or for the native target
-    the Workflow call to issue.
+    fan-out's jobs file. Prints the bounded summary, the delta artifact path when a later-round pair exists, and the
+    call it launches (`--no-launch`: the call as `next:`).
 
-    Spec keys: `mode` (required), `engine` (required when the mode's engine is not beside this tool),
-    `prefix`, `topic`, `questions`, `seats`/`roster`/`lenses`, `pins`,
+    Spec keys: `mode` (required), `prefix`, `topic`, `questions`, `seats`/`roster`/`lenses`, `pins`,
     `efforts`, `tiers`, `fold`, `subjectFiles`, `seatFiles`, `subjectPlans`, `context`, `task` (default: the session's
     active task record as each seat's acceptance test; `false` opts out),
-    `sessionAudit`, `ledger`, `spillDir`, `transcriptDir`, `checker`, `target`, `subs`, `root`,
-    `prNum`, `branch`, `session`, `commands`."""
+    `sessionAudit`, `ledger`, `spillDir`, `subs`, `root`, `prNum`, `branch`, `session`, `commands`."""
     import argparse
     import os
     ap = argparse.ArgumentParser(prog="lens_briefs.py prepare",
@@ -1357,8 +1327,6 @@ def prepare_command(argv: list[str]) -> None:
         sys.exit(delegate_prepare.run(spec, a.out, root, _hand_off, a.no_launch))
     if not isinstance(spec, dict) or spec.get("mode") not in PREP_MODES:
         sys.exit(f"prepare: spec mode must be one of {', '.join(PREP_MODES)}, or delegate")
-    if spec["mode"] not in PREP_ENGINES and spec["mode"] != "explore" and not spec.get("engine"):
-        sys.exit(f"prepare: mode {spec['mode']} runs an engine the calling command names; add `engine` to the spec")
     root = Path(spec.get("root") or os.environ.get("CLAUDE_PROJECT_DIR") or harness_root()).resolve()
     _refuse_retired_keys(spec)
     _refuse_bad_spec(spec, root)
@@ -1399,7 +1367,7 @@ def prepare_command(argv: list[str]) -> None:
     else:
         seats, dropped, cross_family = _run_ledger_plan(root, spec, seats, out)
         if not seats:
-            print("prepare: the ledger keeps no seat (nothing is owed); no args.json written")
+            print("prepare: the ledger keeps no seat (nothing is owed); nothing written")
             return
 
     preambles, found = lens.catalog()
@@ -1449,15 +1417,13 @@ def prepare_command(argv: list[str]) -> None:
     for job in jobs:
         if job["label"] in whole_as_context:
             _note_context(job.get("promptPath") or job["promptFile"], whole_as_context[job["label"]])
-    if spec["mode"] != "explore" and _target(spec) == "sidecar":
+    if spec["mode"] != "explore":
         jobs = _fanout_jobs(spec, seats, jobs, context, out, prefix)
 
     if spec["mode"] == "explore":
         jobs_file = _explore_document(spec, root, out, context, seats, jobs)
         written = json.loads(jobs_file.read_text(encoding="utf-8"))["jobs"]
         print(_receipt_line(spec, _fanout_tiers(written)))
-        if spec.get("engine") or spec.get("checker"):
-            print("note: explore runs through the fan-out and explore_result.py; the spec's `engine` and `checker` are unused")
         shown = _abs(root, jobs_file)
         _hand_off(["python3", Path(__file__).resolve().with_name("sidecar_fanout.py").as_posix(), shown, "--detach"],
                   a.no_launch)
@@ -1472,12 +1438,6 @@ def prepare_command(argv: list[str]) -> None:
         fold = dict(spec["fold"])
         if not fold.get("subjects"):
             files = [str(path) for path in spec.get("subjectFiles") or []]
-            if _target(spec) != "sidecar":
-                # The native engine runs no project tests or gate, so production code folds on the sidecar route.
-                production = [path for path in files if path.lower().endswith(PRODUCTION_SUFFIXES)]
-                files = [path for path in files if path not in production]
-                if production:
-                    print("fold these on the sidecar route (the native fold runs no gate): " + ", ".join(production))
             if files:
                 manifest = fold_check.snapshot_blobs(str(root), files)
                 snapshot = out / "snapshot.json"
@@ -1500,11 +1460,6 @@ def prepare_command(argv: list[str]) -> None:
             if packets.get(key):
                 ledger[key] = packets[key]
 
-    args = _engine_args(spec, root, out, prefix, context, jobs, fold, ledger)
-    args_path = out / "args.json"
-    if _target(spec) == "native":
-        args_path.write_text(json.dumps(args, indent=2) + "\n", encoding="utf-8", newline="\n")
-
     for row in dropped:
         print(f"dropped: {row.get('mandate')} coveredBy {row.get('coveredBy')}")
     if made:
@@ -1513,23 +1468,12 @@ def prepare_command(argv: list[str]) -> None:
         candidates = ", ".join(str(c) for c in cross_family.get("candidates") or []) or "none"
         print("crossFamily: required=%s candidates=%s — %s"
               % (str(bool(cross_family.get("required"))).lower(), candidates, cross_family.get("reason", "")))
-    if spec.get("target") == "sidecar":
-        pinned = _fanout_tiers(jobs, fold=bool(fold))
-    else:
-        pinned = sorted({str(job.get("tier")) for job in jobs if job.get("tier")}
-                        | ({str(fold["tier"])} if fold and fold.get("tier") else set()))
-    print(_receipt_line(spec, pinned))
-    engine = spec.get("engine") or PREP_ENGINES.get(spec["mode"])
-    if _target(spec) == "sidecar":
-        _hand_off(_sidecar_call(root, out, prefix, args.get("fold"), args.get("ledger") or {}), a.no_launch)
-        if a.no_launch:
-            print("then: the fan-out places each seat by the ladder; it prints a NATIVE Workflow call for the seats it "
-                  "keeps on this session's plan (issue it) and the exact `--review-close` call that consolidates "
-                  "every seat once they have all ended. A panel it keeps wholly on sidecars consolidates itself.")
-    else:
-        import sidecar_fanout
-        print(f'next: Workflow({{scriptPath: "{engine}", args: {{argsFile: "{_rel(args_path, root)}"}}}})')
-        print(sidecar_fanout.WORKFLOW_ALONE)
+    print(_receipt_line(spec, _fanout_tiers(jobs, fold=bool(fold))))
+    _hand_off(_sidecar_call(root, out, prefix, fold, ledger), a.no_launch)
+    if a.no_launch:
+        print("then: the fan-out places each seat by the ladder; it prints a NATIVE Workflow call for the seats it "
+              "keeps on this session's plan (issue it) and the exact `--review-close` call that consolidates "
+              "every seat once they have all ended. A panel it keeps wholly on sidecars consolidates itself.")
 
 
 class ArgumentRefused(Exception):
@@ -1754,6 +1698,14 @@ def build_briefs(a: BriefParams) -> list[dict]:
             prompts.append(PLACEHOLDER_RE.sub(lambda mm: subs.get(mm.group(1), mm.group(0)), prompt).rstrip())
         if len(prompts) == 1:
             lens_part = "# Your lens\n\n" + prompts[0] + "\n"
+            if a.target != "explore":
+                # The lens's own checklist ids are not mandate keys: a seat left to choose reports under them,
+                # and the engines then find none of the seat's keys in its map.
+                lens_part += (
+                    "\n# Your mandate key\n\n"
+                    "`checked.mandates` maps " + ", ".join(f"`{m}`" for m in (lens.seat_mandates(k) or seats[k]))
+                    + " to `findings`, `clean` or `not-reached`: the engines score that map. The lens's own "
+                    "checks are not mandate keys; give their evidence in `checked.basis`.\n")
         elif a.target == "explore":
             lens_part = (
                 f"# Your seat: {len(prompts)} lenses\n\n"
@@ -1769,8 +1721,8 @@ def build_briefs(a: BriefParams) -> list[dict]:
                 "Run every mandate below. Set each finding's `agent` to the mandate key that produced it. "
                 "`checked.mandates` maps each of " + ", ".join(f"`{m}`" for m in catalog) + " to `findings`, "
                 "`clean` or `not-reached`: the engines score only that map, so a mandate missing from it covers "
-                "nothing. In `checked.basis`, give each mandate's evidence as one `<mandate key>: <outcome>` "
-                "clause, separated by `;` (orchestration §2 *Sizing the width*).\n\n"
+                "nothing. `checked.basis` is your evidence in prose and decides no mandate's coverage "
+                "(orchestration §2 *Sizing the width*).\n\n"
                 + "\n\n".join(f"## Mandate `{key}`\n\n{p}" for key, p in zip(seats[k], prompts)) + "\n"
             )
         preamble = lens_facing(preambles[found[seats[k][0]].registry])

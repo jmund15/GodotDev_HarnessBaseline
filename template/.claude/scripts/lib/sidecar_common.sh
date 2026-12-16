@@ -54,8 +54,140 @@
 # into 0/1, keeping the launcher's own timeout verdict (124); a recognized refusal
 # sets its own code (sc_finish_usage_limit -> 10, an auth marker -> 3).
 
+# ------------------------------------------------------------------ fork-free spellings
+# A fork is a process start (about 50 ms under a busy pool, and a launch makes hundreds), so what a bash builtin does
+# alike is not run through dirname, basename, cat, mktemp or date. Each helper sets the variable its first argument
+# names and answers like the tool for the shapes it handles; a shape it does not handle (an empty path, `//`, a trailing
+# slash on a bare name) runs the tool, so the answer never differs. tests/test_sidecar_common_start.py compares each
+# against its tool.
+
+# sc_dirname VAR path -- `dirname -- path`.
+sc_dirname() {
+  local _p="$2" _t
+  _t="${_p%/}"
+  case "$_p" in
+    ''|/|*//*|*'\'*|[A-Za-z]:|[A-Za-z]:[!/]*) printf -v "$1" '%s' "$(dirname -- "$_p")"; return 0 ;;
+  esac
+  case "$_t" in
+    */*) _t="${_t%/*}"; printf -v "$1" '%s' "${_t:-/}" ;;
+    *) if [ "$_t" = "$_p" ]; then printf -v "$1" '.'; else printf -v "$1" '%s' "$(dirname -- "$_p")"; fi ;;
+  esac
+}
+
+# sc_basename VAR path -- `basename -- path`.
+sc_basename() {
+  local _p="$2" _t
+  _t="${_p%/}"
+  case "$_p" in
+    ''|/|*//*|*'\'*|[A-Za-z]:|[A-Za-z]:[!/]*) printf -v "$1" '%s' "$(basename -- "$_p")"; return 0 ;;
+  esac
+  printf -v "$1" '%s' "${_t##*/}"
+}
+
+# sc_abs_file VAR path -- `$(cd "$(dirname path)" && pwd)/$(basename path)`: the directory a launch resolves a relative
+# path against, joined to the file name. The directory step runs in this shell and restores the caller's directory,
+# directory stack and OLDPWD; a directory that cannot be entered gives an empty directory part, as the subshell did.
+sc_abs_file() {
+  local _d _b _r="" _had="${OLDPWD+x}" _old="${OLDPWD:-}"
+  sc_dirname _d "$2"; sc_basename _b "$2"
+  if pushd -- "$_d" >/dev/null 2>&1; then _r="$PWD"; popd >/dev/null 2>&1; fi
+  if [ -n "$_had" ]; then OLDPWD="$_old"; else unset OLDPWD; fi
+  printf -v "$1" '%s/%s' "$_r" "$_b"
+}
+
+# sc_dir_w VAR path -- `VAR="$(cd "$(dirname path)" 2>/dev/null && { pwd -W 2>/dev/null || pwd; })"`, rc 1 when the
+# directory cannot be entered. Runs in this shell and restores the caller's directory, stack and OLDPWD.
+sc_dir_w() {
+  local _d _had="${OLDPWD+x}" _old="${OLDPWD:-}" _rc=1
+  sc_dirname _d "$2"
+  if pushd -- "$_d" >/dev/null 2>&1; then sc_pwd_w "$1"; popd >/dev/null 2>&1; _rc=0; fi
+  if [ -n "$_had" ]; then OLDPWD="$_old"; else unset OLDPWD; fi
+  return "$_rc"
+}
+
+# sc_cat file -- `cat file` for one readable file: its exact bytes; an unreadable one runs cat for its message.
+sc_cat() {
+  local _t=""
+  [ -r "$1" ] && [ ! -d "$1" ] || { cat "$1"; return; }
+  IFS= read -r -d '' _t < "$1" 2>/dev/null || :
+  printf '%s' "$_t"
+}
+
+# sc_slurp [--no-cr] VAR file -- `VAR="$(cat file)"`: the text without its trailing newlines (and without CRs under
+# --no-cr, as `tr -d '\r' < file` does); rc 1 for a file that is not readable.
+sc_slurp() {
+  local _nocr=0 _t=""
+  [ "$1" != --no-cr ] || { _nocr=1; shift; }
+  [ -r "$2" ] && [ ! -d "$2" ] || { printf -v "$1" ''; return 1; }
+  IFS= read -r -d '' _t < "$2" 2>/dev/null || :
+  [ "$_nocr" = 0 ] || _t="${_t//$'\r'/}"
+  # msys bash's `$(...)` drops trailing CRLF pairs as well as newlines.
+  while :; do
+    case "$_t" in
+      *$'\r\n') _t="${_t%$'\r\n'}" ;;
+      *$'\n') _t="${_t%$'\n'}" ;;
+      *) break ;;
+    esac
+  done
+  printf -v "$1" '%s' "$_t"
+}
+
+# sc_mktemp VAR -- `VAR="$(mktemp)"`: a new empty file under ${TMPDIR:-/tmp}, created with noclobber so a name taken
+# in the race is never reused. The name carries the shell's pid and two random draws.
+sc_mktemp() {
+  local _p _n=0 _c=0 _rc=1
+  case "$-" in *C*) _c=1 ;; esac
+  set -C
+  while [ "$_n" -lt 50 ]; do
+    _p="${TMPDIR:-/tmp}/tmp.${BASHPID}${RANDOM}${RANDOM}"
+    if { : > "$_p"; } 2>/dev/null; then _rc=0; break; fi
+    _n=$((_n + 1))
+  done
+  [ "$_c" = 1 ] || set +C
+  [ "$_rc" = 0 ] || return 1
+  printf -v "$1" '%s' "$_p"
+}
+
+# sc_utc_now VAR -- `VAR="$(date -u +%Y-%m-%dT%H:%M:%SZ)"`.
+sc_utc_now() { TZ=UTC printf -v "$1" '%(%Y-%m-%dT%H:%M:%SZ)T' -1; }
+
+# sc_cmd_env_value VAR file NAME -- the value a CMD-format env file gives NAME, as
+#   grep -iE '^[[:space:]]*set[[:space:]]+NAME=' file | head -1 | sed -E 's/^[[:space:]]*set[[:space:]]+NAME=//' \
+#     | tr -d '\r' | sed -E 's/^"(.*)"$/\1/'
+# printed it: the first line that names it (`set` and NAME matched without regard to case, the prefix stripped only
+# in the case written), its CRs dropped, one pair of surrounding quotes dropped. An unreadable file or no such line
+# gives an empty VAR. The value is never printed or logged here.
+sc_cmd_env_value() {
+  local _line _v="" _nc=0 _re="^[[:space:]]*set[[:space:]]+$3="
+  [ -r "$2" ] && [ ! -d "$2" ] || { printf -v "$1" ''; return 0; }
+  shopt -q nocasematch && _nc=1
+  shopt -s nocasematch
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    if [[ $_line =~ $_re ]]; then _v="$_line"; break; fi
+  done < "$2"
+  shopt -u nocasematch
+  if [ -n "$_v" ]; then
+    [[ $_v =~ $_re ]] && _v="${_v:${#BASH_REMATCH[0]}}"
+    _v="${_v//$'\r'/}"
+    [[ $_v =~ ^\"(.*)\"$ ]] && _v="${BASH_REMATCH[1]}"
+  fi
+  [ "$_nc" = 0 ] || shopt -s nocasematch
+  printf -v "$1" '%s' "$_v"
+}
+
+# sc_pwd_w VAR -- `VAR="$(pwd -W 2>/dev/null || pwd)"` for the current directory: a drive mount (/c/x) is spelled C:/x
+# here, and any other mount asks pwd.
+sc_pwd_w() {
+  case "$PWD" in
+    /[A-Za-z]) local _d="${PWD:1:1}"; printf -v "$1" '%s:/' "${_d^^}" ;;
+    /[A-Za-z]/*) local _d="${PWD:1:1}"; printf -v "$1" '%s:%s' "${_d^^}" "${PWD:2}" ;;
+    *) printf -v "$1" '%s' "$(pwd -W 2>/dev/null || pwd)" ;;
+  esac
+}
+
 # `pwd -W` gives the C:/ spelling Windows Python can open even when MSYS_NO_PATHCONV=1 stops argument conversion.
-SC_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && { pwd -W 2>/dev/null || pwd; })"
+sc_dirname SC_ROOT "${BASH_SOURCE[0]}"
+SC_ROOT="$(cd "$SC_ROOT/../.." && { pwd -W 2>/dev/null || pwd; })"
 
 # A launcher runs for up to an hour, and bash reads a script INCREMENTALLY: editing the launcher file
 # mid-run corrupts the live launcher at its next read (measured 2026-09-08: an edit to
@@ -107,7 +239,7 @@ sc_reexec_snapshot() {
   # The path the caller invoked, which a snapshot's own path no longer names: a launcher serving
   # several plans (anthropic_sidecar.sh) resolves its plan from it. It is carried like
   # SC_SNAPSHOT_OF, so only this launcher's own snapshot honors it.
-  SC_INVOKED_LAUNCHER="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+  sc_abs_file SC_INVOKED_LAUNCHER "$0"
 
   # A check answers in seconds. The snapshot copy and the re-exec cost more than the check itself
   # and would push it past the preflight's timeout, so every launcher skips both for --check; the
@@ -126,9 +258,10 @@ sc_reexec_snapshot() {
   fi
 
   snapdir="${TEMP:-${TMPDIR:-/tmp}}/sidecar-snapshots"
-  mkdir -p "$snapdir" 2>/dev/null || return 0
+  [ -d "$snapdir" ] || mkdir -p "$snapdir" 2>/dev/null || return 0
   sc_snapshot_sweep "$snapdir"
-  snap="$snapdir/$(basename "$launcher").$$.sh"
+  sc_basename snap "$launcher"
+  snap="$snapdir/$snap.$$.sh"
   cp "$launcher" "$snap" 2>/dev/null || return 0   # cannot snapshot -> run live, as before
   # ${SC_LAUNCHER_DIR:-}, not "$SC_LAUNCHER_DIR": a launcher that sources this lib without first
   # setting SC_LAUNCHER_DIR (opencode_sidecar.sh, until D1) would otherwise hit "unbound
@@ -189,10 +322,11 @@ sc_detach_launch() {
   fi
 
   local out="${record}.out" err="${record}.err" exitf="${record}.exit" pidf="${record}.pid"
-  local f
+  local f recdir
   # A missing directory makes the noclobber claim below fail exactly like a taken path; name it.
-  if [ ! -d "$(dirname -- "$record")" ]; then
-    sc_die 1 "record directory does not exist: $(dirname -- "$record") (a relative -R resolves against $(pwd)); create it or pass an absolute -R"
+  sc_dirname recdir "$record"
+  if [ ! -d "$recdir" ]; then
+    sc_die 1 "record directory does not exist: $recdir (a relative -R resolves against $PWD); create it or pass an absolute -R"
   fi
   for f in "$out" "$err" "$exitf" "$pidf"; do
     if [ -e "$f" ]; then
@@ -230,7 +364,8 @@ sc_detach_launch() {
   if ! mkdir -p "$snapdir" 2>/dev/null; then
     sc_die 1 "cannot snapshot; detach refused"
   fi
-  claimcopy="$snapdir/$(basename "$launcher").claim-$$.sh"
+  sc_basename claimcopy "$launcher"
+  claimcopy="$snapdir/$claimcopy.claim-$$.sh"
   if ! cp "$launcher" "$claimcopy" 2>/dev/null; then
     sc_die 1 "cannot snapshot; detach refused"
   fi
@@ -249,7 +384,8 @@ sc_detach_launch() {
 
   ( trap '' HUP
     sc_pid_line "$BASHPID" >> "$pidf"
-    renamed="$snapdir/$(basename "$launcher").$BASHPID.sh"
+    sc_basename renamed "$launcher"
+    renamed="$snapdir/$renamed.$BASHPID.sh"
     if ! mv "$claimcopy" "$renamed" 2>>"$err"; then
       sc_journal ended "code=1"
       printf '%s\n' 1 > "${exitf}.tmp" && mv "${exitf}.tmp" "$exitf"
@@ -548,8 +684,10 @@ sc_parse_flags() {
 sc_dispatch_launch() {
   [ "${SC_DISPATCH_CHECKED:-0}" = 1 ] && return 0
   [ -n "${SC_INVOKED_LAUNCHER:-}" ] || return 0
+  local launcher_native
+  sc_native launcher_native "$SC_INVOKED_LAUNCHER"
   SC_DISPATCH_DEFAULT_MODEL="$SC_MODEL" python3 "$SC_ROOT/hooks/sidecar_dispatch_context.py" \
-    --launcher "$(sc_to_native "$SC_INVOKED_LAUNCHER")" "$@" || { rc=$?; [ "$rc" = 1 ] && rc=2; exit "$rc"; }
+    --launcher "$launcher_native" "$@" || { rc=$?; [ "$rc" = 1 ] && rc=2; exit "$rc"; }
   # The hook owns which refusal keeps its code (10 capacity, 11 peak, 16 endpoint down) and maps the rest to 2;
   # only its crash (python exit 1) is mapped here.
   SC_DISPATCH_CHECKED=1
@@ -561,25 +699,28 @@ sc_dispatch_launch() {
 # it); winpid lets a Windows reader check liveness without bash. `pid=` stays last because
 # sidecar_fanout._detached_pid reads the value after the last `pid=`.
 sc_pid_line() {
-  local win=""
-  [ -r "/proc/$1/winpid" ] && win="winpid=$(cat "/proc/$1/winpid") "
-  printf '%s %s%spid=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${SC_LAUNCH_ID:+launch=$SC_LAUNCH_ID }" "$win" "$1"
+  local win="" _w now
+  if [ -r "/proc/$1/winpid" ]; then sc_slurp _w "/proc/$1/winpid"; win="winpid=$_w "; fi
+  sc_utc_now now
+  printf '%s %s%spid=%s\n' "$now" "${SC_LAUNCH_ID:+launch=$SC_LAUNCH_ID }" "$win" "$1"
 }
 
 sc_read_prompt() {
   if [ -n "$SC_PROMPT_FILE" ]; then
     [ -f "$SC_PROMPT_FILE" ] || sc_die 2 "prompt file not found: $SC_PROMPT_FILE"
-    SC_PROMPT="$(cat "$SC_PROMPT_FILE")"
+    sc_slurp SC_PROMPT "$SC_PROMPT_FILE"
     # The key hooks/amend_delivery.py reads to deliver a parent's amendment; same text as dispatch.js.
     # Absolute: the job's cwd may be a worktree, where a relative brief path names a missing file.
     local brief_abs
-    brief_abs="$(sc_to_native "$(cd "$(dirname "$SC_PROMPT_FILE")" && pwd)/$(basename "$SC_PROMPT_FILE")")"
-    [ "${SC_SHAPE:-}" = "author" ] && SC_PROMPT+=$'\n\n'"Amendments: the harness delivers $brief_abs.amend.md to you when your parent writes or changes it; a delivered amendment overrides the brief, and your report names what you applied."
+    sc_abs_file brief_abs "$SC_PROMPT_FILE"
+    sc_native brief_abs "$brief_abs"
+    SC_PROMPT+=$'\n\n'"Amendments: the harness delivers $brief_abs.amend.md to you when your parent writes or changes it; a delivered amendment overrides the brief, and your report names what you applied."
     # The report file dispatch.js names for a native job: the record's directory is the spill dir. Absolute, because a
     # relative report path in a worktree job resolves inside the worktree, where the dispatcher never reads it.
     if [ "${SC_SHAPE:-}" = "author" ] && [ -n "${SC_RECORD:-}" ] && [ -n "${SC_LABEL:-}" ]; then
       local report_abs
-      report_abs="$(sc_to_native "$(cd "$(dirname "$SC_RECORD")" && pwd)/${SC_LABEL//[^A-Za-z0-9._-]/_}.md")"
+      sc_abs_file report_abs "$SC_RECORD"
+      sc_native report_abs "${report_abs%/*}/${SC_LABEL//[^A-Za-z0-9._-]/_}.md"
       SC_PROMPT+=$'\n\n'"Write your full report to $report_abs; that file is yours alone, and a report path the brief names elsewhere means this one."
     fi
   else
@@ -703,7 +844,7 @@ sc_validate_common() {
 # SC_GIT_INSTRUCTIONS   -> the profile's `gitInstructions` (`off` or `-`), read by sc_scrub_env
 sc_resolve_tools() {
   local err out packed
-  err="$(mktemp)"
+  sc_mktemp err
   sc_on_exit "rm -f \"$err\" 2>/dev/null || :"
   # `--flag=value`, not `--flag value`: a delta starts with `-` and argparse would read it as the
   # next option.
@@ -777,32 +918,42 @@ sc_validate_effort() {
 # function. A tool that fails leaves its stderr in `${SC_FACTS_ERROR}` (CRs stripped) for the caller's own
 # refusal. SC_FACTS_STATE keeps a failure sticky: the first gate that needs facts reports it.
 sc_source_facts() {
-  local f err rc=0 bad="" name
+  local f err rc=0 name line n=0 bad_n="" bad_line="" seen=$'\n'
   local require=()
   while [ "$#" -gt 0 ] && [ "$1" = "--require" ]; do
     [ "$#" -ge 2 ] || { SC_FACTS_ERROR="--require names no assignment"; return 4; }
     require+=("$2"); shift 2
   done
-  f="$(mktemp)" || return 2
-  err="$(mktemp)" || { rm -f "$f"; return 2; }
+  sc_mktemp f || return 2
+  sc_mktemp err || { rm -f "$f"; return 2; }
   "$@" >"$f" 2>"$err"; rc=$?
   if [ "$rc" -ne 0 ]; then
-    SC_FACTS_ERROR="$(tr -d '\r' < "$err")"
+    sc_slurp --no-cr SC_FACTS_ERROR "$err"
     rm -f "$f" "$err"
     return "$rc"
   fi
-  bad="$(grep -vnE "^[A-Za-z_][A-Za-z0-9_]*=" "$f" | head -n 1)"
-  if [ -n "$bad" ]; then
-    SC_FACTS_ERROR="the fact tool printed a line that does not begin NAME= (line ${bad%%:*}): ${bad#*:}"
+  # One read of the block, in this shell: the first line that does not begin NAME=, and every name the block assigns.
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    if [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+      seen+="${line%%=*}"$'\n'
+    else
+      bad_n="$n"; bad_line="$line"; break
+    fi
+  done < "$f"
+  if [ -n "$bad_n" ]; then
+    SC_FACTS_ERROR="the fact tool printed a line that does not begin NAME= (line ${bad_n}): ${bad_line}"
     rm -f "$f" "$err"
     return 4
   fi
-  for name in "${require[@]}"; do
-    if ! grep -qE "^${name}=" "$f"; then
-      SC_FACTS_ERROR="the fact tool printed no ${name}= assignment"
-      rm -f "$f" "$err"
-      return 4
-    fi
+  for name in ${require[@]+"${require[@]}"}; do
+    case "$seen" in
+      *$'\n'"$name"$'\n'*) ;;
+      *)
+        SC_FACTS_ERROR="the fact tool printed no ${name}= assignment"
+        rm -f "$f" "$err"
+        return 4 ;;
+    esac
   done
   . "$f"
   rm -f "$f" "$err"
@@ -1006,22 +1157,22 @@ sc_mark_auth_failure() { # <output> <rc>
 # protects the owner's paid quota; `orchestration` reference `integration.md` (a paid run stops only on an observed fact of waste)).
 sc_gate_repay() {
   [ "${SC_DISPATCH_PENDING:-0}" = 1 ] || return 0
-  local ledger="$SC_LEDGER" harness rc=0 prompt_arg=() check_arg=() text_file=""
+  local ledger="$SC_LEDGER" harness rc=0 prompt_arg=() check_arg=() text_file="" nat
   { [ -n "$ledger" ] && [ "$ledger" != "__default__" ]; } || ledger="$SC_LEDGER_DEFAULT"
   harness="$(sc_harness_revision)"
   if [ -n "${SC_PROMPT_FILE:-}" ]; then
-    prompt_arg=(--prompt-file "$(sc_to_native "$SC_PROMPT_FILE")")
+    sc_native nat "$SC_PROMPT_FILE"; prompt_arg=(--prompt-file "$nat")
   else
-    text_file="$(mktemp)"
+    sc_mktemp text_file
     printf '%s' "${SC_PROMPT:-}" > "$text_file"
-    prompt_arg=(--prompt-text-file "$(sc_to_native "$text_file")")
+    sc_native nat "$text_file"; prompt_arg=(--prompt-text-file "$nat")
   fi
   # The key and the re-pay read are one process: both read the same launch's identity, and a
   # resume needs the key without the check.
   if [ -n "${SC_RESUME:-}${SC_RESUMED_FROM:-}${SC_RESUME_SID:-}" ]; then
     check_arg=(--no-check)
   else
-    check_arg=(--ledger "$(sc_to_native "$ledger")")
+    sc_native nat "$ledger"; check_arg=(--ledger "$nat")
   fi
   SC_WORK_KEY="$(python3 "$SC_ROOT/tools/work_key.py" gate --model "$SC_MODEL" --effort "${SC_EFFORT:-}" \
     --label "${SC_LABEL:-}" --harness "$harness" "${prompt_arg[@]}" "${check_arg[@]}")" || rc=$?
@@ -1042,9 +1193,9 @@ sc_gate_repay() {
 # $SC_WORKDIR/.claude from BENCH_DOCTRINE_REF; absent on a root whose .claude/ is still the task tag's own
 # frozen copy (BENCH_DOCTRINE_REF=none, or a non-benchmark dispatch entirely).
 sc_harness_head() { git -C "$SC_WORKDIR" rev-parse HEAD 2>/dev/null || echo unknown; }
-sc_doctrine_sha() { cat "$SC_WORKDIR/.claude/.bench-doctrine-sha" 2>/dev/null || echo ""; }
+sc_doctrine_sha() { sc_slurp "$1" "$SC_WORKDIR/.claude/.bench-doctrine-sha" || printf -v "$1" ''; }
 sc_harness_revision() {
-  local dsha; dsha="$(sc_doctrine_sha)"
+  local dsha; sc_doctrine_sha dsha
   printf '%s%s' "$(sc_harness_head)" "${dsha:+/$dsha}"
 }
 
@@ -1251,7 +1402,7 @@ sc_gate_price_window() {
   SC_PRICE_WINDOW="$window"; SC_PRICE_MULT="$multiplier"; SC_PRICE_CHANGES="$changes"
   [ -n "$SC_PRICE_WINDOW" ] ||
     sc_die 2 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): price-window output unparsable"
-  SC_PRICE_AT_START="${SC_PRICE_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+  if [ -n "${SC_PRICE_AT:-}" ]; then SC_PRICE_AT_START="$SC_PRICE_AT"; else sc_utc_now SC_PRICE_AT_START; fi
   if [ "$SC_PRICE_WINDOW" = "flat" ]; then
     SC_PRICE_SUMMARY=""
     return 0
@@ -1302,8 +1453,10 @@ sc_run_cleanups() {
 sc_check_completion() {
   if [ -n "${SIDECAR_CHECK_OWNER:-}" ] && [ "$SIDECAR_CHECK_OWNER" = "${SC_LAUNCH_ID:-}" ]; then return 0; fi
   [ "${SC_CHECKED_RECORD:-}" != "$1" ] || return 0
-  local check_args=(--record "$(sc_to_native "$1")" --root "$(sc_to_native "$2")")
-  [ -z "${3:-}" ] || check_args+=(--capture "$(sc_to_native "$3")")
+  local check_args nat_a nat_b nat_c
+  sc_native nat_a "$1"; sc_native nat_b "$2"
+  check_args=(--record "$nat_a" --root "$nat_b")
+  [ -z "${3:-}" ] || { sc_native nat_c "$3"; check_args+=(--capture "$nat_c"); }
   python3 "$SC_ROOT/tools/sidecar_completion.py" "${check_args[@]}" >&2 || :
   SC_CHECKED_RECORD="$1"
 }
@@ -1315,7 +1468,7 @@ sc_journal() {
   [ -n "${SC_RECORD:-}" ] || return 0
   local event="$1"; shift
   local rec
-  rec="$(sc_to_native "$SC_RECORD")" || return 0
+  sc_native rec "$SC_RECORD" || return 0
   JOURNAL_EVENT="$event" JOURNAL_PATH="$rec.journal.jsonl" JOURNAL_LAUNCH="${SC_LAUNCH_ID:-}" \
     JOURNAL_SESSION="${SC_PARENT_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-}}" JOURNAL_LABEL="${SC_LABEL:-}" \
     JOURNAL_CALL="${SC_CALL:-}" JOURNAL_RECORD="$rec" JOURNAL_FIELDS="$(printf '%s\n' "$@")" python3 - <<'PY' 2>/dev/null || :
@@ -1337,7 +1490,7 @@ PY
 # Windows pid where /proc exposes one. Written at each `.pid` line that names a process.
 sc_journal_started() {
   local win=""
-  [ -r "/proc/$1/winpid" ] && win="$(cat "/proc/$1/winpid")"
+  [ -r "/proc/$1/winpid" ] && sc_slurp win "/proc/$1/winpid"
   if [ -n "$win" ]; then sc_journal started "pid=$1" "winpid=$win"; else sc_journal started "pid=$1"; fi
 }
 
@@ -1347,7 +1500,7 @@ sc_journal_started() {
 sc_claim_call() {
   [ -n "${SC_RECORD:-}" ] || return 0
   local rec found
-  rec="$(sc_to_native "$SC_RECORD")" || return 0
+  sc_native rec "$SC_RECORD" || return 0
   found="$(RECORD_V="$rec" python3 - <<'PY' 2>/dev/null
 import glob, json, os
 record = os.environ["RECORD_V"]
@@ -1435,7 +1588,7 @@ SC_CPU_ALIVE_SEC="${SIDECAR_CPU_ALIVE_SEC:-6}"
 # or unmeasured (no earlier reading to compare). Only `idle` says the tree did no CPU work.
 sc_tree_working() { # msys-pid -> 0 iff its process tree used SC_CPU_ALIVE_SEC CPU seconds since the last reading
   local winpid now
-  winpid="$(cat "/proc/$1/winpid" 2>/dev/null || printf '%s' "$1")"
+  sc_slurp winpid "/proc/$1/winpid" || winpid="$1"
   now="$(python3 "$SC_ROOT/tools/tree_cpu.py" "$winpid" 2>/dev/null)" || { _sc_cpu_note=unreadable; return 1; }
   local prev="${_sc_cpu:-}"
   _sc_cpu="$now"
@@ -1529,7 +1682,7 @@ sc_prepare_record() {
   [ "${SC_LAUNCH_PREPARED:-0}" = 1 ] && return 0
   local launch record prepared
   sc_ensure_launch_id || return 1
-  record="$(sc_to_native "$SC_RECORD")" || return 1
+  sc_native record "$SC_RECORD" || return 1
   [ -n "$record" ] || return 1
   prepared="$(RECORD_V="$record" PARENT_V="$SC_PARENT_SESSION_ID" \
     LAUNCH_V="$SC_LAUNCH_ID" LABEL_V="$SC_LABEL" \
@@ -1599,14 +1752,14 @@ sc_cleanup_published_inventory() {
 # seen, and its code), and SC_USAGE_LIMITED / SC_USAGE_LIMIT_RESET / SC_USAGE_LIMIT_SID.
 sc_watch_step() {
   local src="$1" out o work lim reset sid ended
-  [ "$src" = "-" ] || src="$(sc_to_native "$src")"
+  [ "$src" = "-" ] || sc_native src "$src"
   out="$(python3 "$SC_ROOT/tools/sidecar_resume_check.py" --watch "$src" "${_sc_off:-0}" "${_sc_run:-0}" "${SC_USAGE_LIMIT_RETRIES:-10}" 2>/dev/null)" || return 0
   # A tab is IFS whitespace, so `read` would merge an empty field into the next; split on a non-blank byte.
   IFS=$'\x1f' read -r o work _sc_run lim reset sid ended <<< "${out//$'\t'/$'\x1f'}"
   case "$_sc_run" in ''|*[!0-9]*) _sc_run=0 ;; esac
   case "$o" in ''|*[!0-9]*) ;; *) _sc_off="$o" ;; esac
-  [ "$work" = 1 ] && _sc_last=$(date +%s)
-  case "$ended" in 0|1) [ -n "${_sc_result_at:-}" ] || { _sc_result_at=$(date +%s); _sc_result_err="$ended"; } ;; esac
+  [ "$work" = 1 ] && _sc_last=$EPOCHSECONDS
+  case "$ended" in 0|1) [ -n "${_sc_result_at:-}" ] || { _sc_result_at=$EPOCHSECONDS; _sc_result_err="$ended"; } ;; esac
   [ -n "$reset" ] && SC_USAGE_LIMIT_RESET="$reset"
   [ -n "$sid" ] && SC_USAGE_LIMIT_SID="$sid"
   [ "$lim" = 1 ] && SC_USAGE_LIMITED=1
@@ -1656,12 +1809,12 @@ sc_check_launch_memory() {
   [ "${SC_MEMORY_CHECKED:-0}" = 1 ] && return 0
   SC_MEMORY_CHECKED=1
   local said mem_rc class_args=()
-  [ -z "${SC_PROMPT_FILE:-}" ] || class_args=(--brief "$(sc_to_native "$SC_PROMPT_FILE")" --shape "${SC_SHAPE:-}")
+  if [ -n "${SC_PROMPT_FILE:-}" ]; then local brief_native; sc_native brief_native "$SC_PROMPT_FILE"; class_args=(--brief "$brief_native" --shape "${SC_SHAPE:-}"); fi
   # A resolved profile with no shell built-in takes the light floor (launch_memory.py classify_job).
   [ -z "${SC_TOOL_PROFILE:-}" ] || class_args+=(--builtins "${SC_RESOLVED_BUILTINS:-}")
   if [ -n "${SIDECAR_DETACHED:-}" ]; then
     local lastf line _sc_mem_row=0
-    lastf="$(mktemp)"  # the latest reading, for the refusal text only; the journal row is the published state
+    sc_mktemp lastf  # the latest reading, for the refusal text only; the journal row is the published state
     local memory_cmd=(python3 "$SC_ROOT/tools/launch_memory.py" wait --label "${SC_LABEL:-sidecar}" "${class_args[@]}")
     [ -z "${SC_TIMEOUT:-}" ] || memory_cmd=(timeout "$SC_TIMEOUT" "${memory_cmd[@]}")
     "${memory_cmd[@]}" 2>&1 | while IFS= read -r line; do
@@ -1673,7 +1826,7 @@ sc_check_launch_memory() {
       esac
     done
     mem_rc=${PIPESTATUS[0]}
-    said="$(cat "$lastf" 2>/dev/null)"
+    sc_slurp said "$lastf" || said=""
     rm -f "$lastf"
     [ -z "$said" ] || SC_ADMIT_WAITED=1
     case $mem_rc in
@@ -1711,7 +1864,7 @@ sc_check_quota_fit() {
   self="${self##*/}"; self="${self##*\\}"
   local can_wait=0
   [ "${SIDECAR_CAN_WAIT:-0}" = 1 ] && can_wait=1
-  started=$(date +%s)
+  started=$EPOCHSECONDS
   while :; do
     said="$(python3 "$SC_ROOT/tools/quota_fit.py" "$SC_MODEL" "${SC_EFFORT:--}" "${SC_SHAPE:--}" \
       ${SC_TRANSPORT:+--plan "$SC_TRANSPORT"} ${self:+--exclude "$self"} 2>/dev/null)"
@@ -1726,7 +1879,7 @@ sc_check_quota_fit() {
     wait="${said%% *}"
     printf 'WAIT quota window: %s, resets in %ss\n' "${said#* }" "$wait" >&2
     if [ "$_sc_fit_row" = 0 ]; then sc_journal waiting-quota "message=${said#* }"; _sc_fit_row=1; SC_ADMIT_WAITED=1; fi
-    if [ -n "${SC_TIMEOUT:-}" ] && [ $(( $(date +%s) - started + 1 )) -gt "$SC_TIMEOUT" ]; then
+    if [ -n "${SC_TIMEOUT:-}" ] && [ $(( EPOCHSECONDS - started + 1 )) -gt "$SC_TIMEOUT" ]; then
       sc_die 10 "[sidecar] REFUSING $SC_MODEL: wait bound ${SC_TIMEOUT}s reached; ${said#* }"
     fi
     nap=$(( wait + 60 < SC_FIT_RECHECK_S ? wait + 60 : SC_FIT_RECHECK_S ))
@@ -1753,12 +1906,14 @@ sc_check_duplicate_launch() { # <prompt-file> <resume-sid> [label] [record]
   local prompt="$1" resume="$2" label="${3:-}" record="${4:-}" native="" nrecord="" self="" dup_rc said
   [ -n "$prompt" ] || [ -n "$resume" ] || return 0
   if [ -n "$prompt" ]; then
-    native="$(sc_to_native "$(cd "$(dirname "$prompt")" 2>/dev/null && pwd)/$(basename "$prompt")")"
+    sc_abs_file native "$prompt"
+    sc_native native "$native"
   fi
   if [ -n "$record" ]; then
-    nrecord="$(sc_to_native "$(cd "$(dirname "$record")" 2>/dev/null && pwd)/$(basename "$record")")"
+    sc_abs_file nrecord "$record"
+    sc_native nrecord "$nrecord"
   fi
-  [ -r "/proc/$$/winpid" ] && self="$(cat "/proc/$$/winpid")"
+  [ -r "/proc/$$/winpid" ] && sc_slurp self "/proc/$$/winpid"
   said="$(python3 "$SC_ROOT/tools/reap.py" live-launch ${native:+--prompt "$native"} ${resume:+--resume "$resume"} \
     ${label:+--label "$label"} ${nrecord:+--record "$nrecord"} \
     ${self:+--self "$self"} ${SC_LAUNCH_ID:+--launch "$SC_LAUNCH_ID"} \
@@ -1814,8 +1969,8 @@ sc_run_watched() {
     sc_finish_usage_limit "$progress"
     return 0
   fi
-  tmp="$(mktemp)"
-  _sc_last=$(date +%s)
+  sc_mktemp tmp
+  _sc_last=$EPOCHSECONDS
   local _sc_cpu="" _sc_cpu_note="" _sc_cpu_at="$_sc_last" _sc_stalled=0 _sc_stall_row=0
   # Watch only this run's bytes: a resumed run appends to the previous segment's -P file.
   _sc_off=$(stat -c %s "$progress" 2>/dev/null || echo 0)
@@ -1832,7 +1987,7 @@ sc_run_watched() {
       sc_kill_tree "$w"
       break
     fi
-    now=$(date +%s)
+    now=$EPOCHSECONDS
     # A stream-silent child whose process tree burns CPU (a long test run inside a tool) is working.
     if [ $((now - _sc_last)) -ge "${SC_WATCH_POLL_SEC:-10}" ] && [ $((now - _sc_cpu_at)) -ge "$SC_CPU_WINDOW_SEC" ]; then
       sc_tree_working "$w" && _sc_last=$now
@@ -1872,7 +2027,7 @@ sc_run_watched() {
   [ "$_sc_ended" = 1 ] && rc="$_sc_result_err"
   [ "$_sc_stalled" = 1 ] && rc=124
   SC_RUN_FINISHED=1
-  OUTPUT="$(cat "$tmp")"; rm -f "$tmp"
+  sc_slurp OUTPUT "$tmp"; rm -f "$tmp"
   # The child can exit on its terminal usage-limit result between two polls.
   [ "$SC_USAGE_LIMITED" = 1 ] || sc_watch_step "$progress"
   sc_finish_usage_limit "$progress"
@@ -1985,7 +2140,8 @@ sc_rotate_ledger() {
   local ledger="${1:-}"
   [ "$ledger" = "__default__" ] && ledger="$SC_LEDGER_DEFAULT"
   [ -n "$ledger" ] || return 0
-  python3 "$SC_ROOT/tools/spend_ledger.py" rotate --path "$(sc_to_native "$ledger")" >/dev/null 2>&1 || :
+  local ledger_native; sc_native ledger_native "$ledger"
+  python3 "$SC_ROOT/tools/spend_ledger.py" rotate --path "$ledger_native" >/dev/null 2>&1 || :
 }
 
 sc_write_finish_row() {
@@ -2008,7 +2164,8 @@ sc_write_finish_row() {
       reason="the launcher exited $rc before a result"
     fi
   fi
-  LEDGER_V="$(sc_to_native "$ledger")" RC_V="$rc" OUTCOME_V="$outcome" REASON_V="$reason" \
+  local ledger_native; sc_native ledger_native "$ledger"
+  LEDGER_V="$ledger_native" RC_V="$rc" OUTCOME_V="$outcome" REASON_V="$reason" \
     PARENT_V="$SC_PARENT_SESSION_ID" LABEL_V="$SC_LABEL" TRANSPORT_V="${SC_TRANSPORT:-}" STARTED_V="$SC_RUN_STARTED" \
     python3 - <<'PY' 2>/dev/null || :
 import json, os
@@ -2047,23 +2204,24 @@ sc_build_disclosure() {
   # lock, A or B?" / "please choose: fix, commit or abort" after 47–99 turns and were scored as
   # delivered-nothing. Any model that halts on a question gets the same text; it names the
   # consequence rather than forbidding the behaviour.
-  local auto_tmp auto_arg
-  auto_tmp="$(mktemp)"
+  local auto_tmp auto_arg auto_text=""
+  sc_mktemp auto_tmp
   if [ "$SC_DISCLOSURE" != none ]; then
-    cat > "$auto_tmp" <<'SC_AUTONOMY'
+    IFS= read -r -d '' auto_text <<'SC_AUTONOMY' || :
 [sidecar] You run UNATTENDED. No human reads anything you write until you exit, so a question in your final message is answered by nobody and the run is recorded as having delivered nothing. Never end on a question or a request for direction. When a choice is yours to make, make it, state it in the deliverable as an assumption, and finish. When a gate, a failing suite or a missing input blocks a step, record the blocker in the deliverable and still return everything the brief asked for. Run every command whose result you need in the foreground and wait for it. This overrides any run_in_background default your instructions carry: nothing wakes you after your turn ends, so a background job you start dies with your turn. A run that outlasts the foreground Bash cap starts in the background and is waited on in foreground calls, as guards/common.md says.
 SC_AUTONOMY
+    printf '%s' "$auto_text" > "$auto_tmp"
   fi
   sc_on_exit "rm -f \"$auto_tmp\" 2>/dev/null || :"
   # The CLI keeps only the last --append-system-prompt-file, so every part below goes into this one file, passed once.
-  _sc_append_part() { printf '\n' >> "$auto_tmp"; cat "$1" >> "$auto_tmp"; }
+  _sc_append_part() { printf '\n' >> "$auto_tmp"; sc_cat "$1" >> "$auto_tmp"; }
   # A hookless seat (a vendor CLI: SC_HOOKLESS=1) gets the guards at full too, since no SessionStart hook injects them.
   local guard_tier="$SC_DISCLOSURE"
   [ "${SC_HOOKLESS:-}" != 1 ] || [ "$guard_tier" != full ] || guard_tier=hookless-full
   case "$guard_tier" in
     hookless-full)
       local hookless_guards
-      hookless_guards="$(mktemp)"
+      sc_mktemp hookless_guards
       python3 "$SC_ROOT/tools/guard_text.py" "${SC_SHAPE:-}" auto "$SC_MODEL" > "$hookless_guards" || {
         rm -f "$hookless_guards" 2>/dev/null || :
         sc_die 2 "could not assemble guards for kind '${SC_SHAPE:-}' — refusing to dispatch unguarded"
@@ -2084,7 +2242,7 @@ SC_AUTONOMY
         # tiers to correct it. SC_MODEL is already resolved by sc_resolve_model to the id
         # the launcher sends to the CLI/proxy; `auto` reads that model's registry railTier, as the hook does.
         local guard_tmp
-        guard_tmp="$(mktemp)"
+        sc_mktemp guard_tmp
         python3 "$SC_ROOT/tools/guard_text.py" "$shape" auto "$SC_MODEL" > "$guard_tmp" || {
           rm -f "$guard_tmp" 2>/dev/null || :
           sc_die 2 "could not assemble guards for kind '$shape' — refusing to dispatch unguarded"
@@ -2107,7 +2265,7 @@ SC_AUTONOMY
   # mktemp hands back an MSYS path (/tmp/...). /tmp is Git Bash's own mount and does not exist for the
   # native child, which would read the flag as a missing file.
   auto_arg="$auto_tmp"
-  command -v cygpath >/dev/null 2>&1 && auto_arg="$(cygpath -m "$auto_tmp")"
+  command -v cygpath >/dev/null 2>&1 && sc_native_m auto_arg "$auto_tmp"
   SC_APPEND_ARGS=(--append-system-prompt-file "$auto_arg")
   SC_APPEND_FILE="$auto_tmp"
 }
@@ -2119,8 +2277,9 @@ SC_AUTONOMY
 _sc_claude_chain_walk() {
   local file="$1" depth="$2" dir canon line trimmed fence="" marker target
   [ -f "$file" ] || return 0
-  dir="$(cd "$(dirname "$file")" 2>/dev/null && { pwd -W 2>/dev/null || pwd; })" || return 0
-  canon="${dir%/}/$(basename "$file")"
+  sc_dir_w dir "$file" || return 0
+  sc_basename canon "$file"
+  canon="${dir%/}/$canon"
   case "$SC_CLAUDE_CHAIN_SEEN" in
     *$'\n'"$canon"$'\n'*) return 0 ;;
   esac
@@ -2254,8 +2413,8 @@ sc_check_gates() {
 # The -f prompt file as an absolute native path (`C:/...`): a hook opens it from the child's cwd.
 sc_prompt_file_abs() {
   local abs
-  abs="$(cd "$(dirname "$SC_PROMPT_FILE")" && pwd)/$(basename "$SC_PROMPT_FILE")"
-  command -v cygpath >/dev/null 2>&1 && abs="$(cygpath -m "$abs")"
+  sc_abs_file abs "$SC_PROMPT_FILE"
+  command -v cygpath >/dev/null 2>&1 && sc_native_m abs "$abs"
   printf '%s' "$abs"
 }
 
@@ -2319,22 +2478,65 @@ sc_below_normal_nice() {
 # the one /tmp root is read once at source time, since a `$(sc_to_native ..)` subshell cannot cache it.
 # Anything else (a `..`, a `.` segment, a doubled slash, any other mount, a relative path) still goes
 # through cygpath, which normalizes them.
-SC_TMP_NATIVE=""
-if command -v cygpath >/dev/null 2>&1; then SC_TMP_NATIVE="$(cygpath -w /tmp)"; fi
+# The /tmp root is read once per machine session: the launcher re-execs itself from a snapshot, and the snapshot
+# reads the exported answer instead of asking cygpath again.
+if [ -z "${SC_TMP_NATIVE:-}" ] && command -v cygpath >/dev/null 2>&1; then SC_TMP_NATIVE="$(cygpath -w /tmp)"; fi
+export SC_TMP_NATIVE="${SC_TMP_NATIVE:-}"
+
+# _sc_native_fast VAR path -- the bash-only conversions; rc 1 when the shape needs cygpath. VAR gets the native spelling.
+_sc_native_fast() {
+  local p="$2" rest drive
+  [ -n "$SC_TMP_NATIVE" ] || return 1
+  case "$p" in
+    *'/../'*|*'/./'*|*'//'*|*'/..'|*'/.'|*'\'*) ;;
+    /tmp/*) rest="${p#/tmp/}"; printf -v "$1" '%s' "$SC_TMP_NATIVE\\${rest//\//\\}"; return 0 ;;
+    [A-Za-z]:/*) drive="${p:0:1}"; rest="${p:2}"; printf -v "$1" '%s' "${drive^^}:${rest//\//\\}"; return 0 ;;
+    /[A-Za-z]/*) drive="${p:1:1}"; rest="${p:2}"; printf -v "$1" '%s' "${drive^^}:${rest//\//\\}"; return 0 ;;
+  esac
+  case "$p" in
+    [A-Z]:\\*) case "$p" in */*) ;; *) printf -v "$1" '%s' "$p"; return 0 ;; esac ;;
+  esac
+  return 1
+}
+
+# sc_native VAR path -- VAR gets what `$(sc_to_native path)` prints, with no subshell: callers on the launch path use
+# this form, since each `$(...)` is a process start. rc is cygpath's when it ran.
+sc_native() {
+  local _rc=0 _r
+  if [ -z "$2" ]; then printf -v "$1" ''; return 0; fi
+  _sc_native_fast "$1" "$2" && return 0
+  if command -v cygpath >/dev/null 2>&1; then _r="$(cygpath -w "$2")"; _rc=$?; else _r="$2"; fi
+  printf -v "$1" '%s' "$_r"
+  return "$_rc"
+}
+
+# sc_native_m VAR path -- `$(cygpath -m path)` for the same shapes: the native spelling with forward slashes.
+sc_native_m() {
+  local _rc=0 _r
+  if [ -z "$2" ]; then printf -v "$1" ''; return 0; fi
+  if _sc_native_fast _r "$2"; then printf -v "$1" '%s' "${_r//\\//}"; return 0; fi
+  if command -v cygpath >/dev/null 2>&1; then _r="$(cygpath -m "$2")"; _rc=$?; else _r="$2"; fi
+  printf -v "$1" '%s' "$_r"
+  return "$_rc"
+}
+
+# sc_posix VAR path -- `VAR="$(cygpath -u path)"`: a drive path (C:/x) becomes /c/x in bash; any other shape (a
+# backslash, a `..`, a doubled slash, a relative path) asks cygpath, which normalizes it.
+sc_posix() {
+  local _p="$2" _r _d
+  case "$_p" in
+    *'/../'*|*'/./'*|*'//'*|*'/..'|*'/.'|*'\'*) ;;
+    [A-Za-z]:/*) _d="${_p:0:1}"; printf -v "$1" '%s' "/${_d,,}${_p:2}"; return 0 ;;
+  esac
+  _r="$(cygpath -u "$_p")"; local _rc=$?
+  printf -v "$1" '%s' "$_r"
+  return "$_rc"
+}
+
 sc_to_native() {
+  local _v
   [ -z "$1" ] && return 0
-  local p="$1" rest drive
-  if [ -n "$SC_TMP_NATIVE" ]; then
-    case "$p" in
-      *'/../'*|*'/./'*|*'//'*|*'/..'|*'/.'|*'\'*) ;;
-      /tmp/*) rest="${p#/tmp/}"; printf '%s' "$SC_TMP_NATIVE\\${rest//\//\\}"; return 0 ;;
-      [A-Za-z]:/*) drive="${p:0:1}"; rest="${p:2}"; printf '%s' "${drive^^}:${rest//\//\\}"; return 0 ;;
-      /[A-Za-z]/*) drive="${p:1:1}"; rest="${p:2}"; printf '%s' "${drive^^}:${rest//\//\\}"; return 0 ;;
-    esac
-    case "$p" in
-      [A-Z]:\\*) case "$p" in */*) ;; *) printf '%s' "$p"; return 0 ;; esac ;;
-    esac
-  fi
+  if _sc_native_fast _v "$1"; then printf '%s' "$_v"; return 0; fi
   if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi
 }
 
@@ -2363,34 +2565,38 @@ sc_write_record() {
   local hb hs dsha raw_tmp ledger_default publish_rc=0
   hb="$(git -C "$SC_WORKDIR" describe --tags --exact-match HEAD 2>/dev/null || echo unknown)"
   hs="$(sc_harness_head)"
-  dsha="$(sc_doctrine_sha)"
+  sc_doctrine_sha dsha
   # Payload goes via temp file: `python3 -` reads its PROGRAM from stdin, so a heredoc and a
   # data pipe cannot share the channel.
-  raw_tmp="$(mktemp)"
+  sc_mktemp raw_tmp
   printf '%s' "$output" > "$raw_tmp"
   # The prompt the child was sent, counted as characters in Python (bash counts bytes in a C locale). Unset
   # SC_PROMPT means this launcher never read one: the record leaves briefChars absent.
   local brief_tmp=""
   if [ -n "${SC_PROMPT+x}" ]; then
-    brief_tmp="$(mktemp)"
+    sc_mktemp brief_tmp
     printf '%s' "$SC_PROMPT" > "$brief_tmp"
   fi
   ledger_default="$SC_LEDGER_DEFAULT"
   sc_rotate_ledger "$SC_LEDGER"
   sc_check_completion "$SC_RECORD" "$SC_WORKDIR" "$raw_tmp"
 
-  LIBDIR_V="$(sc_to_native "$SC_ROOT/scripts/lib")" RAW_V="$(sc_to_native "$raw_tmp")" EFFORT_V="$SC_EFFORT" MODEL_V="$SC_MODEL" RC_V="$rc" \
+  local n_lib n_raw n_rec n_schema n_progress n_brief n_append
+  sc_native n_lib "$SC_ROOT/scripts/lib"; sc_native n_raw "$raw_tmp"; sc_native n_rec "$SC_RECORD"
+  sc_native n_schema "$SC_SCHEMA_FILE"; sc_native n_progress "${SC_PROGRESS:-}"
+  sc_native n_brief "$brief_tmp"; sc_native n_append "${SC_APPEND_FILE:-}"
+  LIBDIR_V="$n_lib" RAW_V="$n_raw" EFFORT_V="$SC_EFFORT" MODEL_V="$SC_MODEL" RC_V="$rc" \
     PARENT_SESSION_V="$SC_PARENT_SESSION_ID" LAUNCH_ID_V="$SC_LAUNCH_ID" \
-    HB_V="$hb" HS_V="$hs" DSHA_V="$dsha" REC_V="$(sc_to_native "$SC_RECORD")" \
-    SCHEMA_V="$(sc_to_native "$SC_SCHEMA_FILE")" LEDGER_V="$SC_LEDGER" LABEL_V="$SC_LABEL" \
+    HB_V="$hb" HS_V="$hs" DSHA_V="$dsha" REC_V="$n_rec" \
+    SCHEMA_V="$n_schema" LEDGER_V="$SC_LEDGER" LABEL_V="$SC_LABEL" \
     DISCLOSURE_V="$SC_DISCLOSURE" LEDGER_DEFAULT_V="$ledger_default" \
     TRANSPORT_V="$SC_TRANSPORT" COSTMODEL_V="$SC_COST_MODEL" PROXYVER_V="${SC_PROXY_VERSION:-}" \
     ATTEST_V="${SC_ATTESTED_MODEL:-}" PARSER_V="${SC_RECORD_PARSER:-claude}" \
-    REGCLI_V="$SC_REGISTRY_CLI" PROGRESS_V="$(sc_to_native "${SC_PROGRESS:-}")" CTXWIN_V="${SC_CONTEXT_TOKENS:-}" CTXSOURCE_V="${SC_CONTEXT_WINDOW_SOURCE:-}" CTXOVERRIDE_V="${SIDECAR_COMPACT_AT_TOKENS:+${AC_AUTO_COMPACT_WINDOW:-}}" PRICE_AT_V="${SC_PRICE_AT_START:-}" \
+    REGCLI_V="$SC_REGISTRY_CLI" PROGRESS_V="$n_progress" CTXWIN_V="${SC_CONTEXT_TOKENS:-}" CTXSOURCE_V="${SC_CONTEXT_WINDOW_SOURCE:-}" CTXOVERRIDE_V="${SIDECAR_COMPACT_AT_TOKENS:+${AC_AUTO_COMPACT_WINDOW:-}}" PRICE_AT_V="${SC_PRICE_AT_START:-}" \
     USAGE_LIMIT_V="${SC_USAGE_LIMITED:-0}" RESET_V="${SC_USAGE_LIMIT_RESET:-}" \
     PERM_V="${SC_PERM_MODE:-}" MAXOUT_V="${SC_MAX_OUTPUT:-}" STALL_V="${SC_STALL_SEC:-}" WORKPRI_V="${SC_WORK_PRIORITY:-}" \
     PINBASIS_V="${SC_PIN_BASIS:-}" \
-    RESUMED_V="${SC_RESUMED_FROM:-}" PROF_V="${SC_TOOL_PROFILE:-}" PROMPT_V="${SC_PROMPT_FILE:-}"     BRIEFTXT_V="$(sc_to_native "$brief_tmp")" APPENDTXT_V="$(sc_to_native "${SC_APPEND_FILE:-}")" \
+    RESUMED_V="${SC_RESUMED_FROM:-}" PROF_V="${SC_TOOL_PROFILE:-}" PROMPT_V="${SC_PROMPT_FILE:-}"     BRIEFTXT_V="$n_brief" APPENDTXT_V="$n_append" \
     python3 - <<'PYEOF' || publish_rc=$?
 import json, os, sys, tempfile, time
 raw = open(os.environ["RAW_V"], encoding="utf-8", errors="replace").read()

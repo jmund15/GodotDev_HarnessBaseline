@@ -17,9 +17,11 @@
 set -uo pipefail
 
 SC_TRANSPORT=antigravity
+# dirname without its process start; a backslash or doubled-slash path (a Windows caller's) keeps dirname.
+case "${BASH_SOURCE[0]}" in *'\'*|*//*) _sc_dir="$(dirname "${BASH_SOURCE[0]}")" ;; */*) _sc_dir="${BASH_SOURCE[0]%/*}" ;; *) _sc_dir=. ;; esac
 case "${BASH_SOURCE[0]}" in
-  */sidecar-snapshots/*) SC_LAUNCHER_DIR="${SC_LAUNCHER_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}" ;;
-  *) SC_LAUNCHER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" ;;
+  */sidecar-snapshots/*) SC_LAUNCHER_DIR="${SC_LAUNCHER_DIR:-$(cd "${_sc_dir:-/}" && pwd)}" ;;
+  *) SC_LAUNCHER_DIR="$(cd "${_sc_dir:-/}" && pwd)" ;;
 esac
 . "$SC_LAUNCHER_DIR/lib/sidecar_common.sh"
 sc_reexec_snapshot "$@"
@@ -70,7 +72,7 @@ ag_validate_flags() {
 # The installed binary's path has one home, `tools/agy_seat.py plan`, which every --check and every launch
 # reads with the rest of the seat's facts. This resolves that one answer for this shell.
 ag_bin() {
-  command -v cygpath >/dev/null 2>&1 && SC_BIN="$(cygpath -u "$SC_BIN")"
+  command -v cygpath >/dev/null 2>&1 && sc_posix SC_BIN "$SC_BIN"
   [ -f "$SC_BIN" ]
 }
 
@@ -131,7 +133,7 @@ case "${SC_SHAPE:-}" in scout|lens|reviewer|author|judge|gate) ;; arm) ;; *) sc_
 [ "$SC_SHAPE" != reviewer ] || [ -n "$SC_SCHEMA_FILE" ] || sc_die 2 '-G reviewer requires -S <schema>'
 [ -d "$SC_WORKDIR" ] || sc_die 2 "-d directory missing: $SC_WORKDIR"
 [ -z "$SC_SCHEMA_FILE" ] || [ -f "$SC_SCHEMA_FILE" ] || sc_die 2 "-S schema missing: $SC_SCHEMA_FILE"
-[ -z "$SC_SCHEMA_FILE" ] || python3 "$SC_ROOT/scripts/lib/json_schema_lite.py" "$(sc_to_native "$SC_SCHEMA_FILE")" || exit 2
+if [ -n "$SC_SCHEMA_FILE" ]; then sc_native ag_schema "$SC_SCHEMA_FILE"; python3 "$SC_ROOT/scripts/lib/json_schema_lite.py" "$ag_schema" || exit 2; fi
 sc_resolve_tools
 # One call answers the seat's facts for this launch: the binary, the servers the kind may call, the run's
 # settings and the record's tool profile. Five processes answered these before (bin, granted, servers,
@@ -151,14 +153,15 @@ sc_admit_launch
 sc_validate_effort
 ag_models_gate || sc_die 3 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): $AG_UNAVAILABLE"
 
-SC_PROMPT_TMP="$(mktemp)"
-AG_SETTINGS="$(mktemp)"
-AG_RAW="$(mktemp)"
+sc_mktemp SC_PROMPT_TMP
+sc_mktemp AG_SETTINGS
+sc_mktemp AG_RAW
 sc_on_exit 'rm -f "$SC_PROMPT_TMP" "$AG_SETTINGS" "$AG_RAW" 2>/dev/null || :'
 printf '%s\n' "$AG_SETTINGS_JSON" > "$AG_SETTINGS" || sc_die 2 "[sidecar] could not write the run's settings"
 # A checkout of this project gets its `.agents/` workspace: the CLAUDE layers as rules, skills, the PreToolUse guards
 # through hooks/agy_hook_bridge.py and the read-only MCP servers. Any other root (a bench cell) gets nothing.
-AG_WORKSPACE="$(python3 "$SC_ROOT/tools/agy_workspace.py" write --root "$(sc_to_native "$SC_WORKDIR")")" ||
+sc_native ag_workdir "$SC_WORKDIR"
+AG_WORKSPACE="$(python3 "$SC_ROOT/tools/agy_workspace.py" write --root "$ag_workdir")" ||
   sc_die 2 "[sidecar] could not write the run root's .agents workspace"
 # The workspace bridges SessionStart, whose rails hook reads the exported kind. A root without one fires no project
 # hook, so sc_build_disclosure sends the kind's guards on stdin at every tier.
@@ -167,8 +170,8 @@ case "$AG_WORKSPACE" in wrote*) ;; *) SC_HOOKLESS=1 ;; esac
 # one file, the part a Claude child gets as --append-system-prompt-file; agy takes it on stdin.
 sc_build_disclosure
 {
-  printf 'Repository root: %s\n\n' "$(sc_to_native "$SC_WORKDIR")"
-  cat "${SC_APPEND_ARGS[1]}"
+  printf 'Repository root: %s\n\n' "$ag_workdir"
+  sc_cat "${SC_APPEND_ARGS[1]}"
   printf '\n'
   case "$AG_WORKSPACE" in
     wrote*) ;;  # agy loads the CLAUDE layers itself, as always-on rules
@@ -176,7 +179,7 @@ sc_build_disclosure
       if [ "$SC_DISCLOSURE" = full ]; then
         sc_claude_chain
         for sc_chain_file in ${SC_CLAUDE_CHAIN[@]+"${SC_CLAUDE_CHAIN[@]}"}; do
-          cat "$sc_chain_file"
+          sc_cat "$sc_chain_file"
           printf '\n'
         done
       fi ;;
@@ -185,26 +188,28 @@ sc_build_disclosure
   printf '%s\n' "$SC_PROMPT"
 } > "$SC_PROMPT_TMP"
 
-AG_ARGS=(--output-format stream-json --model "$SC_UPSTREAM" --settings "$(sc_to_native "$AG_SETTINGS")" --disable-slash-commands)
+sc_native ag_settings_native "$AG_SETTINGS"
+AG_ARGS=(--output-format stream-json --model "$SC_UPSTREAM" --settings "$ag_settings_native" --disable-slash-commands)
 [ -z "${SC_EFFORT:-}" ] || [ "$SC_EFFORT" = none ] || AG_ARGS+=(--effort "$SC_EFFORT")
-[ -z "$SC_SCHEMA_FILE" ] || AG_ARGS+=(--json-schema "$(sc_to_native "$SC_SCHEMA_FILE")")
+[ -z "$SC_SCHEMA_FILE" ] || { sc_native ag_schema "$SC_SCHEMA_FILE"; AG_ARGS+=(--json-schema "$ag_schema"); }
 [ -z "${SC_TIMEOUT:-}" ] || AG_ARGS+=(--print-timeout "${SC_TIMEOUT}s")
 AG_DIRS=()  # -a's folders join the workspace; the seat's audit reads the same list
-for ((i = 1; i < ${#SC_ADD_DIRS[@]}; i += 2)); do AG_DIRS+=(--add-dir "$(sc_to_native "${SC_ADD_DIRS[$i]}")"); done
+for ((i = 1; i < ${#SC_ADD_DIRS[@]}; i += 2)); do sc_native ag_dir "${SC_ADD_DIRS[$i]}"; AG_DIRS+=(--add-dir "$ag_dir"); done
 AG_ARGS+=("${AG_DIRS[@]}")
 AG_STREAM="${SC_PROGRESS:-$AG_RAW}"
 [ -z "$SC_PROGRESS" ] || : > "$SC_PROGRESS"
 brief_abs=""
 [ -z "${SC_PROMPT_FILE:-}" ] || brief_abs="$(sc_prompt_file_abs)"
 SC_RUN_STARTED=1
+sc_native ag_seat_native "$AG_SEAT"; sc_native ag_stream_native "$AG_STREAM"; sc_native ag_bin_native "$SC_BIN"
 ( cd "$SC_WORKDIR" && export CLAUDE_CODE_SIDECAR="$SC_TRANSPORT" CLAUDE_CODE_SIDECAR_KIND="$SC_SHAPE" \
     ${brief_abs:+CLAUDE_CODE_SIDECAR_PROMPT_FILE="$brief_abs"} &&
-  exec python3 "$(sc_to_native "$AG_SEAT")" run --stream "$(sc_to_native "$AG_STREAM")" --result-grace "$SC_RESULT_GRACE_SEC" --servers "$AG_SERVERS" -- "$(sc_to_native "$SC_BIN")" "${AG_ARGS[@]}" < "$SC_PROMPT_TMP" )
+  exec python3 "$ag_seat_native" run --stream "$ag_stream_native" --result-grace "$SC_RESULT_GRACE_SEC" --servers "$AG_SERVERS" -- "$ag_bin_native" "${AG_ARGS[@]}" < "$SC_PROMPT_TMP" )
 rc=$?
-OUTPUT="$(python3 "$AG_SEAT" parse --stream "$(sc_to_native "$AG_STREAM")" --model "$SC_UPSTREAM" --rc "$rc" \
+OUTPUT="$(python3 "$AG_SEAT" parse --stream "$ag_stream_native" --model "$SC_UPSTREAM" --rc "$rc" \
   --resolved "${SC_RESOLVED_BUILTINS:-}" --disallowed "${SC_DISALLOWED:-}" --servers "$AG_SERVERS" \
-  --root "$(sc_to_native "$SC_WORKDIR")" "${AG_DIRS[@]}" \
-  ${SC_SCHEMA_FILE:+--schema "$(sc_to_native "$SC_SCHEMA_FILE")"})"
+  --root "$ag_workdir" "${AG_DIRS[@]}" \
+  ${SC_SCHEMA_FILE:+--schema "$ag_schema"})"
 [ -n "$OUTPUT" ] || OUTPUT='{"type":"result","result":"agy produced no parseable result","structured_output":null,"is_error":true}'
 # Fold the agy stream into the shared usage-limit path every Claude-transport launcher uses: a refusal
 # that names its reset ends exit 10 and writes the plan's exhausted marker at that reset, so no launch

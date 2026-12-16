@@ -91,10 +91,6 @@ function engines() {
 
 const checked = { toolsUsed: ['Read:fixture'], stoppedAt: 'exhausted-leads', basis: 'fixture' }
 const cases = [
-  ['review_fanout.js', {
-    resultMode: 'full',
-    agents: ['one', 'two'].map(key => ({ key, prompt: 'Review it.', model: 'sonnet', effort: 'medium', kind: 'author', mustRead: [{ path: 'fixture', lines: 1 }] })),
-  }, { findings: [], checked, gaps: [] }],
   ['dispatch.js', {
     jobs: ['one', 'two'].map(label => ({ label, promptPath: label + '.md', model: 'sonnet', effort: 'low', kind: 'author' })),
   }, 'done'],

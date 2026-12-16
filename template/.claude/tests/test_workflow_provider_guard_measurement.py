@@ -17,9 +17,6 @@ with open(os.path.join(_MCP_CFG, ".claude.json"), "w", encoding="utf-8", newline
                               "plugin:semantic-search:semantic-search": {"command": "node"}},
                "projects": {}}, _fh)
 os.environ["CLAUDE_CONFIG_DIR"] = _MCP_CFG
-# plc-memory-alignment implies architect only where the coding-layer plan-check registry is installed;
-# a project without it has no lens to name, so no fit rule to skip and nothing to deny.
-PLAN_CHECK_SHIPPED = os.path.isfile(os.path.join(CLAUDE, "commands", "agents", "plan_check_agents.md"))
 sys.path.insert(0, os.path.join(CLAUDE, "hooks"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _planted_checkout import enter_planted_checkout  # noqa: E402
@@ -29,22 +26,20 @@ import workflow_provider_guard as g  # noqa: E402
 
 DATA = g._load_registry()
 HOST = "anthropic"
-SCOUT_PIN = next(p for p in ("haiku",) if p)  # a scout-tier host alias; the lens below implies architect
+SCOUT_PIN = next(p for p in ("haiku",) if p)  # a scout-tier host alias; the job below writes the architect tier
 
 
 def call(measurement=None):
-    args = {"agents": [{"key": "plc-memory-alignment", "kind": "reviewer", "model": SCOUT_PIN, "effort": "low"}]}
+    args = {"jobs": [{"label": "plc-memory-alignment", "kind": "reviewer", "tier": "architect", "model": SCOUT_PIN,
+                      "effort": "low"}]}
     if measurement is not None:
         args["measurement"] = measurement
-    return {"tool_name": "Workflow", "tool_input": {"scriptPath": ".claude/workflows/review_fanout.js", "args": args}}
+    return {"tool_name": "Workflow", "tool_input": {"scriptPath": ".claude/workflows/dispatch.js", "args": args}}
 
 
 def test_implied_tier_fit_denies_without_a_declaration():
     verdict, body, _ = g.decide_tiers(call(), HOST, DATA)
-    if PLAN_CHECK_SHIPPED:
-        assert verdict == "deny" and "architect" in body, (verdict, body)
-    else:
-        assert verdict is None, (verdict, body)
+    assert verdict == "deny" and "architect" in body, (verdict, body)
 
 
 def test_a_measurement_skips_implied_tier_fit():
@@ -54,19 +49,7 @@ def test_a_measurement_skips_implied_tier_fit():
 
 def test_a_short_declaration_is_no_declaration():
     verdict, _body, _ = g.decide_tiers(call("bench"), HOST, DATA)
-    assert verdict == ("deny" if PLAN_CHECK_SHIPPED else None), verdict
-
-
-def test_a_measurement_call_seating_a_lone_supplementary_seat_returns_no_deny():
-    import copy
-    data = copy.deepcopy(DATA)
-    for row in data["models"]:
-        if row["alias"] == "haiku":
-            row["supplementary"] = ["architect"]
-    plain, _body, _ = g.decide_tiers(call(), HOST, data)
-    assert plain == ("deny" if PLAN_CHECK_SHIPPED else None), plain
-    verdict, body, _ = g.decide_tiers(call("rail battery arm: haiku on a plan-review probe"), HOST, data)
-    assert verdict is None and any("measurement" in n for n in body), (verdict, body)
+    assert verdict == "deny", verdict
 
 
 def test_tier_alias_rewrites_once_through_the_emitted_input(monkeypatch, capsys):
@@ -79,9 +62,10 @@ def test_tier_alias_rewrites_once_through_the_emitted_input(monkeypatch, capsys)
          "family": "sonnet", "roles": ["fanout"]},
     ]}
     payload = call()
-    payload["tool_input"]["args"]["agents"][0]["key"] = "sa-testability"
+    payload["tool_input"]["args"]["jobs"][0].update(kind="scout")
+    del payload["tool_input"]["args"]["jobs"][0]["tier"]  # only an implied tier is repaired, never a written one
     original = copy.deepcopy(payload)
-    monkeypatch.setattr(g, "lens_tiers", lambda args: {"sa-testability": "fanout"})
+    monkeypatch.setattr(g, "kind_tiers", lambda: {"scout": "fanout"})
     monkeypatch.setattr(g, "_load_registry", lambda: data)
     monkeypatch.setattr(g._session_transport, "_registry", lambda: data)
     monkeypatch.setattr(g._session_transport, "resolve", lambda: (HOST, "proof"))
@@ -102,7 +86,7 @@ def test_tier_alias_rewrites_once_through_the_emitted_input(monkeypatch, capsys)
         args = h["updatedInput"]["args"]
         assert isinstance(args, str) == wire_string
         args = json.loads(args) if wire_string else args
-        assert args["agents"][0]["model"] == "claude-haiku-5-5"
+        assert args["jobs"][0]["model"] == "claude-haiku-5-5"
         assert "__transport" in args
         assert "claude-haiku-5-5" not in h.get("additionalContext", ""), h  # the rewrite is the tool's; no note follows it
     assert payload == original

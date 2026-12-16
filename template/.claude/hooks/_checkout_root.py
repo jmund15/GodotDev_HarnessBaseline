@@ -21,9 +21,13 @@ that checkout resolved, or None. `nearest_checkout(path)` is the checkout a path
 `checkout_roots(start)` lists the worktree roots that count as this checkout for `start` (the checkout and every
 worktree registered to it), and `in_checkout(path, start)` decides whether a resolved path lies inside them. CLI:
 `_checkout_root.py <dir>` prints `linked_main_root` in posix form.
+`repo_fact(folder, name, ask)` asks git once per folder and process: a fact fixed by where a repository lives (`layout`'s) is kept
+while `repo_stamp(folder)`, a stat of every `.git` entry above the folder, holds, so a repository planted, moved or removed
+mid-process is read again. A caller of a fact that history or refs change (HEAD, a branch) never takes it.
 """
 import os
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -44,15 +48,90 @@ LAYOUT_ARGS = ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common
                "--show-superproject-working-tree"]
 
 
+# Variables that move where git finds a repository without touching a folder, so no stamp of the folder covers them.
+_REDIRECTS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")
+_BOUNDS = ("GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM")
+_FACTS = {}  # {(name, resolved folder, bounds): (stamp, answer)}
+_FACTS_CAP = 512
+
+
+def _signature(path):
+    """What a change to `path` (created, removed, replaced, rewritten) alters, or None when it is absent."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return (st.st_mode, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _pointed_git_dir(here, dot):
+    """The git dir a `.git` file (a linked worktree's or a submodule's) names, or None."""
+    try:
+        with open(dot, encoding="utf-8", errors="replace") as fh:
+            first = fh.readline().strip()
+    except OSError:
+        return None
+    return os.path.join(here, first[len("gitdir:"):].strip()) if first.startswith("gitdir:") else None
+
+
+def repo_stamp(folder):
+    """What the repository holding `folder` reads as, short of running git: each `.git` entry from `folder` up to the
+    root (a repository created, removed, replaced or re-pointed above or at `folder`), the nearest one's config (where
+    `core.worktree` lives), and each farther one's index (a submodule is a gitlink in its parent's index). `()` when
+    no `.git` entry exists above `folder`: a folder in no repository, which a `git init` above or at it ends. None when
+    a folder on the way holds a `HEAD` and `objects` (a bare repository, or the inside of a git dir), where only git
+    can say."""
+    here, found = os.path.realpath(folder), []
+    while True:
+        dot = os.path.join(here, ".git")
+        sig = _signature(dot)
+        if sig is not None:
+            git_dir = dot if stat.S_ISDIR(sig[0]) else _pointed_git_dir(here, dot)
+            found.append((here, sig, _signature(os.path.join(git_dir, "index" if len(found) else "config"))
+                          if git_dir else None))
+        elif os.path.exists(os.path.join(here, "HEAD")) and os.path.isdir(os.path.join(here, "objects")):
+            return None
+        parent = os.path.dirname(here)
+        if parent == here:
+            return tuple(found)
+        here = parent
+
+
+def repo_fact(folder, name, ask):
+    """`ask()`, the answer to a question about the repository holding `folder`, asked of git once per `name` and folder
+    for as long as `repo_stamp` and the environment git discovers by hold. A raised error is never kept, so a git that
+    cannot run and a folder that vanished are asked every time; so is every ask under a `GIT_DIR`, `GIT_WORK_TREE` or
+    `GIT_COMMON_DIR` redirect, which no stamp covers, and a folder with a bare-looking ancestor. An answer of None is
+    kept only for a folder with no `.git` above it (in no repository), never for a repository git could not read."""
+    if any(os.environ.get(var) for var in _REDIRECTS) or not os.path.isdir(folder):
+        return ask()
+    stamp = repo_stamp(folder)
+    if stamp is None:
+        return ask()
+    key = (name, os.path.normcase(os.path.realpath(folder)), tuple(os.environ.get(var) for var in _BOUNDS))
+    kept = _FACTS.get(key)
+    if kept is not None and kept[0] == stamp:
+        return kept[1]
+    answer = ask()
+    if answer is not None or not stamp:
+        if len(_FACTS) >= _FACTS_CAP:
+            _FACTS.clear()
+        _FACTS[key] = (stamp, answer)
+    return answer
+
+
 def layout(start, timeout=10):
     """The repository `start` lies in, or None when git answers that it lies in none. Raises the launcher's
-    OSError or SubprocessError when git cannot run, so each caller keeps its own failure answer."""
-    done = _git_run.run(LAYOUT_ARGS, cwd=start, timeout=timeout)
-    lines = done.text.splitlines() if done.returncode == 0 else []
-    if len(lines) < 2:
-        return None
-    lines += ["", ""]
-    return Layout(*(line.strip() for line in lines[:4]))
+    OSError or SubprocessError when git cannot run, so each caller keeps its own failure answer. Asked of git once
+    per folder while `repo_fact`'s stamp holds."""
+    def ask():
+        done = _git_run.run(LAYOUT_ARGS, cwd=start, timeout=timeout)
+        lines = done.text.splitlines() if done.returncode == 0 else []
+        if len(lines) < 2:
+            return None
+        lines += ["", ""]
+        return Layout(*(line.strip() for line in lines[:4]))
+    return repo_fact(start, "layout", ask)
 
 
 def git_dirs(start, ask=layout):
@@ -131,7 +210,7 @@ def worktree_chain(start, rev_parse):
 
 def payload_cwd(payload):
     """The hook payload's working directory as an absolute forward-slash path, or "" when it is missing,
-    relative or holds a `..` segment (review_fanout.js refuses such a `fold.repoRoot`)."""
+    relative or holds a `..` segment."""
     cwd = payload.get("cwd")
     root = cwd.strip().replace("\\", "/").rstrip("/") if isinstance(cwd, str) else ""
     if not re.match(r"^([A-Za-z]:)?/", root) or re.search(r"(^|/)\.\.(/|$)", root):

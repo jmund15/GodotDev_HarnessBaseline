@@ -17,6 +17,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _hook_call  # noqa: E402
+
 REPO = pathlib.Path(__file__).resolve().parents[2]
 TOOL = REPO / ".claude" / "tools" / "worklog.py"
 TODAY = datetime.date.today().isoformat()
@@ -317,27 +320,35 @@ def stage(tmp, worklog=W1, archive=A1, mirror=M1):
     return p
 
 
-def run(p, *args, archive_name="Worklog-Archive.md"):
-    cmd = [sys.executable, str(TOOL), "complete", *args,
-           "--worklog", str(p / "Worklog.md"),
-           "--archive", str(p / archive_name),
-           "--mirror", str(p / "worklog-titles.md")]
-    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
+def _tool(argv, env=None, spawned=False):
+    """The tool's `main()` in this process (`_hook_call.call`), as `python3 <tool> <argv>` would run it; `spawned` starts the
+    interpreter, for the case whose subject is the process."""
+    if spawned:
+        return subprocess.run([sys.executable, str(TOOL), *argv], capture_output=True, text=True, encoding="utf-8", env=env)
+    code, out, err, _ = _hook_call.call(TOOL, "", env=env if env is not None else dict(os.environ), argv=argv, script=True)
+    return subprocess.CompletedProcess([str(TOOL), *argv], code, out, err)
 
 
-def run_add(p, *args, skill=None, session=None):
+def run(p, *args, archive_name="Worklog-Archive.md", spawned=False):
+    return _tool(["complete", *args,
+                  "--worklog", str(p / "Worklog.md"),
+                  "--archive", str(p / archive_name),
+                  "--mirror", str(p / "worklog-titles.md")], spawned=spawned)
+
+
+def run_add(p, *args, skill=None, session=None, spawned=False):
     skill = str(p / "SKILL.md") if skill is None else skill
-    cmd = [sys.executable, str(TOOL), "add", *args,
-           "--skill", skill,
-           "--subsystems", str(p / "subsystems.md"),
-           "--worklog", str(p / "Worklog.md"),
-           "--archive", str(p / "Worklog-Archive.md"),
-           "--mirror", str(p / "worklog-titles.md")]
+    argv = ["add", *args,
+            "--skill", skill,
+            "--subsystems", str(p / "subsystems.md"),
+            "--worklog", str(p / "Worklog.md"),
+            "--archive", str(p / "Worklog-Archive.md"),
+            "--mirror", str(p / "worklog-titles.md")]
     env = dict(os.environ)
     env.pop("CLAUDE_CODE_SESSION_ID", None)
     if session:
         env["CLAUDE_CODE_SESSION_ID"] = session
-    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=env)
+    return _tool(argv, env=env, spawned=spawned)
 
 
 def snapshot(p):
@@ -913,6 +924,10 @@ r = run_add(p, "Probe a fresh title", "--class", "debug", "--scope", "1", "--dom
             "--context", "ctx", "--date", TODAY)
 check("unparsed future line: add exits 2 and names it",
       r.returncode == 2 and "garbage future line" in r.stderr, (r.returncode, r.stderr))
+r_spawned = run_add(p, "Probe a fresh title", "--class", "debug", "--scope", "1", "--domain", "Alpha",
+                    "--context", "ctx", "--date", TODAY, spawned=True)
+check("spawned as its own interpreter, add exits 2 on the same unparsed line",
+      r_spawned.returncode == 2 and "garbage future line" in r_spawned.stderr, (r_spawned.returncode, r_spawned.stderr))
 
 # a read-only caller keeps its answer and says what it could not read
 warned = subprocess.run(

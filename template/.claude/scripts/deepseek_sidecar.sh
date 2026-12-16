@@ -158,7 +158,9 @@ BASE_URL="https://api.deepseek.com/anthropic"
 
 SC_TRANSPORT="deepseek"
 # shellcheck source=lib/sidecar_common.sh
-_sc_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# dirname without its process start; a backslash or doubled-slash path (a Windows caller's) keeps dirname.
+case "${BASH_SOURCE[0]}" in *'\'*|*//*) _sc_dir="$(dirname "${BASH_SOURCE[0]}")" ;; */*) _sc_dir="${BASH_SOURCE[0]%/*}" ;; *) _sc_dir=. ;; esac
+_sc_here="$(cd "${_sc_dir:-/}" && pwd)"
 # An inherited SC_LAUNCHER_DIR that equals SC_LAUNCHER_DIR_RUN is a parent launcher's own export, not a caller's choice.
 case "$_sc_here" in */sidecar-snapshots) ;; *) if [ "${SC_LAUNCHER_DIR:-}" = "${SC_LAUNCHER_DIR_RUN:-}" ]; then unset SC_LAUNCHER_DIR; fi ;; esac
 SC_LAUNCHER_DIR="${SC_LAUNCHER_DIR:-$_sc_here}"
@@ -169,11 +171,7 @@ SC_MODEL="flash"   # resolved through the registry; alias or full id both fine
 
 # Reads the credential out of the CMD-format env file the ai-worker MCP server uses.
 # Strips CR (the file has Windows line endings) and any quotes.
-ds_read_key() {
-  grep -iE '^[[:space:]]*set[[:space:]]+DEEPSEEK_API_KEY=' "$ENV_FILE" \
-    | head -1 | sed -E 's/^[[:space:]]*set[[:space:]]+DEEPSEEK_API_KEY=//' \
-    | tr -d '\r' | sed -E 's/^"(.*)"$/\1/'
-}
+ds_read_key() { sc_cmd_env_value "$1" "$ENV_FILE" DEEPSEEK_API_KEY; }
 
 # --check: zero-argument availability probe. Prints ONE line, exits, dispatches
 # nothing. Exit 0 = the sidecar can dispatch on this workstation right now;
@@ -188,7 +186,7 @@ if [ "${1:-}" = "--check" ]; then
   sc_check_model_override "$@"
   sc_claude_bin >/dev/null || { echo "UNAVAILABLE (claude CLI not found; set CLAUDE_BIN)"; exit 4; }
   [ -f "$ENV_FILE" ] || { echo "UNAVAILABLE (credential file missing: $ENV_FILE)"; exit 3; }
-  _check_key="$(ds_read_key)"
+  ds_read_key _check_key
   case "$_check_key" in
     ""|"<redacted>"|"your-key-here"|"sk-xxx"*)
       echo "UNAVAILABLE (DEEPSEEK_API_KEY not populated in $ENV_FILE)"; exit 3 ;;
@@ -218,7 +216,7 @@ sc_validate_common
 # Credential BEFORE the band gate: a missing key is a configuration fault, and reporting a
 # band refusal for a machine that could never have dispatched sends the reader to the wrong fix.
 [ -f "$ENV_FILE" ] || sc_die 3 "credential file missing: $ENV_FILE"
-SC_CREDENTIAL="$(ds_read_key)"
+ds_read_key SC_CREDENTIAL
 case "$SC_CREDENTIAL" in
   ""|"<redacted>"|"your-key-here"|"sk-xxx"*)
     sc_die 3 "DEEPSEEK_API_KEY not populated in $ENV_FILE" ;;
@@ -246,7 +244,7 @@ EXTRA_ARGS=()
 [ "$SC_PERSIST" -eq 1 ] || EXTRA_ARGS+=(--no-session-persistence)
 [ -n "$SC_RESUME" ] && EXTRA_ARGS+=(--resume "$SC_RESUME")
 [ -n "$SC_PERM_MODE" ] && EXTRA_ARGS+=(--permission-mode "$SC_PERM_MODE")
-[ -n "$SC_SCHEMA_FILE" ] && EXTRA_ARGS+=(--json-schema "$(cat "$SC_SCHEMA_FILE")")
+if [ -n "$SC_SCHEMA_FILE" ]; then sc_slurp ds_schema "$SC_SCHEMA_FILE" || ds_schema="$(cat "$SC_SCHEMA_FILE")"; EXTRA_ARGS+=(--json-schema "$ds_schema"); fi
 SC_SETTINGS_JSON="$(sc_settings_with_bench_guard "")" || exit $?
 [ -n "$SC_SETTINGS_JSON" ] && EXTRA_ARGS+=(--settings "$SC_SETTINGS_JSON")
 

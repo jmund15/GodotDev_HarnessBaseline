@@ -2,8 +2,8 @@
 """What one dispatch will read: job count, model and effort, reading per job, and the reading jobs repeat.
 
 Usage:
-    dispatch_size.py <file>      a `sidecar_fanout.py` jobs file, or `dispatch.js` / `dispatch_chains.js` /
-                                 `review_fanout.js` Workflow args saved as JSON
+    dispatch_size.py <file>      a `sidecar_fanout.py` jobs file, or `dispatch.js` / `dispatch_chains.js`
+                                 Workflow args saved as JSON
 
 Prints one line, for example
     dispatch size: 4 jobs (opus·high ×4); reading 172/170/231/168 KB; 150 KB read by all 4 (600 KB total)
@@ -152,7 +152,7 @@ def _jobs_of(spec) -> list:
     if not isinstance(spec, dict):
         raise ValueError("a dispatch spec is a jobs list or an args object")
     jobs = []
-    for key in ("jobs", "agents", "lenses"):
+    for key in ("jobs", "lenses"):
         value = spec.get(key)
         if isinstance(value, list):
             jobs += [job for job in value if isinstance(job, dict)]

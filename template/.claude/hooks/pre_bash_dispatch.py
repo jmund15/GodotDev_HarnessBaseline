@@ -243,6 +243,7 @@ approving_gates = _load('approving_gates')
 unbounded_scan_guard = _load('unbounded_scan_guard')
 wide_test_guard = _load('wide_test_guard')
 harness_shell_write_guard = _load('harness_shell_write_guard')
+harness_shell_write_check = _optional_hooks.load('harness_shell_write_check', on_error=_failed_import)
 foreground_wait_guard = _optional_hooks.load('foreground_wait_guard', on_error=_failed_import)
 run_call_router = _optional_hooks.load('run_call_router', on_error=_failed_import)
 baseline_classification_guard = _load('baseline_classification_guard')
@@ -286,6 +287,8 @@ HOOKS = (
     (bash_length_guard, ()),
     (correction_record_guard, ()),
     (harness_shell_write_guard, ()),
+    # After the text guard, so a denied call takes no snapshot; it records state and never decides.
+    (harness_shell_write_check, ()),
     (sidecar_dispatch_context, ()),
     (approving_gates, ()),
     # After the last deny and before the rewrite: it logs a launch or worktree retire the chain admitted, silently.

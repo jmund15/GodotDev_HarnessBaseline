@@ -16,6 +16,7 @@ import tempfile
 from pathlib import Path
 from unittest import mock
 
+import _hook_call
 import _scan_fixtures as fx
 
 REPO = Path(__file__).resolve().parents[2]
@@ -59,11 +60,16 @@ class Sandbox:
     def manifest(self, items, name="manifest.json"):
         (self.scope / name).write_text(json.dumps({"version": 1, "items": items}), encoding="utf-8")
 
-    def run(self, command, *args, scope=None):
+    def run(self, command, *args, scope=None, spawned=False):
+        """The CLI's `main()` in this process (`_hook_call.run_main`): its decisions are the exit code, the streams and the
+        files it writes, none of which need a fresh interpreter. `spawned` keeps the interpreter in, for the one case
+        whose subject is the process."""
         env = {key: value for key, value in os.environ.items() if key != "PYTHONUTF8"}
-        argv = [sys.executable, str(TOOL), command, "--home", str(self.home),
-                "--scope-dir", str(scope or self.scope), "--repo", str(self.repo), *args]
-        done = subprocess.run(argv, capture_output=True, env=env, timeout=120)
+        argv = [command, "--home", str(self.home), "--scope-dir", str(scope or self.scope), "--repo", str(self.repo), *args]
+        if not spawned:
+            done = _hook_call.run_main(tool(), argv, env=env, script=True)
+            return Run(done.returncode, done.stdout, done.stderr)
+        done = subprocess.run([sys.executable, str(TOOL), *argv], capture_output=True, env=env, timeout=120)
         return Run(done.returncode, done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace"))
 
     def rows(self):
@@ -114,6 +120,19 @@ def s1_empty_home_every_file_item_missing():
         done = sb.run("check", "--json")
         expect(done.code == 1, f"exit {done.code}, want 1")
         expect(sb.statuses() == {"tool-a": "missing", "tool-b": "missing"}, f"statuses {sb.statuses()}")
+    finally:
+        sb.close()
+
+
+@case
+def the_cli_runs_as_a_process_and_exits_with_its_verdict():
+    sb = default_sandbox()
+    try:
+        done = sb.run("check", "--json", spawned=True)
+        expect(done.code == 1, f"spawned check exit {done.code}, want 1 on an empty home")
+        expect({row["id"] for row in json.loads(done.out)["items"]} == {"tool-a", "tool-b"}, f"rows {done.out[:200]}")
+        expect(sb.run("install", spawned=True).code == 0, "spawned install did not exit 0")
+        expect(sb.run("check", spawned=True).code == 0, "spawned check after install did not exit 0")
     finally:
         sb.close()
 

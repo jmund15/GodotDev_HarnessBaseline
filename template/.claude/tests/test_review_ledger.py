@@ -2865,7 +2865,6 @@ ENGINE_PER_AGENT_TWO = {"key": "seat-code-reviewer", "count": 0, "status": "comp
                         "checkedTargets": ["Read:src/a.cs"]}
 
 
-ENGINE_RUN = Path(__file__).resolve().parent / "_engine_run.js"
 
 
 class RecordBase(LedgerFixture):
@@ -3371,7 +3370,7 @@ class RecordTests(RecordBase):
         self.assertNotIn("clean", {r["outcome"] for r in self.rows()})
         self.assertEqual(self.pairs(self.uncovered(mandates="cq.C")), [self.pair()])
 
-    def _ingested(self, reply, mandates=("cq.C", "cq.D")):
+    def _ingested(self, reply, mandates=("cq.C", "cq.D"), must_read=None):
         """A prepared sidecar review built by `review_result.ingest` from one `sa-seat` return."""
         sys.path.insert(0, str(TOOLS))
         try:
@@ -3379,9 +3378,11 @@ class RecordTests(RecordBase):
         finally:
             sys.path.remove(str(TOOLS))
         record = {"exitCode": 0, "schemaValid": True, "engagement": "proven"}
-        return self.save(review_result.ingest([{"label": "sa-seat", "mandates": list(mandates),
-                                                "payload": {"structured_output": reply}, "record": record}]),
-                         "prepared.json")
+        seat = {"label": "sa-seat", "mandates": list(mandates), "payload": {"structured_output": reply},
+                "record": record}
+        if must_read is not None:
+            seat["mustRead"] = must_read
+        return self.save(review_result.ingest([seat]), "prepared.json")
 
     def test_a_capability_partial_seat_leaves_an_unopened_file_incomplete_and_covers_a_named_one(self):
         self._write("src/b.cs", "b\n")
@@ -3407,23 +3408,16 @@ class RecordTests(RecordBase):
                 self.assertEqual({(r["mandate"], r["outcome"], tuple(r["files"])) for r in self.rows()}, expected)
 
     def test_a_recorded_capability_partial_seat_return_covers_the_file_its_targets_name(self):
-        """End to end: the committed seat return runs through `review_fanout.js`, `record --result` saves its
-        rows, and `uncovered` reads them."""
+        """End to end: the committed seat return is ingested, `record --sidecar-result` saves its rows, and
+        `uncovered` reads them."""
         self._write("src/b.cs", "b\n")
         self._commit("C")
         reply = json.loads((Path(__file__).resolve().parent / "fixtures" / "review_gap_only_seat_return.json")
                            .read_text(encoding="utf-8"))
         must_read = [{"path": "src/a.cs", "lines": 1}, {"path": "callers outside this diff", "lines": 0}]
-        args = {"agents": [{"key": "sa-seat", "prompt": "Review fixture.", "model": "fixture-model",
-                            "effort": "medium", "kind": "reviewer", "mustRead": must_read}],
-                "consolidate": False, "resultMode": "full", "checker": {"model": "fixture-model", "effort": "medium"},
-                "__lensMandates": {"sa-seat": ["cq.C", "cq.D"]}}
-        engine = subprocess.run(["node", str(ENGINE_RUN)], capture_output=True, text=True, input=json.dumps(
-            {"script": str(TOOLS.parent / "workflows" / "review_fanout.js"), "args": args, "reply": reply}))
-        self.assertEqual(engine.returncode, 0, engine.stderr)
-        ret = self.save(json.loads(engine.stdout))
+        ret = self._ingested(reply, must_read=must_read)
         roster = self.roster(self.seat("sa-seat", ("cq.C", "cq.D")))
-        result = self.record("--result", str(ret), "--files", "src/a.cs", "src/b.cs", "--roster", str(roster))
+        result = self.record("--sidecar-result", str(ret), "--files", "src/a.cs", "src/b.cs", "--roster", str(roster))
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         seated = [self.seat("sa-seat", ("cq.C", "cq.D"))]
         self.assertEqual(self.pairs(self.uncovered(("src/a.cs",), "cq.C", roster=seated)), [])
