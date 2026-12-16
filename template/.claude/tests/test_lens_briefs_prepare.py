@@ -348,7 +348,7 @@ def mode_plan_check():
     proc = f.prepare(mode="plan-check", roster=plan_check_roster(),
                      pins={"panel": PANEL}, efforts={"panel": EFFORT},
                      ledger={"stage": "plan-check", "subject": "plan:" + str(f.plan),
-                             "files": [str(f.plan)], "baseRef": f.base},
+                             "files": [str(f.plan)]},
                      subjectPlans=["code:" + str(f.plan)],
                      fold={"tier": "architect", "model": ARCH, "effort": EFFORT_HI},
                      spillDir=str(f.scratch("run", "spill")))
@@ -386,7 +386,7 @@ def owner_pick_survives_the_ledger_plan():
                              {"key": "plc-memory-alignment", "effort": EFFORT}],
                      pins={"panel": PANEL}, efforts={"panel": EFFORT},
                      ledger={"stage": "plan-check", "subject": "plan:" + str(f.plan),
-                             "files": [str(f.plan)], "baseRef": f.base},
+                             "files": [str(f.plan)]},
                      subjectPlans=["code:" + str(f.plan)],
                      fold={"tier": "architect", "model": ARCH, "effort": EFFORT_HI},
                      spillDir=str(f.scratch("run", "spill")))
@@ -399,22 +399,18 @@ def owner_pick_survives_the_ledger_plan():
 
 def mode_pr_review():
     f = Fixture()
-    scope = f.write("scope.json", json.dumps({"files": ["src/thing.py"]}))
     proc = f.prepare(mode="pr-review", roster=[{"key": REVIEW_SEAT, "mandates": ["cq.C"], "effort": EFFORT}],
                      pins={"panel": PANEL}, efforts={"panel": EFFORT},
                      prNum=1, branch="proof",
-                     ledger={"stage": "pr-review", "subject": "pr:1", "scopeJson": str(scope),
-                             "baseRef": f.base},
+                     ledger={"stage": "pr-review", "subject": "pr:1", "files": ["src/thing.py"]},
                      fold={"tier": "executor", "model": PANEL, "effort": EFFORT},
                      spillDir=str(f.scratch("run", "spill")))
     good, detail = ok(proc)
     call = f.launch(proc)
     check("pr-review: prepare launches the fan-out's --review run", good and call is not None and call.review, detail)
     check_record("pr-review", f, "reviewer", [REVIEW_SEAT], "docs/plan.md")
-    check("pr-review: the launch carries the review ledger handle with its scope",
-          call is not None and call.ledger_scope_json, call)
-    check("pr-review: prepare prints the crossFamily obligation it composed",
-          good and "crossFamily:" in proc.stdout and "required" in proc.stdout, proc.stdout[-800:])
+    check("pr-review: the launch carries the review ledger handle with its files",
+          call is not None and call.ledger_stage == "pr-review" and call.ledger_roster, call)
 
 
 def mode_design_redteam():
@@ -422,8 +418,7 @@ def mode_design_redteam():
     design = f.write("docs/design.md", "# Design\n\nA design.\n")
     proc = f.prepare(mode="design-redteam", roster=[{"key": RT_SEAT, "effort": EFFORT_HI}],
                      pins={"panel": ARCH}, efforts={"panel": EFFORT_HI},
-                     ledger={"stage": "design", "subject": "doc:" + str(design), "files": [str(design)],
-                             "baseRef": f.base},
+                     ledger={"stage": "design", "subject": "doc:" + str(design), "files": [str(design)]},
                      subjectFiles=[str(design)],
                      fold={"tier": "architect", "model": ARCH, "effort": EFFORT_HI},
                      spillDir=str(f.scratch("run", "spill")))
@@ -444,12 +439,11 @@ PR_READY_SEATS = [
 
 def mode_pr_ready():
     f = Fixture()
-    scope = f.write("scope_ready.json", json.dumps({"files": ["src/thing.py"]}))
     proc = f.prepare(mode="pr-ready", seats=PR_READY_SEATS,
                      pins={"data-reach": PANEL, "wire-reach": PANEL},
                      efforts={"panel": EFFORT_HI},
                      ledger={"stage": "pr-ready", "subject": "session:prepsess",
-                             "files": [str(f.plan)], "scopeJson": str(scope), "baseRef": f.base},
+                             "files": ["src/thing.py"]},
                      fold={"tier": "executor", "model": PANEL, "effort": EFFORT_HI},
                      spillDir=str(f.scratch("run", "spill")))
     good, detail = ok(proc)
@@ -481,14 +475,14 @@ def mode_session_audit():
                                    "files": [".claude/rules/planted.md"],
                                    "session": "prepsess", "task": "task-1", "plan": str(f.plan)},
                      ledger={"stage": "candidate", "subject": "session:prepsess",
-                             "files": [str(harness)], "baseRef": f.base},
+                             "files": [str(harness)]},
                      fold={"tier": "executor", "model": PANEL, "effort": EFFORT},
                      spillDir=str(f.scratch("run", "spill")))
     good, detail = ok(proc)
     call = f.launch(proc)
     check("session-audit: prepare launches the fan-out's --review run", good and call is not None and call.review, detail)
-    check("session-audit: the frozen packet's premise, head and blob handles ride in the launch's ledger flags",
-          call is not None and call.ledger_premise_commits and call.ledger_head and call.ledger_blobs, call)
+    check("session-audit: the frozen packet's inputs, head and blob handles ride in the launch's ledger flags",
+          call is not None and call.ledger_inputs and call.ledger_head and call.ledger_blobs, call)
     check_record("session-audit", f, "reviewer", ["sa-harness-quality"])
     check("session-audit: the harness seat's brief cites a frozen packet artifact",
           good and (f.out / "p_sa-harness-quality.md").exists()
@@ -569,8 +563,7 @@ def over_window_refusal():
     big = f.write("docs/big.md", "x\n" * 1500000)
     proc = f.prepare(mode="design-redteam", roster=[{"key": RT_SEAT, "effort": EFFORT_HI}],
                      pins={"panel": ARCH}, efforts={"panel": EFFORT_HI},
-                     ledger={"stage": "design", "subject": "doc:" + str(big), "files": [str(big)],
-                             "baseRef": f.base},
+                     ledger={"stage": "design", "subject": "doc:" + str(big), "files": [str(big)]},
                      subjectFiles=[str(big)],
                      fold={"tier": "architect", "model": ARCH, "effort": EFFORT_HI})
     check("an over-window required input refuses the whole run and names the seat",
@@ -596,7 +589,7 @@ def refusals_state_their_shape():
     no_context = f.prepare(mode="plan-check", roster=plan_check_roster(),
                            pins={"panel": PANEL}, efforts={"panel": EFFORT},
                            ledger={"stage": "plan-check", "subject": "plan:" + str(f.plan),
-                                   "files": [str(f.plan)], "baseRef": f.base},
+                                   "files": [str(f.plan)]},
                            subjectPlans=["code:" + str(f.plan)], context=str(missing))
     check("a context refusal names the spec's `context` key and the missing path, never a --context flag",
           no_context.returncode != 0 and "--context" not in no_context.stderr
@@ -607,8 +600,7 @@ def sidecar_target():
     f = Fixture()
     proc = f.prepare(mode="design-redteam", roster=[{"key": RT_SEAT, "effort": EFFORT_HI}],
                      target="sidecar", pins={"panel": PANEL}, efforts={RT_SEAT: EFFORT_HI},
-                     ledger={"stage": "design", "subject": "doc:" + str(f.plan), "files": [str(f.plan)],
-                             "baseRef": f.base},
+                     ledger={"stage": "design", "subject": "doc:" + str(f.plan), "files": [str(f.plan)]},
                      subjectFiles=[str(f.plan)],
                      fold={"tier": "architect", "model": PANEL, "effort": EFFORT_HI},
                      spillDir=str(f.scratch("run", "spill")))
@@ -645,8 +637,7 @@ def stale_kfm_snapshot():
     f = Fixture()
     f.prepare(mode="plan-check", roster=plan_check_roster(), pins={"panel": PANEL},
               efforts={"panel": EFFORT},
-              ledger={"stage": "plan-check", "subject": "plan:" + str(f.plan), "files": [str(f.plan)],
-                      "baseRef": f.base},
+              ledger={"stage": "plan-check", "subject": "plan:" + str(f.plan), "files": [str(f.plan)]},
               subjectPlans=["code:" + str(f.plan)],
               fold={"tier": "architect", "model": ARCH, "effort": EFFORT_HI},
               spillDir=str(f.scratch("run", "spill")))
@@ -662,8 +653,7 @@ def stale_kfm_snapshot():
         f.out = f.run_dir / "out2"
         f.prepare(mode="plan-check", roster=plan_check_roster(), pins={"panel": PANEL},
                   efforts={"panel": EFFORT},
-                  ledger={"stage": "plan-check", "subject": "plan:" + str(f.plan), "files": [str(f.plan)],
-                          "baseRef": f.base},
+                  ledger={"stage": "plan-check", "subject": "plan:" + str(f.plan), "files": [str(f.plan)]},
                   subjectPlans=["code:" + str(f.plan)],
                   fold={"tier": "architect", "model": ARCH, "effort": EFFORT_HI},
                   spillDir=str(f.scratch("run", "spill")))
@@ -765,7 +755,7 @@ def plan_check_default_carry():
     proc = f.prepare(mode="plan-check", roster=plan_check_roster(),
                      pins={"panel": PANEL}, efforts={"panel": EFFORT},
                      ledger={"stage": "plan-check", "subject": "plan:" + str(f.plan),
-                             "files": [str(f.plan)], "baseRef": f.base},
+                             "files": [str(f.plan)]},
                      subjectPlans=["code:" + str(f.plan)],
                      fold={"tier": "architect", "model": ARCH, "effort": EFFORT_HI},
                      spillDir=str(f.scratch("run", "spill")))
@@ -928,7 +918,7 @@ def retired_engine_keys_refuse():
     f = Fixture()
     base = dict(mode="design-redteam", roster=[{"key": RT_SEAT, "effort": EFFORT_HI}], pins={"panel": PANEL},
                 efforts={RT_SEAT: EFFORT_HI}, subjectFiles=[str(f.plan)],
-                ledger={"stage": "design", "subject": "doc:" + str(f.plan), "files": [str(f.plan)], "baseRef": f.base})
+                ledger={"stage": "design", "subject": "doc:" + str(f.plan), "files": [str(f.plan)]})
     for key, value in (("target", "native"), ("engine", ".claude/workflows/review_fanout.js"),
                        ("checker", {"model": PANEL, "effort": EFFORT}), ("transcriptDir", "somewhere")):
         proc = f.prepare_as_written(**dict(base, **{key: value}))
@@ -950,7 +940,7 @@ def spec_refused_before_any_write():
           proc.returncode != 0 and "subjectFiles" in proc.stderr, proc.stderr[-400:])
     check("the refused fold spec wrote no brief", not f.out.exists() or not any(x.is_file() for x in f.out.rglob("*")),
           sorted(x.name for x in f.out.glob("*")) if f.out.exists() else "")
-    proc = f.prepare(sessionAudit={"plan": "none", "baseRef": f.base}, **common)
+    proc = f.prepare(sessionAudit={"plan": "none"}, **common)
     check("a sessionAudit plan that is no file is refused naming `plan`",
           proc.returncode != 0 and "sessionAudit.plan" in proc.stderr, proc.stderr[-400:])
     check("the refused plan spec wrote no brief", not f.out.exists() or not any(x.is_file() for x in f.out.rglob("*")),
@@ -975,26 +965,22 @@ def default_panels_run_through_the_fanout():
         f = Fixture()
         builds.append(("plan-check", f, dict(
             mode="plan-check", roster=plan_check_roster(), pins={"panel": PANEL}, efforts={"panel": EFFORT},
-            ledger={"stage": "plan-check", "subject": "plan:" + str(f.plan), "files": [str(f.plan)],
-                    "baseRef": f.base},
+            ledger={"stage": "plan-check", "subject": "plan:" + str(f.plan), "files": [str(f.plan)]},
             subjectPlans=["code:" + str(f.plan)], fold={"tier": "executor", "model": PANEL, "effort": EFFORT},
             spillDir=str(f.scratch("run", "spill")))))
     if "review" in SHIPPED:
         f = Fixture()
-        scope = f.write("scope.json", json.dumps({"files": ["src/thing.py"]}))
         builds.append(("pr-review", f, dict(
             mode="pr-review", roster=[{"key": REVIEW_SEAT, "mandates": ["cq.C"], "effort": EFFORT}],
             pins={"panel": PANEL}, efforts={"panel": EFFORT}, prNum=1, branch="proof",
-            ledger={"stage": "pr-review", "subject": "pr:1", "scopeJson": str(scope), "baseRef": f.base},
+            ledger={"stage": "pr-review", "subject": "pr:1", "files": ["src/thing.py"]},
             fold={"tier": "executor", "model": PANEL, "effort": EFFORT},
             spillDir=str(f.scratch("run", "spill")))))
         f = Fixture()
-        scope = f.write("scope_ready.json", json.dumps({"files": ["src/thing.py"]}))
         builds.append(("pr-ready", f, dict(
             mode="pr-ready", seats=PR_READY_SEATS, pins={"data-reach": PANEL, "wire-reach": PANEL},
             efforts={"panel": EFFORT_HI},
-            ledger={"stage": "pr-ready", "subject": "session:prepsess", "files": [str(f.plan)],
-                    "scopeJson": str(scope), "baseRef": f.base},
+            ledger={"stage": "pr-ready", "subject": "session:prepsess", "files": ["src/thing.py"]},
             fold={"tier": "executor", "model": PANEL, "effort": EFFORT_HI},
             spillDir=str(f.scratch("run", "spill")))))
     if "redteam" in SHIPPED:
@@ -1002,7 +988,7 @@ def default_panels_run_through_the_fanout():
         builds.append(("design-redteam", f, dict(
             mode="design-redteam", roster=[{"key": RT_SEAT, "effort": EFFORT_HI}], pins={"panel": PANEL},
             efforts={RT_SEAT: EFFORT_HI},
-            ledger={"stage": "design", "subject": "doc:" + str(f.plan), "files": [str(f.plan)], "baseRef": f.base},
+            ledger={"stage": "design", "subject": "doc:" + str(f.plan), "files": [str(f.plan)]},
             subjectFiles=[str(f.plan)], fold={"tier": "architect", "model": PANEL, "effort": EFFORT_HI},
             spillDir=str(f.scratch("run", "spill")))))
     if "session_audit" in SHIPPED:
@@ -1018,7 +1004,7 @@ def default_panels_run_through_the_fanout():
             pins={"panel": PANEL}, efforts={"panel": EFFORT}, task="task-1",
             sessionAudit={"sessionBase": f.base, "baseRef": f.base, "files": [".claude/rules/planted.md"],
                           "session": "prepsess", "task": "task-1", "plan": str(f.plan)},
-            ledger={"stage": "candidate", "subject": "session:prepsess", "files": [str(harness)], "baseRef": f.base},
+            ledger={"stage": "candidate", "subject": "session:prepsess", "files": [str(harness)]},
             fold={"tier": "executor", "model": PANEL, "effort": EFFORT},
             spillDir=str(f.scratch("run", "spill")))))
     check("every review mode the registries ship is built", len(builds) >= 1, [b[0] for b in builds])
@@ -1059,8 +1045,7 @@ def printed_tiers_are_the_guards():
     for name, extra in cases.items():
         f = Fixture()
         proc = f.prepare(mode="design-redteam", target="sidecar", pins={"panel": PANEL}, efforts={RT_SEAT: EFFORT_HI},
-                         ledger={"stage": "design", "subject": "doc:" + str(f.plan), "files": [str(f.plan)],
-                                 "baseRef": f.base},
+                         ledger={"stage": "design", "subject": "doc:" + str(f.plan), "files": [str(f.plan)]},
                          subjectFiles=[str(f.plan)], spillDir=str(f.scratch("run", "spill")), **extra)
         good, detail = ok(proc)
         line = next((l[len("launch: "):] for l in proc.stdout.splitlines() if l.startswith("launch: python3")), "")
@@ -1076,8 +1061,7 @@ def prepare_fields(f, **more):
     return dict(dict(mode="design-redteam", roster=[{"key": RT_SEAT, "effort": EFFORT_HI}], target="sidecar",
                      pins={"panel": PANEL}, efforts={RT_SEAT: EFFORT_HI},
                      fold={"tier": "architect", "model": PANEL, "effort": EFFORT_HI},
-                     ledger={"stage": "design", "subject": "doc:" + str(f.plan), "files": [str(f.plan)],
-                             "baseRef": f.base}, subjectFiles=[str(f.plan)],
+                     ledger={"stage": "design", "subject": "doc:" + str(f.plan), "files": [str(f.plan)]}, subjectFiles=[str(f.plan)],
                      spillDir=str(f.scratch("run", "spill"))), **more)
 
 

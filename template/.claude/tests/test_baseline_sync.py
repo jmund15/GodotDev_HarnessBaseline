@@ -1598,7 +1598,8 @@ def test_v2_triage_json_fields_and_truncation() -> None:
         assert result.returncode == 0, result.stderr.decode(errors="replace")
         rows = _json_output(result)
         assert len(rows) == 1
-        assert set(rows[0]) == {"relpath", "status", "layer", "sha", "prior_verdict", "diff", "identity"}
+        assert set(rows[0]) == {"relpath", "status", "layer", "sha", "prior_verdict", "diff", "since_verdict",
+                                "since_verdict_reason", "identity"}
         assert rows[0]["identity"] == []
         assert rows[0]["relpath"] == rel
         assert rows[0]["status"] == "tracked"
@@ -1654,6 +1655,79 @@ def test_triage_relists_a_fork_edited_since_its_verdict() -> None:
         assert result.returncode == 0, result.stderr.decode(errors="replace")
         assert [row["relpath"] for row in _json_output(result)] == [edited]
 
+
+
+def _edit_and_commit(root: Path, relpath: str, data: bytes) -> None:
+    _write(root / relpath, data)
+    _commit(root, "edit " + relpath)
+
+
+def test_triage_since_verdict_is_the_change_after_the_judged_content() -> None:
+    rel = ".claude/commands/forked_since.md"
+    upstream = b"shared 1\nshared 2\n"
+    judged = b"shared 1\nshared 2\nproject fork line\n"
+    current = b"shared 1\nshared 2\nproject fork line\nuniversal fix\n"
+    with _fixture() as path:
+        root, baseline, _remote_path, _commit_sha = _v2_fixture(
+            path, {rel: {"status": "forked", "upstream": upstream, "local": judged,
+                         "judged": _verdict(judged, "fork")}})
+        _edit_and_commit(root, rel, current)
+        row = _json_output(_run_baseline(root, baseline, "triage", "--batch", "50", "--json"))[0]
+        added = [l for l in row["since_verdict"].splitlines() if l.startswith("+") and not l.startswith("+++")]
+        removed = [l for l in row["since_verdict"].splitlines() if l.startswith("-") and not l.startswith("---")]
+        assert added == ["+universal fix"] and removed == []
+        assert row["since_verdict_reason"] is None
+        assert "+project fork line" in row["diff"] and "+universal fix" in row["diff"]
+        text = _run_baseline(root, baseline, "triage", "--batch", "50")
+        assert text.returncode == 0 and "universal fix" in text.stdout.decode()
+
+
+def test_triage_since_verdict_covers_a_tracked_and_a_local_row() -> None:
+    tracked, local_rel = ".claude/tools/t_since.py", ".claude/tools/l_since.py"
+    old, new = b"a = 1\n", b"a = 1\nb = 2\n"
+    with _fixture() as path:
+        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, {
+            tracked: {"upstream": b"a = 0\n", "local": old, "judged": _verdict(old, "keep-local")},
+            local_rel: {"status": "local", "manifest": False, "local": old, "judged": _verdict(old, "keep-local")},
+        })
+        _edit_and_commit(root, tracked, new)
+        _edit_and_commit(root, local_rel, new)
+        rows = {r["relpath"]: r for r in _json_output(_run_baseline(root, baseline, "triage", "--batch", "50", "--json"))}
+        for rel in (tracked, local_rel):
+            assert "+b = 2" in rows[rel]["since_verdict"], rows[rel]
+            assert rows[rel]["since_verdict_reason"] is None
+
+
+def test_triage_since_verdict_is_empty_when_the_content_is_the_judged_one() -> None:
+    # Triage never lists a row at its judged sha, so the unchanged outcome is read at the fact's own function.
+    rel = ".claude/commands/forked_same.md"
+    content = b"fork = 1\n"
+    probe = ("import sys, json; sys.path.insert(0, sys.argv[1]); import baseline_sync as b; from pathlib import Path; "
+             "root = Path(sys.argv[2]); data = b._content_bytes(root, sys.argv[3]); "
+             "print(json.dumps(b._since_verdict(root, sys.argv[3], b.sha(data), data)))")
+    with _fixture() as path:
+        root, _baseline, _remote_path, _commit_sha = _v2_fixture(
+            path, {rel: {"status": "forked", "upstream": b"up\n", "local": content}})
+        result = subprocess.run([sys.executable, "-c", probe, str(ENGINE.parent), str(root), rel],
+                                capture_output=True, check=False)
+        assert result.returncode == 0, result.stderr.decode(errors="replace")
+        assert json.loads(result.stdout) == ["", None]
+
+
+def test_triage_since_verdict_is_null_with_a_reason_when_it_cannot_be_read() -> None:
+    no_verdict = ".claude/commands/forked_none.md"
+    lost = ".claude/commands/forked_lost.md"
+    with _fixture() as path:
+        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, {
+            no_verdict: {"status": "forked", "local": b"fork = 1\n"},
+            lost: {"status": "forked", "local": b"fork = 2\n",
+                   "judged": _verdict(b"never committed\n", "fork")},
+        })
+        rows = {r["relpath"]: r for r in _json_output(_run_baseline(root, baseline, "triage", "--batch", "50", "--json"))}
+        for rel in (no_verdict, lost):
+            assert rows[rel]["since_verdict"] is None
+        assert rows[no_verdict]["since_verdict_reason"] == "no-prior-verdict"
+        assert rows[lost]["since_verdict_reason"] == "judged-content-unrecoverable"
 
 
 def test_v2_forget_success_refusal_and_repeat() -> None:
@@ -6113,6 +6187,10 @@ def main() -> int:
         test_carry_starts_from_a_pulled_row_whose_judged_sha_is_older,
         test_triage_relists_a_local_row_edited_since_its_keep_local_verdict,
         test_triage_relists_a_fork_edited_since_its_verdict,
+        test_triage_since_verdict_is_the_change_after_the_judged_content,
+        test_triage_since_verdict_covers_a_tracked_and_a_local_row,
+        test_triage_since_verdict_is_empty_when_the_content_is_the_judged_one,
+        test_triage_since_verdict_is_null_with_a_reason_when_it_cannot_be_read,
         test_historic_817_lock_reads_its_twelve_upstream_updated_rows,
         test_historic_240_lock_reads_its_stale_rows_in_sync,
         test_v2_state_old_and_new_agree_over_the_sampled_lock_versions,

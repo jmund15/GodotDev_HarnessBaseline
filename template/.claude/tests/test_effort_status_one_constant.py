@@ -5,7 +5,7 @@ Every caller that orders efforts reads `model_registry.EFFORT_ORDER`; each calle
 `none` rule (review_ledger: none weakest). Every caller that reads a
 workflow host record's status reads `model_registry.WORKFLOW_TERMINAL_STATES`. The status half is
 proved in test_dispatch_result.py (a stopped run is finished) and the ultra candidate in
-test_orchestration_metrics_candidates.py; this file proves the shared values and the `none` rules.
+test_metrics_report_candidates.py; this file proves the shared values and the `none` rules.
 
 Run: python3 .claude/tests/test_effort_status_one_constant.py
 """
@@ -37,8 +37,8 @@ class OneLadderTests(unittest.TestCase):
     def test_registry_owns_the_six_rung_ladder(self):
         self.assertEqual(tuple(model_registry.EFFORT_ORDER), LADDER)
 
-    def test_orchestration_metrics_ranks_ultra_above_max(self):
-        om = load("orchestration_metrics_one_ladder", os.path.join("tools", "orchestration_metrics.py"))
+    def test_metrics_report_ranks_ultra_above_max(self):
+        om = load("metrics_report_one_ladder", os.path.join("tools", "metrics_report.py"))
         ranked = sorted(LADDER, key=om._effort_rank)
         self.assertEqual(ranked, list(LADDER))
         self.assertLess(om._effort_rank("ultra")[0], om._effort_rank("?")[0])

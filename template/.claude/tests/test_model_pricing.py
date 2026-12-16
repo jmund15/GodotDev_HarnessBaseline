@@ -202,8 +202,10 @@ class TierCheckTests(unittest.TestCase):
 class MetricsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        import metrics_report as mr
         import orchestration_metrics as om
         cls.om = om
+        cls.mr = mr
 
     def setUp(self):
         self.data = planted()
@@ -237,7 +239,7 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual((by["paid"]["cost_usd"], by["paid"]["list_usd"]), (3.0, 3.0))
         self.assertIsNone(by["old"]["cost_usd"])
         self.assertIsNone(by["old"]["list_usd"])
-        cells = self.om.model_effort_cells([("sc", r) for r in by.values()])
+        cells = self.mr.model_effort_cells([("sc", r) for r in by.values()])
         self.assertEqual((cells[0]["usd"], cells[0]["usd_n"]), (3.0, 1))
 
     def test_a_workflow_agent_row_is_priced_through_price_run(self):

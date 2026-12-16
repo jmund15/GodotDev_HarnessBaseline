@@ -167,11 +167,11 @@ class Planted:
 def planted_reads(module):
     """`(module overrides, snapshot overrides, object-reader answer)` for the reads of a plain fixture repo that its
     own facts decide: the working tree's rigor (a fixture holds no task and no rigor default, so `normal`), the
-    checkout layout, a worktree file's blob id, a rule's blob id and an object question. A root that is not a plain
+    checkout layout, a worktree file's blob id and an object question. A root that is not a plain
     repo (a submodule checkout, a linked worktree) and a question the plant does not understand fall through to the
     real read. `PlantedReadParityTests` (test_review_ledger.py) runs each plant beside the real read."""
     snapshot = module.review_snapshot
-    real_layout, real_hash, real_rule_blob = snapshot.layout, snapshot.hash_objects, module.rule_blob
+    real_layout, real_hash = snapshot.layout, snapshot.hash_objects
     real_ask = snapshot._Objects.ask
 
     def layout(root):
@@ -193,12 +193,6 @@ def planted_reads(module):
             out[path] = write_object(Path(root), "blob", data) if write else blob_id(data)
         return out
 
-    def rule_blob(repo, key, claude_dir=None, catalog=None):
-        data = module.rule_text(key, claude_dir, catalog)
-        if data is None or not is_plain(repo):
-            return real_rule_blob(repo, key, claude_dir, catalog)
-        return write_object(Path(repo), "blob", data)
-
     def ask(reader, verb, name):
         if is_plain(reader.root) and name.strip() and "\n" not in name:
             try:
@@ -209,7 +203,7 @@ def planted_reads(module):
 
     # A case that has already replaced the reader's `ask` (a failing reader) keeps its own.
     own = ask if real_ask.__qualname__ == "_Objects.ask" else None
-    return ({"_rigor": lambda task_id, repo: "normal", "rule_blob": rule_blob},
+    return ({"_rigor": lambda task_id, repo: "normal"},
             {"layout": layout, "hash_objects": hash_objects}, own)
 
 

@@ -213,12 +213,12 @@ class SidecarReviewCliTests(unittest.TestCase):
         roster.write_text('[]', encoding='utf-8')
         blobs.write_text('{}', encoding='utf-8')
         flags = ['--ledger-stage', 'candidate', '--ledger-subject', 'doc:x', '--ledger-roster', str(roster),
-                 '--ledger-premise-commits', 'premises.json', '--ledger-head', 'frozen-head',
+                 '--ledger-inputs', 'inputs-dir', '--ledger-head', 'frozen-head',
                  '--ledger-blobs', str(blobs)]
         with patch.object(fanout.post_check, 'main', return_value=0) as call:
             self.run_review(extra=flags)
         argv = call.call_args.args[0]
-        for flag, value in [('--premise-commits', 'premises.json'), ('--head', 'frozen-head'), ('--blobs', str(blobs))]:
+        for flag, value in [('--inputs', 'inputs-dir'), ('--head', 'frozen-head'), ('--blobs', str(blobs))]:
             self.assertEqual(argv[argv.index(flag) + 1], value)
 
     def test_a_review_out_dir_a_running_review_claimed_refuses_a_second_launch(self):
@@ -244,15 +244,13 @@ class SidecarReviewCliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue((self.out / "review.claim").exists())
 
-    def test_selection_survives_one_review_and_one_shared_post_check(self):
-        selection = {"subject": "session:trace", "lineageFingerprint": "accepted", "policyFingerprint": "policy"}
-        self.jobs.write_text(json.dumps({"jobs": [], "reviewerSelection": selection}), encoding="utf-8")
+    def test_one_review_runs_one_shared_post_check(self):
         original = fanout.post_check.main
         with patch.object(fanout.post_check, "main", wraps=original) as call:
             code, review = self.run_review()
         self.assertEqual(code, 0)
         self.assertEqual(call.call_count, 1)
-        self.assertEqual(review["reviewerSelection"], selection)
+        self.assertNotIn("reviewerSelection", review)
 
     def test_one_valid_review_has_full_source_and_verdict(self):
         code, review = self.run_review()
@@ -693,9 +691,7 @@ class SidecarFoldCliTests(unittest.TestCase):
         for path, content in before.items():
             self.assertEqual(path.read_bytes(), content, str(path))
 
-    def test_one_affected_subject_keeps_selection_and_fold_record_reference(self):
-        selection = {"subject": "doc:a", "lineageFingerprint": "accepted", "policyFingerprint": "policy"}
-        self.jobs.write_text(json.dumps({"jobs": [], "reviewerSelection": selection}), encoding="utf-8")
+    def test_one_affected_subject_keeps_its_fold_record_reference(self):
         original = fanout.post_check.main
         with patch.object(fanout.post_check, "main", wraps=original) as call:
             code, digest, err = self.run_fold({"one": [plan_finding(self.plans[0])]}, 1)
@@ -705,8 +701,7 @@ class SidecarFoldCliTests(unittest.TestCase):
         jobs = json.loads((self.out / "fold_jobs.json").read_text())
         self.assertEqual(jobs[0]["foldActor"], {"run": str(self.out / "review-fold-1.record.json"),
                                              "label": "review-fold-1", "source": "sidecar"})
-        self.assertEqual(digest["reviewerSelection"], selection)
-        self.assertEqual(self.post_check()["reviewerSelection"], selection)
+        self.assertNotIn("reviewerSelection", digest)
 
     @needs_plc_mandate
     def test_candidate_executor_plan_fold_record_and_sidecar_metrics_join(self):
@@ -736,11 +731,9 @@ class SidecarFoldCliTests(unittest.TestCase):
             task_record.add_job("trace", str(actor), "exec", "sidecar", "done")
             task_record.add_job("trace", str(actor), "exec", "sidecar", "accepted", role="executor", subject=["a.md"])
             code, out, err = fanout.post_check.ledger(self.root, "plan", "--stage", "candidate", "--subject", "doc:a",
-                "--task", "trace", "--roster", str(roster), "--files", "a.md", "--base-ref", "HEAD")
+                "--task", "trace", "--roster", str(roster), "--files", "a.md")
             self.assertEqual(code, 0, err)
             planned = json.loads(out)
-            selection = planned["reviewerSelection"]
-            self.assertEqual([row["group"] for row in selection["primary"]], ["openai"])
             roster.write_text(json.dumps(planned), encoding="utf-8")
             self.jobs.write_text(json.dumps(dict(planned, jobs=[])), encoding="utf-8")
             runtime = {"transport": "anthropic", "modelVersion": reviewer, "tier": "architect", "effort": "high",
@@ -753,16 +746,14 @@ class SidecarFoldCliTests(unittest.TestCase):
             self.assertEqual(code, 0, err)
             self.assertEqual(call.call_count, 1)
             self.assertEqual(self.launched.count("review-fold-1"), 1)
-            self.assertEqual(digest["reviewerSelection"], selection)
             review = json.loads((self.out / "review.json").read_text())
             self.assertEqual((review["coverage"][0]["model"], review["coverage"][0]["modelObserved"]), (reviewer, True))
             rows = [json.loads(line) for line in Path(env["HARNESS_REVIEW_LEDGER"]).read_text().splitlines()]
             panel = [row for row in rows if row["reviewer"] == "panel"]
             self.assertTrue(panel)
-            self.assertTrue(all(row["reviewerSelection"] == selection and row["model"] == reviewer for row in panel))
+            self.assertTrue(all(row["model"] == reviewer for row in panel))
             metric = orchestration_metrics._sidecar_record_row(str(self.out / "one.record.json"))
             orchestration_metrics.attach_review_ledger([metric], rows)
-            self.assertEqual(metric["reviewer_selection"], selection)
             self.assertEqual(metric["reviewer_model"], reviewer)
 
     def test_missing_report_never_passes_fold_digest(self):
@@ -930,14 +921,12 @@ class SidecarFoldCliTests(unittest.TestCase):
         with patch.dict(os.environ, {"HARNESS_REVIEW_LEDGER": str(ledger)}):
             code, _digest, err = self.run_fold({"one": [plan_finding(self.plans[0])]}, 1,
                                                extra=["--ledger-stage", "plan-check", "--ledger-subject", "doc:a.md",
-                                                      "--ledger-roster", str(roster), "--ledger-task", "urf-1",
-                                                      "--no-new-decision"])
+                                                      "--ledger-roster", str(roster), "--ledger-task", "urf-1"])
         self.assertEqual(code, 0, err)
         rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
         self.assertTrue(rows)
         self.assertEqual({(r.get("stage"), r.get("subject"), r.get("task")) for r in rows},
                          {("plan-check", "doc:a.md", "urf-1")})
-        self.assertTrue(all(r.get("noNewDecision") is True for r in rows))
 
     def test_a_clean_panel_with_a_fold_closes_without_launching_an_author(self):
         code, _digest, err = self.run_fold({"one": []}, 1)

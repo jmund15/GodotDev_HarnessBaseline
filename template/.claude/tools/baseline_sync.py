@@ -1794,6 +1794,38 @@ def _diff_text(root: Path, source: BaselineSource | Path, lock: dict, relpath: s
     return "".join(lines)
 
 
+_SINCE_VERDICT_HISTORY = 400
+
+
+def _since_verdict(root: Path, relpath: str, judged_sha: str | None,
+                   current: bytes | None) -> tuple[str | None, str | None]:
+    """`(diff, reason)`: the change to the local file since the content its verdict judged. The verdict
+    records only that content's sha, so the judged bytes are the file's version in its own history whose
+    sha matches. `""` is unchanged since the verdict; `None` carries the reason it is unknown."""
+    if not judged_sha:
+        return None, "no-prior-verdict"
+    if current is None:
+        return None, "no-current-content"
+    if sha(current) == judged_sha:
+        return "", None
+    log = _git(root, ["log", f"-{_SINCE_VERDICT_HISTORY}", "--format=%H", "--", relpath], check=False)
+    commits = log.stdout.decode("utf-8", errors="replace").split() if log.returncode == 0 else []
+    blobs = _cat_file_many(root, [f"{commit}:{relpath}" for commit in commits]) or []
+    for data in blobs:
+        if data is None:
+            continue
+        old = strip_provenance(relpath, _lf(data))
+        if sha(old) == judged_sha:
+            lines = list(difflib.unified_diff(
+                old.decode("utf-8", errors="replace").splitlines(keepends=True),
+                current.decode("utf-8", errors="replace").splitlines(keepends=True),
+                fromfile=f"verdict/{relpath}", tofile=f"local/{relpath}"))
+            if len(lines) > 120:
+                lines = lines[:120] + [f"... truncated {len(lines) - 120} more lines\n"]
+            return "".join(lines), None
+    return None, "judged-content-unrecoverable"
+
+
 def _check_results(root: Path, lock: dict, source: BaselineSource,
                    layers: list[str]) -> tuple[dict[str, str], int]:
     results: dict[str, str] = {}
@@ -3049,6 +3081,7 @@ def v2_triage(root: Path, lock: dict, source: BaselineSource, batch: int, as_jso
     subs = lock.get("substitutions", {})
     for relpath, entry in selected:
         judged = entry.get("judged") or {}
+        since = _since_verdict(root, relpath, judged.get("sha"), _content_bytes(root, relpath))
         rows.append({
             "relpath": relpath,
             "status": _entry_status(entry),
@@ -3056,6 +3089,8 @@ def v2_triage(root: Path, lock: dict, source: BaselineSource, batch: int, as_jso
             "sha": current[relpath] if relpath in current else _content_sha(root, relpath),
             "prior_verdict": judged.get("verdict"),
             "diff": _diff_text(root, source, lock, relpath),
+            "since_verdict": since[0],
+            "since_verdict_reason": since[1],
             "identity": [{"id": hit.id, "line": hit.line, "kind": hit.token_kind, "excerpt": hit.excerpt}
                          for hit in _identity_hits(root, relpath, profile, substitutions=subs)],
         })
@@ -3065,6 +3100,11 @@ def v2_triage(root: Path, lock: dict, source: BaselineSource, batch: int, as_jso
         for row in rows:
             print(f"{row['relpath']} status={row['status']} layer={row['layer']} sha={row['sha']}")
             print(row["diff"], end="" if row["diff"].endswith("\n") else "\n")
+            if row["since_verdict"] is None:
+                print(f"since verdict: unknown ({row['since_verdict_reason']})")
+            else:
+                print("since verdict:" + ("" if row["since_verdict"] else " unchanged"))
+                print(row["since_verdict"], end="" if row["since_verdict"].endswith("\n") else "\n")
         if not rows:
             print("no change")
     return 0

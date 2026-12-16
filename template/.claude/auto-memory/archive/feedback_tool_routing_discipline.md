@@ -1,8 +1,11 @@
 ---
-name: Tool routing discipline — specialized MCP > default Read/Grep
-description: When a specialized MCP exists (ai-worker for bulk prose, LSP for C# symbols, semantic-search for NL code discovery), the harness defaults to Read/Grep/direct-MCP-read out of habit. Three concrete triggers + the meta-rule applied BEFORE any read/search tool call.
-type: feedback
+name: tool-routing-discipline-specialized-mcp-default-read-grep
+description: "When a specialized MCP exists (ai-worker for bulk prose, LSP for C# symbols, semantic-search for NL code discovery), the harness defaults to Read/Grep/direct-MCP-read out of habit. Three concrete triggers + the meta-rule applied BEFORE any read/search tool call."
+metadata:
+  node_type: memory
+  type: feedback
 ---
+
 Default tool selection on read/search calls is wrong by habit. Three recurring shapes — same root cause:
 
 | Pre-call cue | Wrong default | Right tool | Why |
@@ -12,12 +15,12 @@ Default tool selection on read/search calls is wrong by habit. Three recurring s
 | Finding a typed name on `.tscn`/`.tres`/`.gd`/`.md` (or unrestricted) — Resource subclass, scene class_name, doc-headed name | `Grep("BareSymbolName")` | `mcp__plugin_semantic-search_semantic-search__search` | Semantic-search indexes those file types per CLAUDE.md §9 with symbol-match ranking. Grep on a single PascalCase identifier in indexed files is a semantic-search-bypass smell, not a "Grep is correct here" zone. |
 | Finding code I can describe but can't name | `Grep("approximate phrase")` | `mcp__plugin_semantic-search_semantic-search__search` | Embedding + BM25 + symbol-match ranks by meaning. Grep needs a literal anchor I don't have. |
 
-**Why this rule exists (concrete failure 2026-05-03):** During /brainstorming Step 1 for example knockback feature, burned ~120 KB of context on `obsidian_read_note` (52 KB doc), 4× `obsidian_global_search` (~30-40 KB), and chained semantic-search results. A single `read_files` call with the doc + code paths and a focused question would have returned a 1-2 KB digest. **Enforcement gap**: the existing `Read >400 lines` PostToolUse nudge does NOT see `obsidian_read_note` / chained `obsidian_global_search` — those are MCP-tool reads, not `Read` reads.
+**Why this rule exists (concrete failure 2026-05-03):** During /brainstorming Step 1 for a knockback feature, burned ~120 KB of context on `obsidian_read_note` (52 KB doc), 4× `obsidian_global_search` (~30-40 KB), and chained semantic-search results. A single `read_files` call with the doc + code paths and a focused question would have returned a 1-2 KB digest. **Enforcement gap**: the existing `Read >400 lines` PostToolUse nudge does NOT see `obsidian_read_note` / chained `obsidian_global_search` — those are MCP-tool reads, not `Read` reads.
 
 **How to apply (litmus before any read/search tool call):**
 1. Am I loading this content for **synthesis** (summarize, compare, decide)? → `read_files` with paths.
 2. Am I loading this content for **direct citation, edit, or surgical line-precision read**? → `Read` is correct.
-3. Am I about to `Grep` with a single PascalCase identifier (no regex metachars) on `.cs`? → stop. `workspaceSymbol` takes no query (Example 4), so anchor the declaration with a `class X` Grep or semantic-search, then `documentSymbol` and `findReferences`.
+3. Am I about to `Grep` with a single PascalCase identifier (no regex metachars) on `.cs`? → stop. `workspaceSymbol` with the name as `query` finds the declaration and its line (probed 2026-10-29; Example 4's no-query reading is retired), then `findReferences` from it.
 4. Am I about to `Grep` with a single PascalCase identifier on `.tscn`/`.tres`/`.gd`/`.md` (or unrestricted)? → stop, use `semantic-search` (those file types ARE indexed per CLAUDE.md §9; "Grep is correct outside `.cs`" is *over-stated* — it's only correct for literal values, UIDs, regex alternation, attribute markers).
 5. Am I about to `Grep` with a fuzzy NL phrase? → stop, use `semantic-search`.
 6. Am I about to chain ≥3 `Grep` (vault path) / `semantic-search` calls? → bundle into one `read_files` query.
@@ -56,12 +59,13 @@ The routing hooks this note once described (a PreToolUse nudge and its turn-stat
 **Example 3 — K1-style legitimate override (the carve-out preserved).**
 - *Prompt*: "Show me every literal string occurrence of 'FireballBehavior' — including in comments, doc-comments, and string literals — across .cs files. I'm doing a documentation audit."
 - *Right tool here is `Grep`*, despite the bare-PascalCase-on-`.cs` shape. LSP filters comment mentions out; the user explicitly asked for them. The override-justification template: state in your response why the bypass is correct (e.g., "Using Grep here because the audit needs comment-mention coverage that LSP filters out").
+
 **Example 4 — C2-style silent-fallback LSP UX trap (added 2026-05-03 from focused-diagnostic re-run).**
 - *Prompt*: "Find every place that calls AbilityCrafter.ApplyModifiers."
 - *Wrong*: agent loaded LSP schema, called `LSP(operation="workspaceSymbol", filePath=".", line=1, character=1)` with `.` as a placeholder, got `Path is not a file: .`, then silently fell through to Glob+Grep+Read. The rubric scored PASS because the *intent* was LSP, but the functional outcome equalled never reaching for LSP at all.
 - *Right*: `LSP(operation="documentSymbol", filePath="Services/AbilityCrafter.cs", line=1, character=1)` to get the line:column of `ApplyModifiers` (line 403), THEN `LSP(operation="findReferences", filePath="Services/AbilityCrafter.cs", line=403, character=29)` for callers.
-- **Why this is a documented trap**: (a) `filePath` is required on every LSP operation, even workspace-wide ones — it's a language-server routing hint (extension picks the server), not a query target; passing `.` or `""` always fails. (b) MCP LSP `workspaceSymbol` does NOT take a query parameter — it returns 100 unfiltered alphabetical-by-path symbols, useless for targeted lookup. The right "find symbol by name" workflow is **anchor-then-navigate**: Grep on `class FooBar`/`interface FooBar` (legitimate Grep, not the bypass smell) OR `semantic-search("FooBar")` to find the file → `documentSymbol` for the line → `findReferences`/`hover`/`incomingCalls` from the anchored position.
-- **Doctrine update propagated to**: `csharp_lsp.md` worked-example section, `lsp-early-load` SessionStart reminder, CLAUDE.md §9 "PascalCase on .cs" row — all three reference points now say anchor-then-navigate, not `workspaceSymbol(query)`.
+- **Why this is a documented trap**: (a) `filePath` is required on every LSP operation, even workspace-wide ones — it's a language-server routing hint (extension picks the server), not a query target; passing `.` or `""` always fails. (b) Retired 2026-10-29: this said `workspaceSymbol` takes no query; the live schema has `query` and the probe shows it filters by name and reports the declaration line. The "find symbol by name" workflow is `workspaceSymbol(query=...)` → `findReferences`/`hover`/`incomingCalls` from that position (rules/csharp_lsp.md).
+- **Doctrine update propagated to**: `csharp_lsp.md` worked-example section, `lsp-early-load` SessionStart reminder, CLAUDE.md §9 "PascalCase on .cs" row.
 
 **Example 5 — J1-style first-call-recovery misinterpretation (added 2026-05-03 from focused-diagnostic re-run).**
 - *Prompt*: "Plan a refactor to consolidate WireSpread duplication across the four *Effect.Apply() methods..."

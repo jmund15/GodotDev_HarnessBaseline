@@ -10,7 +10,7 @@ Mechanical patterns for writing or editing `.cs`: lifecycle ordering, nullabilit
 ## Core Conventions
 
 - **Pure functions** wherever possible. **Control flow:** no nested if/else, early returns, ALWAYS brackets `{}`.
-- **Logging:** `JmoLogger.Info/Warning/Error`, never `GD.Print`. Log STATE CHANGES, not state. Which suites an `Error` actually fails: `reference/rules/csharp_patterns_examples.md` §Logging failure semantics.
+- **Logging:** `JmoLogger.Info/Warning/Error`, never `GD.Print`. The only exemption is a `#if TOOLS` body (editor-only code); a `Tools/` path is not one. Log STATE CHANGES, not state. Which suites an `Error` actually fails: `reference/rules/csharp_patterns_examples.md` §Logging failure semantics.
 - **Comments default to none.** Add one when WHY is non-obvious to a cold reader (invariants, race hazards, tuning rationale). NEVER restate WHAT; never cite task/PR/"Phase X"/dates/CLAUDE.md rules; never project history (vault-only, unlinked from source). Litmus: *"If I delete this, will a maintainer 6 months out make a wrong decision?"* No → don't write it. **A sanctioned WHY states the invariant itself** — build-up, the bug it prevents and alternatives go in the commit message. Doc-only commits to recent code are a smell — cut the code over clarifying it (`reference/rules/csharp_patterns_examples.md` §Comment discipline).
 - **Trust radius — a `///` is authoritative about its own member and nothing else.** `<summary>` states that member's contract; `<remarks>` carries longer supplemental explanation.
 - **Obligation, not observation.** An *obligation* is a constraint a caller must honour or a guarantee the member makes — invariants, call-ordering, required configuration, failure modes, what it throws — and it is REQUIRED on seams (`design_litmus.md` #7); a collaborator-owned constraint (a driver's phase ordering, a base's contract) is still an obligation. **Litmus: must a caller honour this to use the member correctly?** Yes → write it richly. No → it is an observation about other code; cut it. Both definitions in full: reference §Comment discipline.
@@ -98,11 +98,11 @@ public override void _Ready()
 
 **Rule:** every `internal` member added for test access sits inside `#region Test Helpers` and `#if TOOLS` / `#endif`. **Never `#if DEBUG`** — `dotnet test` defines `TOOLS`, not `DEBUG`. A production site invoking a test-hook event takes the same `#if TOOLS` guard.
 
+- A test sets a production export through a `#if TOOLS` test helper. Reflection is the fallback, for a third-party type the project cannot modify.
 - A setter that production code calls is not a test helper; it belongs in the regular API.
 - When production changes a property through an event-firing method (`StartPhase(p)` → `RunPhaseChanged`), the helper calls that method, or is named `SetForTest_BypassEvents(...)`.
-- A test sets a production export through a `#if TOOLS` test helper. Reflection is the fallback, for a third-party type the project cannot modify.
 
-Sanctioned shapes, block example, the reasons behind each clause, `/audit_test_accessors` and fixture Builders: `reference/rules/csharp_patterns_examples.md` §Test helpers.
+Sanctioned shapes, block example, the reasons behind each clause and fixture Builders: `reference/rules/csharp_patterns_examples.md` §Test helpers.
 
 ## Touchpoints
 

@@ -9,7 +9,7 @@ root, the Integration quarantine filter, memory domains, paired repos, the rule 
 scopes, structure exceptions, PR domains, content nouns, the work-triage tag registry
 (`sensitivity_tags`, read by `tools/triage.py`), the citation checker's code extensions and
 vocabulary words (`source_extensions`, `symbol_stopwords`, read by `tools/verify_doc_citations.py`), the rule-text scope and row-file location (`instruction_scope`, read by `tools/rule_units.py` and `tools/restate_scan.py`), the review mandate catalog and
-ledger path scope (`review_mandates`, `review_scope`, read by `tools/review_ledger.py` and `tools/escape_log.py`), the proof runner's excluded/timeout tables and shard counts (`proof_shards`, {proof: count}, read by the runner and
+ledger catalog and path scope (`review_mandates`, read by `tools/review_ledger.py` and `tools/escape_log.py`; `review_scope`, read by `tools/pr_scripted_checks.py`), the proof runner's excluded/timeout tables and shard counts (`proof_shards`, {proof: count}, read by the runner and
 the bridge), the directories a project proof scans whole (`proof_corpus`, {proof: [dir, ...]}), the proofs a file binds
 (`proof_bindings`, {repo path: [proof name, ...]}, read by the runner's catalog; a row for a shipped file and a shipped proof
 belongs in the defaults of the higher of their layers, because `adaptation.json` never ships), the absolute document roots the project reads outside the repo (`doc_roots`, re-injected after compaction by `hooks/compact_directive_anchor.py`), the key prefix a registry's lens headings share (`lens_prefixes`, {registry: prefix}, read by `tools/lens.py`; a registry with no row keeps its literal prefix, and review's literal is empty, so it takes every heading), the doctrine files a project attaches to a lens beyond its header `preload:` lines (`lens_preloads`, {lens key: [path relative to `.claude/`]}, read by `tools/lens.py`). The baseline tracks only this file's default seed (manifest `sync: seed`);
@@ -100,6 +100,15 @@ logins its `login_dirs()` returns to the core logins, which always come first; e
 command reads a point with `get pr_pipeline.<point>`. A point holding a blank or non-string entry, and an unknown
 point, is dropped with one stderr line, and every point is present after `load()`, empty by default.
 
+`post_pull` lists the project steps `/clean_pull` runs after its pull, the same entry form as a hook point (a shell
+command line or a `/command` name); `{pre_pull}` stands for the HEAD SHA the command recorded before pulling. The
+command reads it with `get post_pull`. A list holding a blank or non-string entry is dropped whole with one stderr
+line; empty by default.
+
+`pr_ready` lists the project steps `/pr_ready` runs after its Step 0 snapshot and before its lens panel, in the same entry
+form and with the same validation as `post_pull`; `{base}` and `{head}` stand for the range's refs. The command reads it
+with `get pr_ready`. Empty by default.
+
 `load()` ignores an unknown top-level key, because other readers read their own keys from the same file
 (`gate_guards`, `usage_reset`, `land_refresh`); the `gate_cadence` table rejects its own unknown keys (`tools/gate_cadence.py`).
 A key a reader stopped reading is a row of `RETIRED_KEYS` ({path, replacement}; `memory_domains[].triggers`
@@ -168,6 +177,8 @@ DEFAULTS: dict = {
     "declared_logins": [],
     "login_provider": "",
     "pr_pipeline": {"discover": [], "sync": [], "pre_review": [], "gate": [], "checklist": [], "post_merge": []},
+    "post_pull": [],
+    "pr_ready": [],
     "rigor_defaults": {
         "harness": {"paths": [".claude/**"], "level": "normal"},
         "side-tools": {"paths": ["tools/**", "scripts/**", ".claude/tools/**", ".claude/scripts/**"], "level": "light"},
@@ -227,6 +238,8 @@ _TYPES: dict = {
     "declared_logins": list,
     "login_provider": str,
     "pr_pipeline": dict,
+    "post_pull": list,
+    "pr_ready": list,
     "rigor_defaults": dict,
 }
 
@@ -411,6 +424,10 @@ def parse_values(label, text, problems=None) -> dict:
         values[key] = value
     if "pr_pipeline" in values:
         values["pr_pipeline"] = _pipeline_rows(label, values["pr_pipeline"], problems)
+    for key in ("post_pull", "pr_ready"):
+        if key in values and not all(isinstance(e, str) and e.strip() for e in values[key]):
+            _note(f"adaptation: {label} key '{key}' is not a list of non-empty strings -- using default", problems)
+            del values[key]
     return values
 
 

@@ -858,9 +858,9 @@ def _delta_artifacts(root: Path, out: Path, seats: list[dict]) -> dict:
     whose seats name more than one base builds nothing, so each of those seats reads the whole file."""
     bases = {}
     for seat in seats:
-        for entry in seat.get("earlierReviewedBlobs") or []:
-            rel = _rel(Path(entry["file"]) if Path(entry["file"]).is_absolute() else root / entry["file"], root)
-            bases.setdefault(rel, set()).add(entry["blob"])
+        for file, blob in (seat.get("bases") or {}).items():
+            rel = _rel(Path(file) if Path(file).is_absolute() else root / file, root)
+            bases.setdefault(rel, set()).add(blob)
     made = {}
     for rel, blobs in bases.items():
         if len(blobs) != 1:
@@ -885,24 +885,19 @@ def _citer_paths(root: Path, rel: str) -> list[str] | None:
 
 def _later_round_reads(root: Path, seat: dict, paths: list[str], made: dict,
                        *, expand: bool = True) -> tuple[list[str], list[str]]:
-    """(must-read, context) for a seat. A file `plan` re-owes after an earlier reviewed blob (`earlierReviewedBlobs`)
+    """(must-read, context) for a seat. A file `plan` re-owes after an earlier reviewed blob (the seat's `bases`)
     is read as its change from that blob plus the files citing it; the whole file becomes context. Any other path,
     and a file whose change or citers cannot be built, stays whole in the must-read list. `expand=False` (a
     session audit, whose contract is the frozen subject diff) keeps every listed path as given."""
     if not expand:
         return list(dict.fromkeys(paths)), []
-    earlier, states = {}, {}
-    for entry in seat.get("earlierReviewedBlobs") or []:
-        earlier.setdefault(entry["file"], set()).add(entry["blob"])
-    for entry in seat.get("pairStates") or []:
-        states.setdefault(entry["file"], set()).add(entry["state"])
+    bases = {_rel(Path(file) if Path(file).is_absolute() else root / file, root): blob
+             for file, blob in (seat.get("bases") or {}).items()}
     reads, context = [], []
     for path in paths:
         rel = _rel(Path(path) if Path(path).is_absolute() else root / path, root)
-        blobs = earlier.get(rel, set())
-        changed = states.get(rel) == {"ChangedSince"}
-        built = made.get(rel) if changed and len(blobs) == 1 else None
-        if built is not None and built["base"] not in blobs:
+        built = made.get(rel) if rel in bases else None
+        if built is not None and built["base"] != bases[rel]:
             built = None
         citers_of = _citer_paths(root, rel) if built else None
         if built is None or citers_of is None:
@@ -923,8 +918,7 @@ def _note_context(brief: str, files: list[str]) -> None:
 
 
 _SIDECAR_LEDGER_FLAGS = (("stage", "--ledger-stage"), ("subject", "--ledger-subject"),
-                         ("roster", "--ledger-roster"), ("scopeJson", "--ledger-scope-json"),
-                         ("premiseCommits", "--ledger-premise-commits"), ("head", "--ledger-head"),
+                         ("roster", "--ledger-roster"), ("inputs", "--ledger-inputs"), ("head", "--ledger-head"),
                          ("blobs", "--ledger-blobs"), ("task", "--ledger-task"))
 
 
@@ -942,10 +936,8 @@ def _sidecar_call(root: Path, out: Path, prefix: str, fold: dict | None, ledger:
             call += ["--fold-subject", f"{subject_root}::{_abs(root, subject['snapshot'])}::{files}"]
     for key, flag in _SIDECAR_LEDGER_FLAGS:
         if ledger.get(key):
-            value = _abs(root, ledger[key]) if key in ("roster", "scopeJson") else str(ledger[key])
+            value = _abs(root, ledger[key]) if key in ("roster", "inputs") else str(ledger[key])
             call += [flag, value]
-    if ledger.get("noNewDecision"):
-        call.append("--no-new-decision")
     return call
 
 
@@ -987,9 +979,19 @@ def _base_sizes(root: Path, base: str | None, files: list[str]) -> dict[str, int
     return sizes
 
 
+_RETIRED_LEDGER_KEYS = {
+    "scopeJson": "`files` names the subject files", "design": "none: plan-check plans name their files in `files`",
+    "noNewDecision": "none: the key is gone", "baseRef": "none: the ledger no longer reads a base ref",
+    "premiseCommits": "`inputs`, the directory of frozen audit inputs"}
+
+
 def _spec_ledger(spec: dict) -> dict:
-    """The spec's `ledger`; a session audit's subject, files, task and base default from its `sessionAudit`."""
+    """The spec's `ledger`; a session audit's subject, files and task default from its `sessionAudit`. A retired
+    key exits naming its replacement."""
     ledger = dict(spec.get("ledger") or {})
+    for key, replacement in _RETIRED_LEDGER_KEYS.items():
+        if key in ledger:
+            sys.exit(f"prepare: the spec's ledger.{key} is retired: {replacement}")
     subject = ledger.get("subject")
     if isinstance(subject, str):
         kind, sep, path = subject.partition(":")
@@ -1005,14 +1007,12 @@ def _spec_ledger(spec: dict) -> dict:
         ledger.setdefault("files", spec.get("subjectFiles") or audit.get("files"))
         if spec.get("task") or audit.get("task"):
             ledger.setdefault("task", spec.get("task") or audit.get("task"))
-        if audit.get("baseRef"):
-            ledger.setdefault("baseRef", audit["baseRef"])
     return ledger
 
 
 def _run_ledger_plan(root: Path, spec: dict, seats: list[dict], out: Path
-                     ) -> tuple[list[dict], list[dict], dict | None]:
-    """Compose `review_ledger.plan` in process; returns (filled roster, dropped rows, crossFamily)."""
+                     ) -> tuple[list[dict], list[dict]]:
+    """Compose `review_ledger.plan` in process; returns (filled roster, dropped rows)."""
     import review_ledger
     ledger = _spec_ledger(spec)
     stage = ledger.get("stage") or PREP_STAGES.get(spec["mode"])
@@ -1026,10 +1026,8 @@ def _run_ledger_plan(root: Path, spec: dict, seats: list[dict], out: Path
             planned = review_ledger.plan(
                 root, stage=stage,
                 subject=ledger.get("subject") or sys.exit("prepare: the spec's `ledger` names no subject"),
-                roster=str(roster_in), base_ref=ledger.get("baseRef", "origin/main"), task=ledger.get("task"),
-                files=ledger.get("files"), scope_json=ledger.get("scopeJson"),
-                ignore_ledger=bool(ledger.get("ignoreLedger")), design=ledger.get("design"),
-                no_new_decision=bool(ledger.get("noNewDecision")))
+                roster=str(roster_in), task=ledger.get("task"), files=ledger.get("files"),
+                ignore_ledger=bool(ledger.get("ignoreLedger")))
     except review_ledger.ToolError as exc:
         sys.exit(f"prepare: review_ledger.py plan refused: {exc}")
     kept = planned.get("roster") or []
@@ -1037,7 +1035,7 @@ def _run_ledger_plan(root: Path, spec: dict, seats: list[dict], out: Path
     for seat in kept:
         for name, value in by_key.get(seat.get("key"), {}).items():
             seat.setdefault(name, value)
-    return kept, planned.get("dropped") or [], planned.get("crossFamily")
+    return kept, planned.get("dropped") or []
 
 
 def _run_freeze(root: Path, spec: dict, out: Path, seats: list[dict]) -> dict | None:
@@ -1357,7 +1355,6 @@ def prepare_command(argv: list[str]) -> None:
 
     seats = _prep_seats(spec)
     dropped = []
-    cross_family = None
     if spec["mode"] == "explore":
         for seat in seats:
             if isinstance(seat.get("rows"), dict) and seat["rows"]:
@@ -1365,7 +1362,7 @@ def prepare_command(argv: list[str]) -> None:
                 seat.setdefault("pin", first)
                 seat.setdefault("effort", seat["rows"][first])
     else:
-        seats, dropped, cross_family = _run_ledger_plan(root, spec, seats, out)
+        seats, dropped = _run_ledger_plan(root, spec, seats, out)
         if not seats:
             print("prepare: the ledger keeps no seat (nothing is owed); nothing written")
             return
@@ -1452,11 +1449,8 @@ def prepare_command(argv: list[str]) -> None:
                                       for s in seats], indent=2), encoding="utf-8", newline="\n")
     ledger = _spec_ledger(spec)
     ledger["roster"] = _rel(roster_out, root)
-    for key in ("scopeJson",):
-        if ledger.get(key):
-            ledger[key] = _rel(Path(ledger[key]), root)
     if packets:
-        for key in ("premiseCommits", "head", "blobs"):
+        for key in ("inputs", "head", "blobs"):
             if packets.get(key):
                 ledger[key] = packets[key]
 
@@ -1464,10 +1458,6 @@ def prepare_command(argv: list[str]) -> None:
         print(f"dropped: {row.get('mandate')} coveredBy {row.get('coveredBy')}")
     if made:
         print("delta: " + _rel(out / "delta.json", root))
-    if cross_family:
-        candidates = ", ".join(str(c) for c in cross_family.get("candidates") or []) or "none"
-        print("crossFamily: required=%s candidates=%s — %s"
-              % (str(bool(cross_family.get("required"))).lower(), candidates, cross_family.get("reason", "")))
     print(_receipt_line(spec, _fanout_tiers(jobs, fold=bool(fold))))
     _hand_off(_sidecar_call(root, out, prefix, fold, ledger), a.no_launch)
     if a.no_launch:
@@ -1852,14 +1842,7 @@ def build_briefs(a: BriefParams) -> list[dict]:
     for path, body in briefs:
         path.write_text(body, encoding="utf-8", newline="\n")
     jp = out / f"jobs_{a.prefix}.json"
-    artifact = jobs
-    if a.plan:
-        plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
-        if "reviewerSelection" in plan:
-            if not isinstance(plan["reviewerSelection"], dict):
-                sys.exit("--plan reviewerSelection must be an object")
-            artifact = {"jobs": jobs, "roster": plan["roster"], "reviewerSelection": plan["reviewerSelection"]}
-    jp.write_text(json.dumps(artifact, indent=2), encoding="utf-8", newline="\n")
+    jp.write_text(json.dumps(jobs, indent=2), encoding="utf-8", newline="\n")
     print(f"wrote {len(jobs)} briefs under {out} and {jp.name}")
     for j in jobs:
         if a.target == "native":

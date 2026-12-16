@@ -139,17 +139,17 @@ def _blob_problems(path, root):
         else:
             problems.append(f"--ledger-blobs {rel}: {sha!r} is not a blob sha")
     if shas:
-        import review_ledger
+        import review_snapshot
         top = Path(root)
-        links = set(review_ledger.submodule_paths(top))
+        links = set(review_snapshot.submodule_paths(top))
         wanted = {}
         for rel, sha in shas.items():
-            wanted.setdefault(review_ledger.owning_repo(top, rel)[0], set()).add(sha)
+            wanted.setdefault(review_snapshot.owning_repo(top, rel)[0], set()).add(sha)
             if rel in links:
                 wanted.setdefault(top / rel, set()).add(sha)
         kinds = {home: _object_kinds(home, held) for home, held in wanted.items()}
         for rel, sha in shas.items():
-            homes = [review_ledger.owning_repo(top, rel)[0]] + ([top / rel] if rel in links else [])
+            homes = [review_snapshot.owning_repo(top, rel)[0]] + ([top / rel] if rel in links else [])
             kind = next((k for home in homes if (k := kinds[home].get(sha, "missing")) != "missing"), "missing")
             if kind != "blob":
                 why = "a commit, so a submodule gitlink" if kind == "commit" else kind
@@ -612,8 +612,8 @@ def repo_pair(path, root=REPO):
     """`(checkout id, rel)` of a repo path `target_path` gave under `root`. A path under a linked worktree of
     `root` names that worktree's checkout, so its own rows and reads match; any other absolute path names no file
     of `root`."""
-    import review_ledger
-    found = review_ledger.split_worktree(Path(root), path) if path and not path.startswith("/") else None
+    import review_snapshot
+    found = review_snapshot.split_worktree(Path(root), path) if path and not path.startswith("/") else None
     if found:
         return _win_path.identity(found[1], str(Path(root, found[0])))
     return _win_path.identity(path, str(root))

@@ -67,4 +67,4 @@ Lead a cell with its routing verdict ("the cheapest reliable execution of a conv
 - A cell that contradicts an effort level goes to the owner before the level changes.
 - The ladder holds only what a reader pinning a model needs. An editing rule lands here, and `ladder_prose_check.py` `TOP_LEVEL_BANNED` names its phrase so it cannot drift back.
 
-Done: Adjudication present, the ladder row reads as a tendency, `ladder_prose_check.py` exits 0, verdict in `orchestration_verdicts.json`.
+Done: Adjudication present, the ladder row reads as a tendency, `ladder_prose_check.py` exits 0, its dispatch rated (`/orchestration_metrics` §Incremental rating).

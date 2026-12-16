@@ -2297,7 +2297,7 @@ def effort_record(job, alias=None):
 def cheapest_first(rows, data=None, costs=None):
     """`rows` ordered by ladder cost, cheapest first; an unknown cost goes last; ties keep their order.
 
-    For after-the-fact review (`orchestration_metrics.pricier_pins`) and for a pin no judgment separates
+    For after-the-fact review (`metrics_report.pricier_pins`) and for a pin no judgment separates
     (`workflow_provider_guard` fills an omitted `args.checker` with the first row). Never a listing shown to an
     agent choosing a pin: a listing sorted by one axis reads as the order to pick by."""
     costs = costs if costs is not None else ladder_costs(data)

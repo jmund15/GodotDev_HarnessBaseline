@@ -25,7 +25,7 @@ only a mandate whose lens judges source text lists it (`source_required`). Every
 (file, mandate) pair is checked to keep an artifact in its own view before the packet is
 written; the views, never a `subject-N` filename, are what a caller maps to a seat. An
 existing run folder is never overwritten: the freeze writes the first free `_rN` sibling
-folder, and the returned paths name it. The caller forwards head, blobs and premiseCommits
+folder, and the returned paths name it. The caller forwards head, blobs and inputs
 unchanged through its review route.
 """
 import argparse
@@ -296,7 +296,7 @@ def _freeze(*, root, out, roster, session_base, base_ref=None, files=(), widen=F
     files = sorted(set(files_in) | set(doctrine_files)) if widen else files_in
     catalog = ledger.load_catalog()
     roster = ledger._load_roster(roster, catalog)
-    ctx = ledger.Ctx(root, base_ref, snapshot=head)
+    ctx = ledger.Ctx(root, snapshot=head)
     blobs, deleted = {}, {}
     committed_only = set(ledger.normalize_files(root, list(committed_only or [])))
     committed_objs = committed_objects(root, head, [path for path in files if path in committed_only])
@@ -309,18 +309,14 @@ def _freeze(*, root, out, roster, session_base, base_ref=None, files=(), widen=F
             blobs[path] = blob
         elif state := ctx.deleted_hash(path):
             deleted[path] = state
-    rows, _, problem = ledger.read_rows(ledger.ledger_path(root))
-    if problem and ledger.ledger_path(root).exists():
-        raise ledger.LedgerUnreadable(problem)
-    escapes, problem = ledger.read_escapes(root)
-    if problem:
-        raise ledger.LedgerUnreadable(problem)
-    cover = ledger.Cover(ctx, catalog, rows, escapes, "session")
-    text = ledger.query(cover, files=files, mandates=[ledger.FROZEN_INPUT_MANDATE], roster=roster,
-                        mode=ledger.Mode(overrides=blobs | deleted)).uncovered()
+    held = ledger.open_ledger(root)
+    frozen = blobs | deleted
+    text = [(path, ledger.FROZEN_INPUT_MANDATE) for path in files
+            if ledger._owes(path, ledger.FROZEN_INPUT_MANDATE)
+            and held.covered(ledger.FROZEN_INPUT_MANDATE, path, frozen.get(path)) is None]
     decisions = session_decisions(root, session, task)
     # A decision a harness seat already judged at this content is not handed again; a new or changed one is.
-    judged = ledger.judged_decisions(cover, ledger.FROZEN_INPUT_MANDATE)
+    judged = held.judged(ledger.FROZEN_INPUT_MANDATE, "decision_hashes")
     fresh = [row for row in decisions if ledger.decision_hash(row) not in judged]
     decisions_judged, decisions = len(decisions) - len(fresh), fresh
     record = None
@@ -349,7 +345,7 @@ def _freeze(*, root, out, roster, session_base, base_ref=None, files=(), widen=F
     if record is not None:
         kept = {k: v for k, v in record.items() if k not in ("decisions", "updated")}
         record_text = json.dumps(kept, indent=2) + "\n"
-    judged_inputs = ledger.judged_inputs(cover, ledger.FROZEN_INPUT_MANDATE)
+    judged_inputs = held.judged(ledger.FROZEN_INPUT_MANDATE, "input_hashes")
     inputs_judged = sum(1 for body in (record_text, plan_text)
                         if body is not None and ledger.input_hash(body) in judged_inputs)
     if record_text is not None and ledger.input_hash(record_text) in judged_inputs:
@@ -413,7 +409,6 @@ def _freeze(*, root, out, roster, session_base, base_ref=None, files=(), widen=F
         artifacts.append(entry)
         return entry
 
-    ids = write("premise-commits.json", [c["sha"] for c in commits], True)
     blob_path = write("blobs.json", blobs, True)
     decisions_artifact = emit("decisions", "decisions.json", json.dumps(decisions, indent=2) + "\n")
     payload = "\n".join(messages)
@@ -491,7 +486,7 @@ def _freeze(*, root, out, roster, session_base, base_ref=None, files=(), widen=F
         f"{mandate} view {view['bytes']:,}B / {len(view['mustRead'])} artifacts"
         for mandate, view in views.items()), file=sys.stderr)
     result = {"head": head, "base": base, "sessionBase": session_base, "files": files, "commits": commits,
-              "premiseCommits": ids, "blobs": blob_path, "doctrineCommits": doctrine_artifact["artifact"],
+              "inputs": out.parent.relative_to(root).as_posix(), "blobs": blob_path, "doctrineCommits": doctrine_artifact["artifact"],
               "restateGroups": groups_artifact["artifact"], "restateScanExit": scan_exit,
               "mustRead": must_read, "artifacts": artifacts, "views": views, "sizes": sizes,
               "uncoveredText": text, "decisionsJudged": decisions_judged,

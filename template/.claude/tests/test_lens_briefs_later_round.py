@@ -132,8 +132,7 @@ class Fixture:
         spec = {"mode": "plan-check", "prefix": "lbr", "root": str(self.root), "context": str(self.context),
                 "roster": [{"key": seat_key, "effort": EFFORT}], "pins": {"panel": PANEL},
                 "efforts": {"panel": EFFORT}, "subjectFiles": [SUBJECT], "spillDir": str(self.run_dir / "spill"),
-                "ledger": {"stage": "plan-check", "subject": "plan:" + SUBJECT, "files": [SUBJECT],
-                           "baseRef": self.base}}
+                "ledger": {"stage": "plan-check", "subject": "plan:" + SUBJECT, "files": [SUBJECT]}}
         spec.update(fields)
         spec_path = self.run_dir / "spec.json"
         spec_path.write_text(json.dumps(spec, indent=2), encoding="utf-8", newline="\n")
@@ -222,7 +221,7 @@ def ignore_ledger_case():
     f.record(MANDATE)
     f.write(SUBJECT, PLAN_V2)
     proc = f.prepare(SEAT_ONE, ledger={"stage": "plan-check", "subject": "plan:" + SUBJECT, "files": [SUBJECT],
-                                       "baseRef": f.base, "ignoreLedger": True})
+                                       "ignoreLedger": True})
     check("ignoreLedger: prepare exits 0", proc.returncode == 0, detail(proc))
     if proc.returncode == 0:
         check("ignoreLedger: the whole plan is the only must-read", f.must_read() == [SUBJECT], f.must_read())
@@ -274,21 +273,18 @@ def one_diff_per_pair_case():
     if not artifact.is_file():
         return
     data = json.loads(artifact.read_text(encoding="utf-8"))
-    hunks = data.get(SUBJECT, {}).get("hunks") or []
     recorded = subprocess.run(
         [sys.executable, str(TOOLS / "review_ledger.py"), "record", "--stage", "plan-check",
          "--subject", "plan:" + SUBJECT, "--inline", "proof", "--mandate", MANDATE, "--outcome", "clean",
-         "--delta", str(artifact), "--accounted", *[hunk["id"] for hunk in hunks]],
+         "--files", SUBJECT, "--from", str(artifact)],
         capture_output=True, text=True, encoding="utf-8", cwd=str(f.root), env=f.env, timeout=180)
     check("one diff: the artifact records a delta row", recorded.returncode == 0, recorded.stderr[-400:])
     ledger = f.root / ".claude" / "logs" / "review_ledger.jsonl"
     rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()] \
         if ledger.is_file() else []
-    delta_rows = [row for row in rows if row.get("delta")]
-    check("one diff: the row stores base and accounted hunks",
-          bool(delta_rows) and delta_rows[-1]["delta"][SUBJECT]["base"] == data[SUBJECT]["base"]
-          and delta_rows[-1]["from"] == {SUBJECT: data[SUBJECT]["base"]},
-          delta_rows[-1:] or rows[-1:])
+    derived = [row for row in rows if row.get("from")]
+    check("one diff: the row stores the base the delta was read from",
+          bool(derived) and derived[-1]["from"] == {SUBJECT: data[SUBJECT]["base"]}, derived[-1:] or rows[-1:])
 
 
 def mixed_seats_case():

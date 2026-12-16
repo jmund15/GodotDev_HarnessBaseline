@@ -247,7 +247,7 @@ def main():
     cases.append(("an exact option wins over longer options it prefixes",
                   _call("parse_fanout_args", ["j.json", "--fold", "t.md", "--out-dir", "r"]) == ("j.json", "r")))
 
-    for flag in ('--root', '--ledger-head', '--ledger-blobs', '--ledger-premise-commits'):
+    for flag in ('--root', '--ledger-head', '--ledger-blobs', '--ledger-inputs'):
         for option in ([flag, 'fixture'], [flag + '=fixture']):
             cases.append((flag + ' keeps the jobs path with ' + repr(option),
                           _call('parse_fanout_args', option + ['jobs.json']) == ('jobs.json', None)))

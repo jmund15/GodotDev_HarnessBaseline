@@ -411,6 +411,54 @@ def main():
                       adaptation.get(claude_dir, "pr_pipeline.gate") == ["a", "b"]
                       and adaptation.get(claude_dir, "pr_pipeline.sync") == ["s"]))
 
+        # --- post_pull: the project steps of /clean_pull's pull ----------------------------------------
+        post = os.path.join(tmp, "post_pull")
+        cases.append(("post_pull defaults to []",
+                      adaptation.DEFAULTS.get("post_pull") == []
+                      and adaptation.get(_claude_dir_with(post, None), "post_pull") == []))
+        entries = ["python3 tools/check.py --since {pre_pull}", "make verify"]
+        claude_dir = _claude_dir_with(post, json.dumps({"post_pull": entries}))
+        result, err = _capture_stderr(lambda: adaptation.load(claude_dir))
+        cases.append(("a post_pull list loads in order with no stderr", result.get("post_pull") == entries and err == ""))
+        for label, bad in (("a post_pull that is not a list", "make verify"),
+                           ("a post_pull holding a non-string entry", ["make verify", 5]),
+                           ("a post_pull holding a blank entry", ["make verify", " "])):
+            claude_dir = _claude_dir_with(post, json.dumps({"post_pull": bad}))
+            result, err = _capture_stderr(lambda: adaptation.load(claude_dir))
+            cases.append((label + " keeps the default and names post_pull in one stderr line",
+                          result.get("post_pull") == [] and "post_pull" in err and len(err.strip().splitlines()) == 1))
+        claude_dir = _claude_dir_with(post, json.dumps({"post_pull": ["b", "a"]}))
+        with open(os.path.join(claude_dir, "skills", "project_subsystems", "adaptation.coding.defaults.json"),
+                  "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({"post_pull": ["a"]}, fh)
+        adaptation._CACHE.clear()
+        cases.append(("a layer defaults file's post_pull entries come before adaptation.json's, duplicates dropped",
+                      adaptation.get(claude_dir, "post_pull") == ["a", "b"]))
+
+        # --- pr_ready: the project steps of /pr_ready's snapshot ---------------------------------------
+        ready = os.path.join(tmp, "pr_ready")
+        cases.append(("pr_ready defaults to []",
+                      adaptation.DEFAULTS.get("pr_ready") == []
+                      and adaptation.get(_claude_dir_with(ready, None), "pr_ready") == []))
+        steps = ["/pr_ready_project {base}...{head}", "make readiness"]
+        claude_dir = _claude_dir_with(ready, json.dumps({"pr_ready": steps}))
+        result, err = _capture_stderr(lambda: adaptation.load(claude_dir))
+        cases.append(("a pr_ready list loads in order with no stderr", result.get("pr_ready") == steps and err == ""))
+        for label, bad in (("a pr_ready that is not a list", "make readiness"),
+                           ("a pr_ready holding a non-string entry", ["make readiness", 5]),
+                           ("a pr_ready holding a blank entry", ["make readiness", " "])):
+            claude_dir = _claude_dir_with(ready, json.dumps({"pr_ready": bad}))
+            result, err = _capture_stderr(lambda: adaptation.load(claude_dir))
+            cases.append((label + " keeps the default and names pr_ready in one stderr line",
+                          result.get("pr_ready") == [] and "pr_ready" in err and len(err.strip().splitlines()) == 1))
+        claude_dir = _claude_dir_with(ready, json.dumps({"pr_ready": ["b", "a"]}))
+        with open(os.path.join(claude_dir, "skills", "project_subsystems", "adaptation.coding.defaults.json"),
+                  "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({"pr_ready": ["a"]}, fh)
+        adaptation._CACHE.clear()
+        cases.append(("a layer defaults file's pr_ready entries come before adaptation.json's, duplicates dropped",
+                      adaptation.get(claude_dir, "pr_ready") == ["a", "b"]))
+
         # --- CLI verbs -----------------------------------------------------------
         import subprocess
         script = os.path.join(TOOLS, "adaptation.py")
@@ -505,10 +553,22 @@ def main():
         code, out, _ = cli("get", "pr_pipeline")
         cases.append(("get pr_pipeline prints the six points as one JSON line",
                       code == 0 and len(out.splitlines()) == 1 and json.loads(out) == dict(empty_points, gate=["a b", "/c"])))
+        with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({"post_pull": ["a {pre_pull}", "b"]}, fh)
+        code, out, _ = cli("get", "post_pull")
+        cases.append(("get post_pull prints one entry per line", code == 0 and out.splitlines() == ["a {pre_pull}", "b"]))
+        with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({"pr_pipeline": {"gate": ["a b", "/c"]}, "instruction_scope": {"paths": [], "rows_dir": None}}, fh)
+        code, out, _ = cli("get", "post_pull")
+        cases.append(("get of an unset post_pull prints nothing and exits 0", code == 0 and out == ""))
         code, _, err = cli("get", "pr_pipeline.gates")
         cases.append(("get of an unknown hook point exits 2 naming it", code == 2 and "pr_pipeline.gates" in err))
         code, _, _ = cli("get", "no_such_key.gate")
         cases.append(("get of a dotted name under an unknown key exits 2", code == 2))
+        with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({"pr_ready": ["a {base}", "b"]}, fh)
+        code, out, _ = cli("get", "pr_ready")
+        cases.append(("get pr_ready prints one entry per line", code == 0 and out.splitlines() == ["a {base}", "b"]))
         code, out, _ = cli("get", "instruction_scope.rows_dir")
         cases.append(("a dotted entry that holds null prints it rather than exiting 2", code == 0 and out.strip() == "None"))
         # A boundary reader must tell an unset key from a config it could not read: a confinement list

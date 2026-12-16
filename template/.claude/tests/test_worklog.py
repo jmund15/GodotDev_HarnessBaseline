@@ -341,6 +341,7 @@ def run_add(p, *args, skill=None, session=None, spawned=False):
     argv = ["add", *args,
             "--skill", skill,
             "--subsystems", str(p / "subsystems.md"),
+            "--domains", str(p / "refs"),
             "--worklog", str(p / "Worklog.md"),
             "--archive", str(p / "Worklog-Archive.md"),
             "--mirror", str(p / "worklog-titles.md")]
@@ -617,6 +618,25 @@ r = add(p, "Probe an unregistered domain", "chore", 1, "probe-other", "probe con
 check("add unregistered domain: exit 2", r.returncode == 2, (r.returncode, r.stderr[-300:]))
 check("add unregistered domain: names the subsystem among the allowed values", "probe-sub" in r.stderr, r.stderr[-400:])
 check("add unregistered domain: no write", snapshot(p) == before)
+
+# --- a project's own domain rows extend the canonical table; a name in neither stays refused ---
+T10 = "Probe a project domain row"
+T10_BLOCK = ("- [ ] **%s** — `chore` · scope `1` · added %s\n"
+             "  - Context: probe context\n" % (T10, TODAY))
+p = stage(tempfile.mkdtemp(prefix="wl_add_project_domain_"), worklog=W4, mirror=M4)
+(p / "refs").mkdir()
+(p / "refs" / "domains.md").write_bytes(("## Canonical domain list\n\n"
+                               "| Long form (Active section header) | Short form (mirror line) |\n"
+                               "|---|---|\n| Project Area | `parea` |\n| Other | `other` |\n").encode("utf-8"))
+r = add(p, T10, "chore", 1, "parea", "probe context")
+check("add project domain row: rc=0", r.returncode == 0, r.stderr[-400:])
+wl = read(p, "Worklog.md")
+check("add project domain row: its long form heads the section",
+      "### Project Area\n" + T10_BLOCK in wl, wl[:1200])
+before = snapshot(p)
+r = add(p, "Probe a domain no table lists", "chore", 1, "probe-none", "probe context")
+check("add project domain row: a name in no table is refused", r.returncode == 2, (r.returncode, r.stderr[-300:]))
+check("add project domain row: a refused name writes nothing", snapshot(p) == before)
 
 # --- exact duplicate: case-insensitive, exit 2, nothing written ---
 p = stage(tempfile.mkdtemp(prefix="wl_add_dup_"), worklog=W4, mirror=M4)

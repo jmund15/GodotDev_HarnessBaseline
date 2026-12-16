@@ -12,7 +12,7 @@ Read-only. You compare the battery's results board with the model ladder for the
 - Tier claims: the file your dispatch names, which lists the rows whose registry `roles` claim each tier.
 - Results board: `RESULTS-BOARD.md` in the vault battery folder your dispatch names. Read its "At a glance" table and your tasks' sections only. Each section has a ranked table, a run-to-run spread line and a judge-sensitivity band. Two rows tie where the board marks the lower one's rank `≈`; never re-derive the band yourself.
 - Work shape per task: the **Archetype** line in `TASKS.md` beside the board.
-- Real use: `python3 .claude/tools/orchestration_metrics.py --archive-summary` (rated dispatches by shape family and model), each row's `evidence` tags, and the `pub` evidence file `ladder_ingest.md` §What lands names.
+- Real use: `python3 .claude/tools/metrics_report.py --archive-summary` (rated dispatches by shape family and model), each row's `evidence` tags, and the `pub` evidence file `ladder_ingest.md` §What lands names.
 
 ## What counts as a gap
 A board result is a lead, never a cell change by itself: the ladder rests on use and `pub` as well as `bench`, and §What lands decides between them. For every gap, report what the rated dispatches and `pub` evidence show for that row on that shape, or that none exist; a gap that use or `pub` contradicts is reported as that disagreement, never as cell text.

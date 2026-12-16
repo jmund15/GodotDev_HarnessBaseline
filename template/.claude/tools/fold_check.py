@@ -347,16 +347,16 @@ def snapshot_rev(root, base_rev, files=(), new_paths=()):
     return manifest
 
 
-def _ledger():
-    import review_ledger
-    return review_ledger
+def _snapshot():
+    import review_snapshot
+    return review_snapshot
 
 
 def _expand_gitlinks(root, base, changed):
     """`changed` with each submodule path replaced by the files changed inside it since the commit `base` pins."""
-    ledger = _ledger()
+    snapshot = _snapshot()
     out = set(changed)
-    for link in ledger.submodule_paths(root):
+    for link in snapshot.submodule_paths(root):
         if link not in out:
             continue
         out.discard(link)
@@ -419,8 +419,8 @@ class Subject:
                     raise Unusable(f"snapshot blob {sha} for {rel} is unreadable in {snap.get('objects') or self.root}")
                 value = done.stdout
         else:
-            sha = _ledger().blob_at(self.root, snap["base"], rel)
-            done = _git(_ledger().owning_repo(self.root, rel)[0], "cat-file", "blob", sha) if sha else None
+            sha = _snapshot().blob_at(self.root, snap["base"], rel)
+            done = _git(_snapshot().owning_repo(self.root, rel)[0], "cat-file", "blob", sha) if sha else None
             value = done.stdout if done is not None and done.returncode == 0 else None
         self._pre[rel] = value
         return value
@@ -494,7 +494,7 @@ class Subject:
         """True when the snapshot's HEAD (or base) tracks `rel`."""
         snap = self.snapshot
         rev = snap.get("head") if snap["kind"] == "blobs" else snap.get("base")
-        return bool(rev) and _ledger().blob_at(self.root, rev, rel) is not None
+        return bool(rev) and _snapshot().blob_at(self.root, rev, rel) is not None
 
     def own_prefix(self):
         """The `.claude/worktrees/<name>/` that a worktree subject's root ends in, else None: a citation written

@@ -2,6 +2,9 @@
   "index_prebuild": [
     "python3 .claude/hooks/generate_family_manifest.py"
   ],
+  "post_pull": [
+    "python3 .claude/tools/structure_check.py --refs --since {pre_pull}"
+  ],
   "lens_preloads": {
     "plc-architecture-quality": [
       "rules/scene_authoring.md"

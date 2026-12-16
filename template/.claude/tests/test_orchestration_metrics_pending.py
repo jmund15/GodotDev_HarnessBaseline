@@ -260,7 +260,6 @@ def main():
     real_collect = om.collect
     real_collect_sidecar = om.collect_session_sidecar
     real_ledger = om.load_record_ledger
-    real_report = om.report
     real_archive = om._archive_rows_atomic
 
     def capture_archive(rows):
@@ -272,7 +271,6 @@ def main():
     om.collect = lambda *_: [dict(row) for row in archive_rows]
     om.collect_session_sidecar = lambda *_: []
     om.load_record_ledger = lambda *_: (set(), set())
-    om.report = lambda *_: None
     om._archive_rows_atomic = capture_archive
     try:
         archive_rc = om.main()
@@ -281,7 +279,6 @@ def main():
         om.collect = real_collect
         om.collect_session_sidecar = real_collect_sidecar
         om.load_record_ledger = real_ledger
-        om.report = real_report
         om._archive_rows_atomic = real_archive
     archived_outcomes = {row["run"]: row.get("outcome") for row in archived_rows}
     cases.append(("archive prefers exact keys and ignores ambiguous bare labels",
@@ -308,7 +305,6 @@ def main():
     om.collect = lambda *_: [dict(row) for row in cleanup_rows]
     om.collect_session_sidecar = lambda *_: []
     om.load_record_ledger = lambda *_: (set(), set())
-    om.report = lambda *_: None
     om._archive_rows_atomic = lambda rows: (rows, 0, [])
     try:
         cleanup_rc = om.main()
@@ -317,7 +313,6 @@ def main():
         om.collect = real_collect
         om.collect_session_sidecar = real_collect_sidecar
         om.load_record_ledger = real_ledger
-        om.report = real_report
         om._archive_rows_atomic = real_archive
     remaining = om._read_json_object(om.PENDING_VERDICTS)
     cases.append(("successful archive removes consumed exact and unique bare verdicts",
@@ -333,7 +328,6 @@ def main():
     om.collect_session_sidecar = lambda *_: [{"run": "sidecar-x", "label": "exec-y", "effort": "high",
                                              "state": "no-record", "source": "sidecar"}]
     om.load_record_ledger = lambda *_: (set(), set())
-    om.report = lambda *_: None
     om._archive_rows_atomic = lambda rows: (rows, 0, [])
     try:
         bodyless_rc = om.main()
@@ -342,7 +336,6 @@ def main():
         om.collect = real_collect
         om.collect_session_sidecar = real_collect_sidecar
         om.load_record_ledger = real_ledger
-        om.report = real_report
         om._archive_rows_atomic = real_archive
     cases.append(("an ended sidecar run with an empty record is terminal, so the archive takes it",
                   bodyless_rc == 0))
@@ -354,7 +347,6 @@ def main():
                                    "state": "completed"}]
     om.collect_session_sidecar = lambda *_: []
     om.load_record_ledger = lambda *_: (set(), set())
-    om.report = lambda *_: None
 
     def archive_then_correct(rows):
         write_verdicts(om.PENDING_VERDICTS, {"wf_1:review:x": "rework"})
@@ -368,7 +360,6 @@ def main():
         om.collect = real_collect
         om.collect_session_sidecar = real_collect_sidecar
         om.load_record_ledger = real_ledger
-        om.report = real_report
         om._archive_rows_atomic = real_archive
     cases.append(("archive cleanup preserves a concurrently changed verdict",
                   concurrent_rc == 0 and om._read_json_object(om.PENDING_VERDICTS) == {
@@ -402,7 +393,6 @@ def main():
     }]
     om.collect_session_sidecar = lambda *_: []
     om.load_record_ledger = lambda *_: (set(), set())
-    om.report = lambda *_: None
     om._archive_rows_atomic = capture_archive
     try:
         running_rc = om.main()
@@ -411,7 +401,6 @@ def main():
         om.collect = real_collect
         om.collect_session_sidecar = real_collect_sidecar
         om.load_record_ledger = real_ledger
-        om.report = real_report
         om._archive_rows_atomic = real_archive
     cases.append(("invocation without terminal completion is never archived",
                   running_rc == 1 and archived_rows == []
@@ -442,7 +431,6 @@ def main():
     }]
     om.collect_session_sidecar = lambda *_: []
     om.load_record_ledger = lambda *_: (set(), set())
-    om.report = lambda *_: None
     om._archive_rows_atomic = lambda rows: (rows, 0, [])
     try:
         legacy_cleanup_rc = om.main()
@@ -451,7 +439,6 @@ def main():
         om.collect = real_collect
         om.collect_session_sidecar = real_collect_sidecar
         om.load_record_ledger = real_ledger
-        om.report = real_report
         om._archive_rows_atomic = real_archive
     cases.append(("legacy verdict cleanup removes the consumed key",
                   legacy_cleanup_rc == 0

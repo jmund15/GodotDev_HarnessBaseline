@@ -146,19 +146,21 @@ def main():
     cases.append(("orchestration_metrics: --mandates refusal names the object shape it accepts",
                   names_shape, repr(refusal)))
     # The root parser serves every mode, so a usage error outside --rate states the mode list, never
-    # --rate's own flags.
-    modes = call("orchestration_metrics.py", "--pricier-pins", "not-a-number")
-    modes_accepts, modes_example = shape_of(modes.stderr)
-    parsed_modes = None
-    if modes_example:
-        try:
-            parsed_modes = parser_for("orchestration_metrics")(example_argv(modes_example))
-        except BaseException as exc:  # a parse failure IS the case's fact
-            parsed_modes = exc
-    cases.append(("orchestration_metrics: a non-rate usage error names the modes, not another mode's flags",
-                  modes.returncode != 0 and bool(modes_accepts) and "--rollup" in modes_accepts
-                  and "--mandates" not in modes_accepts and parsed_modes is not None
-                  and not isinstance(parsed_modes, BaseException), modes.stderr[-500:]))
+    # --rate's own flags. Each of the two tools lists its own modes.
+    for tool, bad, mode in (("orchestration_metrics", ("--bogus",), "--pending"),
+                            ("metrics_report", ("--pricier-pins", "not-a-number"), "--rollup")):
+        modes = call(tool + ".py", *bad)
+        modes_accepts, modes_example = shape_of(modes.stderr)
+        parsed_modes = None
+        if modes_example:
+            try:
+                parsed_modes = parser_for(tool)(example_argv(modes_example))
+            except BaseException as exc:  # a parse failure IS the case's fact
+                parsed_modes = exc
+        cases.append((f"{tool}: a non-rate usage error names the modes, not another mode's flags",
+                      modes.returncode != 0 and bool(modes_accepts) and mode in modes_accepts
+                      and "--mandates" not in modes_accepts and parsed_modes is not None
+                      and not isinstance(parsed_modes, BaseException), modes.stderr[-500:]))
 
     failures = [label for label, ok, _ in cases if not ok]
     for label, ok, detail in cases:

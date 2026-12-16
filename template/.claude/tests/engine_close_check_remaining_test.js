@@ -15,8 +15,8 @@ const base = { __transport: { ids: ['producer', 'checker'] }, checker: { model: 
 // copy of the block, and a copy that drops an argument runs a weaker check without failing anywhere else.
 const reachCases = [
   { args: { fold: { findings: 'f.json', digest: 'd.json', snapshot: 's.json' }, root: 'subject-root', spillDir: 'spill', expectTotal: 3, expectSources: 2,
-      ledger: { stage: 'candidate', subject: 'doc:x', roster: 'r.json', scopeJson: 'sc.json', task: 't', premiseCommits: 'p.json', head: 'h', blobs: 'b.json', noNewDecision: true } },
-    flags: ['findings', 'digest', 'snapshot', 'root', 'spill-dir', 'expect-total', 'expect-sources', 'stage', 'subject', 'roster', 'scope-json', 'task', 'premise-commits', 'head', 'blobs', 'no-new-decision', 'seats-file'] },
+      ledger: { stage: 'candidate', subject: 'doc:x', roster: 'r.json', task: 't', inputs: 'i', head: 'h', blobs: 'b.json', files: ['a.cs', 'b.cs'] } },
+    flags: ['findings', 'digest', 'snapshot', 'root', 'spill-dir', 'expect-total', 'expect-sources', 'stage', 'subject', 'roster', 'task', 'inputs', 'head', 'blobs', 'files', 'seats-file'] },
   { args: { fold: { subjects: [{ snapshot: 'a.json' }] } }, flags: ['reviewed-snapshot', 'run-label'] },
 ]
 const reachSeats = [{ label: 'review:seat', model: 'producer', effort: 'low', tier: 'fanout', mandates: [], mustRead: [] }]

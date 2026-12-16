@@ -54,9 +54,7 @@ Add a lens only for a distinct uncovered risk (`orchestration` §0). Judgment ne
 
 Before the panel, write the seats and the reviewed plan paths to `<run dir>/spec.json`. The seats are the seat map's keys, each at its lenses' `seat_tier` with the effort the paragraph above sets (a checklist seat may omit it); an owner-named effort also sets the seat's `"pick": "owner"`, so it runs as named.
 
-A first round seats the mandates the ledger returns. A later round's seats come from [`plan_check_detail.md`](reference/plan_check_detail.md) §Phase 3 rounds, and the ledger's list is only their ceiling. A design mandate covered at the unchanged design hash is not re-judged; that plan gets a spot-check instead: `plc-evidence-grounding`, `plc-test-readiness`, `plc-memory-alignment` and `plc-whole-plan` only, sized by what the plan adds beyond the covered design (units the design does not state), per `orchestration` §2 *Later rounds*. Owner-fork answers no reviewer has seen still get the full check.
-
-Set the spec's `noNewDecision` true when the §1b facts show no new decision. The post-check's ledger step carries it too, so each row it writes carries `noNewDecision: true`.
+A first round seats the mandates the ledger returns. A later round's seats come from [`plan_check_detail.md`](reference/plan_check_detail.md) §Phase 3 rounds, and the ledger's list is only their ceiling. A design mandate an earlier review judged at the design this plan implements, with the design unchanged, is not re-judged; that plan gets a spot-check instead: `plc-evidence-grounding`, `plc-test-readiness`, `plc-memory-alignment` and `plc-whole-plan` only, sized by what the plan adds beyond the covered design (units the design does not state), per `orchestration` §2 *Later rounds*. Owner-fork answers no reviewer has seen still get the full check.
 
 ```json
 {
@@ -70,7 +68,7 @@ Set the spec's `noNewDecision` true when the §1b facts show no new decision. Th
   "subjectFiles": ["<reviewed-plan-paths>"],
   "seatFiles": {"<seat key>": ["<the plans that seat reviews>"]},
   "subjectPlans": ["meta:<meta-plan>", "code:<code-plan>"],
-  "ledger": {"stage": "plan-check", "subject": "plan:<path>", "files": ["<reviewed-plan-paths>"], "design": "<design path>", "noNewDecision": false}
+  "ledger": {"stage": "plan-check", "subject": "plan:<path>", "files": ["<reviewed-plan-paths>"]}
 }
 ```
 
@@ -90,7 +88,7 @@ Consume the result per [Step 1.5](agents/orchestrator_action_protocol.md). It re
 
 Preserve every original finding and source ID. Group only as a view; never discard distinct findings because they share a location. Show received/grouped counts and uncovered lenses. Verify consequential source claims first-party and resolve contradictions against evidence, not votes.
 
-Follow the action protocol in [`agents/orchestrator_action_protocol.md`](agents/orchestrator_action_protocol.md): critical first, then `FIX|ASK|PLAN`, then `bug|rule|improvement`. Report the shape, the tier with the fact that set it, the seat map, per-mandate coverage with UNCOVERED mandates, per-seat yield from `orchestration_metrics.py --run <runId>`, scope gaps, verified findings and the artifact path briefly. Record one verdict row per seat in the `mandates` shape (`/orchestration_metrics` *Incremental rating*). Account for every finding before acceptance. List applied alternatives as `<id> applied <options[0] short> — alternative: <options[1]>`: full mode uses `fold.digest.appliedWithAlternative` or each `fold.subjects[].digest.appliedWithAlternative`; bounded mode uses `fold.appliedWithAlternative` or each `fold.subjects[].appliedWithAlternative`. Retrieve the complete fold artifact when the preview is incomplete.
+Follow the action protocol in [`agents/orchestrator_action_protocol.md`](agents/orchestrator_action_protocol.md): critical first, then `FIX|ASK|PLAN`, then `bug|rule|improvement`. Report the shape, the tier with the fact that set it, the seat map, per-mandate coverage with UNCOVERED mandates, per-seat yield from `metrics_report.py --run <runId>`, scope gaps, verified findings and the artifact path briefly. Record one verdict row per seat in the `mandates` shape (`/orchestration_metrics` *Incremental rating*). Account for every finding before acceptance. List applied alternatives as `<id> applied <options[0] short> — alternative: <options[1]>`: full mode uses `fold.digest.appliedWithAlternative` or each `fold.subjects[].digest.appliedWithAlternative`; bounded mode uses `fold.appliedWithAlternative` or each `fold.subjects[].appliedWithAlternative`. Retrieve the complete fold artifact when the preview is incomplete.
 
 Verdict: the protocol's scale (`agents/orchestrator_action_protocol.md` §Verdict Logic). REVISE also covers orphan scope, missing required test-first/integration verification and an unresolved design fork.
 

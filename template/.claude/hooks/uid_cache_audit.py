@@ -22,17 +22,20 @@ Usage:
   --repo <path>   operate on another checkout/worktree (default: the working directory's checkout)
 The cache is always the main checkout's: the one that owns the target's git common dir.
 """
+import os
 import pathlib
 import re
 import secrets
 import struct
-import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import _git_run  # noqa: E402
 
 
 def _git_path(cwd: pathlib.Path, *args: str) -> pathlib.Path:
-    out = subprocess.run(["git", "--no-optional-locks", "-C", str(cwd), *args], capture_output=True, stdin=subprocess.DEVNULL, text=True).stdout.strip()
+    out = _git_run.run(["--no-optional-locks", "-C", str(cwd), *args], timeout=None).text.strip()
     if not out:
         sys.exit(f"uid_cache_audit: {cwd} is not inside a git checkout; pass --repo <checkout>")
     return pathlib.Path(out).resolve()
@@ -104,14 +107,9 @@ SKIPPED_DIRTY: set[str] = set()
 
 
 def tracked_files():
-    out = subprocess.run(
-        ["git", "-C", str(REPO), "ls-files", "--", "*.tres", "*.tscn"],
-        capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-    ).stdout.splitlines()
-    dirty = set(subprocess.run(
-        ["git", "--no-optional-locks", "-C", str(REPO), "status", "--porcelain", "--", "*.tres", "*.tscn"],
-        capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-    ).stdout.splitlines())
+    out = _git_run.run(["-C", str(REPO), "ls-files", "--", "*.tres", "*.tscn"], timeout=None).text.splitlines()
+    dirty = set(_git_run.run(["--no-optional-locks", "-C", str(REPO), "status", "--porcelain", "--", "*.tres", "*.tscn"],
+                             timeout=None).text.splitlines())
     dirty_paths = set()
     for line in dirty:
         p = line[3:].strip()
@@ -124,10 +122,8 @@ def tracked_files():
 
 def staged_new_files():
     """Files added to the index and absent from HEAD: the only files a header backfill may stamp."""
-    return subprocess.run(
-        ["git", "--no-optional-locks", "-C", str(REPO), "diff", "--cached", "--name-only", "--diff-filter=A", "--", "*.tres", "*.tscn"],
-        capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-    ).stdout.splitlines()
+    return _git_run.run(["--no-optional-locks", "-C", str(REPO), "diff", "--cached", "--name-only",
+                         "--diff-filter=A", "--", "*.tres", "*.tscn"], timeout=None).text.splitlines()
 
 
 def resolve_target_uid(tgt: str) -> str | None:

@@ -60,7 +60,7 @@ The core lenses (+ any Step 0.5 additions), each judging the pushed input. The m
 
 **Model — pin every lens to the architect tier at its review effort, never the session model.** The ladder's selection line and *Review seats* bullet own the floor, and the fanout rows' `±` cells mark them down on architecture; a purely mechanical bespoke lens (rubric-matching, reference enumeration) may drop to that tier.
 
-**Ledger plan.** Before each pass, write the composed seats to `<run dir>/spec.json` (`{"mode": "design-redteam", "prefix": "rt", "seats": [{"key": "<lens key>", "effort": "<review rung>"}], "pins": {"panel": "<architect row>"}, "efforts": {"panel": "<review rung>"}, "fold": {"tier": "architect", "model": "<row>", "effort": "<rung>"}, "subjectFiles": ["<design path>"], "ledger": {"stage": "design", "subject": "doc:<design path>", "files": ["<design path>"], "scopeJson": "<scope file>"}}`) and run:
+**Ledger plan.** Before each pass, write the composed seats to `<run dir>/spec.json` (`{"mode": "design-redteam", "prefix": "rt", "seats": [{"key": "<lens key>", "effort": "<review rung>"}], "pins": {"panel": "<architect row>"}, "efforts": {"panel": "<review rung>"}, "fold": {"tier": "architect", "model": "<row>", "effort": "<rung>"}, "subjectFiles": ["<design path>"], "ledger": {"stage": "design", "subject": "doc:<design path>", "files": ["<design path>"]}}`) and run:
 
 ```bash
 python3 .claude/tools/lens_briefs.py prepare --spec <run dir>/spec.json --out <run dir>

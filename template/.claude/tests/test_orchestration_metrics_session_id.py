@@ -94,7 +94,6 @@ def run_cli(home, *args, cwd=None, config_dir=None, spawn=False):
     paths = {
         "_PROJECT_DIR": home,
         "ARCHIVE": os.path.join(home, ".claude", "orchestration_metrics.jsonl"),
-        "CANDIDATES_FILE": os.path.join(home, ".claude", "orchestration_candidates.json"),
         "PENDING_VERDICTS": os.path.join(home, ".claude", "orchestration_verdicts.json"),
         "LEGACY_PENDING_VERDICTS": os.path.join(home, ".claude", "scratch", "orchestration_verdicts.json"),
         "SIDECAR_LEDGER": os.path.join(home, ".claude", "sidecar_ledger.jsonl"),
@@ -144,14 +143,14 @@ class SessionIdResolutionTests(unittest.TestCase):
         cfg_home = os.path.join(self.home, "cfg-home")
         build_session(cfg_home, "0a1b2c3d-cfgd-4a6b-8c7d-config-dir-proof", "config-dir-proof:lane")
         os.makedirs(other)
-        rc, out = run_cli(other, "--session", "0a1b2c3d-cfgd-4a6b-8c7d-config-dir-proof",
+        rc, out = run_cli(other, "--pending", "--session", "0a1b2c3d-cfgd-4a6b-8c7d-config-dir-proof",
                           config_dir=os.path.join(cfg_home, ".claude"))
         self.assertEqual(0, rc, out)
         self.assertNotIn("Traceback", out, out)
         self.assertIn("config-dir-proof:lane", out, out)
 
-    def test_report_with_a_session_id_finds_its_runs(self):
-        rc, out = run_cli(self.home, "--session", SID, spawn=True)
+    def test_the_cli_process_with_a_session_id_finds_its_runs(self):
+        rc, out = run_cli(self.home, "--pending", "--session", SID, spawn=True)
         self.assertEqual(0, rc, out)
         self.assertNotIn("Traceback", out, out)
         self.assertNotIn("No Workflow runs found", out, out)
@@ -190,13 +189,13 @@ class SessionIdResolutionTests(unittest.TestCase):
         self.assertEqual(os.path.join(projects, SID), got)
 
     def test_existing_absolute_and_relative_session_directories_are_accepted(self):
-        rc, out = run_cli(self.home, "--session", self.session)
+        rc, out = run_cli(self.home, "--pending", "--session", self.session)
         self.assertEqual(0, rc, out)
         self.assertNotIn("Traceback", out, out)
         self.assertIn(LABEL, out, out)
 
         relative = os.path.relpath(self.session, self.home)
-        rc, out = run_cli(self.home, "--session", relative, cwd=self.home)
+        rc, out = run_cli(self.home, "--pending", "--session", relative, cwd=self.home)
         self.assertEqual(0, rc, out)
         self.assertNotIn("Traceback", out, out)
         self.assertIn(LABEL, out, out)

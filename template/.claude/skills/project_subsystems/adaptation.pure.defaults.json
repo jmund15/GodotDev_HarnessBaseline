@@ -38,7 +38,6 @@
     ]
   },
   "proof_timeouts": {
-    "test_review_ledger.py": 300,
     "test_main_check.py": 480,
     "test_baseline_publish.py": 1200,
     "test_scratch_prune.py": 600,
@@ -70,7 +69,6 @@
     "test_land_run.py": 3,
     "test_post_check.py": 4,
     "test_pre_bash_dispatch.py": 4,
-    "test_review_ledger.py": 3,
     "test_sidecar_common_registration.py": 2,
     "test_sidecar_dispatch_context.py": 4
   },
@@ -81,11 +79,11 @@
     "test_freesound_fetch.py": "media fetch convenience script",
     "test_freesound_search.py": "media search convenience script",
     "test_go_plan_cap_display.py": "roster display of a plan cap",
-    "test_orchestration_metrics_all_time.py": "report sweep flag",
-    "test_orchestration_metrics_candidates.py": "candidate report loop",
+    "test_metrics_report_all_time.py": "report sweep flag",
+    "test_metrics_report_candidates.py": "candidate report loop",
     "test_orchestration_metrics_failed_retry.py": "dispatch count in a report",
     "test_orchestration_metrics_resource_lifetime.py": "report tool closes its input files",
-    "test_orchestration_metrics_rollup.py": "session pricing report",
+    "test_metrics_report_rollup.py": "session pricing report",
     "test_orchestration_metrics_session_id.py": "report session lookup",
     "test_scan_fixtures.py": "tests the proof helper _scan_fixtures.py, not a guard",
     "test_sidecar_list_cost.sh": "list-price cost field on a run record",

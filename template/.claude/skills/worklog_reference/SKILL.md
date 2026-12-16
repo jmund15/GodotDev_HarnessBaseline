@@ -91,7 +91,7 @@ If even one fails → keep it as a regular Active item. **When in doubt → regu
 
 ## Canonical domain list
 
-When deciding which `### Header` an item belongs under, pick the closest match (matches CLAUDE.md's risk table where applicable). Each subsystem registered in `project_subsystems` is one domain: its name is the long form (Active section header) and its `id` the short form (mirror line). Three cross-cutting domains complete the list:
+When deciding which `### Header` an item belongs under, pick the closest match (matches CLAUDE.md's risk table where applicable). Each subsystem registered in `project_subsystems` is one domain, its `id` both the long form (Active section header) and the short form (mirror line). A project's own domains sit in its `project_domains` reference, where it ships one, in this table's shape. Three cross-cutting domains complete the list:
 
 | Long form (Active section header) | Short form (mirror line) |
 |-----------------------------------|--------------------------|
@@ -115,7 +115,7 @@ Defer only for one of these, and name it in the entry's Context:
 3. **Design first** — scope 4 with no design doc. Route it to the project's design track.
 4. **Owner deferral** — the owner said defer, or typed `/worklog add`.
 5. **Collision** — the work writes into the current task's write set or a gate in progress. Do it once that closes, in this session when it can.
-6. **Own plan** — the work, below scope 4, needs its own design or plan (a new subsystem change, not a fix inside the current task's subject). Log it with its measured size and name it in the reply; it joins the current drive only when the owner adds it.
+6. **Own plan** — the work, below scope 4, needs its own design or plan and lies outside the session's goal. Log it with its measured size and name it in the reply; it joins the current drive only when the owner adds it. Work the goal covers is done or dispatched in this session, however much design it needs.
 
 A defect named in a turn ends that turn fixed, dispatched, logged with one of these reasons, or declined with a reason and an offer.
 
@@ -160,9 +160,9 @@ If unsure whether something qualifies as Future Scope → **ask, don't auto-rout
 
 **High-confidence threshold.** These trigger items Claude fundamentally cannot tackle — production art, feel-driven tuning, open-ended brainstorms, cross-doc design audits. The propose-line is `Route to User-Tasks: <title> — <domain>?` (note the explicit "User-Tasks" so user knows the item will leave Worklog awareness entirely). User overrides with `y, active not user-tasks` to keep it Claude-tackable.
 
-Read [`reference/user_tasks_triggers.md`](reference/user_tasks_triggers.md) to classify a candidate. It holds the signals and litmus for production art, feel-driven tuning, open-ended brainstorms and cross-doc vision audits, the route for user-executed Parts, and the anti-triggers.
+A change landed on main without a PR whose open question is feel gets one succinct playtest item listing its checks, never a PR-style checklist; a change its tests settle gets none (a PR's manual checks stay in that PR's own test checklist). Read [`reference/user_tasks_triggers.md`](reference/user_tasks_triggers.md) to classify a candidate. It holds the signals and litmus for production art, feel-driven tuning, open-ended brainstorms and cross-doc vision audits, the route for user-executed Parts, and the anti-triggers.
 
-**When in doubt → regular Active.** False-routing to User-Tasks is a permanent leak (the doc isn't surveyed by sweep/triage/plan); false-routing to Active just costs one mirror line.
+**When in doubt → regular Active.** False-routing to User-Tasks is a permanent leak (the doc isn't surveyed by sweep/triage/drive); false-routing to Active just costs one mirror line.
 
 If unsure whether something qualifies for the worklog at all → **ask, don't skip**. A redundant prompt is cheap; a missed entry is a permanent leak.
 
@@ -204,5 +204,7 @@ The `/worklog` Forms table plus installed `commands/reference/worklog_<form>.md`
 - **`/worklog add` vs. `/worklog user-add`** — use `user-add` when the item needs user judgment Claude fundamentally can't produce: production art, feel-tuning, open-ended brainstorms whose output is the user's preference, cross-doc audits requiring the user's vision. Use `add` (default) for everything Claude can plausibly tackle — including `design`-class items with technical output. **Litmus:** *"If Claude wrote a perfect plan body for this and the user said 'go', would the result be a working artifact?"* Yes → `add`. No (output is taste / art / a personal decision) → `user-add`. When in doubt → `add` (see *User-Tasks triggers* above).
 - **`/worklog drive` — mode dispatch and execution** — read the installed `worklog_<form>.md` recipe for `drive` (Survey, Budget, Named-items and `--plan-only`); that recipe owns selection and its execution authorization.
 - **Worklog item vs. its own design track** — the worklog holds deferrals that fit a *future session*. A scope-4 item follows the drive recipe's selection rule and routes to its design track. If the work lands in that separate track, run the COMPLETE recipe so the item moves to `Worklog-Archive.md` — with a `(spawned session)` ref in place of a commit hash.
+
+## Cloud fallback (CLAUDE_CODE_REMOTE=true)
 
 Read [`worklog_cloud.md`](../../commands/reference/worklog_cloud.md) before a cloud invocation or a local pending replay; that recipe owns queueing, native application, conflicts and no-ops.

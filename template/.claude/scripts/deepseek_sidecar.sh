@@ -117,7 +117,7 @@
 #   -l  label: attribution tag stored on the run-record (e.g. "review:config-dup").
 #       /orchestration_metrics reads the spend ledger as a second source and
 #       reports/rates sidecar runs BY THIS LABEL — an unlabeled delegate run is
-#       skipped by default (only --sidecar-all spend audits see it). Always pass
+#       skipped by default (only `metrics_report.py --sidecar-all` spend audits see it). Always pass
 #       -l for real delegated work.
 #
 # EFFORT MAPPING (2026-08-03): DeepSeek's own surfaces disagree on valid

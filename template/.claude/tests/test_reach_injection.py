@@ -12,6 +12,7 @@ import importlib
 import json
 import os
 import sys
+import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _hook_call import run_main  # noqa: E402
@@ -20,7 +21,12 @@ from _reach_plant import IQ_UNIT, ORCH_UNIT, Plant, reference  # noqa: E402
 RULE_GLOB = ".claude/rules/*.md"
 PLANTED_KEYS = (("companion", "instruction_quality"), ("companion", "architecture_philosophy"),
                 ("companion", "idea_brainstorm"), ("path", RULE_GLOB), ("read", "job-output"),
-                ("read", "workflow-result"), ("read", "main-check-report"), ("event", "compact-with-record"))
+                ("read", "workflow-result"), ("read", "main-check-report"), ("event", "compact-with-record"),
+                ("companion", "debugging"), ("companion", "sprite_authoring"), ("companion", "worklog_reference"),
+                ("path", ".claude/skills/debugging/reference/phase1-loop.md"),
+                ("path", ".claude/skills/debugging/reference/phase2-reproduce.md"),
+                ("path", ".claude/skills/jmodot/squad_formations.md"),
+                ("path", ".claude/commands/reference/workstation_setup_land_runner.md"))
 
 IQ_HOOKS = ".claude/skills/instruction_quality/reference/hooks.md"
 IQ_PRINCIPLES = ".claude/skills/instruction_quality/reference/principles.md"
@@ -569,6 +575,81 @@ def test_the_event_and_companion_units_share_one_value_and_the_one_that_does_not
     hs, _, _ = _modules()
     assert not hs.doc_in_context(plant.sid, EVENT_REF, "", plant.root), "a dropped unit never gets a record"
     assert len(out.rstrip("\n")) <= HOOK_TEXT_CAP
+
+
+# The shipped project references that ride a key (`PLANTED_KEYS` above holds each value): reference -> its keys.
+LAND_RUNNER = ".claude/commands/reference/workstation_setup_land_runner.md"
+SHIPPED = {
+    ".claude/skills/debugging/reference/symptom_router.md": (("companion", "debugging"),),
+    ".claude/skills/debugging/reference/project_notes.md": (
+        ("path", ".claude/skills/debugging/reference/phase1-loop.md"),
+        ("path", ".claude/skills/debugging/reference/phase2-reproduce.md")),
+    ".claude/skills/jmodot/reference/squad_formations_project.md": (("path", ".claude/skills/jmodot/squad_formations.md"),),
+    ".claude/skills/sprite_authoring/reference/project_style.md": (("companion", "sprite_authoring"),),
+    ".claude/skills/worklog_reference/reference/project_domains.md": (("companion", "worklog_reference"),),
+    ".claude/reference/project_stack.md": (("path", LAND_RUNNER),),
+}
+CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _shipped_text(rel):
+    with open(os.path.join(CHECKOUT, rel), encoding="utf-8", newline="") as fh:
+        return fh.read()
+
+
+def _title(rel):
+    return next(line for line in _shipped_text(rel).splitlines() if line.startswith("# "))
+
+
+def test_each_shipped_reference_declares_exactly_the_keys_this_proof_plants():
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
+    import _reach
+    for rel, keys in SHIPPED.items():
+        parsed = _reach.parse_declaration(_shipped_text(rel))
+        assert parsed and parsed[0], rel
+        assert parsed[1] == keys, (rel, parsed[1])
+        assert set(keys) <= set(PLANTED_KEYS), (rel, keys)
+
+
+def test_a_shipped_companion_reaches_its_skills_load_after_it_is_planted_and_no_other_skills():
+    for rel, keys in SHIPPED.items():
+        for kind, skill in keys:
+            if kind != "companion":
+                continue
+            plant = Plant()
+            plant.write(".claude/skills/%s/SKILL.md" % skill,
+                        "---\nname: %s\ndescription: planted\n---\n\n# %s\n\nBody.\n" % (skill, skill))
+            _, out, _ = plant.run_hook("skill_load_marker.py", plant.skill_call(skill))
+            assert _title(rel) not in _context(out), ("clean: the reference is absent", rel)
+            plant.write(rel, _shipped_text(rel))
+            plant.sid = str(uuid.uuid4())
+            _, out, _ = plant.run_hook("skill_load_marker.py", plant.skill_call(skill))
+            assert _title(rel) in _context(out) and rel in _context(out), ("planted", rel, _context(out)[:200])
+            plant.use()
+            hs, _, _ = _modules()
+            assert hs.doc_in_context(plant.sid, rel, "", plant.root), rel
+            plant.sid = str(uuid.uuid4())
+            _, out, _ = plant.run_hook("skill_load_marker.py", plant.skill_call("plain_skill"))
+            assert _title(rel) not in _context(out), ("clean: another skill's load", rel)
+
+
+def test_a_shipped_path_key_reaches_a_read_of_its_file_after_it_is_planted_and_no_lookalike():
+    for rel, keys in SHIPPED.items():
+        for kind, hit in keys:
+            if kind != "path":
+                continue
+            miss = hit[:-len(".md")] + ".txt"
+            plant = Plant()
+            for name in (hit, miss):
+                plant.write(name, "planted\n")
+            assert _title(rel) not in _read(plant, plant.path(hit)), ("clean: the reference is absent", rel, hit)
+            plant.write(rel, _shipped_text(rel))
+            plant.sid = str(uuid.uuid4())
+            text = _read(plant, plant.path(hit))
+            assert _title(rel) in text and rel in text, ("planted", rel, hit, text[:200])
+            assert _title(rel) not in _read(plant, plant.path(hit)), ("clean: the window holds it", rel, hit)
+            plant.sid = str(uuid.uuid4())
+            assert _title(rel) not in _read(plant, plant.path(miss)), ("clean: a lookalike", rel, miss)
 
 
 def main():
