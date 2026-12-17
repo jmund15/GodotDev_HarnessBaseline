@@ -7,7 +7,7 @@ Read at Phase 3 of [`../SKILL.md`](../SKILL.md).
 ## Find working examples
 
 - Every consumer of the type/method, via the C# navigation route in [`rules/csharp_lsp.md`](../../../rules/csharp_lsp.md).
-- `Grep` for similar patterns (other spells calling the same method without failing).
+- `Grep` for similar patterns (other call sites calling the same method without failing).
 - Diff: what does the working call site do that the failing one doesn't?
 
 ## Identify differences

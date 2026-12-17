@@ -86,6 +86,14 @@ def main():
     out = planted({H + "tool.py": spawn, base: settings()}, {H + "tool.py": "pure", base: "pure"})
     check("a CLI tool that only names stdin to detach its child has no finding", out == [], out)
 
+    prose = '"""Reads nothing from stdin; the payload is its caller\'s."""\nimport sys\n# stdin is not read here\nprint(sys.argv)\n'
+    out = planted({H + "tool.py": prose, base: settings()}, {H + "tool.py": "pure", base: "pure"})
+    check("a CLI tool whose docstring or comment mentions stdin has no finding", out == [], out)
+
+    named = "from sys import stdin\npayload = stdin.read()\n"
+    out = planted({H + "named.py": named, base: settings()}, {H + "named.py": "pure", base: "pure"})
+    check("a hook that reads a bare imported stdin is a finding", len(out) == 1, out)
+
     out = planted({".claude/tools/t.py": HOOK, base: settings()}, {".claude/tools/t.py": "pure", base: "pure"})
     check("a non-hook script has no finding", out == [], out)
 

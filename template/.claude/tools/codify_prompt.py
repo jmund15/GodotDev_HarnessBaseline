@@ -143,8 +143,8 @@ def next_folder(scratch: Path, sid8: str, joins_latest: bool) -> str:
 
 ACCEPTS = ('accepts: --session <id> --at "<YYYY-MM-DD HH:MM>" --closing "<words in that owner message>" '
            '[--part-opens "<words>"] [--base <sha>] [--turns N] [--out-suffix -glm]\n'
-           'example: codify_prompt.py --session 5a10d094-0ffb-4cba-b8eb-733dac619b81 --at "2026-11-18 23:40" '
-           '--closing "neutral and unbiased, right?"')
+           'example: codify_prompt.py --session 00000000-0000-4000-8000-000000000001 --at "2026-11-18 23:40" '
+           '--closing "completely plain and even-handed, right?"')
 
 
 def refuse(message: str) -> int:

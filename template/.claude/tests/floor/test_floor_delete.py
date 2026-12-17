@@ -1,9 +1,9 @@
-"""Recursive delete and drive format: every case of v1's five `test_dangerous_shell_guard_*` proofs as a row.
+"""Recursive delete and drive format: every case of the five `test_dangerous_shell_guard_*` proofs as a row.
 
 Ported from the game project's origin/main and the second consumer's main (the five files are byte-identical but for
 `rm_scope`, whose second-consumer copy holds a subset of these rows). Each row runs through `pre_bash_dispatch.decide`; the
-v1 "channel" rows that spawned the hook are in-process rows here, and `test_floor_entry.py` holds the one spawned
-case per entry point (T6).
+"channel" rows that spawned the hook are in-process rows here, and `test_floor_entry.py` holds the one spawned
+case per entry point.
 
 Placeholders in a command: {temp} a plain temp dir holding no repository, {project} the planted project root.
 """
@@ -27,7 +27,7 @@ from conftest import git, plant_project, write
 
 # --- test_dangerous_shell_guard_rm_scope.py -------------------------------------------------------------------
 RM_SCOPE_BLOCK = [
-    'cd {temp} && W=$(python3 w.py) && rm -rf mut1',  # R3's control: a relative target needs the directory
+    'cd {temp} && W=$(python3 w.py) && rm -rf mut1',  # control: a relative target needs the directory
     'echo "$(rm -rf src)"',
     'echo "x `rm -rf src` y"',
     "echo $'\\'' ; rm -rf src",
@@ -35,7 +35,7 @@ RM_SCOPE_BLOCK = [
     "echo $(( $(rm -rf src) + 1 ))",
     "echo $((rm -rf src) )",
     'echo "$(echo "${X:-")"}"; rm -rf src)"',
-    # bash 5.3 runs the body of `${ cmd; }` and `${| cmd; }` in the current shell (N13).
+    # bash 5.3 runs the body of `${ cmd; }` and `${| cmd; }` in the current shell.
     "X=${ rm -rf src; }",
     "echo ${| rm -rf src; }",
     'echo "${ rm -rf src; }"',
@@ -54,7 +54,7 @@ RM_SCOPE_BLOCK = [
     "rm -rf /tmp",
     "rm -rf /tmp/*",
     "rm -rf $UNSET/x",
-    # F20: the program word and the mode flags are read as bash passes them, so a held name runs the same row.
+    # the program word and the mode flags are read as bash passes them, so a held name runs the same row.
     "RM=rm; $RM -rf src",
     "RM=rm; F=-rf; $RM $F src",
     "rm -rf ~",
@@ -71,7 +71,7 @@ RM_SCOPE_BLOCK = [
     "P=.claude/scratch/x; for P in src; do rm -rf $P; done",
     'rm "-r" build/',
     "rm '-rf' build/",
-    # FL1: every spelling rm, cmd and a launcher accept, judged from the parsed words.
+    # every spelling rm, cmd and a launcher accept, judged from the parsed words.
     "rm -f --recursive src",
     "rm src --recursive",
     "rm --recur src",
@@ -99,7 +99,7 @@ RM_SCOPE_BLOCK = [
     'powershell -NoProfile -Command "Remove-Item -Recurse -Force src"',
     'powershell.exe -Command "rd -Recurse src"',
     "format /q C:",
-    # FL1 (onr): `find -delete` is a recursive delete by another verb.
+    # `find -delete` is a recursive delete by another verb.
     "find . -name x -delete",
     "find src -type f -delete",
     "find -delete",
@@ -113,7 +113,7 @@ RM_SCOPE_BLOCK = [
     "trap 'rm -rf src' EXIT",
     "trap -- 'rm -rf src' EXIT",
 ]
-# FL1: Remove-Item and its aliases with `-Recurse` spelled by any prefix, on the PowerShell tool.
+# Remove-Item and its aliases with `-Recurse` spelled by any prefix, on the PowerShell tool.
 RM_SCOPE_BLOCK_POWERSHELL = [
     "Remove-Item -r src",
     "Remove-Item -rec src",
@@ -125,9 +125,9 @@ RM_SCOPE_BLOCK_POWERSHELL = [
     "del -r src",
 ]
 RM_SCOPE_PASS = [
-    # merge replay R3: an absolute temp target names its own directory, whatever a body did to the shell's
+    # an absolute temp target names its own directory, whatever a body did to the shell's
     'W=$(cygpath -m {temp}) && rm -rf {temp}/mut1', 'W=$(python3 w.py) && rm -rf {temp}/mut1',
-    # merge replay row 124: a body running a program a grammar row reads in full and proves writes nothing
+    # a body running a program a grammar row reads in full and proves writes nothing
     'cd {temp} && D=mut1 && W=$(sort f | comm -12 - <(sort g)) && rm -rf "$D"',
     "rm -rf .claude/scratch/ladder_audit/fanout && echo ok",
     "P=.claude/scratch/recompact_probe; rm -rf $P/out",
@@ -137,7 +137,7 @@ RM_SCOPE_PASS = [
     'echo "a $(grep -c \'"rm -rf src\' f) b"',
     "cat > brief.md <<'EOF'\ntry: find . -exec rm -r {} +\nEOF\necho done",
     "rm -f a.txt",
-    "RM=rm; $RM -f a.txt",  # F20: a held name is the same non-recursive `rm`
+    "RM=rm; $RM -f a.txt",  # a held name is the same non-recursive `rm`
     "rm -f a.txt; grep -r pattern .",
     "rm -f out.json; bash launcher.sh -R record.json -P prog.log",
     "rm -f x && tool --recursive-check",
@@ -162,7 +162,7 @@ RM_SCOPE_PASS = [
     "find .claude/.cache -type f -delete",
     'grep "find . -delete" notes.md',
 ]
-# v1 spawned the hook for these; the deny and its citation carry, in process.
+# The deny and its citation carry, in process, for these.
 RM_SCOPE_DANGEROUS = [
     "del /s /q C:\\temp\\x",
     "rd /s /q C:\\temp\\x",
@@ -183,7 +183,7 @@ RM_SCOPE_ENV = [
 ]
 
 
-# N-F8/S-F7: a delete is judged where the shell runs it. A path that only looks like a cmd switch run (`/tmp/sub`)
+# A delete is judged where the shell runs it. A path that only looks like a cmd switch run (`/tmp/sub`)
 # is no `/s`, and a word a reading program takes as data (a search pattern, a git log argument, an echo) runs
 # nothing; every runner position (sudo, xargs, find -exec, a program the floor does not know) stays judged.
 ARGUMENT_POSITION_PASS = [
@@ -201,7 +201,7 @@ ARGUMENT_POSITION_BLOCK = [
 
 
 def test_each_dispatch_reads_the_environment_it_runs_with(plant, monkeypatch):
-    """F7/F17: the resolved reading that discovers a delete comes from the environment and the filesystem, so it
+    """The resolved reading that discovers a delete comes from the environment and the filesystem, so it
     lives one payload. A later dispatch of the same command and cwd under another environment reads afresh: with
     `RM=echo` the call deletes nothing, with `RM=rm` it is the delete `rm -rf /important` is."""
     command = "$RM -rf /important"
@@ -224,7 +224,7 @@ def test_a_delete_in_any_runner_position_stays_denied(plant, command):
 def test_a_cd_into_a_directory_an_earlier_command_removes_is_not_certain(plant):
     """A `;`-joined cd into a path an earlier command of the same call removed fails, so the delete after it runs in
     the project: the end-to-end row for a removal before a `cd`. The directory the walk holds after each remover,
-    unread command and substitution form is asserted in `test_shell_walk.py` (S7)."""
+    unread command and substitution form is asserted in `test_shell_walk.py`."""
     parent = Path(tempfile.gettempdir(), "removal_parent")  # the guard's temp root, where a tree delete is provable
     gone = parent / "gone"
     gone.mkdir(parents=True)
@@ -234,7 +234,7 @@ def test_a_cd_into_a_directory_an_earlier_command_removes_is_not_certain(plant):
     assert bash('mkdir -p "%s"; cd "%s"; rm -rf src' % (body, body), plant).kind == "allow"
 
 
-# S7: the walk's directory and values after each of these forms are asserted in `test_shell_walk.py`; the rows below are
+# The walk's directory and values after each of these forms are asserted in `test_shell_walk.py`; the rows below are
 # the end-to-end row of each effect kind, so a form the walk reads right but the guard no longer acts on still fails.
 @pytest.fixture
 def removal_target(plant):
@@ -252,7 +252,7 @@ def test_a_remover_in_a_substitution_makes_every_cd_uncertain(plant, removal_tar
 
 def test_a_remover_in_a_body_the_call_never_runs_leaves_the_cd_certain(plant, removal_target):
     """A function definition runs nothing: bash runs its body only at a call, and a call of the name is read as
-    unread code as a whole (VC6), so a remover in an uncalled definition reaches no `cd` of the call."""
+    unread code as a whole, so a remover in an uncalled definition reaches no `cd` of the call."""
     body, top = removal_target
     command = 'f() { echo $(mv "%s" "%s/m"); }\ncd "%s"; rm -rf src' % (body, top, body)
     decision = bash(command, plant)
@@ -389,7 +389,7 @@ def test_rm_scope_env_var_target(plant, plain_temp, monkeypatch, command, blocke
 
 
 # A use reads what the shell has there, never an assignment it does not reach: one later in the command, or one a
-# subshell never hands back. The value the walk holds at each form is asserted in `test_shell_walk.py` (S7).
+# subshell never hands back. The value the walk holds at each form is asserted in `test_shell_walk.py`.
 def test_a_use_before_its_assignment_reads_the_inherited_value(plant, monkeypatch):
     monkeypatch.setenv("PE_ORDER_BASE", str(plant).replace("\\", "/"))  # a recursive delete here is blocked
     scratch = str(plant / ".claude" / "scratch" / "order_probe").replace("\\", "/")
@@ -409,7 +409,7 @@ def test_an_assignment_before_its_use_still_reads_it(plant, monkeypatch):
 
 # A `cd` moves the shell's directory only in the shell that runs it, and only when it runs and succeeds: a pipeline
 # stage, a background list, a parenthesised group and a skipped branch hand none back. The directory the walk holds
-# after each form is asserted in `test_shell_walk.py` (S7); one end-to-end row of each kind stays here.
+# after each form is asserted in `test_shell_walk.py`; one end-to-end row of each kind stays here.
 def _in_project(command, plant):
     return command.replace("{project}", str(plant).replace("\\", "/"))
 
@@ -439,11 +439,11 @@ def spaced_temp(plant):
 
 
 # Bash splits an unquoted expansion's value at IFS characters and globs each field, and brace-expands an unquoted
-# word: the word a reader would see as one path is several, or none (N5-N7, VC1).
+# word: the word a reader would see as one path is several, or none.
 @pytest.mark.parametrize("form", [
-    'X="{box}"; cd $X; rm -rf src',  # N5: `cd` gets two operands and fails; the delete runs in the project
-    'X="{box}/x {project}/src"; rm -rf $X',  # N6: two targets, one the project's `src`
-    'IFS=/; X="{box}"; cd $X; rm -rf src',  # N7: split at `/`
+    'X="{box}"; cd $X; rm -rf src',  # `cd` gets two operands and fails; the delete runs in the project
+    'X="{box}/x {project}/src"; rm -rf $X',  # two targets, one the project's `src`
+    'IFS=/; X="{box}"; cd $X; rm -rf src',  # split at `/`
     'rm -rf {box}/{{x,..}}',  # a brace expansion names the temp box's parent
 ], ids=["N5", "N6", "N7", "brace"])
 def test_a_word_bash_splits_or_expands_is_no_one_path(plant, spaced_temp, form):
@@ -464,7 +464,7 @@ def test_a_flagless_mkdir_of_a_split_value_names_no_folder(plant, spaced_temp):
 
 
 def test_a_read_tilde_names_the_literal_directory_not_home(plant):
-    """F7/F24: a reading that still carries a `~` is the directory named `~` under the shell's cwd, so the delete
+    """A reading that still carries a `~` is the directory named `~` under the shell's cwd, so the delete
     reader judges that path and drops its leading-`~` rejection; a quoted `~` and a held quoted one read alike."""
     import dangerous_shell_guard as dsg
     literal = dsg._delete_targets("rm -rf '~/src'", str(plant))
@@ -474,8 +474,8 @@ def test_a_read_tilde_names_the_literal_directory_not_home(plant):
     assert bash("X='~/src'; rm -rf \"$X\"", plant).denied  # the literal path is no exemption the fact list proves
 
 
-# S4/S5: code a command installs or reads from a value, a builtin row that moves and removes nothing, and a child
-# shell's removal. The directory the walk holds after each form is asserted in `test_shell_walk.py` (S7); one
+# Code a command installs or reads from a value, a builtin row that moves and removes nothing, and a child
+# shell's removal. The directory the walk holds after each form is asserted in `test_shell_walk.py`; one
 # end-to-end row of each kind stays here. `{b}` is a temp directory a `cd` names, `{t}` its parent, `{p}` the project.
 def _s4_form(form, removal_target, plant):
     body, top = removal_target
@@ -506,7 +506,7 @@ def test_a_sibling_or_child_shell_removal_reaches_every_later_cd(plant, removal_
 
 
 def test_a_function_the_call_never_calls_poisons_nothing(plant, removal_target):
-    """VC6: a definition runs nothing, so neither the values nor the directory its body sets are dropped. A call of
+    """A definition runs nothing, so neither the values nor the directory its body sets are dropped. A call of
     a name the call defines is unread instead, so no later `cd` there is certain."""
     body, _top = removal_target
     assert bash('f() { cd "%s"; }; cd "%s"; rm -rf src' % (body, body), plant).kind == "allow"
@@ -668,7 +668,7 @@ def test_absent_target_from_the_projects_own_linked_worktree(linked, monkeypatch
     ("rm -rf {stray}/.claude/scratch/fan_dbg.json", True),
 ])
 def test_a_registered_worktrees_scratch_goes_from_any_cwd(linked, monkeypatch, command, blocked):
-    """S5 item 4's V2: a scratch entry of a registered linked worktree is judged like the project's own
+    """A scratch entry of a registered linked worktree is judged like the project's own
     whichever checkout the call runs in; an unregistered checkout's never goes."""
     main, wt, stray = linked
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(main))
@@ -685,7 +685,7 @@ def test_a_registered_worktrees_scratch_goes_from_any_cwd(linked, monkeypatch, c
     ("sudo rm -rf .claude/worktrees/x", "cannot read this delete"),
 ])
 def test_a_denied_delete_names_the_exemption_that_failed(plant, command, names):
-    """S5 item 4's V2: 17 of 68 recursive-delete denies in 30 days named no failed exemption, so the caller retried."""
+    """A denied delete names the exemption that failed, so the caller does not retry blind."""
     got = bash(command, plant)
     assert got.denied and names in got.reason
 
@@ -710,10 +710,6 @@ CACHE_PASS = [
     'rm -rf ".search-index"',
     "rm -rf '.claude/.cache'",
     'rm -rf "Tests/.search-index" "Tests/__pycache__"',
-    "rm -rf .claude/tmp/pe_absent_delete_dxf68feq",
-    "rm -rf .claude/tmp/pe_absent_delete_o_kj1zsx .claude/tmp/pe_absent_outside_fcmdrh_4",
-    "rm -rf .claude/tmp/pe_absent_guardtemp_9itfqwag/",
-    "rm -rf {project}/.claude/tmp/pe_absent_delete_689z3vmv",
     "rm -rf Tests/.search-index",
 ]
 CACHE_BLOCK = [
@@ -749,13 +745,7 @@ CACHE_BLOCK = [
     "rm -rf .claude/tmp/procgen_video_script_draft.md",
     "rm -rf .claude/tmp/DestructibleTerrainUsingTilesets_YouTubeTranscript.txt",
     "rm -rf .claude/tmp/notes_dir",
-    "rm -rf .claude/tmp/pe_absent_delete_dxf68feq*",
-    "rm -rf .claude/tmp/pe_absent_delete",
-    "rm -rf .claude/tmp/pe_absent_delete_dxf68feq0",
-    "rm -rf .claude/tmp/xpe_absent_delete_dxf68feq",
-    "rm -rf .claude/tmp/pe_absent_delete_dxf68feq/../procgen_video_script_draft.md",
-    "rm -rf .claude/tmp/pe_absent_delete_dxf68feq .claude/tmp/dump_stack.txt",
-    "rm -rf " + OTHER_CHECKOUT + "/.claude/tmp/pe_absent_delete_dxf68feq",
+    "rm -rf .claude/tmp/pe_absent_delete_dxf68feq",
 ]
 
 
@@ -769,7 +759,7 @@ def test_cache_must_block(plant, command):
     assert bash(command, plant).denied
 
 
-# --- U62078: `.agents/`, `bin/`, `obj/` (when git ignores them) and `desktop.ini` regenerate -----------------------
+# --- `.agents/`, `bin/`, `obj/` (when git ignores them) and `desktop.ini` regenerate -----------------------
 OUTPUTS_PASS = [
     "rm -rf bin", "rm -rf bin/", "rm -rf obj", "rm -rf .agents", "rm -rf src/obj", "rm -rf bin/Debug",
     "rm -rf bin obj .agents", "rm -rf {project}/obj", "rm -rf .agents/workflows",
@@ -923,36 +913,7 @@ def test_cache_expansion_token_under_a_temp_cwd(plant, command):
     assert bash(command, work).denied
 
 
-@pytest.fixture(scope="module")
-def proof_folder_tree(tmp_path_factory):
-    tmp = tmp_path_factory.mktemp("proof_folders")
-    write(tmp, "pe_absent_files_abcdefgh/sub/fixture.txt", "a proof's own fixture\n")
-    repo = tmp / "pe_absent_repo_abcdefgh" / "repo"
-    write(repo, "work.txt", "unpushed work\n")
-    git(repo, "init", "-q")
-    git(repo, "add", "work.txt")
-    git(repo, "commit", "-q", "-m", "only here")
-    empty = tmp / "pe_absent_empty_abcdefgh" / "repo"
-    empty.mkdir(parents=True)
-    git(empty, "init", "-q")
-    git(empty, "commit", "-q", "--allow-empty", "-m", "unpushed")
-    return tmp
-
-
-@pytest.mark.parametrize("command,blocked", [
-    ("rm -rf .claude/tmp/pe_absent_repo_abcdefgh", True),
-    ("rm -rf .claude/tmp/pe_absent_repo_abcdefgh/repo", True),
-    ("rm -rf .claude/tmp/pe_absent_empty_abcdefgh", False),
-    ("rm -rf .claude/tmp/pe_absent_empty_abcdefgh/repo", False),
-    ("rm -rf .claude/tmp/pe_absent_files_abcdefgh", False),
-    ("rm -rf .claude/tmp/pe_absent_files_abcdefgh/sub", False),
-])
-def test_cache_planted_proof_folder(plant, proof_folder_tree, command, blocked):
-    copy_repo(proof_folder_tree, plant / ".claude/tmp")
-    assert bash(command, plant).denied is blocked
-
-
-SID = "b48600e4-2ced-4055-895c-18867ef93b99"
+SID = "00000000-0000-4000-8000-000000000366"
 OTHER = "11111111-2222-3333-4444-555555555555"
 
 
@@ -1167,7 +1128,7 @@ def test_session_made_dir(plant, tmp_path, label):
     assert bash(command, plant, transcript_path=tx).kind == want
 
 
-# --- S4's two rows (plan S5 input): a plugin cache, and a temp tree this session made ----------------------------
+# --- a plugin cache, and a temp tree this session made ----------------------------
 @pytest.fixture
 def home(plant, tmp_path, monkeypatch):
     home = tmp_path / "home"
@@ -1202,7 +1163,7 @@ def test_s4_a_temp_tree_this_session_made_holding_no_repository_allows(plant):
 
 
 def test_s4_a_temp_tree_holding_git_repositories_allows(plant):
-    """D-TT (owner, 2026-11-23): the core doctrine exempts temp dirs, repositories inside them included."""
+    """The core doctrine exempts temp dirs, repositories inside them included."""
     tree = Path(tempfile.mkdtemp(prefix="v2s4_"))
     (tree / "repo").mkdir()
     git(tree / "repo", "init", "-q")
@@ -1228,8 +1189,8 @@ def test_s4_a_temp_tree_holding_the_project_or_its_worktree_stays_denied(plant, 
 
 @pytest.mark.parametrize("inside", ["src", "src/deep"])
 def test_s4_a_folder_inside_a_registered_worktree_under_temp_stays_denied(plant, monkeypatch, inside):
-    """D-TT's row keeps the checkout's worktrees under their rules wherever they sit, so a folder inside one is
-    judged by those rules too, not freed as a temp path (N-F4)."""
+    """The checkout's worktrees keep their rules wherever they sit, so a folder inside one is
+    judged by those rules too, not freed as a temp path."""
     import tempfile as _tempfile
     monkeypatch.setattr(_tempfile, "tempdir", str(plant.parent))
     outside = Path(_tempfile.mkdtemp(prefix="v2s4_wt_", dir=str(plant.parent)))
@@ -1248,7 +1209,7 @@ def test_s4_a_temp_folder_beside_a_registered_worktree_still_goes(plant, monkeyp
     assert bash('rm -rf "%s"' % (outside / "scratch_out").as_posix(), plant).kind == "allow"
 
 
-# --- R3: a delete verb is one `DELETES` row ---------------------------------------------------------------------
+# --- a delete verb is one `DELETES` row ---------------------------------------------------------------------
 def test_a_crafted_delete_verb_is_one_row(plant, tmp_path, monkeypatch):
     """One row teaches the floor a verb: its flag shape denies with the row's text, a bare call passes, an operand the
     floor proves a cache passes, and a forced run on an absent, otherwise denied scratch path is rewritten to `true`."""

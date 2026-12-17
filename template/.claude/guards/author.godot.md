@@ -17,7 +17,7 @@
 
 - Logic-domain strict TDD per CLAUDE.md §Hybrid TDD; `.cs` changes owe the drive-close scope run, which your dispatcher runs (`change_control` §Gate cadence).
 - After a `.cs` change, run `-Filter "FullyQualifiedName~Tests.Logic.Lint"` before you return.
-- A wide Godot run: a namespace or tier filter, `verify.ps1 -Scope`, the gate, unfiltered `dotnet test`. `Tests.Logic.Lint` is never wide.
+- A wide Godot run: a namespace or tier filter, `verify.ps1 -Scope`, the gate, the integration batches, unfiltered `dotnet test`. `Tests.Logic.Lint` is never wide.
 - A `///` is authoritative about its own member only: `rules/csharp_patterns.md` §Core Conventions.
 
 ## minimal

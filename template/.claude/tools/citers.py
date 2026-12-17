@@ -32,13 +32,13 @@ REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "hooks"))
 import _git_run  # noqa: E402
+import adaptation  # noqa: E402  (the project's `doc_roots`)
 import layer_closure  # noqa: E402  (_doc_candidates: how a cited token resolves to a path)
 import vault_read  # noqa: E402  (the vault's dehydration-aware reader and its default root)
 import sentence_diff  # noqa: E402  (a surface's duties)
 
 KINDS = ("path", "section", "key", "symbol")
 CHANGES = ("rename", "rewrite", "delete")
-VAULT_ROOTS = ("DevProjects/{{PROJECT_NAME}}", "DevProjects/Jmodot", "DevProjects/GeneralGameDev")
 SCOPE = ".claude"
 TEXT_CLIP = 200
 PER_FILE_CAP = 10
@@ -374,10 +374,11 @@ def ignored_tests(repo):
     return texts
 
 
-def vault_texts(vault):
-    """([(path, text)], [per-root counts]) of the three Obsidian roots `CLAUDE.md` §3 names."""
+def vault_texts(vault, roots):
+    """([(path, text)], [per-root counts]) of the document roots `roots` lists, each read as `<vault>/<root>` (an
+    absolute root is read where it stands). A project lists them as `doc_roots` in `adaptation.json`."""
     texts, counts = [], []
-    for root in VAULT_ROOTS:
+    for root in roots:
         found, count = vault_read.read_vault(vault, Path(root))
         texts += found
         counts.append(count)
@@ -541,7 +542,8 @@ def sweep(surfaces, repo=REPO, vault=None, after=None, plan=None):
         resolve(repo, surface)
     files = scan_files(repo)
     ignored = ignored_tests(repo)
-    vault_docs, vault_counts = vault_texts(vault or vault_read.DEFAULT_VAULT)
+    vault_docs, vault_counts = vault_texts(vault or vault_read.DEFAULT_VAULT,
+                                           adaptation.get(Path(repo) / ".claude", "doc_roots"))
     corpus = reader.corpus() if reader else None
     citers, truncated, found_duties = [], [], []
     for surface in surfaces:
@@ -592,7 +594,7 @@ def main(argv=None):
     ap.add_argument("surfaces", nargs="*", metavar="SURFACE", help="one JSON surface object each")
     ap.add_argument("--plan", help="a plan file whose fenced `surfaces` block lists the surfaces")
     ap.add_argument("--after", help="REV or WORKTREE: classify each duty kept|reworded|moved|removed against it")
-    ap.add_argument("--vault", default=None, help="the Obsidian vault root (default: vault_read.DEFAULT_VAULT)")
+    ap.add_argument("--vault", default=None, help="the Obsidian vault root a relative `doc_roots` entry is read under (default: vault_read.DEFAULT_VAULT)")
     ap.add_argument("--repo", default=str(REPO), help="the checkout to sweep")
     ap.add_argument("--json", action="store_true", help="print the JSON result (the default is a text listing)")
     args = ap.parse_args(argv)

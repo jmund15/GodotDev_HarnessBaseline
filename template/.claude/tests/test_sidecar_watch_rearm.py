@@ -229,8 +229,8 @@ with tempfile.TemporaryDirectory(prefix="rearm_journal_") as temp:
     captured = ROOT / "tests" / "fixtures" / "sidecar_journal" / "foreground_launch" / "journaled.record.json.journal.jsonl"
     # The capture of a real launch's journal, verbatim. A lane that does not ship the fixture file still
     # needs the row this case decides on, so the bytes are planted here too.
-    CAPTURED = ('{"ts": "2026-11-06T06:01:51Z", "schema": 1, "event": "started", "launchId": "7f9fa0c1-5432-44ba-b6d2-341bb40d8860", "record": "journaled.record.json", "session": "80576cc1-7e71-485a-8448-66e81bb842d1", "label": "journaled", "call": null, "pid": 609157, "winpid": 25504}\n'
-                '{"ts": "2026-11-06T06:02:06Z", "schema": 1, "event": "ended", "launchId": "7f9fa0c1-5432-44ba-b6d2-341bb40d8860", "record": "journaled.record.json", "session": "80576cc1-7e71-485a-8448-66e81bb842d1", "label": "journaled", "call": null, "code": 0}\n')
+    CAPTURED = ('{"ts": "2026-11-06T06:01:51Z", "schema": 1, "event": "started", "launchId": "7f9fa0c1-5432-44ba-b6d2-341bb40d8860", "record": "journaled.record.json", "session": "00000000-0000-4000-8000-000000000361", "label": "journaled", "call": null, "pid": 609157, "winpid": 25504}\n'
+                '{"ts": "2026-11-06T06:02:06Z", "schema": 1, "event": "ended", "launchId": "7f9fa0c1-5432-44ba-b6d2-341bb40d8860", "record": "journaled.record.json", "session": "00000000-0000-4000-8000-000000000361", "label": "journaled", "call": null, "code": 0}\n')
     finished = Path(temp) / "journaled.record.json"
     (Path(temp) / "journaled.record.json.journal.jsonl").write_bytes(
         captured.read_bytes() if captured.is_file() else CAPTURED.encode("utf-8"))

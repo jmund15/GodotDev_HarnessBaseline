@@ -46,19 +46,15 @@ A swallowed exception writes one line to stderr so the miss is never silent.
 Coverage gaps, stated rather than implied:
   - A commit made outside the `Bash` tool (PowerShell, an IDE, the Godot editor)
     is not seen at all.
-  - RUNTIME registration is a separate hole this guard cannot close. Registration
-    in this project is by directory placement, so a registry whose scan root
-    covered the repo root would pick up `prototypes/**/*.tres` on `main` with no
-    commit involved. Verified 2026-08-12: every production `ResourceCollection`
-    scan root is a specific subtree (`res://Global/Traits`, `res://Spells`,
-    `res://Ingredients`, `res://Synergies`, `res://Global/Categories/`,
-    `res://Global/Attributes/`, `res://Global/InputActions/`) and
-    `LevelContentIndex` defaults to `res://Dungeon` -- none is repo-root
-    recursive, so commit-time containment is sufficient TODAY. The test-side
-    `Tests/Framework/ResourceFileCollector` DOES default to `res://` recursively;
-    it excludes `.godot/.git/.claude/harness-baseline/obj/bin` but not
-    `prototypes/`. Adding a repo-root-recursive RUNTIME scan root would reopen
-    this hole and needs a load-time lever, not this guard.
+  - RUNTIME registration is a separate hole this guard cannot close. Where a
+    project registers resources by directory placement, a registry whose scan
+    root covered the repo root would pick up `prototypes/**/*.tres` on `main`
+    with no commit involved. Commit-time containment is sufficient only while
+    every runtime scan root is a specific subtree, none repo-root recursive. A
+    test-side collector that defaults to `res://` recursively excludes
+    `.godot/.git/.claude/harness-baseline/obj/bin` but not `prototypes/`.
+    Adding a repo-root-recursive RUNTIME scan root would reopen this hole and
+    needs a load-time lever, not this guard.
 
 Mode:
     prototype_containment_guard.py --hook   # PreToolUse: on a `git commit` --

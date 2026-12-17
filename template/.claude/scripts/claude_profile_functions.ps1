@@ -30,8 +30,8 @@ function claude-secondary {
 # --------------------------------------------------------------------------
 # DeepSeek sessions. Three entry points, one body:
 #
-#     claude-deepseek-pro     V4 Pro   (large-scope architecting, orchestration)
-#     claude-deepseek-flash   V4 Flash (everything else - the cheap default)
+#     claude-deepseek-pro     the pro model   (large-scope architecting, orchestration)
+#     claude-deepseek-flash   the flash model (everything else - the cheap default)
 #     claude-deepseek         = pro
 #
 # Model ids, versions and prices all come from
@@ -148,8 +148,8 @@ function Invoke-ClaudeDeepSeek {
     $env:CLAUDE_CODE_ENTRYPOINT = "cli"
     # Pin subagent/background-model names too. Left unpinned, a spawned agent's
     # Anthropic name reaches the compat layer, which aliases full `claude-*` ids
-    # BY TIER: claude-opus-* -> V4 Pro (billing-confirmed 2026-08-03),
-    # claude-sonnet-*/haiku-*/fable-* -> V4 Flash. Pinning removes that lottery.
+    # BY TIER: the opus tier -> the pro model (billing-confirmed 2026-08-03),
+    # the sonnet, haiku and fable tiers -> the flash model. Pinning removes that lottery.
     # UNPINNED spawns stay on FLASH even in a Pro-led session — reaching Pro is
     # always deliberate. Explicitly-pinned Workflow dispatches are tier-preserved
     # by the workflow_provider_guard.py PreToolUse hook.
@@ -215,7 +215,7 @@ function claude-deepseek       { Invoke-ClaudeDeepSeek -Alias 'pro'   -Passthru 
 # GPT sessions, billed against the ChatGPT plan. Standard aliases use the
 # registry's default window; their `-1m` twins request its max window:
 #
-#     claude-gpt / claude-gpt-low / claude-gpt-high    luna by effort
+#     claude-gpt / claude-gpt-low / claude-gpt-high    the default model, by effort
 #     claude-gpt-terra / claude-gpt-sol / claude-gpt-astra
 #     <each name>-1m                                   long-context twin
 #
@@ -448,9 +448,9 @@ function claude-gpt-low   { Invoke-ClaudeGpt -Effort 'low'    -Passthru $args }
 function claude-gpt       { Invoke-ClaudeGpt -Effort 'medium' -Passthru $args }
 function claude-gpt-terra { Invoke-ClaudeGpt -Model 'terra' -Effort 'medium' -Passthru $args }
 function claude-gpt-sol   { Invoke-ClaudeGpt -Model 'sol'   -Effort 'medium' -Passthru $args }
-# astra is dispatch-excluded (owner decision, plan quota) but session-launchable -- see the
+# The astra model is dispatch-excluded (owner decision, plan quota) but session-launchable -- see the
 # subagent-fallback note in Invoke-ClaudeGpt above. Unpinned subagent spawns from this session
-# land on luna, never astra.
+# land on the default model, never astra.
 function claude-gpt-astra { Invoke-ClaudeGpt -Model 'astra' -Effort 'medium' -Passthru $args }
 
 function claude-gpt-high-1m  { Invoke-ClaudeGpt -Effort 'high'   -LongContext -Passthru $args }

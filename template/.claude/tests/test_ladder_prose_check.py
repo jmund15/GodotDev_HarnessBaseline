@@ -121,11 +121,9 @@ def top_level_code(text):
 
 
 CASES = [
-    # ---- which plan pays is the fan-out's pick, never a cell's ----
-    ("a quota bucket in a ± cell fails", lambda: code("+ its own bucket, so it spends no quota") == 1),
-    ("a quota fallback in a ± cell fails", lambda: code("+ fan-out on the Go plan when flash is out") == 1),
-    ("a plan-room condition fails", lambda: code("+ an added seat when the Codex plan has room") == 1),
-    ("a band-routing clause in an effort cell fails", lambda: effort_code("`low`, free, so it routes in every band") == 1),
+    # ---- which plan pays and what a run did are meanings a word list cannot judge: /ladder_ingest owns them ----
+    ("ordinary uses of a routing or run word pass",
+     lambda: code("+ has room for a long brief; - a battery of small edits tires it; every band of work") == 0),
     ("a plan comparison by cost passes", lambda: code("+ the costliest Go row per token, so never a fallback") == 0),
     # ---- edit-only contracts belong in /ladder_ingest, never this reader ----
     ("the authoring heading fails", lambda: top_level_code("## Authoring an entry") == 1),
@@ -212,10 +210,10 @@ CASES = [
     # The `evidence` column tags a row's sources and the registry owns prices, so a cell that
     # narrates either is a second copy an orchestrator reads on every pick.
     ("a price in a cell fails", lambda: code("+ scoped execution; $2 in / $10 out per million tokens") == 1),
-    ("vendor-report narration fails",
-     lambda: code("+ its vendor reports coding up on the previous version") == 1),
-    ("public-board narration fails", lambda: code("+ public boards rank it high on agentic coding") == 1),
-    ("an evidence-era note fails", lambda: code("- slow; our cells predate the latest version") == 1),
+    # Whether a clause narrates its source is a judgment of meaning, which no word list can make
+    # (CLAUDE.core.md *Build on what exists*); the rule stays with the ingest author in ladder_ingest.md.
+    ("a source word alone decides nothing",
+     lambda: code("+ strong where vendor tooling is thin; - unconfirmed on long chains") == 0),
     ("a board-point delta fails", lambda: code("+ coding up 6–7 points") == 1),
     ("a fraction ratio fails", lambda: code("+ about ¼ of a costly row per task") == 1),
     ("...and the same tendencies without source narration pass",
@@ -223,10 +221,6 @@ CASES = [
                   "open-ended judgment") == 0),
 
     # A narrated run carries no figure, so the figure patterns missed the cell that first wrote one.
-    ("a narrated battery run fails",
-     lambda: code("- light derived reads passed one live battery, but a join missed") == 1),
-    ("an until-the-next-run hedge fails",
-     lambda: code("- derived work is unproven until a wider run passes") == 1),
     ("...and the same scope written as a tendency passes",
      lambda: code("+ light derived reads can go to it; - heavier derived work is unmeasured") == 0),
 
@@ -249,11 +243,10 @@ CASES = [
     ("the same guidance without figures passes",
      lambda: effort_code("`xhigh` deep review -- below it most planted defects go unfound") == 0),
 
-    # A result at one rung shows that rung is enough; "only/always/never" turns it into a law.
-    ("'only' in the EFFORT cell fails",
-     lambda: effort_code("`xhigh` plan review only: below it a review misses much") == 1),
-    ("'never' in the EFFORT cell fails", lambda: effort_code("`high` debugging; never lower") == 1),
-    ("'always' in the EFFORT cell fails", lambda: effort_code("`high` for debugging, always") == 1),
+    # Whether an effort cell states a law or a start rung is a judgment of meaning; an absolute word
+    # alone decides nothing (the rule stays in ladder_ingest.md, where the author reads it).
+    ("an absolute word alone in the EFFORT cell decides nothing",
+     lambda: effort_code("`high` for debugging; below `high` is never enough on a hidden cause") == 0),
     ("a start rung with its moving signal passes",
      lambda: effort_code("`medium` to start; rises with how well a defect can hide") == 0),
 

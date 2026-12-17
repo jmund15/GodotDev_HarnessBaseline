@@ -731,7 +731,7 @@ def _name_selectors(cmd):
 
 
 def _unnamed_pid_kills(cmd):
-    """Labels of the kills whose pids the call does not name (K-XA, owner 2026-11-23): a `kill`, `taskkill /PID` or
+    """Labels of the kills whose pids the call does not name: a `kill`, `taskkill /PID` or
     `Stop-Process -Id` operand read from a variable or a substitution. `$!` (the call's own background job), a
     variable every assignment of which is `$!` (`PID=$!`), a shell's own pid (`$$`, `$BASHPID`: a self-signal stops
     nothing else), a `kill -0` probe and a pgrep/pidof substitution (resolved by name in `_name_selectors`) are

@@ -4,16 +4,15 @@
 Shape 1 -- null-strip (`+Field = null` ADDED). An editor resave of a scene whose script
 grew a new [Export] writes previously-omitted Exports as explicit `Field = null`; on load
 null coerces to type-zero, not the C# field-init default, so a MEANINGFUL default
-(`= true`, `MaxSlots = 24`, `NodePath _wizardSMPath = "WizardSM"`) is lost with a green
-build. (Incidents: 9b16d361; 240f9d2c/cf7d46ef wizard.tscn -> GetNode(empty) NRE.)
+(`= true`, `MaxSlots = 24`, `NodePath _childPath = "Child"`) is lost with a green
+build (a scene's `GetNode(empty)` NRE).
 
 Shape 2 -- vanished line (`-Field = value` REMOVED, no replacement). Since 4.7.1 the text
 saver OMITS every script property equal to its C# default (resource_format_text.cpp,
 `PropertyUtils::get_property_default_value`), so a resave legitimately deletes
 `StrengthRequired = 1` when the C# default is 1 -- a diff that reads exactly like data
 loss. Compare the removed value against the C# default: equal -> fixed-point rewrite,
-ignore; different -> authored value LOST (occurrence #9, 2026-08-30, was read as a strip
-and was an omission). Unparseable values (enum / struct initializers) report as
+ignore; different -> authored value LOST (an omission once read as a strip). Unparseable values (enum / struct initializers) report as
 UNVERIFIED -- warn, never deny.
 
 The C# index maps every tracked `[Export]` name (Jmodot submodule included) to the SET
@@ -241,7 +240,7 @@ def export_index():
     """name -> {"defaults": set(initializer text), "noinit": bool} over every tracked C# [Export]."""
     idx = {}
     # --recurse-submodules: the Jmodot framework .cs live in a submodule, which a
-    # plain `ls-files` reports as one gitlink -- missing 695 files of Export decls.
+    # plain `ls-files` reports as one gitlink -- missing all of its Export decls.
     files = _git_run.run(["ls-files", "--recurse-submodules", "*.cs"], env=_GIT_ENV).text.splitlines()
     for path in files:
         try:
@@ -358,7 +357,7 @@ def scratch_list(session_id=""):
 NULL_INSTRUCTION = (
     "Each of these Exports has a MEANINGFUL C# default (non-null/zero/false) that "
     "`= null` throws away -- the scene loads the type-zero / empty value instead "
-    "(gotcha_godot_editor_resave_hazards). Set the explicit intended "
+    "(rules/godot_files.md). Set the explicit intended "
     "value (e.g. `MaxSlots = 24`, `ArtFacesRight = true`) -- do NOT delete the line, "
     "the editor re-strips it. If the field was genuinely made nullable (C# default "
     "now null), set HARNESS_ALLOW_TRES_NULLSTRIP=1."

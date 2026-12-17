@@ -43,7 +43,6 @@ Blanket-disable with HARNESS_ALLOW_REFCOUNTED_FREE=1.
 
 Not registered in settings.json. Intended consumer is /regression_gate's static guard block,
 alongside duplicate_test_double_guard.py and test_suite_gate_coverage_guard.py.
-Memory: gotcha_accumulating_fatal_makes_batch_and_filter_disagree.
 """
 import json
 import os

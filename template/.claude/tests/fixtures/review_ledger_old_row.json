@@ -1,0 +1,8 @@
+{"v": 1, "stage": "candidate", "subject": "session:s1", "head": "HEAD", "mergeBase": "HEAD",
+ "repo": "/work/repo", "premise_commits": [], "degraded": false, "authorModel": "model-a", "task": null,
+ "session": "s1", "noNewDecision": false, "call": "2a8012d70575", "rigor": "normal", "ts": "2026-11-26T08:28:07Z",
+ "mandate": "MANDATE", "ruleHash": "RULE", "ruleBlob": "c97a3119a0ddbf262458048bbd3e96215bd3d0de",
+ "reviewer": "panel", "family": "unknown", "model": "model-a", "modelObserved": true,
+ "identityBasis": "servedModel", "record": "/work/seat.record.json", "tier": "architect", "effort": "high",
+ "seat": "pc-seat", "seatMandates": ["MANDATE"], "findings": 0, "mustReadEvidence": "observed",
+ "findingFiles": ["src/a.cs"], "id": "review:pc-seat:MANDATE", "files": {"src/a.cs": "BLOB"}, "outcome": "clean"}

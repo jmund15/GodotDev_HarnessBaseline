@@ -105,9 +105,10 @@ export SC_UPSTREAM_KEY="local"
 # backend_hold.py spawns the child from Windows Python, where a bare `bash` resolves to WSL's bash (System32), which
 # cannot open a C:/ path; this shell's own interpreter, by absolute path, runs the child.
 sc_native_m LL_BASH "${BASH:-/usr/bin/bash}"
-# The engine decodes on the CPU cores (r6load.md: 4.6-5.6 cores busy, 5.5 in bursts) and no lane counts that
-# load, so a proof admitted beside it times the engine's load and a bench arm's clock reads the proofs'. The
-# launch holds LL_LANES lanes while the server and the arm it serves run (`run` loans them: HARNESS_SLOT_BUDGET=1).
+# The engine decodes on the CPU cores (measured 4.6 to 5.6 cores busy) and no lane counts that load, so a proof
+# admitted beside it would time the engine's load and the arm's clock would read the proofs' load as slow model
+# time. The launch holds LL_LANES lanes while the server and the arm it serves run (`run` loans them:
+# HARNESS_SLOT_BUDGET=1).
 # The arm's measured wall time starts after the take, so a queued launch never counts as slow model time. A full
 # pool holds the launch back; a dispatched job's bounded take exits 2 and names the run it owes (machine_slots.py).
 LL_LANES=6

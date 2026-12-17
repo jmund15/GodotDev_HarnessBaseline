@@ -25,7 +25,7 @@ longest literal prefix wins and a tie is unmapped (`class_reference`), for both 
 
 A unit is `(path, decision, text, digest)`: its text is a head naming the decision and the path, then the reference
 body whole (the declaration is routing data, so the frontmatter is not delivered). One value reaches the model whole up
-to `HOOK_TEXT_CAP` characters (`amend_delivery.py`; measured in `work/overhaul/reference-reach-s0-probe.md`), so a
+to `HOOK_TEXT_CAP` characters (`amend_delivery.py`), so a
 unit that does not fit what the cap leaves is never cut and writes no record: `emit` records it as pending for the
 agent when a whole value could hold it, and `drain` (run by `hooks/reach_carry.py` at the agent's next hook events)
 delivers pending units first, one value per event, each whole and once per window, marked late (`observe` logs it as
@@ -38,12 +38,12 @@ import os
 import re
 import sys
 from collections import namedtuple
-from functools import lru_cache
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _hook_state  # noqa: E402
 import _keyed_cache  # noqa: E402
 import _reach_unit  # noqa: E402
+from _claude_scope import path_glob  # noqa: E402
 from _hook_parts import CONTEXT_SEP, HOOK_TEXT_CAP, NL  # noqa: E402
 
 Decl = namedtuple("Decl", "path decision keys size cls sections", defaults=("", ""))
@@ -199,29 +199,6 @@ def _unit(root, decl):
     return Unit(decl.path, decl.decision, "%s\n\n%s" % (_reach_unit.head(decl.decision, decl.path), body_of(text)), digest)
 
 
-@lru_cache(maxsize=64)
-def _glob(pattern):
-    """The regex of a repo-relative POSIX glob: `**` crosses directories, `*` and `?` stay inside one."""
-    out, i = [], 0
-    while i < len(pattern):
-        if pattern.startswith("**/", i):
-            out.append("(?:.*/)?")
-            i += 3
-        elif pattern.startswith("**", i):
-            out.append(".*")
-            i += 2
-        elif pattern[i] == "*":
-            out.append("[^/]*")
-            i += 1
-        elif pattern[i] == "?":
-            out.append("[^/]")
-            i += 1
-        else:
-            out.append(re.escape(pattern[i]))
-            i += 1
-    return re.compile("".join(out) + r"\Z")
-
-
 def _literal_prefix(pattern):
     return len(re.split(r"[*?]", pattern, maxsplit=1)[0])
 
@@ -234,7 +211,7 @@ def class_reference(decls, rel):
         if decl.cls != "edit":
             continue
         lengths = [_literal_prefix(value) for kind, value in decl.keys
-                   if kind == "path" and rel and _glob(value).match(rel)]
+                   if kind == "path" and rel and path_glob(value).match(rel)]
         if not lengths:
             continue
         if max(lengths) > best_len:
@@ -251,7 +228,7 @@ def _holds(decl, kind, wanted):
         if key_kind != kind:
             continue
         if kind == "path":
-            if any(w and _glob(key_value).match(w) for w in wanted):
+            if any(w and path_glob(key_value).match(w) for w in wanted):
                 return True
         elif key_value in wanted:
             return True

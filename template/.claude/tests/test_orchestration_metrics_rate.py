@@ -103,7 +103,7 @@ def rated_rows(lens, n, outcome="clean", model=MODEL, **extra):
 
 def real_session_cases(cases):
     """D3/D4 of the 2026-10-18 unratable-dispatch defect: a refusal that guides, and one collection per call.
-    The session is cut from real launches and records of session 30b7e19d plus 12 native pending dispatches."""
+    The session is cut from real launches and records of session 00000000 plus 12 native pending dispatches."""
     root = tempfile.mkdtemp(prefix="ommrate_real_")
     session = fixture.materialize(root)
     write_run(os.path.join(session, "workflows"), "wf_n", [(f"native:{i}", "completed") for i in range(12)])
@@ -465,7 +465,7 @@ def main():
     one_in = next(lab for lab in labels if kept("wf_s", lab))
     write_json(om.PENDING_VERDICTS, {f"wf_s:{one_in}": "clean"})
     archived = []
-    real_collect, real_archive, real_report = om.collect, om._archive_rows_atomic, om.report
+    real_collect, real_archive = om.collect, om._archive_rows_atomic
     om.collect = lambda *_: [
         {"run": "wf_s", "label": one_out, "model": MODEL, "effort": "medium", "state": "completed",
          "workflow": "review-fanout", "phase": "Review"},
@@ -473,11 +473,10 @@ def main():
          "workflow": "review-fanout", "phase": "Review"},
     ]
     om._archive_rows_atomic = lambda rows: (archived.extend(rows) or (rows, 0, []))
-    om.report = lambda *_: None
     try:
         rc, _ = run_main(["--session", sat_session, "--archive"])
     finally:
-        om.collect, om._archive_rows_atomic, om.report = real_collect, real_archive, real_report
+        om.collect, om._archive_rows_atomic = real_collect, real_archive
     by = {r["label"]: r for r in archived}
     cases.append(("archive tags a sampled-out unrated row",
                   rc == 0 and by.get(one_out, {}).get("outcome") == "unrated"
@@ -491,11 +490,10 @@ def main():
         {"run": "wf_s", "label": one_out, "model": MODEL, "effort": "medium", "state": "completed",
          "workflow": "review-fanout", "phase": "Review"}]
     om._archive_rows_atomic = lambda rows: (archived.extend(rows) or (rows, 0, []))
-    om.report = lambda *_: None
     try:
         rc, _ = run_main(["--session", sat_session, "--archive"])
     finally:
-        om.collect, om._archive_rows_atomic, om.report = real_collect, real_archive, real_report
+        om.collect, om._archive_rows_atomic = real_collect, real_archive
     cases.append(("an all-sampled-out run with no verdicts still archives",
                   rc == 0 and [r.get("sampled_out") for r in archived] == [True]))
 
@@ -508,11 +506,10 @@ def main():
         {"run": "wf_bench", "label": "cell:1", "workflow": "harness-bloat-probe", "model": MODEL, "effort": "medium",
          "state": "completed"}]
     om._archive_rows_atomic = lambda rows: (archived.extend(rows) or (rows, 0, []))
-    om.report = lambda *_: None
     try:
         rc, out = run_main(["--session", sat_session, "--archive"])
     finally:
-        om.collect, om._archive_rows_atomic, om.report = real_collect, real_archive, real_report
+        om.collect, om._archive_rows_atomic = real_collect, real_archive
     cases.append(("a measurement-workflow row is never archived",
                   rc == 0 and [r["run"] for r in archived] == ["wf_real"] and "harness-bloat-probe" in out))
 
@@ -613,6 +610,66 @@ def main():
                       and "sidecar-5:review-fold-1" not in verdicts()))
     finally:
         om._unarchived_sidecar_rows = real_side
+
+    # --- M16: a mandate entry may omit `outcome`; the tool fills it from the seat's review-ledger rows ------
+    ledger_path = os.environ["HARNESS_REVIEW_LEDGER"]
+
+    def plant_ledger(rows):
+        with open(ledger_path, "w", encoding="utf-8", newline="\n") as fh:
+            for row in rows:
+                fh.write(json.dumps(row) + "\n")
+
+    stamp = "2026-12-16T10:00:00+00:00"
+    write_run(wdir, "wf_m16", [("review:seat", "completed")], workflow_name="review-fanout",
+              phases={"review:seat": "Review"})
+    plant_ledger([
+        {"id": "wf_m16:seat:lens-a", "seat": "seat", "mandate": "lens-a", "outcome": "findings", "ts": stamp},
+        {"id": "wf_m16:seat:lens-a#unengaged", "seat": "seat", "mandate": "lens-a", "outcome": "incomplete",
+         "ts": stamp},
+        {"id": "wf_m16:seat:lens-b", "seat": "seat", "mandate": "lens-b", "outcome": "clean", "ts": stamp},
+        {"id": "wf_m16:seat:lens-c", "seat": "seat", "mandate": "lens-c", "outcome": "incomplete", "ts": stamp},
+    ])
+    m16 = "wf_m16:review:seat"
+    write_json(om.PENDING_VERDICTS, {})
+    rc, out = run_main(common + ["--rate", m16, "clean", "--mandates",
+                                 json.dumps({"lens-a": {"unique": 2, "duplicate": 0}, "lens-b": {}})])
+    cases.append(("M16 an entry with no outcome takes the ledger's token, and its counts stay",
+                  rc == 0 and verdicts().get(m16, {}).get("mandates") == {
+                      "lens-a": {"outcome": "findings", "unique": 2, "duplicate": 0}, "lens-b": {"outcome": "clean"}}))
+    write_json(om.PENDING_VERDICTS, {})
+    rc, out = run_main(common + ["--rate", m16, "clean", "--mandates", json.dumps({"lens-c": {"unique": 1}})])
+    cases.append(("M16 a ledger token that is no mandate outcome is refused, names it, and writes nothing",
+                  rc == 1 and "lens-c" in out and "incomplete" in out and m16 not in verdicts()))
+    rc, out = run_main(common + ["--rate", m16, "clean", "--mandates", json.dumps({"lens-z": {"unique": 1}})])
+    cases.append(("M16 an entry no ledger row covers is refused, names it, and writes nothing",
+                  rc == 1 and "lens-z" in out and "ledger" in out and m16 not in verdicts()))
+    explicit = {"lens-a": {"outcome": "clean", "unique": 0, "duplicate": 0}}
+    rc, _ = run_main(common + ["--rate", m16, "clean", "--mandates", json.dumps(explicit)])
+    cases.append(("M16 an explicit outcome is written as given, whatever the ledger holds",
+                  rc == 0 and verdicts().get(m16, {}).get("mandates") == explicit))
+    plant_ledger([])
+    rc, out = run_main(common + ["--rate", m16, "clean", "--mandates", json.dumps({"lens-a": {"unique": 1}})])
+    cases.append(("M16 an empty ledger refuses an entry with no outcome and says no ledger row joins",
+                  rc == 1 and "no ledger row joins" in out))
+    os.remove(ledger_path)
+    write_json(om.PENDING_VERDICTS, {})
+    rc, out = run_main(common + ["--rate", m16, "clean", "--mandates", json.dumps({"lens-a": {"unique": 1}})])
+    cases.append(("M16 an absent ledger file refuses too, never writes clean", rc == 1 and m16 not in verdicts()))
+
+    record = os.path.join(root, "m16_sidecar.record.json")
+    write_json(record, {"toolProfile": {"shape": "review"}})
+    om._unarchived_sidecar_rows = lambda *a, **k: [
+        {"run": "sidecar-m16", "label": "sc-seat", "source": "sidecar", "model": MODEL, "effort": "high",
+         "state": "completed", "record_path": record, "session_id": "sess-m16"}]
+    plant_ledger([{"id": "review:sc-seat:lens-a", "reviewer": "panel", "seat": "sc-seat", "mandate": "lens-a",
+                   "session": "sess-m16", "outcome": "findings", "ts": stamp}])
+    write_json(om.PENDING_VERDICTS, {})
+    rc, out = run_main(common + ["--rate", "sidecar-m16:sc-seat", "clean", "--mandates",
+                                 json.dumps({"lens-a": {"unique": 3}})])
+    cases.append(("M16 a sidecar review seat joins its ledger rows on (session, seat)",
+                  rc == 0 and verdicts().get("sidecar-m16:sc-seat", {}).get("mandates") == {
+                      "lens-a": {"outcome": "findings", "unique": 3}}))
+    om._unarchived_sidecar_rows = real_side
 
     real_session_cases(cases)
 

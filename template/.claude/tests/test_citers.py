@@ -116,9 +116,6 @@ def tracer_checks():
           "Alpha must always run before beta starts." in duties and "Never skip the gate when alpha runs." in duties, duties)
     coverage = (data or {}).get("coverage", {})
     check("coverage counts the tracked files scanned", coverage.get("files") == len(TRACER), coverage)
-    vault = coverage.get("vault", [])
-    check("an unconfigured vault reports absent, never clean",
-          len(vault) == 3 and all(v.get("absent") is True for v in vault) and coverage.get("vaultVerified") is False, vault)
 
     proc, _ = run(repo, path_surface(".claude/commands/missing.md"))
     check("a surface that does not resolve at HEAD exits 1 and names it",
@@ -310,9 +307,11 @@ def cap_checks():
 def vault_checks():
     import citers
     import vault_read
-    repo = plant("vault", {".claude/commands/alpha.md": ALPHA})
+    roots_json = json.dumps({"doc_roots": ["Notes/Game", "Notes/Lib", "Notes/Shared"]})
+    repo = plant("vault", {".claude/commands/alpha.md": ALPHA,
+                           ".claude/skills/project_subsystems/adaptation.json": roots_json})
     vault = TMP / "vault_root"
-    note = vault / "DevProjects/{{PROJECT_NAME}}/Claude/note.md"
+    note = vault / "Notes/Game/Claude/note.md"
     note.parent.mkdir(parents=True)
     note.write_text("# N\n\nThe .claude/commands/alpha.md owner is recorded here.\n", encoding="utf-8")
     (note.parent / "dehydrated.md").write_text("cites .claude/commands/alpha.md too\n", encoding="utf-8")
@@ -324,14 +323,30 @@ def vault_checks():
     finally:
         vault_read.dehydrated = real
     roots = {Path(v["root"]).name: v for v in result["coverage"]["vault"]}
-    mine = roots.get("{{PROJECT_NAME}}", {})
+    mine = roots.get("Game", {})
     check("a readable vault note citing the surface is a citer with its absolute path",
           any(c["path"].endswith("note.md") and c["kind"] == "bare-path" for c in result["citers"]), result["citers"])
     check("a dehydrated vault file is typed unattempted, never read",
           mine.get("read") == 1 and mine.get("unattempted") == 1
           and not any(c["path"].endswith("dehydrated.md") for c in result["citers"]), mine)
     check("one unattempted file and two absent roots keep the vault unverified",
-          roots.get("Jmodot", {}).get("absent") is True and result["coverage"]["vaultVerified"] is False, roots)
+          roots.get("Lib", {}).get("absent") is True and result["coverage"]["vaultVerified"] is False, roots)
+
+    other = plant("vault_other", {".claude/commands/alpha.md": ALPHA,
+                                  ".claude/skills/project_subsystems/adaptation.json":
+                                  json.dumps({"doc_roots": ["Notes/Elsewhere"]})})
+    (vault / "Notes/Elsewhere").mkdir(parents=True)
+    (vault / "Notes/Elsewhere/n.md").write_text("see .claude/commands/alpha.md\n", encoding="utf-8")
+    listed = citers.sweep([{"kind": "path", "surface": ".claude/commands/alpha.md", "change": "rewrite"}],
+                          repo=other, vault=vault)
+    check("the vault roots read are the project's doc_roots, never a fixed list",
+          [Path(v["root"]).name for v in listed["coverage"]["vault"]] == ["Elsewhere"]
+          and any(c["path"].endswith("n.md") for c in listed["citers"]), listed["coverage"]["vault"])
+    bare = plant("vault_none", {".claude/commands/alpha.md": ALPHA})
+    none = citers.sweep([{"kind": "path", "surface": ".claude/commands/alpha.md", "change": "rewrite"}],
+                        repo=bare, vault=vault)
+    check("a project listing no doc_roots reads no vault root",
+          none["coverage"]["vault"] == [], none["coverage"]["vault"])
 
 
 def plan_checks():

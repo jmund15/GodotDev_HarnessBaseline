@@ -108,8 +108,7 @@ _FACTS = None  # {(fact, folder): answer} while a `repo_facts()` block runs
 @contextmanager
 def repo_facts():
     """Inside the block each `fact` is asked once per folder. One command's repository does not move while it runs,
-    yet each snapshot it opened asked again (a lineage check opens three): those repeats were a third of the review
-    ledger proof's git processes."""
+    so the snapshots it opens share each answer instead of asking git again."""
     global _FACTS
     outer = _FACTS
     if outer is None:
@@ -714,7 +713,7 @@ class Snapshot:
             return
         top = self.toplevel
         try:
-            # The command's own files do not change while it runs, and a lineage check opens its own snapshot.
+            # The command's own files do not change while it runs, so every snapshot it opens shares this answer.
             for path, sha in facts("disk blob", top, present,
                                    lambda keys: hash_objects(top, keys, write=True)).items():
                 self._cache[path] = Blob(sha)
@@ -1002,8 +1001,8 @@ def range_commits(repo: Path, base: str, rev: str) -> list[dict]:
 
 
 def row_checkout(row: dict):
-    """The checkout a row recorded: None for a row written before the `repo` field, `.claude/worktrees/<name>` for a
-    linked worktree, `.` for the main checkout."""
+    """The checkout a legacy row recorded in its retired `repo` field: None for a row the current recorder wrote,
+    `.claude/worktrees/<name>` for a legacy linked-worktree row, `.` for a legacy main-checkout row."""
     repo = row.get("repo")
     if not repo:
         return None

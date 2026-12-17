@@ -61,7 +61,7 @@ After auto-compaction the child receives the summary as a user message and, unan
 |---|---|---|
 | 1 | `-X`: record path already used, or the snapshot could not be made | pass a new `-R` path; check `TEMP` |
 | 2 | bad flag / unknown alias / registry unreadable; `-X` without `-R` or inside a flag cluster | `model_registry.py available` |
-| 3 | credential/authentication refusal; the native OpenCode preflight also uses it for catalog or permission-probe refusal | read the refusal reason and repair its named cause; do not infer a credential failure from the code alone |
+| 3 | credential/authentication refusal | read the refusal reason and repair its named cause; do not infer a credential failure from the code alone |
 | 4 | child CLI or proxy missing | `<launcher> --check` |
 | 5 | current seat's live plan band is below the model floor | `-A` only for deliberate off-quota spend |
 | 6 | live target balance is below its floor | replenish funds; not overridable |

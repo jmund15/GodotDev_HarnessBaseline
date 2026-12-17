@@ -62,14 +62,18 @@ class Replay(unittest.TestCase):
              "old": "pending answer", "new": "answered choice", "question": "which choice?"},
         ]
         self.save("findings.json", {"findings": self.rows})
-        panel = {"findings": self.rows, "perAgent": [
-            {"key": seat["key"], "status": "completed", "count": 0, "tier": seat["tier"], "effort": "high",
-             "mandates": {seat["mandates"][0]: "clean"}, "checkedTargets": ["Read:" + p for p in self.files]}
-            for seat in ROSTER]}
-        self.save("panel.json", panel)
+        self.save("panel.json", self.panel(self.files, "high"))
         self.cli("review_ledger", "record", "--stage", "candidate", "--subject", SUBJECT,
-                 "--result", str(self.root / "panel.json"), "--roster", str(self.root / "roster.json"),
+                 "--sidecar-result", str(self.root / "panel.json"), "--roster", str(self.root / "roster.json"),
                  "--files", *self.files)
+
+    def panel(self, files, effort):
+        """A prepared sidecar review: every roster seat read `files` and found nothing."""
+        return {"counts": {}, "sources": [], "coverage": [
+            {"label": seat["key"], "mandates": list(seat["mandates"]), "uncoveredMandates": [], "status": "completed",
+             "valid": 0, "gaps": [], "tier": seat["tier"], "effort": effort,
+             "checked": {"toolsUsed": ["Read:" + p for p in files], "stoppedAt": "exhausted-leads"}}
+            for seat in ROSTER]}
 
     @property
     def files(self):
@@ -151,19 +155,14 @@ class Replay(unittest.TestCase):
         return self.read(finding_id + ".json")
 
     def owed(self, *files, mandates="candidate"):
-        done = self.cli("review_ledger", "uncovered", "--files", *files, "--mandates", mandates,
-                        "--roster", str(self.root / "roster.json"))
+        done = self.cli("review_ledger", "uncovered", "--files", *files, "--mandates", mandates)
         return {line.split("\t")[0] for line in done.stdout.splitlines() if line.strip() and "\t" in line}
 
     def finish_panel(self, files):
         self.git("add", "--", *files)
-        panel = {"findings": [], "perAgent": [
-            {"key": seat["key"], "status": "completed", "count": 0, "tier": seat["tier"], "effort": "medium",
-             "mandates": {seat["mandates"][0]: "clean"}, "checkedTargets": ["Read:" + p for p in files]}
-            for seat in ROSTER]}
-        self.save("later-panel.json", panel)
+        self.save("later-panel.json", self.panel(files, "medium"))
         self.cli("review_ledger", "record", "--stage", "candidate", "--subject", SUBJECT,
-                 "--result", str(self.root / "later-panel.json"), "--roster", str(self.root / "roster.json"),
+                 "--sidecar-result", str(self.root / "later-panel.json"), "--roster", str(self.root / "roster.json"),
                  "--files", *files)
         self.assertEqual(self.owed(*self.files), set())
         plan = self.cli("review_ledger", "plan", "--stage", "candidate", "--subject", SUBJECT,
@@ -242,11 +241,11 @@ class Replay(unittest.TestCase):
         self.write(".claude/new.py", "derived without a root\n")
         origin = self.save("origin.json", {".claude/new.py": old})
         for mandate in MANDATES:
-            self.cli("review_ledger", "record", "--stage", "candidate", "--subject", SUBJECT,
-                     "--inline", "fold", "--mandate", mandate, "--outcome", "clean", "--files", ".claude/new.py",
-                     "--from", origin)
-        uncovered = self.cli("review_ledger", "uncovered", "--files", ".claude/new.py", "--mandates", "candidate",
-                             "--roster", str(self.root / "roster.json"))
+            refused = self.cli("review_ledger", "record", "--stage", "candidate", "--subject", SUBJECT,
+                               "--inline", "fold", "--mandate", mandate, "--outcome", "clean",
+                               "--files", ".claude/new.py", "--from", origin, code=2)
+            self.assertIn(".claude/new.py", refused.stderr)
+        uncovered = self.cli("review_ledger", "uncovered", "--files", ".claude/new.py", "--mandates", "candidate")
         self.assertEqual(len(uncovered.stdout.strip().splitlines()), len(MANDATES))
         self.assertNotIn("after:", uncovered.stdout)
 

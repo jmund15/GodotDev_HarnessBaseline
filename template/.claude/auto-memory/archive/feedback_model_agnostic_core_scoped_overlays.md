@@ -8,7 +8,7 @@ metadata:
 
 **Rule home:** `instruction_quality` §3 *A correction takes the scope of its evidence*; `/codify` Step 2 gates on it.
 
-**Owner's words (2026-09-22):** keep the harness optimal, "remain model agnostic for general use, while also containing model/archetype-specific guidance if needed". The examples were hypothetical: GPT may loop more, Sonnet may need more explicit instructions, Opus may drift from orchestration instructions. "We're not overcorrecting for every model when only one or two specific models have that issue."
+**Owner's words (2026-09-22):** keep the harness optimal, (paraphrased) the core stays model-agnostic for general use while still carrying model- or archetype-specific guidance where needed. The examples were hypothetical: GPT may loop more, Sonnet may need more explicit instructions, Opus may drift from orchestration instructions. (paraphrased) do not overcorrect for every model when only one or two models have the issue.
 
 **Why:** a universal rule costs every model context bytes, and it can over-constrain a model that never had the problem. The step orders and round caps that `feedback_prescribe_verification_not_cognition` frees are this cost. A per-model channel costs only the model that needs it.
 

@@ -25,7 +25,7 @@ from _baseline_fixture import (  # noqa: E402
     SUBSYSTEMS_SKILL_SEED as _SUBSYSTEMS_SKILL_SEED,
     adaptation_contract_scenarios as _adaptation_contract_scenarios,
     adaptation_json_path as _adaptation_json_path, baseline_seed as _baseline_seed,
-    env as _env, seed_bare_baseline as _seed_bare_baseline,
+    env as _env, login_env as _login_env, seed_bare_baseline as _seed_bare_baseline,
     seed_project_subsystems as _seed_project_subsystems, seed_worktree_root as _seed_worktree_root,
     sha as _sha, skill_md_path as _skill_md_path, write as _write,
     write_baseline_stubs as _write_baseline_stubs,
@@ -343,6 +343,7 @@ def _install_fake_gh(path: Path) -> dict[str, str]:
     return {
         "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
         "GH_FAKE_STATE": str(state_path),
+        **_login_env(path),
     }
 
 
@@ -703,6 +704,15 @@ def test_materialize_renders_the_template_composed_output_after_its_input() -> N
         assert rendered.read_text() == "RENDERED\nnew base\n", rendered.read_text()
         staged = _git(worktree, "ls-files", "--", "template/" + composed_rel).decode().strip()
         assert staged == "template/" + composed_rel, staged
+
+
+def test_a_direct_run_plants_its_own_login_and_home() -> None:
+    """The leak gate reads every login's transcripts and caches under the session's login folder, so a proof run
+    directly (which keeps the caller's environment) plants a login of its own beside its fixture."""
+    with _fixture() as path:
+        for planted in (_install_fake_gh(path), _env(path / "consumer")):
+            for key in ("CLAUDE_CONFIG_DIR", "HOME", "USERPROFILE"):
+                assert key in planted and Path(planted[key]).resolve().is_relative_to(path.resolve()), (key, planted.get(key))
 
 
 def test_scrub_honors_the_hits_a_judge_accepted_on_each_row() -> None:
@@ -2589,11 +2599,11 @@ def test_pr_body_lists_each_carried_row() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         body = Path(tmp) / "pr.md"
         publish._write_pr_body(body, "id1", {"kind": "commit", "repo": "r", "commit": "x"}, rows, [],
-                               publish._carried_rows(lock, rows))
+                               publish._carried_rows(lock, rows), profile=publish.baseline_identity.build_profile())
         text = body.read_text(encoding="utf-8")
         plain = Path(tmp) / "plain.md"
         publish._write_pr_body(plain, "id2", {"kind": "commit", "repo": "r", "commit": "x"}, rows[1:], [],
-                               publish._carried_rows(lock, rows[1:]))
+                               publish._carried_rows(lock, rows[1:]), profile=publish.baseline_identity.build_profile())
         plain_text = plain.read_text(encoding="utf-8")
     assert "## Carried rows" in text and "- .claude/tools/a.py: judged aaaaaaaa, carried to bbbbbbbb" in text, text
     assert ".claude/tools/b.py: judged" not in text, text
@@ -2654,36 +2664,175 @@ def test_publish_commit_message_names_rows_subject_and_ledger_reason() -> None:
     assert "Why:" not in body2, body2
 
 
+def _publication_profile(publish, path: Path, shared_files: dict[str, bytes] | None = None):
+    """The profile `_steps_from_index` hands the scrub and the message for a pinned baseline whose tree holds
+    `shared_files` and a detached cache HEAD that holds something else. Returns (profile, root, cache, old_head)."""
+    root = path / "consumer"
+    cache = root / publish.sync.CACHE_CLONE
+    _init_repo(cache)
+    _git(cache, "remote", "add", "origin", str(path / "remote.git"))
+    shared = cache / "template" / "shared.txt"
+    _write(shared, b"old-vocabulary\n")
+    old = _commit(cache, "old detached cache")
+    _write(shared, b"FixtureSubsystem\n")
+    for relpath, data in (shared_files or {}).items():
+        _write(cache / relpath, data)
+    pin = _commit(cache, "transaction pin")
+    _git(cache, "checkout", "--detach", old)
+    _seed_project_subsystems(root)
+    _write(root / publish.baseline_identity.DEFAULT_SUBSYSTEMS_PATH,
+           _SUBSYSTEMS_SKILL_SEED.replace(b"fixture-subsystem", b"FixtureSubsystem"))
+    lock = {"baseline_repo": str(path / "remote.git")}
+    _write(root / publish.sync.LOCK_RELPATH, json.dumps(lock).encode())
+    profiles = []
+    original_scrub, original_step = publish._scrub, publish._step
+    publish._scrub = lambda _tree, _rows, _lock, _hits, profile: profiles.append(profile)
+    publish._step = lambda _journal, _path, step, run: run() if step == 3 else None
+    try:
+        publish._steps_from_index({}, path / "journal", root, lock, {}, [], path, "publish",
+                                  cache, pin, [], False, False, True, 3)
+    finally:
+        publish._scrub, publish._step = original_scrub, original_step
+    assert len(profiles) == 1
+    return profiles[0], root, cache, old
+
+
 def test_publish_identity_uses_transaction_pin_not_cache_head() -> None:
     publish = _load_publish()
     with _fixture() as path:
-        root = path / "consumer"
-        cache = root / publish.sync.CACHE_CLONE
-        _init_repo(cache)
-        _git(cache, "remote", "add", "origin", str(path / "remote.git"))
-        shared = cache / "template" / "shared.txt"
-        _write(shared, b"old-vocabulary\n")
-        old = _commit(cache, "old detached cache")
-        _write(shared, b"FixtureSubsystem\n")
-        pin = _commit(cache, "transaction pin")
-        _git(cache, "checkout", "--detach", old)
-        _seed_project_subsystems(root)
-        _write(root / publish.baseline_identity.DEFAULT_SUBSYSTEMS_PATH,
-               _SUBSYSTEMS_SKILL_SEED.replace(b"fixture-subsystem", b"FixtureSubsystem"))
-        lock = {"baseline_repo": str(path / "remote.git")}
-        _write(root / publish.sync.LOCK_RELPATH, json.dumps(lock).encode())
-        profiles = []
-        original_scrub, original_step = publish._scrub, publish._step
-        publish._scrub = lambda _tree, _rows, _lock, _hits, profile: profiles.append(profile)
-        publish._step = lambda _journal, _path, step, run: run() if step == 3 else None
-        try:
-            publish._steps_from_index({}, path / "journal", root, lock, {}, [], path, "publish",
-                                      cache, pin, [], False, False, True, 3)
-        finally:
-            publish._scrub, publish._step = original_scrub, original_step
-        assert len(profiles) == 1
-        assert "FixtureSubsystem" not in profiles[0]["topology"], profiles[0]["topology"]
+        profile, _root, cache, old = _publication_profile(publish, path)
+        assert "FixtureSubsystem" not in profile["topology"], profile["topology"]
         assert _git(cache, "rev-parse", "HEAD").decode().strip() == old
+
+
+PLANTED_SESSION = "9d2c4b6a-3e1f-4a7b-8c5d-0e1f2a3b4c5d"
+PLANTED_PATH = ".claude/scripts/profile_functions_for_the_publish_proof.ps1"
+PLANTED_PROSE = "send the amber ledger to the north archive before the lamps are trimmed tonight"
+PLANTED_PROMPT = f"please open {PLANTED_PATH} and then {PLANTED_PROSE}"
+
+
+@contextlib.contextmanager
+def _planted_login(publish, parent: Path):
+    """A login home under `parent` whose one transcript is `PLANTED_SESSION`, holding the owner prompt
+    `PLANTED_PROMPT`; the leak index the publish builds reads it and nothing of the caller's."""
+    config = Path(_login_env(parent)["CLAUDE_CONFIG_DIR"])
+    folder = config / "projects" / "-planted"
+    folder.mkdir(parents=True)
+    row = {"type": "user", "uuid": "u1", "origin": {"kind": "human"}, "entrypoint": "cli",
+           "message": {"role": "user", "content": PLANTED_PROMPT}}
+    (folder / (PLANTED_SESSION + ".jsonl")).write_text(json.dumps(row, separators=(",", ":")) + "\n", encoding="utf-8")
+    identity = publish.baseline_identity
+    real_projects, real_config = identity._login_projects, os.environ.get("CLAUDE_CONFIG_DIR")
+    identity._login_projects = lambda: [config / "projects"]
+    os.environ["CLAUDE_CONFIG_DIR"] = str(config)
+    try:
+        yield
+    finally:
+        identity._login_projects = real_projects
+        if real_config is None:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        else:
+            os.environ["CLAUDE_CONFIG_DIR"] = real_config
+
+
+def _message_for(publish, path: Path, rows: list[str], ops: dict[str, str], reasons: dict[str, str],
+                 shared_files: dict[str, bytes] | None = None):
+    """The body `_publish_message` writes for `rows`, under the profile a publish builds, with the planted
+    login's transcript on the machine. Returns (body, journal)."""
+    with _planted_login(publish, path):
+        profile, root, _cache, _old = _publication_profile(publish, path, shared_files)
+    repo = path / "source"
+    _init_repo(repo)
+    _write(repo / "a.txt", b"a\n")
+    sha = _commit(repo, "feat: seed the source commit")
+    ledger = root / ".claude" / "autolearn_outcomes.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text("".join(json.dumps({
+        "date": "2026-11-02", "session": "s", "target": row, "signal": "x", "recommended": "apply",
+        "outcome": "applied", "reason": reason}) + "\n" for row, reason in reasons.items()),
+        encoding="utf-8", newline="\n")
+    journal = {"id": "20260101T000000Z-cccccccc", "source": {"kind": "commit", "repo": str(repo), "commit": sha},
+               "rows_published": rows, "row_meta": {row: {"op": ops.get(row, "M")} for row in rows}}
+    _title, body = publish._publish_message(root, journal, profile, "label")
+    return body, journal
+
+
+def test_publish_profile_carries_the_leak_index_over_the_pinned_public_tree() -> None:
+    publish = _load_publish()
+    with _fixture() as path:
+        with _planted_login(publish, path):
+            profile, _root, _cache, _old = _publication_profile(publish, path)
+        index = profile["leaks"]
+        assert index.ran and index.ids, index.notice
+        assert "FixtureSubsystem" in index._public_text() and "old-vocabulary" not in index._public_text()
+
+
+def test_a_why_line_naming_a_session_id_is_withheld_and_journaled() -> None:
+    publish = _load_publish()
+    with _fixture() as path:
+        body, journal = _message_for(
+            publish, path, [".claude/tools/a.py", ".claude/tools/b.py"], {},
+            {".claude/tools/a.py": f"repeat of {PLANTED_SESSION[:8]} on 2026-11-25", ".claude/tools/b.py": "clean reason"})
+    assert PLANTED_SESSION[:8] not in body, body
+    assert ".claude/tools/b.py: clean reason" in body, body
+    assert [(e["part"], e["row"], e["hit_kinds"]) for e in journal["message_withheld"]] == [
+        ("why", ".claude/tools/a.py", ["session_id"])], journal["message_withheld"]
+
+
+def test_a_deleted_row_named_by_a_session_id_is_withheld_and_counted() -> None:
+    publish = _load_publish()
+    named = f".claude/tests/fixtures/session_lineage/{PLANTED_SESSION}.jsonl"
+    with _fixture() as path:
+        body, journal = _message_for(publish, path, [named, ".claude/tools/b.py"], {named: "D"}, {})
+    assert PLANTED_SESSION not in body and PLANTED_SESSION[:8] not in body, body
+    assert "- .claude/tools/b.py (M)" in body, body
+    assert [(e["part"], e["row"]) for e in journal["message_withheld"]] == [("row", named)], journal["message_withheld"]
+    assert any(line.startswith("- 1 ") for line in body.splitlines()), body
+
+
+def test_a_row_path_the_public_tree_holds_is_no_owner_words_hit() -> None:
+    publish = _load_publish()
+    rows = [PLANTED_PATH, ".claude/tools/b.py"]
+    with _fixture() as path:
+        body, journal = _message_for(publish, path, rows, {}, {}, shared_files={PLANTED_PATH: b"echo ok\n"})
+    assert f"- {PLANTED_PATH} (M)" in body, body
+    assert journal["message_withheld"] == [], journal["message_withheld"]
+    with _fixture() as path:  # the same row with the path absent from the shared tree is the owner's text
+        body, journal = _message_for(publish, path, rows, {}, {})
+    assert PLANTED_PATH not in body, body
+    assert [(e["part"], e["hit_kinds"]) for e in journal["message_withheld"]] == [("row", ["owner_words"])]
+
+
+def test_an_owner_prompt_run_in_a_why_line_stays_withheld_when_the_tree_holds_paths() -> None:
+    publish = _load_publish()
+    with _fixture() as path:
+        body, journal = _message_for(
+            publish, path, [PLANTED_PATH, ".claude/tools/b.py"], {},
+            {".claude/tools/b.py": PLANTED_PROSE}, shared_files={PLANTED_PATH: b"echo ok\n"})
+    assert PLANTED_PROSE not in body, body
+    assert f"- {PLANTED_PATH} (M)" in body, body
+    assert [(e["part"], e["row"], e["hit_kinds"]) for e in journal["message_withheld"]] == [
+        ("why", ".claude/tools/b.py", ["owner_words"])], journal["message_withheld"]
+
+
+def test_the_pr_body_withholds_what_the_leak_gate_refuses_and_returns_what_it_dropped() -> None:
+    publish = _load_publish()
+    named = f".claude/tests/fixtures/session_lineage/{PLANTED_SESSION}.jsonl"
+    rows = [named, ".claude/tools/b.py"]
+    with _fixture() as path:
+        with _planted_login(publish, path):
+            profile, _root, _cache, _old = _publication_profile(publish, path)
+        body = path / "pr.md"
+        steps = [{"name": "scrub", "evidence": f"hit in {PLANTED_SESSION[:8]}"},
+                 {"name": "validate", "evidence": "ok"}]
+        carried = [f"- {named}: judged aaaaaaaa, carried to bbbbbbbb"]
+        dropped = publish._write_pr_body(body, "id1", {"kind": "commit", "repo": "r", "commit": "x"}, rows, steps,
+                                         carried, {named: {"op": "D"}, ".claude/tools/b.py": {"op": "M"}}, "label",
+                                         [{"part": "row", "row": named, "hit_kinds": ["session_id"]}], profile=profile)
+        text = body.read_text(encoding="utf-8")
+    assert PLANTED_SESSION not in text and PLANTED_SESSION[:8] not in text, text
+    assert "- .claude/tools/b.py (M)" in text and "- validate: ok" in text, text
+    assert sorted(e["part"] for e in dropped) == ["carried", "name", "row", "step"], dropped
 
 
 def test_publish_message_withholds_identity_lines_and_names_the_consumer_label() -> None:
@@ -2722,7 +2871,7 @@ def test_publish_message_withholds_identity_lines_and_names_the_consumer_label()
         title, body = publish._publish_message(root, journal, profile, label)
         pr_body = root / "pr.md"
         publish._write_pr_body(pr_body, journal["id"], journal["source"], journal["rows_published"],
-                               [], [], journal["row_meta"], label, journal["message_withheld"])
+                               [], [], journal["row_meta"], label, journal["message_withheld"], profile=profile)
         text = pr_body.read_text(encoding="utf-8")
     assert f"commit {label} @ {sha}" in body, body
     assert str(repo) not in body, body
@@ -2926,6 +3075,12 @@ def main() -> int:
         test_pr_body_lists_each_carried_row,
         test_publish_commit_message_names_rows_subject_and_ledger_reason,
         test_publish_identity_uses_transaction_pin_not_cache_head,
+        test_publish_profile_carries_the_leak_index_over_the_pinned_public_tree,
+        test_a_why_line_naming_a_session_id_is_withheld_and_journaled,
+        test_a_deleted_row_named_by_a_session_id_is_withheld_and_counted,
+        test_a_row_path_the_public_tree_holds_is_no_owner_words_hit,
+        test_an_owner_prompt_run_in_a_why_line_stays_withheld_when_the_tree_holds_paths,
+        test_the_pr_body_withholds_what_the_leak_gate_refuses_and_returns_what_it_dropped,
         test_publish_message_withholds_identity_lines_and_names_the_consumer_label,
         test_validate_leaves_the_battery_to_ci_unless_the_flag_asks,
         test_battery_mode_is_full_only_on_the_flag,
@@ -3003,6 +3158,7 @@ def main() -> int:
         test_publish_resume_refuses_malformed_adaptation_contract,
         test_published_forked_row_records_tracked_not_forked,
         test_published_local_row_records_tracked_not_local,
+        test_a_direct_run_plants_its_own_login_and_home,
         test_scrub_honors_the_hits_a_judge_accepted_on_each_row,
         test_upstream_deletion_keeps_the_row_of_a_file_the_consumer_still_holds,
         test_update_lock_keeps_a_verdict_judged_while_the_publish_ran,

@@ -23,8 +23,9 @@ const check = (label, ok, detail) => {
 const ROW = { add: [], remove: [], overrideMode: 'shape-default', enforcement: 'inherited', effectiveMcp: 'unknown/inherited',
   mcpServers: ['semantic-search', 'ai-worker'] }
 const KINDS = {
-  scout: { ...ROW, kind: 'scout', builtins: ['Read', 'Glob', 'Grep'], agentType: 'lane-survey', tier: 'fanout', guard: 'survey' },
-  reviewer: { ...ROW, kind: 'reviewer', builtins: ['Read', 'Glob', 'Grep'], agentType: 'lane-review', tier: 'executor', guard: 'review' },
+  scout: { ...ROW, kind: 'scout', builtins: ['Read', 'Glob', 'Grep', 'Bash'], agentType: 'lane-survey', tier: 'fanout', guard: 'survey' },
+  reviewer: { ...ROW, kind: 'reviewer', builtins: ['Read', 'Glob', 'Grep', 'Bash'], agentType: 'lane-review', tier: 'executor', guard: 'review' },
+  'bench-review': { ...ROW, kind: 'bench-review', builtins: ['Read', 'Glob', 'Grep'], agentType: 'lane-bench', tier: 'fanout', guard: 'review' },
   author: { ...ROW, kind: 'author', builtins: ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash'], agentType: 'lane-author', tier: 'executor', guard: 'author' },
 }
 const profilesOf = (args) => {
@@ -95,12 +96,17 @@ const argsFor = (script, spillDir, jobs) => script === 'dispatch.js'
 
   // One shared source for the single-flight guard text.
   const src = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'guards', 'single_flight.json'), 'utf8'))
-  const render = (writes) => [src.header, src.rule + (writes ? src.writer : src.readOnly) + src.stop].join('\n')
+  const render = (variant) => [src.header, src.rule + src[variant] + src.stop].join('\n')
   const two = await run('dispatch.js', { jobs: [job('author'), job('survey', 'scout')] })
   check('dispatch.js two-job run renders the writer variant from the shared source',
-    !two.result.crash && two.prompts[0] && two.prompts[0].includes('\n' + render(true) + '\n'), two.prompts[0])
+    !two.result.crash && two.prompts[0] && two.prompts[0].includes('\n' + render('writer') + '\n'), two.prompts[0])
   check('dispatch.js two-job run renders the read-only variant, which a shell-holding survey child reads, from the shared source',
-    !two.result.crash && two.prompts[1] && two.prompts[1].includes('\n' + render(false) + '\n'), two.prompts[1])
+    !two.result.crash && two.prompts[1] && two.prompts[1].includes('\n' + render('readOnly') + '\n'), two.prompts[1])
+  // A kind with no Bash cannot run the proof the other variants tell a job to run through machine_slots.py.
+  const shell = await run('dispatch.js', { jobs: [job('author'), job('bench', 'bench-review')] })
+  check('dispatch.js two-job run renders the no-shell variant, which tells no proof to run, for a kind without Bash',
+    !shell.result.crash && shell.prompts[1] && shell.prompts[1].includes('\n' + render('noShell') + '\n')
+      && !shell.prompts[1].includes('machine_slots.py'), shell.prompts[1])
   const one = await run('dispatch.js', { jobs: [job('solo')] })
   check('dispatch.js single job carries no guard', !one.result.crash && one.prompts[0] && !one.prompts[0].includes(src.header), one.prompts[0])
 

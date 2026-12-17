@@ -7,7 +7,7 @@ reach:
 ---
 ## Layers
 
-Every rule sits in the layer of the agents that face its decision (H6). A line belongs to the narrowest layer whose readers all face its decision before a narrower trigger could deliver it.
+Every rule sits in the layer of the agents that face its decision (H6).
 
 | Layer | Who reads it | Home | Admits |
 |---|---|---|---|

@@ -474,7 +474,7 @@ def git_invocations(command, cwd):
     subcommand_end is just after its token; body_path lists enclosing word spans/quotes, outer first.
     Both are None for unsafe source forms; rewrite metadata does not participate in equality.
 
-    Inside a memo block (`memoized`) the call has one reading (plan §4.10): every consumer of the same command text,
+    Inside a memo block (`memoized`) the call has one reading: every consumer of the same command text,
     shell kind and cwd gets its own list of the same invocations, which no consumer mutates. A rewritten command,
     another cwd, `fresh()` or `invalidate()` gets a new reading."""
     cwd = cwd or '.'

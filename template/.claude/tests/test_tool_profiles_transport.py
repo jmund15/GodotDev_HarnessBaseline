@@ -166,6 +166,26 @@ check("no kind allowlists a tool its own row denies", [],
        if "ai-worker" in row["mcpServers"] and "write_doc" in (row.get("mcpTools") or {}).get("ai-worker", [])
        and "write_doc" in (row.get("denyTools") or [])])
 
+# --- a malformed mcpTools entry is refused with the validator's own message, never a TypeError from set()
+def refusal_for(bad_tools):
+    import copy
+    broken = copy.deepcopy(table)
+    kind, row = next((k, r) for k, r in broken["kinds"].items() if r.get("mcpTools"))
+    server = next(iter(row["mcpTools"]))
+    row["mcpTools"][server] = bad_tools
+    try:
+        tp._validate_transport_mcp(broken)
+    except ValueError as exc:
+        return "ValueError" if "must be a non-empty list of tools of that server" in str(exc) else "other: %s" % exc
+    except Exception as exc:  # noqa: BLE001
+        return type(exc).__name__
+    return "accepted"
+
+
+for label, bad in (("an int", 5), ("null", None), ("an empty list", []), ("a list with an unknown tool", ["no_such_tool"]),
+                   ("a list holding a list", [["x"]])):
+    check("mcpTools naming %s is refused by the validator" % label, "ValueError", refusal_for(bad))
+
 # --- the catalog is a hand-kept copy of a server's tool list: a tool the server adds and the catalog lacks is never
 # withheld on a proxied route. The captured init events (live sidecar runs) list the server's real tools; a kind's
 # denial removes some from one row, so the union over the rows is the server's set.

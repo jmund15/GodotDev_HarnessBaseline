@@ -504,14 +504,14 @@ def _run(root):
     cases.append(("a subagent transcript, whose every row is a sidechain, still reads its own model",
                   om.transcript_identity(identity_b) == ("claude-haiku-5-5", "medium")))
 
-    # Real-session fixtures trimmed from session b9a508a5-bcd1-46de-a460-e64e9c86d48e:
+    # Real-session fixtures trimmed from session 00000000-0000-4000-8000-000000000043:
     # 1. `for n in hooks-fix runner-fix; do D=.../$n; ... sidecar_fanout.py $D/jobs.json --detach ...; done`
     #    where a script wrote jobs.json and each out dir holds its fanout-*.inventory.json and record.
     # 2. Two native-only probe launches (`jobs_old.json`, `jobs_old2.json`) sharing probe/fanout/native.args.json.
     # 3. A sidecar launched via an opaque wrapper script (`bash close_call_run.sh`) registered by dispatch_table
     #    and already pruned from dispatch_table_pending after completion.
-    real_root = os.path.join(root, "b9a508a5_case")
-    real_sid = "b9a508a5-bcd1-46de-a460-e64e9c86d48e"
+    real_root = os.path.join(root, "00000000_case")
+    real_sid = "00000000-0000-4000-8000-000000000043"
     real_session = os.path.join(real_root, real_sid)
     os.makedirs(real_session)
     real_state_dir = os.path.join(real_root, "routing_state")
@@ -524,7 +524,7 @@ def _run(root):
     dump(hooks_rec, {
         "launchId": "1b47bc30-4266-4eed-bf5f-bf33ad72ab7c",
         "parentSessionId": real_sid,
-        "sessionId": "859301d1-2701-47cb-b65c-58662a40d412",
+        "sessionId": "00000000-0000-4000-8000-000000000046",
         "label": "hooks-fix",
         "transport": "codex",
         "costModel": "plan-quota",
@@ -563,7 +563,7 @@ def _run(root):
     dump(runner_rec, {
         "launchId": "51cd8ce8-6820-46d2-9960-1961aed6c525",
         "parentSessionId": real_sid,
-        "sessionId": "931e3aba-ed00-4deb-b7a9-c82663a6f12c",
+        "sessionId": "00000000-0000-4000-8000-000000000045",
         "label": "runner-fix",
         "transport": "codex",
         "costModel": "plan-quota",
@@ -599,7 +599,7 @@ def _run(root):
             "effort": "medium",
         }],
     })
-    probe_dir = os.path.join(real_root, ".claude", "scratch", "codify_b9a508a5_1", "probe")
+    probe_dir = os.path.join(real_root, ".claude", "scratch", "codify_00000000_1", "probe")
     dump(os.path.join(probe_dir, "jobs_old.json"), [
         {"label": "probe-old-1", "kind": "reviewer", "tier": "orchestrator", "rows": {"opus": "medium"}, "probe": True}
     ])
@@ -608,7 +608,7 @@ def _run(root):
     ])
     dump(os.path.join(probe_dir, "fanout", "native.args.json"), {
         "jobs": [{"label": "probe-old-2", "model": "opus", "effort": "medium", "kind": "reviewer"}],
-        "spillDir": ".claude/scratch/codify_b9a508a5_1/probe/fanout",
+        "spillDir": ".claude/scratch/codify_00000000_1/probe/fanout",
     })
     mixed_dir = os.path.join(real_root, ".claude", "scratch", "mixed_probe")
     dump(os.path.join(mixed_dir, "jobs.json"), [{"label": "m-native"}, {"label": "m-sidecar"}])
@@ -714,13 +714,13 @@ def _run(root):
             "2026-11-25T02:08:29.226Z",
         ),
         tool_use(
-            "P=.claude/scratch/codify_b9a508a5_1/probe && "
+            "P=.claude/scratch/codify_00000000_1/probe && "
             "python3 .claude/tools/sidecar_fanout.py $P/jobs_old.json --detach 2>&1 | grep -E '^NATIVE'",
             real_root,
             "2026-11-25T02:27:04.203Z",
         ),
         tool_use(
-            "P=.claude/scratch/codify_b9a508a5_1/probe && "
+            "P=.claude/scratch/codify_00000000_1/probe && "
             "python3 .claude/tools/sidecar_fanout.py $P/jobs_old2.json --detach 2>&1 | grep -E '^NATIVE'",
             real_root,
             "2026-11-25T02:28:27.054Z",

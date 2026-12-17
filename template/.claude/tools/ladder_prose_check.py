@@ -46,14 +46,6 @@ BANNED = [
      "a measured ratio against another row; say cheap or costly for the work"),
     ("price", r"\$\s?\d|per million tokens",
      "registry `price` owns prices; the `cost` column carries the pick-relevant half"),
-    ("source narration", r"\bvendor|\b(?:public|independent) boards?\b|\bunconfirmed\b|\bpreliminary\b|\bpredates?\b",
-     "the `evidence` column tags the source; the cell states the tendency"),
-    ("run narration", r"\bbatter(?:y|ies)\b|\bunproven until\b",
-     "a narrated run is one run's outcome with the figure taken out; state the tendency and its scope "
-     "('light derived reads can go to it; heavier derived work is unmeasured')"),
-    ("plan routing", r"\bquota\b|\bbuckets?\b|\bruns? low\b|\bhas room\b|\bevery band\b|\bwhen [\w-]+ is out\b",
-     "the `billing` column names each plan and the fan-out picks the one that pays (Selection line rule 2); "
-     "state what the row is good or weak at"),
 ]
 
 # Effort levels belong to the `effort` column alone; a `±` cell that names one is a second home that drifts
@@ -64,13 +56,7 @@ PM_BANNED = [
      "the `effort` column owns every effort level; compare with another row by family and scope, not by its effort"),
 ]
 
-# A result at one effort shows that effort is enough, not that the others fail.
-EFFORT_BANNED = [
-    ("absolute", r"\b(?:only|always|never)\b",
-     "a starting effort and the signal that moves it; a result at one effort is not a law about the others"),
-]
-
-COLUMN_RULES = {"±": PM_BANNED, "effort": EFFORT_BANNED}
+COLUMN_RULES = {"±": PM_BANNED, "effort": []}
 
 TOP_LEVEL_BANNED = [
     ("authoring heading", r"Authoring an entry"),

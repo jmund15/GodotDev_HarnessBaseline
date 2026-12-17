@@ -127,6 +127,8 @@ def test_the_load_is_per_session_and_per_context(state):
     RECORD.replace("python3 ", "python "),
     "python3 -u " + RECORD.split("python3 ", 1)[1],
     "echo ready; " + RECORD,
+    "env " + RECORD,  # a wrapper word runs it too
+    "bash -c '" + RECORD + "'",  # and so does a shell body
 ])
 def test_the_record_run_is_found_in_any_invocation_shape(state, command):
     assert verdict(command, state)[0] == "deny"
@@ -143,6 +145,7 @@ def test_the_record_run_is_found_in_any_invocation_shape(state, command):
     RECORD + " --file /tmp/scratch_ledger.jsonl",  # a scratch ledger no Step 0 history reads
     "python3 .claude/tools/autolearn_outcomes.py record --help",  # usage: argparse prints and exits, writing no row
     "python3 .claude/tools/autolearn_outcomes.py record -h",
+    RECORD + " --file=/tmp/scratch_ledger.jsonl",  # argparse also takes the attached `--file=PATH` form
     "python3 .claude/tools/other.py record",
     "python3 .claude/tools/autolearn_outcomes.py record --help",
     "python3 .claude/tools/autolearn_outcomes.py record -h",

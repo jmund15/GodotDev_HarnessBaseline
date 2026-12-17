@@ -39,7 +39,7 @@ Blocks, each judged on the resolved target and never on the command's wording:
   paths; a push to a `land_prefix` branch passes, and a push source the guard cannot resolve is denied.
 - Peer losses at commit: a private index over a moved stage base (`stage_record_loss`), an index whose blobs
   revert a peer's newer commit (`stale_loss`), an amend of a HEAD this session did not make (`amend_loss`), an
-  index the floor cannot read (#16), a publish whose repository cannot be proved (`UNPROVED_TARGET`), and a
+  index the floor cannot read, a publish whose repository cannot be proved (`UNPROVED_TARGET`), and a
   commit a git write precedes in the same command and repository where git's commit-msg hook cannot re-check it
   with every check the chain ran (`SAME_COMMAND_WRITE`, `_unhooked_publish`). That is the floor's one same-call
   rule: a push and a non-git program are outside it.
@@ -72,7 +72,7 @@ from _shell_lex import (OPAQUE_WRAPPERS, POWERSHELLS, SHELLS, PowerShellText, ba
                         walk, _ENV_ASSIGNMENT, _RESERVED, _WRAPPERS)
 from _delete_rule import (ANY_SESSION_ID, _NOT_A_WORKTREE, _UNSAFE_PATH_CHARS, Unheld, commits_landed,  # noqa: E402
                           empty_leftover, holds_only_ignored_output, holds_only_listed_output, is_regenerable_clone, remove_step, unsaved_repositories,
-                          is_plant_exhaust, is_proof_plant, is_retired_worktree, names_ignored_output,
+                          is_retired_worktree, names_ignored_output,
                           project_data, project_patterns, regenerable_segments, worktree_unstored)
 from _own_worktree import session_created_worktree  # noqa: E402
 import _git_commit  # noqa: E402
@@ -624,7 +624,7 @@ def _is_regenerable_or_scratch(path: str) -> bool:
     import tempfile
     project = _norm(_project_root())
     if _strictly_under(path, _norm(tempfile.gettempdir())) and not _strictly_under(path, project):
-        # D-TT (owner, 2026-11-23): a temp tree goes with any repository in it, never the protected checkout or a
+        # A temp tree goes with any repository in it, never the protected checkout or a
         # worktree registered to it, whole or in part; a path inside either keeps its rules wherever it sits.
         return not any(wt == path or _strictly_under(wt, path) or _strictly_under(path, wt)
                        for wt in [project] + _registered_worktrees())
@@ -640,12 +640,7 @@ def _is_regenerable_or_scratch(path: str) -> bool:
         root = _project_root()
         return is_regenerable_clone(path, root, root)
     if lowered[:2] == [".claude", "tmp"]:
-        if len(parts) < 3 or not is_proof_plant(parts[2]):
-            return False
-        plant = path
-        for _ in range(len(parts) - 3):
-            plant = os.path.dirname(plant)
-        return is_plant_exhaust(Path(plant))
+        return False  # the owner's loose files live there beside any job's, so no folder under it is known exhaust
     return regenerable_segments(parts)
 
 
@@ -1063,8 +1058,7 @@ UNPROVED_TARGET = {
 # it in the same call and repository. Every commit check reads the index and HEAD before the command runs, so a git
 # write earlier in the same command lands after they judged the commit; the hook re-checks only a plain `git commit`
 # in a repository that runs this harness's commit-time entry (`_unhooked_publish`). A non-git program is not the
-# rule's: the floor stops an agent's honest mistake, and an honest tool does not rewrite `.git` behind its own commit
-# (`work/overhaul/s9-d1-floor-design.md` §1).
+# rule's: the floor stops an agent's honest mistake, and an honest tool does not rewrite `.git` behind its own commit.
 SAME_COMMAND_WRITE = ("BLOCKED commit (CLAUDE.core.md §Shell Discipline: a git write before a commit the hook does not "
                       "re-check runs in its own Bash call) — %s runs earlier in this command, and every commit "
                       "guard reads the index and HEAD before the command runs, so they would judge this commit "
@@ -1240,7 +1234,7 @@ def _lost_path(d, cwd, git_env):
                 return True, path
             continue
         # A cwd that is no directory (a `cd` that will fail, an unresolved `-C "$VAR"`) holds no path, so its absent
-        # paths prove nothing (a second consumer's aaa816fc).
+        # paths prove nothing.
         if (d.action == "restore" and not path.startswith(":") and os.path.isdir(cwd)
                 and not os.path.lexists(os.path.join(cwd, path))):
             continue
@@ -2017,7 +2011,7 @@ def _skips_hooks(rest):
 
 def _unhooked_publish(args, cwd, git_env):
     """Why git's commit-msg hook cannot re-check what this publication commits with every check the chain ran, or
-    None when it can (D-IW: a git write may precede a commit only where the hook re-checks).
+    None when it can: a git write may precede a commit only where the hook re-checks.
     The hook re-runs them (`pre_bash_dispatch.commit_time`) only for a plain `git commit` it runs in a repository
     whose commit-time entry is this harness's own, by the configuration git reads (`git_env` included) when the hook
     runs."""
@@ -2305,7 +2299,7 @@ def harness_push_verdict(rest, cwd, inline_env=None, git_env=None, moved=False, 
     after the push, so no close is required; a push source the guard cannot resolve is still denied.
     `moved` names the git writes that run earlier in the same call and repository, or is empty: the close's facts
     are then the ones the hook read and not the ones git acts on, so the push is denied by the write, and the close
-    step is named only where no close is stored. That is the only same-call reading of a push (`work/overhaul/s9-d1-floor-design.md` D1-a). `planned` is the push's
+    step is named only where no close is stored. That is the only same-call reading of a push. `planned` is the push's
     one resolution (`_planned_push`), resolved here when the caller holds none.
     `approving_gates.py` still approves only a push of a stored green close's commit."""
     if bypass_declared(inline_env, SCOPE_BYPASS):
@@ -2377,7 +2371,7 @@ def _names_git(command, cwd=None):
 
 def _probe_repository(target):
     """True when the repository holding `target` sits strictly under the OS temp dir and is neither this project nor
-    a worktree registered to it: the throwaway class `_is_regenerable_or_scratch` already lets go (D-TT). No
+    a worktree registered to it: the throwaway class `_is_regenerable_or_scratch` already lets go. No
     repository found, or one outside the temp dir, reads False, so the floor judges it."""
     top = nearest_checkout(target)
     if top is None:
@@ -2483,7 +2477,7 @@ def git_verdict(command, cwd, transcript_path=None, session_id=None, mode=None, 
                              or publishes_index(args[0], args[1:])) and key not in born):
             git_env, problem = resolve_index(git_env, target)
             if problem:
-                message = "BLOCKED commit (memory gotcha_concurrent_session_hazards #16) — %s." % problem
+                message = "BLOCKED commit (CLAUDE.core.md §Shell Discipline) — %s." % problem
             elif args[0] == "commit":
                 message = commit_verdict(args[1:], target, git_env, session_id)
             if not message:

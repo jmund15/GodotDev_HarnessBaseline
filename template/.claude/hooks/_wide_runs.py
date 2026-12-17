@@ -11,7 +11,7 @@ that table and answers two questions:
 
 `classify` matches the INVOCATION, never the noun (`rules/harness_tooling.md`): a row's regex is
 anchored at a shell segment's executable word, so `grep`, `cat`, `git show` or a bare name in prose
-never match. Its reach is the godot guard's: shell segments, `bash -c`/`pwsh -Command` bodies, Python
+never match. Its reach: shell segments, `bash -c`/`pwsh -Command` bodies, Python
 `-c` and `.py` files (literal `subprocess`/`os` process-call arguments only), and launched scripts to
 depth 2. A launched script is scanned only when no row matched its invocation: a row that matched owns
 the verdict, so a runner script's own variable filter never reads as built at run time. Not seen: a
@@ -22,9 +22,10 @@ the guard refuses every command until the data is fixed. A fault in another `gat
 reader's to report (`adaptation.py get gate_cadence`), so it never refuses a command here. A placeholder in the invocation (`<spec>:<line>`,
 `<Class>`) satisfies a row's narrow form: a brief that prints the form for the reader to fill is not
 ordering the wide run, while a row declaring no narrow form stays wide whatever its placeholders say.
-A row's `declared` narrowing is evaluated: the
+A row's `declared` narrowing reads one filter grammar, `FullyQualifiedName~<term>` or a bare term (a runner
+with another filter syntax narrows by `requires`): the
 filter argument named by `arg` is narrow when every included filter term names a unit a `decl` regex
-finds in the files `glob` matches under the root, or matches an `admit` pattern (the Lint namespace). A
+finds in the files `glob` matches under the root, or matches an `admit` pattern. A
 term that is a namespace prefix, ends in a trailing dot, or whose text is built at run time is wide, as
 is a run with no filter argument.
 
@@ -47,10 +48,9 @@ if HERE not in sys.path:
 
 import adaptation  # noqa: E402
 import gate_cadence  # noqa: E402
-from sidecar_argv import executable_index, shell_segments_with_comments  # noqa: E402
 from _checkout_root import nearest_checkout  # noqa: E402
 from _shell_walk import resolve_cd  # noqa: E402
-from _shell_lex import python_commands  # noqa: E402
+from _shell_lex import OPAQUE_WRAPPERS, command_index, python_commands, walk  # noqa: E402
 from _prompt_provenance import in_delegate  # noqa: E402
 
 CHDIRS = {"cd", "pushd", "set-location", "sl"}
@@ -303,7 +303,7 @@ def _file_runs(path, cwd, root, rows, depth, reads=None):
     for line in _logical_lines(text):
         if line.lstrip().startswith(("#", "//", "REM ")):
             continue
-        found = list(_command_runs(line, cwd, root, rows, depth + 1, reads))
+        found = list(_command_runs(line, cwd, root, rows, depth + 1, reads, "pwsh" if full.lower().endswith(".ps1") else None))
         yield from found
         if found:
             continue
@@ -319,52 +319,47 @@ def _file_runs(path, cwd, root, rows, depth, reads=None):
                 yield hit
 
 
-def _command_runs(command, cwd, root, rows, depth=0, reads=None):
-    """Wide runs a shell command (or script text) starts."""
+def _command_runs(command, cwd, root, rows, depth=0, reads=None, kind=None):
+    """Wide runs a shell command (or script text) starts. The call is read once by the shared lexer (`_shell_lex.walk`):
+    the command's own segments and every body it runs (`bash -c`, `pwsh -Command`, `eval`, a substitution, a here-doc
+    fed to a shell), so no spelling of the same run escapes it. `kind` "pwsh" reads PowerShell text."""
     if depth > SCAN_DEPTH:
         return
-    for tokens, _comment in shell_segments_with_comments(command):
-        segment, index = executable_index(tokens)
-        if index >= len(segment):
-            continue
-        words = segment[index:]
-        if words[0] == "&" and len(words) > 1:
-            words = words[1:]
-        if not words:
-            continue
-        exe, args = _base(words[0]), words[1:]
-        if exe.lower() in CHDIRS and args:
-            cwd = resolve_cd(cwd or os.getcwd(), args[0].strip("'\""))
-            continue
-        hit = _match(rows, " ".join(words), args, root, written=" ".join(tokens), cwd=cwd)
-        if hit is NARROW:
-            # The row that matched the invocation owns its verdict; its script is not re-judged.
-            continue
-        if hit:
-            yield hit
-            continue
-        lowered = [arg.lower() for arg in args]
-        if exe in POWERSHELLS:
-            body_at = next((lowered.index(flag) + 1 for flag in ("-command", "-c") if flag in lowered), None)
-            if body_at is not None and body_at < len(args):
-                yield from _command_runs(" ".join(args[body_at:]), cwd, root, rows, depth + 1, reads)
-            elif "-file" in lowered and lowered.index("-file") + 1 < len(args):
-                yield from _file_runs(args[lowered.index("-file") + 1], cwd, root, rows, depth, reads)
-            continue
-        if exe in INTERPRETERS:
-            if "-c" in args and args.index("-c") + 1 < len(args):
-                body = args[args.index("-c") + 1]
-                if exe in ("python", "python3", "py"):
-                    yield from _python_runs(body, cwd, root, rows, depth, reads)
+    for _kind, text, segments, _walk_depth in walk(command, kind):
+        for segment in segments:
+            tokens = [word.value for word in segment.words]
+            words = tokens[command_index(tokens, tuple(OPAQUE_WRAPPERS)):]
+            if words and words[0] == "&" and len(words) > 1:
+                words = words[1:]
+            if not words:
+                continue
+            exe, args = _base(words[0]), words[1:]
+            if exe.lower() in CHDIRS and args:
+                cwd = resolve_cd(cwd or os.getcwd(), args[0].strip("'\""))
+                continue
+            hit = _match(rows, " ".join(words), args, root, written=text[segment.start:segment.end], cwd=cwd)
+            if hit is NARROW:
+                # The row that matched the invocation owns its verdict; its script is not re-judged.
+                continue
+            if hit:
+                yield hit
+                continue
+            lowered = [arg.lower() for arg in args]
+            if exe in POWERSHELLS:
+                if "-file" in lowered and lowered.index("-file") + 1 < len(args):
+                    yield from _file_runs(args[lowered.index("-file") + 1], cwd, root, rows, depth, reads)
+                continue
+            if exe in INTERPRETERS:
+                if "-c" in args and args.index("-c") + 1 < len(args):
+                    if exe in ("python", "python3", "py"):
+                        yield from _python_runs(args[args.index("-c") + 1], cwd, root, rows, depth, reads)
                 else:
-                    yield from _command_runs(body, cwd, root, rows, depth + 1, reads)
-            else:
-                script = next((arg for arg in args if not arg.startswith("-")), None)
-                if script:
-                    yield from _file_runs(script, cwd, root, rows, depth, reads)
-            continue
-        if exe.endswith((".sh", ".ps1", ".bash", ".cmd", ".bat")):
-            yield from _file_runs(words[0], cwd, root, rows, depth, reads)
+                    script = next((arg for arg in args if not arg.startswith("-")), None)
+                    if script:
+                        yield from _file_runs(script, cwd, root, rows, depth, reads)
+                continue
+            if exe.endswith((".sh", ".ps1", ".bash", ".cmd", ".bat")):
+                yield from _file_runs(words[0], cwd, root, rows, depth, reads)
 
 
 def classify(command, cwd="", root=None, reads=None):

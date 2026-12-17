@@ -294,9 +294,49 @@ def deny_route_proof(template):
     return 0 if ok else 1
 
 
+def editor_check_proof():
+    """`--editor-check` finds the checkout's assembly (`.godot/mono/temp/bin/Debug/<csproj name>.dll`, the root two
+    levels above the hook) and warns only when the editor started before that assembly was built."""
+    import contextlib
+    import importlib.util
+    import io
+    from unittest import mock
+
+    spec = importlib.util.spec_from_file_location("strip_guard_editor_check", HOOK)
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    failures = 0
+    for number, (label, csproj, editor_offset, expect) in enumerate((
+            ("editor older than the assembly warns, naming the assembly", "Game.csproj", -3600, "Game.dll"),
+            ("editor newer than the assembly stays silent", "Game.csproj", 3600, None),
+            ("a checkout with no .csproj stays silent", None, -3600, None))):
+        root = os.path.join(TMP, "editor_%d" % number)
+        hooks = os.path.join(root, ".claude", "hooks")
+        bindir = os.path.join(root, ".godot", "mono", "temp", "bin", "Debug")
+        os.makedirs(hooks)
+        os.makedirs(bindir)
+        dll = os.path.join(bindir, "Game.dll")
+        with open(dll, "wb"):
+            pass
+        if csproj:
+            with open(os.path.join(root, csproj), "w", encoding="utf-8"):
+                pass
+        built = os.stat(dll).st_mtime
+        filetime = int((built + editor_offset + 11644473600) * 10_000_000)
+        out = io.StringIO()
+        with mock.patch.object(guard, "__file__", os.path.join(hooks, "tres_script_strip_guard.py")), \
+                mock.patch.object(guard.subprocess, "run", return_value=mock.Mock(stdout=str(filetime) + "\n")), \
+                contextlib.redirect_stdout(out):
+            code = guard.editor_boot_check()
+        ok = code == 0 and ((expect in out.getvalue()) if expect else out.getvalue() == "")
+        print("%-4s editor-check: %s" % ("ok" if ok else "FAIL", label))
+        failures += 0 if ok else 1
+    return failures
+
+
 def main():
     template = build_template()
-    failures = run_cases(template) + mode_cases(template) + deny_route_proof(template)
+    failures = run_cases(template) + mode_cases(template) + deny_route_proof(template) + editor_check_proof()
     shutil.rmtree(TMP, ignore_errors=True)
     print("%s: %d failure(s)" % ("FAIL" if failures else "OK", failures))
     return 1 if failures else 0

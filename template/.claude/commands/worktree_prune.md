@@ -16,7 +16,7 @@ A stale worktree carries a **correctness** cost on top of disk: `.claude/worktre
 
 `git worktree list --porcelain`, then keep only entries whose path is under this repo's own `.claude/worktrees/`. Sibling checkouts share the same repo, so an unfiltered list returns other checkouts' worktrees — removing one of those destroys another session's working tree.
 
-Then list the directories under `.claude/worktrees/` that the porcelain output does not name. One whose `.git` file points at a missing admin directory is an **orphan**: git pruned its record, so `git -C <path>` cannot read it and no axis below applies. Bucket it `orphan`. Its removal is `rm -rf .claude/worktrees/<name>` alone. `CLAUDE.core.md` §Shell Discipline owns what the delete guard admits.
+Then list the directories under `.claude/worktrees/` that the porcelain output does not name. One whose `.git` file points at a missing admin directory is an **orphan**: git pruned its record, so `git -C <path>` cannot read it and no axis below applies. Bucket it `orphan`. Its removal is `rm -rf .claude/worktrees/<name>` alone. `orchestration` reference `worktrees.md` owns what the delete guard admits.
 
 ### 2. Classify each
 
@@ -44,11 +44,11 @@ A `*--twin` worktree is an agent twin, which a test runner builds in while an ed
 
 | Worktree | Branch | Age | Size | Bucket | Note |
 |---|---|---|---|---|---|
-| audio_system | audio-system | 3 weeks | 1.2G | merged | branch is in main |
-| blood-proto | prototype/blood-spray-splat | 2 days | 900M | wip:4 | 4 tracked edits |
+| example-merged | feature/example | 3 weeks | 1.2G | merged | branch is in main |
+| example-wip | prototype/example | 2 days | 900M | wip:4 | 4 tracked edits |
 
 ### Recommended for removal (confirm each)
-1. audio_system — merged into main, 3 weeks idle, 1.2G. `git worktree remove .claude/worktrees/audio_system`
+1. example-merged — merged into main, 3 weeks idle, 1.2G. `git worktree remove .claude/worktrees/example-merged`
 ```
 
 The Note column carries each Guard reason. Recommend only a worktree whose Guard verdict is `retired`, so the owner's pick never meets a deny. When the only reasons are untracked or ignored files that are not caches, move them under `.claude/scratch/` and re-run the check before asking. A tracked diff stays a block: save it there as a patch and name the patch in the Note, and every other reason goes in the Note for the owner to decide.
@@ -61,7 +61,7 @@ The report is done when the table prints. With no worktree under `.claude/worktr
 
 `git worktree remove` refuses any worktree carrying a submodule; `orchestration` reference `worktrees.md` owns the removal recipe for those and the delete guard's rules.
 
-Ask the owner one question naming each worktree to remove; `orchestration` reference `worktrees.md` owns the removal recipe and what the delete guard accepts. Armed `/overnight` is the exception: `commands/overnight.md` §Step 2 decides it. This command's own output is not the confirmation.
+Ask the owner one question naming each worktree to remove; `orchestration` reference `worktrees.md` owns what the delete guard accepts. Armed `/overnight` is the exception: `commands/overnight.md` §Step 2 decides it. This command's own output is not the confirmation.
 
 ## Don'ts
 

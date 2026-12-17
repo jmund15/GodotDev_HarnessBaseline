@@ -81,7 +81,7 @@ def test_unknown_project_preserves_authored_uid_and_advises(tmp_path):
 
 
 def test_crlf_edit_matches_live_client_normalization(tmp_path):
-    # Captured live Edit probe, session 10749e62-d94f-4520-a85f-12bcd127afe9.
+    # Captured live Edit probe, session 00000000-0000-4000-8000-000000000370.
     original = '[gd_resource load_steps=1 type="Resource" format=3]\n\n[resource]\nvalue = 1\n'
     target = project(tmp_path / 'project', 'uid://probe')
     target.write_bytes(original.replace('\n', '\r\n').encode())

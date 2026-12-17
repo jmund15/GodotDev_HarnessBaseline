@@ -60,7 +60,7 @@ def _kinds():
 def _retired_kind(kind):
     """The replacement a retired kind's name carries, else None (`tools/tool_profiles.py` `RETIRED_KINDS`)."""
     import tool_profiles
-    return tool_profiles.RETIRED_KINDS.get(kind)
+    return tool_profiles.RETIRED_KINDS.get(kind) if isinstance(kind, str) else None
 
 
 def _problems(spec, root):
@@ -79,7 +79,8 @@ def _problems(spec, root):
             problems.append(f"{who}: `label` must match [A-Za-z0-9._-]")
         elif label in seen:
             problems.append(f"{who}: duplicate label")
-        seen.add(label)
+        else:
+            seen.add(label)
         brief = job.get("brief") or job.get("promptFile")
         if not brief or not Path(brief).is_file():
             problems.append(f"{who}: brief {brief!r} is no file")

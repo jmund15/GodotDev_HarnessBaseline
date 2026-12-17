@@ -247,7 +247,7 @@ def main():
     cases.append(("an exact option wins over longer options it prefixes",
                   _call("parse_fanout_args", ["j.json", "--fold", "t.md", "--out-dir", "r"]) == ("j.json", "r")))
 
-    for flag in ('--root', '--ledger-head', '--ledger-blobs', '--ledger-premise-commits'):
+    for flag in ('--root', '--ledger-head', '--ledger-blobs', '--ledger-inputs'):
         for option in ([flag, 'fixture'], [flag + '=fixture']):
             cases.append((flag + ' keeps the jobs path with ' + repr(option),
                           _call('parse_fanout_args', option + ['jobs.json']) == ('jobs.json', None)))
@@ -319,7 +319,7 @@ def main():
     cases.append(("a literal assignment still resolves the record path",
                   bool(literal) and literal[0]["record"].replace("\\", "/").endswith("/tmp/x/x.record.json")))
 
-    # 2026-10-19, session 30b7e19d: `--ledger-head $(git rev-parse HEAD)` lost its value to the substitution
+    # 2026-10-19, session 00000000: `--ledger-head $(git rev-parse HEAD)` lost its value to the substitution
     # strip, so `--ledger-blobs` became that option's value, the fan-out read as no launch, and the session
     # watcher printed NONE until the launcher registered its own seat.
     substituted = ("S=r5; python3 .claude/tools/sidecar_fanout.py $S/jobs.json --out $S/out --review "
@@ -332,7 +332,7 @@ def main():
     cases.append(("a launcher inside a substitution body is still read",
                   [c[:2] for c in inner] == [("sidecar", "x_sidecar.sh")]))
 
-    # 2026-11-21, session bef84f25: a panel's `--review-close` call consolidates seats an earlier call launched,
+    # 2026-11-21, a live session: a panel's `--review-close` call consolidates seats an earlier call launched,
     # yet each seat registered as a launch of it, and the Stop hook reported all six "never started".
     import tempfile
     panel = tempfile.mkdtemp()

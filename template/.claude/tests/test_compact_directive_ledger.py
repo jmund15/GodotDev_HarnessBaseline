@@ -163,7 +163,7 @@ def run_hook(tmp, payload, env_extra=None):
 CHECKPOINTING = os.path.join(HERE, "..", "skills", "orchestration", "reference", "checkpointing.md")
 ANCHOR_HOOK = os.path.join(HERE, "..", "hooks", "compact_directive_anchor.py")
 # Bytes of the carry-forward instruction text before R5a, measured by running the hook on session
-# 30b7e19d. The echoed ledger does not grow net of the summary-fidelity rules R5a adds.
+# 00000000. The echoed ledger does not grow net of the summary-fidelity rules R5a adds.
 INSTRUCTION_BYTES_BEFORE = 3706
 
 
@@ -504,7 +504,7 @@ def main():
                            "content": "Workflow launched in background. Task ID: phantomid\nSummary: s"}])):
             jobs.feed(row)
         cases.append(("a result that only quotes 'Task ID:' registers no job", jobs.running() == []))
-        # A background Agent reports `agentId` with `isAsync` (keys cut from sessions 027997c5 and b48600e4); its
+        # A background Agent reports `agentId` with `isAsync` (keys cut from sessions 027997c5 and 00000000); its
         # completion notice names that id. A foreground Agent's result also carries an agentId.
         jobs = ledger_hook.BackgroundJobs()
         for tool_id, task, is_async in (("ta1", "a58efa0a543e695d1", True), ("ta2", "abc8cba10750e49c6", False)):

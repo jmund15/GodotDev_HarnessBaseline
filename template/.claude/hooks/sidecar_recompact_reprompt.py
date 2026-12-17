@@ -1,6 +1,6 @@
 """SessionStart(compact) — restore a sidecar child's effective brief after auto-compaction.
 
-Measured 2026-09-03 (`pr_ready` data-reach on Luna, session b7bdc978): after the compaction
+Measured on a data-reach job: after the compaction
 summary arrived, the child answered the SUMMARY as if it were the task ("the latest instruction
 requires text only"), wrote nothing, and ended its turn. The summary carries state; nothing
 re-supplied the intent. This hook does: shared launcher settings pass the native `-f` path

@@ -84,7 +84,7 @@ Done when: one `context.md` and one `mandate.md` exist, and their SHA is recorde
 
 ## Phase 2 — Dispatch both arms
 
-Both arms pin rows on purpose, so the call states `args.measurement` (what the comparison measures); the provider guard then skips tier fit. Each job takes the `arm` shape with the task's built-ins in `tools.base` (the `arm` row carries none of its own).
+Both arms pin rows on purpose, so the call states `args.measurement` (what the comparison measures); the provider guard then skips tier fit. Both jobs take the `scout` kind, which holds the read tools and the full disclosure a survey needs.
 
 ```
 Workflow({scriptPath: ".claude/workflows/dispatch.js", args: {

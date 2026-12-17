@@ -185,7 +185,7 @@ def _submodule_is_dirty(root: Path, sub_path: str) -> bool | None:
 
 def _advance_behind_pin(root: Path, sub_path: str, sha: str) -> bool:
     """Move a clean checkout that is a strict ancestor of the recorded pin onto the pin: it holds no
-    independent work (`rules/jmodot_submodule.md` 7). A branch fast-forwards; a detached HEAD detaches."""
+    independent work (the paired repo's rule file, `adaptation.json` `paired_repo_rules`). A branch fast-forwards; a detached HEAD detaches."""
     def git(cwd: Path, *args: str):
         return _git_run.run(["-C", str(cwd), *args], timeout=60)
     try:

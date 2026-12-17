@@ -1,7 +1,7 @@
 """A Workflow subagent gets the compaction rail; only a parent start clears parent state.
 
 For the SessionStart(compact) shapes, see logs/compaction_hooks.jsonl rows 746 and 753,
-matched to the parent and agent-ad1ad58c74f9002b7 transcripts of session b9a508a5.
+matched to the parent and agent-ad1ad58c74f9002b7 transcripts of one live session.
 The PreCompact trigger heuristic still handles older payloads without an agent ID: its judgment is
 marked on the session, and the start without an agent ID reads that mark (`SubagentPrecompactMarkTest`).
 """
@@ -19,7 +19,7 @@ from _hook_call import call
 
 HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 HOOK = HOOKS / "subagent_compaction_rail.py"
-SID = "953e9207-bb96-48a4-bd4e-e237148db367"
+SID = "00000000-0000-4000-8000-000000000378"
 
 
 def _call(tokens, sidechain=False):
@@ -244,6 +244,12 @@ class SubagentPrecompactMarkTest(unittest.TestCase):
         start = self.go(START, live_subagent=False)
         self.assertEqual(start.stdout, "", "the parent's start must not read a subagent's PreCompact")
         self.assertNotIn("model_ladder_ready", self.state())
+
+    def test_a_parent_precompact_whose_start_never_came_stops_gating_a_later_subagent_mark(self):
+        # The parent's mark is bounded like the subagent's: a lost SessionStart must not mute every later subagent.
+        self.write_state({"parent_precompact": time.time() - 3 * 3600})
+        self.go(PRE)
+        self.assertIn("subagent_precompact", self.state())
 
     def test_a_stale_mark_does_not_gate_the_parent_start(self):
         # A PreCompact hook that hung or failed leaves its mark; the measured window bounds it.

@@ -46,10 +46,10 @@ Definitions:
   those under `.claude/tests/`. A file takes the `areas` row (`adaptation.json`, read through `adaptation.get`) whose
   prefix is longest among those that start its path; a file no row matches is `unassigned`. `size.areas[name].change`
   is the delta against the newest row of `census_readings.jsonl` (`--readings`), or null with no such row.
-- redesign population (`mostFixed`): tracked runtime harness files with a counted fix since `FIX_SINCE`, or since
-  the file's last redesign (`--days` does not move it), including doctrine and the
-  configuration it reads; project files, records, tests and scratch are excluded. `runtime_harness_path` owns the
-  same scope for plan-review evidence. This does not change the historical code-only sampling or line totals.
+- redesign population (`mostFixed`): tracked mechanism files (`mechanism_path`: code, doctrine, workflows, git
+  hooks) with a counted fix since `FIX_SINCE`, or since the file's last redesign (`--days` does not move it); data
+  files (settings, locks, registries), project files, records, tests and scratch are excluded. `runtime_harness_path`
+  owns the broader scope for plan-review evidence. This does not change the historical code-only sampling or line totals.
 - reading: one row per census (`date`, `ref`, `head`, `windowDays`, `totals`, per-area `code` and `tests`).
   `--record <census.json>` appends it to the readings file, or prints `already recorded` when a row has the same
   head and date.
@@ -92,6 +92,8 @@ from _hook_state import stat_present  # noqa: E402
 
 STALE_DAYS = 32
 CODE_EXT = (".py", ".ps1", ".sh", ".js", ".mjs")
+CODE_EXT_PATTERN = "(?:%s)" % "|".join(re.escape(e) for e in CODE_EXT)
+CODE_FILE_RE = re.compile(CODE_EXT_PATTERN + "$")
 MECHANISM_EXT = (".md", ".cjs", ".yml")  # beside CODE_EXT: the files whose text or code decides something
 FIX_RE = re.compile(r"^fix(\(|:)")
 PROOF_RE = re.compile(r"(^|/)(test_[^/]+\.(py|sh|ps1)|[^/]+_test\.\w+)$")
@@ -386,12 +388,16 @@ def list_items(files, prefix, pattern):
     return [f for f in files if f.startswith(prefix + "/") and pattern.search(f)]
 
 
-def line_count(repo, path):
-    try:
-        with open(os.path.join(repo, path), encoding="utf-8", errors="replace") as fh:
-            return sum(1 for _ in fh)
-    except OSError:
-        return 0
+def ref_line_counts(repo, ref):
+    """{path: line count} of every text file under `.claude/` at `ref`, from one `git grep -c`: the working tree
+    never enters, so a dirty checkout or a worktree on another branch reads the same as the ref's `head`. A file
+    with no line (empty, or binary) is absent and counts 0."""
+    counts = {}
+    for line in git(repo, "grep", "-c", "-I", "-e", "", ref, "--", ".claude").splitlines():
+        path, sep, count = line.partition(":")[2].rpartition(":")
+        if sep and count.isdigit():
+            counts[path] = int(count)
+    return counts
 
 
 def area_rows(repo):
@@ -554,18 +560,19 @@ def most_fixed(repo, ref, prior, today):
              "sinceListing": hist[p].get("sinceListing") or {"fixes": 0, "cited": 0}} for p in top]
 
 
-def size_block(repo, files, rows, prior):
+def size_block(lines_at_ref, files, rows, prior):
     """Code and test lines per area and the `unassigned` row, over the `ref` tree's `CODE_EXT` files under `.claude/`
+    (`files`, each counted from `lines_at_ref`, `ref_line_counts`)
     (scratch excluded). `change` is each row's delta against `prior` (a reading row), or None when there is no prior
     row or it has no such row."""
     buckets = collections.OrderedDict((name, {"code": 0, "tests": 0}) for name, _ in rows)
     unassigned = {"code": 0, "tests": 0, "files": []}
     totals = {"code": 0, "tests": 0, "codeFiles": 0, "testsFiles": 0}
-    for path in list_items(files, ".claude", re.compile(r"\.(py|ps1|sh|js|mjs)$")):
+    for path in list_items(files, ".claude", CODE_FILE_RE):
         if path.startswith(".claude/scratch/"):
             continue
         kind = "tests" if path.startswith(".claude/tests/") else "code"
-        lines = line_count(repo, path)
+        lines = lines_at_ref.get(path, 0)
         totals[kind] += lines
         totals[kind + "Files"] += 1
         area = assign_area(path, rows)
@@ -627,6 +634,7 @@ def build(args):
     roots = args.checkout or trees
     main_root = trees[0] if trees else repo
     tree = tree_files(repo, args.ref)
+    lines_at_ref = ref_line_counts(repo, args.ref)
     transcript_dirs = args.transcripts or [os.path.expanduser(
         "~/.claude/projects/" + re.sub(r"[^A-Za-z0-9]", "-", main_root))]
 
@@ -694,8 +702,8 @@ def build(args):
 
     proofs_live = [f for f in list_items(tree, ".claude/tests", PROOF_RE) if f.count("/") == 2]
     proof_names = {os.path.basename(p): p for p in proofs_live}
-    tool_files = [f for f in list_items(tree, ".claude/tools", re.compile(r"\.(py|ps1|sh|js|mjs)$"))
-                  + list_items(tree, ".claude/scripts", re.compile(r"\.(py|ps1|sh|js|mjs)$"))
+    tool_files = [f for f in list_items(tree, ".claude/tools", CODE_FILE_RE)
+                  + list_items(tree, ".claude/scripts", CODE_FILE_RE)
                   if "/lib/" not in f and "/fixtures/" not in f and not os.path.basename(f).startswith("_")]
     hook_files = [f for f in list_items(tree, ".claude/hooks", re.compile(r"\.py$"))
                   if not os.path.basename(f).startswith("_")]
@@ -734,7 +742,7 @@ def build(args):
         name = os.path.basename(path)
         d = deny_by_hook.get(name, {"count": 0, "sessions": set(), "messages": collections.Counter()})
         fx = fixes_for(path)
-        hook_rows.append({"name": name, "path": path, "kind": "hook", "lines": line_count(repo, path),
+        hook_rows.append({"name": name, "path": path, "kind": "hook", "lines": lines_at_ref.get(path, 0),
                           "spawnMs": spawn.get(name), "denies": d["count"], "denySessions": len(d["sessions"]),
                           "denyMessages": [{"message": m, "count": c} for m, c in d["messages"].most_common(3)],
                           "fixCommits": len(fx), "fixes": fx})
@@ -749,7 +757,7 @@ def build(args):
         fx = fixes_for(path)
         tool_rows.append({"name": name, "path": path, "kind": "script" if "/scripts/" in path else "tool",
                           "calls": calls[name], "sessions": len(call_sessions[name]), "docRefs": len(refs),
-                          "lines": line_count(repo, path), "proofs": len(own_proofs),
+                          "lines": lines_at_ref.get(path, 0), "proofs": len(own_proofs),
                           "proofSeconds": round(sum(proof_seconds[p] for p in own_proofs)),
                           "fixCommits": len(fx), "fixes": fx})
 
@@ -772,7 +780,7 @@ def build(args):
     head = git(repo, "rev-parse", args.ref).strip()
     readings_path = args.readings or os.path.join(repo, ".claude", "census_readings.jsonl")
     prior = (load_readings(readings_path) or [None])[-1]
-    size = size_block(repo, tree, area_rows(repo), prior)
+    size = size_block(lines_at_ref, tree, area_rows(repo), prior)
     reading = reading_row(now, args, head, size)
     reading["mostFixed"] = most_fixed(repo, args.ref, prior, now.strftime("%Y-%m-%d"))
 
@@ -825,7 +833,7 @@ def totals_block(repo, args, now, fixes, proof_rows, hook_rows, tool_rows, ledge
             cur_files.append(line.strip())
     if cur_files:
         blocks.append((cur_subj, cur_files))
-    mech = re.compile(r"^\.claude/(hooks|tools|scripts)/[^/]+\.(py|ps1|sh|js|mjs)$")
+    mech = re.compile(r"^\.claude/(hooks|tools|scripts)/[^/]+" + CODE_EXT_PATTERN + "$")
     by_kind = collections.Counter()
     for subj, files in blocks:
         for f in files:

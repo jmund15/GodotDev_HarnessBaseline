@@ -242,7 +242,7 @@ const concurrencyGuard = (j) => jobs.length > 1 ? [
   '',
   '=== ORCHESTRATION GUARD (you are one of several agents running CONCURRENTLY) ===',
   'Do NOT run a single-flight tool: one that allows only one process per machine or per checkout, such as a game engine or a language server. Your delegate rails name this project\'s others; a build, typecheck or test command they do not name is not single-flight, so run your brief\'s own checks with it. Python and Node proofs under .claude/tests/ are not single-flight'
-    + (!canWrite(j) ? '; you write no file, by a tool or through the shell; run a proof you cite through `python3 .claude/tools/machine_slots.py run -- <proof command>`.' : '; run the edited unit\'s proof file through `python3 .claude/tools/machine_slots.py run -- <proof command>` before you return (rules/harness_tooling.md).')
+    + (!hasTool(j, 'Bash') ? '; you have no shell, so cite a proof you rely on by its path and run none.' : !canWrite(j) ? '; you write no file, by a tool or through the shell; run a proof you cite through `python3 .claude/tools/machine_slots.py run -- <proof command>`.' : '; run the edited unit\'s proof file through `python3 .claude/tools/machine_slots.py run -- <proof command>` before you return (rules/harness_tooling.md).')
     + ' If your task file mandates a single-flight run, STOP and report that it needs a serialized dispatch.',
 ].join('\n') : ''
 
@@ -565,10 +565,10 @@ const closeCheck = async (mode, { items, keyOf, out, root = A.root, spillDir, ex
     if (expectTotal !== undefined) command += ' --expect-total ' + expectTotal
     if (expectSources !== undefined) command += ' --expect-sources ' + expectSources
     if (ledger) {
-      for (const [field, flag] of Object.entries({stage: 'stage', subject: 'subject', roster: 'roster', scopeJson: 'scope-json', task: 'task', premiseCommits: 'premise-commits', head: 'head', blobs: 'blobs'})) {
+      for (const [field, flag] of Object.entries({stage: 'stage', subject: 'subject', roster: 'roster', task: 'task', inputs: 'inputs', head: 'head', blobs: 'blobs'})) {
         if (ledger[field]) command += ' --' + flag + ' ' + quoteArg(ledger[field])
       }
-      if (ledger.noNewDecision) command += ' --no-new-decision'
+      if (Array.isArray(ledger.files) && ledger.files.length) command += ' --files ' + ledger.files.map(quoteArg).join(' ')
     }
     const seatsFile = out.replace(/\.json$/, '.seats.json')
     const launched = Object.fromEntries(seats.map(seat => [seat.label, {

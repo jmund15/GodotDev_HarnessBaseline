@@ -49,10 +49,6 @@ class DoctrineFixture(fixtures.LedgerFixture):
                                                                  if (self.repo / p).is_file()}),
                       tier=SEAT_TIER, effort="high", seat="sa-harness-quality")
         fields.update(over)
-        if "premise_commits" not in fields:
-            fields["premise_commits"] = subprocess.check_output(
-                ["git", "-C", str(self.repo), "rev-list", "--reverse", self.base_sha + ".." + self.head()],
-                text=True).splitlines()
         # Independent hash of the fixture's complete section, not the production rule_hash function.
         text = "### sa-harness-quality\n\n" + RULE.rstrip("\n")
         row = ledger_row("harness-quality", "sha256:" + hashlib.sha256(text.encode()).hexdigest(), **fields)
@@ -120,11 +116,11 @@ class TriggerInputsTests(DoctrineFixture):
         subprocess.run(git + ["config", "branch.%s.remote" % branch, "."], check=True)
         subprocess.run(git + ["config", "branch.%s.merge" % branch, "refs/heads/up"], check=True)
         data, _ = self.freeze("--widen")
-        self.assertEqual(json.loads(self.read_input(data["premiseCommits"])), [pushed])
+        self.assertEqual([c["sha"] for c in data["commits"]], [pushed])
 
     def test_a_subject_with_no_change_anywhere_refuses_to_freeze(self):
         # Every named file is unchanged between the session base, HEAD and the working tree: a seat over
-        # this freeze would read empty diffs and its coverage could never hold (run r8 of session 42d95cf4).
+        # this freeze would read empty diffs and its coverage could never hold (run r8 of a live session).
         self._write(DOCTRINE, "A\n")
         self.base_sha = self._commit("landed doctrine")
         self.r.set_upstream(self.base_sha)
@@ -183,7 +179,7 @@ class TriggerInputsTests(DoctrineFixture):
                           "--roster", str(roster), "--out", str(out), "--widen")
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(out.read_text())
-        self.assertEqual(json.loads(self.read_input(data["premiseCommits"])), [unpushed])
+        self.assertEqual([c["sha"] for c in data["commits"]], [unpushed])
 
     def test_named_files_freeze_only_the_doctrine_commits_that_touch_them(self):
         # A batch of an audit names its files; a doctrine commit touching none of them belongs to the batch that
@@ -194,7 +190,7 @@ class TriggerInputsTests(DoctrineFixture):
         self._write(other, "B\n")
         theirs = self._commit("touches another batch's file")
         data, _ = self.freeze("--files", DOCTRINE)
-        self.assertEqual(json.loads(self.read_input(data["premiseCommits"])), [mine])
+        self.assertEqual([c["sha"] for c in data["commits"]], [mine])
         self.assertNotIn(theirs, self.read_input(data["doctrineCommits"]))
 
     def test_prior_session_and_both_changes_materialize_messages(self):
@@ -204,7 +200,7 @@ class TriggerInputsTests(DoctrineFixture):
         second = self._commit("current session")
         data, _ = self.freeze("--widen")
         self.assertEqual(data["files"], [DOCTRINE])
-        self.assertEqual(json.loads(self.read_input(data["premiseCommits"])), [first, second])
+        self.assertEqual([c["sha"] for c in data["commits"]], [first, second])
         prompt = self.read_input(data["doctrineCommits"])
         for text in (first, second, "prior session", "```premises", '"claim":"all items"'):
             self.assertIn(text, prompt)
@@ -214,7 +210,7 @@ class TriggerInputsTests(DoctrineFixture):
     def test_text_covered_doctrine_commits_do_not_seat_audit(self):
         self._write(DOCTRINE, "A\n")
         first = self._commit("A")
-        self.audit(premise_commits=[first])
+        self.audit()
         self._write(DOCTRINE, "B\n")
         second = self._commit("B")
         self._write(DOCTRINE, "A\n")
@@ -243,7 +239,7 @@ class TriggerInputsTests(DoctrineFixture):
         renamed = self._commit("rename out")
         data, _ = self.freeze("--widen")
         self.assertIn(DOCTRINE, data["files"])
-        self.assertEqual(json.loads(self.read_input(data["premiseCommits"])), [renamed])
+        self.assertEqual([c["sha"] for c in data["commits"]], [renamed])
         self.assertIn("deleted file mode", "\n".join(self.read_input(p) for p in data["mustRead"]))
 
     def test_transient_path_keeps_both_commits_and_deletion_diff(self):
@@ -251,7 +247,7 @@ class TriggerInputsTests(DoctrineFixture):
         created = self._commit("create")
         deleted = self.delete_doctrine()
         data, _ = self.freeze("--widen")
-        self.assertEqual(json.loads(self.read_input(data["premiseCommits"])), [created, deleted])
+        self.assertEqual([c["sha"] for c in data["commits"]], [created, deleted])
         self.assertIn(DOCTRINE, data["files"])
         self.assertIn("-temporary", "\n".join(self.read_input(p) for p in data["mustRead"]))
 
@@ -267,10 +263,9 @@ class TriggerInputsTests(DoctrineFixture):
             "--inline", "audit", "--mandate", "harness-quality", "--outcome", "clean",
             "--files", *data["files"], "--head", data["head"],
             "--blobs", str(self.repo / data["blobs"]),
-            "--premise-commits", str(self.repo / data["premiseCommits"]))
+            "--inputs", str(self.repo / data["inputs"]))
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         row = json.loads(self.ledger.read_text().splitlines()[-1])
-        self.assertEqual(row["premise_commits"], [frozen])
         self.assertEqual(row["files"][DOCTRINE], "deleted:" + frozen)
         self.assertNotEqual(later, frozen)
 
@@ -303,7 +298,7 @@ class TriggerInputsTests(DoctrineFixture):
             "record", "--stage", "candidate", "--subject", "session:" + self.SESSION,
             "--inline", "audit", "--mandate", "harness-quality", "--outcome", outcome,
             "--head", data["head"], "--blobs", str(self.repo / data["blobs"]),
-            "--premise-commits", str(self.repo / data["premiseCommits"]), *extra)
+            "--inputs", str(self.repo / data["inputs"]), *extra)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
 
     def test_a_decision_a_harness_seat_judged_is_not_handed_again_unless_it_changed(self):
@@ -329,7 +324,7 @@ class TriggerInputsTests(DoctrineFixture):
     def test_a_row_that_did_not_judge_hands_its_decisions_again(self):
         self.plant_decisions({"id": "D1", "text": "first cause"})
         first, _ = self.freeze("--session", self.SESSION)
-        self.record_harness_seat(first, "clean", "--degraded")
+        self.record_harness_seat(first, "incomplete")
         self.assertEqual(self.frozen_decisions(self.freeze("--session", self.SESSION)[0]), ["D1"])
         self.record_harness_seat(first, "failed")
         self.assertEqual(self.frozen_decisions(self.freeze("--session", self.SESSION)[0]), ["D1"])
@@ -340,7 +335,7 @@ class TriggerInputsTests(DoctrineFixture):
         result = self.run_tool(
             "record", "--stage", "candidate", "--subject", "session:" + self.SESSION,
             "--inline", "audit", "--mandate", "cq.C", "--outcome", "clean",
-            "--head", first["head"], "--premise-commits", str(self.repo / first["premiseCommits"]))
+            "--head", first["head"], "--inputs", str(self.repo / first["inputs"]))
         self.assertEqual(self.frozen_decisions(self.freeze("--session", self.SESSION)[0]), ["D1"])
 
     def test_a_decision_reaches_one_seat_once(self):
@@ -443,7 +438,7 @@ class TriggerInputsTests(DoctrineFixture):
     def test_a_row_that_did_not_judge_hands_the_task_record_and_plan_again(self):
         self.plant_task()
         first, _ = self.freeze("--task", "test")
-        self.record_harness_seat(first, "clean", "--degraded")
+        self.record_harness_seat(first, "incomplete")
         self.assertEqual(self.handed(self.freeze("--task", "test")[0]), ["plan", "task-record"])
 
     def test_the_task_record_carries_no_decision_the_decisions_file_holds(self):
@@ -477,7 +472,7 @@ class TriggerInputsTests(DoctrineFixture):
                "--sidecar-result", str(prepared), "--roster", str(roster),
                "--author-model", "claude-opus-4-6",
                "--head", data["head"], "--blobs", str(self.repo / data["blobs"]),
-               "--premise-commits", str(self.repo / data["premiseCommits"])]
+               "--inputs", str(self.repo / data["inputs"])]
         if files:
             cmd += ["--files", *files]
         result = self.run_tool(*cmd)
@@ -594,7 +589,7 @@ class TriggerInputsTests(DoctrineFixture):
         inputs = "\n".join(self.read_input(p) for p in data["mustRead"])
         self.assertNotIn("peer dirty", inputs)
         self.assertIn("committed", inputs)
-        self.assertEqual(json.loads(self.read_input(data["premiseCommits"])), [sha])
+        self.assertEqual([c["sha"] for c in data["commits"]], [sha])
 
     def test_packet_carries_the_restate_scan_for_the_subject_files(self):
         self._write(DOCTRINE, "committed\n")
@@ -701,7 +696,7 @@ class TriggerInputsTests(DoctrineFixture):
         sha = self._commit("rule")
         data, _ = self.freeze("--widen")
         self.assertEqual(data["files"], [DOCTRINE])
-        self.assertEqual(json.loads(self.read_input(data["premiseCommits"])), [sha])
+        self.assertEqual([c["sha"] for c in data["commits"]], [sha])
 
     def test_frozen_evidence_is_typed_and_the_mandate_view_drops_full_source(self):
         self._write(DOCTRINE, "first\n")
@@ -774,7 +769,7 @@ class NestedRootTests(DoctrineFixture):
         self.assertEqual(data["files"], [DOCTRINE])
         blob = fixtures.Repo.blob_sha((nested / DOCTRINE).read_bytes())
         self.assertEqual(json.loads((nested / data["blobs"]).read_text(encoding="utf-8"))[DOCTRINE], blob)
-        self.assertEqual(json.loads((nested / data["premiseCommits"]).read_text(encoding="utf-8")), [sha])
+        self.assertEqual([c["sha"] for c in data["commits"]], [sha])
 
     def test_freeze_from_a_subdirectory_takes_the_harness_root_as_its_root(self):
         data, sha, nested = self.freeze_nested(from_subdir=True)
@@ -802,6 +797,23 @@ class GitlinkCatFile(unittest.TestCase):
             self.assertIsNone(found[2])
             bodies = inputs.cat_file(root, ["HEAD:./sub", "HEAD:./f.txt"], content=True)
             self.assertEqual(bodies[1][2], b"x\n")
+
+    def test_committed_objects_leave_a_gitlink_unfrozen_like_a_working_tree_directory(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "HOME": tmp}
+            run = lambda *a: subprocess.run(["git", "-C", tmp, *a], check=True, capture_output=True, env=env)
+            run("init", "-q")
+            run("config", "user.email", "t@t"); run("config", "user.name", "t")
+            (root / "f.txt").write_bytes(b"x\n")
+            run("add", "f.txt")
+            run("update-index", "--add", "--cacheinfo", "160000,1111111111111111111111111111111111111111,sub")
+            run("update-index", "--add", "--cacheinfo", "160000,2222222222222222222222222222222222222222,s\u00fcb")
+            run("commit", "-q", "-m", "c")
+            found = inputs.committed_objects(root, "HEAD", ["f.txt", "sub", "s\u00fcb"])
+            self.assertEqual(sorted(found), ["f.txt"])
+            self.assertEqual(found["f.txt"][1], "x\n")
 
 
 if __name__ == "__main__":

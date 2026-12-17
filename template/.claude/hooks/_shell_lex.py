@@ -1329,6 +1329,12 @@ Invocation = namedtuple("Invocation", "kind script path args")
 _PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?|py")
 
 
+def is_python(word):
+    """True when a program word runs a Python interpreter: `python`, `python3`, `python3.12` or `py`, under any
+    directory and with or without `.exe`."""
+    return bool(_PYTHON.fullmatch(base(word)))
+
+
 def launcher_invocations(command):
     """[Invocation(kind, script, path, args)] for each executed segment that runs the seat launcher (`seat.sh`, paid
     external work), in the command and every body it runs (`walk`); reserved words, `NAME=value` and wrapper prefixes

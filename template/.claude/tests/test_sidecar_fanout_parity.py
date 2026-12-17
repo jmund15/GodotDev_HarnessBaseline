@@ -188,6 +188,16 @@ case("the author child's guard is the writer variant rendered from the shared so
 case("the survey child holds a shell and its guard is the read-only variant (no write through it) rendered from the shared source",
      lambda: open(guard_files(_wrap_out, "w2")[0], encoding="utf-8").read() == rendered(False))
 
+_noshell_code, _noshell_out = run_main(
+    {"contextPath": posix(CTX), "jobs": [
+        {"label": "w1", "model": "fakem", "promptPath": PROMPT, "kind": "author"},
+        {"label": "w3", "model": "fakem", "promptPath": PROMPT2, "kind": "scout", "tools": "-Bash"}]},
+    "noshell", "--max-parallel", "2")
+case("a child with no shell gets the no-shell variant rendered from the shared source, which tells it to run no proof",
+     lambda: _noshell_code == 0 and open(guard_files(_noshell_out, "w3")[0], encoding="utf-8").read() == (
+         SOURCE["header"] + "\n" + SOURCE["rule"] + SOURCE["noShell"] + SOURCE["stop"] + "\n")
+     and "machine_slots.py" not in open(guard_files(_noshell_out, "w3")[0], encoding="utf-8").read())
+
 _serial_code, _serial_out = run_main(WRAP, "serial", "--max-parallel", "1")
 case("--max-parallel 1 adds no guard",
      lambda: _serial_code == 0 and not guard_files(_serial_out, "w1") and not guard_files(_serial_out, "w2"))

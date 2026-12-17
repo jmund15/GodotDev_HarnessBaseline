@@ -233,10 +233,10 @@ const closeCheck = async (mode, { items, keyOf, out, root = A.root, spillDir, ex
     if (expectTotal !== undefined) command += ' --expect-total ' + expectTotal
     if (expectSources !== undefined) command += ' --expect-sources ' + expectSources
     if (ledger) {
-      for (const [field, flag] of Object.entries({stage: 'stage', subject: 'subject', roster: 'roster', scopeJson: 'scope-json', task: 'task', premiseCommits: 'premise-commits', head: 'head', blobs: 'blobs'})) {
+      for (const [field, flag] of Object.entries({stage: 'stage', subject: 'subject', roster: 'roster', task: 'task', inputs: 'inputs', head: 'head', blobs: 'blobs'})) {
         if (ledger[field]) command += ' --' + flag + ' ' + quoteArg(ledger[field])
       }
-      if (ledger.noNewDecision) command += ' --no-new-decision'
+      if (Array.isArray(ledger.files) && ledger.files.length) command += ' --files ' + ledger.files.map(quoteArg).join(' ')
     }
     const seatsFile = out.replace(/\.json$/, '.seats.json')
     const launched = Object.fromEntries(seats.map(seat => [seat.label, {

@@ -1237,6 +1237,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/commands/reference/metrics_reports.md",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/commands/reference/plan_check_detail.md",
       "layer": "coding",
       "sync": "auto"
@@ -1249,6 +1254,11 @@
     {
       "path": ".claude/commands/reference/pr_ready_boot_correlation.md",
       "layer": "godot",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/commands/reference/pr_ready_reachability.md",
+      "layer": "coding",
       "sync": "auto"
     },
     {
@@ -2098,6 +2108,11 @@
     },
     {
       "path": ".claude/hooks/prompt_memory_loader.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/hooks/pronoun_fact_report.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -3702,6 +3717,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/_metrics_pair.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/_module_closure.py",
       "layer": "pure",
       "sync": "auto"
@@ -3822,7 +3842,7 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/codify_prompt_fixture/5a10d094_owner_rows.jsonl",
+      "path": ".claude/tests/codify_prompt_fixture/00000000_owner_rows.jsonl",
       "layer": "pure",
       "sync": "auto"
     },
@@ -4297,7 +4317,7 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/fixtures/pricing/wfspend/61a50469-e2df-4f40-a2dc-abaa08dc2480.jsonl",
+      "path": ".claude/tests/fixtures/pricing/wfspend/00000000-0000-4000-8000-000000000359.jsonl",
       "layer": "pure",
       "sync": "auto"
     },
@@ -4342,17 +4362,22 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/fixtures/session_lineage/42d095c1-6b20-4d85-9eac-b39a51e8750c.jsonl",
+      "path": ".claude/tests/fixtures/review_ledger_old_row.json",
       "layer": "pure",
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/fixtures/session_lineage/76ed7baa-8baf-4db4-b89f-6f971ca2d5c0.jsonl",
+      "path": ".claude/tests/fixtures/session_lineage/00000000-0000-4000-8000-000000000041.jsonl",
       "layer": "pure",
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/fixtures/session_lineage/b9a508a5-bcd1-46de-a460-e64e9c86d48e.jsonl",
+      "path": ".claude/tests/fixtures/session_lineage/00000000-0000-4000-8000-000000000042.jsonl",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/fixtures/session_lineage/00000000-0000-4000-8000-000000000043.jsonl",
       "layer": "pure",
       "sync": "auto"
     },
@@ -4972,6 +4997,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_baseline_leakgate.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_baseline_linux_preview.py",
       "layer": "pure",
       "sync": "auto"
@@ -5202,6 +5232,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_conformance_j2.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_conformance_j3.py",
       "layer": "pure",
       "sync": "auto"
@@ -5318,6 +5353,11 @@
     },
     {
       "path": ".claude/tests/test_dispatch_mechanism_guard.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_dispatch_mechanism_guard_ladder_slice.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -6082,6 +6122,46 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_metrics_report.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_metrics_report_aggregates.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_metrics_report_all_time.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_metrics_report_candidates.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_metrics_report_panel_yield.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_metrics_report_pricier_pins.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_metrics_report_readonly.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_metrics_report_rollup.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_model_context_windows.py",
       "layer": "pure",
       "sync": "auto"
@@ -6108,6 +6188,11 @@
     },
     {
       "path": ".claude/tests/test_model_registry_capacity.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_model_registry_final_usage.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -6242,12 +6327,7 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_orchestration_metrics_all_time.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/test_orchestration_metrics_candidates.py",
+      "path": ".claude/tests/test_orchestration_metrics_archive_facts.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -6277,12 +6357,12 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_orchestration_metrics_pricier_pins.py",
+      "path": ".claude/tests/test_orchestration_metrics_rate.py",
       "layer": "pure",
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_orchestration_metrics_rate.py",
+      "path": ".claude/tests/test_orchestration_metrics_readonly.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -6293,11 +6373,6 @@
     },
     {
       "path": ".claude/tests/test_orchestration_metrics_resource_lifetime.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/test_orchestration_metrics_rollup.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -6362,6 +6437,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_playtest_checklist_lint.py",
+      "layer": "godot",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_plugin_registry.py",
       "layer": "pure",
       "sync": "auto"
@@ -6408,6 +6488,11 @@
     },
     {
       "path": ".claude/tests/test_post_check_subject_root.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_post_check_tracer.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -6508,6 +6593,11 @@
     },
     {
       "path": ".claude/tests/test_prompt_provenance.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_pronoun_fact_report.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -6737,12 +6827,12 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_review_ledger_bar.py",
+      "path": ".claude/tests/test_review_ledger_blobs.py",
       "layer": "pure",
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_review_ledger_blobs.py",
+      "path": ".claude/tests/test_review_ledger_record.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -6753,6 +6843,11 @@
     },
     {
       "path": ".claude/tests/test_review_result.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_review_result_checkout_identity.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -7218,6 +7313,11 @@
     },
     {
       "path": ".claude/tests/test_sidecar_fanout_launcher_refusal.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_sidecar_fanout_ledger_flags.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -8387,6 +8487,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tools/metrics_report.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tools/model_registry.py",
       "layer": "pure",
       "sync": "auto"
@@ -8409,6 +8514,11 @@
     {
       "path": ".claude/tools/plan_usage_calc.py",
       "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tools/playtest_checklist_lint.py",
+      "layer": "godot",
       "sync": "auto"
     },
     {

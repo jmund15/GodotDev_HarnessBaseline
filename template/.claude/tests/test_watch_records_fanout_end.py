@@ -1,6 +1,6 @@
 """A fan-out job's end and a refused call's leftover entry reach the session watcher truthfully.
 
-Cut from the captured session 9b60b8a7 (2026-10-25): its hook state, ledger row and fan-out directories, with
+Cut from the captured session 00000000 (2026-10-25): its hook state, ledger row and fan-out directories, with
 paths, labels and times moved into a planted session.
 
   * A fan-out call was refused by `--detach`'s doctrine check and re-issued twelve seconds later. The refused
@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.join(HERE, "..", "tools")
 sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
 import _hook_state  # noqa: E402
-SID = "9b60b8a7-97fc-4406-b403-639453559942"
+SID = "00000000-0000-4000-8000-000000000380"
 LIVE, ENDED = "derive-live", "derive-ended"
 LAUNCH = "72abcd6d-439f-45d1-9d5a-aeebb937980e"
 ENDED_REASON = "the launcher exited 2 before a result"

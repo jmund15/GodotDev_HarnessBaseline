@@ -466,7 +466,7 @@ CASES = [
 
     # ---- a tier's listing is facts, never a pick ------------------------------
     # The session chooses by the ladder's selection line; a listing sorted by one axis reads as the order
-    # to pick by. cheapest_first stays for after-the-fact review (orchestration_metrics.pricier_pins).
+    # to pick by. cheapest_first stays for after-the-fact review (metrics_report.pricier_pins).
     ("cheapest_first orders by ladder cost (higher = cheaper), unknown cost last, ties stable",
      lambda: [m["alias"] for m in mr.cheapest_first(
          [{"id": "a", "alias": "a"}, {"id": "b", "alias": "b"}, {"id": "c", "alias": "c"}, {"id": "d", "alias": "d"}],

@@ -245,7 +245,7 @@ ROWS = [
     ("saved", "git restore -W f.txt", "deny", "--worktree"),
     ("saved", "git restore --worktree f.txt", "deny", "--worktree"),
     ("saved", "git restore -s HEAD f.txt", "deny", "--source=<ref>"),
-    # FL1: each discard judged from git's own option parse (bundles, split flags, long prefixes, `+refspec`,
+    # Each discard judged from git's own option parse (bundles, split flags, long prefixes, `+refspec`,
     # operands without `--`), and a discard a shell-fed heredoc runs.
     ("repo", "git reset --har", "deny", None),
     ("repo", "git reset --ha", "deny", None),
@@ -265,7 +265,7 @@ ROWS = [
     ("repo", "git restore --staged --work f.txt", "deny", None),
     ("repo", "git gc --prun=now", "deny", None),
     ("repo", "bash <<'EOF'\ngit reset --hard\nEOF", "deny", None),
-    # N-F3: the command word as the shell runs it (Windows resolves any case and `.exe`; quotes and escapes vanish),
+    # The command word as the shell runs it (Windows resolves any case and `.exe`; quotes and escapes vanish),
     # for every git check, and `--repo` naming the remote of a force-push.
     # F20: the program word is read as the shell runs it, so a held name runs the same row; an unread one keeps
     # today's verdict.
@@ -284,7 +284,7 @@ ROWS = [
     ("repo", "git push --repo origin +HEAD:main", "deny", "rebase"),
     ("repo", "GIT status --short", "allow", None),
     ("repo", "git push --repo=origin --dry-run HEAD:main", "allow", None),
-    # b8 S6: a non-forced detach or switch discards nothing (git-switch(1): "The operation is aborted however if the
+    # a non-forced detach or switch discards nothing (git-switch(1): "The operation is aborted however if the
     # operation leads to loss of local changes, unless told otherwise with --discard-changes or --merge"), in any
     # repository, proved or not. A forced, merging, orphan or force-create switch, and a checkout that may name paths,
     # keep their deny.
@@ -306,7 +306,7 @@ ROWS = [
     ("repo", "git -C $W switch main && git commit -q -m x", "deny", "own Bash call"),
     ("repo", "git checkout clean.txt", "allow", None),
     ("repo", "git clean -fn", "allow", None),
-    # onr O1.1: `switch -f` / `--discard-changes` discards worktree edits like `checkout -f`; a clean tree loses none.
+    # `switch -f` / `--discard-changes` discards worktree edits like `checkout -f`; a clean tree loses none.
     ("repo", "git switch -f main", "deny", "git switch"),
     ("repo", "git switch --force main", "deny", None),
     ("repo", "git switch --discard-changes main", "deny", "-f"),
@@ -318,7 +318,7 @@ ROWS = [
     ("repo", "git switch -d HEAD", "allow", None),
     ("sq", "git switch -f other", "allow", None),
     ("sq", "git switch --discard-changes other", "allow", None),
-    # onr O1.2: `branch -M/-C/-f` onto an existing branch overwrites its ref like `branch -D`; judged the same way.
+    # `branch -M/-C/-f` onto an existing branch overwrites its ref like `branch -D`; judged the same way.
     ("sq", "git branch -M uniq", "deny", "uniq"),
     ("sq", "git branch -M other uniq", "deny", "uniq"),
     ("sq", "git branch -C other uniq", "deny", "uniq"),
@@ -340,7 +340,7 @@ ROWS = [
     ("sq", "git branch -m other uniq", "allow", None),
     ("sq", "git branch fresh other", "allow", None),
     ("sq", "git branch --list", "allow", None),
-    # onr O1.3: remote ref deletes by every spelling
+    # remote ref deletes by every spelling
     ("repo", "git push --delete origin topic", "deny", "topic"),
     ("repo", "git push origin --delete topic", "deny", "topic"),
     ("repo", "git push -d origin topic", "deny", "topic"),
@@ -358,7 +358,7 @@ ROWS = [
     ("repo", "git push origin main:topic", "allow", None),
     ("repo", "git push --dry-run origin main", "allow", None),
     ("repo", "git push --tags", "allow", None),
-    # onr O1.4: clean without -f deletes when clean.requireForce=false (repo config, or -c on the call)
+    # clean without -f deletes when clean.requireForce=false (repo config, or -c on the call)
     ("norf", "git clean -d", "deny", "requireForce"),
     ("norf", "git clean -dx", "deny", None),
     ("norf", "git clean", "deny", None),
@@ -375,7 +375,7 @@ ROWS = [
     ("repo", "git clean -n -d", "allow", None),
     ("repo", "git clean -fd", "deny", None),
     ("norf", "git -c clean.requireForce=true clean -d", "allow", None),
-    # onr O1.5: reflog delete and update-ref -d drop a recovery point or a ref
+    # reflog delete and update-ref -d drop a recovery point or a ref
     ("repo", "git reflog delete HEAD@{1}", "deny", "HEAD@{1}"),
     ("repo", "git reflog delete --rewrite HEAD@{1}", "deny", None),
     ("repo", "git reflog show", "allow", None),
@@ -466,7 +466,7 @@ def sq_fixture_branch(tmp_path_factory, sq):
     ("git branch -D sq uniq", "deny"),
     ("git branch -D nosuch", "deny"),
     ("git branch -D -r origin/main", "deny"),
-    # FL1: a force delete in every spelling git accepts.
+    # A force delete in every spelling git accepts.
     *[("git branch %s" % flags, "deny") for flags in (
         "-df uniq", "-fd uniq", "-d -f uniq", "-f -d uniq", "-qD uniq", "-Dq uniq", "--delete -f uniq",
         "-d --force uniq", "--force --delete uniq", "--del --force uniq", "--delete --forc uniq", "uniq -d -f",
@@ -693,7 +693,7 @@ def test_every_discard_case_has_its_deny_row():
 
 
 def test_a_crafted_git_discard_is_one_row(plant, monkeypatch):
-    """R3: one `CASES` row teaches the floor a discard; the rest of the subcommand stays allowed."""
+    """One `CASES` row teaches the floor a discard; the rest of the subcommand stays allowed."""
     import dangerous_shell_guard as dsg
     row = dsg.Case(lambda sub, rest, cwd: dsg.Discard("notes-prune") if sub == "notes" and rest[:1] == ("prune",)
                    else None, "BLOCKED: crafted git notes prune")
@@ -712,7 +712,7 @@ def test_a_restore_after_a_cd_that_fails_is_judged_where_it_runs(plant, command)
     assert bash(command, plant).denied
 
 
-# --- O12 (report F13): destructive git in a repository under the machine's temp root outside this checkout and every
+# --- destructive git in a repository under the machine's temp root outside this checkout and every
 # registered worktree is a throwaway probe repository, so the floor's discard checks do not apply to it. A repository
 # elsewhere outside the checkout (another project's, holding that session's unsaved work) and a registered worktree
 # of the checkout are judged as this checkout is.

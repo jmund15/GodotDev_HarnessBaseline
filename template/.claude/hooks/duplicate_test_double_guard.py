@@ -143,7 +143,7 @@ def project_types():
 
 def find_doubles(known_types, authored=None):
     """Return {base_name: [(rel_path, line_no, double_name)]} for file-local test doubles.
-    `authored` is `_commit_scope.merge_authored`'s answer -- None to judge every file."""
+    `authored` is what `Publication.authored` returns for a merge -- None to judge every file."""
     families = {}
     if not TESTS_ROOT.is_dir():
         return families

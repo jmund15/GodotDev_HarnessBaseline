@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / '.claude/tools'))
 import model_registry as mr
 import run_cost
+import metrics_report
 import orchestration_metrics as metrics
 import plan_usage_calc
 
@@ -146,7 +147,7 @@ sc_write_record "$(< "$FIXTURE/raw.json")" 0
             p.write_text(json.dumps(self.rec))
             p.with_name('cell.progress.jsonl').write_text((FIX / 'haiku55.progress.jsonl').read_text())
             row = metrics._sidecar_record_row(str(p))
-            self.assertAlmostEqual(metrics._sidecar_list(row, data=self.data), self.expected)
+            self.assertAlmostEqual(metrics_report._sidecar_list(row, data=self.data), self.expected)
             self.assertEqual(row['tier_basis'], 'per-request (stream-partial-output)')
 
     def test_benchmark_record_price_reads_progress(self):
@@ -202,7 +203,7 @@ sc_write_record "$(< "$FIXTURE/raw.json")" 0
             p.write_text(json.dumps(dict(self.rec, servedModel=[MODEL, other['id']])))
             p.with_name('mixed.progress.jsonl').write_text('\n'.join(json.dumps(e) for e in events))
             row = metrics._sidecar_record_row(str(p))
-            self.assertAlmostEqual(metrics._sidecar_list(row, data=self.data), 0.1431067)
+            self.assertAlmostEqual(metrics_report._sidecar_list(row, data=self.data), 0.1431067)
 
     def test_detached_stub_keeps_record_multiplier_when_progress_exists(self):
         with tempfile.TemporaryDirectory() as td:

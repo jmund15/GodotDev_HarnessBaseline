@@ -21,11 +21,11 @@ fault handling: a failure is one stderr line and never a reach fault.
 - the dispatch-prep notice (`model_ladder_gate.advance_notice`, the earlier surface of the doctrine deny): the loads a
   launch is denied for while they are not in context, once per window.
 A well-formed block adds no malformed line; the dispatch-prep notice does not depend on the block. A write that carries
-no field adds nothing: a scratch source file that quotes a ```task fence is no brief (design F15).
+no field adds nothing: a scratch source file that quotes a ```task fence is no brief.
 
 Not here: a table of rows claiming the block's tier, with their price, plan room and window fit. That is delegation-plugin
 machinery (model routing, `provider_bands.tier_table`); the same facts reach the pick through `model_registry.py for-role`
-(which the notice names) and the launcher's `dispatch_size.fit_lines`. Last carried by this hook at commit e6f2dd72.
+(which the notice names) and the launcher's `dispatch_size.fit_lines`.
 
 Contract: `process(payload, merged_size=0, deadline=None) -> {"context": text, "fault": line, "stderr": text} | None`,
 each key present only when it has a value. `merged_size` is `_hook_parts.merged_size` of the contexts the dispatcher's

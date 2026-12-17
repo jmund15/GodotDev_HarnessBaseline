@@ -54,7 +54,7 @@ The lenses are fan-out jobs, dispatched exactly as `/explore` Phase 2 does (`pre
 
 Consume the result per [`orchestrator_action_protocol.md`](agents/orchestrator_action_protocol.md) Step 1.5, except that Phase 3 step 1 rules UNCHECKED external claims.
 
-Write each resolved mandate below to its own scratchpad file and name it as the seat's `brief`. Each lens's `tier` is the model tier its pin serves (`orchestration` §5), not the source-class tier in the table. The CONTEXT file carries `QUESTIONS`, the 1d URL set, and the version pins (engine per `.claude/reference/project_stack.md`, .NET 9) — seeds, never caps.
+Write each resolved mandate below to its own scratchpad file and name it as the seat's `brief`. Each lens's `tier` is the model tier its pin serves (`orchestration` §5), not the source-class tier in the table. The CONTEXT file carries `QUESTIONS`, the 1d URL set, and the version pins (engine and runtime per `.claude/reference/project_stack.md`) — seeds, never caps.
 
 | Lens | Source class | Tier |
 |---|---|---|
@@ -142,7 +142,7 @@ You are res-field. You establish what practitioners REPORT — issues, proposals
 
 ### Artifact
 
-Write `Claude/Research/<slug>.md` in the vault — `{{PROJECT_NAME}}/` by default, `Jmodot/` when the finding would be useful in another game built on Jmodot. Frontmatter carries `researched:`, `questions:`, and `expires-with:` (the version the answers are true for — the engine pin from `.claude/reference/project_stack.md`, `.NET 9`, `GdUnit4 5.x`). Every claim line ends `— [title](url) [P1] · fetched <date>`. Gaps get their own section; a research file that hides its gaps is worse than one that reports none. Scratchpad instead of the vault only when the run is consumed in-session and nothing durable comes out of it.
+Write `Claude/Research/<slug>.md` in the vault — `{{PROJECT_NAME}}/` by default, the shared library's vault folder when the finding would be useful in another game built on it. Frontmatter carries `researched:`, `questions:`, and `expires-with:` (the version the answers are true for — the pins from `.claude/reference/project_stack.md`). Every claim line ends `— [title](url) [P1] · fetched <date>`. Gaps get their own section; a research file that hides its gaps is worse than one that reports none. Scratchpad instead of the vault only when the run is consumed in-session and nothing durable comes out of it.
 
 ### Lifecycle
 

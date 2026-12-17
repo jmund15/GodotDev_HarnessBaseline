@@ -14,7 +14,8 @@ and every free-text field is replaced. Per input file `<session id>[.extract].js
   `<output-file>` of `tasks/<id>.output` and a generic `<summary>` (the real description and path hold the home
   directory).
 
-Real session and task ids stay: they are what the walk follows. Tests: `tests/floor/test_floor_kill.py`.
+Session and task ids stay: they are what the walk follows. The committed fixture holds synthetic ids
+(`00000000-0000-4000-8000-0000000000NN`) substituted for the captured ones. Tests: `tests/floor/test_floor_kill.py`.
 """
 import json
 import os

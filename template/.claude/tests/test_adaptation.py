@@ -56,6 +56,35 @@ def case_areas_key_reads_and_wrong_type_falls_back():
         _rm(tmp)
 
 
+def case_the_vault_project_dir_is_one_key_every_vault_reader_resolves():
+    tmp = tempfile.mkdtemp(prefix="adaptation_vault_")
+    try:
+        token = "{" + "{%s}" + "}"
+        os.makedirs(os.path.join(tmp, ".claude"), exist_ok=True)
+        lock = os.path.join(tmp, ".claude", "baseline.lock.json")
+        with open(lock, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({"substitutions": {token % "VAULT_ROOT": "/vault", token % "PROJECT_NAME": "Sample"}}, fh)
+        claude_dir = _claude_dir_with(tmp, None)
+        assert isinstance(adaptation.DEFAULTS["vault_project_dir"], str)
+        assert adaptation.vault_project_dir(tmp).as_posix() == "/vault/DevProjects/Sample/Claude", \
+            adaptation.vault_project_dir(tmp)
+        claude_dir = _claude_dir_with(tmp, json.dumps({"vault_project_dir": "Notes/{project}/Agent"}))
+        assert adaptation.vault_project_dir(tmp).as_posix() == "/vault/Notes/Sample/Agent", \
+            adaptation.vault_project_dir(tmp)
+        claude_dir = _claude_dir_with(tmp, json.dumps({"vault_project_dir": 7}))
+        result, err = _capture_stderr(lambda: adaptation.vault_project_dir(tmp))
+        assert result.as_posix() == "/vault/DevProjects/Sample/Claude" and "vault_project_dir" in err, (result, err)
+        os.remove(lock)
+        try:
+            adaptation.vault_project_dir(tmp)
+            raised = ""
+        except ValueError as exc:
+            raised = str(exc)
+        assert lock in raised, raised
+    finally:
+        _rm(tmp)
+
+
 def case_retired_keys_are_named_with_where_and_replacement():
     rows = [{"name": "Old", "triggers": ["x"], "paths": ["a/**"]}, {"name": "New", "paths": ["b/**"]},
             {"name": "Older", "triggers": []}]
@@ -109,7 +138,8 @@ def main():
         cases.append(("areas key reads and wrong type falls back", True))
     except (AssertionError, KeyError) as exc:
         cases.append(("areas key reads and wrong type falls back: %s" % (exc,), False))
-    for case in (case_retired_keys_are_named_with_where_and_replacement,
+    for case in (case_the_vault_project_dir_is_one_key_every_vault_reader_resolves,
+                 case_retired_keys_are_named_with_where_and_replacement,
                  case_a_table_row_is_one_path_and_walks_nested_lists,
                  case_a_path_ending_in_a_list_names_each_row_and_never_crashes,
                  case_the_retired_free_seat_key_is_named_and_no_longer_a_key,
@@ -411,6 +441,54 @@ def main():
                       adaptation.get(claude_dir, "pr_pipeline.gate") == ["a", "b"]
                       and adaptation.get(claude_dir, "pr_pipeline.sync") == ["s"]))
 
+        # --- post_pull: the project steps of /clean_pull's pull ----------------------------------------
+        post = os.path.join(tmp, "post_pull")
+        cases.append(("post_pull defaults to []",
+                      adaptation.DEFAULTS.get("post_pull") == []
+                      and adaptation.get(_claude_dir_with(post, None), "post_pull") == []))
+        entries = ["python3 tools/check.py --since {pre_pull}", "make verify"]
+        claude_dir = _claude_dir_with(post, json.dumps({"post_pull": entries}))
+        result, err = _capture_stderr(lambda: adaptation.load(claude_dir))
+        cases.append(("a post_pull list loads in order with no stderr", result.get("post_pull") == entries and err == ""))
+        for label, bad in (("a post_pull that is not a list", "make verify"),
+                           ("a post_pull holding a non-string entry", ["make verify", 5]),
+                           ("a post_pull holding a blank entry", ["make verify", " "])):
+            claude_dir = _claude_dir_with(post, json.dumps({"post_pull": bad}))
+            result, err = _capture_stderr(lambda: adaptation.load(claude_dir))
+            cases.append((label + " keeps the default and names post_pull in one stderr line",
+                          result.get("post_pull") == [] and "post_pull" in err and len(err.strip().splitlines()) == 1))
+        claude_dir = _claude_dir_with(post, json.dumps({"post_pull": ["b", "a"]}))
+        with open(os.path.join(claude_dir, "skills", "project_subsystems", "adaptation.coding.defaults.json"),
+                  "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({"post_pull": ["a"]}, fh)
+        adaptation._CACHE.clear()
+        cases.append(("a layer defaults file's post_pull entries come before adaptation.json's, duplicates dropped",
+                      adaptation.get(claude_dir, "post_pull") == ["a", "b"]))
+
+        # --- pr_ready: the project steps of /pr_ready's snapshot ---------------------------------------
+        ready = os.path.join(tmp, "pr_ready")
+        cases.append(("pr_ready defaults to []",
+                      adaptation.DEFAULTS.get("pr_ready") == []
+                      and adaptation.get(_claude_dir_with(ready, None), "pr_ready") == []))
+        steps = ["/pr_ready_project {base}...{head}", "make readiness"]
+        claude_dir = _claude_dir_with(ready, json.dumps({"pr_ready": steps}))
+        result, err = _capture_stderr(lambda: adaptation.load(claude_dir))
+        cases.append(("a pr_ready list loads in order with no stderr", result.get("pr_ready") == steps and err == ""))
+        for label, bad in (("a pr_ready that is not a list", "make readiness"),
+                           ("a pr_ready holding a non-string entry", ["make readiness", 5]),
+                           ("a pr_ready holding a blank entry", ["make readiness", " "])):
+            claude_dir = _claude_dir_with(ready, json.dumps({"pr_ready": bad}))
+            result, err = _capture_stderr(lambda: adaptation.load(claude_dir))
+            cases.append((label + " keeps the default and names pr_ready in one stderr line",
+                          result.get("pr_ready") == [] and "pr_ready" in err and len(err.strip().splitlines()) == 1))
+        claude_dir = _claude_dir_with(ready, json.dumps({"pr_ready": ["b", "a"]}))
+        with open(os.path.join(claude_dir, "skills", "project_subsystems", "adaptation.coding.defaults.json"),
+                  "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({"pr_ready": ["a"]}, fh)
+        adaptation._CACHE.clear()
+        cases.append(("a layer defaults file's pr_ready entries come before adaptation.json's, duplicates dropped",
+                      adaptation.get(claude_dir, "pr_ready") == ["a", "b"]))
+
         # --- CLI verbs -----------------------------------------------------------
         import subprocess
         script = os.path.join(TOOLS, "adaptation.py")
@@ -505,10 +583,22 @@ def main():
         code, out, _ = cli("get", "pr_pipeline")
         cases.append(("get pr_pipeline prints the six points as one JSON line",
                       code == 0 and len(out.splitlines()) == 1 and json.loads(out) == dict(empty_points, gate=["a b", "/c"])))
+        with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({"post_pull": ["a {pre_pull}", "b"]}, fh)
+        code, out, _ = cli("get", "post_pull")
+        cases.append(("get post_pull prints one entry per line", code == 0 and out.splitlines() == ["a {pre_pull}", "b"]))
+        with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({"pr_pipeline": {"gate": ["a b", "/c"]}, "instruction_scope": {"paths": [], "rows_dir": None}}, fh)
+        code, out, _ = cli("get", "post_pull")
+        cases.append(("get of an unset post_pull prints nothing and exits 0", code == 0 and out == ""))
         code, _, err = cli("get", "pr_pipeline.gates")
         cases.append(("get of an unknown hook point exits 2 naming it", code == 2 and "pr_pipeline.gates" in err))
         code, _, _ = cli("get", "no_such_key.gate")
         cases.append(("get of a dotted name under an unknown key exits 2", code == 2))
+        with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({"pr_ready": ["a {base}", "b"]}, fh)
+        code, out, _ = cli("get", "pr_ready")
+        cases.append(("get pr_ready prints one entry per line", code == 0 and out.splitlines() == ["a {base}", "b"]))
         code, out, _ = cli("get", "instruction_scope.rows_dir")
         cases.append(("a dotted entry that holds null prints it rather than exiting 2", code == 0 and out.strip() == "None"))
         # A boundary reader must tell an unset key from a config it could not read: a confinement list

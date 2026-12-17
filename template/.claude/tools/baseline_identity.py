@@ -59,12 +59,16 @@ so no test needs network access or a real baseline clone.
 from __future__ import annotations
 
 import argparse
+import bisect
 import hashlib
 import json
 import os
+import pickle
 import re
 import subprocess
 import sys
+import tempfile
+import zlib
 from pathlib import Path
 
 TOKEN_KINDS = ("name", "abbreviation", "concatenation", "home", "topology", "noun")
@@ -87,14 +91,16 @@ class Hit:
     (`path:line:token_kind:token_digest`) is what `--accept-hit` takes verbatim.
     """
 
-    __slots__ = ("path", "line", "token_kind", "token_digest", "excerpt")
+    __slots__ = ("path", "line", "token_kind", "token_digest", "excerpt", "detail")
 
-    def __init__(self, path: str, line: int, token_kind: str, token_digest: str, excerpt: str) -> None:
+    def __init__(self, path: str, line: int, token_kind: str, token_digest: str, excerpt: str,
+                 detail: str = "") -> None:
         self.path = path
         self.line = line
         self.token_kind = token_kind
         self.token_digest = token_digest
         self.excerpt = excerpt
+        self.detail = detail  # the transcript a leak-gate hit matched; "" for an identity hit
 
     @property
     def id(self) -> str:
@@ -139,7 +145,7 @@ def build_profile(
 ) -> dict:
     """Build the plaintext, consumer-side profile: `{kind: set[str]}`.
 
-    `type_names` is expected pre-filtered for framework (Jmodot) declarations by the
+    `type_names` is expected pre-filtered for framework declarations by the
     caller; this function applies only the length-5 exclusion, because that rule is
     profile-shape (§3), not a file-tree-walking concern.
 
@@ -373,28 +379,42 @@ def scan_changed(diff_text: str, profile: dict) -> list:
     """
     digest_sets = _digest_sets(profile)
     hits: list = []
+    groups: list = []  # (path, [(line, text)]): lines adjacent in the new file, for the leak gate
     path = None
     line_no = None
+    open_group = False  # the last body line was an added one, so the next added line is adjacent to it
     for raw in diff_text.splitlines():
         file_m = _NEW_FILE_RE.match(raw)
         if file_m:
             path = file_m.group(1)
             line_no = None
+            open_group = False
             continue
         if raw.startswith("---"):
             continue
         hunk_m = _HUNK_RE.match(raw)
         if hunk_m:
             line_no = int(hunk_m.group(1))
+            open_group = False
             continue
         if raw.startswith("+"):
-            hits.extend(_scan_line(path or _NO_HEADER_PATH, line_no or 0, raw[1:], digest_sets))
+            where = path or _NO_HEADER_PATH
+            hits.extend(_scan_line(where, line_no or 0, raw[1:], digest_sets))
+            if open_group:
+                groups[-1][1].append((line_no or 0, raw[1:]))
+            else:
+                groups.append((where, [(line_no or 0, raw[1:])]))
+            open_group = True
             if line_no is not None:
                 line_no += 1
         elif raw.startswith(" "):
+            open_group = False  # an unchanged line sits between the added ones
             if line_no is not None:
                 line_no += 1
-        # '-' (removed) lines and diff metadata do not advance the "+" counter.
+        # '-' (removed) lines and diff metadata neither advance the "+" counter nor split a group.
+    leaks = profile.get("leaks")
+    if leaks is not None:
+        hits.extend(leaks.scan_groups(groups))
     return hits
 
 
@@ -739,6 +759,473 @@ def cmd_digest(
 
 
 # ---------------------------------------------------------------------------
+# The leak gate: facts an added line must not carry because this machine's transcripts record them.
+#
+# `LeakIndex` refuses two kinds of added text; the transcripts under `<config>/projects/*/` decide both:
+#   session_id   a UUID, or the 8-hex prefix of one, that names a transcript file or folder there. The fact is
+#                the file's existence, never the id's shape, so an authored id (`00000000-0000-4000-8000-...`)
+#                passes. A bare 8-hex word equal to a real session's prefix counts: the scrub before this gate
+#                found session prefixes in comments, fixtures and a registry, and a prefix names its session as
+#                well as the whole id does. The false alarm is an 8-hex word that is no session id yet equals
+#                one's prefix, about (sessions / 16**8) per random word. A transcript under a project folder named
+#                for a directory below this machine's temp root (`_temp_root_slugs`) is a proof run's own, with an
+#                authored id, and is not counted.
+#   owner_words  a run of at least `MIN_OWNER_RUN` characters that occurs, after lowercasing and whitespace
+#                folding, in a human-origin prompt, a queued prompt, a typed command's arguments or an
+#                AskUserQuestion answer of a top-level transcript. `_owner_text.owner_turn_text` decides which
+#                rows are the owner; an SDK child's transcript, a tool result, a compaction summary and a task
+#                notification are not. Tokens inside a window that also occurs in the public tree (the shared
+#                repo's current main) are excluded: an owner pastes harness text, and that text is public.
+# Each check reports for itself: a machine with no transcripts cannot run either (`unchecked` names both), a corpus
+# that cannot load leaves the session-id check running, and a transcript that cannot be read is listed in `unread`.
+# A caller prints `notice` for what did not run and never words that as clean. The owner corpus is cached per
+# transcript, keyed on path, mtime and size, in `<config>/cache/leakgate/`, never in the repo; a cache that cannot be
+# read or written only costs a rebuild.
+# ---------------------------------------------------------------------------
+
+MIN_OWNER_RUN = 40
+_CACHE_FLOOR = 24  # the shortest folded prompt the cache keeps, so a caller may try any run from here up
+_ALNUM_SHARE = 0.62  # of a run's characters, so punctuation and markup never count as prose
+_GRAM_BITS = 1 << 27
+_CACHE_VERSION = 2
+_UUID_RE = re.compile(
+    r"(?<![0-9A-Za-z])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9A-Za-z])", re.I)
+_HEX8_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{8}(?![0-9A-Za-z])", re.I)
+_REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+_ESCAPES = (("\\n", " "), ("\\r", " "), ("\\t", " "), ('\\"', '"'), ("\\'", "'"), ("\\\\", "\\"))
+_UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
+_SHORT = 48  # characters of an added run a refusal echoes
+
+
+def _fold(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
+def _config_dir() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
+def _gram_slot(a: str, b: str, c: str) -> int:
+    return zlib.crc32(f"{a} {b} {c}".encode("utf-8", "replace")) & (_GRAM_BITS - 1)
+
+
+def _add_grams(bits: bytearray, tokens: list) -> None:
+    for i in range(len(tokens) - 2):
+        slot = _gram_slot(tokens[i], tokens[i + 1], tokens[i + 2])
+        bits[slot >> 3] |= 1 << (slot & 7)
+
+
+def _has_grams(bits: bytearray, tokens: list) -> bool:
+    for i in range(len(tokens) - 2):
+        slot = _gram_slot(tokens[i], tokens[i + 1], tokens[i + 2])
+        if not bits[slot >> 3] >> (slot & 7) & 1:
+            return False
+    return True
+
+
+def _transcript_name(root: Path, project: str, name: str) -> str:
+    """A transcript's name in a refusal and in the cache: its login folder, project folder and file."""
+    return f"{root.parent.name}/{project}/{name}"
+
+
+def _temp_root_slugs() -> tuple:
+    """The project-folder names of this machine's temp roots, lowercase: the folder a client names for a working
+    directory replaces every character outside [A-Za-z0-9] with `-`. A proof run's throwaway checkout sits below one,
+    and the client keeps its transcript under the matching project folder, with an authored id. `tempfile` knows
+    the root (TMPDIR, TEMP, TMP, else the platform default); its resolved form covers a link or a short Windows name."""
+    roots = {tempfile.gettempdir(), *(os.environ.get(name) or "" for name in ("TMPDIR", "TEMP", "TMP"))}
+    roots |= {os.path.realpath(root) for root in roots if root}
+    return tuple(sorted({re.sub(r"[^A-Za-z0-9]", "-", root.rstrip("/\\")).lower() for root in roots if root}))
+
+
+def _under_temp_root(project_name: str, slugs: tuple) -> bool:
+    name = project_name.lower()
+    return any(name == slug or name.startswith(slug + "-") for slug in slugs)
+
+
+def _transcript_ids(roots: list) -> dict:
+    """`{lowercase uuid: transcript name}` for each transcript file or folder directly under a project folder of
+    any root in `roots` (each a login's `projects` folder)."""
+    found: dict = {}
+    temp_slugs = _temp_root_slugs()
+    for root in roots:
+        try:
+            project_entries = list(os.scandir(root))
+        except OSError:
+            continue
+        for project in project_entries:
+            if _under_temp_root(project.name, temp_slugs):
+                continue
+            try:
+                names = [entry.name for entry in os.scandir(project.path)]
+            except OSError:
+                continue
+            for name in names:
+                stem = name[:-6] if name.endswith(".jsonl") else name
+                if len(stem) == 36 and _UUID_RE.fullmatch(stem):
+                    found.setdefault(stem.lower(), _transcript_name(root, project.name, name))
+    return found
+
+
+def _owner_prompts(path: Path, owner_text) -> list:
+    """`[(row, folded text)]` for each owner turn of one top-level transcript; [] for an SDK child's transcript."""
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        lines = handle.readlines()
+    prompts = []
+    entrypoint = None
+    for number, line in enumerate(lines, 1):
+        # `classify` reads a row only through a `message` object or a `queued_command` attachment, so a line with
+        # neither key text is a row it cannot read; the parser decides every other row, whatever the JSON spacing.
+        if '"message"' not in line and '"queued_command"' not in line:
+            continue
+        try:
+            entry = json.loads(line)
+            if not isinstance(entry, dict):
+                continue
+            entrypoint = entrypoint or entry.get("entrypoint")
+            origin = entry.get("origin")
+            if isinstance(origin, dict) and origin.get("kind") not in (None, "human"):
+                continue
+            text = owner_text.owner_turn_text(owner_text.classify(entry, number, raw=line))
+        except Exception:  # a malformed row is not an owner statement
+            continue
+        folded = _fold(_REMINDER_RE.sub(" ", text)) if text else ""
+        if len(folded) >= _CACHE_FLOOR:
+            prompts.append((number, folded))
+    return [] if entrypoint == "sdk-cli" else prompts
+
+
+def _hooks_on_path() -> None:
+    hooks = str(Path(__file__).resolve().parents[1] / "hooks")
+    if hooks not in sys.path:
+        sys.path.insert(0, hooks)
+
+
+def _load_owner_text():
+    _hooks_on_path()
+    import _owner_text
+    return _owner_text
+
+
+def _replace_path(source, target) -> None:
+    """Rename onto a cache file another push or publish may hold open: `_hook_state.replace_path` waits it out."""
+    _hooks_on_path()
+    import _hook_state
+    _hook_state.replace_path(source, target)
+
+
+class LeakIndex:
+    """Session ids and owner prompts recorded under `projects`: one login's `<config>/projects` folder, or a list of
+    them (a machine holds one per login, `_logins.login_dirs()`).
+
+    Each check reports for itself. `unchecked` maps a kind (`session_id`, `owner_words`) that could not run to the
+    reason, and `unread` lists the transcripts whose owner words could not be read; `scan_groups` returns the hits
+    of every check that ran, whatever the others did. A caller prints `notice` when it is not empty and never words
+    the result as clean then; `ran` is True only when nothing is unchecked. A cache that cannot be read or written
+    only costs a rebuild. `public_text` returns the shared repo's current tree (its paths and blobs) as text, called once and only when
+    an owner run matches.
+    """
+
+    def __init__(self, projects, public_text, cache_dir=None, min_run: int = MIN_OWNER_RUN) -> None:
+        self.projects = [Path(p) for p in ([projects] if isinstance(projects, (str, Path)) else projects or [])]
+        self.min_run = min_run
+        self._public_text = public_text
+        self._public = None
+        self.cache_hit = False
+        self.ids = _transcript_ids(self.projects)
+        self.prefixes = {sid[:8]: sid for sid in self.ids}
+        self.unchecked: dict = {}
+        self.unread: list = []
+        self._source: list = []
+        self._starts: list = []
+        self._big = ""
+        self._bits = bytearray(_GRAM_BITS >> 3)
+        self._needles: dict = {}
+        if not self.ids:
+            why = "no transcripts under " + (", ".join(str(p) for p in self.projects) or "any login on this machine")
+            self.unchecked = {"session_id": why, "owner_words": why}
+        else:
+            try:
+                self._load_corpus(Path(cache_dir) if cache_dir else None)
+            except Exception as exc:  # no parser, no corpus: the owner-words fact is unchecked, never clean
+                self.unchecked["owner_words"] = f"owner prompts unreadable: {type(exc).__name__}: {exc}"
+        self.ran = not self.unchecked
+        self.why_not = "; ".join(dict.fromkeys(self.unchecked.values()))
+
+    @property
+    def notice(self) -> str:
+        """What this machine could not check, or "" when every check ran over every transcript."""
+        parts = []
+        if self.unchecked:
+            parts.append(f"NOT RUN for {', '.join(sorted(self.unchecked))}: {self.why_not}")
+        if self.unread:
+            parts.append(f"owner words unchecked in {len(self.unread)} unreadable transcript(s), first {self.unread[0]}")
+        return "; ".join(parts)
+
+    def _read_cache(self, cache_file):
+        if not (cache_file and cache_file.is_file()):
+            return None
+        try:
+            with open(cache_file, "rb") as handle:
+                cache = pickle.load(handle)
+            return cache if cache.get("version") == _CACHE_VERSION else None
+        except Exception:
+            return None
+
+    def _write_cache(self, cache_dir, cache_file, files: dict, bits) -> None:
+        tmp = cache_file.with_name(cache_file.name + f".{os.getpid()}.tmp")
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            with open(tmp, "wb") as handle:
+                pickle.dump({"version": _CACHE_VERSION, "files": files, "bits": bits}, handle, protocol=5)
+            _replace_path(tmp, cache_file)
+        except Exception:  # the cache only saves the next run a rebuild
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+    def _load_corpus(self, cache_dir) -> None:
+        owner_text = _load_owner_text()
+        cache_file = cache_dir / "owner_words.pkl" if cache_dir else None
+        cache = self._read_cache(cache_file)
+        files = (cache or {}).get("files", {})
+        bits = (cache or {}).get("bits") or bytearray(_GRAM_BITS >> 3)
+        current: dict = {}
+        changed = cache is None
+        for root in self.projects:
+            try:
+                projects = [project for project in os.scandir(root) if project.is_dir()]
+            except OSError:
+                continue
+            for project in projects:
+                try:
+                    entries = list(os.scandir(project.path))
+                except OSError:
+                    continue
+                for entry in entries:
+                    try:  # another process can remove a listed transcript before its stat
+                        if not (entry.name.endswith(".jsonl") and entry.is_file()):
+                            continue
+                        stat = entry.stat()
+                    except OSError:
+                        continue
+                    rel = _transcript_name(root, project.name, entry.name)
+                    sig = (stat.st_mtime_ns, stat.st_size)
+                    old = files.get(rel)
+                    if old and old["sig"] == sig:
+                        current[rel] = old
+                        continue
+                    try:
+                        prompts = _owner_prompts(Path(entry.path), owner_text)
+                    except OSError:
+                        self.unread.append(rel)
+                        continue
+                    for _row, folded in prompts:
+                        _add_grams(bits, folded.split(" "))
+                    current[rel] = {"sig": sig, "prompts": prompts}
+                    changed = True
+        self.cache_hit = cache is not None and not changed and set(current) == set(files)
+        if cache_file and not self.cache_hit:
+            self._write_cache(cache_dir, cache_file, current, bits)
+        seen: set = set()
+        pieces, source = [], []
+        for rel in sorted(current):
+            for row, folded in current[rel]["prompts"]:
+                if len(folded) >= self.min_run and folded not in seen:
+                    seen.add(folded)
+                    pieces.append(folded)
+                    source.append((rel, row))
+        starts, offset = [], 2
+        for piece in pieces:
+            starts.append(offset)
+            offset += len(piece) + 3
+        self._bits, self._source, self._starts = bits, source, starts
+        self._big = "\0 " + " \0 ".join(pieces) + " \0" if pieces else ""
+
+    def _owner_source(self, window: list):
+        """`(transcript, row)` of an owner prompt holding the token run `window`, else None."""
+        if not self._big or (len(window) >= 3 and not _has_grams(self._bits, window)):
+            return None
+        needle = " " + " ".join(window) + " "
+        if needle not in self._needles:
+            at = self._big.find(needle)
+            self._needles[needle] = self._source[bisect.bisect_right(self._starts, at) - 1] if at >= 0 else None
+        return self._needles[needle]
+
+    def _in_public(self, window: list) -> bool:
+        if self._public is None:
+            self._public = " " + _fold(self._public_text() or "") + " "
+        return (" " + " ".join(window) + " ") in self._public
+
+    def _window_ends(self, tokens: list) -> list:
+        """`ends[i]`: the exclusive end of the shortest token run from `i` that holds `min_run` characters and an
+        alphanumeric share of `_ALNUM_SHARE`; None for every `i` once the tokens run out."""
+        need_alnum = int(self.min_run * _ALNUM_SHARE)
+        n = len(tokens)
+        length, alnum = [0], [0]
+        for token in tokens:
+            length.append(length[-1] + len(token) + 1)
+            alnum.append(alnum[-1] + sum(c.isalnum() for c in token))
+        ends: list = []
+        e = 0
+        for i in range(n):
+            e = max(e, i + 1)
+            while e <= n and (length[e] - length[i] - 1 < self.min_run or alnum[e] - alnum[i] < need_alnum):
+                e += 1
+            if e > n:
+                ends.extend([None] * (n - i))
+                break
+            ends.append(e)
+        return ends
+
+    def _owner_hits(self, where: str, tokens: list, lines: list) -> list:
+        """One hit per maximal stretch of `tokens` that sits in an owner-matching window, sits in no public window,
+        and still holds `min_run` characters of prose."""
+        ends = self._window_ends(tokens)
+        covered: set = set()
+        sources: dict = {}
+        for i, e in enumerate(ends):
+            if e is None:
+                break
+            source = self._owner_source(tokens[i:e])
+            if source:
+                covered.update(range(i, e))
+                sources[i] = source
+        if not covered:
+            return []
+        public: set = set()
+        for i, e in enumerate(ends):
+            if e is None:
+                break
+            if any(t in covered for t in range(i, e)) and self._in_public(tokens[i:e]):
+                public.update(range(i, e))
+        hits = []
+        run: list = []
+        for t in [*sorted(covered - public), None]:
+            if run and (t is None or t != run[-1] + 1):
+                text = " ".join(tokens[run[0]:run[-1] + 1])
+                if len(text) >= self.min_run and sum(c.isalnum() for c in text) >= self.min_run * _ALNUM_SHARE:
+                    first = next((i for i in range(run[0], -1, -1) if i in sources and ends[i] > run[0]),
+                                 min(sources))
+                    transcript, row = sources[first]
+                    hits.append(Hit(where, lines[run[0]], "owner_words", _digest_full(text)[:12],
+                                    text[:_SHORT], f"{transcript} row {row}"))
+                run = []
+            if t is not None:
+                run.append(t)
+        return hits
+
+    def _id_hits(self, where: str, number: int, text: str) -> list:
+        found: dict = {}
+        for match in _UUID_RE.finditer(text):
+            token = match.group(0).lower()
+            if token in self.ids:
+                found.setdefault(token, token)
+        for match in _HEX8_RE.finditer(text):
+            token = match.group(0).lower()
+            if token in self.prefixes:
+                found.setdefault(self.prefixes[token], token)
+        return [Hit(where, number, "session_id", _digest_full(token)[:12], text.strip()[:160], self.ids[sid])
+                for sid, token in found.items()]
+
+    @staticmethod
+    def _unescape(text: str) -> str:
+        for old, new in _ESCAPES:
+            text = text.replace(old, new)
+        return _UNICODE_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), text)
+
+    @staticmethod
+    def _json_strings(text: str) -> list:
+        stripped = text.strip()
+        if stripped[:1] not in ("{", "["):
+            return []
+        try:
+            stack = [json.loads(stripped)]
+        except ValueError:
+            return []
+        out: list = []
+        while stack:
+            item = stack.pop()
+            if isinstance(item, str):
+                out.append(item)
+            elif isinstance(item, dict):
+                stack.extend(item.values())
+            elif isinstance(item, list):
+                stack.extend(item)
+        return out
+
+    def scan_groups(self, groups: list) -> list:
+        """Hits for `[(path, [(line, text)])]`, each group a run of added lines adjacent in the new file. A check
+        that could not run (`unchecked`) finds nothing; the others report as usual."""
+        hits: list = []
+        for where, lines in groups:
+            for number, text in lines:
+                hits.extend(self._id_hits(where, number, text))
+            if not self._big:
+                continue
+            views = []
+            for decode in (lambda t: t, self._unescape) if any("\\" in text for _n, text in lines) else (lambda t: t,):
+                tokens, labels = [], []
+                for number, text in lines:
+                    folded = _fold(decode(text))
+                    if folded:
+                        parts = folded.split(" ")
+                        tokens += parts
+                        labels += [number] * len(parts)
+                views.append((tokens, labels))
+            for number, text in lines:
+                for string in self._json_strings(text):
+                    parts = _fold(string).split(" ")
+                    views.append((parts, [number] * len(parts)))
+            found: dict = {}  # one hit per line: the views read one quote, so fixing the line clears them all
+            for tokens, labels in views:
+                for hit in self._owner_hits(where, tokens, labels):
+                    found.setdefault(hit.line, hit)
+            hits.extend(found.values())
+        return hits
+
+
+def _tree_text(rev: str, cwd: Path | None) -> str:
+    """Every entry of `rev`'s tree as a path and as each trailing part of it, then the text of every blob of at
+    most 1 MB; "" when `rev` does not exist. A path the tree holds is public text, so an owner who typed one does
+    not make it a leak, and the trailing parts name it as a consumer does, without its layer's folder."""
+    listing = _push_git(["ls-tree", "-r", "-l", rev], check=False, cwd=cwd)
+    if not listing:
+        return ""
+    paths = []
+    shas = []
+    for row in listing.splitlines():
+        head, _tab, path = row.partition("\t")
+        fields = head.split()
+        parts = path.split("/")
+        paths.extend("/".join(parts[start:]) for start in range(len(parts)))
+        if len(fields) == 4 and fields[1] == "blob" and fields[3].isdigit() and int(fields[3]) <= 1_000_000:
+            shas.append(fields[2])
+    blobs = _push_git(["cat-file", "--batch"], stdin="\n".join(shas) + "\n", check=False, cwd=cwd) or ""
+    return "\n".join(paths) + "\n" + blobs
+
+
+def _login_projects() -> list:
+    """Every login's `projects` folder on this machine: `_logins.login_dirs()`, else this session's login alone."""
+    try:
+        if str(Path(__file__).resolve().parent) not in sys.path:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import _logins
+        logins = [Path(login) for login in _logins.login_dirs()]
+    except Exception:  # a checkout without the login owner still checks the session's own login
+        logins = [_config_dir()]
+    return [login / "projects" for login in logins]
+
+
+def leak_index_for_repo(rev: str, cwd: Path | None = None) -> LeakIndex:
+    """The leak gate over every login's transcripts, with `rev`'s tree in the repo at `cwd` as the public text.
+    The cache lives in this session's login folder, never in a repo."""
+    return LeakIndex(_login_projects(), lambda: _tree_text(rev, cwd),
+                     cache_dir=_config_dir() / "cache" / "leakgate")
+
+
+# ---------------------------------------------------------------------------
 # The pre-push scan: every commit a push would add to the shared repo, scanned before it leaves the machine.
 # The shared clone's hook passes `--shared` (`install_push_hook`); a consumer's `githooks/pre-push` does not, and
 # scans only a push whose URL is the lock's `baseline_repo`. It tests what the repo's own CI tests (the pushed
@@ -810,8 +1297,10 @@ def _commit_hits(sha: str, profile: dict) -> list:
 
 def _text_hits(label: str, text: str, profile: dict) -> list:
     digest_sets = _digest_sets(profile)
-    return [hit for number, line in enumerate(text.splitlines(), 1)
-            for hit in _scan_line(label, number, line, digest_sets)]
+    lines = list(enumerate(text.splitlines(), 1))
+    hits = [hit for number, line in lines for hit in _scan_line(label, number, line, digest_sets)]
+    leaks = profile.get("leaks")
+    return hits + (leaks.scan_groups([(label, lines)]) if leaks is not None else [])
 
 
 def cmd_pre_push(remote: str, url: str, updates: str, repo_root: Path | None, shared: bool) -> int:
@@ -823,7 +1312,11 @@ def cmd_pre_push(remote: str, url: str, updates: str, repo_root: Path | None, sh
     if not rows:
         return 0
     profile = {"home": build_profile(home_users=_home_users())["home"],
-               "stored_digests": _push_digests(remote, [row[1] for row in rows])}
+               "stored_digests": _push_digests(remote, [row[1] for row in rows]),
+               "leaks": leak_index_for_repo(f"refs/remotes/{remote}/main")}
+    if profile["leaks"].notice:
+        print(f"leak gate: {profile['leaks'].notice}; what it could not check is unchecked, not clean",
+              file=sys.stderr)
     found: list = []
     commits: dict = {}
     for _local_ref, local_sha, remote_ref, remote_sha in rows:
@@ -842,9 +1335,15 @@ def cmd_pre_push(remote: str, url: str, updates: str, repo_root: Path | None, sh
     if not found:
         return 0
     print("identity scan BLOCKED this push: owner identity would reach the public shared repo.", file=sys.stderr)
+    leaked = False
     for where, hit in found:
         commit = "" if hit.path.startswith(where) else f", {where}"
-        print(f"  {hit.path}:{hit.line} ({hit.token_kind}{commit}): {hit.excerpt}", file=sys.stderr)
+        matched = f" -- matches {hit.detail}" if hit.detail else ""
+        leaked = leaked or bool(hit.detail)
+        print(f"  {hit.path}:{hit.line} ({hit.token_kind}{commit}): {hit.excerpt}{matched}", file=sys.stderr)
+    if leaked:
+        print("A session_id or owner_words hit matches a transcript on this machine (instruction_quality H14): "
+              "replace the words with synthetic text, or the id with an authored one.", file=sys.stderr)
     print("Take each one out of the commit that carries it (amend or rebuild that commit; a later commit "
           "leaves it in history), then push again.", file=sys.stderr)
     return 1

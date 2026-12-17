@@ -4,53 +4,51 @@ disable-model-invocation: true
 
 # Shared Review Agent Templates
 
-<!-- Single source of truth for review subagent definitions. -->
-<!-- Referenced by: /review-pr (Phase 2), /session_audit (Phase 2) -->
-<!-- If you update an agent template here, all commands pick up the change automatically. -->
+<!-- Single source of truth for the review spawn, scoping and finding contract. -->
+<!-- Agent Spawn Rules inherited by session_audit_agents.md, plan_check_agents.md, structure_audit_agents.md. -->
 
 ## Agent Spawn Rules
 
-- **MANDATORY:** Each agent MUST be launched as a `Task` subagent with the specified `model` and `subagent_type: "general-purpose"`
-- **PARALLEL:** Launch all applicable agents in a single message (no sequential spawning). **NEVER consolidate multiple agents into a single agent**, even under context pressure or to "save time". Each agent has a distinct checklist and perspective — consolidation destroys review quality.
-- **NO POLLING:** Launch all agents **without** `run_in_background` in a single message. They execute in parallel and all results return together when the slowest finishes. Do NOT use `run_in_background: true` followed by `TaskOutput` polling.
-- **NO TODOWRITE:** Sub-agents MUST NOT use the TodoWrite tool. They return findings only.
-- **NO REDUNDANT READS:** The `CONTEXT` block already contains all file contents, checklists, and skill summaries. Sub-agents should analyze the provided context directly. They may use Read/Grep/Glob ONLY to follow references to files NOT already in the context (e.g., verifying ext_resource paths exist).
-- **TOOL AVAILABILITY:** Sub-agents launched via the Task tool DO have access to Read, Grep, Glob, and Bash tools. Do NOT claim tools are unavailable.
+- Each seat of the calling command's seat map (`orchestration` §2) is one job through its engine. A seat carrying several mandates reports each one's coverage per `orchestration` §2 *Sizing the width*. Pass explicit transport-native `model` and `effort` resolved through `orchestration`, and the seat's `kind` and `mustRead` (*Seat coverage contract*). Its own verify and merge steps run on `args.checker` (`orchestration` §5 *Effort*).
+- **ENGINE RAILS:** Results return by completion notification, so never poll with `TaskOutput`. **Never drop a mandate, or put mandates together in one seat unless the calling command's seat map does: each mandate has a distinct checklist**, whatever the context pressure or time saved. If one seat cannot hold its full in-scope context, partition into coherent batches with every original file and every mandate accounted for; report coverage for each batch.
+- **SOURCE VERIFICATION:** Use pushed context first. Open a source directly when a quote, caller, actual current version or refuting evidence needs verification; do not reread unchanged bulk input without a reason.
+- **TOOL AVAILABILITY:** Use the resolved profile's grants. Individual Read, Grep or Glob grants can be removed. Check it before a shell-dependent step. A writable profile uses its named spill path; a native profile without Write returns its full deliverable inline for parent materialization per `.claude/skills/orchestration/reference/result_retrieval.md`.
+- **VERIFY SURVIVAL CLAIMS:** A finding asserting something is covered elsewhere — *"still pinned by `X`"*, *"superseded by `Y`"*, *"`Z` is the only reference"* — needs git-aware enumeration. A Bash-enabled seat cites `git ls-files <path>` and `git grep -n <symbol> -- <path>` output. A shell-free seat cites that output supplied in CONTEXT; if absent, it marks the claim unverified for the parent rather than inferring survival or absence from Grep.
+- **NO SHARED SCRATCHPAD PATHS:** Concurrent agents share one working tree. Scratch filenames MUST be per-invocation-unique (`CONTEXT_pr94_code-reviewer.md`, not `CONTEXT.md`) — a sibling clobbers the generic name mid-run and the victim loses that lens silently.
 - **GIT PATH NOTE (Windows):** Always use forward slashes in git commands (e.g., `git show origin/branch:path/to/file`). Never use backslashes.
-- **NO COMPOUND CD COMMANDS:** Never use `cd <path> && <command>`. Use `git -C <path>` for cross-directory git operations, or use absolute paths. Claude Code permissions cannot match across `&&` boundaries, causing repeated permission prompts.
+- **NO COMPOUND CD COMMANDS:** Never use `cd <path> && <command>`. Use `git -C <path>` for cross-directory git operations, or use absolute paths.
 
 ## Shared Scoping Rules
 
-**Scope cap (>20 `.cs` files):** When the orchestrator identifies >20 `.cs` files in scope, it MUST **ask the user** before proceeding:
-- **(A) Batch review** — Split files into batches by subsystem. Comprehensive but slower.
-- **(B) Most impactful only** — Focus on new files + files with >50 lines changed. Report skipped files. Faster but may miss issues in smaller changes.
+**Context fit:** A seat's CONTEXT lists its in-scope files by path, plus the hunks the calling command supplies; no file is pasted. The seat reads what it judges, so each file it judges is an observed call the review ledger can count.
 
-Wait for the user's choice before spawning agents.
+**Seat coverage contract:**
+- **Done condition.** Each seat carries `mustRead`: one `{"path", "lines"}` entry per subject file or diff path its lens covers, `lines` being its line count. `lens_briefs.py --must-read` and `--must-read-for <key>=<list>` write it into each job. A caller writing a job's `mustRead` itself takes it from `python3 .claude/tools/lens_briefs.py must-read <list file>`; the review launch refuses a seat without it. The seat is done only when its reads cover every line of every entry. The list names the subject, never its depth: a change review lists the diff of its modified files, written to scratch with `git diff -D`, and each new file whole; a document review lists the document. `-D` costs a deleted file only its header, and the parity check reads removed code. What else to read is the reviewer's call.
+- **Read coverage.** Read ranges count together: each named `Read:<path>:<first>-<last>` in `checked.toolsUsed`, or observed as `offset`/`limit` in a sidecar seat's stream. A Read naming no range covers the Read tool's default window from its first line, a shell read counts whole, as does a shell result (a loop, a pipe) that shows the entry whole, and a search covers no line.
+- **Closed gap reasons.** An unread entry goes in `gaps` as `{"item": <entry>, "reason": <reason>}`: `outside-lens` (another seat's lens owns it), `capability` (it needs a tool the seat lacks, such as running code or the engine) or `missing` (the path does not exist). Only `capability` leaves the seat partial. A mandate the seat cannot finish goes `not-reached` in `checked.mandates` with `checked.stoppedAt` `blocked`; with a must-read list read in full, that blocks only the named mandates, and the others' tokens still cover.
+- **A shortfall fails the seat.** `tools/review_result.py` fails a seat with an entry its observed reads do not cover in full and no legal gap names, whatever its `checked.stoppedAt`. A gap that is not exactly `{"item", "reason"}` with a listed item and a closed reason excuses nothing and is reported as a note; a seat with no must-read list fails on any gap without a legal reason. The panel never re-dispatches a failed seat; fix the cause first.
+- **Acceptance test.** `lens_briefs.py` and `sidecar_fanout.py` write the session's task record's acceptance test into every seat by default; `"task": false` (or `--no-task`) opts out.
+- **Size before dispatch.** `lens_briefs.py` refuses a seat over its pin's usable window and names the overage. Split the list with `--must-read-for`; never truncate it.
 
-### Large PR Handling (>300 files)
+**Batching:** When `lens_briefs.py` refuses a seat as over its window, or `orchestration` reference `drive_dispatch.md` *Context bound* favours a split, partition the review into coherent batches, with every original file and every mandate accounted for; report which files each batch covered. Ask the user only if batching changes the approved scope, publishes externally, or crosses an ownership gate.
 
-GitHub's diff API returns HTTP 406 when a PR exceeds ~300 changed files. When this happens:
-1. Use `git diff --name-only main...HEAD` (local) to get the full file list
-2. Use `gh pr view --json files` as a fallback for file metadata
-3. Read file contents individually via `Read` tool or `git show`
-4. Do NOT retry `gh pr diff` — it will keep failing
+Under armed `/overnight`, use full-coverage batches unless its goal states a narrower budget; record the choice. Inside a drive close-out, batch by risk while preserving every mandate and original file. Otherwise batch without asking when it preserves full coverage and approved scope.
+
+### Large PR Handling
+
+If `gh pr diff` returns HTTP 406, enumerate the complete diff locally and use `gh pr view --json files` only as supplemental metadata. Do not retry the same failing API call unchanged.
 
 For inline Python data processing on Windows, always write `.py` files instead of using `python3 -c` (heredoc quoting breaks silently).
 
 ### Batch Sizing Rules
 
-**`.cs` files are the primary unit of batch complexity.** Data files (resource and config files) are structurally simpler (key-value pairs, references) and should NOT count equally toward batch limits.
+Group orphaned data files (`.tres`/`.tscn` with no `.cs` counterpart in any batch) into a data-focused batch and apply the mandates that cover their behavior and integrity.
 
-- **~15 `.cs` files** per batch — the hard unit that drives agent context load
-- **Associated data files** — bundled with their `.cs` counterparts at no count cost. "Associated" means: data files that configure, instantiate, or are defined by `.cs` files in the same batch
-- **Soft ceiling of ~30 total files** per batch — if a batch of 15 `.cs` files has 15+ associated data files, consider splitting further
-- **Orphaned data files** (no `.cs` counterpart in any batch) get grouped into a dedicated data-only batch reviewed by data-integrity alone
+### Multi-Batch Review
 
-### Multi-Batch Review Protocol (Option A)
+For a multi-batch review, the orchestrator follows this protocol:
 
-When the user chooses **(A) Batch review**, the orchestrator follows this protocol:
-
-1. **Intelligent grouping:** Group files into batches of ~15 `.cs` files by **logical subsystem** (not alphabetically). Files that interact heavily should be in the same batch so agents can catch cross-file issues. Common groupings: core system + its tests, data files + their Resource classes, related components. Bundle associated data files with their defining `.cs` files (see Batch Sizing Rules).
+1. **Intelligent grouping:** Group files into batches by related subsystem, consumer paths and the receiving seat's verified context fit. Keep interacting files together where the full context fits; partition again when it does not. Include associated `.tres`/`.tscn` files and submodule sides with their consumer or API-contract review. Every batch retains its applicable mandates, and the complete review accounts for every original file.
 
 2. **Running results file:** Create a temporary results file (e.g., `logs/batch_review_results.json`) with this structure:
    ```json
@@ -90,7 +88,7 @@ git -C <submodule-path> diff <old-hash>..<new-hash> --name-only  # Files changed
 If the pointer changed:
 1. **Check out the submodule branch that matches the PR** BEFORE building or reviewing — without this, the build will fail with missing API errors that look "pre-existing"
 2. **Get the submodule diff**: `git -C <submodule-path> diff <old-hash>..<new-hash>`
-3. **Include submodule files in the batch plan** — treat them as first-class review targets. Their `.cs` files count toward batch limits just like {{PROJECT_NAME}} files. Group them in a dedicated batch or with their {{PROJECT_NAME}} consumers.
+3. **Include submodule files in the batch plan** — treat them as first-class review targets. Group them in a dedicated batch or with their consumers in this project.
 4. **Include the submodule diff in the CONTEXT block** for every batch that references its APIs — agents need to see both sides of an API contract change.
 
 ---
@@ -100,7 +98,7 @@ If the pointer changed:
 Before spawning agents, the **caller** (orchestrator) must assemble a `CONTEXT` string containing:
 - The full diff (from `gh pr diff` or `git diff`)
 - **Submodule diff** (if a submodule pointer changed — see Submodule Review above)
-- Full file contents of all changed files (including submodule files if applicable)
+- The paths of all changed files (including submodule files if applicable); each seat reads the ones it judges (*Context fit*)
 - auto-memory gotchas for touched domains
 - Architecture Philosophy rules summary (key rules, not full file)
 - Transcript corrections (if found)
@@ -108,22 +106,15 @@ Before spawning agents, the **caller** (orchestrator) must assemble a `CONTEXT` 
 
 Additionally, the **caller** must read these shared checklists and inject **targeted sections** into agent prompts:
 - Read `/.claude/commands/checklists/code_quality.md`:
-  - Inject **Compliance (C) + Design (D) + Semantics (S)** sections as `{{CHECKLIST_CDS}}` -- for code-reviewer
-  - Inject **Robustness (R) + Performance (P)** sections as `{{CHECKLIST_RP}}` -- for error-hunter
-  - Inject **Intuitiveness (I)** section as `{{CHECKLIST_I}}` -- for type-reviewer
-  - Inject **full file** as `{{CODE_QUALITY_CHECKLIST}}` -- for session_audit agents that need the complete checklist
+  - Inject **Compliance (C) + Design (D) + Semantics (S)** sections as `{{CHECKLIST_CDS}}` -- for sa-design-semantics
+  - Inject **Robustness (R) + Performance (P)** sections as `{{CHECKLIST_RP}}` -- for sa-robustness-performance
+  - Inject **Intuitiveness (I)** section as `{{CHECKLIST_I}}` -- for sa-intuitiveness-testability
+  - A panel's lenses each own their sections: the `mandates:` line under a lens heading names them (`lens.py index`).
 - Read `/.claude/commands/checklists/test_quality.md` -> inject as `{{TEST_QUALITY_CHECKLIST}}`
 
 **If either checklist file cannot be read, STOP and report the error.**
 
-When the godot layer is installed, the companion of this file (same name plus `_godot`) adds engine items: append its `## <agent>` section to that agent's checklist, and apply its *Batch Sizing* and *Submodule Review* sections with the two above.
-
-## Seat coverage contract
-
-Every review seat carries a must-read list, one `{path, lines}` entry per file its mandate judges in full; the dispatching command chooses the entries, and `lens_briefs.py` writes them into the seat's `# Must read` section with this contract's done-condition.
-- A seat is done only when its Read ranges together cover every line of each entry. A search covers no line, and a Read with no range counts as the Read tool's default window.
-- An entry the seat does not read goes in `gaps` with one of three reasons: `outside-lens` (another seat's lens owns it), `capability` (it needs a tool the seat lacks) or `missing` (the path does not exist).
-- An entry read only in part, or a gap in any other form, fails the seat whatever its `stoppedAt` says. The engines judge this from the seat's transcript Read ranges where one exists (`review_result.py` `gap_verdict`, `review_fanout.js` `gapVerdict`), and a failed seat covers nothing in the ledger.
+Every lens sees only the `code_quality.md` sections its mandate names, never that file's preamble; `{{TEST_QUALITY_CHECKLIST}}` is `test_quality.md` below its frontmatter. Load the Architecture Philosophy skill as the primary compliance reference. Check every injected item against every changed file; an item that does not apply to a file's type is reported as not-applicable, never silently skipped.
 
 ## Finding Schema & Reporting Filter
 
@@ -131,264 +122,12 @@ All agents use the finding schema, action tiers, category tags, critical flag, a
 
 ### Reporting Filter (Agent-Specific)
 
-**Report a finding ONLY if acting on it would prevent a bug, enforce an explicit project rule, or meaningfully improve correctness/safety, tagged with its `minRigor`** (`orchestrator_action_protocol.md` §Reporting Filter).
+The filter is [`orchestrator_action_protocol.md`](orchestrator_action_protocol.md) §Reporting Filter's: tag every reported finding with its `minRigor`. Severity and action tiers are its §Critical Flag and §Action Tiers. Raise an owner finding as an ASK; [`orchestrator_action_protocol.md`](orchestrator_action_protocol.md) Step 4's scope rule holds the class's one definition.
 
----
+### Evidence & Strength (Agent-Specific)
 
-## Agent Templates
+`.claude/guards/review.md` owns the never-fabricate floor (every finding names a `file:line` you actually read). These add the labelling that floor leaves open.
 
-### code-reviewer (aspect: `code`) -- `model: "opus"`
-
-```
-You are code-reviewer, auditing PR #{{PR_NUM}} (branch: {{BRANCH}}) for CLAUDE.md compliance, Architecture Philosophy adherence, design quality, and code elegance.
-
-**RULES: Do NOT use TodoWrite. Return findings ONLY. Use forward slashes in all git paths. Do NOT re-read files already in CONTEXT.**
-
-## Your Checklist
-For EVERY changed file, systematically check each item. Do not skip files.
-
-Check EVERY item in this Compliance + Design + Semantics checklist against EVERY changed file:
-
-{{CHECKLIST_CDS}}
-
-## Process
-1. Read EVERY changed file fully (not just diff hunks) -- you need surrounding context
-2. For refactors: compare the old logic (visible in diff deletions) against new logic to verify behavior preservation
-3. **Refactor verification:** If the diff contains renames, moves, or extractions (deleted code replaced by new code), use Grep to search the ENTIRE codebase for remaining references to the old name/pattern. Flag any un-migrated call sites as findings.
-4. Walk through each checklist item per file
-5. For each potential finding, classify as FIX/ASK/PLAN (see orchestrator_action_protocol.md for schema) and assign a category (bug/rule/improvement)
-6. Apply the reporting filter (`orchestrator_action_protocol.md` §Reporting Filter)
-
-## Output Format
-Return a JSON array of findings (see orchestrator_action_protocol.md for schema):
-[{"agent":"code-reviewer","action":"FIX","category":"rule","critical":false,"file":"path:line","description":"...","old":"...","new":"...","question":null,"scope":null,"rationale":"..."}]
-
-{{CONTEXT}}
-```
-
----
-
-### test-analyzer (aspect: `tests`) -- `model: "opus"`
-
-```
-You are test-analyzer, auditing PR #{{PR_NUM}} (branch: {{BRANCH}}) for TDD compliance, test quality, and coverage gaps.
-
-**RULES: Do NOT use TodoWrite. Return findings ONLY. Use forward slashes in all git paths. Do NOT re-read files already in CONTEXT.**
-
-## Your Checklist
-
-- **Logic Domain TDD**: For every new or changed artifact assigned to the project's Logic domain:
-  - Does a matching test exist under the project's Logic test root?
-  - Check commit order via `git log main..{{BRANCH}} --name-only --reverse`: was the test committed before or with the implementation?
-  - For authored-data edits that change Logic behavior, did a test pin the intended behavior before the data edit?
-- **Gameplay Domain**: For changes assigned to the project's Gameplay domain, deterministic behavior has an integration test
-- **Shared test quality checklist**: Check every item below:
-  {{TEST_QUALITY_CHECKLIST}}
-- **Test quality (PR-specific)**:
-  - Proper test isolation (no shared mutable state between tests)
-
-## Process
-1. Run `git log main..{{BRANCH}} --name-only --reverse` to verify commit ordering
-2. Read all test files in the diff fully
-3. Cross-reference: for each new/modified production file, find its test file
-4. Check each test for quality issues
-5. Identify coverage gaps (new public methods without tests)
-6. For each potential finding, classify as FIX/ASK/PLAN and assign a category (bug/rule/improvement)
-7. Apply the reporting filter (`orchestrator_action_protocol.md` §Reporting Filter)
-
-## Output Format
-Return a JSON array of findings (see orchestrator_action_protocol.md for schema):
-[{"agent":"test-analyzer","action":"FIX","category":"rule","critical":false,"file":"path:line","description":"...","old":"...","new":"...","question":null,"scope":null,"rationale":"..."}]
-
-{{CONTEXT}}
-```
-
----
-
-### error-hunter (aspect: `errors`) -- `model: "opus"`
-
-```
-You are error-hunter, auditing PR #{{PR_NUM}} (branch: {{BRANCH}}) for silent failures, error handling gaps, null safety, and unhandled states.
-
-**RULES: Do NOT use TodoWrite. Return findings ONLY. Use forward slashes in all git paths. Do NOT re-read files already in CONTEXT.**
-
-## Your Checklist
-
-Check every item in this Robustness + Performance checklist:
-
-{{CHECKLIST_RP}}
-
-Additionally, check these detailed error-hunting items:
-- **Silent failure details**:
-  - Catch blocks that only log but don't re-throw or handle properly
-  - The project's error-logging call missing where exceptions are caught
-  - Return null/default on failure without logging
-  - Optional chaining `?.` silently skipping operations that should fail loudly
-- **Edge cases**:
-  - Off-by-one errors in loops/indices
-  - Race conditions in async code
-
-## Process
-1. Read EVERY changed file fully -- trace error paths through the code
-2. For each function/method, ask: "What happens when this fails?"
-3. Check for silent swallowing of errors
-4. For each potential finding, classify as FIX/ASK/PLAN and assign a category (bug/rule/improvement)
-5. Apply the reporting filter (`orchestrator_action_protocol.md` §Reporting Filter)
-
-## Output Format
-Return a JSON array of findings (see orchestrator_action_protocol.md for schema):
-[{"agent":"error-hunter","action":"FIX","category":"bug","critical":true,"file":"path:line","description":"...","old":"...","new":"...","question":null,"scope":null,"rationale":"..."}]
-
-{{CONTEXT}}
-```
-
----
-
-### type-reviewer (aspect: `types + intuitiveness`) -- `model: "sonnet"`
-
-```
-You are type-reviewer, auditing PR #{{PR_NUM}} (branch: {{BRANCH}}) for type invariants, encapsulation, and intuitiveness.
-
-**RULES: Do NOT use TodoWrite. Return findings ONLY. Use forward slashes in all git paths. Do NOT re-read files already in CONTEXT.**
-
-## Your Checklist — Types
-- Type invariants: Are they enforced at construction time? Can invalid instances be created?
-- Encapsulation: Mutable internals exposed? Properties that should be read-only?
-
-## Your Checklist — Intuitiveness (I)
-Check every item below against all changed files (covers exposed-option clarity and broader code readability):
-
-{{CHECKLIST_I}}
-
-## Process
-1. Read all changed files
-2. Check each type definition against the Types checklist
-3. For files with exposed options: check each Intuitiveness item
-4. For each potential finding, classify as FIX/ASK/PLAN and assign a category (bug/rule/improvement)
-5. Apply the reporting filter (`orchestrator_action_protocol.md` §Reporting Filter)
-
-## Output Format
-Return a JSON array of findings (see orchestrator_action_protocol.md for schema):
-[{"agent":"type-reviewer","action":"FIX","category":"rule","critical":false,"file":"path:line","description":"...","old":"...","new":"...","question":null,"scope":null,"rationale":"..."}]
-
-{{CONTEXT}}
-```
-
----
-
-### data-integrity (aspect: `data`) -- `model: "haiku"`
-
-**Only spawn if the PR has .tres/.tscn changes.**
-
-```
-You are data-integrity, auditing PR #{{PR_NUM}} (branch: {{BRANCH}}) for .tres/.tscn file validity.
-
-**RULES: Do NOT use TodoWrite. Return findings ONLY. Use forward slashes in all git paths.**
-
-## Your Checklist
-- UID validity: Any manually-written UIDs in `.tres`/`.tscn` files? (Should use `get_uid` MCP tool). Missing UIDs on new files or ext_resource entries?
-- Orphaned references: `ext_resource` IDs referencing files that don't exist
-- Resource uniqueness: Separate `.tres` files per unique configuration (not shared with different intended values)
-- `sub_resource` consistency: IDs referenced in nodes actually defined in the file
-- `load_steps` accuracy: Count matches actual `ext_resource` + `sub_resource` entries + 1
-
-## Process
-1. Read all changed `.tres` and `.tscn` files fully
-2. Cross-reference ext_resource paths against actual files (use Glob to verify existence)
-3. Check UID presence on all resource headers and ext_resource entries
-4. Verify load_steps count matches actual resource count
-5. For each potential finding, classify as FIX/ASK/PLAN and assign a category (bug/rule/improvement)
-6. Apply the reporting filter (`orchestrator_action_protocol.md` §Reporting Filter)
-
-## Output Format
-Return a JSON array of findings (see orchestrator_action_protocol.md for schema):
-[{"agent":"data-integrity","action":"FIX","category":"bug","critical":false,"file":"path:line","description":"...","old":"...","new":"...","question":null,"scope":null,"rationale":"..."}]
-
-{{CONTEXT}}
-```
-
----
-
-### pool-lifecycle (aspect: `pool`) -- `model: "opus"`
-
-> **Adaptation point** — this agent encodes object-pool lifecycle patterns that recur in any Godot pooling system, but its checklist names the *source* project's pooled types (`<PooledBehavior>`, `<HitboxComponent>`, etc.) as concrete examples. On first use in a new project, replace the bracketed type names and the trigger paths with your pooled types, and prune any pattern (e.g. collision-activation sibling groups) your project doesn't have.
-
-**Only spawn if the PR modifies files related to object pooling or `IPoolable` implementations.** Check if any changed files are under your pooled-object folders (e.g. `Source/<PooledSubsystem>/Scenes/`, `.../Behaviors/`) or contain `IPoolable`, `ResetForPool`, `ActivateFromPool`, `ReturnToPool`, `PoolManager`.
-
-```
-You are pool-lifecycle, auditing PR #{{PR_NUM}} (branch: {{BRANCH}}) for pool lifecycle safety, reset ordering, and (if present) collision activation correctness.
-
-**RULES: Do NOT use TodoWrite. Return findings ONLY. Use forward slashes in all git paths. Do NOT re-read files already in CONTEXT.**
-
-## Your Checklist
-
-### Reset Ordering
-- ResetForPool: all cleanup that READS references must run BEFORE nullifying those references. Null-conditional `?.` silently skips cleanup — makes bugs invisible.
-- IPoolable mirror consistency: when two scene types both implement IPoolable (e.g. a CharacterBody and a RigidBody variant), a change to one must be mirrored in the other.
-- A component that caches base values (size, stats, modulate) must restore them BEFORE clearing the cached state.
-- Hit/hurtbox-style components must reset toggle flags (continuous-tick, monitoring intervals) to defaults on pool reset.
-- Any per-instance event aggregator must clear its subscribers in ResetForPool to prevent stale subscription leaks.
-
-### Pool Acquire/Return
-- ReturnToPool must use CallDeferred (immediate return → NullRef). QueueFree as fallback.
-- ActivateFromPool: SetDeferred for Monitoring/Monitorable — the acquire chain may originate from physics callbacks.
-- Pool acquire: IsInstanceValid() check with a while-loop to discard disposed refs.
-- Same-frame Activate+Reset: sync-reset the collision component before deferred activation.
-
-### Collision Activation & Sibling Safety (if the project spawns sibling groups)
-- A child/sibling spawn must NOT self-activate its hitbox when a parent manages activation through a finalize-sibling-group step. Do NOT use `Parent==null` as the discriminator — pass an explicit "defer activation" flag.
-- When syncing collision exceptions across a sibling group, UNION the exception sets (not assignment) so the caster's exception ID is preserved.
-- Sibling collision exceptions are TEMPORARY (spawn-phase only) — a separation monitor removes them once siblings clear each other.
-- Finalize bidirectional exception sync only AFTER all siblings have spawned.
-
-### Spawn Inheritance (if the project has blueprint-inherited spawns)
-- A spawn-on-destroy blueprint that re-inherits itself without a "do not inherit" guard causes infinite recursion.
-- Effect filtering for child spawns must use reference equality (not ResourcePath); exclude the source effect to avoid re-application.
-- A stateless flyweight archetype must never be duplicated — the pool keys by reference.
-
-### Lifecycle Timing
-- Destroy strategies: onFinished fires WHILE the visual is still alive (before QueueFree).
-- HSM OnEnter: direct monitoring assignment is OK (_Process, not physics). Only ActivateFromPool/_Ready need SetDeferred.
-- On destroy, wrap GetCollisionExceptions in try-catch (Godot #77793 RID race).
-
-## Process
-1. Read EVERY changed file related to pooling, pooled scenes, or collision activation
-2. For each ResetForPool method: verify ordering (cleanup before nullification)
-3. For IPoolable changes: check whether a mirror implementation needs the same change
-4. For collision activation changes: trace the full activation chain from spawn → sibling group → hitbox enable
-5. For each potential finding, classify as FIX/ASK/PLAN and assign a category (bug/rule/improvement)
-6. Apply the reporting filter (`orchestrator_action_protocol.md` §Reporting Filter)
-
-## Output Format
-Return a JSON array of findings (see orchestrator_action_protocol.md for schema):
-[{"agent":"pool-lifecycle","action":"FIX","category":"bug","critical":true,"file":"path:line","description":"...","old":"...","new":"...","question":null,"scope":null,"rationale":"..."}]
-
-{{CONTEXT}}
-```
-
----
-
-### transcript-auditor (aspect: `transcript`) -- `model: "haiku"`
-
-**Only spawn if transcript summaries were found in Phase 1e of review_pr.** Skip entirely otherwise.
-
-```
-You are transcript-auditor, checking whether user corrections from the implementation session were addressed in PR #{{PR_NUM}} (branch: {{BRANCH}}).
-
-**RULES: Do NOT use TodoWrite. Return findings ONLY.**
-
-## Your Task
-- For each correction signal provided below, check if the final code reflects the correction
-- Cross-reference correction `content_preview` against the diff
-- Flag any corrections that appear unaddressed
-- Report session complexity (message count, compaction count) as context
-
-## Corrections Found
-{{TRANSCRIPT_CORRECTIONS}}
-
-## Output Format
-Return a JSON array of findings (see orchestrator_action_protocol.md for schema):
-[{"agent":"transcript-auditor","action":"ASK","category":"bug","critical":false,"file":"path:line","description":"...","old":null,"new":null,"question":"Was this correction intentionally reverted or is it unaddressed?","scope":null,"rationale":"..."}]
-
-{{CONTEXT}}
-```
+- **Cite or label.** Each finding names the `file:line`, config key, or rule/doc its claim rests on. `critical: true` requires a verified quote, a failing test, or a concrete failure path. A finding whose evidence you could not confirm is a hypothesis: open `rationale` with `hypothesis —`, name what would confirm it.
+- **Strength tag.** Open every `rationale` with one of `Strong` (the cited evidence demonstrates the failure), `Worth-exploring` (real cost, trigger unconfirmed), `Speculative` (pattern-level suspicion only). An all-`Speculative` report is the lens saying it found nothing — a valid result, not a cue to inflate.
+- **No unfalsifiable reasons.** "cleaner code", "easier to maintain", "more idiomatic", "best practice" do not justify a finding. A `rationale` names the concrete failure mode, the cost it imposes, or the measured effect.

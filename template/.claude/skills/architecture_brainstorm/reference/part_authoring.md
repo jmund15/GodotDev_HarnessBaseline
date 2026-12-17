@@ -53,13 +53,13 @@ Is this Part's execution inherently user-domain (spatial design, manual content 
 
 A Part may be marked `plan-pending` (ready for plan production + impl) only when ALL FIVE criteria hold:
 
-1. **Files-nameable** — the design commitment names concrete files OR extends classes inventoried in Step 3. *"The X subsystem"* fails; *"new `StaminaComponent.cs` + extends `Jmodot.AI.HSM.Transitions.TransitionCondition`"* passes.
+1. **Files-nameable** — the design commitment names concrete files OR extends classes inventoried in Step 3. *"The X subsystem"* fails; *"new `StaminaComponent.cs` + extends `Framework.AI.HSM.Transitions.TransitionCondition`"* passes.
 2. **Tests-writable** — the test plan translates DIRECTLY to one of:
    - Logic-Domain: one `[TestSuite]` + 2–5 `[TestCase]` method names, OR
    - Gameplay-Domain (per CLAUDE.md *Hybrid TDD*): an `ISceneRunner` integration plan + a playtest verification rubric.
 3. **No-hidden-design** — every claim has lifecycle, owner, init-timing resolved in the doc body. *"X will do Y"* with X's owner unstated fails.
 4. **All-new-types-specified** — either extends an existing 2+ subclass family (per Step 3 inventory), OR introduces new types whose shapes (fields, base class, key methods) are FULLY specified in the doc body. Greenfield subsystems legitimately introduce multiple co-designed types — that's fine if all shapes are specified.
-5. **Bounded-scope** — the Part touches ≤2 subsystems per the [`project_subsystems` registry](../../project_subsystems/SKILL.md), ≤4 hours of focused work estimate, and Step 3's abstraction inventory revealed no further family-extension surprises.
+5. **Bounded-scope** — every subsystem the Part touches serves the Part's one behavior (one that serves a different behavior belongs to a second Part, Compound-`+` litmus), the work fits one focused sitting, and Step 3's abstraction inventory revealed no further family-extension surprises.
 
 **Compound-`+` name split litmus.** Compound names ("Foundation + Refactor", "Authoring + Integration") are a split-candidate signal. Before authoring as a single Part, ask: *"Is this one cohesive unit or two stapled together?"* When in doubt, split.
 

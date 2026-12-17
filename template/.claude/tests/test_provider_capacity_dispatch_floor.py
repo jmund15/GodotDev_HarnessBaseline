@@ -161,5 +161,48 @@ class FloorTests(unittest.TestCase):
         print('PRINTED REFUSAL:', result.stderr.strip())
 
 
+class ConfirmedBlockingTests(unittest.TestCase):
+    """`confirmed_blocking`: a cached blocking reading is re-read live under a deadline; nothing else spawns."""
+    DATA = {'transports': {'anthropic': {'costModel': 'plan-quota'}}}
+
+    def ask(self, cached, answer, timeout=30):
+        calls = []
+
+        def run(argv, allowed, **_kw):
+            calls.append((argv, allowed))
+            return answer
+
+        with patch.object(capacity, 'cached', return_value=cached):
+            got = capacity.confirmed_blocking('anthropic', self.DATA, timeout, run)
+        return got, calls
+
+    @staticmethod
+    def live(value, rc=0):
+        return type('R', (), {'returncode': rc, 'stdout': json.dumps(value), 'stderr': ''})()
+
+    def test_no_cache_or_open_cache_spawns_nothing(self):
+        open_reading = reading(seven=10)
+        self.assertEqual(self.ask(None, None), (None, []))
+        got, calls = self.ask(open_reading, None)
+        self.assertEqual((got, calls), (open_reading, []))
+
+    def test_blocking_cache_is_confirmed_live(self):
+        blocked = reading()
+        got, calls = self.ask(blocked, self.live(blocked))
+        self.assertEqual(got, blocked)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0][-1], 'anthropic')
+        self.assertEqual(calls[0][1], 30)
+        freed = reading(seven=10)
+        self.assertEqual(self.ask(blocked, self.live(freed))[0], freed)
+
+    def test_unconfirmed_blocking_decides_nothing(self):
+        blocked = reading()
+        bad = dict(blocked, status='dispatch-floor', quota=None)
+        for answer in (self.live(blocked, rc=1), self.live(blocked, rc=None), self.live(bad)):
+            self.assertIsNone(self.ask(blocked, answer)[0])
+        self.assertEqual(self.ask(blocked, self.live(blocked), timeout=0.5), (None, []))
+
+
 if __name__ == '__main__':
     unittest.main()

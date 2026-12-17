@@ -19,7 +19,7 @@ The floors follow the job, never a field the dispatcher fills in. `--brief <file
 (read from the launcher's own `-f`/`-G`) lets `classify_job` read the brief's declared operations:
 
     light   `--builtins` (the launcher's resolved built-ins) holds no Bash or PowerShell, so no test
-            tree can start, whatever the kind; or kind author/reviewer/lens/scout and the brief matches
+            tree can start, whatever the kind; or kind author/reviewer/scout and the brief matches
             none of the project's `heavy_operations` (`adaptation.json` regexes; a project with no list
             keeps every job heavy): commit 6.5 GiB, physical 3.25 GiB free
     heavy   everything else, including a missing, unreadable or empty brief and any other shape:

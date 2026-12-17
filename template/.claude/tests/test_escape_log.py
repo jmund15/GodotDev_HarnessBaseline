@@ -195,21 +195,6 @@ def build(tmp):
     check("`--repo` names the checkout: a worktree's row lands in its own log, not the project dir's",
           elsewhere.returncode == 0 and os.path.isfile(tree_log) and rows_of(root8) == [],
           elsewhere.stdout + elsewhere.stderr)
-    from pathlib import Path as _P2
-    check("...the path review_ledger resolves for that checkout",
-          os.path.normcase(os.path.normpath(str(review_ledger.escape_log_path(_P2(tree))))) ==
-          os.path.normcase(os.path.normpath(tree_log)), str(review_ledger.escape_log_path(_P2(tree))))
-    overlay = os.path.join(root8, ".claude", "logs", "escape_overlay.jsonl")
-    overlay_rows = [json.loads(l) for l in open(overlay, encoding="utf-8") if l.strip()] \
-        if os.path.isfile(overlay) else []
-    tracked_rows = [json.loads(l) for l in open(tree_log, encoding="utf-8") if l.strip()] \
-        if os.path.isfile(tree_log) else []
-    check("...and the same row lands in the shared overlay beside the ledger every worktree reads",
-          len(overlay_rows) == 1 and overlay_rows == tracked_rows, "overlay=%s tracked=%s" % (overlay_rows, tracked_rows))
-    primary_escapes, _problem = review_ledger.read_escapes(_P2(root8))
-    check("...so the primary checkout's revocation reads it before the row is merged there",
-          rows_of(root8) == [] and [r.get("id") for r in primary_escapes or []] == [r.get("id") for r in tracked_rows],
-          repr(primary_escapes))
     bare = run(["add", "--repo", root8, "--sha", sha8, "--writer", "debugging", "--should-have-caught", "none"],
                root8, cwd=tmp, project=False)
     check("`--repo` alone resolves the sha and the log with no CLAUDE_PROJECT_DIR",
@@ -266,11 +251,12 @@ def build(tmp):
     check("an absolute, `./` or backslash --paths value is stored repo-relative",
           [r["paths"] for r in rows_of(root9)] == [["pkg/a.py"]] * 3, json.dumps([r["paths"] for r in rows_of(root9)]))
 
-    # -- --base-ref reaches the coverage check -----------------------------------------------------
-    based = run(["add", "--sha", sha9, "--writer", "debugging", "--should-have-caught", "none",
-                 "--base-ref", "HEAD"], root9)
-    check("`--base-ref` is accepted and a row lands", based.returncode == 0 and len(rows_of(root9)) == 4,
-          based.stdout + based.stderr)
+    # -- retired flags name that coverage no longer reads an escape ---------------------------------
+    for retired in (["--base-ref", "HEAD"], ["--found-by", "call-1"]):
+        gone = run(["add", "--sha", sha9, "--writer", "debugging", "--should-have-caught", "none", *retired], root9)
+        check("`%s` is retired: exit 2 and no row lands" % retired[0],
+              gone.returncode == 2 and retired[0] in gone.stderr and len(rows_of(root9)) == 3,
+              gone.stdout + gone.stderr)
 
     # -- the lock spans only the id and the append --------------------------------------------------
     import escape_log as el
@@ -393,14 +379,6 @@ def build(tmp):
     check("a lock held past the wait exits 1 and writes no row",
           lock_handle is not None and blocked.returncode == 1 and rows_of(root11) == [],
           "held=%s rc=%s rows=%s %s" % (lock_handle is not None, blocked.returncode, rows_of(root11), blocked.stderr))
-
-    # -- a row names the review call that found it -------------------------------------------------
-    root10, sha10 = plant(os.path.join(tmp, "foundby"))
-    found = run(["add", "--sha", sha10, "--writer", "review:candidate", "--should-have-caught", "none",
-                 "--found-by", "call-1"], root10)
-    check("--found-by is stored as foundBy on the row",
-          found.returncode == 0 and [r.get("foundBy") for r in rows_of(root10)] == ["call-1"],
-          "rc=%s %s %s" % (found.returncode, found.stderr, rows_of(root10)))
 
     root_none, sha_none = plant(os.path.join(tmp, "oracle-none"), trailer=TRAILER.replace("oracle=gate", "oracle=none"))
     result_none = run(["add", "--sha", sha_none, "--writer", "debugging", "--should-have-caught", "none"], root_none)

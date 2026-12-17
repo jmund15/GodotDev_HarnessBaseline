@@ -262,7 +262,7 @@ class RetentionTest(unittest.TestCase):
 
 
 class CompactionOrderTest(unittest.TestCase):
-    """The order the client runs a compaction (session b9a508a5, 2026-11-24): PreCompact hooks, the old context
+    """The order the client runs a compaction (a live session, 2026-11-24): PreCompact hooks, the old context
     keeps working for minutes to hours, the SessionStart(compact) hooks run when the new context begins, and
     the client then writes the batch with the `compact_boundary` row stamped after those hooks finished. The
     markers must outlive PreCompact, clear at SessionStart(compact), and a skill the client re-attached whole in

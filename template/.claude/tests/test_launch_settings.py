@@ -63,8 +63,13 @@ class SettingsProof(unittest.TestCase):
                 result["hooks"]["PreToolUse"] = pre
                 return result, base
 
+            def pre_groups(merged):
+                """The PreToolUse rows other than the amendment hook's, which every briefed launch carries."""
+                return [g for g in merged["hooks"]["PreToolUse"]
+                        if not any("amend_delivery.py" in h["command"] for h in g["hooks"])]
+
             result, base = merge()
-            groups = result["hooks"]["PreToolUse"]
+            groups = pre_groups(result)
             self.assertEqual([g["matcher"] for g in groups], ["Read", "Workflow", "*", "Read"])
             self.assertEqual(result["model"], "planted")
             command = groups[1]["hooks"][0]["command"]
@@ -83,19 +88,29 @@ class SettingsProof(unittest.TestCase):
             self.assertEqual(len(pre), 1)
             self.assertEqual(pre[0]["hooks"][0]["command"], starts[0]["hooks"][0]["command"])
             with_prompt = dict(base, hooks=dict(base["hooks"], SessionStart=starts, PreCompact=pre))
-            self.assertEqual(merge(None, {})[0], with_prompt)
-            self.assertEqual(merge(shape="review", armed="")[0], with_prompt)
-            self.assertEqual(merge(prompt="", armed="")[0], base)
-            # An author child in a checkout whose branch predates the amend hook still gets it, from the launcher's root.
-            author = merge(None, {}, shape="author", armed="")[0]
-            amend = [(event, row.get("matcher"), hook["command"]) for event in ("PreToolUse", "Stop")
-                     for row in author["hooks"].get(event, []) for hook in row["hooks"]
-                     if "amend_delivery.py" in hook["command"]]
-            self.assertEqual([(e, m) for e, m, _ in amend], [("PreToolUse", "*"), ("Stop", None)])
-            self.assertTrue(all(root.as_posix() in c.replace("\\", "/") for _, _, c in amend), amend)
-            self.assertEqual(merge(None, {}, shape="author", prompt="", armed="")[0], base)
+
+            def amend_rows(merged):
+                return [(event, row.get("matcher"), hook["command"]) for event in ("PreToolUse", "Stop")
+                        for row in merged["hooks"].get(event, []) for hook in row["hooks"]
+                        if "amend_delivery.py" in hook["command"]]
+
+            def without_amend(merged):
+                kept = {event: [dict(row, hooks=[h for h in row["hooks"] if "amend_delivery.py" not in h["command"]])
+                                for row in rows_] for event, rows_ in merged["hooks"].items()}
+                kept = {event: [r for r in rows_ if r["hooks"] or r.get("matcher") == "Read"]
+                        for event, rows_ in kept.items()}
+                return dict(merged, hooks={event: rows_ for event, rows_ in kept.items() if rows_})
+            # Every child with a brief is promised amendment delivery (sc_read_prompt's line is unconditional), so a
+            # child whose checkout predates the hook gets it from the launcher's root whatever its shape.
+            for shape in ("planted", "review", "author"):
+                briefed = merge(None, {}, shape=shape, armed="")[0]
+                amend = amend_rows(briefed)
+                self.assertEqual([(e, m) for e, m, _ in amend], [("PreToolUse", "*"), ("Stop", None)], shape)
+                self.assertTrue(all(root.as_posix() in c.replace("\\", "/") for _, _, c in amend), amend)
+                self.assertEqual(without_amend(briefed), with_prompt, shape)
+                self.assertEqual(merge(None, {}, shape=shape, prompt="", armed="")[0], base)
             # A launcher env with MSYS_NO_PATHCONV=1 hands Python the root unconverted; the rows must still load.
-            self.assertEqual([g["matcher"] for g in merge(MSYS_NO_PATHCONV="1")[0]["hooks"]["PreToolUse"]],
+            self.assertEqual([g["matcher"] for g in pre_groups(merge(MSYS_NO_PATHCONV="1")[0])],
                              ["Read", "Workflow", "*", "Read"])
 
     def test_an_unreadable_plugin_refuses_only_the_kinds_it_owns(self):
@@ -237,13 +252,13 @@ class AmendRegistrationProof(unittest.TestCase):
     launcher row beside the checkout's own doubles the process per tool call."""
     ROW = {"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/amend_delivery.py"'}
 
-    def launcher_events(self, checkout):
-        """The events the launcher's root registers the hook on, for an author child of `checkout` (a settings dict)."""
+    def launcher_events(self, checkout, shape="author"):
+        """The events the launcher's root registers the hook on, for a child of `checkout` (a settings dict)."""
         with tempfile.TemporaryDirectory(prefix="sidecar_amend_") as tmp:
             (Path(tmp) / ".claude").mkdir()
             (Path(tmp) / ".claude/settings.json").write_text(json.dumps(checkout), encoding="utf-8")
             proc = subprocess.run([sys.executable, str(CLAUDE / "scripts/lib/launch_settings.py"), "", str(CLAUDE),
-                                   "author", str(Path(tmp) / "brief.md"), tmp, "", "", "", ""], capture_output=True, text=True, cwd=tmp)
+                                   shape, str(Path(tmp) / "brief.md"), tmp, "", "", "", ""], capture_output=True, text=True, cwd=tmp)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             merged = json.loads(proc.stdout.strip() or "{}")
             return [event for event in ("PreToolUse", "Stop") for row in merged.get("hooks", {}).get(event, [])
@@ -258,6 +273,11 @@ class AmendRegistrationProof(unittest.TestCase):
 
     def test_a_checkout_without_it_gets_it_from_the_launcher_root(self):
         self.assertEqual(self.launcher_events({}), ["PreToolUse", "Stop"])
+
+    def test_a_child_of_any_shape_with_a_brief_gets_it_from_the_launcher_root(self):
+        for shape in ("review", "reader"):
+            self.assertEqual(self.launcher_events({}, shape), ["PreToolUse", "Stop"], shape)
+            self.assertEqual(self.launcher_events(self.registers(600), shape), [], shape)
 
     def test_a_checkout_with_a_shorter_bound_still_gets_the_launcher_row(self):
         self.assertEqual(self.launcher_events(self.registers(10)), ["PreToolUse", "Stop"])

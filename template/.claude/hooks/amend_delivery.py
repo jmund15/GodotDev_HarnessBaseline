@@ -49,7 +49,7 @@ RELAY_HEAD = "[Workflow harness — user request]"
 # The client's cap on one hook command's text, in characters of the decoded context (additionalContext, or bare
 # SessionStart stdout); past it the client shows a 2,000-character preview and a saved-file path instead. Measured
 # at PreToolUse, PostToolUse and SessionStart: 10,000 characters arrive whole and 10,001 do not, and the cap counts
-# neither UTF-8 bytes nor the stdout document (`work/overhaul/reference-reach-s0-probe.md`; `tools/hook_cap_probe.py`
+# neither UTF-8 bytes nor the stdout document (`tools/hook_cap_probe.py`
 # reruns it). Each registered command meets the cap on its own. The number is this constant's alone: every other
 # file names `HOOK_TEXT_CAP`.
 HOOK_TEXT_CAP = 10_000

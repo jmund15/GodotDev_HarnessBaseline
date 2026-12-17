@@ -83,7 +83,7 @@
         ".claude/worktrees/egr-b6-proof/.claude/scratch/egr/b6/inputs/doctrine-commits.md"
       ],
       "snapshot": "python3 .claude/tools/post_check.py snapshot --root 'C:\\Users\\dev\\proj' --files .claude/commands/agents/plan_check_agents.md .claude/skills/_brainstorm_shared/plan_file_format.md .claude/worktrees/egr-b6-proof/.claude/scratch/egr/b6/inputs/doctrine-commits.md --out '.claude\\scratch\\egr\\b6\\spill2\\post_check-verify-11abeu.json.refold.snapshot.json'",
-      "check": "python3 .claude/tools/post_check.py review --findings '.claude\\scratch\\egr\\b6\\spill2\\post_check-verify-11abeu.json.fold.findings.json' --digest '.claude\\scratch\\egr\\b6\\spill2\\post_check-verify-11abeu.json.refold.digest.json' --snapshot '.claude\\scratch\\egr\\b6\\spill2\\post_check-verify-11abeu.json.refold.snapshot.json' --stage candidate --subject session:ae2238a9-d793-452f-97fa-1b628cf81394 --roster .claude/scratch/egr/b6/roster.json --task evidence-gated-review-and-claims --out '.claude\\scratch\\egr\\b6\\spill2\\post_check-verify-11abeu.json.refold.json'"
+      "check": "python3 .claude/tools/post_check.py review --findings '.claude\\scratch\\egr\\b6\\spill2\\post_check-verify-11abeu.json.fold.findings.json' --digest '.claude\\scratch\\egr\\b6\\spill2\\post_check-verify-11abeu.json.refold.digest.json' --snapshot '.claude\\scratch\\egr\\b6\\spill2\\post_check-verify-11abeu.json.refold.snapshot.json' --stage candidate --subject session:00000000-0000-4000-8000-000000000363 --roster .claude/scratch/egr/b6/roster.json --task evidence-gated-review-and-claims --out '.claude\\scratch\\egr\\b6\\spill2\\post_check-verify-11abeu.json.refold.json'"
     }
   },
   "changedPaths": [],

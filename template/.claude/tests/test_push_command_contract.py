@@ -15,7 +15,7 @@ GRANTS = {
     "commit_push.md": ("Bash(python3:*)",),
     "clean_push.md": ("Bash(python3:*)",),
     "clean_pull.md": ("Bash(git ls-tree:*)", "Bash(git ls-files:*)", "Bash(git submodule:*)",
-                      "Bash(git -C:*)", "Bash(mv:*)"),
+                      "Bash(git -C:*)", "Bash(mv:*)", "Bash(python3:*)"),
 }
 
 

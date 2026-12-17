@@ -7,11 +7,12 @@ Rule homes: `CLAUDE.interactive.md` §Waits and wakes (the orchestrator's wait),
 guards/common.md (one line naming a never-woken caller's wait; this hook's notes carry the recipe). Counts are per caller (the
 orchestrator, or one subagent by payload `agent_id`; `session_id` is shared with the parent). The wait
 a caller should use depends on whether a backgrounded job wakes it:
-- woken: the interactive session (CLAUDE_CODE_ENTRYPOINT=cli) and an Agent-tool subagent, known by its
-  `.meta.json` under the session's `subagents/` dir (`_agent_tool_subagent`);
-- never woken: a Workflow subagent (agent_type "workflow-subagent", or a job's own agentType such as
-  "<job>-author", whose `.meta.json` sits under `subagents/workflows/<run>/`) and a print-mode `claude -p`
-  child (CLAUDE_CODE_ENTRYPOINT=sdk-cli: the session ends at its turn's end). A subagent whose kind is
+- woken: the interactive session (CLAUDE_CODE_ENTRYPOINT=cli, CLAUDE_CODE_SIDECAR unset) and an Agent-tool subagent,
+  known by its `.meta.json` under the session's `subagents/` dir (`_agent_tool_subagent`);
+- never woken: a launcher or print-mode `claude -p` child (`in_delegate`: CLAUDE_CODE_SIDECAR set, or
+  CLAUDE_CODE_ENTRYPOINT=sdk-cli; the session ends at its turn's end) and a Workflow subagent (agent_type
+  "workflow-subagent", or a job's own agentType such as "<job>-author", whose `.meta.json` sits under
+  `subagents/workflows/<run>/`). A subagent whose kind is
   unknown counts as never woken, the safe side: one bounded foreground call, never a trap.
 
 1. Foreground wait loop (`until`/`while`/`for` with `sleep`/`Start-Sleep` inside). An interactive
@@ -31,12 +32,12 @@ a caller should use depends on whether a backgrounded job wakes it:
    loop inside a quoted body) leaves the command as it was. A never-woken caller's or subagent's direct `run_wait.py`
    call gets its clamp as its timeout, the bound run_wait's default returns inside. A subagent's timeout is clamped to
    SUBAGENT_WAIT_MS (under its 5-minute prompt cache), and so is a print-mode child's unless its launcher put it on the
-   1-hour cache (`CLAUDE_CODE_PROMPT_CACHE_TTL=1h`, `wait_clamp_ms`): that child's clamp is the Bash ceiling. Neither is backgrounded: its wait is bounded foreground calls (`_WAIT_RECIPE`).
+   1-hour cache (`CLAUDE_CODE_PROMPT_CACHE_TTL=1h`, `wait_clamp_ms`): that child's clamp is the Bash ceiling. Neither is backgrounded: its wait is bounded foreground calls (`_wait_recipe`).
 2. A never-woken caller's `run_in_background` call that holds no wait loop draws an advisory naming the missing wake
    (one that holds a wait loop is item 11's deny), and its advisory names its output file: the client itself ends that
    file with `[exited with code N]` (or `[killed]`), which `run_wait.py` reads, so the hook leaves the command as sent.
    Any other tool's output file is not known to get one, so its advisory, once per window, names the tool-neutral wait
-   (`_WAIT_RECIPE`).
+   (`_wait_recipe`).
 3. Repeated status poll. A status-only command (every segment a read: date, tail, wc, ls, grep,
    Get-CimInstance, Start-Sleep …, no `>` write) whose shape (only count and delay arguments normalized) matches the caller's
    previous POLL_LIMIT - 1 consecutive Bash calls is denied: each call is a full model turn that
@@ -170,9 +171,16 @@ _DETACHED_LINE = re.compile(r"(?<![&>|<])&[ \t]*(?=\r?\n|\Z)")
 
 _WAIT_RECIPE = (
     "wait in foreground calls with a Bash timeout of at most %d ms in a subagent or a `claude -p` child (its cache "
-    "lives 5 minutes), repeated only while the job runs: `python3 .claude/tools/run_wait.py <file>` on a run's log "
-    "or a Bash call's output file, `until <done-test>; do sleep 30; done` on a job that writes neither" % SUBAGENT_WAIT_MS
+    "lives %s), repeated only while the job runs: `python3 .claude/tools/run_wait.py <file>` on a run's log "
+    "or a Bash call's output file, `until <done-test>; do sleep 30; done` on a job that writes neither"
 )
+
+
+def _wait_recipe():
+    """The wait recipe with this caller's own bound and cache lifetime (`wait_clamp_ms`), so it names the one bound that
+    caller's call is clamped to."""
+    clamp = wait_clamp_ms()
+    return _WAIT_RECIPE % (clamp, "1 hour" if clamp == BASH_CEILING_MS else "5 minutes")
 MONITOR_REASON = (
     "BLOCKED Monitor timeout_ms %d: the tool caps every Monitor at %d ms (%d minutes) and ends it there with no "
     "wake, so a longer request is a watch that dies silently. To wait on a detached job's end, use its own waiter "
@@ -188,9 +196,9 @@ POLL_REASON_MAIN = (
     "(`CLAUDE.core.md` §Core Principles *What a turn costs*)."
 )
 POLL_REASON_AGENT = (
-    "BLOCKED repeated status poll: this is the %%d%%s consecutive run of the same status check, and each "
+    "BLOCKED repeated status poll: this is the %d%s consecutive run of the same status check, and each "
     "run is a full turn that re-reads your whole context. No completion notification reaches this "
-    "session, so a backgrounded job never wakes you: %s." % _WAIT_RECIPE
+    "session, so a backgrounded job never wakes you: %s."
 )
 DETACHED_LOOP_REASON = (
     "[wait] DENIED: this wait loop ends in a single `&`, so it runs detached: no foreground call and no task "
@@ -213,7 +221,7 @@ NO_WAKE_SHORT = ("[wait] No wake reaches this session: wait on this call's outpu
 # A PowerShell call's output file is not known to carry the closing line, so its note names the tool-neutral wait.
 NO_WAKE_OTHER = (
     "[wait] No completion notification reaches this session for a backgrounded job. To wait for this one, keep "
-    "working, then %s; never re-check it call after call." % _WAIT_RECIPE
+    "working, then %s; never re-check it call after call."
 )
 
 
@@ -1054,9 +1062,9 @@ def main():
     bare = _unquoted(code)
     detached = _LOOP_DETACHED.search(bare) if payload.get("tool_name") == "Bash" else None
     if detached and _LOOP_SLEEP.search(bare) and not _WAITS_LATER.search(bare, detached.end()):
-        return _deny(DETACHED_LOOP_REASON % (" and " + _WAIT_RECIPE if unwoken else _DETACHED_LOOP_WOKEN))
+        return _deny(DETACHED_LOOP_REASON % (" and " + _wait_recipe() if unwoken else _DETACHED_LOOP_WOKEN))
     if unwoken and tool_input.get("run_in_background") and _LOOP_SLEEP.search(code):
-        return _deny(BACKGROUND_LOOP_REASON % _WAIT_RECIPE)
+        return _deny(BACKGROUND_LOOP_REASON % _wait_recipe())
     if tool_input.get("run_in_background"):
         blind = blind_pipe(command)
         note, dropped = None, False
@@ -1075,7 +1083,7 @@ def main():
             if payload.get("tool_name") == "Bash":
                 wake = NO_WAKE_ADVICE if _first_in_window(payload, "nowake:" + agent) else NO_WAKE_SHORT
             else:
-                wake = NO_WAKE_OTHER if _first_in_window(payload, "nowake-other:" + agent) else None
+                wake = NO_WAKE_OTHER % _wait_recipe() if _first_in_window(payload, "nowake-other:" + agent) else None
             _advise(" ".join(n for n in (note, wake) if n), tool_input if dropped else None)
         elif _LOOP_SLEEP.search(shell_code(command)):
             found = _runner_wait(command, ORCHESTRATOR_WAIT_MS // 1000, check_in=True)
@@ -1149,7 +1157,8 @@ def main():
             return 0
     count = _count_poll(payload, command)
     if count >= POLL_LIMIT:
-        return _deny((POLL_REASON_AGENT if unwoken else POLL_REASON_MAIN) % (count, _ordinal(count)))
+        return _deny((POLL_REASON_AGENT % (count, _ordinal(count), _wait_recipe())) if unwoken
+                     else POLL_REASON_MAIN % (count, _ordinal(count)))
     detached = payload.get("tool_name") == "Bash" and _DETACHED_LINE.search(shell_code(command))
     notes = [note for note in (advice, DETACHED_ADVICE if detached else None) if note]
     if notes:

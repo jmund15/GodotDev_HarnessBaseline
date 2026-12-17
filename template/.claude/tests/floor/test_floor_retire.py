@@ -1,4 +1,4 @@
-"""T1's worktree and clone deletion rule (`hooks/_delete_rule.py`): what a real git answers to each read the rule
+"""The worktree and clone deletion rule (`hooks/_delete_rule.py`): what a real git answers to each read the rule
 makes, and the rule called the way the floor calls it.
 
 `test_floor_retire_verdict.py` proves every verdict on planted facts, in process. This file holds those facts to
@@ -14,11 +14,11 @@ and by git itself only for what git must decide (a submodule's clone, a cherry-p
   orphan, both judged by the object store; a standalone clone under scratch;
 - the rule through the floor (`rm` as the client sends it): each verdict class once, with its deny text.
 
-v1 cases not carried, each with its subject gone (`test_floor_ported.md`): the saved copies (a bundle, tar or patch under
+Earlier cases not carried, each with its subject gone: the saved copies (a bundle, tar or patch under
 `.claude/scratch` that held a worktree's commits or files: a bundle standing in for a push asks the owner), the
 `--retire-check` CLI (now `_delete_rule.py [--created] <path>...`), and the timeout environment variable. The ignored
 files and stored edits of a worktree this session created (`own`, `--created`), untracked Godot `.import` files and
-Godot import temp files stay allowed, as in v1 (b2 G5).
+Godot import temp files stay allowed.
 """
 import json
 import os
@@ -147,7 +147,7 @@ def world(tmp_path_factory, project_tree):
 @pytest.fixture
 def at(world, tmp_path, monkeypatch):
     """The floor judging `world`: CLAUDE_PROJECT_DIR and the cwd point at it, and the system temp dir is a folder
-    beside it, so the project is never a temp path (D-TT)."""
+    beside it, so the project is never a temp path."""
     elsewhere = tmp_path / "temp"
     elsewhere.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(elsewhere))
@@ -580,7 +580,7 @@ def test_a_submodule_two_deep_is_judged_by_its_own_status_and_pushed_state(neste
 
 
 def test_an_ignored_file_in_a_nested_submodule_is_a_status_line_that_loses_work_unless_this_session_made_it(nested_root):
-    """v1 test_conformance_j8.py v23 (kept by the port: b2 G5): a unique ignored file loses work, an ignored cache or
+    """A unique ignored file loses work, an ignored cache or
     empty folder does not; with `own` the ignored file goes too. The verdicts are planted; this is the status git
     prints for each."""
     _root, live, _bare = nested_root
@@ -913,17 +913,14 @@ def test_a_scratch_clone_goes_only_when_clean_and_pushed(world, clones, name, wa
 
 
 def test_a_repository_in_a_jobs_tmp_is_judged_by_what_git_holds_in_it(world):
-    """Real repositories under `.claude/tmp`: an unborn one and a proof's empty-commit fixture lose nothing (the empty
-    tree id is git's), a repository with a committed file loses it."""
+    """Real repositories under `.claude/tmp`: an unborn one loses nothing, a repository with a committed file, an
+    empty commit included, loses it."""
     path = world.base / "tmp_repos"
     unborn = path / ".claude/tmp/run_x/probe"
     _git_fixture.init_repo(unborn)
-    fixture = path / ".claude/tmp/pe_absent_delete_dxf68feq/.claude/scratch/probe"
-    _git_fixture.init_repo(fixture)
-    git(fixture, "commit", "-q", "--allow-empty", "-m", "unpushed")
     with _git_commit.memoized():
         assert rule.scratch_problem(".claude/tmp", path, world.root) is None
-    work = path / ".claude/tmp/pe_absent_delete_dxf68feq/repo"
+    work = path / ".claude/tmp/run_y/repo"
     _git_fixture.init_repo(work)
     write(work, "work.txt")
     _git_fixture.commit_all(work, "only here")
@@ -974,7 +971,7 @@ def test_a_nested_repository_in_scratch_prints_the_status_lines_the_tar_rows_pla
 
 
 def test_a_submodule_path_holding_a_space_is_read_whole(tmp_path):
-    """D18: v1 split `submodule status` on whitespace and skipped such a path unchecked. The two reads the rule parses,
+    """The earlier rule split `submodule status` on whitespace and skipped such a path unchecked. The two reads the rule parses,
     in the shapes the verdict rows plant: `config -z --get-regexp` rows `key NL value NUL`, `ls-files --stage -z`."""
     repo = tmp_path / "repo"
     _git_fixture.init_repo(repo)
@@ -1001,9 +998,9 @@ def test_rm_of_a_worktree_through_the_floor(at):
 
 
 def test_a_worktree_this_session_created_takes_its_ignored_files_and_stored_edits(at, tmp_path):
-    """CLAUDE.core.md §Shell Discipline: a worktree this session provably created takes its ignored files with it, and
-    a dirty path whose content is already a blob in the store loses nothing (v1's rule; v2's T1 made it an ask, the
-    port keeps the allow: b2 G5). The same worktree without the creation proof still denies, and ownership lets stored
+    """Shell discipline: a worktree this session provably created takes its ignored files with it, and
+    a dirty path whose content is already a blob in the store loses nothing; an earlier rule made it an ask, and the
+    port keeps the allow. The same worktree without the creation proof still denies, and ownership lets stored
     content go, never bytes the object store lacks."""
     path = at.wt("ch_made")
     write(path, ".claude/scratch/notes/x.out", "x\n")
@@ -1264,7 +1261,7 @@ def test_a_scratch_clone_s_loss_deny_names_the_bundle_and_the_bundle_clears_it(a
 
 
 def test_a_saved_tar_of_a_registered_worktrees_files_does_not_let_it_go(world):
-    """`worktrees.md`: a tar or patch stands in for files only in a nested repository, and a tar alone in a submodule
+    """A tar or patch stands in for files only in a nested repository, and a tar alone in a submodule
     whose admin directory is gone. A worktree's own files are saved by a commit and its push, so no copy is consulted for them."""
     wt = world.wt("step_tar")
     write(wt, "a.txt", "edited\n")

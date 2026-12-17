@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / '.claude/tools/session_digest.py'
@@ -226,6 +227,16 @@ class DigestBoundsTests(unittest.TestCase):
 
 
 class FullExportCliTests(unittest.TestCase):
+    def setUp(self):
+        # The transcript folder is `<CLAUDE_CONFIG_DIR>/projects/<slug>`: a case plants that login under its own
+        # temp root, so a direct run writes no transcript into a real login's `projects` folder.
+        login = tempfile.TemporaryDirectory()
+        self.addCleanup(login.cleanup)
+        planted = mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(Path(login.name) / '.claude'),
+                                               'HOME': login.name, 'USERPROFILE': login.name})
+        planted.start()
+        self.addCleanup(planted.stop)
+
     def _write_transcript(self, project: Path) -> tuple[str, Path]:
         sid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
         transcript_dir = digest.projects_dir(str(project))
@@ -361,7 +372,7 @@ class CommandArgumentRecoveryTests(unittest.TestCase):
     """A `/overnight <goal>` turn is stored `isMeta: true` -- the same flag a static skill/command
     body re-injects with no user text at all -- so `_transcript_summary.py`'s isMeta filter drops
     real argument text as invisibly as it drops the body. Observed 2026-09-14, session
-    `417af437-e526-4a44-bc5c-af551368213a`: the scan reported 6 prompts where the owner typed 7.
+    `00000000-0000-4000-8000-000000000373`: the scan reported 6 prompts where the owner typed 7.
     """
 
     def _write_fixture(self):
@@ -391,7 +402,7 @@ class CommandArgumentRecoveryTests(unittest.TestCase):
         self.assertNotIn('Canonical route for ordinary ad hoc delegation', recovered[0]['content'])
 
     def test_a_model_issued_skill_call_is_not_an_owner_prompt(self):
-        # Keys cut from a live transcript (session 30b7e19d, line 12244): the body row a model `Skill`
+        # Keys cut from a live transcript (session 00000000, line 12244): the body row a model `Skill`
         # call leaves carries `sourceToolUseID`; the body row of a command the owner typed has none.
         model_row = _row(isMeta=True, turnCompanion=True, sourceToolUseID='toolu_01Uue2Z3C1Zit7QQMgZxMjSL',
                          message={'role': 'user', 'content': [{'type': 'text', 'text': OVERNIGHT_BODY}]})
@@ -422,12 +433,12 @@ class CommandArgumentRecoveryTests(unittest.TestCase):
         self.assertEqual(len(merged), 2)
 
     def test_merge_drops_arguments_recovered_from_the_typed_commands_own_body(self):
-        # Live shape (session 9b57a299, 11-28 18:07): the typed command row and its isMeta expansion share
+        # Live shape (11-28 18:07): the typed command row and its isMeta expansion share
         # one timestamp; the expansion's ARGUMENTS came back as a second, mislabeled owner message.
         base = [{'index': 22, 'timestamp': '2026-11-28T18:07:26.878Z',
-                 'content': '/session_digest "All job ratings are done ... then surr fix them...."'}]
+                 'content': '/session_digest "All example checks are done ... then re-run them...."'}]
         recovered = [{'index': 23, 'timestamp': '2026-11-28T18:07:26.878Z', 'recovered': 'command_arguments',
-                      'issuer': 'owner', 'content': '/clear "All job ratings are done ... then surr fix them...."'}]
+                      'issuer': 'owner', 'content': '/clear "All example checks are done ... then re-run them...."'}]
         merged = digest.merge_recovered_prompts(base, recovered)
         self.assertEqual([m['index'] for m in merged], [22])
 

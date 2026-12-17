@@ -41,7 +41,7 @@ Resume procedure depends on the doc's `status:` frontmatter, matched after strip
 
 ### §1.2 Stale-roadmap remediation
 
-A `brainstorming-complete` doc whose `roadmap.md` predates the current skill state — e.g., `plan-pending` Parts with empty / boilerplate Trigger, `last_revised` older than the calling SKILL's last-modified date, or Part names following an older naming convention — is not safe to resume from directly. Re-run the `architecture_brainstorm` skill's Part-authoring coverage checklist against the existing design body before any new Parts land.
+A `brainstorming-complete` doc whose `roadmap.md` predates the current skill state — e.g., `plan-pending` Parts with empty / boilerplate Trigger, `last_revised` older than the calling SKILL's last-modified date, or Part names following an older naming convention — is not safe to resume from directly. Re-run the `architecture_brainstorm` skill's *Author Parts for the roadmap* procedure against the existing design body before any new Parts land.
 
 **Procedure:**
 

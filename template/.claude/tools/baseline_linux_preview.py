@@ -12,7 +12,7 @@ Windows validation cannot see Linux-only failures: a `C:/` path is relative on P
 symlinks exist. Each one otherwise surfaces only as a red PR check, costing a closed PR and a
 fresh dry run. This tool runs every `run:` step of every job, one lane per job, in the worktree's own
 `.github/workflows/baseline.yml` in order, so it tracks CI without a copied step list. Unlike
-CI, it runs every step after a failure. A person runs it to rerun a red; `publish` runs it before each PR push, each lane's pytest call limited to the proofs bound to the paths the publish commit changes (`bound_proofs`, `scope_to_paths`).
+CI, it runs every step after a failure. A person runs it to rerun a red, with `--changed` limiting each lane's pytest call to the proofs bound to the publish commit's paths (`bound_proofs`, `scope_to_paths`).
 
 The worktree is copied, without `.git`, to the run's own tree under `~/baseline-linux-preview`, named
 for the worktree and the run's pid, and committed to a fresh repo, as `actions/checkout` gives; a run

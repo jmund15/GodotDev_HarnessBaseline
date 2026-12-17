@@ -63,8 +63,8 @@ USAGE
                                              --fold-subject <root>::<manifest>::<file>[,<file>...]
                                              [--fold-subject ...]]
                                             [--ledger-stage S --ledger-subject X --ledger-roster R
-                                             [--ledger-scope-json J] [--ledger-task T] [--no-new-decision]
-                                             [--ledger-premise-commits C --ledger-head H --ledger-blobs B]]
+                                             [--ledger-task T]
+                                             [--ledger-inputs D --ledger-head H --ledger-blobs B]]
     python3 .claude/tools/sidecar_fanout.py <jobs.json> --out-dir <finished-run> --refold
                                             --fold-alias <alias> --fold-effort <rung>
                                             --fold-subject <root>::<manifest>::<file>[,<file>...]
@@ -86,12 +86,13 @@ names no effort, it carries a field only a sidecar expresses (`SIDECAR_ONLY_FIEL
 than the repo root; `schemaFile` and `contextFiles` beyond the shared `contextPath` go native as the job's
 `schema` and `contextPaths`), the out dir is not under .claude/scratch/, or a lane-mate stays one. Every job stays a
 sidecar when the session's plan is unreadable, `CLAUDE_CODE_SESSION_ID` is unset, `CLAUDE_CODE_SIDECAR` is set
-(a sidecar child has no Workflow tool), or the run uses --review, --fold, --refold, --compare, --authorize or
+(a sidecar child has no Workflow tool), or the run uses --refold, --review-close, --compare, --authorize or
 --max-parallel. With nothing left for sidecars, no driver starts. While the five-hour window is hot, the split
 keeps at most `_dispatch_checks.native_room` native units (a lane is one), the rule RULE 5 of
 `hooks/workflow_provider_guard.py` enforces at the Workflow call; the cut jobs go to another plan through the
 remainder file, and a cut job no other plan holds prints `not run: native width` and goes to `resume-jobs.json`.
-`--dry-run` prints the routing and writes no file. Results land in `<out-dir>/<label>.md` on both routes; `dispatch_result.py consume` takes the Workflow run
+`--dry-run` prints the routing and writes no hand-off file; a jobs file that names a `task` still writes its acceptance
+block and owner-turn pages to the out dir (`carry_acceptance`). Results land in `<out-dir>/<label>.md` on both routes; `dispatch_result.py consume` takes the Workflow run
 dir for a native label and the out dir for a sidecar one.
 
 JOBS FILE -- a JSON list of jobs, or `workflows/dispatch.js`'s args object `{jobs, contextPath?,
@@ -182,8 +183,8 @@ deliverable; the result's `deliveryFlag` warns when that message answered a late
 owns the extraction.
 
 CONCURRENCY -- more than one flat job allowed at once (no --max-parallel, or one above 1) hands every child the single-flight
-guard dispatch.js injects, as a `-C` file rendered from `guards/single_flight.json` (the writer or
-read-only wording by whether the job's resolved built-ins hold a writing tool). A chain lane instead gets dispatch_chains.js's lane
+guard dispatch.js injects, as a `-C` file rendered from `guards/single_flight.json` (the no-shell, writer or
+read-only wording by whether the job's resolved built-ins hold Bash, then a writing tool). A chain lane instead gets dispatch_chains.js's lane
 guard: it owns its lane (a chain's `exclusiveResource`, such as its worktree, so it may build and run its
 own tests), and only the object's `sharedSingleFlight` list is barred.
 
@@ -202,8 +203,8 @@ workdir every job names (an explicit --root wins; mixed workdirs without --root 
 naming every bad entry at once: a --ledger-roster mandate that is not a lens-registry mandate id, a
 --ledger-blobs entry that is not a blob object of the root (a gitlink or a missing object), and a
 `mustRead` or context path that does not exist (`review_result.launch_problems`). A blob under a submodule
-is checked in the submodule's store. --ledger-* flags without --ledger-blobs, --ledger-scope-json or
---fold-subject refuse too: the post-check would find no reviewed file.
+is checked in the submodule's store. --ledger-* flags without --ledger-blobs or --fold-subject refuse
+too: the post-check would find no reviewed file.
 
 POST-CHECK. Every --review run, folded or not, ends by calling `post_check.review` in-process and
 writing `<out-dir>/post_check.json`: quote verdicts over every finding, the fold checks, the ledger rows
@@ -2156,11 +2157,18 @@ def job_builtins(job):
         tools_csv="" if (add or remove) else str(job.get("toolsCsv") or ""))[0]["builtins"]
 
 
-def concurrency_guard_text(writes):
-    """The single-flight guard dispatch.js injects, rendered from its one source file."""
+def guard_variant(builtins):
+    """The `guards/single_flight.json` wording for a job holding `builtins`, chosen as dispatch.js chooses it: no
+    shell cannot run a proof, else no writing tool is read-only, else a writer."""
+    if "Bash" not in builtins:
+        return "noShell"
+    return "writer" if WRITE_BUILTINS & set(builtins) else "readOnly"
+
+
+def concurrency_guard_text(variant):
+    """The single-flight guard dispatch.js injects, rendered from its one source file for a `guard_variant`."""
     src = json.loads(GUARD_SOURCE.read_text(encoding="utf-8"))
-    return (src["header"] + "\n" + src["rule"] + (src["writer"] if writes else src["readOnly"])
-            + src["stop"] + "\n")
+    return src["header"] + "\n" + src["rule"] + src[variant] + src["stop"] + "\n"
 
 
 def add_concurrency_guard(planned, jobs, max_parallel, out_dir):
@@ -2173,10 +2181,10 @@ def add_concurrency_guard(planned, jobs, max_parallel, out_dir):
         if job.get("armDisclosure") == CLEAN_READER:
             guarded.append((label, argv, out_path))
             continue
-        writes = bool(WRITE_BUILTINS & set(job_builtins(normalize_job(job))))
-        path = Path(out_dir) / ("single_flight_guard%s.md" % ("" if writes else "_readonly"))
+        variant = guard_variant(job_builtins(normalize_job(job)))
+        path = Path(out_dir) / ("single_flight_guard%s.md" % {"writer": "", "readOnly": "_readonly", "noShell": "_noshell"}[variant])
         with open(path, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(concurrency_guard_text(writes))
+            fh.write(concurrency_guard_text(variant))
         at = argv.index("-P") if "-P" in argv else len(argv)
         guarded.append((label, argv[:at] + ["-C", _posix(path)] + argv[at:], out_path))
     return guarded
@@ -3955,8 +3963,6 @@ def finish_fold(review, fold, report, out_dir):
               "authors": [{"label": spec["label"], "subject": str(job["subject"].root), "digest": job["digest"],
                            "exit": (fold["results"].get(spec["label"]) or {}).get("exit")}
                           for job, spec in fold["authors"]]}
-    if "reviewerSelection" in review:
-        digest["reviewerSelection"] = review["reviewerSelection"]
     with (out_dir / "fold_digest.json").open("x", encoding="utf-8", newline="\n") as stream:
         json.dump(digest, stream, indent=2, ensure_ascii=False)
         stream.write("\n")
@@ -4029,13 +4035,11 @@ def close_review(args, out_dir, *, independent=None, expect_total=None):
     """Run `post_check.review` over this run's `review.json` (and `fold_jobs.json`), writing `post_check.json`."""
     argv = ["review", "--sidecar-dir", str(out_dir), "--out", str(out_dir / "post_check.json")]
     for flag, value in (("--stage", args.ledger_stage), ("--subject", args.ledger_subject),
-                        ("--roster", args.ledger_roster), ("--scope-json", args.ledger_scope_json),
-                        ("--task", args.ledger_task), ("--premise-commits", args.ledger_premise_commits),
-                        ("--head", args.ledger_head), ("--blobs", args.ledger_blobs)):
+                        ("--roster", args.ledger_roster), ("--task", args.ledger_task),
+                        ("--inputs", args.ledger_inputs), ("--head", args.ledger_head),
+                        ("--blobs", args.ledger_blobs)):
         if value:
             argv += [flag, value]
-    if args.no_new_decision:
-        argv.append("--no-new-decision")
     if expect_total is not None:
         argv += ['--expect-total', str(expect_total)]
     if getattr(args, 'root', None):
@@ -4157,7 +4161,7 @@ def close_call(argv, jobs_path):
     return " ".join(shlex.quote(part) for part in call + ["--review-close", "--workflow-dir", "<transcriptDir>"])
 
 
-def close_panel(args, jobs, out_dir, data, selection):
+def close_panel(args, jobs, out_dir, data):
     """`--review-close`: land each native seat of the `--workflow-dir` runs, read every seat's result from the out
     dir, and run the review tail. Refused (2) while a sidecar seat still runs, since the tail reads each seat once."""
     global REFUSED
@@ -4179,19 +4183,16 @@ def close_panel(args, jobs, out_dir, data, selection):
     for label in landed:
         print(f"[close] {label}: landed from its Workflow run")
     text, code = summarize([(job["label"], None, None) for job in jobs], results, False)
-    return finish_review(args, jobs, results, out_dir, data, selection, None, text, code)
+    return finish_review(args, jobs, results, out_dir, data, None, text, code)
 
 
-def finish_review(args, jobs, results, out_dir, data, selection, saved_review, text, code):
+def finish_review(args, jobs, results, out_dir, data, saved_review, text, code):
     """The one review tail, run over every seat's result whichever transport ran it: consolidate the seats into
     `review.json`, run the fold, close with the post-check and ledger rows, apply the verdicts to the sources and
     the grouped view, print the summary and return the exit code."""
     try:
         review = saved_review if args.refold else review_result.consolidate(jobs, results, out_dir, verify=False)
         if args.refold:
-            post_check._write(out_dir / "review.json", review)
-        if selection is not None and not args.refold:
-            review["reviewerSelection"] = selection
             post_check._write(out_dir / "review.json", review)
     except (OSError, ValueError) as err:
         print(f"review consolidation failed: {err}", file=sys.stderr)
@@ -4335,13 +4336,11 @@ def build_parser():
     ap.add_argument("--ledger-stage", help="with --review: the review_ledger stage the post-check records under")
     ap.add_argument("--ledger-subject", help="with --review: the ledger subject (session|pr|plan|doc:<id>)")
     ap.add_argument("--ledger-roster", help="with --review: the roster file the post-check records and plans from")
-    ap.add_argument("--ledger-scope-json", help="with --review: the scope file `review_ledger.py` record and plan read")
-    ap.add_argument("--ledger-premise-commits", help="with --review: frozen audit commit list passed unchanged to record")
+    ap.add_argument("--ledger-inputs", help="with --review: the frozen audit input directory (decisions.json, "
+                                            "task.json, plan.md) passed unchanged to record")
     ap.add_argument("--ledger-head", help="with --review: frozen reviewed commit passed unchanged to record")
     ap.add_argument("--ledger-blobs", help="with --review: frozen reviewed blob map passed unchanged to record")
     ap.add_argument("--ledger-task", help="with --ledger-*: the task id every ledger row carries")
-    ap.add_argument("--no-new-decision", action="store_true",
-                    help="with --ledger-*: record each row with noNewDecision (the caller's word, auditable)")
     return ap
 
 
@@ -4767,6 +4766,12 @@ def main(argv=None):
     return code
 
 
+RETIRED_LEDGER_FLAGS = {
+    "--ledger-scope-json": "--ledger-blobs <map.json> or --fold-subject name the reviewed files",
+    "--ledger-premise-commits": "--ledger-inputs <dir>, the directory holding decisions.json, task.json and plan.md",
+    "--no-new-decision": "none: the flag is gone"}
+
+
 def _main(argv):
     global REFUSED
     ap = build_parser()
@@ -4776,6 +4781,11 @@ def _main(argv):
         print(f"{', '.join(retired)} retired: --review now groups exact same-file, same-claim "
               "findings itself with no merge sidecar; drop the flag", file=sys.stderr)
         return 2
+    for flag in (argv if argv is not None else sys.argv[1:]):
+        name = flag.split("=", 1)[0]
+        if name in RETIRED_LEDGER_FLAGS:
+            print(f"{name} is retired: {RETIRED_LEDGER_FLAGS[name]}", file=sys.stderr)
+            return 2
     args = ap.parse_args(argv)
     if args.refold:
         if args.review_artifact or args.select or args.compare or args.review_close:
@@ -4832,16 +4842,14 @@ def _main(argv):
               "snapshot --root <root> --files <file>... --out <manifest>)", file=sys.stderr)
         return 2
     ledger_flags = (args.ledger_stage, args.ledger_subject, args.ledger_roster)
-    if (any(ledger_flags) or args.ledger_scope_json or args.ledger_task or args.no_new_decision
-            or args.ledger_premise_commits or args.ledger_head or args.ledger_blobs):
+    if (any(ledger_flags) or args.ledger_task or args.ledger_inputs or args.ledger_head or args.ledger_blobs):
         if not args.review or not all(ledger_flags):
             print("--ledger-stage, --ledger-subject and --ledger-roster go together and need --review "
-                  "(all other --ledger-* flags and --no-new-decision need them)", file=sys.stderr)
+                  "(all other --ledger-* flags need them)", file=sys.stderr)
             return 2
-        if not (args.ledger_scope_json or args.ledger_blobs or args.fold_subject):
-            print("--ledger-* needs the reviewed files: pass --ledger-blobs (path to blob sha), "
-                  "--ledger-scope-json or --fold-subject, or the post-check records no row after every seat has run",
-                  file=sys.stderr)
+        if not (args.ledger_blobs or args.fold_subject):
+            print("--ledger-* needs the reviewed files: pass --ledger-blobs (path to blob sha) or "
+                  "--fold-subject, or the post-check records no row after every seat has run", file=sys.stderr)
             return 2
     fold_args = args.fold or args.fold_alias or args.fold_effort or args.fold_subject or args.fold_plan or args.refold
     if fold_args:
@@ -4882,16 +4890,6 @@ def _main(argv):
                                "launching checkout:\n  " + "\n  ".join(missing))
         if lanes and args.review:
             raise JobError("chains do not combine with --review: a review consolidates independent seats")
-        selection = None
-        if args.review:
-            try:
-                document = json.loads(Path(args.jobs).read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                raise JobError(f"cannot read selection source {args.jobs}: {exc}") from exc
-            if isinstance(document, dict) and "reviewerSelection" in document:
-                selection = document["reviewerSelection"]
-                if not isinstance(selection, dict):
-                    raise JobError("jobs reviewerSelection must be an object")
         data = model_registry.load()
         measured = bool(os.environ.get("SC_COMPARISON")) or bool(jobs_measurement(args.jobs))
         for line in model_registry.fill_job_efforts(jobs, data, measured):
@@ -5129,7 +5127,7 @@ def _main(argv):
     if args.refold:
         out_dir.mkdir(parents=True, exist_ok=False)
     if args.review_close:
-        return close_panel(args, jobs, out_dir, data, selection)
+        return close_panel(args, jobs, out_dir, data)
     deferred = split_run or is_remainder_file(args.jobs, out_dir)
     # Keep the three-argument call for a run with no extra stages or scheduling.
     extras = {k: v for k, v in (('fallbacks', dict(FALLBACKS)), ('lanes', lanes),
@@ -5147,7 +5145,7 @@ def _main(argv):
         print(text + "\nseats done; the panel is consolidated by --review-close once every seat has ended")
         return code
     if args.review:
-        return finish_review(args, jobs, results, out_dir, data, selection, saved_review, text, code)
+        return finish_review(args, jobs, results, out_dir, data, saved_review, text, code)
     if close_claims(args, out_dir, results=results) != 0:
         code = 1
     print(text)

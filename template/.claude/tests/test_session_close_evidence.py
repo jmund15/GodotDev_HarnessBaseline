@@ -127,8 +127,17 @@ class CloseEvidenceTests(unittest.TestCase):
         command.parent.mkdir(parents=True)
         command.write_text('# /harness_prune\n')
         self.assertTrue(check.phase_mandatory('harness_prune', True, str(self.root)))
+        self.assertFalse(check.phase_mandatory('worklog', True, str(self.root)))
+        (command.parent / 'worklog.md').write_text('# /worklog\n')
         self.assertTrue(check.phase_mandatory('worklog', True, str(self.root)))
         self.assertFalse(check.phase_mandatory('orchestration_metrics', False, str(self.root)))
+
+    def test_session_audit_binds_only_where_the_project_ships_its_command(self):
+        self.assertFalse(check.phase_mandatory('session_audit', True, str(self.root)))
+        command = self.root / '.claude' / 'commands' / 'session_audit.md'
+        command.parent.mkdir(parents=True)
+        command.write_text('# /session_audit\n')
+        self.assertTrue(check.phase_mandatory('session_audit', True, str(self.root)))
 
     def test_nonterminal_receipt_never_finishes_phase(self):
         receipt = check.make_receipt('own-session', 'session_audit', 'blocked', [], 'Permission denied')

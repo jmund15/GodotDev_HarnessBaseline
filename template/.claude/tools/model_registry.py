@@ -51,7 +51,7 @@ CLI:
     model_registry.py price-window <model> [--fields]  billing window now (SC_PRICE_AT overrides), rates;
                                                     --fields prints the gate's six facts as shell assignments
     model_registry.py effort-values <model>         effort rungs the row may request; [] = undeclared
-    model_registry.py launch-fields <model> [--plan P] [--effort E] [--long] [--client anthropic]
+    model_registry.py launch-fields <model> [--plan P] [--effort E] [--long] [--client anthropic] [--seat P]
                                                     every fact ONE launcher's gates read, as shell assignments
     model_registry.py plan-for-launcher <path>      plan, configDir, default flag, credential source; exit 1 if none
     model_registry.py review-state <alias> <tier>   probation basis or none
@@ -2297,7 +2297,7 @@ def effort_record(job, alias=None):
 def cheapest_first(rows, data=None, costs=None):
     """`rows` ordered by ladder cost, cheapest first; an unknown cost goes last; ties keep their order.
 
-    For after-the-fact review (`orchestration_metrics.pricier_pins`) and for a pin no judgment separates
+    For after-the-fact review (`metrics_report.pricier_pins`) and for a pin no judgment separates
     (`workflow_provider_guard` fills an omitted `args.checker` with the first row). Never a listing shown to an
     agent choosing a pin: a listing sorted by one axis reads as the order to pick by."""
     costs = costs if costs is not None else ladder_costs(data)

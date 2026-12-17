@@ -30,6 +30,11 @@ sys.path.insert(0, HERE)
 import _wide_runs as wide_runs  # noqa: E402
 import wide_test_guard as guard  # noqa: E402
 
+# The guard reads the checkout's live kinds table, whose agent types each project renders under its own
+# prefix, so the cases take the gate and author types from that table, never a literal.
+_KINDS = guard._table()["kinds"]
+GATE_TYPE, AUTHOR_TYPE = _KINDS["gate"]["agentType"], _KINDS["author"]["agentType"]
+
 TMP = tempfile.mkdtemp(prefix="wide_guard_")
 CLOSE = "python3 .claude/scripts/harness_tests.py --close"
 RUNNER_ROW = {"runner": r"(?:(?:python3?|py)\s+)?(?:\S*/)?harness_tests\.py\b",
@@ -87,7 +92,7 @@ with open(os.path.join(HERE, "fixtures", "wide_test_guard", "lane_author_payload
     LIVE_ENVELOPE = json.load(_fh)
 
 
-def payload(command, agent_id="a1", agent_type="lane-author", tool="Bash", cwd=None):
+def payload(command, agent_id="a1", agent_type=AUTHOR_TYPE, tool="Bash", cwd=None):
     data = dict(LIVE_ENVELOPE, tool_name=tool, cwd=cwd or guard.ROOT,
                 tool_input={"command": command})
     for key, value in (("agent_id", agent_id), ("agent_type", agent_type)):
@@ -138,7 +143,7 @@ def case_unreadable_table():
     saved = tool_profiles.TABLE_PATH
     try:
         tool_profiles.TABLE_PATH = write("tool_profiles.json", "{ not json")
-        denied = verdict(CLOSE, agent_type="lane-gate")
+        denied = verdict(CLOSE, agent_type=GATE_TYPE)
         check("an unreadable table refuses a native gate job", bool(denied), str(denied))
         check("the refusal names the table", bool(denied) and "tool_profiles.json" in denied, str(denied))
         check("an unreadable table still admits the root session",
@@ -155,8 +160,22 @@ def case_delegate_verdicts():
     check("the deny names the job's checks line",
           bool(denied) and "the edited unit's proof file" in denied, str(denied))
     check("the deny names the next step", bool(denied) and "gate" in denied and "dispatch" in denied, str(denied))
+    # The .ps1 entry points set the admit variable after their own check, so a delegate that sets it first skips every
+    # entry check behind a script the hook cannot read: a pass condition the checked agent writes (instruction_quality §3).
+    for command in ("HARNESS_WIDE_RUN_ADMITTED=1 bash .claude/scripts/run_x.sh",
+                    "export HARNESS_WIDE_RUN_ADMITTED=1; bash .claude/scripts/run_x.sh",
+                    "env HARNESS_WIDE_RUN_ADMITTED=1 pwsh -File .claude/scripts/verify.ps1",
+                    "pwsh -Command '$env:HARNESS_WIDE_RUN_ADMITTED = 1; .claude/scripts/verify.ps1'",
+                    "pwsh -Command \"[Environment]::SetEnvironmentVariable('HARNESS_WIDE_RUN_ADMITTED','1')\""):
+        said = verdict(command)
+        check("a delegate's command that sets the admit variable is refused: %s" % command[:48],
+              bool(said) and "HARNESS_WIDE_RUN_ADMITTED" in said and "gate" in said, str(said))
+    check("a delegate that only reads the admit variable's name is admitted",
+          verdict("grep -n HARNESS_WIDE_RUN_ADMITTED .claude/scripts/WideRunGuard.ps1") is None)
+    check("a gate job may set the admit variable",
+          verdict("export HARNESS_WIDE_RUN_ADMITTED=1", agent_type=GATE_TYPE) is None)
     check("a root session's close run is admitted", verdict(CLOSE, agent_id=None, agent_type=None) is None)
-    check("a lane-gate job's close run is admitted", verdict(CLOSE, agent_type="lane-gate") is None)
+    check("a lane-gate job's close run is admitted", verdict(CLOSE, agent_type=GATE_TYPE) is None)
     check("a general-purpose subagent is refused", bool(verdict(CLOSE, agent_type="general-purpose")))
     check("an empty agent type is refused", bool(verdict(CLOSE, agent_type="")))
     check("a tool name outside Bash|PowerShell is admitted",
@@ -196,6 +215,12 @@ def case_reach():
     check("a script that runs a script is refused", bool(verdict("bash " + nested)))
     check("bash -c body refused", bool(verdict('bash -c "%s"' % CLOSE)))
     check("sh -c body refused", bool(verdict('sh -c "%s"' % CLOSE)))
+    # One reading of the call: every spelling that runs the body is the run (instruction_quality §3, harness_tooling).
+    check("eval body refused", bool(verdict('eval "%s"' % CLOSE)))
+    check("backtick substitution body refused", bool(verdict("echo `%s`" % CLOSE)))
+    check("$(...) substitution body refused", bool(verdict("echo $(%s)" % CLOSE)))
+    check("a wrapper word before the runner is refused", bool(verdict("time env FOO=1 " + CLOSE)))
+    check("the runner named as quoted data is admitted", verdict("echo 'eval %s'" % CLOSE) is None)
     source = "import subprocess; subprocess.run(['python3','.claude/scripts/harness_tests.py','--close'])"
     import shlex
     check("python3 -c subprocess call refused", bool(verdict("python3 -c " + shlex.quote(source))))
@@ -324,7 +349,7 @@ def case_must_allow():
     clear_env()
     try:
         for label, data, _cwd, expected in cases:
-            data = dict(data, agent_id="mallow", agent_type="lane-author")
+            data = dict(data, agent_id="mallow", agent_type=AUTHOR_TYPE)
             check(label, (guard.hook(data) is None) == (expected == "allow"), str(guard.hook(data)))
     finally:
         cleanup()

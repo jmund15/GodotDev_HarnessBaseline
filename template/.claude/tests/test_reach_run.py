@@ -146,6 +146,19 @@ def case_wide_entries_in_a_dispatched_job():
     check("a dry run in a job names the owed entry and runs nothing", calls == [] and "owed to the gate" in out, "%s %s" % (calls, out))
 
 
+def case_wide_verdict_reads_every_chunk():
+    table = dict(WIDE_TABLE, wide=[{"runner": "python3\\s+rec\\.py\\s+wide\\b", "exempt": ["keep_"], "narrow": None}])
+    root = plant("widechunks", table)
+    job = {"CLAUDE_CODE_SIDECAR": "1", "CLAUDE_CODE_SIDECAR_KIND": "author"}
+    narrow = ["review/keep_%03d_some_rather_long_component_name_%03d.mjs" % (i, i) for i in range(10)]
+    wide = ["review/other_%03d_some_rather_long_component_name_%03d.mjs" % (i, i) for i in range(400)]
+    code, out, calls = run(root, "--paths", *(narrow + wide), env=job)
+    check("a later chunk of a split path list that is wide is owed, whatever the first chunk is",
+          not any(c[0] == "wide" for c in calls) and "owed to the gate" in out, "%s %s" % (calls, out[-300:]))
+    code, out, calls = run(root, "--paths", *narrow, env=job)
+    check("a path list whose every chunk is narrow runs", any(c[0] == "wide" for c in calls) and "owed" not in out, "%s %s" % (calls, out[-300:]))
+
+
 def case_failure():
     root = plant("failing", TABLE)
     code, out, calls = run(root, "--paths", "bad/x.ts", "src/a.ts")
@@ -269,7 +282,7 @@ def case_readers_validation():
 
 if __name__ == "__main__":
     try:
-        for fn in (case_matched_entries, case_long_path_list_splits, case_fallback_and_exempt, case_wide_entries_in_a_dispatched_job, case_failure, case_dry_run,
+        for fn in (case_matched_entries, case_long_path_list_splits, case_fallback_and_exempt, case_wide_entries_in_a_dispatched_job, case_wide_verdict_reads_every_chunk, case_failure, case_dry_run,
                    case_no_config, case_refusal, case_git_collection,
                    case_readers, case_readers_validation):
             try:

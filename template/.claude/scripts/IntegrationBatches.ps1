@@ -281,8 +281,10 @@ function Write-Manifest {
 
 # seconds/tests per unit segment; per-batch rows (wall, the test seconds it measured, its run mode and stamp) and
 # per-segment failure counters. v3 objects (wall + a membership-keyed consecutive_failures) and v2 scalar walls load:
-# a v3 row's test seconds are the units it names, its mode is windowed only for the Render unit, and its failure
-# count moves onto each segment it held, so a schema-4 repack does not reset a hang ledger.
+# a v3 row's test seconds are the units its key names and its mode is windowed only for the Render unit. A row keyed
+# by its membership (A+B) moves its failure count onto each segment it held, so a schema-4 repack keeps that hang
+# ledger. A row keyed by a B-number (Integration_B7) names no segment, so its wall and count are dropped at the next
+# save and that ledger restarts once.
 function Read-BatchManifest {
     param([string] $Path)
     $m = [pscustomobject]@{ seconds = @{}; tests = @{}; batchWall = @{}; counters = @{}; batchRows = @() }

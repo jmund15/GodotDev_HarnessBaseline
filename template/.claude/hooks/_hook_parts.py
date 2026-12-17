@@ -170,8 +170,7 @@ CONTEXT_SEP = NL + NL
 def merged_size(contexts):
     """Characters of `contexts` once a dispatcher joins them, plus the separator the next context sits behind.
 
-    The client counts the decoded `additionalContext` in characters (`amend_delivery.HOOK_TEXT_CAP`, measured in
-    `work/overhaul/reference-reach-s0-probe.md`), so a unit an emitter writes in `HOOK_TEXT_CAP - merged_size(prior)`
+    The client counts the decoded `additionalContext` in characters (`amend_delivery.HOOK_TEXT_CAP`, measured), so a unit an emitter writes in `HOOK_TEXT_CAP - merged_size(prior)`
     characters arrives whole behind `prior`. `[]` is 0."""
     return sum(len(c) for c in contexts) + len(CONTEXT_SEP) * len(contexts)
 

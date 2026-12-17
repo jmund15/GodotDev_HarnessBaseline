@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Print one owner-facing view of plan quota, pay-per-token balances, tier routes and models.
+"""Print one owner-facing view of plan quota, pay-per-token balances, free transports, tier routes and models.
 
 A view, not a store: every value is read from its owner on each run and nothing is written.
 - Plans: `provider_bands.plan_rows` and `provider_bands.display_windows` (band, % left and time left
   per window).
 - Pay per token: the registry's `marginal-usd` transports, their recorded status, and the balance
   their capacity reading reports. An unavailable transport is not read.
+- Free: the registry's `free` transports, their recorded status and limit (`provider_bands.free_text`).
 - Tiers: the plans able to pay for each tier's rows, in registry order (`provider_bands.room_facts`), and
   `model_registry.rows_for_tier`. No column picks one: the Plans table carries each plan's figures.
 - Models: `model_registry.available_models` rows that claim a tier.
@@ -44,7 +45,7 @@ def _band(got):
 
 
 def build(data=None, read=None, session_plan=None, now=None):
-    """{plans, pay, tiers, models}: plain rows for `render`."""
+    """{plans, pay, free, tiers, models}: plain rows for `render`."""
     data = data if data is not None else model_registry.load()
     read = read or provider_bands.read_capacity
     now = time.time() if now is None else now

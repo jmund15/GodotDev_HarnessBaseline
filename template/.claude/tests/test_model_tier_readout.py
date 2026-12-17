@@ -121,7 +121,7 @@ def main():
             fh.write(json.dumps(r) + "\n")
     env = dict(os.environ, CLAUDE_PROJECT_DIR=root, HOME=root, USERPROFILE=root, PYTHONIOENCODING="utf-8",
                HARNESS_MODEL_REGISTRY=REGISTRY_PATH)
-    result = subprocess.run([sys.executable, os.path.join(TOOLS, "orchestration_metrics.py"), "--archive-summary"],
+    result = subprocess.run([sys.executable, os.path.join(TOOLS, "metrics_report.py"), "--archive-summary"],
                             capture_output=True, text=True, env=env, encoding="utf-8", errors="replace", timeout=120)
     out = result.stdout.replace("\r\n", "\n")
     cell_rows = [l for l in out.splitlines() if l.startswith("proof-a") and " executor " in l]
@@ -144,7 +144,7 @@ def main():
     candidates_file = os.path.join(root, ".claude", "orchestration_candidates.json")
     if os.path.exists(candidates_file):
         os.remove(candidates_file)
-    bad = subprocess.run([sys.executable, os.path.join(TOOLS, "orchestration_metrics.py"), "--archive-summary"],
+    bad = subprocess.run([sys.executable, os.path.join(TOOLS, "metrics_report.py"), "--archive-summary"],
                          capture_output=True, text=True, env=dict(env, HARNESS_MODEL_REGISTRY=bad_registry),
                          encoding="utf-8", errors="replace", timeout=120)
     check(bad.returncode == 0 and "Traceback" not in bad.stderr and "registry unreadable" in bad.stdout

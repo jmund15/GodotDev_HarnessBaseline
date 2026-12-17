@@ -29,7 +29,7 @@ Every lens ends its reply with the claims object as one ```` ```json ```` fence,
 
 ## Lens Roster & Trigger Rules
 
-Every lens whose trigger holds names the questions it covers, and the dossier answers each or marks it not applicable with why. Answer a question one read or script settles before dispatch (§1e). Size the jobs from the work: a small topic carries several lenses' questions in one job, and a large lens splits (`orchestration` §0: a command's mandates are a coverage floor, not a seat count). Reuse a dimension only when existing evidence answers the current topic's questions and its relevant sources remain verified and unchanged; cite that evidence when omitting its lens. A dispatched lens whose precondition turns out not to hold returns zero claims with `stoppedAt: "trigger-not-met"`; that is a legitimate empty and the engine reports it as such.
+Every lens whose trigger holds names the questions it covers, and the dossier answers each or marks it not applicable with why. Answer a question one read or script settles before dispatch (§1e). Size the jobs from the work: a small topic carries several lenses' questions in one job, and a large lens splits (`orchestration` §0). Reuse a dimension only when existing evidence answers the current topic's questions and its relevant sources remain verified and unchanged; cite that evidence when omitting its lens. A dispatched lens whose precondition turns out not to hold returns zero claims with `stoppedAt: "trigger-not-met"`; that is a legitimate empty and the engine reports it as such.
 
 | Lens | Trigger | Questions it covers |
 |---|---|---|
@@ -42,7 +42,7 @@ Every lens whose trigger holds names the questions it covers, and the dossier an
 | `exp-empirical-state` | topic touches Logic-domain code with tests, or authored data files | what the tests and authored data show now; defects in the touched code |
 | `exp-change-ease` | `/explore --make-this-easy "<change>"` was invoked | what makes the named change hard today, and what must not move |
 
-`exp-change-ease` runs only in that mode and is additive to whatever the trigger table already selected — the friction survey is worthless without the prior-art and blast-radius claims it reads against.
+
 
 The caller resolves one eligible arm per selected lens through `orchestration` §5b *Budget, Availability & Transport*; provider availability does not add jobs.
 
@@ -128,7 +128,7 @@ For each existing symbol, file, scene, or data key the topic names:
 3. **Blackboard keys / signals / events** — Grep the string key, event or signal name; a string-keyed contract has no compiler check, so its consumers are only findable this way.
 4. **Test coverage of the touched surface** — which of the project's test suites exercise it. This tells the planner whether a change is gated.
 5. **Global and singleton reach** — any global or singleton access (e.g. `X.Instance`) to the touched system.
-6. **Where else it runs** — each other place the touched surface executes or is read: another project or the shared repo (a lock row, a publish), cloud and other platforms, concurrent sessions and worktrees, sidecar providers, the owner's devices; in game code, every entity class that can hold the touched trait, effect or semantic category. A place no read can confirm is a gap, never an absence.
+6. **Where else it runs** — each other place the touched surface executes or is read: another project or the shared repo (a lock row, a publish), cloud and other platforms, concurrent sessions and worktrees, sidecar providers, the owner's devices, and every entity class the project's domain model gives the touched property. A place no read can confirm is a gap, never an absence.
 
 ## What each finding becomes
 - A consumer a change would break → `bearing: "blast-radius"`, `file` = `path:line`, evidence = the matched line verbatim.

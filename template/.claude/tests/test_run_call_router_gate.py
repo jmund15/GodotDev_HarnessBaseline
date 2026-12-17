@@ -450,6 +450,10 @@ def main():
     out = call(cmd)
     check("pwsh's implicit file operand (no -File) routes to the branch's own copy",
           rewritten(out) == "pwsh -NoProfile %s/.claude/scripts/verify.ps1 -Repo %s -Scope AI" % (changed, changed), out)
+    cmd = "pwsh -NoProfile %s/.claude/scripts/verify.ps1" % changed
+    out = call(cmd)
+    check("...and a bare script operand with no argument after it routes the same way",
+          rewritten(out) == "pwsh -NoProfile %s/.claude/scripts/verify.ps1 -Repo %s" % (changed, changed), out)
     cmd = "pwsh -NoProfile -ExecutionPolicy Bypass %s/.claude/scripts/verify.ps1 -Scope AI" % changed
     out = call(cmd)
     check("...past a value-taking pwsh option",

@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Re-runnable proof for compute_candidates() and its two reports in tools/orchestration_metrics.py.
+"""Re-runnable proof for compute_candidates() and its two reports in tools/metrics_report.py.
 
 Assessment 2026-09-10 F1: the candidate loop grouped by label family and effort but not model,
 so two clean Opus/high rows beside two clean Sonnet/low rows produced "lower the effort" with a
 3x cost ratio -- a comparison that changed both model and effort. A candidate must compare
 ADJACENT effort rungs of the SAME recorded model inside a family: another model, an unrecorded
 model, or a rung two steps down is a different population, not a cheaper rung. Candidates are
-advisory (commands/orchestration_metrics.md "Over-pin candidates"), so neither report may tell the
+advisory (commands/reference/metrics_reports.md "Over-pin candidates"), so neither report may tell the
 next dispatch to run the lower rung.
 
-    python3 .claude/tests/test_orchestration_metrics_candidates.py
+    python3 .claude/tests/test_metrics_report_candidates.py
 """
 import contextlib
 import importlib.util
@@ -20,11 +20,12 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TOOL = os.path.join(HERE, "..", "tools", "orchestration_metrics.py")
+sys.path.insert(0, os.path.join(HERE, "..", "tools"))
+TOOL = os.path.join(HERE, "..", "tools", "metrics_report.py")
 
 
 def load():
-    spec = importlib.util.spec_from_file_location("orchestration_metrics_probe", TOOL)
+    spec = importlib.util.spec_from_file_location("metrics_report_probe", TOOL)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

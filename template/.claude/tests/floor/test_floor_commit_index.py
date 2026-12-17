@@ -1,8 +1,8 @@
 """The index a commit publishes: the loss rows of v1's `test_git_guardrails_harness_commit.py` (both repos).
 
-W: a git write earlier in the same command (the same-call rule, D1; D-IW). G1: an index the floor cannot read.
-G2: a stale index that reverts a peer's blob. G3: a private index over a moved stage base. S: staged-blob shapes
-that publish no loss. M: the must-allow operations (`_must_allow_cases`). P: the harness push close
+A git write earlier in the same command (the same-call rule). An index the floor cannot read.
+A stale index that reverts a peer's blob. A private index over a moved stage base. Staged-blob shapes
+that publish no loss. The must-allow operations (`_must_allow_cases`). The harness push close
 (`harness_push_verdict`, v1's floor guard, from v1's `test_harness_push_land.py`). The file's proof-required,
 advisory, skill, density and layer-closure sections are V1's Lost column (`test_floor_ported.md`).
 """
@@ -49,7 +49,7 @@ def posix(path):
     return str(path).replace("\\", "/")
 
 
-# --- W: same-command index writes -------------------------------------------------------------------------------
+# --- same-command index writes -------------------------------------------------------------------------------
 W_DENY = [
     "git add -- a.txt && git commit -q -m x", "git add -- $(cat paths) && git commit -F msg",
     "git add a.txt; git commit -q -m x", "cd sub && git add ../a.txt && cd .. && git commit -q -m x",
@@ -86,7 +86,7 @@ def test_same_command_index_write_allows(wrepo, command):
     assert bash(command, wrepo, session_id="s1").kind == "allow"
 
 
-# D-IW (owner, 2026-11-23): the deny stands only where git's commit-msg hook cannot re-check the final index with
+# The deny stands only where git's commit-msg hook cannot re-check the final index with
 # every check the chain ran: its commit-time entry (`pre_bash_dispatch.commit_time`) re-runs `COMMIT_JUDGES` there.
 def commit_judges():
     import pre_bash_dispatch
@@ -108,7 +108,7 @@ def plant_entry(repo):
     ("GIT_INDEX_FILE=.git/index-other git add a.txt && git commit -q --allow-empty -m x", "deny"),
     ("git -C ../other add b.txt && git commit -q --allow-empty -m x", "allow"),  # another repository
     ("sudo git add a.txt && git commit -q --allow-empty -m x", "deny"),         # a writer whose repository is unknown
-    ("git commit -q --allow-empty -m x & git add a.txt", "allow"),     # a `&` job beside the commit: given up (design §1 G2)
+    ("git commit -q --allow-empty -m x & git add a.txt", "allow"),     # a `&` job beside the commit: given up
     ("git commit -q --allow-empty -m x | git add a.txt", "allow"),
 ])
 def test_an_earlier_git_write_counts_by_its_repository(wrepo, command, kind):
@@ -178,7 +178,7 @@ def merging(tmp_path):
 
 @pytest.mark.parametrize("command", ["git add a.txt && git merge --continue", "git add a.txt && git commit -q -m x"])
 def test_an_index_write_before_the_commit_that_closes_a_merge_denies_even_when_hooked(merging, command):
-    """D-IW's reason is "narrowed to what git's commit-msg hook cannot re-check", and the hook skips a merge."""
+    """The reason is "narrowed to what git's commit-msg hook cannot re-check", and the hook skips a merge."""
     got = bash(command, merging, session_id="s1")
     assert got.denied, got.reason
 
@@ -316,7 +316,7 @@ def test_each_cause_of_an_unproved_target_has_its_own_deny(tmp_path):
 
 
 def test_a_pathspec_that_reads_as_a_held_value_outside_the_repository_denies(tmp_path):
-    """VC1: the shell passes `$X/f` as one held path outside the repository; an unread pathspec keeps v1 26a's pass."""
+    """The shell passes `$X/f` as one held path outside the repository; an unread pathspec keeps the pass."""
     repo = make_repo(tmp_path, "target")
     write(repo, "a.txt")
     g(repo, "add", "a.txt")
@@ -349,7 +349,7 @@ def test_a_ref_a_loop_sets_denies_naming_the_variable_and_one_call_per_ref(tmp_p
     assert got.denied and "$b" in got.reason, got.reason
 
 
-# --- G1: an index the floor cannot read -----------------------------------------------------------------------
+# --- an index the floor cannot read -----------------------------------------------------------------------
 @pytest.fixture
 def g1(tmp_path):
     repo = make_repo(tmp_path)
@@ -416,7 +416,7 @@ def test_g1_built_index_is_judged_and_allowed(g1):
             assert bash(command, repo).kind == "allow", command
 
 
-# --- G2: a stale index reverting a peer's blob ----------------------------------------------------------------
+# --- a stale index reverting a peer's blob ----------------------------------------------------------------
 def test_g2_temp_index_from_an_older_head(tmp_path):
     repo = make_repo(tmp_path)
     write(repo, "peer.txt", "v1\n")
@@ -535,7 +535,7 @@ def test_g2_untrack_and_mode_only_change_are_no_revert(tmp_path, step):
     assert bash("git commit -F msg", repo).kind == "allow"
 
 
-# --- G3: a private index over a moved stage base ---------------------------------------------------------------
+# --- a private index over a moved stage base ---------------------------------------------------------------
 def private_index(repo, name, base):
     index = repo / ".git" / ("index-" + name)
     alt(repo, index, "read-tree", base)
@@ -677,7 +677,7 @@ def test_a_commit_in_an_unresolvable_repository_denies(tmp_path):
     assert bash("git -C $UNSET commit -F msg", make_repo(tmp_path)).denied
 
 
-# --- P: the harness push close (S-F2: v1's floor guard, restored) -------------------------------------------------
+# --- the harness push close -------------------------------------------------
 @pytest.fixture(scope="module")
 def pushrepo(tmp_path_factory):
     """A clone of a bare origin on `main`, one harness commit (`.claude/hooks/x.py`) ahead; returns (repo, base)."""
@@ -765,7 +765,7 @@ def test_a_push_from_a_repository_the_same_command_creates_is_not_checked(tmp_pa
     assert got.kind == "allow", got.reason[:300]
 
 
-# --- V15: a pathspec the shell expands is v1's verdict (S-F7) --------------------------------------------------------
+# --- a pathspec the shell expands --------------------------------------------------------
 @pytest.fixture(scope="module")
 def expanded(tmp_path_factory):
     repo = seed_repo(Path(tmp_path_factory.mktemp("v15"), "repo"), (("a.txt", "a\n"), ("b.txt", "b\n")))
@@ -799,7 +799,7 @@ def test_an_unread_pathspec_file_denies_naming_its_word(tmp_path):
     assert bash("P=paths.txt; git commit -q -m m --pathspec-from-file=$P", repo, session_id="s1").kind == "allow"
 
 
-# --- The push close and an earlier git write in the same call (D1-a) ------------------------------------------------
+# --- The push close and an earlier git write in the same call ------------------------------------------------
 # A push is outside the same-call rule; the close, where it runs, reads an earlier git write in the push's repository
 # as moving the refs it proved.
 
@@ -881,7 +881,7 @@ def test_a_ref_move_the_walk_reads_before_an_unhooked_commit_denies(tmp_path, sh
 
 def test_the_hook_waiver_reads_the_configuration_git_sees(tmp_path):
     """Design point 5: a message naming `hookspath` overrides nothing, so a git write before a hooked commit keeps
-    D-IW's allow; a `-c` override and an exported GIT_CONFIG_* pair change the hooks path git runs, so no entry
+    The allow; a `-c` override and an exported GIT_CONFIG_* pair change the hooks path git runs, so no entry
     re-checks the commit and the write denies."""
     repo = seed_repo(tmp_path / "repo", (("a.txt", "a\n"),))
     write(repo, "new.txt", "n\n")  # untracked, so the router folds no tracked add into the commit
@@ -950,7 +950,7 @@ def test_a_close_for_a_configured_push_source_is_read_against_that_source(pushre
 
 
 @pytest.mark.parametrize("call,kind", [
-    # merge replay R1/R4: a git command the grammar proves writes no work-tree path, in a substitution, leaves the
+    # a git command the grammar proves writes no work-tree path, in a substitution, leaves the
     # shell's directory where it was; a work-tree writer there may remove it
     ('cd "{repo}" && B=$(git hash-object -w a.txt) && git add a.txt', "allow"),
     ('cd "{repo}" && echo "n $(git rev-list --count HEAD)" && git add a.txt', "allow"),
@@ -1003,7 +1003,7 @@ def test_the_hook_waiver_reads_a_launched_commits_environment(tmp_path, monkeypa
     assert got.kind == kind, got.reason[:300]
 
 
-# --- D1: one same-call rule (S9 M24, `work/overhaul/s9-d1-floor-design.md`) ------------------------------------------
+# --- one same-call rule ------------------------------------------
 # A commit git's commit-msg hook will not re-check runs with no other git write before it in the same call and
 # repository. Every other same-call prediction is gone: a non-git program, a path write and a push are not the rule's.
 @pytest.fixture
@@ -1016,7 +1016,7 @@ def tracked_hooked(tmp_path):
 
 
 @pytest.mark.parametrize("command", [
-    "git commit -q --allow-empty -m a && git commit -q --allow-empty -m b",       # D1-b: an earlier commit counts
+    "git commit -q --allow-empty -m a && git commit -q --allow-empty -m b",       # an earlier commit counts
     "git update-ref refs/preserve/pre HEAD && git commit -q --allow-empty -m x",  # any ref write, named or not
     "git branch side && git commit -q --allow-empty -m x",
     "git -C . tag v9 && git commit -q --allow-empty -m x",
@@ -1038,7 +1038,7 @@ def test_the_deny_names_every_earlier_write_of_the_call_once(tmp_path):
 
 def test_the_rule_denies_the_second_private_index_commit_that_would_revert_the_first(tmp_path):
     """Design §1's plant: two private indexes staged from one base, each committed with `-n`. Run in one call, the
-    second commit undoes the first (observed), so the earlier commit is a write the rule counts (D1-b O1)."""
+    second commit undoes the first (observed), so the earlier commit is a write the rule counts."""
     repo = seed_repo(tmp_path / "repo", (("a.txt", "base\n"), ("b.txt", "base\n")))
     for name, rel in (("index-a", "a.txt"), ("index-b", "b.txt")):
         index = Path(repo, ".git", name)
@@ -1054,12 +1054,12 @@ def test_the_rule_denies_the_second_private_index_commit_that_would_revert_the_f
 
 
 @pytest.mark.parametrize("command", [
-    "git status --short && git log -1 --oneline && git commit -q --allow-empty -m x",   # A2: reads
+    "git status --short && git log -1 --oneline && git commit -q --allow-empty -m x",   # reads
     "git branch --list && git tag -l && git stash list && git commit -q --allow-empty -m x",
     "git config --get user.name && git add -n a.txt && git commit -q --allow-empty -m x",
-    "git -C ../other add b.txt && git commit -q --allow-empty -m x",                     # A3: another repository
-    "git commit -q --allow-empty -m x && git add a.txt",                                 # A7: after it in the text
-    "cat README.md > notes.txt && git commit -q --allow-empty -m x",                     # not a git write (design §1 G1)
+    "git -C ../other add b.txt && git commit -q --allow-empty -m x",                     # another repository
+    "git commit -q --allow-empty -m x && git add a.txt",                                 # after it in the text
+    "cat README.md > notes.txt && git commit -q --allow-empty -m x",                     # not a git write
     "timeout 9 python3 w.py && git commit -q --allow-empty -m x",
 ])
 def test_the_rule_allows_what_is_not_an_earlier_git_write_in_the_same_repository(tmp_path, command):
@@ -1071,11 +1071,11 @@ def test_the_rule_allows_what_is_not_an_earlier_git_write_in_the_same_repository
 
 
 @pytest.mark.parametrize("command", [
-    "python3 tool.py && git commit -q -m x -- a.txt",                                    # a non-git program before a commit the hook re-checks (design §2 A1, §4 V1)
+    "python3 tool.py && git commit -q -m x -- a.txt",                                    # a non-git program before a commit the hook re-checks
     "git commit -q -m x -- $(git status --short | awk '{print $2}')",                     # B11's recorded shape
     "git status --short | awk '{print $2}' > list.txt && git commit -q -m x -- a.txt",
-    "git commit -q --allow-empty -m a && git commit -q -m b -- a.txt",                    # D1-b's cost stops at A1
-    "git apply --check p.diff; git revert --no-edit --no-commit HEAD; git commit -q -m x",  # a work-tree writer before a hooked commit (design §4 V5)
+    "git commit -q --allow-empty -m a && git commit -q -m b -- a.txt",
+    "git apply --check p.diff; git revert --no-edit --no-commit HEAD; git commit -q -m x",  # a work-tree writer before a hooked commit
     "git update-ref refs/preserve/pre HEAD && git commit -q -m x -- a.txt",
 ])
 def test_the_rule_allows_any_earlier_write_before_a_commit_the_hook_rechecks(tracked_hooked, command):
@@ -1084,7 +1084,7 @@ def test_the_rule_allows_any_earlier_write_before_a_commit_the_hook_rechecks(tra
 
 
 @pytest.mark.parametrize("seed,command", [
-    # A5 (D1-a O2): a push judged in its own call gets the verdict it gets after a same-call write
+    # a push judged in its own call gets the verdict it gets after a same-call write
     ("DECLARED", "git update-ref refs/heads/main BASE && git push origin main"),
     ("DECLARED", "git reset -q --soft BASE && git push origin HEAD:main"),
     ("DECLARED", "git fetch -q origin && git push origin main"),

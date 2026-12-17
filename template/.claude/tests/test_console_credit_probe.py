@@ -41,27 +41,27 @@ CHILD_SPENT = json.dumps({"type": "result", "subtype": "error_during_execution",
                           "result": "API Error: Your credit balance is too low to access the "
                                     "Anthropic API. Please go to Plans & Billing to purchase credits."})
 
-# Child 61a50469's capture, trimmed to the fields the reprice reads (type, session, timestamp,
+# Child 00000000's capture, trimmed to the fields the reprice reads (type, session, timestamp,
 # message id/model/usage); the run's paths and tool content are dropped. Stored $0.005904 priced
 # at the driver's model; repriced from these transcripts, the two subagents on their own model
 # bring it to $0.042558.
 WFSPEND = {
-    "record": '{"sessionId": "61a50469-e2df-4f40-a2dc-abaa08dc2480", "transport": "anthropic-secondary", "requestedModel": "claude-haiku-5-5", "servedModel": ["claude-haiku-5-5", "claude-sonnet-5-5"], "costModel": "plan-quota", "costBasis": "list-price (plan-quota; not spend)", "priceMultiplier": 1.0, "inputTokens": 16, "cacheReadTokens": 81906, "cacheWriteTokens": 20226, "cacheWrite1hTokens": 0, "outputTokens": 3334, "costUSD": 0.005904}',
+    "record": '{"sessionId": "00000000-0000-4000-8000-000000000359", "transport": "anthropic-secondary", "requestedModel": "claude-haiku-5-5", "servedModel": ["claude-haiku-5-5", "claude-sonnet-5-5"], "costModel": "plan-quota", "costBasis": "list-price (plan-quota; not spend)", "priceMultiplier": 1.0, "inputTokens": 16, "cacheReadTokens": 81906, "cacheWriteTokens": 20226, "cacheWrite1hTokens": 0, "outputTokens": 3334, "costUSD": 0.005904}',
     "transcript": '''
-{"type": "assistant", "sessionId": "61a50469-e2df-4f40-a2dc-abaa08dc2480", "timestamp": "2026-10-13T21:12:18.840Z", "message": {"id": "msg_011Cfzvc4eFnFtY51mPQxztH", "model": "claude-haiku-5-5", "usage": {"input_tokens": 2, "output_tokens": 1587, "cache_read_input_tokens": 14599, "cache_creation_input_tokens": 3680, "cache_creation": {"ephemeral_1h_input_tokens": 3680, "ephemeral_5m_input_tokens": 0}}}}
-{"type": "assistant", "sessionId": "61a50469-e2df-4f40-a2dc-abaa08dc2480", "timestamp": "2026-10-13T21:12:20.131Z", "message": {"id": "msg_011CfzvcW7T1pwxxoLYdUow9", "model": "claude-haiku-5-5", "usage": {"input_tokens": 2, "output_tokens": 5, "cache_read_input_tokens": 18279, "cache_creation_input_tokens": 2225, "cache_creation": {"ephemeral_1h_input_tokens": 2225, "ephemeral_5m_input_tokens": 0}}}}
-{"type": "assistant", "sessionId": "61a50469-e2df-4f40-a2dc-abaa08dc2480", "timestamp": "2026-10-13T21:12:30.235Z", "message": {"id": "msg_011Cfzvd9vHbLAJWkbvmg5aM", "model": "claude-haiku-5-5", "usage": {"input_tokens": 4, "output_tokens": 252, "cache_read_input_tokens": 20504, "cache_creation_input_tokens": 5935, "cache_creation": {"ephemeral_1h_input_tokens": 5935, "ephemeral_5m_input_tokens": 0}}}}
+{"type": "assistant", "sessionId": "00000000-0000-4000-8000-000000000359", "timestamp": "2026-10-13T21:12:18.840Z", "message": {"id": "msg_011Cfzvc4eFnFtY51mPQxztH", "model": "claude-haiku-5-5", "usage": {"input_tokens": 2, "output_tokens": 1587, "cache_read_input_tokens": 14599, "cache_creation_input_tokens": 3680, "cache_creation": {"ephemeral_1h_input_tokens": 3680, "ephemeral_5m_input_tokens": 0}}}}
+{"type": "assistant", "sessionId": "00000000-0000-4000-8000-000000000359", "timestamp": "2026-10-13T21:12:20.131Z", "message": {"id": "msg_011CfzvcW7T1pwxxoLYdUow9", "model": "claude-haiku-5-5", "usage": {"input_tokens": 2, "output_tokens": 5, "cache_read_input_tokens": 18279, "cache_creation_input_tokens": 2225, "cache_creation": {"ephemeral_1h_input_tokens": 2225, "ephemeral_5m_input_tokens": 0}}}}
+{"type": "assistant", "sessionId": "00000000-0000-4000-8000-000000000359", "timestamp": "2026-10-13T21:12:30.235Z", "message": {"id": "msg_011Cfzvd9vHbLAJWkbvmg5aM", "model": "claude-haiku-5-5", "usage": {"input_tokens": 4, "output_tokens": 252, "cache_read_input_tokens": 20504, "cache_creation_input_tokens": 5935, "cache_creation": {"ephemeral_1h_input_tokens": 5935, "ephemeral_5m_input_tokens": 0}}}}
 ''',
     "agents": {
         "agent-a062d08947bc597a4": '''
-{"type": "assistant", "sessionId": "61a50469-e2df-4f40-a2dc-abaa08dc2480", "timestamp": "2026-10-13T21:12:21.993Z", "message": {"id": "msg_011CfzvcaX7rJuaahPH1MARt", "model": "claude-sonnet-5-5", "usage": {"input_tokens": 2, "output_tokens": 16, "cache_read_input_tokens": 6451, "cache_creation_input_tokens": 0, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0}}}}
-{"type": "assistant", "sessionId": "61a50469-e2df-4f40-a2dc-abaa08dc2480", "timestamp": "2026-10-13T21:12:22.460Z", "message": {"id": "msg_011CfzvcaX7rJuaahPH1MARt", "model": "claude-sonnet-5-5", "usage": {"input_tokens": 2, "output_tokens": 215, "cache_read_input_tokens": 6451, "cache_creation_input_tokens": 0, "cache_creation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 0}}}}
-{"type": "assistant", "sessionId": "61a50469-e2df-4f40-a2dc-abaa08dc2480", "timestamp": "2026-10-13T21:12:26.184Z", "message": {"id": "msg_011Cfzvcjy92pwC9NgQ6sFoD", "model": "claude-sonnet-5-5", "usage": {"input_tokens": 2, "output_tokens": 534, "cache_read_input_tokens": 12004, "cache_creation_input_tokens": 0, "cache_creation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 0}}}}
+{"type": "assistant", "sessionId": "00000000-0000-4000-8000-000000000359", "timestamp": "2026-10-13T21:12:21.993Z", "message": {"id": "msg_011CfzvcaX7rJuaahPH1MARt", "model": "claude-sonnet-5-5", "usage": {"input_tokens": 2, "output_tokens": 16, "cache_read_input_tokens": 6451, "cache_creation_input_tokens": 0, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0}}}}
+{"type": "assistant", "sessionId": "00000000-0000-4000-8000-000000000359", "timestamp": "2026-10-13T21:12:22.460Z", "message": {"id": "msg_011CfzvcaX7rJuaahPH1MARt", "model": "claude-sonnet-5-5", "usage": {"input_tokens": 2, "output_tokens": 215, "cache_read_input_tokens": 6451, "cache_creation_input_tokens": 0, "cache_creation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 0}}}}
+{"type": "assistant", "sessionId": "00000000-0000-4000-8000-000000000359", "timestamp": "2026-10-13T21:12:26.184Z", "message": {"id": "msg_011Cfzvcjy92pwC9NgQ6sFoD", "model": "claude-sonnet-5-5", "usage": {"input_tokens": 2, "output_tokens": 534, "cache_read_input_tokens": 12004, "cache_creation_input_tokens": 0, "cache_creation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 0}}}}
 ''',
         "agent-aa654b8b7a22d05e3": '''
-{"type": "assistant", "sessionId": "61a50469-e2df-4f40-a2dc-abaa08dc2480", "timestamp": "2026-10-13T21:12:20.684Z", "message": {"id": "msg_011CfzvcVoLtYsc5kfyS21ku", "model": "claude-sonnet-5-5", "usage": {"input_tokens": 2, "output_tokens": 16, "cache_read_input_tokens": 3618, "cache_creation_input_tokens": 2833, "cache_creation": {"ephemeral_5m_input_tokens": 2833, "ephemeral_1h_input_tokens": 0}}}}
-{"type": "assistant", "sessionId": "61a50469-e2df-4f40-a2dc-abaa08dc2480", "timestamp": "2026-10-13T21:12:21.371Z", "message": {"id": "msg_011CfzvcVoLtYsc5kfyS21ku", "model": "claude-sonnet-5-5", "usage": {"input_tokens": 2, "output_tokens": 215, "cache_read_input_tokens": 3618, "cache_creation_input_tokens": 2833, "cache_creation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 2833}}}}
-{"type": "assistant", "sessionId": "61a50469-e2df-4f40-a2dc-abaa08dc2480", "timestamp": "2026-10-13T21:12:24.862Z", "message": {"id": "msg_011CfzvcfR39xfbpJ8CTpm1A", "model": "claude-sonnet-5-5", "usage": {"input_tokens": 2, "output_tokens": 526, "cache_read_input_tokens": 6451, "cache_creation_input_tokens": 5553, "cache_creation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 5553}}}}
+{"type": "assistant", "sessionId": "00000000-0000-4000-8000-000000000359", "timestamp": "2026-10-13T21:12:20.684Z", "message": {"id": "msg_011CfzvcVoLtYsc5kfyS21ku", "model": "claude-sonnet-5-5", "usage": {"input_tokens": 2, "output_tokens": 16, "cache_read_input_tokens": 3618, "cache_creation_input_tokens": 2833, "cache_creation": {"ephemeral_5m_input_tokens": 2833, "ephemeral_1h_input_tokens": 0}}}}
+{"type": "assistant", "sessionId": "00000000-0000-4000-8000-000000000359", "timestamp": "2026-10-13T21:12:21.371Z", "message": {"id": "msg_011CfzvcVoLtYsc5kfyS21ku", "model": "claude-sonnet-5-5", "usage": {"input_tokens": 2, "output_tokens": 215, "cache_read_input_tokens": 3618, "cache_creation_input_tokens": 2833, "cache_creation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 2833}}}}
+{"type": "assistant", "sessionId": "00000000-0000-4000-8000-000000000359", "timestamp": "2026-10-13T21:12:24.862Z", "message": {"id": "msg_011CfzvcfR39xfbpJ8CTpm1A", "model": "claude-sonnet-5-5", "usage": {"input_tokens": 2, "output_tokens": 526, "cache_read_input_tokens": 6451, "cache_creation_input_tokens": 5553, "cache_creation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 5553}}}}
 ''',
     },
 }
@@ -433,7 +433,7 @@ def main():
          result.stdout + result.stderr + repr(marker))
 
     # ---- a row stored before the subagent-pricing fix is repriced from its transcript
-    # The planted child 61a50469: stored $0.005904 (priced at the driver's model), repriced $0.042558.
+    # The planted child 00000000: stored $0.005904 (priced at the driver's model), repriced $0.042558.
     home = scratch()
     login = Path(home) / "login"
     stale = json.loads(WFSPEND["record"])

@@ -36,6 +36,14 @@ SUBSYSTEMS_SKILL_SEED = (
 _GIT_REPO_ENV: tuple[str, ...] | None = None
 
 
+def login_env(parent: Path) -> dict[str, str]:
+    """A home and Claude login of its own under `parent`, holding nothing: the leak gate reads every login's
+    transcripts and caches under the session's login folder, so a proof run directly plants these rather than
+    use the caller's."""
+    home = parent / "login-home"
+    return {"HOME": str(home), "USERPROFILE": str(home), "CLAUDE_CONFIG_DIR": str(home / ".claude")}
+
+
 def env(root: Path) -> dict[str, str]:
     """The environment an engine call runs in: no repository-local git variable, so a caller
     committing from a temporary index or another repository cannot redirect the scratch
@@ -51,6 +59,7 @@ def env(root: Path) -> dict[str, str]:
         result.pop(key, None)
     result["GIT_CEILING_DIRECTORIES"] = str(root.parent)
     result["GIT_TERMINAL_PROMPT"] = "0"
+    result.update(login_env(root.parent))
     return result
 
 

@@ -6,7 +6,7 @@ judgment is recorded on the session (`mark_subagent_precompact`), and a parent's
 (`mark_parent_precompact`), so the SessionStart(compact) hooks know the compaction is the subagent's.
 
 SessionStart(compact): a non-empty `agent_id` gets the resume line without touching parent state.
-The client sends it on Workflow subagent starts, but not on parent starts (session b9a508a5,
+The client sends it on Workflow subagent starts, but not on parent starts (a live session,
 `logs/compaction_hooks.jsonl`, 2026-11-24). An older Workflow agent sends none; a fresh PreCompact
 mark (`subagent_precompact`) is the fact that tells its start from a parent start's.
 

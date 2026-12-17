@@ -432,6 +432,18 @@ class MachineSlots(unittest.TestCase):
         finally:
             slots.release_all(held)
 
+    def test_a_borrowed_extra_lane_leaves_an_end_row_when_the_budget_closes(self):
+        os.environ['HARNESS_MACHINE_SLOTS'] = '4'
+        with patch.dict(os.environ, {'HARNESS_MACHINE_ROOT': self.folder}):
+            os.environ.pop('HARNESS_SLOT_BUDGET', None)
+            with slots.parallel_budget(3) as width:
+                self.assertEqual(width, 3)
+        rows = [json.loads(line) for line in Path(self.folder, 'leases.jsonl').read_text(encoding='utf-8').splitlines()]
+        takes = {r['id'] for r in rows if r['event'] == 'take'}
+        ends = {r['id'] for r in rows if r['event'] == 'end'}
+        self.assertEqual(len(takes), 3, 'the base lane and two extras each took')
+        self.assertEqual(takes, ends, 'every lane a budget took ends with a row, borrowed extras included')
+
     def test_exclusive_waiter_drains_without_new_work_entering(self):
         first = slots.take(False)
         acquired, release = threading.Event(), threading.Event()

@@ -7,7 +7,7 @@ Read from SKILL.md §The Deletion Test when judging whether a new class, Compone
 
 **Heuristic:** if your interface signature lists every parameter the implementation needs, the module is shallow. Deep modules narrow the interface and absorb decisions internally.
 
-{{PROJECT_NAME}}-specific signal: a `*Helper` / `*Utils` / `*Service` / `*Manager` class with static methods that merely forward most of the caller's inputs without owning a decision is almost always shallow. Either:
+General signal: a `*Helper` / `*Utils` / `*Service` / `*Manager` class with static methods that merely forward most of the caller's inputs without owning a decision is almost always shallow. Either:
 
 1. **Inline at the call site** (delete the indirection), OR
 2. **Deepen the module** — move more decisions inside, narrow the parameter list, take an `IBlackboard` / context object instead of 6 individual parameters.

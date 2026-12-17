@@ -2,8 +2,8 @@
 """SessionStart(compact) — re-inject the owner's own messages after a compaction.
 
 The compaction summary is model-written. Across several compactions the owner's directive survives
-only as a paraphrase, and the model cannot see what the paraphrase dropped (2026-09-14, session
-3259384b: the owner restated the directive right after two compactions). This hook re-injects the
+only as a paraphrase, and the model cannot see what the paraphrase dropped (the owner restated the
+directive right after two compactions). This hook re-injects the
 owner's messages, oldest first with send times: typed prompts, command arguments and question
 answers, read through `session_digest.owner_prompts`, the digest's own definition.
 

@@ -43,6 +43,9 @@ sys.path.insert(0, os.path.join(ROOT, ".claude", "tools"))
 import _wide_runs  # noqa: E402
 import adaptation  # noqa: E402
 from _command_text import executable_text  # noqa: E402
+from _shell_lex import walk  # noqa: E402
+
+ADMIT_VAR = "HARNESS_WIDE_RUN_ADMITTED"
 
 
 def _table():
@@ -66,12 +69,34 @@ def deny_text(wide, checks):
     return " ".join(text)
 
 
+def sets_admit(command):
+    """True when a segment of `command`, or of any body it runs, assigns the entry-check variable: `NAME=1` (inline,
+    `export`, `env`), `$env:NAME = 1` or a `SetEnvironmentVariable` call. The `.ps1` entry points set it after their own
+    check so nested entry points skip a second one; a job that sets it first skips every check behind a script the hook
+    cannot read. Reading the name (`grep`, `echo $NAME`) assigns nothing."""
+    name = ADMIT_VAR.lower()
+    for _kind, _text, segments, _depth in walk(command):
+        for segment in segments:
+            words = [word.value.lower() for word in segment.words]
+            for at, word in enumerate(words):
+                bare = word.split(":", 1)[-1] if word.startswith(("$env:", "env:")) else word
+                if bare.startswith(name + "=") or (bare == name and words[at + 1:at + 2]
+                                                   and words[at + 1].startswith("=")):
+                    return True
+                if "setenvironmentvariable" in word and name in " ".join(words[at:at + 2]):
+                    return True
+    return False
+
+
 def hook(payload):
     if payload.get("tool_name") not in ("Bash", "PowerShell"):
         return None
     command = executable_text((payload.get("tool_input") or {}).get("command") or "")
     root = ROOT
     wide = _wide_runs.classify(command, payload.get("cwd") or os.getcwd(), root)
+    if sets_admit(command):
+        wide = wide + [{"runner": ADMIT_VAR, "reason": "it sets %s, which the runner scripts set after their own entry "
+                        "check, so setting it first skips that check" % ADMIT_VAR}]
     if not wide:
         return None
     sidecar = str(os.environ.get("CLAUDE_CODE_SIDECAR") or "").strip()

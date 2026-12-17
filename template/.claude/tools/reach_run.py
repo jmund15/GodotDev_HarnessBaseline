@@ -228,7 +228,7 @@ def main(argv):
             print("reach: %s %d path(s) -> skipped (all deleted)" % (name, len(hit)))
             continue
         run_cmds = commands(cmd, live)
-        if owed(run_cmds[0]):
+        if any(owed(run_cmd) for run_cmd in run_cmds):
             print("reach: %s %d path(s) -> owed to the gate (a wide run; this job is not a gate)" % (name, len(hit)))
             left.append(name)
         elif args.dry_run:

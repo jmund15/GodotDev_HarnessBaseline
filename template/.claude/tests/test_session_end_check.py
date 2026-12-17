@@ -101,8 +101,19 @@ sys.argv = [sys.argv[1]] + sys.argv[4:]
 sys.exit(checker.main())
 """
 
+def plant_commands(repo_root):
+    """Ship each phase's command in `repo_root`: a mandatory phase binds only where its command ships. The
+    session-audit case owns that one file's presence."""
+    for _label, stem, _flag in checker.PHASES:
+        command = Path(repo_root) / ".claude" / "commands" / (stem + ".md")
+        if stem != "session_audit" and Path(repo_root).is_dir() and not command.exists():
+            command.parent.mkdir(parents=True, exist_ok=True)
+            command.write_text("# /" + stem + "\n", encoding="utf-8")
+
+
 def run(args, now=None, calls=None, env=None):
     transcript = Path(args[args.index('--transcript') + 1])
+    plant_commands(Path(args[args.index('--repo') + 1]) if '--repo' in args else transcript.parent)
     args += ['--session', transcript.stem,
              '--receipts', str(transcript.parent / (transcript.stem + '.receipts')),
              '--repo', str(transcript.parent)]
@@ -411,6 +422,8 @@ def main():
                                            [str(prune if stem == 'harness_prune' else ev)], 'Synthetic phase proof')
             (receipts_dir / (stem + '.json')).write_text(json.dumps(receipt))
 
+        plant_commands(repo)
+
         def run_final():
             r = subprocess.run([sys.executable, '-B', "-X", "utf8", TOOL, "--transcript", final_path,
                                 "--session", final_sid, "--receipts", str(receipts_dir), "--repo", repo,
@@ -452,6 +465,7 @@ def main():
         git(replay_peer, "cherry-pick", "FETCH_HEAD")
         git(replay_peer, "push", "-q", "origin", "HEAD")
         git(replay_repo, "fetch", "-q")
+        plant_commands(replay_repo)
         r = subprocess.run([sys.executable, '-B', "-X", "utf8", TOOL, "--transcript", final_path,
                             "--session", final_sid, "--receipts", str(receipts_dir), "--repo", replay_repo,
                             "--stage", "final"],
@@ -722,8 +736,24 @@ def main():
         bare = checker.make_receipt(plan_sid, "session_audit", "skipped", [], "nothing to audit")
         (receipts / "session_audit.json").write_text(json.dumps(bare))
         audit_line = line_with(run(["--transcript", plan_path, "--resume", "--stage", "final"], now, env=owner_env())[1], "(session_audit)")
+        check("a project that ships no session-audit command may record the audit skipped",
+              "[skipped]" in audit_line, detail=audit_line)
+        shipped = Path(tmp) / ".claude" / "commands" / "session_audit.md"
+        shipped.parent.mkdir(parents=True, exist_ok=True)
+        shipped.write_text("# /session_audit\n", encoding="utf-8")
+        audit_line = line_with(run(["--transcript", plan_path, "--resume", "--stage", "final"], now, env=owner_env())[1], "(session_audit)")
         check("an audit skipped with no owner switch still fails the close as an invalid skip",
               "[invalid-skip]" in audit_line, detail=audit_line)
+        bare_gate = Path(tmp) / "gate_less"
+        (bare_gate / ".claude" / "commands").mkdir(parents=True)
+        mandatory_stems = [stem for _label, stem, flag in checker.PHASES if flag]
+        unbound = [stem for stem in mandatory_stems if checker.phase_mandatory(stem, True, str(bare_gate))]
+        check("a project shipping no command binds no mandatory phase that runs one",
+              unbound == [], detail=repr(unbound))
+        (bare_gate / ".claude" / "commands" / "regression_gate.md").write_text("# gate\n", encoding="utf-8")
+        check("a shipped command binds its mandatory phase and a phase flagged optional stays optional",
+              checker.phase_mandatory("regression_gate", True, str(bare_gate))
+              and not checker.phase_mandatory("regression_gate", False, str(bare_gate)))
         (receipts / "session_audit.json").unlink(missing_ok=True)
         rc_h, out_h = plan(now=now)
         planned = json.loads((receipts / "plan.json").read_text())
@@ -774,6 +804,9 @@ def main():
         rc, out = run(['--transcript', cur_path, '--current-inputs', 'session_audit'])
         check("--current-inputs exits 2 naming review_ledger.py uncovered",
               rc == 2 and 'review_ledger.py' in out, detail=out[-300:])
+        rc, out = run(['--transcript', cur_path, '--no', 'audit', '--quote', 'skip it'])
+        check("--no and --quote without --plan refuse and name the accepted shape, never drop the switch",
+              rc == 2 and 'REFUSED' in out and 'accepts:' in out and 'example:' in out, detail=out[-300:])
 
     # --- shared-checkout artifacts: one line per artifact the session changed, with its check's result ---
     def planted_runner(plant):

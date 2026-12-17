@@ -477,9 +477,9 @@ def test_a_never_woken_callers_clamp_leaves_the_command_as_sent_and_a_seat_child
     assert (out.get("updatedInput") or {}).get("timeout") == _guard.BASH_DEFAULT_MS, out
 
 
-def poll_series(label, commands, agent, session, want_last, results):
+def poll_series(label, commands, agent, session, want_last, results, **call_fields):
     """Send each command in order; every call but the last must pass, the last must be want_last."""
-    got = [channel(Call(c, agent=agent, session=session)) for c in commands]
+    got = [channel(Call(c, agent=agent, session=session, **call_fields)) for c in commands]
     early = [g for g, _ in got[:-1] if g != "pass"]
     last, text = got[-1]
     ok = not early and last == want_last
@@ -1268,6 +1268,10 @@ def main():
         out.append((ok, "...the delegate's deny names a foreground until-loop, not run_in_background",
                     "" if ok else "  (%s)" % text[:200]))
         out.append(("270000" in text and "600000" not in text, "...and names the one caller bound", text[:300]))
+        long_cache = poll_series("a 1-hour-cache child's 4th status-only poll is denied",
+                                 [poll % n for n in (2, 3, 2, 5)], "agent-poll-1h", "fwg00004", "deny-poll", out, ttl="1h")
+        out.append(("600000" in long_cache and "270000" not in long_cache and "1 hour" in long_cache,
+                    "...the 1-hour-cache child's deny names its own bound and cache, not the 5-minute one", long_cache[:300]))
 
     def orchestrator_poll(out):
         text = poll_series("the orchestrator's 4th consecutive status-only poll is denied, naming run_in_background",

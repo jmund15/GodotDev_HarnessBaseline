@@ -4,7 +4,7 @@
 
 Claude Code's auto-compaction asks for the conversation summary with a user turn that says "Respond with
 TEXT ONLY. Do NOT call any tools" — and still attaches the full tool list and no `tool_choice`. A model
-that answers that turn with a tool call (measured 2026-09-09: gpt-5.6-luna at effort low, 3 of 3) makes
+that answers that turn with a tool call (measured 2026-09-09: a GPT model at effort low, 3 of 3) makes
 the client read an empty summary and kill the run: "automatic compaction failed: summarization produced
 empty response". The instruction is advisory; the tool list is what makes the failure possible.
 

@@ -21,7 +21,7 @@ Give each seat the full plan plus the evidence its mandate declares, never a sha
 
 Revise critical architecture findings, then size the next round before writing its `spec.json`. That spec starts empty, never from the earlier round's seats, pins or efforts.
 1. Read `orchestration` §2 *Later rounds* and the revised diff against the plan's snapshot blob (`git cat-file blob <sha>`, the sha from the manifest's `files`).
-2. For each changed unit, either read it against its finding and record it inline (`review_ledger.py record --inline <who> --mandate <m> --delta <prepare's delta artifact> --accounted <the hunk ids read>`), or name the mandate that must judge it.
+2. For each changed unit, either read it against its finding and record it inline (`review_ledger.py record --inline <who> --mandate <m> --files <the changed units' files> --from <prepare's delta artifact>`), or name the mandate that must judge it.
 3. The seats are the named mandates, merged by Phase 2's merge order and pinned per Phase 2 for the units they check. A revision that names no mandate runs no round.
 
 `review_ledger.py plan --stage plan-check --subject <subject> --roster <run dir>/roster.json --files <plan>` names the mandates the revised bytes leave uncovered: a ceiling on the seats, never the seat list. The report states the check chosen per unit and why. A plan halted under `drive_spine.md` §Halts H5 goes to the owner to split or re-plan. Scope added during a check is its own plan with its own first round, never a later round of this one. For split plans, a round re-sends only the plans holding its units.

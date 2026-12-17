@@ -1,6 +1,6 @@
 """A child's Workflow agents are priced at their own model, not the driver's.
 
-fixtures/pricing/wfspend is cut from a real bench score-daemon child (61a50469, 2026-10-13): a
+fixtures/pricing/wfspend is cut from a real bench score-daemon child (00000000, 2026-10-13): a
 haiku driver whose Workflow ran two sonnet judges. Only message content was removed. The
 record's token totals are the ledger row's, which come from the result event's modelUsage and so
 already include the judges; the transcript of the driver alone covers 3 of the 7 requests.
@@ -26,7 +26,7 @@ from unittest.mock import patch
 FIX = Path(__file__).parent / 'fixtures/pricing/wfspend'
 FIELDS = dict(fresh='inputTokens', cache_read='cacheReadTokens',
               cache_write='cacheWriteTokens', output='outputTokens')
-SID = '61a50469-e2df-4f40-a2dc-abaa08dc2480'
+SID = '00000000-0000-4000-8000-000000000359'
 
 
 def requests_of(path):

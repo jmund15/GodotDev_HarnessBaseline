@@ -906,6 +906,16 @@ def case_a_spawned_git_names_the_state_it_can_observe():
         ("log with a config override", ["git", "-c", "core.quotepath=off", "log", "-1"], {}, "head+config"),
         ("rev-parse HEAD", ["git", "rev-parse", "HEAD"], {}, "head+config"),
         ("rev-parse of a named ref", ["git", "rev-parse", "sib"], {}, "head+refs+config"),
+        ("rev-parse of HEAD's parent", ["git", "rev-parse", "HEAD^", "HEAD~2"], {}, "head+config"),
+        ("rev-parse of HEAD's upstream, a ref HEAD does not fix", ["git", "rev-parse", "HEAD@{upstream}"], {},
+         "head+refs+config"),
+        ("rev-parse of a reflog entry, which no commit or tree fixes", ["git", "rev-parse", "HEAD@{1}"], {},
+         "head+refs+config"),
+        ("blame, which prints the working file", ["git", "blame", "--", ".claude/tools/alpha.py"], {},
+         "head+changes+config"),
+        ("diff-index against HEAD, which reads the working tree", ["git", "diff-index", "HEAD"], {},
+         "head+changes+config"),
+        ("diff-index against another tree", ["git", "diff-index", sha], {}, _WHOLE),
         ("branch --list", ["git", "branch", "--list"], {}, "head+refs+config"),
         ("config --list", ["git", "config", "--list"], {}, "config"),
         ("diff", ["git", "diff"], {}, "head+changes+config"),
@@ -1007,6 +1017,16 @@ def case_the_parts_of_the_repository_key_the_moves_that_can_change_them():
                              capture_output=True, text=True, check=True).stdout.strip()
         git(repo, "branch", "-f", "tracked_base", sha)
 
+    def restage(index_text):
+        """Stage `index_text`, then put the worktree back to its text: the index and the worktree differ, and the
+        status codes and `diff HEAD` read the same as under any other staged blob."""
+        def move():
+            kept = open(os.path.join(repo, ".claude/tools/gamma.py"), encoding="utf-8", newline="").read()
+            write(repo, ".claude/tools/gamma.py", index_text)
+            git(repo, "add", ".claude/tools/gamma.py")
+            write(repo, ".claude/tools/gamma.py", kept)
+        return move
+
     moves = (
         ("a commit", commit_gamma, {"head", "refs", "worktrees"}),
         ("an amend that keeps the tree", lambda: git(repo, "commit", "-q", "--amend", "-m", "reworded"),
@@ -1022,6 +1042,8 @@ def case_the_parts_of_the_repository_key_the_moves_that_can_change_them():
         ("a commit in a sibling worktree", lambda: git(sibling, "commit", "-q", "--allow-empty", "-m", "moved"),
          {"refs", "worktrees"}),
         ("the upstream ref moving", move_upstream, {"upstream", "refs"}),
+        ("a staged blob under the same worktree content", restage("G = 4\n"), {"changes"}),
+        ("another staged blob under the same status codes and worktree content", restage("G = 5\n"), {"changes"}),
     )
     wrong, moved_by = [], {}
     cache = harness_tests._PassCache(repo)

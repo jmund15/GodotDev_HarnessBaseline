@@ -80,16 +80,17 @@ class Env:
     def ledger_tool(self, *args):
         """One `review_ledger` command in this checkout, in process (`test_review_ledger` spawns its CLI): a
         stand-in for the completed process with its exit code and text streams."""
-        # The live `_pick` probes each provider's capacity through subprocesses; `test_review_ledger` drives it.
-        with mock.patch.object(review_ledger, "_pick", lambda tier: {"transport": None, "room": None,
-                                                                      "payOptions": [], "ranked": []}):
-            code, out, err = review_ledger.run([str(arg) for arg in args], self.root)
+        code, out, err = review_ledger.run([str(arg) for arg in args], self.root)
         return types.SimpleNamespace(returncode=code, stdout=out, stderr=err)
 
     def plant_panel_row(self, mandate=MANDATE, path="plan.md"):
-        done = self.ledger_tool("record", "--stage", "plan-check", "--subject", SUBJECT, "--inline", "panel",
-                                "--outcome", "clean", "--mandate", mandate, "--files", path,
-                                "--author-model", "unknown")
+        prepared = self.root / "planted_panel.json"
+        coverage = {"label": "planted-seat", "mandates": [mandate], "uncoveredMandates": [], "status": "completed",
+                    "valid": 0, "gaps": [], "tier": "executor", "effort": "high",
+                    "checked": {"toolsUsed": ["Read:" + path], "stoppedAt": "exhausted-leads"}}
+        prepared.write_text(json.dumps({"counts": {}, "sources": [], "coverage": [coverage]}), encoding="utf-8")
+        done = self.ledger_tool("record", "--stage", "plan-check", "--subject", SUBJECT, "--sidecar-result",
+                                prepared, "--files", path, "--author-model", "unknown")
         assert done.returncode == 0, done.stderr
 
     def ledger_rows(self):
@@ -101,6 +102,17 @@ class Env:
             self.plan.write_text(pre, encoding="utf-8")
         code, _ = run(["snapshot", "--root", str(self.root), "--files", *files, "--out", str(self.manifest)])
         assert code == 0
+
+    def sidecar_dir(self, rows, coverage, jobs=None):
+        """A sidecar review directory: the consolidated review, and the fold jobs when the review folded."""
+        directory = self.root / "sidecar_review"
+        directory.mkdir(exist_ok=True)
+        (directory / "review.json").write_text(json.dumps({
+            "findings": rows, "counts": {}, "coverage": coverage,
+            "sources": [{"id": row["id"], "index": n, "finding": row} for n, row in enumerate(rows)]}), encoding="utf-8")
+        if jobs is not None:
+            (directory / "fold_jobs.json").write_text(json.dumps(jobs), encoding="utf-8")
+        return directory
 
     def findings(self, rows):
         path = self.root / "findings.json"
@@ -146,8 +158,7 @@ class LongArgvTests(unittest.TestCase):
         env = Env(self)
         files = [f".claude/commands/subject_list_case_{i:05d}.md" for i in range(1500)]
         self.assertGreater(sum(len(f) + 1 for f in files), 32767)
-        code, out, err = post_check.ledger(env.root, "uncovered", "--files", *files, "--mandates", MANDATE,
-                                           "--roster", str(env.roster))
+        code, out, err = post_check.ledger(env.root, "uncovered", "--files", *files, "--mandates", MANDATE)
         self.assertEqual(code, 0, err[-400:])
         self.assertIn("subject_list_case_01499.md", out + err)
 
@@ -175,20 +186,18 @@ class InRunLedgerTests(unittest.TestCase):
         seats = env.root / 'seats.json'
         seats.write_text(json.dumps({'review:' + mandate: {'model': 'requested-test', 'effort': 'high',
                                'tier': 'executor', 'mandates': [mandate], 'mustRead': []}}))
-        premises, blobs, scope = [env.root / n for n in ('premises.json', 'blobs.json', 'scope.json')]
-        premises.write_text(json.dumps([head]))
+        blobs = env.root / 'blobs.json'
         blobs.write_text(json.dumps({'plan.md': blob}))
-        scope.write_text(json.dumps({'files': ['plan.md']}))
         self.assertFalse((directory.parents[2] / 'workflows/wf_live.json').exists())
         code, text = run(['review', '--workflow-dir', str(directory), '--seats-file', str(seats),
                           '--root', str(env.root), '--expect-total', '0', '--stage', 'candidate',
-                          '--subject', SUBJECT, '--roster', str(env.roster), '--scope-json', str(scope),
-                          '--premise-commits', str(premises), '--head', head, '--blobs', str(blobs),
+                          '--subject', SUBJECT, '--roster', str(env.roster),
+                          '--head', head, '--blobs', str(blobs),
                           '--out', str(env.out)])
         self.assertEqual(code, 0, text)
         self.assertEqual(env.report()['ledger']['panelRows'], 1)
         row = env.ledger_rows()[0]
-        self.assertEqual((row['mandate'], row['premise_commits'], row['head']), (mandate, [head], head))
+        self.assertEqual((row['mandate'], row['head']), (mandate, head))
         self.assertEqual(row['files'], {'plan.md': blob})
         self.assertEqual((row['model'], row['modelObserved']), ('served-test', True))
 
@@ -220,36 +229,16 @@ class InRunLedgerTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn('--ledger-blobs', err)
 
-    def test_a_foldless_review_with_a_scope_records(self):
-        args = post_check.build_parser().parse_args(['review', '--sidecar-dir', 'out', '--stage', 'candidate',
-            '--subject', SUBJECT, '--roster', 'roster.json', '--scope-json', 'scope.json', '--out', 'out.json'])
-        src = post_check.Source()
-        src.record = ('--sidecar-result', 'out/a.record.json')
-        with mock.patch.object(review_ledger, 'record', return_value=[]) as call:
-            code, _out, _err = post_check.record_panel(ROOT, args, src, [])
-        self.assertEqual(code, 0)
-        self.assertEqual(call.call_args.args[0].scope_json, 'scope.json')
-
-    def test_saved_result_does_not_mix_live_and_completed_ledger_sources(self):
-        args = post_check.build_parser().parse_args(['review', '--result', 'saved.json', '--seats-file', 'seats.json',
-            '--stage', 'candidate', '--subject', SUBJECT, '--roster', 'roster.json', '--scope-json', 'scope.json',
-            '--out', 'out.json'])
-        src = post_check.Source()
-        src.record = ('--result', 'saved.json')
-        with mock.patch.object(review_ledger, 'record', return_value=[]) as call:
-            post_check.record_panel(ROOT, args, src, [])
-        self.assertIsNone(call.call_args.args[0].seats_file)
-
     def test_record_panel_forwards_frozen_flags_unchanged(self):
         args = post_check.build_parser().parse_args(['review', '--workflow-dir', 'live', '--seats-file', 'seats.json',
             '--stage', 'candidate', '--subject', SUBJECT, '--roster', 'roster.json',
-            '--premise-commits', 'premises.json', '--head', 'frozen-head', '--blobs', 'frozen-blobs.json', '--out', 'out.json'])
+            '--inputs', 'inputs-dir', '--head', 'frozen-head', '--blobs', 'frozen-blobs.json', '--out', 'out.json'])
         src = post_check.Source()
         src.record = ('--workflow-dir', 'live')
         with mock.patch.object(review_ledger, 'record', return_value=[]) as call:
             post_check.record_panel(ROOT, args, src, [])
         request = call.call_args.args[0]
-        for field, value in [('seats_file', 'seats.json'), ('premise_commits', 'premises.json'),
+        for field, value in [('seats_file', 'seats.json'), ('inputs', 'inputs-dir'),
                              ('head', 'frozen-head'), ('blobs', 'frozen-blobs.json')]:
             self.assertEqual(getattr(request, field), value)
 
@@ -476,10 +465,8 @@ class BlobSubjectTests(unittest.TestCase):
         env.digest()
         row = env.fix_row()
         del row["evidence"]
-        result = {"findings": [row], "perAgent": [
-            {"key": MANDATE, "status": "completed", "count": 1, "stoppedAt": "exhausted-leads", "tier": "executor",
-             "effort": "high", "mandates": {MANDATE: "findings"}, "checkedTargets": ["Read:plan.md"]}]}
-        path = env.root / "engine_result.json"
+        result = {"findings": [row]}
+        path = env.root / "findings_result.json"
         path.write_text(json.dumps(result), encoding="utf-8")
         code, text = run(["review", "--findings", str(path), "--digest", str(env.digest_path),
                           "--snapshot", str(env.manifest), "--stage", "plan-check", "--subject", SUBJECT,
@@ -604,10 +591,11 @@ class ScopedRecordingTests(unittest.TestCase):
         env = Env(self)
         env.plan.write_text(PRE, encoding="utf-8")
         env.snapshot()
-        result = env.root / "result.json"
-        result.write_text(json.dumps({"findings": [], "perAgent": [
-            {"key": MANDATE, "status": "completed", "count": 0, "mandates": {MANDATE: "clean"}}]}), encoding="utf-8")
-        code, text = run(["review", "--findings", str(result), "--reviewed-snapshot", str(env.manifest),
+        directory = env.sidecar_dir([], [{
+            "label": "planted-seat", "mandates": [MANDATE], "uncoveredMandates": [], "status": "completed", "valid": 0,
+            "gaps": [], "tier": "executor", "effort": "high",
+            "checked": {"toolsUsed": ["Read:plan.md"], "stoppedAt": "exhausted-leads"}}])
+        code, text = run(["review", "--sidecar-dir", str(directory), "--reviewed-snapshot", str(env.manifest),
                           "--stage", "plan-check", "--subject", SUBJECT, "--roster", str(env.roster),
                           "--out", str(env.out)])
         self.assertEqual(code, 0, text)
@@ -1216,14 +1204,14 @@ class NextRoundTests(unittest.TestCase):
         env = self.env
         self.digest()
         subject = "doc:unplanted"
-        result = {"findings": self.rows(), "perAgent": [
-            {"key": seat["key"], "status": "completed", "count": 1, "stoppedAt": "exhausted-leads",
-             "tier": seat["tier"], "effort": seat["effort"], "mandates": {seat["key"]: "findings"},
-             "checkedTargets": ["Read:a.md", "Read:b.md"]} for seat in TWO_SEATS]}
-        path = env.root / "engine_result.json"
-        path.write_text(json.dumps(result), encoding="utf-8")
-        code, text = run(["review", "--findings", str(path), "--digest", str(env.digest_path),
-                          "--snapshot", str(env.manifest), "--stage", "plan-check", "--subject", subject,
+        coverage = [{"label": seat["key"], "mandates": [seat["key"]], "uncoveredMandates": [], "status": "completed",
+                     "valid": 1, "gaps": [], "tier": seat["tier"], "effort": seat["effort"],
+                     "checked": {"toolsUsed": ["Read:a.md", "Read:b.md"], "stoppedAt": "exhausted-leads"}}
+                    for seat in TWO_SEATS]
+        directory = env.sidecar_dir(self.rows(), coverage, [{
+            "root": str(env.root), "snapshot": str(env.manifest), "files": ["a.md", "b.md"],
+            "digest": str(env.digest_path), "artifacts": []}])
+        code, text = run(["review", "--sidecar-dir", str(directory), "--stage", "plan-check", "--subject", subject,
                           "--roster", str(env.roster), "--out", str(env.out)])
         report = env.report()
         self.assertEqual(code, 0, text + json.dumps(report))

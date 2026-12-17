@@ -1,8 +1,7 @@
 """The commit-time entry: `pre_bash_dispatch.py --commit-msg <file>` (`commit_time`), called by
 `.claude/githooks/commit-msg`; its first check is `dangerous_shell_guard.commit_msg_check`, then every commit judge.
 
-Rows of the game project's `test_git_commit_msg_hook.py` (the commit-msg proof; not on T1's list, but it is the floor's
-second entry). Decision rows call `commit_msg_check` or `commit_time` in process (the judges run in the dispatcher's
+Rows of the commit-msg proof; the floor's second entry. Decision rows call `commit_msg_check` or `commit_time` in process (the judges run in the dispatcher's
 process) with the environment git gives the hook, on a real repository's index; the rows whose subject is the githook
 script itself (a refusal git must honour, a missing guard, a crash, no python3, no repository root, an ordinary commit
 passing) run real git through the installed hook, once each: a spawned hook costs a process start and the dispatcher's
@@ -146,7 +145,7 @@ def test_a_guard_that_crashes_refuses_the_commit_and_names_the_repair(repo):
     assert head_file(repo, "g.txt") == "base\n"
 
 
-# --- every commit judge at commit time (D-IW): what each one refuses, staged, then committed through the hook --------
+# --- every commit judge at commit time: what each one refuses, staged, then committed through the hook --------
 TRES = ('[gd_resource type="Resource" load_steps=2 format=3]\n\n'
         '[ext_resource type="Script" path="res://x.cs" id="1"]\n\n[resource]\n%sname = "r"\n')
 
@@ -199,7 +198,7 @@ def lane_lacks(judge):
 @pytest.mark.parametrize("judge", [pytest.param(j, marks=lane_lacks(j)) for j in JUDGED])
 def test_the_commit_time_checks_refuse_what_each_commit_judge_refuses(repo, tmp_path, judge):
     """Each judge's refusal of the staged content, as `commit_time` gives it to the hook. That git honours a refusal is
-    the two spawned rows around it (the stale index; the add-then-commit D-IW incident through `prototype_containment`)."""
+    the two spawned rows around it (the stale index; the add-then-commit incident through `prototype_containment`)."""
     stage_judged(repo, judge)
     why = judged(repo, "judged\n\n" + MINE, tmp_path)
     assert why and "Traceback" not in why, (judge, why)
@@ -208,7 +207,7 @@ def test_the_commit_time_checks_refuse_what_each_commit_judge_refuses(repo, tmp_
 @pytest.mark.usefixtures("install_hook")
 @lane_lacks("prototype_containment_guard")
 def test_an_add_then_commit_the_floor_allows_is_refused_when_git_writes_the_commit(repo):
-    """The D-IW incident (review S-F1): the chain judges the index before the add, so it allows the call; the hook
+    """The incident: the chain judges the index before the add, so it allows the call; the hook
     judges the index git writes, which holds the add."""
     Path(repo, "prototypes", "foo").mkdir(parents=True)
     write(repo, "prototypes/foo/notes.md", "probe notes\n")
@@ -367,7 +366,7 @@ def test_an_ordinary_commit_with_no_trailer_allows(repo, tmp_path):
 
 
 def test_commit_msg_refuses_a_commit_that_reverts_a_peers_newer_blob(repo, tmp_path):
-    """S5 Check: `--commit-msg` refuses a commit that reverts a peer's newer blob (the CLI, in process)."""
+    """Check: `--commit-msg` refuses a commit that reverts a peer's newer blob (the CLI, in process)."""
     index = stale_index(repo, tmp_path)
     message = tmp_path / "m"
     message.write_text("mine\n\n" + MINE, encoding="utf-8")

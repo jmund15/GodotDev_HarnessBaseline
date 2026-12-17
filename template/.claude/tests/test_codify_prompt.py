@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Re-runnable proof for tools/codify_prompt.py (plan codify-r22 D5) and the dispatch_size preflight check
-of a hand-edited codify prompt. The transcript fixture is two owner rows cut from session 5a10d094's live
-transcript (the 23:22 multi-part message and the 23:40 correction).
+of a hand-edited codify prompt. The transcript fixture is two synthetic owner rows shaped like a live
+transcript's (the 23:22 multi-part message and the 23:40 correction).
 
     python3 .claude/tests/test_codify_prompt.py
 """
@@ -20,9 +20,9 @@ from unittest.mock import patch
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 TOOLS = os.path.join(ROOT, ".claude", "tools")
-FIXTURE = os.path.join(HERE, "codify_prompt_fixture", "5a10d094_owner_rows.jsonl")
-SID = "5a10d094-0ffb-4cba-b8eb-733dac619b81"
-CLOSING = "completely neutral and unbiased, right?"
+FIXTURE = os.path.join(HERE, "codify_prompt_fixture", "00000000_owner_rows.jsonl")
+SID = "00000000-0000-4000-8000-000000000001"
+CLOSING = "completely plain and even-handed, right?"
 sys.path.insert(0, TOOLS)
 
 
@@ -48,17 +48,17 @@ class Render(unittest.TestCase):
     def test_correction_renders_the_i4_prompt(self):
         done = run(self.root, "--at", "2026-11-18 23:40", "--closing", CLOSING, "--base", "7afed94d", spawn=True)
         self.assertEqual(done.returncode, 0, done.stderr)
-        path = os.path.join(self.root, ".claude", "scratch", "codify_5a10d094_1", "prompt.md")
+        path = os.path.join(self.root, ".claude", "scratch", "codify_00000000_1", "prompt.md")
         text = Path(path).read_text(encoding="utf-8")
         packet = Path(path).with_name("evidence.md")
         self.assertTrue(packet.is_file())
         digest = hashlib.sha256(packet.read_bytes()).hexdigest()
-        self.assertIn(".claude/scratch/codify_5a10d094_1/evidence.md` (sha256 `%s`)" % digest, text)
+        self.assertIn(".claude/scratch/codify_00000000_1/evidence.md` (sha256 `%s`)" % digest, text)
         self.assertEqual(done.stdout.splitlines(), [p.as_posix() for p in (packet, Path(path))])
         for want in ("# Independent /codify derivation", "Run Steps 0 to 5 of", "commands/codify.md",
                      "Land nothing", "Session id: `%s`" % SID, "2026-11-18 at 23:40 UTC",
                      'closing "%s"' % CLOSING, "session_digest.py", "suspect's account",
-                     "git show 7afed94d:<path>", "codify_5a10d094_1/",
+                     "git show 7afed94d:<path>", "codify_00000000_1/",
                      "delegate/"):
             self.assertIn(want, text)
         self.assertNotIn("This pass covers", text)
@@ -68,24 +68,24 @@ class Render(unittest.TestCase):
         run(self.root, "--at", "2026-11-18 23:40", "--closing", CLOSING)
         run(self.root, "--at", "2026-11-18 23:40", "--closing", CLOSING, "--out-suffix", "-glm")
         base = os.path.join(self.root, ".claude", "scratch")
-        glm = Path(base, "codify_5a10d094_2", "prompt-glm.md")
+        glm = Path(base, "codify_00000000_2", "prompt-glm.md")
         self.assertIn("delegate-glm/", glm.read_text(encoding="utf-8"))
         self.assertTrue(glm.with_name("evidence-glm.md").is_file())
 
     def test_part_opening_names_the_part(self):
-        done = run(self.root, "--at", "2026-11-18 23:22", "--closing", "is what round 21 did, right?",
-                   "--part-opens", "but I imagine when I write 40 comments in")
+        done = run(self.root, "--at", "2026-11-18 23:22", "--closing", "is what step 7 did, right?",
+                   "--part-opens", "but I figure when I list 12 chores in")
         self.assertEqual(done.returncode, 0, done.stderr)
-        text = Path(self.root, ".claude", "scratch", "codify_5a10d094_1", "prompt.md").read_text(encoding="utf-8")
-        self.assertIn('the part that opens "but I imagine when I write 40 comments in"', text)
+        text = Path(self.root, ".claude", "scratch", "codify_00000000_1", "prompt.md").read_text(encoding="utf-8")
+        self.assertIn('the part that opens "but I figure when I list 12 chores in"', text)
         self.assertIn("separate passes", text)
 
     def test_words_not_in_the_message_are_refused(self):
-        done = run(self.root, "--at", "2026-11-18 23:40", "--closing", "was never neutral, right?")
+        done = run(self.root, "--at", "2026-11-18 23:40", "--closing", "was never even-handed, right?")
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("not in the owner message", done.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.root, ".claude", "scratch")))
-        done = run(self.root, "--at", "2026-11-18 23:22", "--closing", "is what round 21 did, right?",
+        done = run(self.root, "--at", "2026-11-18 23:22", "--closing", "is what step 7 did, right?",
                    "--part-opens", "an invented opening")
         self.assertNotEqual(done.returncode, 0)
 
@@ -171,7 +171,7 @@ class Backstop(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = self.temp.name
         run(self.root, "--at", "2026-11-18 23:40", "--closing", CLOSING)
-        self.prompt = os.path.join(self.root, ".claude", "scratch", "codify_5a10d094_1", "prompt.md")
+        self.prompt = os.path.join(self.root, ".claude", "scratch", "codify_00000000_1", "prompt.md")
 
     def spec(self, path):
         return {"jobs": [{"label": "d", "promptFile": path}]}
@@ -208,7 +208,7 @@ class Backstop(unittest.TestCase):
 
         prompt = Path(self.prompt)
         packet = prompt.with_name("evidence.md")
-        sibling = prompt.parent.with_name("codify_5a10d094_2")
+        sibling = prompt.parent.with_name("codify_00000000_2")
         sibling.mkdir()
         (sibling / packet.name).write_bytes(packet.read_bytes())
         moved = prompt.rename(sibling / prompt.name)

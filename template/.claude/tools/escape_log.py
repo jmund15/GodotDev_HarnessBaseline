@@ -3,24 +3,21 @@
 
 A landed defect is a defect in a commit made before the current task's work began; for a review
 stage, in an ancestor of the subject's base. Two writers feed the log. The debugging checklist
-appends under its own writer name, and `review_ledger.py record --escaped` appends under `review:<stage>`, so no
-review command gains a step.
+appends under its own writer name, and a review stage that finds one appends under `review:<stage>`, so no
+review command gains a step. `add` is the one way to log an escape.
 
     escape_log.py add --sha <sha> --writer <debugging|review:<stage>> [--repo <path>] \
-        [--paths <path>...] [--should-have-caught <mandate key|none>] [--base-ref <ref>] \
-        [--author-model <id|unknown>] [--tier <tier|inline>] [--evidence <path>] [--found-by <call>]
+        [--paths <path>...] [--should-have-caught <mandate key|none>] \
+        [--author-model <id|unknown>] [--tier <tier|inline>] [--evidence <path>]
     escape_log.py list [--repo <path>] [--path <path>] [--model <id>] [--tier <tier>] [--since <ISO>] [--json]
 
 `--repo` is the checkout a sha and the log resolve against (default `CLAUDE_PROJECT_DIR`, else the harness root the cwd lies in). `add`
 computes the row's evidence first, then appends it to that checkout's `.claude/escape_log.jsonl` under
 `_hook_state`'s file lock, which spans only the id and the append, so concurrent writers compose without
 waiting on each other's evidence. `--paths` are stored repo-relative (an absolute, `./` or backslash form is
-normalized by `review_ledger.normalize_files`), the form coverage clause 5 compares. The log path and the
-review ledger path are `review_ledger.py`'s `escape_log_path` and `ledger_path`, the ones its coverage check
-reads. The log is tracked, so a row reaches another checkout's log only through git; `add` also appends the
-same row to the shared runtime overlay beside the ledger (`review_ledger.escape_overlay_path`), so escape
-revocation (coverage clause 5) reaches every worktree that shares the ledger before the row is merged there.
-The tracked row is the overlay row's durable projection. Each
+normalized by `review_ledger.normalize_files`). The log is the checkout's `.claude/escape_log.jsonl`
+(`HARNESS_ESCAPE_LOG` redirects it) and is tracked, so a row reaches another checkout's log only through git. Review
+coverage never reads it: a fix to the missed defect changes the file's bytes, which already drops the coverage. Each
 row's `id` is the commit's short id plus a counter over the rows already holding that prefix: the prefix width
 is cosmetic, and the counter is what keeps two rows over one commit distinct. It fills three fields from
 evidence and never from the caller:
@@ -28,11 +25,10 @@ evidence and never from the caller:
   `triage`     the sha's `Triage:` trailer, else the task record that names the sha, else
                `unrecorded` (`triage.parse_trailer` reads the trailer, so a malformed one records
                `unrecorded` rather than a guess).
-  `checksRan`  the ids of the ledger rows that covered a `--paths` path at the sha:
-               `review_ledger.cover_at(...).covering_ids`, every catalog mandate and subject kind with
-               the path's content taken as its blob at the sha, against `--base-ref` (default
-               `origin/main`). A path absent at the sha, or an escape log that cannot be parsed, gives
-               no row.
+  `checksRan`  the ids of the ledger rows that covered a path at the sha:
+               `review_ledger.open_ledger(...).covering_ids`, every catalog mandate with the path's
+               content taken as its blob at the sha. A path absent at the sha, or a ledger that cannot
+               be read, gives no row.
   `domain`     `triage.domain_keys` over the paths, the function a yield row keys on too.
 
 `--paths` defaults to the files the sha changed, `--author-model` to `unknown` and `--tier` to
@@ -41,11 +37,10 @@ evidence and never from the caller:
 Refusals (exit 2, nothing written): an unknown mandate key, a `--sha` that is not a commit, an
 empty path list, a `--writer` outside the two forms, and a mandate key when the project has no
 `review_mandates` catalog to declare it. A write that fails, or a lock that cannot be taken, exits 1 naming the path.
-The tracked row is written first, so an overlay failure leaves it standing and says so. Both files are
-append-only: rows are never dropped or rotated, so each grows one row per escaped defect.
+The log is append-only: rows are never dropped or rotated, so it grows one row per escaped defect.
+`--base-ref` and `--found-by` are retired: coverage no longer reads a base ref or an escape.
 
-`HARNESS_ESCAPE_LOG` redirects the log and `HARNESS_REVIEW_LEDGER` the ledger and the overlay beside it,
-through `review_ledger.py`.
+`HARNESS_REVIEW_LEDGER` redirects the ledger `checksRan` reads, through `review_ledger.py`.
 """
 from __future__ import annotations
 
@@ -89,8 +84,13 @@ def claude_dir():
 
 
 def log_path():
-    """The checkout's escape log: `review_ledger.escape_log_path`."""
-    return str(review_ledger.escape_log_path(Path(project_root())))
+    """The checkout's escape log: `HARNESS_ESCAPE_LOG` (a relative name resolves against the checkout), else
+    `.claude/escape_log.jsonl`."""
+    root = Path(project_root())
+    override = os.environ.get("HARNESS_ESCAPE_LOG")
+    if override:
+        return str(Path(override) if Path(override).is_absolute() else root / override)
+    return str(root / ".claude" / "escape_log.jsonl")
 
 
 def mandate_keys(claude=None):
@@ -99,10 +99,13 @@ def mandate_keys(claude=None):
     return frozenset(review_ledger.load_catalog(Path(claude or claude_dir())))
 
 
+_RENAMED_MANDATES = {"holistic": "cross-unit"}
+
+
 def mandate_of(row):
-    """The row's `shouldHaveCaught` key, a renamed catalog key read as its current name (`review_ledger.LEGACY_MANDATE_KEYS`)."""
+    """The row's `shouldHaveCaught` key, a renamed catalog key read as its current name."""
     key = row.get("shouldHaveCaught")
-    return review_ledger.LEGACY_MANDATE_KEYS.get(key, key) if isinstance(key, str) else key
+    return _RENAMED_MANDATES.get(key, key) if isinstance(key, str) else key
 
 
 def rows(path=None):
@@ -126,16 +129,15 @@ def rows(path=None):
     return out
 
 
-def _checks_ran(sha, paths, base_ref):
-    """The sorted ids of the ledger rows that cover a path at its blob in `sha` (`review_ledger.cover_at`)."""
+def _checks_ran(sha, paths):
+    """The sorted ids of the ledger rows that cover a path at its blob in `sha` (`Ledger.covering_ids`)."""
     root = Path(project_root())
     snap = _snapshot.open(root, _snapshot.Commit(sha))
     blobs = {path: (value.sha if isinstance(value, _snapshot.Blob) else None)
              for path, value in snap.blobs(paths).items()}
     try:
-        cover = review_ledger.cover_at(root, {}, base_ref)
-        return cover.covering_ids(paths, mode=review_ledger.Mode(overrides=blobs))
-    except review_ledger.ToolError as exc:
+        return review_ledger.open_ledger(root).covering_ids(paths, blobs)
+    except (review_ledger.ToolError, review_ledger.LedgerUnreadable) as exc:
         print("escape_log: checksRan left empty: %s" % exc, file=sys.stderr)
         return []
 
@@ -237,7 +239,7 @@ def cmd_add(args):
               % sha[:8], file=sys.stderr)
         return 2
 
-    evidence = {"triage": _triage_text(sha), "checksRan": _checks_ran(sha, paths, args.base_ref),
+    evidence = {"triage": _triage_text(sha), "checksRan": _checks_ran(sha, paths),
                 "domain": domain_keys(paths), "evidence": args.evidence}
     target = log_path()
     handle = _hook_state._acquire_json_lock(target)
@@ -249,24 +251,13 @@ def cmd_add(args):
                   "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                   "sha": sha, "paths": paths, "shouldHaveCaught": key, "writer": args.writer,
                   "authorModel": args.author_model, "tier": args.tier}
-        if args.found_by:
-            record["foundBy"] = args.found_by
         record.update(evidence)
         if not _append(target, record):
             return 1
     finally:
         _hook_state._release_json_lock(handle)
     print(json.dumps(record, ensure_ascii=False))
-    overlay = str(review_ledger.escape_overlay_path(Path(project_root())))
-    handle = _hook_state._acquire_json_lock(overlay)
-    if handle is None:
-        print("escape_log: cannot lock %s; the tracked row stands, and other worktrees see it only once it "
-              "is merged there" % overlay, file=sys.stderr)
-        return 1
-    try:
-        return 0 if _append(overlay, record) else 1
-    finally:
-        _hook_state._release_json_lock(handle)
+    return 0
 
 
 def _append(target, record):
@@ -275,7 +266,7 @@ def _append(target, record):
         directory = os.path.dirname(target)
         if directory:
             os.makedirs(directory, exist_ok=True)
-        # bare-append: both callers hold this target's _hook_state file lock around the append.
+        # bare-append: the caller holds this target's _hook_state file lock around the append.
         with io.open(target, "a", encoding="utf-8", newline="\n") as fh:
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")
     except OSError as exc:
@@ -317,14 +308,9 @@ def build_parser():
     add.add_argument("--paths", nargs="*", default=[], help="default: the files the sha changed")
     add.add_argument("--should-have-caught", required=True,
                      help="the mandate key whose review would have caught it, or none")
-    add.add_argument("--base-ref", default="origin/main",
-                     help="the base ref coverage reads the merge-base against (default: origin/main)")
     add.add_argument("--author-model", default="unknown", help="default: unknown")
     add.add_argument("--tier", default="inline", help="default: inline")
     add.add_argument("--evidence", default=None, help="a path holding the defect's evidence")
-    add.add_argument("--found-by", default=None,
-                     help="the `call` of the review record that found the defect: that call's own ledger rows stay "
-                          "covering at the escape's second")
     add.set_defaults(func=cmd_add)
 
     listing = sub.add_parser("list", parents=[repo], help="print the rows, one per line, filtered")
@@ -337,8 +323,17 @@ def build_parser():
     return parser
 
 
+RETIRED_FLAGS = {"--base-ref": "none: coverage no longer reads a base ref, so drop the flag",
+                 "--found-by": "none: coverage no longer reads an escape, so drop the flag"}
+
+
 def main(argv=None):
     global _REPO
+    for token in sys.argv[1:] if argv is None else argv:
+        flag = token.partition("=")[0]
+        if flag in RETIRED_FLAGS:
+            print("escape_log: %s is retired: %s" % (flag, RETIRED_FLAGS[flag]), file=sys.stderr)
+            return 2
     args = build_parser().parse_args(argv)
     _REPO = args.repo
     return args.func(args)

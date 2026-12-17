@@ -52,11 +52,11 @@ def push_destination(repo_root, git_env=None):
 
 def _default_ref(repo_root, remote="origin", git_env=None):
     """`remote`'s default-branch tracking ref, whose commits a branch's close leaves to the default
-    branch; None when neither `<remote>/HEAD` nor `<remote>/main` resolves, and for `remote=None`: a close of a
+    branch; None when none of `<remote>/HEAD`, `<remote>/main` and `<remote>/master` resolves, and for `remote=None`: a close of a
     range that is already on the default branch (`--range-start`) subtracts nothing."""
     if remote is None:
         return None
-    for ref in (remote + "/HEAD", remote + "/main"):
+    for ref in (remote + "/HEAD", remote + "/main", remote + "/master"):
         if _soft(repo_root, ["rev-parse", "--verify", "-q", ref + "^{commit}"], git_env):
             return ref
     return None

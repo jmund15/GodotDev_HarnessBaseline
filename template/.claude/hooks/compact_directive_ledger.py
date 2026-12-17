@@ -50,7 +50,7 @@ HEAD_KEEP = 10
 LAST_SHOWN = 3
 JOBS_SHOWN = 10
 FACT_CHARS = 160
-MIN_PRIOR_SUMMARIES = 2  # fewer than this: behave exactly as before A2 (owner decision 2026-09-15)
+MIN_PRIOR_SUMMARIES = 2  # fewer than this: no carry-forward of ids terminal in two consecutive summaries
 FIDELITY_DOC = HERE.parent / "skills" / "orchestration" / "reference" / "checkpointing.md"
 
 _SECTIONS = """## Section owners

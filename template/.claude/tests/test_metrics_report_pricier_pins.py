@@ -2,7 +2,7 @@
 """Proof for orchestration_metrics.pricier_pins: per archived dispatch, the rows claiming its tier at a lower
 ladder cost. A fact for review, computed from the record and the registry, never the orchestrator's own rating.
 
-Run: python3 .claude/tests/test_orchestration_metrics_pricier_pins.py
+Run: python3 .claude/tests/test_metrics_report_pricier_pins.py
 """
 import json
 import os
@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 import orchestration_metrics as om  # noqa: E402
+import metrics_report as mr  # noqa: E402
 
 DATA = {"transports": {"anthropic": {"costModel": "plan-quota"}, "codex": {"costModel": "plan-quota"}},
         "models": [
@@ -39,20 +40,20 @@ def report_reads_rotated_shards():
         handle.write(json.dumps({"run": "wf_undated", "label": "archive-dated", "tier": "fanout", "model": "big",
                                  "date": day}) + "\n")
     seen = {}
-    real = om.pricier_pins
+    real = mr.pricier_pins
 
     def capture(rows, data=None, costs=None):
         seen["rows"] = list(rows)
         return real(rows, data, costs)
 
-    om.pricier_pins = capture
+    mr.pricier_pins = capture
     saved = om.ARCHIVE
     om.ARCHIVE = ledger
     try:
-        om.report_pricier_pins(30)
+        mr.report_pricier_pins(30)
     finally:
         om.ARCHIVE = saved
-        om.pricier_pins = real
+        mr.pricier_pins = real
     labels = {r.get("label") for r in seen.get("rows", [])}
     return [("report_pricier_pins reads the rotated shard: a row in .jsonl.1 counts", "old" in labels, repr(labels)),
             ("report_pricier_pins drops an ignored row the archive reader excludes", "noise" not in labels, repr(labels)),
@@ -68,7 +69,7 @@ def main():
         {"label": "d", "model": "big", "date": "2026-10-09"},
         {"label": "e", "model": "unknown-model", "tier": "fanout", "date": "2026-10-09"},
     ]
-    got = {r["label"]: r for r in om.pricier_pins(rows, DATA, costs=COSTS)}
+    got = {r["label"]: r for r in mr.pricier_pins(rows, DATA, costs=COSTS)}
     cases = [
         ("a fanout dispatch pinned above two cheaper fanout claimants names both, cheapest first, any transport",
          got.get("a", {}).get("cheaper") == ["small", "far"]),

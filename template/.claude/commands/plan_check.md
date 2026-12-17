@@ -1,5 +1,5 @@
 ---
-allowed-tools: Bash(git status:*), Bash(python3 .claude/tools/restate_scan.py:*), Bash(python3 .claude/tools/triage.py:*), Bash(python3 .claude/tools/lens_briefs.py:*), Bash(python3 .claude/tools/sidecar_fanout.py:*), Bash(python3 .claude/tools/fold_check.py:*), Bash(git ls-files:*), Bash(grep:*), Bash(python3 .claude/tools/review_ledger.py:*), Bash(python3 .claude/tools/post_check.py:*), Glob, Grep, Read, Write, Workflow
+allowed-tools: Bash(git status:*), Bash(python3 .claude/tools/restate_scan.py:*), Bash(python3 .claude/tools/triage.py:*), Bash(python3 .claude/tools/lens_briefs.py:*), Bash(python3 .claude/tools/sidecar_fanout.py:*), Bash(python3 .claude/tools/fold_check.py:*), Bash(git ls-files:*), Bash(grep:*), Bash(python3 .claude/tools/review_ledger.py:*), Bash(python3 .claude/tools/metrics_report.py:*), Bash(python3 .claude/tools/post_check.py:*), Glob, Grep, Read, Write, Workflow
 description: Audit a written plan for scope, evidence and design defects
 ---
 
@@ -14,7 +14,7 @@ The parent accepts inline text or one or more `@<path>`s and selects the newest 
 
 `PLAN_SHAPE=meta` when every change is harness/docs infrastructure; any production code, scene, resource or project-data change makes it `code`. The always-loaded surface is `CLAUDE.md`, `.claude/auto-memory/MEMORY.md`, any `rules/*.md` whose `paths:` glob the plan's own edits would trigger, and a skill `description:`. A plan for throwaway prototype work, at the paths or branch the project's prototype route names, goes to that route, not this audit; production code whose name merely resembles it does not qualify. A plan that only cites a prototype's answer under Constraints is a real plan — audit it fully. A plan spanning both shapes partitions per [`plan_file_format.md`](../skills/_brainstorm_shared/plan_file_format.md) §One shape per plan file, and the split plans audit in one invocation. If inseparable, use the Mixed shape: the code mandates plus `plc-instruction-quality` and `plc-doctrine-consistency`; report any unavailable lens as uncovered.
 
-When the drive's sizing gives the plan no plan check, the plan executes from the short plan `execution_depth.md` §What each element weighs defines. Convergence then rests on the validation pass plus the `/explore` dossier, the approval presentation states that plan check was skipped and what replaced it, and the close review carries the design-conformance mandate the skipped check would have held. A skip never satisfies convergence by itself. When plan check runs, every mandatory lens runs whatever the plan's size, because the Plan check row of `execution_depth.md` §What each element weighs and the sizing decide the audit.
+When the drive's sizing gives the plan no plan check, the plan executes from the short plan `execution_depth.md` §What each element weighs defines. Convergence then rests on the validation pass plus the `/explore` dossier, the approval presentation states that plan check was skipped and what replaced it, and the close review carries the design-conformance mandate the skipped check would have held. A skip never satisfies convergence by itself. When plan check runs, the Plan check row of `execution_depth.md` §What each element weighs (floor) and the sizing decide the audit.
 
 ### 1b. Scope coverage
 Map every requirement to an implementation and verification step. Check conflicting steps, invented scope, unverified dependencies, stubs/deferrals and closing work. A replacement enumerates the old contract before removal. C# drive closure names the full regression gate. A run wider than a slice's own targeted tests (a scoped verifier, bound proofs, the gate, a whole test file), ordered per slice or inside an executor's steps, is a scope gap: `drive_execution.md` §Slices owns the tiers and `change_control` §Gate cadence binds them. Meta changes name executable, channel, registration and reference checks as applicable. No-tests or unavailable coverage is not green. A `.cs` plan is incomplete if it omits the closing regression gate (`change_control` §Gate cadence names it), `<summary>` coverage for each new `[Export]`, or (roadmap Part) the closing `/update_roadmap` state flip.
@@ -34,7 +34,7 @@ Read [`plan_check_detail.md`](reference/plan_check_detail.md) §Phase 1 context 
 
 ## Phase 2: Launch Plan-Check Sub-Agents
 
-Run the seats with explicit model, effort and agent profile through the existing engines. `orchestration` owns role/transport/currency selection. One arm per seat, because the engine keys coverage per seat (`args.agents`); extra providers are not automatic work. Same-task comparisons require an explicit comparison request and budget.
+Run the seats with explicit model, effort and agent profile through the existing engines. `orchestration` owns role/transport/currency selection. One arm per seat, because the seat map keys coverage per seat; extra providers are not automatic work. Same-task comparisons require an explicit comparison request and budget.
 
 Every admitted mandate of the shape runs. Width and depth come from the sizing 1b read and the drive's rigor (`orchestration` reference `rigor.md`): `orchestration` §2 *Sizing the width* (size and room rules) and §5 *Effort*. A merge follows the order in the table below, and the report states the rigor, the seats and why. A merged seat returns separate evidence for each mandate it carries.
 
@@ -54,9 +54,7 @@ Add a lens only for a distinct uncovered risk (`orchestration` §0). Judgment ne
 
 Before the panel, write the seats and the reviewed plan paths to `<run dir>/spec.json`. The seats are the seat map's keys, each at its lenses' `seat_tier` with the effort the paragraph above sets (a checklist seat may omit it); an owner-named effort also sets the seat's `"pick": "owner"`, so it runs as named.
 
-A first round seats the mandates the ledger returns. A later round's seats come from [`plan_check_detail.md`](reference/plan_check_detail.md) §Phase 3 rounds, and the ledger's list is only their ceiling. A design mandate covered at the unchanged design hash is not re-judged; that plan gets a spot-check instead: `plc-evidence-grounding`, `plc-test-readiness`, `plc-memory-alignment` and `plc-whole-plan` only, sized by what the plan adds beyond the covered design (units the design does not state), per `orchestration` §2 *Later rounds*. Owner-fork answers no reviewer has seen still get the full check.
-
-Set the spec's `noNewDecision` true when the §1b facts show no new decision. The post-check's ledger step carries it too, so each row it writes carries `noNewDecision: true`.
+A first round seats the mandates the ledger returns. A later round's seats come from [`plan_check_detail.md`](reference/plan_check_detail.md) §Phase 3 rounds, and the ledger's list is only their ceiling. A design mandate an earlier review judged at the design this plan implements, with the design unchanged, is not re-judged; that plan gets a spot-check instead: `plc-evidence-grounding`, `plc-test-readiness`, `plc-memory-alignment` and `plc-whole-plan` only, sized by what the plan adds beyond the covered design (units the design does not state), per `orchestration` §2 *Later rounds*. Owner-fork answers no reviewer has seen still get the full check.
 
 ```json
 {
@@ -70,7 +68,7 @@ Set the spec's `noNewDecision` true when the §1b facts show no new decision. Th
   "subjectFiles": ["<reviewed-plan-paths>"],
   "seatFiles": {"<seat key>": ["<the plans that seat reviews>"]},
   "subjectPlans": ["meta:<meta-plan>", "code:<code-plan>"],
-  "ledger": {"stage": "plan-check", "subject": "plan:<path>", "files": ["<reviewed-plan-paths>"], "design": "<design path>", "noNewDecision": false}
+  "ledger": {"stage": "plan-check", "subject": "plan:<path>", "files": ["<reviewed-plan-paths>"]}
 }
 ```
 
@@ -90,7 +88,7 @@ Consume the result per [Step 1.5](agents/orchestrator_action_protocol.md). It re
 
 Preserve every original finding and source ID. Group only as a view; never discard distinct findings because they share a location. Show received/grouped counts and uncovered lenses. Verify consequential source claims first-party and resolve contradictions against evidence, not votes.
 
-Follow the action protocol in [`agents/orchestrator_action_protocol.md`](agents/orchestrator_action_protocol.md): critical first, then `FIX|ASK|PLAN`, then `bug|rule|improvement`. Report the shape, the tier with the fact that set it, the seat map, per-mandate coverage with UNCOVERED mandates, per-seat yield from `orchestration_metrics.py --run <runId>`, scope gaps, verified findings and the artifact path briefly. Record one verdict row per seat in the `mandates` shape (`/orchestration_metrics` *Incremental rating*). Account for every finding before acceptance. List applied alternatives as `<id> applied <options[0] short> — alternative: <options[1]>`: full mode uses `fold.digest.appliedWithAlternative` or each `fold.subjects[].digest.appliedWithAlternative`; bounded mode uses `fold.appliedWithAlternative` or each `fold.subjects[].appliedWithAlternative`. Retrieve the complete fold artifact when the preview is incomplete.
+Follow the action protocol in [`agents/orchestrator_action_protocol.md`](agents/orchestrator_action_protocol.md): critical first, then `FIX|ASK|PLAN`, then `bug|rule|improvement`. Report the shape, the tier with the fact that set it, the seat map, per-mandate coverage with UNCOVERED mandates, per-seat yield from `metrics_report.py --run <runId>`, scope gaps, verified findings and the artifact path briefly. Record one verdict row per seat in the `mandates` shape (`/orchestration_metrics` *Incremental rating*). Account for every finding before acceptance. List applied alternatives as `<id> applied <options[0] short> — alternative: <options[1]>`: full mode uses `fold.digest.appliedWithAlternative` or each `fold.subjects[].digest.appliedWithAlternative`; bounded mode uses `fold.appliedWithAlternative` or each `fold.subjects[].appliedWithAlternative`. Retrieve the complete fold artifact when the preview is incomplete.
 
 Verdict: the protocol's scale (`agents/orchestrator_action_protocol.md` §Verdict Logic). REVISE also covers orphan scope, missing required test-first/integration verification and an unresolved design fork.
 

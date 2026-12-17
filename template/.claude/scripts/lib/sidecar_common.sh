@@ -191,7 +191,7 @@ SC_ROOT="$(cd "$SC_ROOT/../.." && { pwd -W 2>/dev/null || pwd; })"
 
 # A launcher runs for up to an hour, and bash reads a script INCREMENTALLY: editing the launcher file
 # mid-run corrupts the live launcher at its next read (measured 2026-09-08: an edit to
-# codex_proxy_sidecar.sh killed a running luna curator's resume loop with "unexpected EOF", losing a
+# codex_proxy_sidecar.sh killed a running GPT curator's resume loop with "unexpected EOF", losing a
 # resumable session). Every launcher re-execs itself from a snapshot copy before doing any work;
 # SC_LAUNCHER_DIR keeps lib resolution on the real tree. This lib is sourced whole, so editing it is safe.
 # sc_snapshot_sweep <dir> -- delete snapshot copies whose owning process is gone.
@@ -476,7 +476,7 @@ SC_SCHEMA_FILE=""
 # PERSIST BY DEFAULT. This was 0, with `-s` opting in, and the opt-in is the wrong shape: losing a
 # transcript costs a whole paid run, while writing one costs disk. A default nobody can forget beats
 # a flag every caller must remember -- measured twice on 2026-08-20, once when a T8 cell died at
-# turn 122 and once when a t2-luna-medium cell died at turn 42 (WebSocket os error 10054), both
+# turn 122 and once when a medium-effort GPT cell died at turn 42 (WebSocket os error 10054), both
 # unrecoverable BY CONFIGURATION. The first was "fixed" by adding `-s` to one dispatcher; the
 # sibling dispatcher still lacked it three hours later, which is what a per-caller fix buys you.
 # `-s` remains accepted and is now a no-op, so every existing caller keeps working unchanged.
@@ -2231,7 +2231,7 @@ sc_build_disclosure() {
   SC_RUN_CWD="$SC_WORKDIR"
   SC_APPEND_ARGS=()
   SC_APPEND_FILE=""   # the append file this build writes; the record counts its characters
-  # Autonomy rail (user ruling 2026-09-04): three Luna benchmark cells ended on "which should I
+  # Autonomy rail (user ruling 2026-09-04): three GPT benchmark cells ended on "which should I
   # lock, A or B?" / "please choose: fix, commit or abort" after 47–99 turns and were scored as
   # delivered-nothing. Any model that halts on a question gets the same text; it names the
   # consequence rather than forbidding the behaviour.
@@ -2387,9 +2387,9 @@ sc_claude_bin() {
 
 # ------------------------------------------------------------- --check model override
 # `--check` is intercepted BEFORE getopts (it must answer with no prompt and no dispatch), so a
-# `-m ALIAS` on a --check call never reaches flag parsing. Without this scan, `--check -m terra`
+# `-m ALIAS` on a --check call never reaches flag parsing. Without this scan, `--check -m <alias>`
 # silently probes the launcher's DEFAULT model and reports OK for a row it never touched -- the
-# availability answer would be about luna while the caller asked about terra.
+# availability answer would be about the default while the caller asked about the alias.
 sc_check_model_override() {
   local prev="" a
   for a in "$@"; do

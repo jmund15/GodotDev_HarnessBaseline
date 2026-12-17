@@ -23,7 +23,7 @@ close     Fetches `origin/main` and the state branch, resets the worktree to the
           already proved in full is skipped with nothing written. A full pass selects every proof a range pass would, so
           `gate` and `finalize` treat that range exactly as a land's stages do. The record's `pass` is `range` or `full`, and `selection` its counts and reasons.
           Each pass runs (`pytest -n $MAIN_CHECK_WORKERS`, half the machine's logical cores when the env sets none (`close_workers`), then
-          the tip's `proof_serial` proofs alone; each pass first holds its machine lanes, `pass_lanes`) with a junit file, at the priority the close was started at and in the width
+          the tip's `proof_serial` proofs alone; each pass first holds its machine lanes, `close_lanes`) with a junit file, at the priority the close was started at and in the width
           that leaves the sessions sharing the machine the other half, printing each pass's command and its exit with its last line. Beside each pass a probe
           at the same priority records the seconds the probe was held off the CPU, by higher-priority work or equal-priority load (`starvation_probe`;
           the close record's `starved`, per pass): a wall-clock bound in any proof of that pass ran that much short. The junit file becomes the close
@@ -65,7 +65,7 @@ kind proof or gate, platform windows, linux or macos, commit, session, firstLine
 cause, pass range or full; a row without one predates range passes and came from a full one). A linux row's `commit` is the baseline commit its run proved, and it clears only on a successful baseline run,
 never by its absence from a red one's failures. A `cause` proves only what it names: a
 `timeout` row is a proof with a case that outran its bound, a `crash` row one whose worker died; neither names a
-commit, and no row does (the close runs no bisect); a red row's `session` is the one session that landed the whole range, else null. A row with no cause is unclassified until the fixer classifies it. Times are UTC ISO-8601 seconds. `outcome` is green, red or
+commit, and no Windows proof row does (the close runs no bisect); a red row's `session` is the one session that landed the whole range, else null. A row with no cause is unclassified until the fixer classifies it. Times are UTC ISO-8601 seconds. `outcome` is green, red or
 no-verdict. A row is open while `clearedAt` is null and stays 30 days after it clears.
 """
 import argparse
@@ -1319,9 +1319,9 @@ def run_cap(run):
 
 
 def full_status(repo, full, now):
-    """The full pass's health line, or None: no full pass has proved any tip; the nightly run is unended past its
-    `liveUntil`; or the last tip proved in full is older than `FULL_STALE_S` with commits past it, since a range pass
-    never proves what crosses ranges."""
+    """The full pass's health line when no full pass has proved any tip, the nightly run is unended past its
+    `liveUntil`, or the last tip proved in full is older than `FULL_STALE_S` with commits past it (a range pass never
+    proves what crosses ranges); else None."""
     if not isinstance(full, dict) or not full.get("checkedTo"):
         return "main: no full pass yet"
     run = full.get("run") or {}

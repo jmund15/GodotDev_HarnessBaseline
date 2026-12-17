@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Re-runnable proof: `orchestration_metrics.py --all-time` sweeps only THIS project's
+"""Re-runnable proof: `metrics_report.py --all-time` sweeps only THIS project's
 sessions, not every project on the machine.
 
 `_candidate_project_dirs()` slugified cwd with `:`/path-separator substitution only, but
@@ -16,7 +16,7 @@ two sessions under a project dir whose name is the correctly-slugified cwd (unde
 included), plus one session under an unrelated peer project dir, then calls the CLI entry
 point `main()` with that cwd (one case spawns the real CLI to prove the command line).
 
-    python3 .claude/tests/test_orchestration_metrics_all_time.py
+    python3 .claude/tests/test_metrics_report_all_time.py
 """
 import contextlib
 import io
@@ -33,7 +33,14 @@ TOOLS = os.path.join(HERE, "..", "tools")
 if TOOLS not in sys.path:
     sys.path.insert(0, TOOLS)
 import orchestration_metrics as om  # noqa: E402
-TOOL = os.path.join(TOOLS, "orchestration_metrics.py")
+import metrics_report as mr  # noqa: E402
+
+
+def _owner(name):
+    """The module that holds a path constant: the report tool owns its candidates file, the library the rest."""
+    return mr if name == "CANDIDATES_FILE" else om
+
+TOOL = os.path.join(TOOLS, "metrics_report.py")
 
 
 class _Capture(io.StringIO):
@@ -89,25 +96,25 @@ def run_cli(home, cwd_dir, *args, spawn=False):
         "SIDECAR_LEDGER": os.path.join(home, ".claude", "sidecar_ledger.jsonl"),
         "AI_WORKER_LEDGER": os.path.join(home, ".claude", "ai_worker_calls.jsonl"),
     }
-    saved = {name: getattr(om, name) for name in paths}
+    saved = {name: getattr(_owner(name), name) for name in paths}
     saved_cwd, saved_argv = os.getcwd(), sys.argv
     buf = _Capture()
     with mock.patch.dict(os.environ, env, clear=True):
         for name, value in paths.items():
-            setattr(om, name, value)
+            setattr(_owner(name), name, value)
         os.chdir(cwd_dir)
         sys.argv = [TOOL, *args]
         try:
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
                 try:
-                    code = om.main()
+                    code = mr.main()
                 except SystemExit as exc:
                     code = exc.code
         finally:
             sys.argv = saved_argv
             os.chdir(saved_cwd)
             for name, value in saved.items():
-                setattr(om, name, value)
+                setattr(_owner(name), name, value)
     return code, buf.getvalue()
 
 

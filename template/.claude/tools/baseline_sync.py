@@ -1111,13 +1111,62 @@ def _manifest_layer_map(root: Path, baseline_dir: str | None) -> dict[str, str]:
     return {}
 
 
+_SHIPPED_STATUSES = ("tracked", "forked")
+
+
+def _is_proof_path(relpath: str) -> bool:
+    return relpath.startswith(".claude/tests/") and relpath.rsplit("/", 1)[-1].startswith("test_")
+
+
+def _proof_subjects(root: Path, lock: dict) -> dict[str, dict[str, str]]:
+    """`{proof: {tool row: its status}}` over every tool row of the lock: `_bound_proofs`, the one binding of a
+    proof to the tools it tests, read from the proof's side."""
+    files = lock.get("files") or {}
+    tools = [rel for rel, row in files.items() if _TOOL_RELPATH.search(rel)]
+    subjects: dict[str, dict[str, str]] = {}
+    for tool, proofs in (_bound_proofs(root, tools) if tools else {}).items():
+        for proof in proofs:
+            subjects.setdefault(proof, {})[tool] = _entry_status(files[tool])
+    return subjects
+
+
 def _proofs_of_shipped_tools(root: Path, lock: dict) -> set[str]:
     """Proof files bound to a shipped tool row: the only row-less tests `candidates` lists (X2 D1)."""
+    return {proof for proof, tools in _proof_subjects(root, lock).items()
+            if any(status in _SHIPPED_STATUSES for status in tools.values())}
+
+
+def _held_proofs(root: Path, lock: dict, only: list[str] | None = None) -> dict[str, list[tuple[str, str]]]:
+    """`{proof: [(subject tool, status)]}` for each `local` proof row whose every subject ships and which no
+    `keep-local` verdict on its current content settles. Facts for the judge, never a verdict: whether the proof
+    plants its own fixtures (ships with its subjects) or reads this project's data (stays) is the judge's."""
     files = lock.get("files") or {}
-    tools = [rel for rel, row in files.items() if _TOOL_RELPATH.search(rel) and _entry_status(row) in ("tracked", "forked")]
-    if not tools:
-        return set()
-    return {proof for proofs in _bound_proofs(root, tools).values() for proof in proofs}
+    pending = [rel for rel in (only if only is not None else files)
+               if rel in files and _is_proof_path(rel) and _entry_status(files[rel]) == "local"
+               and not files[rel].get("absent")]
+    current = _content_shas(root, pending) if pending else {}
+    pending = [rel for rel in pending if current.get(rel) is not None
+               and not _keep_local_current(files[rel], current[rel])]
+    if not pending:
+        return {}
+    subjects = _proof_subjects(root, lock)
+    named_for = _proof_catalog().named_for
+    held = {}
+    for proof in pending:
+        # A subject is a bound tool the proof is named for; a tool it reaches only through an import is a dependency.
+        name = proof.rsplit("/", 1)[-1]
+        tools = sorted((tool, status) for tool, status in subjects.get(proof, {}).items()
+                       if named_for(name, os.path.splitext(tool.rsplit("/", 1)[-1])[0]) and (root / tool).is_file())
+        if tools and all(status in _SHIPPED_STATUSES for _tool, status in tools):
+            held[proof] = tools
+    return held
+
+
+def _held_proof_line(relpath: str, subjects: list[tuple[str, str]]) -> str:
+    listed = ", ".join(f"{tool} {status}" for tool, status in subjects)
+    return (f"held-proof: {relpath} (subjects: {listed}); a proof that plants its own fixtures ships with them "
+            f"(`classify {relpath} --status tracked`), one that reads project data stays "
+            f"(`judge {relpath} --verdict keep-local`)")
 
 
 def candidate_paths(root: Path, lock: dict, relpaths: list[str]) -> list[str]:
@@ -1132,7 +1181,7 @@ def candidate_paths(root: Path, lock: dict, relpaths: list[str]) -> list[str]:
         if any(relpath.startswith(prefix) for prefix in CANDIDATE_EXCLUDE_PREFIXES):
             continue
         name = relpath.rsplit("/", 1)[-1]
-        if name.startswith("test_") and relpath.startswith(".claude/tests/") and relpath not in subjects:
+        if _is_proof_path(relpath) and relpath not in subjects:
             continue
         if any(fnmatch.fnmatch(name, pattern) for pattern in CANDIDATE_EXCLUDE_NAMES):
             continue
@@ -1398,6 +1447,12 @@ def _decision(root: Path, relpath: str, verdict: str | None, *, sha_value: str |
 STATUS_VERDICT = {"local": "keep-local", "forked": "fork", "composed": "keep-local"}
 
 
+def _status_says(relpath: str, status: str, verdict: str | None) -> bool:
+    """Whether `status` already carries `verdict`. A local proof's keep-local is its judge's recorded decision
+    on its shipped subjects (`_held_proofs`), which the row's status alone cannot say, so it is kept."""
+    return STATUS_VERDICT.get(status) == verdict and not (status == "local" and _is_proof_path(relpath))
+
+
 def _prune_judged(entry: dict, relpath: str) -> None:
     """Keep only what `status` cannot say: a verdict it does not imply, a `sha` a reader needs
     (an open verdict, a fork, a retriage-class local row), and the flags. Everything else is a copy."""
@@ -1407,7 +1462,7 @@ def _prune_judged(entry: dict, relpath: str) -> None:
         return
     status = _entry_status(entry)
     verdict = judged.get("verdict")
-    if verdict is not None and STATUS_VERDICT.get(status) == verdict and status != "tracked":
+    if verdict is not None and status != "tracked" and _status_says(relpath, status, verdict):
         judged.pop("verdict", None)
     keeps_sha = (bool(judged.get("verdict")) or status == "forked"
                  or (status == "local" and relpath.startswith(RETRIAGE_LOCAL_PREFIXES)
@@ -1751,8 +1806,12 @@ def _local_retriaged(source: BaselineSource | Path, relpath: str, entry: dict) -
 
 
 def _triage_needed(root: Path, source: BaselineSource | Path, lock: dict,
-                   relpath: str, entry: dict, current_sha: object = _UNREAD) -> bool:
-    """`current_sha` is the row's content sha when the caller read many rows in one batch."""
+                   relpath: str, entry: dict, current_sha: object = _UNREAD,
+                   held: dict | None = None) -> bool:
+    """`current_sha` is the row's content sha when the caller read many rows in one batch; `held` is
+    `_held_proofs`, whose rows are listed whatever their sha says."""
+    if held and relpath in held:
+        return True
     status = _entry_status(entry)
     judged = entry.get("judged") or {}
     if status == "forked" and not judged:
@@ -1794,6 +1853,38 @@ def _diff_text(root: Path, source: BaselineSource | Path, lock: dict, relpath: s
     return "".join(lines)
 
 
+_SINCE_VERDICT_HISTORY = 400
+
+
+def _since_verdict(root: Path, relpath: str, judged_sha: str | None,
+                   current: bytes | None) -> tuple[str | None, str | None]:
+    """`(diff, reason)`: the change to the local file since the content its verdict judged. The verdict
+    records only that content's sha, so the judged bytes are the file's version in its own history whose
+    sha matches. `""` is unchanged since the verdict; `None` carries the reason it is unknown."""
+    if not judged_sha:
+        return None, "no-prior-verdict"
+    if current is None:
+        return None, "no-current-content"
+    if sha(current) == judged_sha:
+        return "", None
+    log = _git(root, ["log", f"-{_SINCE_VERDICT_HISTORY}", "--format=%H", "--", relpath], check=False)
+    commits = log.stdout.decode("utf-8", errors="replace").split() if log.returncode == 0 else []
+    blobs = _cat_file_many(root, [f"{commit}:{relpath}" for commit in commits]) or []
+    for data in blobs:
+        if data is None:
+            continue
+        old = strip_provenance(relpath, _lf(data))
+        if sha(old) == judged_sha:
+            lines = list(difflib.unified_diff(
+                old.decode("utf-8", errors="replace").splitlines(keepends=True),
+                current.decode("utf-8", errors="replace").splitlines(keepends=True),
+                fromfile=f"verdict/{relpath}", tofile=f"local/{relpath}"))
+            if len(lines) > 120:
+                lines = lines[:120] + [f"... truncated {len(lines) - 120} more lines\n"]
+            return "".join(lines), None
+    return None, "judged-content-unrecoverable"
+
+
 def _check_results(root: Path, lock: dict, source: BaselineSource,
                    layers: list[str]) -> tuple[dict[str, str], int]:
     results: dict[str, str] = {}
@@ -1831,8 +1922,10 @@ def _verdict_disagrees(entry: dict | None) -> bool:
 
 
 def _strict_findings(root: Path, source: BaselineSource, lock: dict,
-                     results: dict[str, str]) -> list[tuple[str, str]]:
+                     results: dict[str, str], held: dict | None = None) -> list[tuple[str, str]]:
     files = lock.get("files", {})
+    if held is None:
+        held = _held_proofs(root, lock, [rel for rel in results if rel in files])
     current = _content_shas(root, [relpath for relpath in results if relpath in files
                                    and _entry_status(files[relpath]) in ("tracked", "local", "forked")])
     findings = []
@@ -1850,6 +1943,8 @@ def _strict_findings(root: Path, source: BaselineSource, lock: dict,
             "base-unknown",
         }:
             findings.append((relpath, state))
+        elif relpath in held:
+            findings.append((relpath, "held-proof"))
         elif entry is not None and _triage_needed(root, source, lock, relpath, entry,
                                                  current.get(relpath, _UNREAD)):
             findings.append((relpath, "needs-judgment"))
@@ -1948,7 +2043,8 @@ def v2_check(root: Path, lock: dict, source: BaselineSource, as_json: bool,
     unimported = unimported_layer_files(root)
     closure = layer_closure_findings(root, lock, source)
     drift = layer_drift(lock, source)
-    findings =_strict_findings(root, source, lock, results) if strict or not as_json else []
+    held = _held_proofs(root, lock, [rel for rel in results if rel in lock.get("files", {})]) if strict or not as_json else {}
+    findings =_strict_findings(root, source, lock, results, held) if strict or not as_json else []
     findings = list(findings) + [(rel, "layer-drift") for rel, _lock, _manifest in drift]
     findings += [(rel, "unimported-layer-file") for rel in unimported]
     findings += [(line, "layer-closure") for line in closure]
@@ -2017,6 +2113,8 @@ def v2_check(root: Path, lock: dict, source: BaselineSource, as_json: bool,
         for relpath, state in findings:
             if state == "needs-judgment":
                 print("needs-judgment: " + relpath)
+            elif state == "held-proof":
+                print(_held_proof_line(relpath, held[relpath]))
             elif state == "status-verdict":
                 print(f"status-verdict: {relpath} (status keeps it, verdict is push: `classify {relpath} --status tracked` "
                       f"ships it, `judge {relpath} --verdict keep-local` keeps it)")
@@ -2212,6 +2310,11 @@ def v2_classify(root: Path, relpaths: list[str], status: str, source_relpath: st
         else:
             for relpath in result:
                 print(f"classified: {relpath}")
+            if status == "local":
+                held = _held_proofs(root, snapshots["after"], result)
+                for relpath in result:
+                    if relpath in held:
+                        print(_held_proof_line(relpath, held[relpath]))
             _print_closure_delta(root, snapshots.get("before"), snapshots.get("after"), source, source_error)
     finally:
         if source is not None:
@@ -2963,7 +3066,7 @@ def v2_judge(root: Path, relpaths: list[str], verdict: str, borderline: bool,
             )
             # A verdict the row's status already implies is pruned by `save_lock`, so a repeat is
             # the sha plus no verdict; any other verdict is the sha plus that verdict.
-            copies_status = STATUS_VERDICT.get("local" if unshipped else _entry_status(entry)) == verdict
+            copies_status = _status_says(relpath, "local" if unshipped else _entry_status(entry), verdict)
             kept_verdict = None if copies_status else verdict
             same = (
                 old.get("sha") == current_sha
@@ -3038,9 +3141,10 @@ def v2_triage(root: Path, lock: dict, source: BaselineSource, batch: int, as_jso
     files = lock.get("files", {})
     current = _content_shas(root, [relpath for relpath, entry in files.items()
                                    if _entry_status(entry) in ("tracked", "local", "forked")])
+    held = _held_proofs(root, lock)
     selected = []
     for relpath, entry in sorted(files.items()):
-        if _triage_needed(root, source, lock, relpath, entry, current.get(relpath, _UNREAD)):
+        if _triage_needed(root, source, lock, relpath, entry, current.get(relpath, _UNREAD), held):
             selected.append((relpath, entry))
         if len(selected) >= batch:
             break
@@ -3049,6 +3153,7 @@ def v2_triage(root: Path, lock: dict, source: BaselineSource, batch: int, as_jso
     subs = lock.get("substitutions", {})
     for relpath, entry in selected:
         judged = entry.get("judged") or {}
+        since = _since_verdict(root, relpath, judged.get("sha"), _content_bytes(root, relpath))
         rows.append({
             "relpath": relpath,
             "status": _entry_status(entry),
@@ -3056,15 +3161,25 @@ def v2_triage(root: Path, lock: dict, source: BaselineSource, batch: int, as_jso
             "sha": current[relpath] if relpath in current else _content_sha(root, relpath),
             "prior_verdict": judged.get("verdict"),
             "diff": _diff_text(root, source, lock, relpath),
+            "since_verdict": since[0],
+            "since_verdict_reason": since[1],
             "identity": [{"id": hit.id, "line": hit.line, "kind": hit.token_kind, "excerpt": hit.excerpt}
                          for hit in _identity_hits(root, relpath, profile, substitutions=subs)],
+            "subjects": [{"tool": tool, "status": status} for tool, status in held.get(relpath, ())],
         })
     if as_json:
         print(json.dumps(rows, indent=2, ensure_ascii=False))
     else:
         for row in rows:
             print(f"{row['relpath']} status={row['status']} layer={row['layer']} sha={row['sha']}")
+            if row["subjects"]:
+                print(_held_proof_line(row["relpath"], [(item["tool"], item["status"]) for item in row["subjects"]]))
             print(row["diff"], end="" if row["diff"].endswith("\n") else "\n")
+            if row["since_verdict"] is None:
+                print(f"since verdict: unknown ({row['since_verdict_reason']})")
+            else:
+                print("since verdict:" + ("" if row["since_verdict"] else " unchanged"))
+                print(row["since_verdict"], end="" if row["since_verdict"].endswith("\n") else "\n")
         if not rows:
             print("no change")
     return 0
@@ -3085,9 +3200,10 @@ def _adopted_head(path: Path, baseline_dir: str | None) -> str | None:
     return _fetched_commit(path)
 
 
-def _head_shipped(root: Path, baseline_dir: str | None) -> frozenset[str]:
-    """The paths the baseline head a pull would adopt ships, read from its manifest in the local object
-    store with no fetch. Raises when no head is readable."""
+def _head_shipped(root: Path, baseline_dir: str | None, lock: dict, layers: list[str]) -> frozenset[str]:
+    """The paths a bare pull of the baseline head would write for a project holding no row of them: the head's
+    manifest paths in the profile `layers`, less the `offer` rows a pull lists and never adopts (what `plan_pull`
+    targets), read from the manifest in the local object store with no fetch. Raises when no head is readable."""
     path = Path(baseline_dir).resolve() if baseline_dir else (root / CACHE_CLONE).resolve()
     head = _adopted_head(path, baseline_dir)
     reason = f"no baseline head is readable in {path}"
@@ -3097,7 +3213,9 @@ def _head_shipped(root: Path, baseline_dir: str | None) -> frozenset[str]:
             if source.read_repo(MANIFEST_NAME) is None:
                 reason = f"head {head} has no {MANIFEST_NAME}"
             else:
-                return frozenset(_manifest_items_v2(source))
+                items = _manifest_items_v2(source)
+                unrowed = _unrowed_manifest_paths({"never_ship": lock.get("never_ship")}, items, layers)
+                return frozenset(path for path in unrowed if items[path].get("sync") != "offer")
         finally:
             source.close()
     raise BaselineError(
@@ -3105,10 +3223,11 @@ def _head_shipped(root: Path, baseline_dir: str | None) -> frozenset[str]:
         "run `check` to fetch the baseline, or pass --baseline-dir <baseline checkout>, then retry")
 
 
-def v2_forget(root: Path, relpaths: list[str], force: bool, baseline_dir: str | None = None) -> int:
+def v2_forget(root: Path, relpaths: list[str], force: bool, baseline_dir: str | None = None,
+              layers: list[str] | None = None) -> int:
     _validate_relpaths(relpaths)
     current = load_lock(root)
-    shipped = (_head_shipped(root, baseline_dir)
+    shipped = (_head_shipped(root, baseline_dir, current, layers or resolve_layers_v2(current, None))
                if any(relpath in current.get("files", {}) for relpath in relpaths) else frozenset())
 
     def apply(lock: dict):
@@ -4964,7 +5083,7 @@ def main(argv=None) -> int:
         if args.op == "gc":
             return v2_gc(root, args.apply)
         if args.op == "forget":
-            return v2_forget(root, args.relpaths, args.force, args.baseline_dir)
+            return v2_forget(root, args.relpaths, args.force, args.baseline_dir, layers)
         if args.op == "classify":
             return v2_classify(root, args.relpaths, args.status, args.from_relpath, inputs,
                                 args.force, args.baseline_dir, args.layer, args.relayer)

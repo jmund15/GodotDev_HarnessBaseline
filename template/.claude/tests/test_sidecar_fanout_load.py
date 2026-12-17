@@ -183,7 +183,7 @@ class LiveLoad(unittest.TestCase):
 
 
 # What the launcher left for a job a usage limit stopped mid-run: the p22 record's shape, trimmed.
-RECORD = {'launchId': 'L1', 'parentSessionId': None, 'sessionId': 'ab0978fb-98c0-45ab-ab80-b2b84b248ce8',
+RECORD = {'launchId': 'L1', 'parentSessionId': None, 'sessionId': '00000000-0000-4000-8000-000000000374',
           'label': 'lim', 'transport': 'anthropic-secondary', 'stopReason': 'provider-usage-limit',
           'apiErrorStatus': 429, 'exitCode': 10, 'usageLimitResetsAt': 1792000800}
 

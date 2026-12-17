@@ -2,7 +2,8 @@
 .SYNOPSIS
   The content digest that names the tree a verdict was produced on (Get-TreeDigest), the execution identity of the
   gate code that produced it (Get-GateIdentity), and the comparison that decides whether two digests name the same
-  tree (Test-DigestMatch). Dot-sourced by regression_gate.ps1, run_integration_batched.ps1 and TwinCheckout.ps1.
+  tree (Test-DigestMatch). Dot-sourced, never run alone: `git grep -n TreeDigest.ps1 -- .claude`
+  lists its callers (gate, batcher, test-suite and twin scripts, and tools/boot_artifact.py).
 
 .THE SOUNDNESS RULE
   A verdict transfers to another run only when their digests are equal AND their gate execution identities are equal.

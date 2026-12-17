@@ -4,7 +4,7 @@
 Every gap between consecutive timestamped user/assistant rows goes to exactly one bucket chosen by
 the LATER row's kind, so the buckets sum to the span. A gap over 30 minutes contributes its excess to
 `away` and is capped at 30 minutes for its own bucket. The partition is a report classification
-(`orchestration_metrics.py --rollup` reads it); nothing here enforces anything.
+(`metrics_report.py --rollup` reads it); nothing here enforces anything.
 
     session_timeline.py <transcript.jsonl>     print the partition as JSON
 """

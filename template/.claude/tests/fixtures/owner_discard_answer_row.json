@@ -6,7 +6,7 @@
   "content": [
    {
     "type": "tool_result",
-    "content": "Your questions have been answered: \"OK to reset 2 dirty gate-output files in the sync-pr117 worktree? (Tests/regression_baseline.json, Tests/integration_batch_durations.json, written by a gate run on 2026-09-28; copies saved to .claude/scratch/pr_sync_117/preserved/)\"=\"Reset them (Recommended)\". You can now continue with these answers in mind.",
+    "content": "Your questions have been answered: \"Example question 11 about the sample change: which way should it go? The first draft stays unchanged until review; the sample item keeps its current scope; the summary lists open items first; a quick read confirms the shape.\"=\"Option 13 (Recommended)\". You can now continue with these answers in mind.",
     "tool_use_id": "toolu_01V3evAKncVfjHdicJ2A78Se"
    }
   ]
@@ -14,26 +14,26 @@
  "toolUseResult": {
   "questions": [
    {
-    "question": "OK to reset 2 dirty gate-output files in the sync-pr117 worktree? (Tests/regression_baseline.json, Tests/integration_batch_durations.json, written by a gate run on 2026-09-28; copies saved to .claude/scratch/pr_sync_117/preserved/)",
-    "header": "Reset files",
+    "question": "Example question 11 about the sample change: which way should it go? The first draft stays unchanged until review; the sample item keeps its current scope; the summary lists open items first; a quick read confirms the shape.",
+    "header": "Topic 12",
     "options": [
      {
-      "label": "Reset them (Recommended)",
-      "description": "They're regenerated gate output from a 12-day-old run, already copied aside. The merge needs them clean."
+      "label": "Option 13 (Recommended)",
+      "description": "The rest follows the same pattern; the first draft stays unchanged until review."
      },
      {
-      "label": "Stop",
-      "description": "Leave the worktree alone; sync doesn't run."
+      "label": "Option 15",
+      "description": "The first draft stays unchanged until review."
      }
     ],
     "multiSelect": false
    }
   ],
   "answers": {
-   "OK to reset 2 dirty gate-output files in the sync-pr117 worktree? (Tests/regression_baseline.json, Tests/integration_batch_durations.json, written by a gate run on 2026-09-28; copies saved to .claude/scratch/pr_sync_117/preserved/)": "Reset them (Recommended)"
+   "Example question 11 about the sample change: which way should it go? The first draft stays unchanged until review; the sample item keeps its current scope; the summary lists open items first; a quick read confirms the shape.": "Option 13 (Recommended)"
   },
   "annotations": {}
  },
- "uuid": "86fb15e2-b1f6-41f6-a852-8ddd1a3de623",
+ "uuid": "00000000-0000-4000-8000-000000000381",
  "timestamp": "2026-10-11T04:28:42.577Z"
 }

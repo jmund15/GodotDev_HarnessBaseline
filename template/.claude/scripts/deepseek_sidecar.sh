@@ -60,7 +60,7 @@
 #       the spawn is requested under the client's default registry model name,
 #       so the compat layer serves it as an UNPROVABLE model and the run-record
 #       shows a second servedModel. Measured 2026-08-03: a T2 arm's Explore
-#       subagent surfaced as claude-opus-5[1m]. Pass -x "" to permit spawning.)
+#       subagent surfaced under an opus-tier id with a 1M window. Pass -x "" to permit spawning.)
 #   -R  run-record path: write one JSON provenance record per invocation
 #       (servedModel from modelUsage canonicalModel, effort, harnessBase/
 #       harnessSession from the workdir's git, raw token counts, recomputed
@@ -117,7 +117,7 @@
 #   -l  label: attribution tag stored on the run-record (e.g. "review:config-dup").
 #       /orchestration_metrics reads the spend ledger as a second source and
 #       reports/rates sidecar runs BY THIS LABEL — an unlabeled delegate run is
-#       skipped by default (only --sidecar-all spend audits see it). Always pass
+#       skipped by default (only `metrics_report.py --sidecar-all` spend audits see it). Always pass
 #       -l for real delegated work.
 #
 # EFFORT MAPPING (2026-08-03): DeepSeek's own surfaces disagree on valid
@@ -258,7 +258,7 @@ sc_scrub_env
 #
 # Subagent/background-model names are pinned to the REQUESTED model. Left unpinned, a
 # spawned agent's Anthropic name reaches the compat layer, which aliases full `claude-*`
-# ids BY TIER: claude-opus-* -> V4 Pro (the expensive one, billing-confirmed 2026-08-03).
+# ids BY TIER: the opus tier -> the pro (expensive) model (billing-confirmed 2026-08-03).
 # Pinning removes the tier lottery entirely. Belt to the -x suspenders.
 run_claude() {
   cd "$SC_RUN_CWD" && env \

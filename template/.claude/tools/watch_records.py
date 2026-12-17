@@ -31,7 +31,7 @@ Bash/PowerShell background tasks (a main-session launch row with no `<task-notif
 Workflow runs (a pending `workflow` entry whose host record `<session>/workflows/<id>.json` is absent or not
 in `DONE_STATES`, or a run dir under `<session>/subagents/workflows/` with no entry, no host record and a write
 within `DISCOVERED_RUN_SECONDS`: the launch hook's entry can land after the arm), each printed as `RUNNING workflow <name> <runId> <pins> for <n> min, agents <k> of <m> done`;
-a run's end wakes nobody. A session watcher exits `NONE` once nothing it watches is live: it has no work left, and an idle one still ends at its Bash timeout, waking a cold cache. It also ends when nothing can receive its wake: the shell that carries its output (its parent) or the session host that owns that shell is gone (`HOST GONE: <reason>`, read from the client's session registry; `WATCH_RECORDS_HOST_SEC` sets the check interval), which also ends a duplicate still waiting to take over. A running
+a run's end wakes nobody. A session watcher exits `NONE` once nothing it watches is live: it has no work left. It also ends when nothing can receive its wake: the shell that carries its output (its parent) or the session host that owns that shell is gone (`HOST GONE: <reason>`, read from the client's session registry; `WATCH_RECORDS_HOST_SEC` sets the check interval), which also ends a duplicate still waiting to take over. A running
 seat that compacts (a `compact_boundary` row in its transcript: a Workflow agent's `agent-<id>.jsonl`, a Claude sidecar's
 `<record>.stream`, a live roster's running bench cell's `<cell>.progress.jsonl`) adds `<label> compacted <n> (<m> min compacting)` to its check-in line, and one that compacted again after
 re-reading a file it had read before the previous compaction, with no new file read and no file written since that compaction (the cycle: a seat
@@ -83,8 +83,7 @@ on `ROSTER <state> <name>: <last line>` when it ends, except a clean end (`DONE`
 at arm prints once; only an event acknowledged in session hook state suppresses the exit. A wake acknowledges
 the decision events it reports, so a watcher armed in any later turn does not exit on them (it still prints
 them as context), and every clean `DONE <label> exit=0` line it prints, which a later watcher omits.
-An explicit record watch with nothing that can still progress prints `NONE` and exits 0; a session watch stays
-armed until a new decision event or a live-work check-in. A job whose fan-out process
+An explicit record watch with nothing that can still progress prints `NONE` and exits 0. A job whose fan-out process
 is gone is not "queued", because it will never start. An entry still unresolved
 `UNRESOLVED_GRACE_SECONDS` after its launch prints `UNRESOLVED <label>` and wakes the session. A fan-out entry
 that started nothing — a refusal file in its out dir names its label, or a later-issued call for the same label
