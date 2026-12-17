@@ -701,3 +701,83 @@ def test_a_proof_stamps_the_reaper_under_its_own_temp_root(tmp_path, monkeypatch
                           cwd=str(tmp_path), timeout=120)
     assert done.returncode == 0, done.stderr
     assert (cache / runaway_scan_reaper.STAMP_NAME).is_file(), sorted(p.name for p in tmp_path.rglob("*stamp*"))
+
+
+# Git Bash's `/tmp` is a `usertemp` mount: the first MSYS process to start fixes its target from its own TMP/TEMP in a
+# per-user region that every later MSYS process joins until the last one exits. A proof child's TEMP is its own temp
+# root, which the runner deletes, so a proof's bash that started first made every concurrent bash's `/tmp` a folder that
+# then vanished ("could not find /tmp"). The proof plants a copy of Git's MSYS binaries: a copy has its own region, so
+# the case never touches the machine's.
+_MSYS_COPY = ("bash.exe", "mount.exe", "sleep.exe", "msys-2.0.dll", "msys-readline8.dll", "msys-ncursesw6.dll",
+              "msys-iconv-2.dll", "msys-intl-8.dll")
+_HOLDING_PROOF = (
+    "import os, subprocess, time\n\n"
+    "if __name__ == '__main__':\n"
+    "    marks = os.environ['PLANT_MARKS']\n"
+    "    first = subprocess.Popen([os.path.join(os.environ['PLANT_MSYS'], 'usr', 'bin', 'sleep.exe'), '120'])\n"
+    "    time.sleep(1.5)\n"
+    "    open(os.path.join(marks, 'up'), 'w').write('x')\n"
+    "    for _ in range(600):\n"
+    "        if os.path.exists(os.path.join(marks, 'go')):\n"
+    "            break\n"
+    "        time.sleep(0.1)\n"
+    "    first.kill()\n")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Git for Windows' MSYS runtime")
+def test_a_proofs_temp_root_never_becomes_a_concurrent_bashs_tmp(tmp_path, monkeypatch):
+    import tempfile
+    import threading
+    import _msys
+    root = _msys.git_root()
+    assert root, "Git for Windows is not installed"
+    msys = tmp_path / "msys"
+    (msys / "usr" / "bin").mkdir(parents=True)
+    (msys / "etc").mkdir()
+    for name in _MSYS_COPY:
+        shutil.copy(os.path.join(root, "usr", "bin", name), msys / "usr" / "bin" / name)
+    shutil.copy(os.path.join(root, "etc", "fstab"), msys / "etc" / "fstab")
+    machine_temp = tmp_path / "machine_temp"
+    machine_temp.mkdir()
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    path = tmp_path / "test_holds_msys.py"
+    path.write_text(_HOLDING_PROOF, encoding="utf-8", newline="\n")
+    for name, value in (("TMP", machine_temp), ("TEMP", machine_temp), ("PLANT_MARKS", marks), ("PLANT_MSYS", msys),
+                        ("CLAUDE_CODE_GIT_BASH_PATH", msys / "usr" / "bin" / "bash.exe")):
+        monkeypatch.setenv(name, str(value))
+    monkeypatch.delenv("TMPDIR", raising=False)
+    monkeypatch.setattr(tempfile, "tempdir", str(machine_temp))
+    seen = {}
+    unrelated = None
+    runner = threading.Thread(target=lambda: seen.update(
+        done=attempt.run_proof(str(path), timeout=60, root=str(tmp_path))))
+    try:
+        runner.start()
+        for _ in range(300):
+            if (marks / "up").exists():
+                break
+            time.sleep(0.1)
+        assert (marks / "up").exists(), seen
+        # An unrelated MSYS process (a session's shell, a watcher) starts while the proof runs and outlives it.
+        unrelated = subprocess.Popen([str(msys / "usr" / "bin" / "sleep.exe"), "120"])
+        time.sleep(1.5)
+        (marks / "go").write_text("x")
+        runner.join(60)
+        status, _seconds, detail = seen["done"]
+        assert status == "pass", detail
+        mounts = subprocess.run([str(msys / "usr" / "bin" / "mount.exe")], capture_output=True, text=True,
+                                timeout=30).stdout.splitlines()
+        temp_mount = [line for line in mounts if " on /tmp " in line]
+        shell = subprocess.run([str(msys / "usr" / "bin" / "bash.exe"), "-c", "true"], capture_output=True, text=True,
+                               timeout=30)
+        assert len(temp_mount) == 1 and temp_mount[0].split(" on /tmp ")[0].replace("\\", "/").rstrip("/") == \
+            machine_temp.as_posix(), temp_mount
+        assert shell.stderr == "", shell.stderr
+    finally:
+        (marks / "go").write_text("x")
+        runner.join(60)
+        if unrelated:
+            unrelated.kill()
+            unrelated.wait()
+        _msys.release_user_regions()

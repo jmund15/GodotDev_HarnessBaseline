@@ -9,6 +9,10 @@ links to per-run write-ups. It cannot judge whether a clause reads as a tendency
 author's job, and the header states the test. It also fails a cell naming a registry family no ladder
 row covers: a comparison must lead the reader to a row.
 
+An effort cell's segments (` · `) name their work shapes by the terms of the ladder's Terms table, exactly:
+an item the table does not define fails, and a row whose cells name no shape of a tier it claims fails.
+Coverage is a fact the table states, never a word list over prose.
+
 Exit 0 clean, 1 with findings, 2 if the table cannot be read (a silent pass on an unreadable file
 would make this check indistinguishable from a clean one).
 
@@ -140,39 +144,136 @@ def dangling_names(path, data=None):
     return out
 
 
-# The everyday shapes of each tier (the Role definitions table), each as the words an effort cell uses for it. A
-# row's effort cell names a start rung for every shape of every tier its registry rows claim, measured or not, so
-# no reader guesses a rung at dispatch. A `supplementary` tier is a review seat: its shape is that seat.
-TIER_SHAPES = {
-    "orchestrator": (("session", r"session|long-horizon|orchestrat"),),
-    "architect": (("architecting or design", r"architect|design"), ("planning", r"plann")),
-    "executor": (("execution", r"execut|coding|refactor|converged"), ("debugging", r"debug")),
-    "fanout": (("surveys and explore lenses", r"survey|explor"),
-               ("mechanical fan-out (extraction, enumeration, comparison, rubric checks)",
-                r"extract|enumerat|comparison|rubric|mechanical|copyable")),
-    "scout": (("locate, enumerate, extract", r"locat|enumerat|extract|copyable"),),
-}
-SUPPLEMENTARY_SHAPE = ("an added review seat", r"review|plan-check|audit seat|added .*seat")
-
-
-def coverage_gaps(path, data=None):
-    """(line, model, tier, shape) per claimed tier shape the row's effort cell names no rung for."""
+def _model_registry():
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import model_registry           # noqa: E402
+    return model_registry
 
-    data = data if data is not None else model_registry.load()
+
+def _norm(text):
+    """A term as compared: case, hyphens and spacing never tell two terms apart."""
+    return " ".join(re.sub(r"[-_]", " ", text.lower()).split())
+
+
+def terms(path):
+    """({normalized term: [tier/shape, ...]}, [problem]) from the ladder's Terms table, None when it has none.
+
+    The table (`term | covers | meaning`, under the `Terms the cells use` line of `## Role definitions`) is the one
+    place that names the work shapes of each tier. `covers` lists the `tier/shape` pairs a term names, or `—`;
+    the shapes a tier needs are the ones its terms cover. The rows go through `parse_ladder_rows`, the single
+    reader of the ladder's tables, given the table's lines under a heading of their own."""
+    registry = _model_registry()
+    with open(path, encoding="utf-8") as fh:
+        lines = fh.read().splitlines()
+    start = next((i for i, raw in enumerate(lines) if raw.startswith(registry.LADDER_TERMS_MARKER)), None)
+    if start is None:
+        return None
+    block = ["## Role definitions"]
+    for raw in lines[start + 1:]:
+        if raw.startswith("## "):
+            break
+        block.append(raw)
+    rows = registry.parse_ladder_rows(block, ("term", "covers", "meaning"), "## Role definitions")
+    if not rows:
+        return None
+    table, problems = {}, []
+    tiers = set(registry.TIER_ORDER) | {"supplementary"}
+    for row in rows:
+        key, covers = _norm(row["term"]), []
+        if not key or ", " in row["term"] or re.search(r"\sand\s", key):
+            problems.append("term %r holds a comma or ` and `, which the cell grammar reads as a list" % row["term"])
+        if key in table:
+            problems.append("term %r is defined twice" % row["term"])
+        for token in ([] if row["covers"] in ("—", "-") else [t.strip() for t in row["covers"].split(",")]):
+            tier, _, shape = token.partition("/")
+            if tier not in tiers or not shape:
+                problems.append("term %r covers %r, which is not `tier/shape` of a registry tier or `supplementary`"
+                                % (row["term"], token))
+            else:
+                covers.append(token)
+        table[key] = covers
+    return table, problems
+
+
+def segment_items(segment):
+    """The work-shape items one effort-cell segment names, None when it does not open with a backticked effort.
+
+    A segment is `` `rung` `` or `` `rung`–`rung` ``, then its shapes joined by `, ` or ` and `. Parenthetical
+    notes, `, higher ...` and anything after a `;` carry no shape."""
+    match = re.match(r"`[^`]+`(?:–`[^`]+`)?\s*(.*)$", segment.strip(), re.S)
+    if not match:
+        return None
+    depth, kept = 0, []
+    for char in match.group(1):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            kept.append(char)
+    head = re.split(r";|,\s*higher\b", "".join(kept), maxsplit=1)[0]
+    return [item.strip() for item in re.split(r",|\s+and\s+", head) if item.strip()]
+
+
+def lookup(item, table):
+    """The `covers` list of the term `item` names (a plural counts as its singular), None when undefined."""
+    key = _norm(item)
+    for candidate in (key, key[:-1] if key.endswith("s") else None, key[:-2] if key.endswith("es") else None):
+        if candidate in table:
+            return table[candidate]
+    return None
+
+
+def effort_segments(path):
+    """(line, model, [(segment, items or None)]) per ladder row's effort cell."""
+    return [(line, model, [(seg, segment_items(seg)) for seg in text.split(" · ")])
+            for line, model, col, text in cells(path) or [] if col == "effort"]
+
+
+def term_problems(path, table=None):
+    """(line, model, text, why) per effort-cell segment that names no shape, opens with no effort, or names an item
+    the Terms table does not define. `why` is `no effort`, `no shape` or `undefined`."""
+    table = table if table is not None else (terms(path) or ({}, []))[0]
     out = []
-    for line_no, model, col, text in cells(path) or []:
-        if col != "effort":
-            continue
-        members = model_registry.ladder_rows(model, data)
+    for line_no, model, segments in effort_segments(path):
+        for segment, items in segments:
+            if items is None:
+                out.append((line_no, model, segment, "no effort"))
+            elif not items:
+                out.append((line_no, model, segment, "no shape"))
+            else:
+                out += [(line_no, model, item, "undefined") for item in items if lookup(item, table) is None]
+    return out
+
+
+def coverage_gaps(path, data=None, table=None):
+    """(line, model, tier, shape or None, terms) per shape of a claimed tier that no segment of the row's effort cell
+    names by a defined term. A tier holding no shape in the Terms table has `None` for its shape.
+
+    A row's effort cell names a start effort for every shape of every tier its registry rows claim, measured or
+    not, so no reader guesses an effort at dispatch. A `supplementary` tier is an added review seat: the table's
+    `supplementary` shapes."""
+    registry = _model_registry()
+    data = data if data is not None else registry.load()
+    table = table if table is not None else (terms(path) or ({}, []))[0]
+    shapes = {}
+    for term, covers in table.items():
+        for token in covers:
+            tier, _, shape = token.partition("/")
+            shapes.setdefault(tier, {}).setdefault(shape, []).append(term)
+    out = []
+    for line_no, model, segments in effort_segments(path):
+        named = {token for _, items in segments for item in items or [] for token in lookup(item, table) or []}
+        members = registry.ladder_rows(model, data)
         roles = {r for m in members for r in (m.get("roles") or [])}
         supplementary = {r for m in members for r in (m.get("supplementary") or [])} - roles
-        wanted = [(tier, shape, pat) for tier in sorted(roles) for shape, pat in TIER_SHAPES.get(tier, ())]
-        wanted += [(tier,) + SUPPLEMENTARY_SHAPE for tier in sorted(supplementary)]
-        for tier, shape, pat in wanted:
-            if not re.search(pat, text, re.I):
-                out.append((line_no, model, tier, shape))
+        for tier in sorted(roles | supplementary):
+            home = "supplementary" if tier in supplementary else tier
+            held = shapes.get(home, {})
+            if not held:
+                out.append((line_no, model, tier, None, []))
+            out += [(line_no, model, tier, shape, held[shape]) for shape in sorted(held)
+                    if "%s/%s" % (home, shape) not in named]
     return out
 
 
@@ -220,6 +321,16 @@ def main(argv, data=None):
         print("Role guidance table has no data rows in %s" % path)
         return 2
 
+    table = terms(path)
+    if table is None:
+        print("cannot read the Terms table (a `term | covers | meaning` table under the `Terms the cells use` line "
+              "of `## Role definitions`): %s" % path)
+        return 2
+    table, table_problems = table
+    if table_problems:
+        print("\n".join("%s  Terms table: %s" % (path, problem) for problem in table_problems))
+        return 2
+
     bad = 0
     with open(path, encoding="utf-8") as handle:
         source_lines = handle.readlines()
@@ -244,10 +355,19 @@ def main(argv, data=None):
         bad += 1
         print("%s:%d  %s  [%s]  names %r, which no ladder row covers -- compare with a row the reader can find"
               % (path, line, model.split("(")[0].strip(), col, name))
-    for line, model, tier, shape in coverage_gaps(path, data):
+    for line, model, text, why in term_problems(path, table):
         bad += 1
-        print("%s:%d  %s  [effort]  claims %s but names no starting effort for %s -- give one, marked (unmeasured) "
-              "when no source measured it" % (path, line, model.split("(")[0].strip(), tier, shape))
+        print("%s:%d  %s  [effort]  %s -- name each shape by a term of the Terms table, exactly"
+              % (path, line, model.split("(")[0].strip(), {
+                  "undefined": "%r is no term the Terms table defines" % text,
+                  "no shape": "segment %r names no shape" % text,
+                  "no effort": "segment %r does not open with a backticked effort" % text}[why]))
+    for line, model, tier, shape, held in coverage_gaps(path, data, table):
+        bad += 1
+        print("%s:%d  %s  [effort]  claims %s but %s -- name one, marked (unmeasured) when no source measured it"
+              % (path, line, model.split("(")[0].strip(), tier,
+                 "the Terms table defines no shape for it" if shape is None
+                 else "no segment names its %s shape (terms: %s)" % (shape, ", ".join(held))))
     for line, model, level in avoided_efforts(path, data):
         bad += 1
         print("%s:%d  %s  [effort]  names `%s`, which the row's registry effort.avoid lists -- end the range or "

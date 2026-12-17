@@ -1,4 +1,26 @@
 {
+  "command_validation": {
+    "known_injections": {
+      "CHECKLIST_CDS": ["../tools/lens_briefs.py"],
+      "CHECKLIST_RP": ["../tools/lens_briefs.py"],
+      "CHECKLIST_I": ["../tools/lens_briefs.py"],
+      "TEST_QUALITY_CHECKLIST": ["../tools/lens_briefs.py", "session_audit.md"],
+      "CODE_QUALITY_CHECKLIST": ["../tools/lens_briefs.py", "session_audit.md"],
+      "DESIGN_LIST": ["session_audit.md"],
+      "HARNESS_HUNKS": ["session_audit.md"],
+      "SHORT_PLAN": ["session_audit.md"],
+      "DOCTRINE_COMMITS": ["session_audit.md"],
+      "UNIT_LIST": ["session_audit.md"]
+    },
+    "agent_sources": {"session_audit_agents.md": ["session_audit.md", "reference/session_audit_run.md"]},
+    "orchestrators": ["session_audit.md"],
+    "agent_models": {
+      "sa-design-semantics": ["opus", "session_audit_agents.md"],
+      "sa-robustness-performance": ["opus", "session_audit_agents.md"],
+      "sa-intuitiveness-testability": ["sonnet", "session_audit_agents.md"]
+    },
+    "agent_prefixes": ["sa"]
+  },
   "review_mandates": {
     "cq.C": {"home": "commands/checklists/code_quality.md#Compliance (C)", "interaction": false},
     "cq.D": {"home": "commands/checklists/code_quality.md#Design (D)", "interaction": false},

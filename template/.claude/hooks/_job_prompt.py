@@ -2,8 +2,8 @@
 """The job's own dispatch prompt: the text its parent started it with.
 
 Two readers share it: `amend_delivery` takes the amendment line each engine ends the prompt with, and
-`correction_record_guard` reads which pass a delegate was dispatched to run (a delegate holds no Skill tool, so no
-Skill load can stand for the pass). The record is the parent's, never a field the job writes. A native subagent
+`correction_record_guard` reads the `runs` its job file declared (`declared_runs`; a delegate holds no Skill tool, so
+no Skill load can stand for the pass). The record is the launcher's, never a field the job writes. A native subagent
 (payload `agent_id`) shares its parent's session and transcript path and keeps its own transcript at
 `<session>/subagents/**/agent-<agent_id>.jsonl`; a sidecar child is a `claude` process whose own transcript is
 `transcript_path`. A seat with no Claude transcript (agy through `hooks/agy_hook_bridge.py`) exports the brief its
@@ -15,11 +15,16 @@ user request (`RELAY_HEAD`); that record is skipped, so the computed task after 
 import glob
 import json
 import os
+import re
 
 HEAD_LINES = 50
 # Opens the record a Workflow harness puts before the computed task when the session's user request triggered the run:
 # the session's own words, never the job's brief, so it is not the job's prompt record.
 RELAY_HEAD = "[Workflow harness — user request]"
+# The job file's `runs`, as each launch route records them: the sidecar launchers export this variable (a JSON list),
+# and the Workflow engines end a job's prompt with a line holding the same list (`engine_src/common.js` RUNS_LINE).
+RUNS_ENV = "CLAUDE_CODE_SIDECAR_RUNS"
+RUNS_LINE = re.compile(r"^[ \t]*Declared runs: (\[.*\])[ \t]*$", re.MULTILINE)
 
 
 def job_transcript(payload):
@@ -51,6 +56,29 @@ def prompt_text(record):
     if isinstance(content, list):
         return "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
     return ""
+
+
+def _runs_list(value):
+    """`value` as a list of non-empty strings, else None."""
+    if isinstance(value, list) and all(isinstance(item, str) and item.strip() for item in value):
+        return [item.strip() for item in value]
+    return None
+
+
+def declared_runs(payload, environ):
+    """The `runs` this job's job file declared, as its launcher recorded them, else None (nothing recorded, or
+    unreadable). A native agent (payload `agent_id`) reads the engine's last `Declared runs:` line of its own first
+    prompt; a sidecar child reads `CLAUDE_CODE_SIDECAR_RUNS`, a JSON list its launcher exports. A sidecar child's
+    first prompt is its brief, so a line quoted there is never read."""
+    if str(payload.get("agent_id") or "").strip():
+        found = RUNS_LINE.findall(first_prompt(payload) or "")
+        raw = found[-1] if found else None
+    else:
+        raw = environ.get(RUNS_ENV)
+    try:
+        return _runs_list(json.loads(raw)) if raw else None
+    except ValueError:
+        return None
 
 
 def first_prompt(payload):

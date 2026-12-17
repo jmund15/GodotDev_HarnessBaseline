@@ -203,6 +203,7 @@ brief_abs=""
 SC_RUN_STARTED=1
 sc_native ag_seat_native "$AG_SEAT"; sc_native ag_stream_native "$AG_STREAM"; sc_native ag_bin_native "$SC_BIN"
 ( cd "$SC_WORKDIR" && export CLAUDE_CODE_SIDECAR="$SC_TRANSPORT" CLAUDE_CODE_SIDECAR_KIND="$SC_SHAPE" \
+    CLAUDE_CODE_SIDECAR_RUNS="${SC_JOB_RUNS:-}" \
     ${brief_abs:+CLAUDE_CODE_SIDECAR_PROMPT_FILE="$brief_abs"} &&
   exec python3 "$ag_seat_native" run --stream "$ag_stream_native" --result-grace "$SC_RESULT_GRACE_SEC" --servers "$AG_SERVERS" -- "$ag_bin_native" "${AG_ARGS[@]}" < "$SC_PROMPT_TMP" )
 rc=$?

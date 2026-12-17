@@ -133,3 +133,22 @@ def test_a_named_bash_with_no_git_install_is_refused_not_sent_to_the_wsl_shim(in
     with mock.patch.object(_msys.shutil, "which", which):
         argv, problem = _msys.resolve_argv(["bash", "script.sh"])
         assert argv == ["bash", "script.sh"] and problem, "no Git Bash must be an error line, not the shim"
+
+
+@windows
+def test_one_holder_serves_every_call_for_an_exe_and_a_dead_one_is_replaced():
+    first = _msys.hold_user_region()
+    try:
+        assert first is not None and first.poll() is None
+        assert _msys.hold_user_region() is first
+        first.kill()
+        first.wait()
+        second = _msys.hold_user_region()
+        assert second is not None and second is not first and second.poll() is None
+    finally:
+        _msys.release_user_regions()
+
+
+def test_no_git_bash_means_no_holder():
+    with mock.patch.object(_msys, "bash", return_value=None):
+        assert _msys.hold_user_region() is None

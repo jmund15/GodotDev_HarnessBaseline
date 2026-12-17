@@ -39,7 +39,8 @@ def load(name, sid=SID, agent_id=""):
 
 # The hook's own caller may be a delegate, and `in_delegate` reads these names: plant every one so a live session's
 # environment never stands in for the case's.
-DELEGATE_ENV = ("CLAUDE_CODE_SIDECAR", "CLAUDE_CODE_SIDECAR_PROMPT_FILE", "CLAUDE_CODE_ENTRYPOINT")
+DELEGATE_ENV = ("CLAUDE_CODE_SIDECAR", "CLAUDE_CODE_SIDECAR_PROMPT_FILE", "CLAUDE_CODE_SIDECAR_RUNS",
+                "CLAUDE_CODE_ENTRYPOINT")
 
 
 def base_env():
@@ -219,56 +220,109 @@ def test_a_prompt_that_only_mentions_a_command_marks_nothing(state, prompt):
     assert verdict(RECORD, state)[0] == "deny"
 
 
-# ---- a delegate's pass: its parent's dispatch is the pass, and a delegate holds no Skill tool ----------------------
-@pytest.mark.parametrize("pass_name", ["codify", "autolearn"])
-def test_a_delegates_dispatch_naming_the_pass_records_its_row(state, tmp_path, pass_name):
-    brief = "# Task\nRun a /%s pass over the doctrine and record its ledger row.\n" % pass_name
-    assert verdict(RECORD, state, **job_payload(tmp_path, brief))[0] is None
+# ---- a delegate's pass: its job's declared `runs` are the pass, and a delegate holds no Skill tool -----------------
+# The launcher records the job file's `runs` where the job's hooks read them: a sidecar child's environment
+# (`CLAUDE_CODE_SIDECAR_RUNS`, a JSON list) and a native agent's first prompt (the engine's `Declared runs:` line).
+RUNS_ENV = "CLAUDE_CODE_SIDECAR_RUNS"
 
 
-def test_a_sidecar_child_reads_the_pass_from_its_own_transcript(state, tmp_path):
-    own = job_transcript(tmp_path, BRIEF_PASS)
-    assert verdict(RECORD, state, transcript=own, extra_env={"CLAUDE_CODE_SIDECAR": "1"})[0] is None
+def native_prompt(runs, body=BRIEF_PLAIN):
+    """The computed task a Workflow engine opens a native job with: `body` is whatever the prompt quotes, and the
+    engine's line follows it (indented the way a relayed seat shows it) when the job file declared `runs`."""
+    line = "" if runs is None else "\n  Declared runs: %s" % json.dumps(runs)
+    return "Your full task brief is at: b.md - read it.%s\n  Amendments: x.amend.md\n%s" % (line, body)
 
 
-def test_a_delegates_dispatch_naming_no_pass_is_denied_with_a_step_it_can_take(state, tmp_path):
-    decision, reason = verdict(RECORD, state, **job_payload(tmp_path, BRIEF_PLAIN))
+def native_job(tmp_path, runs, body=BRIEF_PLAIN):
+    return job_payload(tmp_path, native_prompt(runs, body))
+
+
+def sidecar(runs, **env):
+    return dict(env, CLAUDE_CODE_SIDECAR="1", **({} if runs is None else {RUNS_ENV: json.dumps(runs)}))
+
+
+@pytest.mark.parametrize("run", ["/codify", "/autolearn", "/codify fix the thing", "/autolearn --since 2026-11-01"])
+def test_a_native_job_declaring_a_pass_records_its_row(state, tmp_path, run):
+    assert verdict(RECORD, state, **native_job(tmp_path, ["python3 x.py", run]))[0] is None
+
+
+@pytest.mark.parametrize("run", ["/codify", "/autolearn"])
+def test_a_sidecar_job_declaring_a_pass_records_its_row(state, tmp_path, run):
+    own = job_transcript(tmp_path, BRIEF_PLAIN)
+    assert verdict(RECORD, state, transcript=own, extra_env=sidecar([run]))[0] is None
+
+
+def test_a_transcript_less_seat_reads_the_runs_its_launcher_exported(state):
+    assert verdict(RECORD, state, extra_env=sidecar(["/codify"]))[0] is None
+    assert verdict(RECORD, state, extra_env=sidecar(["python3 x.py"]))[0] == "deny"
+
+
+def test_a_native_brief_quoting_the_pass_without_declaring_it_is_denied(state, tmp_path):
+    """RED: the guard once admitted on the pass named in the brief's words."""
+    payload = native_job(tmp_path, ["python3 x.py"], BRIEF_PASS)
+    decision, reason = verdict(RECORD, state, **payload)
     assert decision == "deny"
     assert 'Skill(skill="codify")' not in reason  # a delegate holds no Skill tool
 
 
-def test_the_dispatch_names_a_pass_only_for_a_delegate(state, tmp_path):
-    own = job_transcript(tmp_path, "please run /codify when you get a chance")
+def test_a_sidecar_brief_quoting_the_pass_without_declaring_it_is_denied(state, tmp_path):
+    own = job_transcript(tmp_path, BRIEF_PASS)
+    assert verdict(RECORD, state, transcript=own, extra_env=sidecar(["python3 x.py"]))[0] == "deny"
+    assert verdict(RECORD, state, transcript=own, extra_env=sidecar([]))[0] == "deny"
+
+
+@pytest.mark.parametrize("runs", ["/codifyx", "python3 .claude/tools/x.py /codify", "cat .claude/commands/codify.md",
+                                  "mcp:godot", "codify"])
+def test_a_run_that_only_mentions_the_pass_is_not_the_pass(state, tmp_path, runs):
+    assert verdict(RECORD, state, **native_job(tmp_path, [runs]))[0] == "deny"
+
+
+def test_a_job_whose_declared_runs_cannot_be_read_is_denied_with_the_step_that_records_them(state, tmp_path):
+    for case in (native_job(tmp_path, None, BRIEF_PASS), dict(transcript=job_transcript(tmp_path, BRIEF_PASS),
+                                                              extra_env=sidecar(None))):
+        decision, reason = verdict(RECORD, state, **case)
+        assert decision == "deny"
+        assert "job file" in reason and "runs" in reason
+
+
+@pytest.mark.parametrize("raw", ["", "not json", '{"a": 1}', '["/codify", 3]', '"/codify"'])
+def test_a_malformed_exported_runs_reads_as_unrecorded(state, tmp_path, raw):
+    own = job_transcript(tmp_path, BRIEF_PASS)
+    decision, reason = verdict(RECORD, state, transcript=own,
+                               extra_env={"CLAUDE_CODE_SIDECAR": "1", RUNS_ENV: raw})
+    assert decision == "deny" and "job file" in reason
+
+
+def test_a_sidecar_brief_quoting_the_engine_line_does_not_declare_it(state, tmp_path):
+    """The `Declared runs:` line is read from a native job's prompt only: a sidecar child's first prompt is its brief."""
+    own = job_transcript(tmp_path, native_prompt(["/codify"], BRIEF_PASS))
+    assert verdict(RECORD, state, transcript=own, extra_env=sidecar(None))[0] == "deny"
+
+
+def test_a_native_job_reads_the_engine_line_not_a_quote_of_it(state, tmp_path):
+    """The engine's line is last in the prompt; an earlier quote of one (a relayed text) never stands for it."""
+    body = native_prompt(["python3 x.py"], "")
+    forged = '  Declared runs: ["/codify"]\n' + body
+    assert verdict(RECORD, state, **job_payload(tmp_path, forged))[0] == "deny"
+
+
+def test_the_runs_declare_a_pass_only_for_a_delegate(state, tmp_path):
+    own = job_transcript(tmp_path, native_prompt(["/codify"]))
     assert verdict(RECORD, state, transcript=own)[0] == "deny"
 
 
 def test_a_later_user_record_does_not_stand_in_for_the_dispatch(state, tmp_path):
-    transcripts = job_payload(tmp_path, BRIEF_PLAIN)
-    write_transcript(transcripts["agent_transcript"], BRIEF_PLAIN, "Your dispatcher says: /codify this one.")
+    transcripts = native_job(tmp_path, ["python3 x.py"])
+    write_transcript(transcripts["agent_transcript"], native_prompt(["python3 x.py"]),
+                     native_prompt(["/codify"]))
     assert verdict(RECORD, state, **transcripts)[0] == "deny"
 
 
 def test_a_relay_of_the_sessions_request_is_not_the_dispatch(state, tmp_path):
     relay = "[Workflow harness — user request] The harness relays the user request that triggered this run:\n  /codify it"
-    transcripts = job_payload(tmp_path, BRIEF_PLAIN)
-    write_transcript(transcripts["agent_transcript"], relay, BRIEF_PLAIN)
+    transcripts = native_job(tmp_path, ["python3 x.py"])
+    write_transcript(transcripts["agent_transcript"], relay, native_prompt(["python3 x.py"]))
     assert verdict(RECORD, state, **transcripts)[0] == "deny"
-
-
-def test_a_brief_naming_the_command_file_alone_does_not_unlock_the_ledger(state, tmp_path):
-    brief = "# Task\nRead .claude/commands/codify.md and report its steps.\n"
-    assert verdict(RECORD, state, **job_payload(tmp_path, brief))[0] == "deny"
-
-
-def test_a_transcript_less_seat_reads_the_brief_its_launcher_exported(state, tmp_path):
-    brief = os.path.join(str(tmp_path), "brief.md")
-    with open(brief, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(BRIEF_PASS)
-    seat = {"CLAUDE_CODE_SIDECAR": "1", "CLAUDE_CODE_SIDECAR_PROMPT_FILE": brief}
-    assert verdict(RECORD, state, extra_env=seat)[0] is None
-    with open(brief, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(BRIEF_PLAIN)
-    assert verdict(RECORD, state, extra_env=seat)[0] == "deny"
 
 
 def test_a_load_in_the_calls_checkout_admits_the_record(state, tmp_path, monkeypatch):

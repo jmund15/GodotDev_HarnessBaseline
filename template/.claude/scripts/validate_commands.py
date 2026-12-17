@@ -22,6 +22,21 @@ CHECKLISTS_DIR = COMMANDS_DIR / "checklists"
 TOOLS_DIR = Path(".claude/tools")
 # Optional: absent in projects that carry no external-model transport.
 REGISTRY_FILE = Path(".claude/reference/external_models.json")
+CLAUDE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _config() -> dict:
+    """The adaptation key `command_validation`: the project's injector, orchestrator and agent tables.
+
+    Keys: `known_injections` {variable: [injector path from commands/]}, `agent_sources`
+    {agent template: [orchestrator]}, `orchestrators` [command file that spawns agents],
+    `agent_models` {agent: [model, template]}, `agent_prefixes` [name prefix before the dash].
+    """
+    tools = str(CLAUDE_DIR / "tools")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    import adaptation
+    return adaptation.get(str(CLAUDE_DIR), "command_validation")
 
 # --- Category 1: File References ---
 
@@ -60,33 +75,19 @@ RUNTIME_VARS = {"CONTEXT", "PR_NUM", "BRANCH", "TRANSCRIPT_CORRECTIONS"}
 # baseline copy carries them unrendered (sync_baseline §Placeholders).
 SYNC_PLACEHOLDERS = {"PROJECT_NAME", "PROJECT_NAMESPACE", "VAULT_ROOT", "PROJECT_ROOT"}
 
-# Known injection mappings: variable -> which orchestrator(s) inject it
-# Update this when adding new template variables.
-KNOWN_INJECTIONS = {
-    "CHECKLIST_CDS": ["review_pr.md"],
-    "CHECKLIST_RP": ["review_pr.md"],
-    "CHECKLIST_I": ["review_pr.md"],
-    "TEST_QUALITY_CHECKLIST": ["review_pr.md", "session_audit.md"],
-    "CODE_QUALITY_CHECKLIST": ["../tools/lens_briefs.py"],
-    "DESIGN_LIST": ["reference/session_audit_seats.md"],
-    "SHORT_PLAN": ["session_audit.md"],
-    "DOCTRINE_COMMITS": ["session_audit.md", "reference/session_audit_seats.md"],
-    "HOT_SET": ["reference/session_audit_seats.md"],
-    "HARNESS_HUNKS": ["session_audit.md", "reference/session_audit_seats.md"],
-    "UNIT_LIST": ["session_audit.md", "reference/session_audit_seats.md"],
-}
 
 
 def check_template_variables() -> list[str]:
     """Verify every {{VAR}} in agent templates is injected by a real orchestrator.
 
-    Two-sided: the variable must be declared in KNOWN_INJECTIONS, AND at least one
+    Two-sided: the variable must be declared in `command_validation.known_injections`, AND at least one
     declared orchestrator must actually name it. A declaration alone is a rubber
-    stamp: it passes for a variable whose injection was renamed away or never
+    stamp — it passes for a variable whose injection was renamed away or never
     written, which is the failure this check exists to catch.
     """
     errors = []
     count = 0
+    known = _config().get("known_injections", {})
 
     for agent_file in AGENTS_DIR.glob("*_agents.md"):
         content = agent_file.read_text(encoding="utf-8")
@@ -97,11 +98,11 @@ def check_template_variables() -> list[str]:
 
             if var_name in RUNTIME_VARS or var_name in SYNC_PLACEHOLDERS:
                 continue
-            if var_name not in KNOWN_INJECTIONS:
+            if var_name not in known:
                 errors.append(f"  {rel}: {{{{{var_name}}}}} has no known injection source")
                 continue
 
-            injectors = KNOWN_INJECTIONS[var_name]
+            injectors = known[var_name]
             missing = [n for n in injectors if not (COMMANDS_DIR / n).is_file()]
             if missing:
                 errors.append(f"  {rel}: {{{{{var_name}}}}} declares missing orchestrator(s): {', '.join(missing)}")
@@ -149,110 +150,57 @@ def check_section_headers() -> list[str]:
 
 # --- Category 4: Checklist Item Counts ---
 
-# Expected item counts per section. Update these IN THE SAME COMMIT that adds or removes
-# a checklist item: the checklist files are authoritative and these mirror them, so drift
-# here is always a stale mirror, never a content defect.
+# A checklist's counts are read from its file: the item total of each section is the file's own
+# fact, so nothing here mirrors a number the checklist can outgrow. What the file must keep is
+# every listed section holding at least one item (a section emptied or renamed loses its audit
+# lens) and, for each present companion, at least one item.
 # Pattern matched: lines starting with `- [ ] **` (checklist items with bold labels)
-EXPECTED_COUNTS = {
-    "Compliance (C)": 5,
-    "Design (D)": 21,
-    "Semantics (S)": 8,
-    "Robustness (R)": 11,
-    "Performance (P)": 4,
-    "Intuitiveness (I)": 6,
-}
-EXPECTED_CODE_QUALITY_TOTAL = 55
-# The engine layer's `<stem>_godot.md` companions are checked only when that layer ships them.
-EXPECTED_GODOT_COUNTS = {
-    "Godot Compliance (C)": 11,
-    "Godot Design (D)": 1,
-    "Godot Robustness (R)": 4,
-    "Godot Performance (P)": 1,
-    "Godot Intuitiveness (I)": 3,
-}
-EXPECTED_TEST_QUALITY_TOTAL = 14
-EXPECTED_GODOT_TEST_COUNTS = {
-    "Godot Quality": 1,
-    "Godot Curation": 1,
-    "Godot Testability": 1,
-}
+ITEM = re.compile(r"^- \[ \] \*\*")
 
 
-def _count_sections(content: str, expected: dict[str, int]) -> tuple[dict[str, int], list[str]]:
-    """Items per `## <name>` section named in `expected`, and a mismatch line for each section whose count differs."""
-    current, counts = None, {}
+def _count_sections(content: str, listed: list[str]) -> dict[str, int]:
+    """Items per listed `## <name>` section. Anchored to a leading `## `, so a `### Design (D)`
+    subheading is not read as its section and an unlisted `## ` section closes the current one
+    instead of inflating its count."""
+    current, counts = None, {name: 0 for name in listed}
     for line in content.split("\n"):
-        header = re.match(r"^## (.*?)\s*$", line)
-        if header:
-            current = header.group(1) if header.group(1) in expected else None
-            if current:
-                counts[current] = 0
-        elif current and re.match(r"^- \[ \] \*\*", line):
+        if line.startswith("## "):
+            heading = line[3:].strip()
+            current = heading if heading in counts else None
+        elif current and ITEM.match(line):
             counts[current] += 1
-    errors = []
-    for name, want in expected.items():
-        got = counts.get(name, 0)
-        if got != want:
-            errors.append(f"  {name}: expected {want}, got {got} ({'+' if got > want else ''}{got - want})")
-    return counts, errors
+    return counts
 
 
 def check_checklist_counts() -> list[str]:
-    """Verify checklist item counts match expectations."""
+    """Verify each listed section and each present checklist holds items, counting from the files."""
     errors = []
+    sections = [h[3:] for h in EXPECTED_CODE_QUALITY_SECTIONS]
 
-    # --- code_quality.md ---
     cq_path = CHECKLISTS_DIR / "code_quality.md"
     if not cq_path.exists():
         return ["[FAIL] Checklist counts: code_quality.md not found"]
+    for name, got in _count_sections(cq_path.read_text(encoding="utf-8"), sections).items():
+        if got == 0:
+            errors.append(f"  code_quality.md {name}: no checklist item")
 
-    # Sections are anchored to a leading `## `, so a `### Design (D)` subheading is not read as its
-    # section and an unlisted `## ` section closes the current one instead of inflating its count.
-    section_counts, count_errors = _count_sections(cq_path.read_text(encoding="utf-8"), EXPECTED_COUNTS)
-    errors.extend(count_errors)
-    total = sum(section_counts.values())
+    present = 1
+    for stem in ("test_quality", "code_quality_godot", "test_quality_godot"):
+        path = CHECKLISTS_DIR / f"{stem}.md"
+        if not path.exists():
+            if stem == "test_quality":
+                errors.append("  test_quality.md not found")
+            continue
+        present += 1
+        if not any(ITEM.match(line) for line in path.read_text(encoding="utf-8").split("\n")):
+            errors.append(f"  {path.name}: no checklist item")
 
-    if total != EXPECTED_CODE_QUALITY_TOTAL:
-        diff = total - EXPECTED_CODE_QUALITY_TOTAL
-        sign = "+" if diff > 0 else ""
-        errors.append(f"  code_quality.md total: expected {EXPECTED_CODE_QUALITY_TOTAL}, got {total} ({sign}{diff})")
-
-    # --- test_quality.md ---
-    tq_path = CHECKLISTS_DIR / "test_quality.md"
-    if not tq_path.exists():
-        errors.append("  test_quality.md not found")
-    else:
-        tq_content = tq_path.read_text(encoding="utf-8")
-        tq_count = len(re.findall(r'^- \[ \] \*\*', tq_content, re.MULTILINE))
-        if tq_count != EXPECTED_TEST_QUALITY_TOTAL:
-            diff = tq_count - EXPECTED_TEST_QUALITY_TOTAL
-            sign = "+" if diff > 0 else ""
-            errors.append(f"  test_quality.md total: expected {EXPECTED_TEST_QUALITY_TOTAL}, got {tq_count} ({sign}{diff})")
-
-    godot_path = cq_path.with_name(f"{cq_path.stem}_godot.md")
-    godot_count = 0
-    if godot_path.exists():
-        _, godot_errors = _count_sections(godot_path.read_text(encoding="utf-8"), EXPECTED_GODOT_COUNTS)
-        errors.extend(f"  {godot_path.name}{e}" for e in godot_errors)
-        godot_count = len(EXPECTED_GODOT_COUNTS)
-
-    tq_godot_path = tq_path.with_name(f"{tq_path.stem}_godot.md")
-    if tq_godot_path.exists():
-        _, tq_godot_errors = _count_sections(tq_godot_path.read_text(encoding="utf-8"), EXPECTED_GODOT_TEST_COUNTS)
-        errors.extend(f"  {tq_godot_path.name}{e}" for e in tq_godot_errors)
-        godot_count += len(EXPECTED_GODOT_TEST_COUNTS)
-
-    check_count = len(EXPECTED_COUNTS) + 2 + godot_count  # per-section + code total + test total + godot sections
-    return _format_result("Checklist counts", check_count, errors)
+    return _format_result("Checklist counts", len(sections) + present - 1, errors)
 
 
 # --- Category 5: Agent Name Consistency ---
 
-# Agent template files and which orchestrator(s) reference their agents
-AGENT_SOURCES = {
-    "review_agents.md": ["review_pr.md"],
-    "session_audit_agents.md": ["session_audit.md"],
-}
+# Agent template files and which orchestrator(s) reference their agents are the key's `agent_sources`.
 
 
 def check_agent_names() -> list[str]:
@@ -260,7 +208,9 @@ def check_agent_names() -> list[str]:
     errors = []
     count = 0
 
-    for agent_file_name, orchestrator_names in AGENT_SOURCES.items():
+    cfg = _config()
+    prefixes = "|".join(re.escape(p) for p in cfg.get("agent_prefixes", []))
+    for agent_file_name, orchestrator_names in cfg.get("agent_sources", {}).items():
         agent_path = AGENTS_DIR / agent_file_name
         if not agent_path.exists():
             errors.append(f"  Agent template not found: {agent_file_name}")
@@ -268,8 +218,8 @@ def check_agent_names() -> list[str]:
 
         agent_content = agent_path.read_text(encoding="utf-8")
 
-        # Extract agent names from ### headers (e.g., "### code-reviewer")
-        agent_names = re.findall(r'^### ((?:pp|sa)-[\w-]+)', agent_content, re.MULTILINE)
+        # Extract agent names from ### headers (e.g., "### sa-design-semantics")
+        agent_names = re.findall(rf'^### ((?:{prefixes})-[\w-]+)', agent_content, re.MULTILINE) if prefixes else []
 
         # Read all orchestrator contents
         orchestrator_contents = {}
@@ -297,10 +247,10 @@ def check_no_hardcoded_templates() -> list[str]:
     errors = []
     count = 0
 
-    # Orchestrator files (top-level command files that spawn agents)
-    orchestrator_files = ["review_pr.md", "pr_pipeline.md", "session_audit.md"]
+    cfg = _config()
+    prefixes = "|".join(re.escape(p) for p in cfg.get("agent_prefixes", []))
 
-    for orch_name in orchestrator_files:
+    for orch_name in cfg.get("orchestrators", []):
         orch_path = COMMANDS_DIR / orch_name
         if not orch_path.exists():
             continue
@@ -315,7 +265,7 @@ def check_no_hardcoded_templates() -> list[str]:
                 in_code_fence = not in_code_fence
                 continue
 
-            if in_code_fence and re.search(r'You are (?:pp|sa)-', line):
+            if in_code_fence and prefixes and re.search(rf'You are (?:{prefixes})-', line):
                 errors.append(f"  {orch_name}:{i} — hardcoded agent prompt (should reference template file)")
 
     return _format_result("No hardcoded templates", count, errors)
@@ -325,20 +275,7 @@ def check_no_hardcoded_templates() -> list[str]:
 
 FIXTURES_DIR = Path(".claude/tests/agent_fixtures")
 
-# Authoritative agent name -> model mapping (must match template files)
-# Update when agents are added/removed or models reassigned.
-AGENT_MODEL_MAP = {
-    "code-reviewer": ("opus", "review_agents.md"),
-    "test-analyzer": ("opus", "review_agents.md"),
-    "error-hunter": ("opus", "review_agents.md"),
-    "type-reviewer": ("sonnet", "review_agents.md"),
-    "data-integrity": ("haiku", "review_agents.md"),
-    "pool-lifecycle": ("opus", "review_agents.md"),
-    "transcript-auditor": ("haiku", "review_agents.md"),
-    "sa-design-semantics": ("opus", "session_audit_agents.md"),
-    "sa-robustness-performance": ("opus", "session_audit_agents.md"),
-    "sa-intuitiveness-testability": ("sonnet", "session_audit_agents.md"),
-}
+# The authoritative agent name -> [model, template] mapping is the key's `agent_models`.
 
 VALID_CHECKLIST_SECTIONS = {"C+D+S", "R+P", "I", "I+test", "full", "test", "full+test"}
 
@@ -354,6 +291,7 @@ def check_fixture_integrity() -> list[str]:
     """Verify agent test fixtures have valid structure and metadata."""
     errors = []
     count = 0
+    agent_models = _config().get("agent_models", {})
 
     if not FIXTURES_DIR.exists():
         return ["[PASS] Fixture integrity: no fixtures directory (skipped)"]
@@ -384,23 +322,23 @@ def check_fixture_integrity() -> list[str]:
         # Validate agent name
         if not agent:
             errors.append(f"  {rel}: missing 'agent' in metadata")
-        elif agent not in AGENT_MODEL_MAP:
-            known = ", ".join(sorted(AGENT_MODEL_MAP.keys()))
+        elif agent not in agent_models:
+            known = ", ".join(sorted(agent_models.keys()))
             errors.append(f"  {rel}: unknown agent '{agent}' (known: {known})")
 
         # Validate model matches agent's assigned model
         if not model:
             errors.append(f"  {rel}: missing 'model' in metadata")
-        elif agent and agent in AGENT_MODEL_MAP:
-            expected_model, _ = AGENT_MODEL_MAP[agent]
+        elif agent and agent in agent_models:
+            expected_model, _ = agent_models[agent]
             if model != expected_model:
                 errors.append(f"  {rel}: model '{model}' doesn't match {agent}'s assigned model '{expected_model}'")
 
         # Validate agent_source matches agent's source file
         if not agent_source:
             errors.append(f"  {rel}: missing 'agent_source' in metadata")
-        elif agent and agent in AGENT_MODEL_MAP:
-            _, expected_source = AGENT_MODEL_MAP[agent]
+        elif agent and agent in agent_models:
+            _, expected_source = agent_models[agent]
             if agent_source != expected_source:
                 errors.append(f"  {rel}: agent_source '{agent_source}' doesn't match expected '{expected_source}'")
 
@@ -443,7 +381,7 @@ def check_fixture_integrity() -> list[str]:
 
 
 def _extract_metadata(content: str, field: str) -> str | None:
-    """Extract a metadata field value from fixture content (e.g., '- **agent:** code-reviewer')."""
+    """Extract a metadata field value from fixture content (e.g., '- **agent:** sa-design-semantics')."""
     match = re.search(rf'^\s*-\s*\*\*{field}:\*\*\s*(.+)$', content, re.MULTILINE)
     if match:
         return match.group(1).strip().rstrip("`")
@@ -464,7 +402,7 @@ def check_external_model_registry() -> list[str]:
     SKIPS SILENTLY WHEN THE FILE IS ABSENT. This validator is baseline-tracked and
     ships to projects that will never carry an external-model registry; hard-failing
     on a missing optional file would break every downstream harness on the next
-    baseline pull.
+    baseline pull. The skip is what makes this check universal enough to push.
     """
     registry = REGISTRY_FILE
     if not registry.is_file():
@@ -478,6 +416,7 @@ def check_external_model_registry() -> list[str]:
     except Exception as exc:
         return _format_result("External model registry", 1, [f"  reader unimportable: {exc}"])
 
+    errors: list[str] = []
     try:
         data = model_registry.load(registry)
     except Exception as exc:
@@ -488,7 +427,7 @@ def check_external_model_registry() -> list[str]:
     for model_id, why in model_registry.stale_prices(data):
         print(f"[WARN] External model registry: {model_id} price.asOf is {why} - re-probe the vendor page")
 
-    return _format_result("External model registry", len(data["models"]), [])
+    return _format_result("External model registry", len(data["models"]), errors)
 
 
 # --- Helpers ---

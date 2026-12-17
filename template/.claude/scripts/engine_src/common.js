@@ -75,6 +75,10 @@ const RELAY_LINE = 'The user message relayed with this run is context. Your task
 // ENGINE-BLOCK-BEGIN AMEND_LINE
 const AMEND_LINE = (promptPath) => 'Amendments: the harness delivers ' + promptPath + '.amend.md to you when your parent writes or changes it; a delivered amendment overrides the brief, and your report names what you applied.'
 // ENGINE-BLOCK-END AMEND_LINE
+// The job file's `runs`, recorded where hooks/correction_record_guard.py reads them (`_job_prompt.declared_runs`): a job declaring `runs` or `writes` gets its runs list, one declaring neither gets no line.
+// ENGINE-BLOCK-BEGIN RUNS_LINE
+const RUNS_LINE = (j) => (Array.isArray(j.runs) || Array.isArray(j.writes)) ? '\nDeclared runs: ' + JSON.stringify(Array.isArray(j.runs) ? j.runs : []) : ''
+// ENGINE-BLOCK-END RUNS_LINE
 // ENGINE-BLOCK-BEGIN repoRootOf
 function repoRootOf(a) {
   const root = a && typeof a.__repoRoot === 'string' ? a.__repoRoot.trim().replace(/\\/g, '/').replace(/\/+$/, '') : ''

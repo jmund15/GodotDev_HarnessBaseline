@@ -205,6 +205,37 @@ def a_jobs_declared_return_path_reaches_the_launcher_guard():
     return sf.LAUNCH_WRITES.get("lens-ret") == [ret, wild]
 
 
+def a_jobs_declared_runs_reach_the_launcher_env():
+    """A jobs-file job's `runs` ride to its launcher as `SC_JOB_RUNS` (the launchers export it to the child as
+    `CLAUDE_CODE_SIDECAR_RUNS`, which `correction_record_guard` reads); a job declaring none carries none, and a job
+    never inherits an earlier job's declaration."""
+    from unittest.mock import patch
+    import _supervised_launch as supervisor
+    plan(dict(JOB, label="runs-a", kind="author", runs=["/codify", "python3 x.py"]))
+    plan(dict(JOB, label="runs-b", kind="author", writes=[os.path.join(TMP, "w", "**")]))
+    plan(dict(JOB, label="runs-c", kind="author"))
+    if sf.LAUNCH_RUNS.get("runs-a") != ["/codify", "python3 x.py"] or sf.LAUNCH_RUNS.get("runs-b") != [] \
+            or "runs-c" in sf.LAUNCH_RUNS:
+        return False
+    seen = {}
+
+    def admitted(label, child, env, argv=None):
+        with patch.object(supervisor.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
+            return supervisor.launch(label, child, env, argv)
+
+    def spawn(argv, **kwargs):
+        seen[os.path.basename(argv[-1])] = kwargs["env"].get("SC_JOB_RUNS")
+        return 0
+
+    directory = tempfile.mkdtemp(prefix="runs_", dir=TMP)
+    stale = dict(os.environ, SC_JOB_RUNS='["/codify"]')
+    with patch.object(sf, "supervised_launch", admitted), patch.object(sf.subprocess, "call", side_effect=spawn), \
+            patch.dict(os.environ, stale):
+        for label in ("runs-a", "runs-b", "runs-c"):
+            sf.run_jobs([(label, [sys.executable, label], os.path.join(directory, label + ".out.json"))], 1, directory)
+    return seen == {"runs-a": '["/codify", "python3 x.py"]', "runs-b": "[]", "runs-c": None}
+
+
 def a_retired_kind_names_its_replacement():
     """A jobs-file `kind: lens` is refused, and the refusal names the kind that replaced it (`scout`)."""
     try:
@@ -247,6 +278,8 @@ CASES = [
     # ---- the argv is the deliverable ---------------------------------------
     ("a job's declared outFile and writes reach the launcher's write-guard env",
      a_jobs_declared_return_path_reaches_the_launcher_guard),
+    ("a job's declared runs reach the launcher's env, and a job declaring none carries none",
+     a_jobs_declared_runs_reach_the_launcher_env),
     ("a read-only kind cannot declare an outFile: it is a write",
      a_read_only_kind_cannot_declare_an_outFile),
     ("a retired job kind is refused and names its replacement",

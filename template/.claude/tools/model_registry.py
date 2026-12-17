@@ -1692,6 +1692,8 @@ _LADDER_HEADING = "## Role guidance"
 _LADDER_DEFINITIONS_HEADING = "## Role definitions"
 _LADDER_AXES_HEADING = "## Axis definitions"
 _LADDER_COMPACTION_HEADING = "## Compaction"
+# The line in `## Role definitions` that opens the Terms table; the term glossary the slice drops starts here.
+LADDER_TERMS_MARKER = "Terms the cells use"
 LADDER_EVIDENCE_COLUMN = "evidence"
 _LADDER_COLUMNS = ("model", "strengths", LADDER_EVIDENCE_COLUMN)
 EVIDENCE_TAGS = ("pub", "bench", "use")
@@ -1931,6 +1933,8 @@ def ladder_slice(tiers, path=None, data=None, only=None, doctrine=True):
             section = raw.strip()
         if section is None or (not out and section != _LADDER_DEFINITIONS_HEADING):
             continue
+        if section == _LADDER_DEFINITIONS_HEADING and raw.startswith(LADDER_TERMS_MARKER):
+            in_terms = True             # before the lean cut below skips this line, or the table's rows would print
         if section in (_LADDER_AXES_HEADING, _LADDER_COMPACTION_HEADING):
             continue
         if not doctrine and out and raw.strip() and not raw.startswith(("## ", "|", "`validation` is not a tier")):
@@ -1943,8 +1947,6 @@ def ladder_slice(tiers, path=None, data=None, only=None, doctrine=True):
             elif raw.startswith("`validation` is not a tier"):
                 if "fanout" not in tiers:
                     continue
-            elif raw.startswith("Terms the cells use"):
-                in_terms = True
             if in_terms:
                 continue
         if section == _LADDER_HEADING and raw.startswith("| "):

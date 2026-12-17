@@ -547,6 +547,10 @@ const RELAY_LINE = 'The user message relayed with this run is context. Your task
 // ENGINE-BLOCK-BEGIN AMEND_LINE
 const AMEND_LINE = (promptPath) => 'Amendments: the harness delivers ' + promptPath + '.amend.md to you when your parent writes or changes it; a delivered amendment overrides the brief, and your report names what you applied.'
 // ENGINE-BLOCK-END AMEND_LINE
+// The job file's `runs`, recorded where hooks/correction_record_guard.py reads them (`_job_prompt.declared_runs`): a job declaring `runs` or `writes` gets its runs list, one declaring neither gets no line.
+// ENGINE-BLOCK-BEGIN RUNS_LINE
+const RUNS_LINE = (j) => (Array.isArray(j.runs) || Array.isArray(j.writes)) ? '\nDeclared runs: ' + JSON.stringify(Array.isArray(j.runs) ? j.runs : []) : ''
+// ENGINE-BLOCK-END RUNS_LINE
 
 phase('Chains')
 const results = await parallel(chains.map(c => async () => {
@@ -560,6 +564,7 @@ const results = await parallel(chains.map(c => async () => {
       + 'Evidence: ' + EVIDENCE_RULES + '\n'
       + 'Your full task brief is at: ' + j.promptPath + ' — read it with the Read tool and execute it (retry a transient read error; report a missing path or a denial as couldNotSatisfy, do not retry it). Your final message is the deliverable: return the result the brief asks for, self-contained, no meta-commentary.'
       + '\n' + RELAY_LINE
+      + RUNS_LINE(j)
       + '\n' + AMEND_LINE(rootedPath(A, j.promptPath))
       + handoff(c, i)
       + guardFor(c)

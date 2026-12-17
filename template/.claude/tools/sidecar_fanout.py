@@ -772,6 +772,10 @@ CACHE_TTL = {}  # label -> the job's written `cacheTtl`, which the launcher read
 # label -> the paths the job's entry declares it writes (`outFile` plus `writes`), which the launcher reads as
 # SC_JOB_WRITES and the child's workdir guard admits.
 LAUNCH_WRITES = {}
+# label -> the `runs` the job's entry declares ([] when it declares `writes` alone), which the launcher reads as
+# SC_JOB_RUNS and exports to the child as CLAUDE_CODE_SIDECAR_RUNS, where `correction_record_guard` reads them. A job
+# declaring neither key has no row, so its child's runs read as unrecorded.
+LAUNCH_RUNS = {}
 
 
 def declared_writes(job):
@@ -1998,6 +2002,9 @@ def plan_job(job, data, out_dir, authorize, stage=None, prefer=None):
     writes = declared_writes(job)
     if writes:
         LAUNCH_WRITES[label] = writes
+    runs = _dispatch_checks_module().declared_runs(job)
+    if runs is not None:
+        LAUNCH_RUNS[label] = runs
     if job.get("contextFiles"):
         job["contextFiles"] = [os.path.abspath(str(c)) for c in job["contextFiles"]]
     for key in ("schemaFile", "workdir"):
@@ -2847,6 +2854,11 @@ def run_jobs(planned, max_parallel, out_dir, fallbacks=None, lanes=None, after_s
             child_env["SC_JOB_WRITES"] = json.dumps(LAUNCH_WRITES[label])
         else:
             child_env.pop("SC_JOB_WRITES", None)
+        # The job's declared `runs` ride the same way, and a job declaring none inherits no earlier job's.
+        if label in LAUNCH_RUNS:
+            child_env["SC_JOB_RUNS"] = json.dumps(LAUNCH_RUNS[label])
+        else:
+            child_env.pop("SC_JOB_RUNS", None)
         since = job_began.setdefault(label, time.time())
         if True:
             print(f"[dispatch] {label}: {' '.join(argv[:6])} ...", flush=True)
@@ -4969,6 +4981,7 @@ def _main(argv):
         EFFORT_FACTS.clear()
         CACHE_TTL.clear()
         LAUNCH_WRITES.clear()
+        LAUNCH_RUNS.clear()
         SLOTS.clear()
         REOPENS.clear()
         _LIVE.clear()

@@ -156,6 +156,7 @@ if str(_HOOKS_DIR) not in sys.path:
 from _git_run import run as git_run  # noqa: E402
 from _hook_state import SKILL_REATTACH_CHARS, reattach_over_cap, stat_present  # noqa: E402,F401
 from _hook_parts import CONTEXT_SEP  # noqa: E402
+import _msys  # noqa: E402
 from amend_delivery import HOOK_TEXT_CAP  # noqa: E402
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -830,6 +831,7 @@ def _isolated_hook_env(base_env: dict, iso_root: Path) -> dict:
     fake_home.mkdir(parents=True, exist_ok=True)
     fake_tmp = iso_root / "tmp"
     fake_tmp.mkdir(parents=True, exist_ok=True)
+    _msys.hold_user_region()
     env = dict(base_env)
     env.update({
         "CLAUDE_PROJECT_DIR": str(fake_project),
@@ -1068,6 +1070,7 @@ def _session_start_env(overrides: dict, iso_root: Path) -> dict:
     tmp = iso_root / "tmp"
     for d in (project / ".claude", state, tmp):
         d.mkdir(parents=True, exist_ok=True)
+    _msys.hold_user_region()
     env = {k: v for k, v in os.environ.items() if not k.startswith(_CASE_ENV_PREFIXES)}
     env.update({"CLAUDE_PROJECT_DIR": str(project), "HARNESS_HOOK_STATE_DIR": str(state),
                 "CC_CACHESTAT_DIR": str(state), "TEMP": str(tmp), "TMP": str(tmp), "TMPDIR": str(tmp),

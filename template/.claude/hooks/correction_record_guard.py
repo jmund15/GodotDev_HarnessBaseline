@@ -8,12 +8,13 @@ never ran (ten hand rows after four text fixes to `CLAUDE.interactive.md` §Corr
 this context since the last compaction (`OWNERS`: `/codify` and `/autolearn` write their pass's row), the fact
 `_hook_state.skill_in_context` records for any skill or command the dispatch gate also reads
 (`instruction_quality` §3: a deny requiring a recorded load, behind the surface that names the pass). A delegate
-holds no Skill tool, so its row is admitted on the pass its dispatch names instead: the parent's brief, read from
-the job's own first prompt record or the brief its launcher exported (`_job_prompt.first_prompt`). Both facts are
-the dispatch's, never a field the job writes. A correction whose cause is the work writes no row. A record to a
-scratch ledger (`--file`) is not the ledger Step 0 reads, and a usage read (`--help`, `-h`) writes no row: those
-segments pass, and every other segment that runs `record` is judged on its own.
-Residual: a delegate whose dispatch names no pass returns the row to its dispatcher.
+holds no Skill tool, so its row is admitted on the `runs` its job file declared, as its launcher recorded them
+(`_job_prompt.declared_runs`: the sidecar launchers' `CLAUDE_CODE_SIDECAR_RUNS`, a Workflow engine's `Declared runs:`
+prompt line): one entry is `/codify` or `/autolearn`. The brief's words never admit a row, and a delegate whose runs
+were not recorded is denied with the step that records them. A correction whose cause is the work writes no row. A
+record to a scratch ledger (`--file`) is not the ledger Step 0 reads, and a usage read (`--help`, `-h`) writes no row:
+those segments pass, and every other segment that runs `record` is judged on its own.
+Residual: a delegate whose job file declares no pass returns the row to its dispatcher.
 Channel: hookSpecificOutput.permissionDecision. Proof: tests/test_correction_record_guard.py.
 """
 import json
@@ -24,26 +25,31 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _command_text import executable_spans, runs_script  # noqa: E402
 from _hook_state import skill_in_context  # noqa: E402
-from _job_prompt import first_prompt  # noqa: E402
+from _job_prompt import declared_runs  # noqa: E402
 from _prompt_provenance import in_delegate  # noqa: E402
 
 OWNERS = ("codify", "autolearn")
-# The pass named as a command in the dispatch: a path to the command's file (`.claude/commands/codify.md`) is a
-# mention, not a dispatch to run it.
-PASS_IN_DISPATCH = re.compile(r"(?<![\w/])/(?:%s)\b" % "|".join(OWNERS))
+# A `runs` entry that is the pass as a slash command, with or without arguments: a shell command or a path that
+# mentions it (`.claude/commands/codify.md`) is not a run of it (`tool_profiles.operations_refusal` reads the same form).
+PASS_RUN = re.compile(r"^/(?:%s)(?:\s|$)" % "|".join(OWNERS))
 REASON = ('BLOCKED ledger row (CLAUDE.interactive.md §Corrections and surfaced work): a row is written by the pass '
           'that decided it, and no pass is in this context. Invoke Skill(skill="codify") on the correction: its '
           'Step 0 searches for a repeat and its Step 6 records the row. A correction whose cause is the work '
           'writes no row.')
 DELEGATE_REASON = ('BLOCKED ledger row (CLAUDE.interactive.md §Corrections and surfaced work): a row is written by '
-                   'the pass that decided it, and this job was dispatched to no /codify or /autolearn pass. A '
-                   'delegate holds no Skill tool: return the row to your dispatcher, whose pass writes it. A '
-                   'correction whose cause is the work writes no row.')
+                   'the pass that decided it, and this job declares no /codify or /autolearn run. A delegate holds '
+                   'no Skill tool: return the row to your dispatcher, whose pass writes it. A correction whose '
+                   'cause is the work writes no row.')
+UNRECORDED_REASON = ('BLOCKED ledger row (CLAUDE.interactive.md §Corrections and surfaced work): a row is written by '
+                     'the pass that decided it, and this job\'s declared `runs` were not recorded by its launcher, '
+                     'so no pass can be read. Declare the run in the job file (`runs: ["/codify"]`, '
+                     'reference/sidecar_dispatch.md §Job kind) and relaunch, or return the row to your dispatcher. '
+                     'A correction whose cause is the work writes no row.')
 
 
-def pass_in_dispatch(payload):
-    """True when this job is a delegate whose dispatch text names a ledger-owning pass."""
-    return bool(in_delegate(payload, os.environ) and PASS_IN_DISPATCH.search(first_prompt(payload) or ""))
+def pass_declared(runs):
+    """True when a declared `runs` list holds a ledger-owning pass as a slash command."""
+    return any(PASS_RUN.match(entry) for entry in runs or [])
 
 
 def writes_ledger(segment):
@@ -68,9 +74,15 @@ def main():
         root = str(found) if found is not None else None
         if any(skill_in_context(session, name, agent_id=agent, transcript_path=payload.get("transcript_path"),
                                 root=root)
-               for name in OWNERS) or pass_in_dispatch(payload):
+               for name in OWNERS):
             return 0
-        reason = DELEGATE_REASON if in_delegate(payload, os.environ) else REASON
+        if not in_delegate(payload, os.environ):
+            reason = REASON
+        else:
+            runs = declared_runs(payload, os.environ)
+            if pass_declared(runs):
+                return 0
+            reason = UNRECORDED_REASON if runs is None else DELEGATE_REASON
     except Exception:
         return 0  # a process guard that cannot judge lets the call through
     sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",

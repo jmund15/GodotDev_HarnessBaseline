@@ -44,7 +44,8 @@ stdin = sys.stdin.buffer.read().decode("utf-8", "replace")
 with log.open("a", encoding="utf-8") as fh:
     settings = json.loads(pathlib.Path(args[args.index("--settings") + 1]).read_text()) if "--settings" in args else None
     fh.write(json.dumps({"argv": args, "stdin": stdin, "cwd": os.getcwd(), "settings": settings,
-                         "kind": os.environ.get("CLAUDE_CODE_SIDECAR_KIND")}) + "\n")
+                         "kind": os.environ.get("CLAUDE_CODE_SIDECAR_KIND"),
+                         "runs": os.environ.get("CLAUDE_CODE_SIDECAR_RUNS")}) + "\n")
 model = args[args.index("--model") + 1]
 for line in pathlib.Path(os.environ["TEST_AGY_STREAM"]).read_text(encoding="utf-8").splitlines():
     if not line.strip():
@@ -272,6 +273,18 @@ class AntigravitySeat(unittest.TestCase):
         run = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]
         self.assertNotIn("[delegate rails", run["stdin"])
         self.assertEqual(run["kind"], "judge")
+
+    def test_a_jobs_declared_runs_reach_the_seat_for_the_guard_that_reads_them(self):
+        env = dict(self.env, SC_JOB_RUNS='["/codify"]', CLAUDE_CODE_SIDECAR_RUNS='["/autolearn"]')
+        got, _record = self.run_job(kind="author", env=env)
+        self.assertEqual(got.returncode, 0, got.stderr[-800:])
+        run = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]
+        self.assertEqual(run["runs"], '["/codify"]')
+        env.pop("SC_JOB_RUNS")  # a job declaring none inherits the parent's declaration as none
+        got, _record = self.run_job(kind="author", env=env)
+        self.assertEqual(got.returncode, 0, got.stderr[-800:])
+        run = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]
+        self.assertEqual(run["runs"], "")
 
     def test_a_full_disclosure_kind_carries_its_guards_on_stdin(self):
         # A root that is not this project gets no `.agents` workspace, so no project hook fires inside agy.

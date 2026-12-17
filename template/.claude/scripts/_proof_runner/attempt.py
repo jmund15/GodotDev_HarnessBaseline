@@ -578,6 +578,9 @@ def _run_shard(path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lan
     """One child's run of `path`: `(status, detail, timed_out, reads)`. `index` is this child's
     shard, or None for a whole run; `count` is the proof's shard count. `reads` is the read recorder's answer, or
     None."""
+    # The child's TEMP is a folder this run deletes: an MSYS process of its own would fix every concurrent Git Bash's
+    # `/tmp` to it, so a holder started under the caller's TEMP comes first (`_msys.hold_user_region`).
+    _msys.hold_user_region()
     temp_root = tempfile.mkdtemp(prefix="harness_proof_")
     env = proof_env(temp_root, timeout, root, reuse_cases, pytest_lane=pytest_lane)
     env.pop("HARNESS_PROOF_SHARD", None)
