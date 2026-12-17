@@ -272,7 +272,17 @@ def literal_launcher_body(tokens, index):
     return None
 
 
-_LAUNCHER_NAME = re.compile(r"(?:sidecar_fanout\.py|_sidecar\.sh|lens_briefs\.py)$", re.IGNORECASE)
+_LAUNCHER_STEM = r"(?:sidecar_fanout\.py|_sidecar\.sh|lens_briefs\.py)"
+_LAUNCHER_NAME = re.compile(_LAUNCHER_STEM + "$", re.IGNORECASE)
+_LAUNCHER_TEXT = re.compile(_LAUNCHER_STEM, re.IGNORECASE)
+
+
+def may_run_launcher(command):
+    """False when no executed word of `command` can be a launcher. The walk reads a launcher word literally, so one
+    that ends in a launcher name leaves those characters in the command once its quotes, backslashes and
+    whitespace are removed, however it was quoted. A command that fails this holds no launch, so a caller skips
+    the shell walk, the cost of every Bash call a transcript scan reads."""
+    return bool(_LAUNCHER_TEXT.search(re.sub(r"[\s\"'\\]+", "", command)))
 
 
 def names_launcher(segment):

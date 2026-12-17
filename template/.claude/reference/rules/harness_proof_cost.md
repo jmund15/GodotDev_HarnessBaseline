@@ -10,7 +10,7 @@ reach:
 
 A close ends with a `close growth:` line naming each proof that stays above its own earlier recorded time range, load divided out (one slow run is load or chance, and names nothing), and a `close reuse:` line counting its reruns by cause. A grown proof the changed work owns is that work's defect: bring it back into its range before the line of work closes. Every other open entry (`python3 .claude/tools/gate_growth.py` lists them) is surfaced work under the worklog's do-now gate. That line sees lasting drift after the land and never what one change added: a new proof has no range, and a changed one is named only after two later passes top a range deep enough that chance cannot name it. A change's own cost is measured at the change (`reference/mechanism_litmus.md` L3).
 
-**A slow suite is fixed at its cause, never trimmed to a number.** Read the per-test timings and name the cause they show, because a number can be met while the cause stays and by cutting a case that earns its run. The usual causes are:
+**A slow suite is fixed in its tests.** Its run time measures how many tests it runs and what each costs, so read the per-test timings and name the cause they show. An owner's time bound on a suite is recorded with that reason, never as a bare number, because a number can be met by tuning the runner while the cause stays, or by cutting a case that earns its run. The usual causes are:
 
 - **Too many tests.** Cut a case whose subject is gone or that `reference/mechanism_litmus.md` does not admit,
   because every run pays for it and no decision depends on it.

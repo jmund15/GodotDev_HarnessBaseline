@@ -4,13 +4,11 @@ disable-model-invocation: true
 
 # `/worklog` — SWEEP
 
-Read this file during `/session_end` Phase 6. Each pass runs the named operation's own recipe: `worklog_add.md`, `worklog_complete.md`, `worklog_promote_unblock.md`.
+Read this file during `/session_end` Phase 6. Each pass runs the named operation's own recipe: `worklog_complete.md`, `worklog_promote_unblock.md`.
 
 ## Operation: SWEEP
 
-Three passes over the recent session, each confirmation-driven — never auto-apply.
-
-**Add-sweep:** scan the transcript for missed trigger phrases (`worklog_reference` — both regular-deferral and Future-Scope catalogs). Propose `Add to Worklog: <title> — <domain> · <class> · scope <n>?` (or `Add to Worklog Future Scope: ...` on a strong-trigger phrase), citing the turn it appeared in. On `y` (or `y, <override>`), run ADD.
+Two passes, each confirmation-driven — never auto-apply. No pass adds an item: an item is made only when the work is deferred, for a `worklog_reference` §Do-now gate reason.
 
 **Completion-sweep:** read Active and Ledger, then inspect commits back to each item's named Source or last decision when deciding whether it shipped or became stale; record the checked interval. Compare with `git status --short` and the session's tool calls. For each plausibly resolved item propose `Mark complete: <title> (<commit-ref>)?`. On `y`, run COMPLETE.
 

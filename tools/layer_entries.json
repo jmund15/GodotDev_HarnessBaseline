@@ -653,6 +653,7 @@
     ".claude/tests/floor/test_floor_delete_consent.py": "pure",
     ".claude/tests/floor/test_floor_delete_steps.py": "pure",
     ".claude/tests/floor/test_floor_entry.py": "pure",
+    ".claude/tests/floor/test_floor_git_alias.py": "pure",
     ".claude/tests/floor/test_floor_git_discard.py": "pure",
     ".claude/tests/floor/test_floor_git_owner.py": "pure",
     ".claude/tests/floor/test_floor_index_fold.py": "pure",

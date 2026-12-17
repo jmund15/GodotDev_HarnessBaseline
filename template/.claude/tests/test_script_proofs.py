@@ -431,12 +431,12 @@ def test_a_run_without_workers_never_reads_a_parent_runs_pace(tmp_path):
     pace = Path(deadline.pace_path(uid))
     pace.write_text("5.0\n5.0\n5.0\n", encoding="utf-8")
     try:
-        slow = "import time\n\nif __name__ == '__main__':\n    time.sleep(30)\n"
+        # The parent's pace (5.0) would stretch the 2 s bound to 10 s, and the proof ends itself at 6 s: it passes under
+        # the stretched bound, so a red is the 2 s bound having applied.
+        slow = "import time\n\nif __name__ == '__main__':\n    time.sleep(6)\n"
         tests = plant(tmp_path, {"test_slow.py": slow}, {"proof_timeouts": {"test_slow.py": 2}})
         code, out = run_pytest(tests, "-p", "no:xdist", env={"PYTEST_XDIST_TESTRUNUID": uid})
-        expiry = re.search(r"TIMEOUT after (\d+)s", out)
-        # The parent's pace (5.0) would stretch the 2 s bound to 10 s; the printed seconds include ending the child.
-        assert code == 1 and expiry and int(expiry.group(1)) < 10, out
+        assert code == 1 and re.search(r"TIMEOUT after \d+s", out), out
     finally:
         pace.unlink(missing_ok=True)
 

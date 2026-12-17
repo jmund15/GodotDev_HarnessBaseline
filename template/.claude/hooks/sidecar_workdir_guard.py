@@ -32,6 +32,7 @@ import sys
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _git_commit import alias_expansion, config_env
 from _git_options import leading
 from _shell_walk import resolve_cd
 from _shell_writes import deleted_targets, segment_states, written_targets
@@ -61,14 +62,20 @@ def inside(path, root):
     return bool(root) and path[:len(root)] == root
 
 
-def _git_target(words):
+def _git_target(words, base=""):
     """The repository (the last `-C` value) of a git write over `words`, else None: the subcommand is read past every
-    global option by `_git_options.leading`, the one reader of where a git call's subcommand starts."""
+    global option by `_git_options.leading`, the one reader of where a git call's subcommand starts, and as git runs
+    it (`_git_commit.alias_expansion`, over the repository `-C` names and the call's own `-c` settings)."""
     if not words or posixpath.basename(words[0]) != "git":
         return None
     found, at = leading(words[1:])
     where = next((g.value for g in reversed(found) if g.name == "-C" and g.value is not None), None)
-    return where if where is not None and 1 + at < len(words) and words[1 + at] in GIT_WRITES else None
+    if where is None or 1 + at >= len(words):
+        return None
+    sub = words[1 + at]
+    if sub not in GIT_WRITES and not _UNRESOLVED.search(where):
+        sub = alias_expansion(sub, resolve_cd(base, where), config_env(found))[0]
+    return where if sub in GIT_WRITES else None
 
 
 def declared_paths(entries, bases):
@@ -131,7 +138,7 @@ def bash_violation(command, cwd, work, main_root, spill, declared=(), brief=()):
             return hit
     for base, _segment, words in segment_states(command, cwd):
         targets = []
-        where = _git_target(words)
+        where = _git_target(words, base)
         if where:
             targets.append(where)
         for target in targets:

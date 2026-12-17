@@ -73,7 +73,7 @@ description: Planted tables for the proof.
 | Delta | `delta` |
 | Other | `other` |
 
-## Full Trigger Catalog (auto-detect signals)
+## Deciding and routing a deferral
 
 None in the plant.
 """
@@ -874,8 +874,8 @@ run_add(p, "Tighten the alpha seam", "--class", "chore", "--scope", "1", "--doma
         "--context", "active context", "--date", TODAY, session=SID_A)
 r = run_add(p, "Rename the beta probe", "--class", "chore", "--scope", "1", "--domain", "Alpha",
             "--context", "other context", "--date", TODAY, session=SID_A)
-check("session count: the add prints the session's open additions and the gate it answers to",
-      "this session's open worklog additions: 2" in r.stdout and "Do-now gate" in r.stdout, r.stdout[-400:])
+check("session count: the add prints the session's open additions",
+      "this session's open worklog additions: 2" in r.stdout, r.stdout[-400:])
 r = run_add(p, "Measure gamma latency", "--class", "chore", "--scope", "1", "--domain", "Alpha",
             "--context", "untagged context", "--date", TODAY)
 check("session count: an add with no runtime session prints no count", "open worklog additions" not in r.stdout)
@@ -997,10 +997,10 @@ skill_classes = [row.split("|")[1].strip().strip("`")
                  for row in table_slice(skill_md, "## Classification", "## Scope")
                  if row.split("|")[1].strip().startswith("`")]
 skill_domains = [row.split("|")[1].strip()
-                 for row in table_slice(skill_md, "## Canonical domain list", "## Full Trigger Catalog")
+                 for row in table_slice(skill_md, "## Canonical domain list", "\n## ")
                  if is_domain_row(row)]
 skill_shorts = [row.split("|")[2].strip().strip("`")
-                for row in table_slice(skill_md, "## Canonical domain list", "## Full Trigger Catalog")
+                for row in table_slice(skill_md, "## Canonical domain list", "\n## ")
                 if is_domain_row(row)]
 real_classes, real_domains = tool.read_canonical(REPO / ".claude" / "skills" / "worklog_reference" / "SKILL.md")
 check("canonical classes: the tool list matches the skill",
