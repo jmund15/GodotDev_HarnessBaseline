@@ -63,13 +63,13 @@ PID_DENIED = [
     ("an inline bash program is code", "bash -c 'kill 21764'", "BLOCKED"),
     ("a real kill beside kill -0", "kill -0 21764 || kill 21764", "BLOCKED"),
     ("bypass names another pid", "HARNESS_ALLOW_KILL=9001 taskkill /PID 21764 /T /F", "BLOCKED"),
-] + [("N-F5: the bypass named only as data: " + label, c, "BLOCKED") for label, c in (
+] + [("the bypass named only as data: " + label, c, "BLOCKED") for label, c in (
     ("a heredoc body", "cat <<EOF\nHARNESS_ALLOW_KILL=21764\nEOF\ntaskkill /PID 21764 /F"),
     ("a quoted argument", 'echo "HARNESS_ALLOW_KILL=21764"; taskkill /PID 21764 /F'),
     ("a comment", "taskkill /PID 21764 /F # HARNESS_ALLOW_KILL=21764"),
     ("an argument of another command", "env | grep HARNESS_ALLOW_KILL=21764; taskkill /PID 21764 /F"),
     ("a python program", "python3 -c 'HARNESS_ALLOW_KILL=21764' && taskkill /PID 21764 /F"),
-)] + [("N-F5: no prefix of a command, as in v1: " + label, c, "BLOCKED") for label, c in (
+)] + [("no prefix of a command: " + label, c, "BLOCKED") for label, c in (
     ("an export", "export HARNESS_ALLOW_KILL=21764; taskkill /PID 21764 /F"),
     ("a bare assignment", "HARNESS_ALLOW_KILL=21764; taskkill /PID 21764 /F"),
     ("a quoted value", 'HARNESS_ALLOW_KILL="21764" taskkill /PID 21764 /F'),
@@ -78,7 +78,7 @@ PID_DENIED = [
     "bash -lc 'sleep 1; kill 21764'")] + [("a quoted kill a code reader runs: " + c, c, "BLOCKED") for c in (
     'eval "kill 21764"', "eval 'sleep 1; kill 21764'", 'watch -n 5 "kill 21764"', 'su -c "kill 21764"',
     'su root -c "kill 21764"', 'flock /tmp/x.lock -c "kill 21764"', "script -q -c 'kill 21764' /dev/null")] + [
-    ("FL1: a kill in a spelling kill or taskkill accepts: " + c, c, "21764") for c in (
+    ("a kill in a spelling kill or taskkill accepts: " + c, c, "21764") for c in (
         "kill -s KILL 21764", "kill -- 21764", "kill -9 -- 21764", "kill 9001 21764", "kill -9 9001 21764",
         "/bin/kill 21764", "\\kill 21764", '"kill" 21764', "taskkill /Pid 21764", "taskkill -pid 21764")]
 PID_ALLOWED = [
@@ -201,11 +201,11 @@ NAME_KILLS_DENIED = {
     "HARNESS_ALLOW_KILL does not cover a name kill": "HARNESS_ALLOW_KILL=100 pkill claude",
     "pkill with an invalid regex fails closed": "pkill -f '('",
     "pkill with no pattern fails closed": "pkill -9",
-    "FL1: taskkill -im": "taskkill -im claude.exe",
-    "FL1: taskkill -IM after /F": "taskkill /F -IM claude.exe",
-    "FL1: killall --regexp": "killall --regexp claud",
-    "FL1: killall --regex (a unique prefix)": "killall --regex claud",
-    "FL1: a pkill behind timeout": "timeout 5 pkill claude",
+    "taskkill -im": "taskkill -im claude.exe",
+    "taskkill -IM after /F": "taskkill /F -IM claude.exe",
+    "killall --regexp": "killall --regexp claud",
+    "killall --regex (a unique prefix)": "killall --regex claud",
+    "a pkill behind timeout": "timeout 5 pkill claude",
     "a sidecar launcher by its bash image": "taskkill /IM bash.exe /F",
     "a sidecar launcher by pattern": "pkill -f deepseek_sidecar.sh",
     "a sidecar fan-out by pattern": "pkill -f sidecar_fanout",
@@ -257,15 +257,15 @@ def test_name_kill_deny_names_the_protected_match_and_the_reaper(named):
     assert "PID 100" in got and "reap.py" in got and "PID 103" not in got
 
 
-# --- a kill an inline Python program launches (rpx R4, O3) --------------------------------------------------------
+# --- a kill an inline Python program launches --------------------------------------------------------
 CIM_KILL = "Get-CimInstance Win32_Process | Invoke-CimMethod -MethodName Terminate"
 LAUNCHED_DENIED = {
-    "R4: subprocess runs a CIM terminate": "python3 -c \"import subprocess; subprocess.run(['powershell','-Command',"
+    "subprocess runs a CIM terminate": "python3 -c \"import subprocess; subprocess.run(['powershell','-Command',"
                                            "'%s'])\"" % CIM_KILL,
     "a CIM terminate bound to a name first": "python3 -c \"import subprocess; ps = '%s'; "
                                              "subprocess.run(['pwsh', '-Command', ps])\"" % CIM_KILL,
-    "O3: os.system taskkill": "python3 -c \"import os; os.system('taskkill /F /IM claude.exe')\"",
-    "O3: subprocess pkill argv": "python3 -c \"import subprocess; subprocess.run(['pkill', 'claude'])\"",
+    "os.system taskkill": "python3 -c \"import os; os.system('taskkill /F /IM claude.exe')\"",
+    "subprocess pkill argv": "python3 -c \"import subprocess; subprocess.run(['pkill', 'claude'])\"",
     "a shell string under an alias": "py -c \"import subprocess as sp; sp.check_output('pkill -f regression_gate_poll', "
                                      "shell=True)\"",
     "an imported function, clustered -c": "python3 -Ic \"from os import system as s; s('killall claude')\"",
@@ -571,6 +571,7 @@ def test_taskstop_ended_tasks_pass(tmp_path):
 # the new file's `derived-from` row names the old one (`_session_lineage`). A launch in an ancestor counts when the
 # row is stamped before the child began. Folder shape: `<id>.jsonl` beside each other.
 LINEAGE_FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "session_lineage"
+ORIGIN, MIDDLE, NEWEST = ("00000000-0000-4000-8000-0000000000%d" % n for n in (41, 42, 43))
 
 
 def _day(n):
@@ -674,15 +675,15 @@ def _lineage_copy(tmp_path, *, notices=True, only=None):
     """The committed b8ge4s8dr fixture (`fixtures/build_lineage_fixture.py`), copied into `tmp_path`; `notices` False
     drops the ended notice from the newest file; `only` keeps the named session files."""
     for source in LINEAGE_FIXTURE.glob("*.jsonl"):
-        if only is None or source.name[:8] in only:
+        if only is None or source.stem in only:
             lines = source.read_text(encoding="utf-8").splitlines(keepends=True)
             (tmp_path / source.name).write_text(
                 "".join(l for l in lines if notices or '"queue-operation"' not in l), encoding="utf-8", newline="")
-    return tmp_path / "b9a508a5-bcd1-46de-a460-e64e9c86d48e.jsonl"
+    return tmp_path / (NEWEST + ".jsonl")
 
 
 def test_taskstop_of_b8ge4s8dr_from_the_recorded_chain(tmp_path):
-    """The incident: b8ge4s8dr was launched in 42d095c1, two files before the session that stopped it."""
+    """The incident: b8ge4s8dr was launched in the middle file, two files before the session that stopped it."""
     new = _lineage_copy(tmp_path)
     assert taskstop("b8ge4s8dr", new).kind == "allow"
     assert taskstop("bja4ocpj5", new).denied
@@ -694,7 +695,7 @@ def test_taskstop_of_b8ge4s8dr_before_its_ended_notice_follows_the_lineage(tmp_p
 
 
 def test_taskstop_of_b8ge4s8dr_denies_when_the_launch_file_is_not_beside_the_newest(tmp_path):
-    new = _lineage_copy(tmp_path, notices=False, only=("b9a508a5", "76ed7baa"))
+    new = _lineage_copy(tmp_path, notices=False, only=(NEWEST, ORIGIN))
     got = taskstop("b8ge4s8dr", new)
     assert got.denied and "no launch of task" in got.reason
 
@@ -718,7 +719,7 @@ def test_the_owner_word_machinery_is_gone():
     assert not [name for name in gone if hasattr(kg, name)]
 
 
-# --- project values add to the shared rows (D19, T7) -------------------------------------------------------------
+# --- project values add to the shared rows -------------------------------------------------------------
 def test_a_gate_run_stays_protected_without_a_project_row(named, project_values):
     """v1's shared rows (`kill_guard.PROTECTED`) name the gate, test, proxy and grid runs; a project row only adds."""
     assert "BLOCKED kill" in reason("pkill -f regression_gate_poll")
@@ -783,7 +784,7 @@ def test_a_plain_python_that_only_mentions_sidecar_launch_is_not_a_launcher_chil
     assert "BLOCKED" not in (reason("taskkill /PID 9006 /F") or "")
 
 
-# --- N-F14: a PowerShell here-string is data, unless a shell or Invoke-Expression reads it ---------------------------
+# --- a PowerShell here-string is data, unless a shell or Invoke-Expression reads it ---------------------------
 HERE_DATA = "@'\nprint(\"don't fail\")\ntaskkill /PID 21764 /F\n'@ | python3 -"
 HERE_STRINGS = [
     ("a here-string program that launches a kill", "PowerShell",

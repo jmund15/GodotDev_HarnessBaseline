@@ -7,12 +7,15 @@ e.g. `baseline-worktrees`), and returns the original-spelling
 tail below that checkout's `.claude/`. It returns ``None`` for project paths
 inside a worktree. A `.claude` folder nested in the checkout's `scratch/` or `logs/` (a test fixture's
 fake home) is a record there, so its tail stays below the outer root.
+
+`path_glob` is the one regex of a repo-relative POSIX glob that memory-domain rows and reference reach keys share.
 """
 
 from __future__ import annotations
 
 import os
 import re
+from functools import lru_cache
 
 
 _WORKTREE_RE = re.compile(
@@ -118,3 +121,26 @@ def is_prose_harness_scope(paths) -> bool:
 def is_cloud() -> bool:
     """True in a Claude Code cloud session (CLAUDE_CODE_REMOTE set to 1, true or yes)."""
     return os.environ.get("CLAUDE_CODE_REMOTE", "").lower() in ("1", "true", "yes")
+
+
+@lru_cache(maxsize=64)
+def path_glob(pattern):
+    """The regex of a repo-relative POSIX glob: `**` crosses directories, `*` and `?` stay inside one."""
+    out, i = [], 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile("".join(out) + r"\Z")

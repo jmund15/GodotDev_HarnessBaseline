@@ -20,7 +20,7 @@ Run the stages and halts in [`drive_spine.md`](../skills/_brainstorm_shared/driv
 
 Which entry command fits a piece of work (this one, `/architecture_brainstorm`, `/part_drive`) follows [`execution_depth.md`](../skills/_brainstorm_shared/execution_depth.md) §Entry routing; this command's own input is the `<topic-or-part>` above.
 
-**Preflight (before any exploration):** load the doctrine per [`design_contract.md`](../skills/_brainstorm_shared/design_contract.md) clause 1, so it is citable. Read `Claude/Meta/Development-Focus.md` and report topic misalignment per [`plan_file_format.md`](../skills/_brainstorm_shared/plan_file_format.md)'s focus-note rule.
+**Preflight (before any exploration):** load the doctrine per [`design_contract.md`](../skills/_brainstorm_shared/design_contract.md) clause 1, so it is citable. Read the focus doc that [`plan_file_format.md`](../skills/_brainstorm_shared/plan_file_format.md)'s focus-deviation rule names, and report topic misalignment per its focus-note rule.
 
 **Entry preconditions (halt, don't improvise):**
 
@@ -53,7 +53,7 @@ N batched taste-forks are a SUCCESS state, not a halt ([`appetite_invariant.md`]
 
 ## Size at entry
 
-This command runs only for size = parts (`execution_depth.md` §Entry routing). State the sizing (`drive_spine.md` §Sizing) as the first output, before the `/explore` floor, which stays because the owner ruled that drive depth never narrows `/explore`'s coverage (2026-09-28, vault `Drive-Workflow-Redesign.md:297`); once the dossier returns, read size against the Size litmus before any design work, and state it in the design-lock report. A size below parts stops here and hands the dossier to `/feature_drive`, which reuses it.
+This command runs only for size = parts (`execution_depth.md` §Entry routing). State the sizing (`drive_spine.md` §Sizing) as the first output, before the `/explore` floor, which stays because drive depth never narrows `/explore`'s coverage; once the dossier returns, read size against the Size litmus before any design work, and state it in the design-lock report. A size below parts stops here and hands the dossier to `/feature_drive`, which reuses it.
 
 ## After design-lock approval
 

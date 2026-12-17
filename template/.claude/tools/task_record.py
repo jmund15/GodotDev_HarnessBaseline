@@ -596,6 +596,7 @@ def supersede(task_id, old_id, by):
 def add_item(task_id, kind, text, evidence=None, reproduction=None, evidence_items=None, supersedes=None,
              provenance="agent", session_id=None):
     field = ITEM_KINDS[kind]
+    text = _msys_restored(text)
     if reproduction is not None:
         raise EvidenceRefused(REPRODUCTION_REPLACEMENT)
     if supersedes and kind != "decision":
@@ -697,7 +698,7 @@ def add_job(task_id, run_id, label, source, state, role=None, subject=None, *, b
             inputs=None, units=None, origins=None, log=None):
     """Upsert acceptance on the dispatch row, retaining bases even across the append-only archive.
 
-    Subjects use review_ledger's blob owner; acceptance reads the index for staged paths, disk otherwise.
+    Subjects use review_snapshot's blob owner; acceptance reads the index for staged paths, disk otherwise.
     Inline session authorship is bound to the writing session's transcript, never a caller-supplied model.
     inputs (CLI --input) captures consumed blobs through that same owner. units and origins carry only
     the checker's per-path unit names and digest source/ledger references; omitted fields retain earlier

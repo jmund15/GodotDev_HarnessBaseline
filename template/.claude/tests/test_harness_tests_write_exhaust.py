@@ -53,7 +53,7 @@ def manifest_after_write(rel):
 def case_exhaust_folders_leave_the_reads_observable():
     for rel in ("logs/routing_audit.jsonl", ".claude/logs/x.jsonl", ".claude/scratch/a/b.txt",
                 ".claude/cache/bench_root_digests.json.81208.tmp", ".claude/.cache/runaway-scan-reaper.stamp",
-                ".claude/tmp/pe_absent_delete_x/main_repo/readme.md"):
+                ".claude/tmp/proof_run_x/main_repo/readme.md"):
         manifest = manifest_after_write(rel)
         check("a write to %s leaves the reads observable and out of the key" % rel,
               isinstance(manifest, dict) and manifest["opaque"] is False

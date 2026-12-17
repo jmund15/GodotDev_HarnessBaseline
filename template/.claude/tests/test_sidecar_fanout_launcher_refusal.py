@@ -2,7 +2,7 @@
 """RED-first proof: `tools/sidecar_fanout.py` refuses, in the caller's own call, every job its launcher
 would refuse from the job row alone, before it spawns or detaches anything.
 
-The captured failure (session 9b60b8a7, 2026-10-25T00:55Z): one Bash call wrote a jobs file (`alias: opus`,
+The captured failure (session 00000000, 2026-10-25T00:55Z): one Bash call wrote a jobs file (`alias: opus`,
 `shape: survey`) and ran `sidecar_fanout.py <jobs> --detach`. The PreToolUse hook could not read a file the
 same call wrote, `--detach` ran only the session-state doctrine check, and the detached child's launcher
 refused the pin ("Sidecar launch outside the tier its kind implies") into a `.err` file nobody read. The
@@ -506,7 +506,7 @@ case("an argument error writes launch-refused.txt too", argument_error_is_persis
 case("a later dry-run or detached launch into the same out dir removes launch-refused.txt", later_launch_removes_it)
 
 
-TASK_SID = "76ed7baa-8baf-4db4-b89f-6f971ca2d5c0"
+TASK_SID = "00000000-0000-4000-8000-000000000041"
 ACCEPTANCE_HEAD = "## Acceptance test (task hsr)"
 
 

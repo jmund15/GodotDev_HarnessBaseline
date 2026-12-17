@@ -10,10 +10,11 @@ import unittest
 from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MODULE_PATH = os.path.join(HERE, "..", "tools", "orchestration_metrics.py")
-spec = importlib.util.spec_from_file_location("orchestration_metrics_resource_lifetime", MODULE_PATH)
-om = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(om)
+import sys
+sys.path.insert(0, HERE)
+import _metrics_pair  # noqa: E402
+MODULE_PATHS = [os.path.join(HERE, "..", "tools", name) for name in ("orchestration_metrics.py", "metrics_report.py")]
+om, mr = _metrics_pair.load("resource_lifetime")
 
 
 class TrackedFile:
@@ -221,17 +222,18 @@ class ResourceLifetimeTests(unittest.TestCase):
 
     def test_job_time_split_closes_its_stream_and_a_missing_stream_opens_nothing(self):
         with OpenTracker() as tracker:
-            split = om.job_time_split(self.transcript)  # 240 timestamped rows, then a malformed line
-            missing = om.job_time_split(os.path.join(self.root, "nope.jsonl"))
+            split = mr.job_time_split(self.transcript)  # 240 timestamped rows, then a malformed line
+            missing = mr.job_time_split(os.path.join(self.root, "nope.jsonl"))
         self.assertGreater(split["span"], 0)
         self.assertIsNone(missing)
         self.assertGreater(len(TrackedFile.opened), 0)
         self.assertTrue(tracker.all_closed)
 
     def test_every_open_call_is_entered_by_a_with(self):
-        with open(MODULE_PATH, encoding="utf-8") as source:
-            violations = unmanaged_open_lines(source.read())
-        self.assertEqual(violations, [], f"unmanaged open() calls at lines {violations}")
+        for path in MODULE_PATHS:
+            with open(path, encoding="utf-8") as source:
+                violations = unmanaged_open_lines(source.read())
+            self.assertEqual(violations, [], f"unmanaged open() calls in {path} at lines {violations}")
 
     def test_the_open_check_accepts_the_two_entered_forms_and_reports_every_leak(self):
         direct = "def f(p):\n    with open(p) as h:\n        return h.read()\n"

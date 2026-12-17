@@ -1,4 +1,4 @@
-"""Shared fixtures for the loss-floor table tests (T1).
+"""Shared fixtures for the loss-floor table tests.
 
 Every row calls the floor the way the client does, in process: `_floor.decide(payload)` with a PreToolUse
 payload, through `case.decide`. One spawned case per entry point lives in `test_floor_entry.py`.
@@ -144,7 +144,7 @@ def plant_project(tmp_path, monkeypatch, template):
 
 
 # The game project's own `adaptation.json` `pre_bash` values: what the floor's kill rows and run router read as project data
-# (T7), planted here so a row proves a project's value is denied or routed without the shared code naming it.
+# planted here so a row proves a project's value is denied or routed without the shared code naming it.
 PROJECT_PRE_BASH = {
     "protected": [
         {"pattern": r"regression_gate|gate_chain|verify\.ps1", "why": "a gate/verification run"},

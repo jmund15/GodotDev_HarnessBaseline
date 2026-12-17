@@ -878,13 +878,23 @@ def mark_subagent_precompact(session_id, at=None):
     stamp = time.time() if at is None else at
 
     def update(state):
-        if state.get(_PARENT_PRECOMPACT_KEY):
+        if _parent_precompact_in_flight(state, stamp):
             return False
         state[_SUBAGENT_PRECOMPACT_KEY] = stamp
         return True
 
     written, changed = update_json_locked(state_path(session_id), update)
     return bool(written and changed)
+
+
+def _parent_precompact_in_flight(state, now):
+    """True while a parent's PreCompact mark is within SUBAGENT_PRECOMPACT_SECONDS: the same bound as the subagent's
+    mark, because a parent's SessionStart can be lost the same way. A mark with no timestamp (an older hook wrote a
+    bare True) is of unknown age and counts as in flight."""
+    mark = state.get(_PARENT_PRECOMPACT_KEY)
+    if isinstance(mark, bool) or not isinstance(mark, (int, float)):
+        return bool(mark)
+    return 0 <= now - mark <= SUBAGENT_PRECOMPACT_SECONDS
 
 
 def mark_parent_precompact(session_id):
@@ -896,7 +906,7 @@ def mark_parent_precompact(session_id):
 
     def update(state):
         state.pop(_SUBAGENT_PRECOMPACT_KEY, None)
-        state[_PARENT_PRECOMPACT_KEY] = True
+        state[_PARENT_PRECOMPACT_KEY] = time.time()
         return True
 
     update_json_locked(state_path(session_id), update)

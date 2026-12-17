@@ -125,7 +125,7 @@ async function slice4c() {
       + source.match(/\/\/ CLOSE-CHECK-BEGIN([\s\S]*?)\/\/ CLOSE-CHECK-END/)[1]
       + '\nreturn closeCheck("review", {items: [], keyOf: c => c.id, out:"report.json", seats:args.seats, ledger:args.ledger})')
     let observed
-    const result = await unit({...base, seats, ledger:{premiseCommits:'premises.json', head:'frozen-head', blobs:'blobs.json'}}, async (prompt, opts) => {
+    const result = await unit({...base, seats, ledger:{inputs:'inputs-dir', head:'frozen-head', blobs:'blobs.json'}}, async (prompt, opts) => {
       observed = prompt
       const { writes } = verifierCommands(prompt)
       assert.ok(writes.length, name + ': missing seats-file write')
@@ -134,7 +134,7 @@ async function slice4c() {
       const seatsFile = report.replace(/\.json$/, '.seats.json')
       assert.deepEqual(JSON.parse(fs.readFileSync(path.join(temp, seatsFile))), {'review:seat': Object.fromEntries(Object.entries(seats[0]).filter(([key]) => key !== 'label'))})
       assert.ok(prompt.includes("--seats-file '" + seatsFile + "'"))
-      for (const [flag, value] of [['premise-commits','premises.json'], ['head','frozen-head'], ['blobs','blobs.json']]) assert.ok(prompt.includes('--' + flag + " '" + value + "'"), name + ': missing frozen ' + flag)
+      for (const [flag, value] of [['inputs','inputs-dir'], ['head','frozen-head'], ['blobs','blobs.json']]) assert.ok(prompt.includes('--' + flag + " '" + value + "'"), name + ': missing frozen ' + flag)
       return {status:'pass', counts:{VERIFIED:0, UNVERIFIED:0, UNCHECKED:0}, verdicts:{}, report}
     }, undefined, undefined, () => {})
     assert.ok(observed)
@@ -223,7 +223,7 @@ async function slice4b() {
     } catch (e) { failures.push(e.message) }
   }
   for (const declaration of [
-    {ledger:{stage:'candidate', subject:'doc:x', roster:'roster.json', scopeJson:'scope.json'}},
+    {ledger:{stage:'candidate', subject:'doc:x', roster:'roster.json', blobs:'blobs.json'}},
     {fold:{findings:'findings.json', digest:'digest.json', snapshot:'snapshot.json'}},
   ]) {
     const args = JSON.parse(JSON.stringify(base))
@@ -238,7 +238,7 @@ async function slice4b() {
     try {
       assert.match(prompt || '', /post_check.py review /)
       for (const [field, value] of Object.entries(declaration.ledger || declaration.fold)) {
-        const flag = field === 'scopeJson' ? 'scope-json' : field
+        const flag = field
         assert.ok(prompt.includes('--' + flag + " '" + value + "'"), 'missing ' + flag)
       }
       if (declaration.fold) assert.ok(!prompt.includes('--run-label'), 'standalone findings exclude journal source')

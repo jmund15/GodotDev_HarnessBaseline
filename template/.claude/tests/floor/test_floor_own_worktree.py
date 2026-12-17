@@ -1,9 +1,9 @@
 """Ownership of a live worktree, proven from the transcript (`_own_worktree.session_created_worktree`): the
 discards and `reset --hard` a session may make in a worktree it created, and the recursive deletes of a worktree,
-where ownership lets a worktree's ignored files and stored edits go (v1's rule, kept by the port: b2 G5). Rows of
-the game project's `test_git_guardrails_checkout_own_worktree.py` (the second
-consumer's copy is a subset) and of `test_pattern_enforcer_own_worktree.py`, the delete half of the same ownership proof
-(it imports `dangerous_shell_guard` as `pe`; it is not on T1's file list, but its cases are floor cases, R1).
+where ownership lets a worktree's ignored files and stored edits go. Rows of
+`test_git_guardrails_checkout_own_worktree.py` (its copy in the second consumer is a subset) and of
+`test_pattern_enforcer_own_worktree.py`, the delete half of the same ownership proof
+(it imports `dangerous_shell_guard` as `pe`; its cases are floor cases).
 
 `ROW` below is that live transcript row, captured from a session that ran `git worktree add`, inline.
 """
@@ -42,7 +42,7 @@ def g(root, *args):
 
 
 class Own:
-    """v1's `OwnWorktree` fixture: a repo with a pushed `main` and `.claude/worktrees/mine` added inside the
+    """The `OwnWorktree` fixture: a repo with a pushed `main` and `.claude/worktrees/mine` added inside the
     [started, finished] window the transcript rows carry."""
 
     def __init__(self, tmp):
@@ -133,7 +133,7 @@ def _own_template(tmp_path_factory):
 
 @pytest.fixture
 def own(tmp_path, monkeypatch, _own_template):
-    """v1's fixture, built once and copied per case (`.git` included), so no state crosses cases."""
+    """The fixture, built once and copied per case (`.git` included), so no state crosses cases."""
     elsewhere = tmp_path.parent / ("elsewhere_" + tmp_path.name)
     elsewhere.mkdir(exist_ok=True)
     monkeypatch.setattr(tempfile, "tempdir", str(elsewhere))
@@ -414,8 +414,7 @@ LAUNCHERS = ("bash -c", "bash -lc", "bash -o errexit -c", "bash -O extglob -c", 
 
 
 def test_shell_launcher_discards_cannot_borrow_ownership(own):
-    """The second consumer's deny rows: an owned-worktree discard inside a shell launcher does not borrow the worktree's
-    ownership (the game project allowed the non-sudo forms; drop-list D-LB)."""
+    """An owned-worktree discard inside a shell launcher does not borrow the worktree's ownership."""
     own.dirty(own.wt)
     body = 'git -C "%s" checkout -- .gitignore' % own.wt.as_posix()
     with same_state():
@@ -430,7 +429,7 @@ def test_shell_launcher_discards_cannot_borrow_ownership(own):
 
 
 def test_substitution_and_shell_heredoc_discards_cannot_borrow_ownership(own):
-    """F38: a discard in a `$(...)`, backtick or process substitution, or in a heredoc a shell reads, runs in a child
+    """A discard in a `$(...)`, backtick or process substitution, or in a heredoc a shell reads, runs in a child
     shell like a `bash -c` body and borrows no worktree ownership."""
     own.dirty(own.wt)
     body = 'git -C "%s" restore .gitignore' % own.wt.as_posix()
@@ -466,8 +465,8 @@ def test_created_by_this_session_owns_it_for_discards(own):
 
 
 def test_an_owned_worktree_takes_its_ignored_files_with_it(own):
-    """CLAUDE.core.md §Shell Discipline: "Ownership means this session provably created the worktree; only then may
-    every ignored file go with it." v2's T1 made this an ask; the v1 port keeps the allow (b2, G5). A transcript that
+    """Shell discipline: "Ownership means this session provably created the worktree; only then may
+    every ignored file go with it." An earlier rule made this an ask; the port keeps the allow. A transcript that
     does not prove the creation still denies, naming the ignored file."""
     assert own.run("rm -rf .claude/worktrees/mine").kind == "allow"
     got = own.run("rm -rf .claude/worktrees/mine", rows=[])
@@ -518,7 +517,7 @@ def test_first_add_with_visible_errors_owns_whatever_follows(own, command, outpu
     ("{add}; true", "error: could not lock config file"),
     ("{add} 2>/dev/null; true", ""), ("{add} 2>&1 | grep -v fatal; true", ""), ("{add} 2>&1 | head -1; true", ""),
     ("cd elsewhere; {add} 2>&1 | tail -1; true", ""), ("exit 0; {add}", ""),
-    # F4: a silent failure before the `&&` skips the add, and the later `; true` still exits 0 with clean text.
+    # A silent failure before the `&&` skips the add, and the later `; true` still exits 0 with clean text.
     ("git grep -q x && {add} 2>&1 | tail -1; true", ""),
 ])
 def test_failed_or_hidden_add_output_is_not_ours(own, command, output):
@@ -535,8 +534,8 @@ def test_a_substitution_before_the_add_leaves_the_later_directory_unknown(own):
 
 
 def test_a_git_read_in_a_substitution_before_the_add_keeps_the_later_directory(own):
-    """round 7 F1: the walk of a call that already ran holds no environment baseline, so a body the grammar proves
-    writes nothing (`git rev-parse`) keeps the shell's directory there as it does in a live call (VC47), and the add's
+    """The walk of a call that already ran holds no environment baseline, so a body the grammar proves
+    writes nothing (`git rev-parse`) keeps the shell's directory there as it does in a live call, and the add's
     relative target proves ownership."""
     row = own.created_row("cd {root}; H=$(git rev-parse --short HEAD); git grep -n x; {add} 2>&1 | tail -1".format(
         add=ADD, root=own.root.as_posix()))
@@ -564,13 +563,13 @@ def test_errexit_before_the_add_clears_the_failing_path_reading(own):
 
 
 def test_a_redirect_only_exec_does_not_end_the_shell_before_the_add(own):
-    """VC15: `exec 2>&1` runs the next command, so the add's success-path reading stands."""
+    """`exec 2>&1` runs the next command, so the add's success-path reading stands."""
     row = own.created_row("exec 2>&1; {add} 2>&1 | tail -1".format(add=ADD))
     assert not own.blocked([row, own.result_row("")])
 
 
 def test_a_subshells_set_e_does_not_clear_the_failing_path_reading(own):
-    """VC15: a subshell's options die with it, so `( set -e )` leaves the add on every failing path."""
+    """A subshell's options die with it, so `( set -e )` leaves the add on every failing path."""
     row = own.created_row("( set -e ); false; {add} 2>&1 | tail -1".format(add=ADD))
     assert not own.blocked([row, own.result_row("Exit code 1", is_error=True)])
 
@@ -578,27 +577,27 @@ def test_a_subshells_set_e_does_not_clear_the_failing_path_reading(own):
 @pytest.mark.parametrize("command", ["(exit 0); {add} 2>&1 | tail -1", "(exit 0) && {add} 2>&1 | tail -1",
                                      "(exit 1); {add} 2>&1 | tail -1", "(false; exit) ; {add} 2>&1 | tail -1"])
 def test_a_child_shells_exit_ends_the_child_and_keeps_the_ownership_proof(own, command):
-    """F4: an `exit` in a `( )` group ends that child, and the parent sees its status (§4.4), so the add still runs
+    """An `exit` in a `( )` group ends that child, and the parent sees its status (§4.4), so the add still runs
     on every path of the call and its clean result proves it."""
     row = own.created_row(command.format(add=ADD))
     assert not own.blocked([row, own.result_row("")])
 
 
 def test_a_child_shells_failing_exit_under_errexit_ends_the_call_on_the_failure_path(own):
-    """F4's other side: with errexit on in the parent, a child that exits 1 fails the group and ends the call, so a
+    """The other side: with errexit on in the parent, a child that exits 1 fails the group and ends the call, so a
     failed result does not prove the add ran."""
     row = own.created_row("set -e; (exit 1); {add} 2>&1 | tail -1".format(add=ADD))
     assert own.blocked([row, own.result_row("Exit code 1", is_error=True)])
 
 
 def test_a_literal_evals_set_e_clears_the_failing_path_reading(own):
-    """VC15: a `set -e` inside a literal `eval` runs in this shell, so a failed result proves nothing."""
+    """A `set -e` inside a literal `eval` runs in this shell, so a failed result proves nothing."""
     row = own.created_row("eval 'set -e'; false; {add} 2>&1 | tail -1".format(add=ADD))
     assert own.blocked([row, own.result_row("Exit code 1", is_error=True)])
 
 
 def test_an_unread_point_before_the_add_leaves_errexit_possibly_on(own, create_tools):
-    """VC15: code the walk cannot read may turn errexit on, so a failed result proves nothing."""
+    """Code the walk cannot read may turn errexit on, so a failed result proves nothing."""
     command = fill("source f; " + SINGLE, root=own.root.as_posix(), name="mine")
     rows = [own.created_row(command), own.result_row("Exit code 1", is_error=True)]
     assert own.blocked(rows)
@@ -608,7 +607,7 @@ OTHER_ADD = "git worktree add -q -b other .claude/worktrees/other HEAD"
 
 
 @pytest.mark.parametrize("command,output,blocked", [
-    # F4: `{other}` failing skips the add and `git worktree list` still exits 0, so a success path never ran it.
+    # `{other}` failing skips the add and `git worktree list` still exits 0, so a success path never ran it.
     ("{other} && {add}; git worktree list", "", True), ("{other}; {add}", "", False),
     ("cd {root} && {other} && {add} 2>&1 | tail -1", "", False),
     ("{other} && {add}; git worktree list", "fatal: '.claude/worktrees/other' already exists", True),
@@ -702,7 +701,7 @@ def _variable_rows(own, command):
 
 
 def test_an_errexit_failure_before_the_add_clears_the_failed_result_reading(own):
-    """F5: with `set -e`, a failing command before the add ends the shell, so a failed result does not prove the add
+    """With `set -e`, a failing command before the add ends the shell, so a failed result does not prove the add
     ran; a later `set +e` lowers the flag at the add but cannot restore the path it skipped. Without errexit an
     earlier `false` skips nothing, so the same failed result still proves the add."""
     add = "git worktree add -q -b fx .claude/worktrees/mine HEAD 2>&1 | tail -1"
@@ -715,7 +714,7 @@ def test_an_errexit_failure_before_the_add_clears_the_failed_result_reading(own)
 
 
 def test_an_ordinary_add_reads_its_arguments_at_the_parsed_point(own):
-    """F7/F12: the ordinary add path reads its target through the shared word reader with no text rewrite before it,
+    """The ordinary add path reads its target through the shared word reader with no text rewrite before it,
     and the ownership decision credits the variable target it names: the probe passes on the fixture's transcript."""
     command = 'P="{root}"; git worktree add $P/.claude/worktrees/mine HEAD'
     assert own.code(PROBE, _variable_rows(own, command)) == 0
@@ -860,8 +859,7 @@ def test_creation_named_only_in_prose_stays_denied(own):
 
 
 def test_scratch_output_goes_with_any_pushed_worktree_but_not_a_loose_file_or_a_session_folder(own):
-    """The second consumer's form (`7b8e6e66`): a job's output folder goes; a loose file directly in scratch is evidence
-    (the game project allowed a loose file; drop-list D-LS, kept by the owner 2026-11-23)."""
+    """A job's output folder goes; a loose file directly in scratch is evidence."""
     delete = "rm -rf .claude/worktrees/mine"
     (own.wt / "notes/evidence.txt").unlink()
     write(own.wt, ".claude/scratch/a-job/output.txt", "a job's output")
@@ -909,7 +907,7 @@ def test_a_blank_segment_does_not_hide_a_peer_checkout(own):
     assert own.run("git checkout HEAD -- .gitignore", rows, cwd=own.root).denied
 
 
-# --- a project's create tool is one more visible add (H9) ------------------------------------------------------
+# --- a project's create tool is one more visible add ------------------------------------------------------
 # The commands, notices and result lines are the live rows `conftest` keeps; a case fills in only names and paths.
 SINGLE = 'cd "<root>" && python3 .claude/tools/example_lane_tool.py create <name> --from main'
 
@@ -960,13 +958,14 @@ def _names(command, root):
     # visible reading is the only one this shape offers and it is not sound.
     pytest.param(SINGLE.replace('cd "<root>"', 'cd "<root>/gone"') + " || true", [],
                  id="a masked exit: a `||` can hide a skipped create"),
-    # F4: the walk proves the `cd` to an existing directory cannot fail, so every run reaches the create.
+    # The walk proves the `cd` to an existing directory cannot fail, so every run reaches the create.
     pytest.param(SINGLE + " || true", ["mine"], id="a `||` after a create no earlier failure can skip"),
     pytest.param(SINGLE.replace("--from main", "--from $BASE"), [], id="expansion"),
-    # F7: a create tool's arguments are read as the shell passes them, so a quoted tool path and name still name it.
+    # A create tool's arguments are read as the shell passes them, so a quoted tool path and name still name it.
     pytest.param(SINGLE.replace("python3 .claude/tools/example_lane_tool.py create <name>",
                                 'python3 ".claude/tools/example_lane_tool.py" create "<name>"'),
                  ["mine"], id="quoted tool and name"),
+    pytest.param(SINGLE.replace("python3 ", "/usr/bin/python3.12 "), ["mine"], id="an absolute, versioned interpreter"),
     pytest.param(SINGLE + " --import 2>&1 | tail -6 | cut -c1-250", ["mine"],
                  id="tail then a cut from column 1: every line start, and so any fatal:, stays visible"),
     pytest.param(SINGLE + " 2>&1 | cut -c5-80", [], id="a cut past column 1 can hide fatal:"),
@@ -998,8 +997,10 @@ def test_a_create_behind_a_cd_that_fails_proves_nothing(own, create_tools):
     assert own.code(PROBE, rows) == 2
 
 
-@pytest.mark.parametrize("command,background", [(LIVE_LANE_CHAIN, True), (LIVE_LANE_HEREDOC, False)],
-                         ids=["chain-backgrounded", "heredoc-foreground"])
+@pytest.mark.parametrize("command,background", [
+    (LIVE_LANE_CHAIN, True), (LIVE_LANE_HEREDOC, False),
+    (SINGLE.replace(" create ", " 'create' "), False)],
+                         ids=["chain-backgrounded", "heredoc-foreground", "quoted-subcommand-word"])
 def test_a_registered_create_proves_on_the_live_result_shapes(own, create_tools, command, background):
     assert not own.blocked(_create_rows(own, command, background=background))
 

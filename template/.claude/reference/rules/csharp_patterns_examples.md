@@ -83,7 +83,7 @@ Tests and production share one `.csproj`, so `internal` provides no access contr
 - **Why `#if TOOLS`:** Godot's `Debug` configuration (editor, `dotnet build`, `dotnet test`) defines `TOOLS`, not `DEBUG`, so guarded members exist in development and are stripped from exported builds. `#if DEBUG` code is absent under `dotnet test`.
 - **Production invocations:** an unguarded production call such as `_TestOnVFXSpawnRequested?.Invoke(...)` leaves export builds with a dangling reference.
 - **Why route through the production method:** direct mutation splits semantics silently. Tests see the new value without its side effects, and subscribers depending on them do not fire. The `SetForTest_BypassEvents(...)` name makes a deliberate divergence grep-visible.
-- **Enforcement:** run `/audit_test_accessors` to catch unguarded members and production callers.
+- **Enforcement:** the `Unguarded test accessors` item of `commands/checklists/code_quality_godot.md` carries the sweep for unguarded members and production callers.
 - **Fixture setup:** complex setup uses a fluent Builder; see §Builder pattern for test fixtures.
 
 ## Test-helper block example

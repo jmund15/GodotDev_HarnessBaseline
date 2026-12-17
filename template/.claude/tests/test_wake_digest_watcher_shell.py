@@ -51,7 +51,7 @@ class WatcherShell(unittest.TestCase):
         self.assertEqual(self.notices("make", "DONE job-a\n"), ["btask1"])
 
 
-# Trimmed from session 07a0e9cc's transcript (lines 8547, 8548 and 8551): the client writes an `api-request-blob`
+# Trimmed from a live transcript: the client writes an `api-request-blob`
 # copy of an assistant message, with no timestamp, after the call's result has landed.
 CALL = {"type": "tool_use", "id": "toolu_01KN1kRAmPkzRVTypsbvRaxQ", "name": "SendMessage", "caller": {"type": "direct"},
         "input": {"to": "peer", "message": "m"}}
@@ -60,7 +60,7 @@ CALL_ROWS = [
      "message": {"role": "assistant", "content": [CALL]}},
     {"type": "user", "isSidechain": False, "timestamp": "2026-11-26T02:49:31.002Z",
      "message": {"role": "user", "content": [{"tool_use_id": CALL["id"], "type": "tool_result", "content": "ok"}]}},
-    {"type": "api-request-blob", "sessionId": "07a0e9cc-072f-4e24-8b54-9ce56fc2a051",
+    {"type": "api-request-blob", "sessionId": "00000000-0000-4000-8000-000000000044",
      "hash": "f8f32f1e3c280cafb49386477a86ef2164a50ce85f4a959a6c5aa3bf128075eb",
      "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": "", "signature": "s"}, CALL]}},
 ]
@@ -81,7 +81,7 @@ class PendingCalls(unittest.TestCase):
         self.assertEqual(self.pending(CALL_ROWS, now=1795661430), set())
 
 
-# Trimmed from session f3a34186's bqcuah9lv enqueue and delivered attachment.
+# Trimmed from a live session's bqcuah9lv enqueue and delivered attachment.
 CAPTURED_NOTICE = (
     '<task-notification>\n<task-id>bqcuah9lv</task-id>\n'
     '<tool-use-id>toolu_01Pr2DwGTywhD76H56rJ57Qf</tool-use-id>\n'

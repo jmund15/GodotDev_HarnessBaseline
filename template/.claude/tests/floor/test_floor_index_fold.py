@@ -3,7 +3,7 @@
 
 The floor folds a tracked `git add -- <paths> && git commit` into a pathspec commit before any check judges it,
 and judges the folded command; an index write it cannot fold still denies the commit after it (the index-write
-deny stays until the owner rules on its drop-list entry, D-IW).
+deny stays until the owner rules on it).
 """
 import os
 import shlex

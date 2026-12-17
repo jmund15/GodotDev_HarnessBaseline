@@ -96,10 +96,10 @@ class JobInboxTests(unittest.TestCase):
     def test_a_sidecar_label_resolves_to_the_session_id_in_its_record(self):
         record = self.base / "out" / "lx-pure.record.json"
         record.parent.mkdir()
-        record.write_text(json.dumps({"label": "lx-pure", "sessionId": "e3dd0dc7-7dc7-46b3-9f74-fe0b5e9c6d7f"}),
+        record.write_text(json.dumps({"label": "lx-pure", "sessionId": "00000000-0000-4000-8000-000000000368"}),
                           encoding="utf-8")
         self.sidecar_entry("lx-pure", record)
-        self.assertEqual(("e3dd0dc7-7dc7-46b3-9f74-fe0b5e9c6d7f", "sidecar"), self.resolve("lx-pure"))
+        self.assertEqual(("00000000-0000-4000-8000-000000000368", "sidecar"), self.resolve("lx-pure"))
 
     def test_a_running_sidecar_resolves_through_its_stream_before_its_record_exists(self):
         record = self.base / "out" / "lx-proc.record.json"

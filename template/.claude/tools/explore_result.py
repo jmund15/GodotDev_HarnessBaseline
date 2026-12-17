@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The one place an explore fan-out's lens claims are stamped, consolidated and checked, whichever plan ran each lens.
 
-`/explore` and `/research` hand their lenses to `tools/sidecar_fanout.py` as lens-kind jobs, so the fan-out's
+`/explore` and `/research` hand their lenses to `tools/sidecar_fanout.py` as `scout` jobs, so the fan-out's
 placement rule pays each one. A lens it kept on the session's own plan ran as a native `dispatch.js` agent, the rest
 as sidecars; both deliver the claims object to `<out dir>/<label>.md`. This tool reads those files and does what
 the retired `explore_fanout.js` did after its lenses: stamp every claim with its lens and a place id (`C<n>`), downgrade

@@ -655,7 +655,7 @@ def open_main_lines(repo_root, bound):
 
 def commit_advisories(repo_root, touched, git_env=None, session_id=""):
     """Hard-bound advisory run, including imports and selection. Leave cleanup headroom under the
-    hook timeout; child proofs still use the runner's shared slots, deadlines and pass cache. An unproven
+    hook timeout; the `--commit` child launches no proof and only reads the pass store. An unproven
     line whose cause this session already saw since its last compaction is not printed again. The committed
     checkout's own runner runs, when it has one: its close uses that runner, and the launch code keys every pass."""
     if not touched:
@@ -826,15 +826,20 @@ _GIT_LOCATION_ARGS = frozenset({"--local-env-vars", "--git-dir", "--git-common-d
 # The parts of the repository a git command can print. `head` is what this checkout's HEAD names (branch, commit,
 # tree), `changes` its tracked files' uncommitted content, `refs` every ref the repository holds (which any checkout
 # moves), `config` the repository's own config, `worktrees` every worktree's path and HEAD; `tracked` and `untracked`
-# are the names the index holds and the ones it does not. `repo` is the union older rows recorded and is read only
-# for their manifests. A command whose reads are not known gets every part (`_GIT_WHOLE`). The object store's shape
+# are the names the index holds and the ones it does not. `repo` is the union of HEAD, refs, config and the tracked
+# changes (`_repo_state`). The classifier still names it for a git that reaches the repository by a route it cannot
+# split into parts (a GIT_DIR in the child's environment, a git dir outside the checkout), and older rows name it.
+# A command whose reads are not known gets `_GIT_WHOLE`, whose six parts cover every read
+# (`upstream` derives from config, refs and head, `tracked` from head and changes). The object store's shape
 # is no part: a full id's object is keyed by its presence (`_objects_state`), and `count-objects`' counts and sizes
 # move with every commit anywhere, so keying them would rerun every git proof on every sibling commit.
 _GIT_WHOLE = "head+changes+refs+config+worktrees+untracked"
 # Commands that print HEAD's history when no revision is named, and refs when one is (or when a flag selects them).
-_GIT_HEAD_COMMANDS = frozenset({"log", "show", "rev-list", "cat-file", "ls-tree", "blame", "archive",
-                                "format-patch", "whatchanged", "shortlog", "rev-parse", "diff-tree", "diff-index",
+_GIT_HEAD_COMMANDS = frozenset({"log", "show", "rev-list", "cat-file", "ls-tree", "archive",
+                                "format-patch", "whatchanged", "shortlog", "rev-parse", "diff-tree",
                                 "merge-base", "verify-commit", "verify-tag"})
+# Commands that also print the working tree's or the index's content, so their scope holds `changes` as `diff`'s does.
+_GIT_WORKTREE_COMMANDS = frozenset({"blame", "diff-index"})
 # Commands whose job is to list or resolve refs.
 _GIT_REF_COMMANDS = frozenset({"for-each-ref", "show-ref", "branch", "tag", "symbolic-ref", "describe", "name-rev",
                                "reflog", "cherry", "show-branch", "remote"})
@@ -903,7 +908,7 @@ _MAIN_CHECK_CLOSE = "main-check"
 _UNREADABLE = "<unreadable>"
 # The git state a proof's key can hold, one entry per scope a manifest names: the `_PassCache` method that reads it
 # (a digest, or None when git cannot be read). A new git input is one entry here and its reader. `repo` is the union
-# older manifests recorded; a new manifest names the parts its git can print, so no row's key changes.
+# of the other parts, named where the classifier cannot split a git's reads (`_git_scope`) and by older manifests.
 _GIT_SCOPES = {"head": "_head_state", "changes": "_changes_state", "refs": "_refs_state",
                "config": "_config_state", "worktrees": "_worktrees_state", "upstream": "_upstream_state",
                "tracked": "_tracked_names", "untracked": "_untracked_names", "repo": "_repo_state"}
@@ -911,7 +916,8 @@ _GIT_SCOPES = {"head": "_head_state", "changes": "_changes_state", "refs": "_ref
 
 def _git_refs_named(args):
     """True when a git command's arguments name a ref other than this checkout's HEAD, or every ref: a positional
-    argument before `--` that is not HEAD and its history, or a flag that selects refs."""
+    argument before `--` that is not HEAD and its ancestry (`HEAD^`, `HEAD~n`), or a flag that selects refs. `HEAD@{...}`
+    names the upstream or the reflog, which HEAD's commit and tree do not fix."""
     paths = False
     for arg in args:
         if arg == "--":
@@ -921,7 +927,7 @@ def _git_refs_named(args):
         elif arg.startswith("-"):
             if arg.partition("=")[0] in _GIT_REF_FLAGS:
                 return True
-        elif not (arg == "HEAD" or arg.startswith(("HEAD^", "HEAD~", "HEAD@"))):
+        elif not (arg == "HEAD" or arg.startswith(("HEAD^", "HEAD~"))):
             return True
     return False
 
@@ -1512,6 +1518,8 @@ class _PassCache(_evidence.Reach):
                 return "" if all(not self._in_repository(os.path.join(folder, p), resolved) for p in paths) \
                     else _GIT_WHOLE
             return _GIT_WHOLE if _git_refs_named(args) else "head+changes+config"
+        if command in _GIT_WORKTREE_COMMANDS:
+            return _GIT_WHOLE if _git_refs_named(args) else "head+changes+config"
         if command in _GIT_REF_COMMANDS:
             return "head+refs+config"
         if command in _GIT_HEAD_COMMANDS:
@@ -1618,7 +1626,7 @@ class _PassCache(_evidence.Reach):
     def _git_read(self, args, held=False):
         """Git's answer in this checkout as a proof's own git gets it: the repository variables a caller set
         (a commit's private index) are dropped, as `run_proof` drops them from a proof's environment. A `held`
-        read is one of the snapshot's: scopes share reads (`repo` is the union of five others), so each distinct
+        read is one of the snapshot's: scopes share reads (`repo` is the union of four others: head, changes, refs, config), so each distinct
         one is asked once until the snapshot is complete. Any other read asks git."""
         memo, key = self._snapshot_reads if held else None, tuple(args)
         if memo is not None and key in memo:
@@ -1711,6 +1719,7 @@ class _PassCache(_evidence.Reach):
         runner's own stamp, slots and pass rows are untracked, and counting them would rerun every git-using proof."""
         def read(held):
             reads = (["status", "--porcelain", "--untracked-files=no"], ["diff", "HEAD", "--binary"],
+                     ["diff", "--cached", "--binary"],
                      ["for-each-ref", "--format=%(refname) %(objectname)"], ["config", "--list"],
                      ["rev-parse", "HEAD^{tree}"], ["rev-parse", "HEAD"])
             try:
@@ -1752,9 +1761,11 @@ class _PassCache(_evidence.Reach):
 
     def _changes_state(self, fresh=False):
         """A digest of the tracked files' uncommitted changes, staged and unstaged: their status codes and their
-        content, so a second edit of an already modified file moves it."""
+        content against HEAD and the staged content against HEAD, so a second edit of an already modified file moves
+        it and so does a restage that leaves the worktree as it was."""
         return self._scope_state("changes", fresh, lambda held: self._digest_reads(
-            [["status", "--porcelain", "--untracked-files=no"], ["diff", "HEAD", "--binary"]], held))
+            [["status", "--porcelain", "--untracked-files=no"], ["diff", "HEAD", "--binary"],
+             ["diff", "--cached", "--binary"]], held))
 
     def _refs_state(self, fresh=False):
         """A digest of every ref the repository holds: what any checkout of it moves with a commit, a checkout, a
@@ -1856,8 +1867,8 @@ class _PassCache(_evidence.Reach):
         uncommitted content, `refs` every ref, `config` the repository's own config, `worktrees` the worktree list,
         `upstream` the ref the branch tracks, `tracked` the names the index holds, `untracked` the unignored
         untracked names; a script child whose text runs
-        git has every part (`_GIT_WHOLE`); each object printed by full id is its presence (`_objects_state`);
-        `sibling` (another worktree) never reuses. An older row's `repo` is the union of the five repository parts
+        git has `_GIT_WHOLE`, which covers the reads of every part; each object printed by full id is its presence (`_objects_state`);
+        `sibling` (another worktree) never reuses. An older row's `repo` is the union of the four repository parts head, changes, refs and config
         (`_repo_state`). A close's exhaust counts as absent in the probes, files and listings (`_ignored`).
         What a path is on disk is looked up once per `memo` (the run's own when not `fresh`): a case pool's
         cases share thousands of import probes, and each case's key asks about all of them. A `files` list receives
@@ -2753,7 +2764,7 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
     A proof that fails again alone while crowded is `contended` (exit 2, never FAIL, never a pass). A proof that
     fails with room stays FAIL. Unconfirmed timeouts are `skipped`;
     unconfirmed assertions keep their first failure and gain a note. A proof in `options.no_retry`
-    never retries. Past `HARNESS_DEADLINE` no proof starts or retries, and one the deadline cuts short
+    retries only when it failed crowded. Past `HARNESS_DEADLINE` no proof starts or retries, and one the deadline cuts short
     is `skipped`, counted with the indeterminate ones.
     Returns (passed, failed, indeterminate, wall seconds); a `statuses` dict
     receives each proof's final status and a `details` dict its final detail. A run with an `options.mode`
@@ -3633,7 +3644,7 @@ def _close_once(repo_root, base=None, verbose=False, claim=None, ranged=False, a
     `ranged` (the main check's `--range-start` mode) runs every proof: no red stops another proof's retry,
     and a proof whose timeout repeats alone is a red no bisect runs on, since a timeout names no commit and a
     bisect costs a run per step. `also` names proofs a ranged close adds to its selection and runs once in
-    the pool, with no timeout or alone retry."""
+    the pool, with no timeout, and a crowded red gets its alone retry."""
     stop = Event()
     claim = claim or _authority.claim(close_run_path())
 

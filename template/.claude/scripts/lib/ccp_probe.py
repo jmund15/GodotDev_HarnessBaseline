@@ -411,7 +411,7 @@ def main(argv):
     if cmd == "launch-facts":
         ap = ShapeParser(prog="ccp_probe.py launch-facts", add_help=False)
         ap.accepts = "--model <id> [--bin <proxy_exe>]"
-        ap.example = "ccp_probe.py launch-facts --model gpt-6-luna"
+        ap.example = "ccp_probe.py launch-facts --model <id>"
         ap.add_argument("--model", required=True)
         ap.add_argument("--bin")
         args = ap.parse_args(argv[2:])

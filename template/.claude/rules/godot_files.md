@@ -7,20 +7,23 @@ paths:
 
 # Godot Files (`.tscn` / `.tres` / `.godot`) — Format, Editor-Resave Hazards, MCP Workflow
 
-**Context:** These files are plain text you edit directly, but two things make them treacherous: the Godot editor silently rewrites them on every resave, and `dotnet build` does NOT parse `.tres`/`.tscn` — so format breakage is invisible until a scene/resource loads at runtime or in an integration test. You also cannot "see" the editor; the MCP tools are your only viewport.
+**Context:** These files are plain text you edit directly, but two things make them treacherous: the Godot editor silently rewrites them on every resave, and `dotnet build` does NOT parse `.tres`/`.tscn` — so format breakage is invisible until a scene/resource loads at runtime or in an integration test.
 
 ## MCP tools — your viewport
 
-- **Verify the engine pin before the first launch.** `mcp__godot__get_godot_version` — the MCP runs its OWN binary (`mcpServers.godot.env.GODOT_PATH` in the user's global `~/.claude.json`), NOT `$GODOT_BIN`. An older engine DOWNGRADES `project.godot` `config/features` and the csproj SDK pin silently on open. Mismatch → skip the MCP and run `bash .claude/scripts/godot_bin.sh --editor --path <dir> > <log> 2>&1` under `timeout` (wrapper form — the raw `"$GODOT_BIN"` form prompts in auto mode; doctrine: CLAUDE.md §Shell Discipline).
+- **Verify the engine pin before the first launch.** `mcp__godot__check_project` must report the project-stack Godot version. The MCP runs the engine the launcher resolves (`GODOT_BIN`, else the cloud install's pointer file; `.claude/tools/godot_mcp_launch.cjs`), and an older engine DOWNGRADES `project.godot` `config/features` and the csproj SDK pin silently on open. Mismatch → skip the MCP and run `bash .claude/scripts/godot_bin.sh --editor --path <dir> > <log> 2>&1` under `timeout`. (Wrapper form — the raw `"$GODOT_BIN"` form prompts in auto mode: expansion flag blocks rule matching; the wrapper is statically allowlisted via `Bash(bash *)`. Doctrine: CLAUDE.md §Shell Discipline.)
 - `run_project`: only when you need no user input and can run autonomously.
+- **`run_project` (spawned or `attach: true`) and `render_movie` take a linked worktree as `projectPath`.** `hooks/runtime_mcp_worktree_guard.py` denies a missing `projectPath` and the main checkout. A session already in a linked worktree passes its root. From the main checkout, create one with `git worktree add --detach .claude/worktrees/<name> <ref>` and prepare it (`git submodule update --init`, `dotnet build`, a headless `--import`), since a new worktree has an empty submodule, no build and no import. The bridge adds an `McpBridge` autoload line to that tree's `project.godot` and writes `.mcp/`. It removes the line at `stop_project`, when the game exits, or when its connection drops. `render_movie` runs the game in a second Godot process and may first rewrite that tree's `project.godot` and `.gitignore`.
+- **`run_script` drives the game through `scene_tree` only.** Its GDScript runs with the user's permissions, outside the shell guards. `hooks/godot_run_script_guard.py` denies the primitives godot-mcp-runtime 3.8 refused: process exec, kill and restart, environment changes, `set_script`, `bytes_to_var_with_objects`, `ProjectSettings` saves and resource packs, `Engine` singletons, `ClassDB`/`Callable`/`Expression` reflection, `str_to_var`, `ConfigFile` loads, and `load`/`preload`/`call` with a non-literal argument. Run OS-level work through Bash.
 - `get_debug_output`: **MANDATORY** while the project runs — this is how you read `JmoLogger` output and exceptions.
-- Post-run logs (live/`run_project` sessions only): `%APPDATA%\Godot\app_userdata\{{PROJECT_NAME}}\logs\godot.log`. Test runs write `TestResults/godot_test.log` instead. `/analyze_godot_logs` for structured analysis.
-- The MCP's scene, node and autoload write tools are denied: an engine re-save strips C# exports. Scaffold `.tscn` by hand per `scene_authoring.md` §Scene anatomy, and read UIDs from the target's `.uid` sidecar or scene header (§UID handling).
+- `/analyze_godot_logs` defaults to the owner's playtest log; for an agent run pass `--log <USERDIR>/logs/godot.log`, using the launcher's printed `USERDIR` (Windows: `<APPDATA>/Godot/app_userdata/<project name>`); tests keep their explicit `TestResults/.../godot_test.log`.
+- The MCP's scene, node, resource, autoload and project-setting write tools are denied: an engine re-save strips C# exports. Scaffold `.tscn` by hand per `scene_authoring.md` §Scene anatomy, and read UIDs from the target's `.uid` sidecar or scene header (§UID handling).
+- `MCP get_scene_tree/get_node_properties/get_node_signals` launch the engine (same write risk, editor-time C# types absent); use them only for inheritance or instancing a text read cannot resolve, in a disposable worktree. Every other scene/resource lookup is Read or Grep.
 
 ### The "invisibility" workflow
 1. **Code/Edit:** write C# logic / `.tres` data.
 2. **Instrument:** `JmoLogger.Info()` at critical state changes.
-3. **Run:** automated → `run_project`; manual → ask the user and wait (don't run-and-delegate; they're often mid-task).
+3. **Run:** automated → `run_project {projectPath: <linked worktree>}`; manual → ask the user and wait (don't run-and-delegate; they're often mid-task).
 4. **Verify:** automated → `get_debug_output` live; manual → read the post-run log path above.
 
 ## Format invariants (`.tres` / `.tscn`)
@@ -39,7 +42,7 @@ Opening the editor rewrites files. Specific silent mutations:
 - **Strips refs to custom types lacking `[Tool]`.** Any `[GlobalClass]` Resource referenced from a `.tres` must carry `[Tool]` to survive an editor save-cycle, or the editor drops the reference with no error or warning. → **Commit manual `.tres` edits immediately, before opening the editor.**
 - **Regenerates UIDs across the reference graph.** On reopen the editor can rewrite `ext_resource` UIDs to a different valid UID while the source `.tres` keeps the original — ref UID ≠ source UID. Path-based resolution still works, but UID-based lookups become fragile.
 - **Strips `script_class=` / `[ext_resource type="Script"]`** when the class registry is stale (e.g. just after a refactor) — `load_steps` drops and runtime NREs in `_Ready`.
-- **A file needs no uid problem to be stripped: a bind-failed in-memory instance marks it dirty.** The editor booted while the DLL was newer → instance restoration fails at load → loaded≠disk → dirty → the next save flushes the stripped form. `editor/run/save_before_running=false` (in `project.godot`) removes the bulk flush (F5 no longer saves all dirty files — edits save via Ctrl+S). Restart the editor after any DLL change; the strip guard's `--editor-check` warns when an editor booted before the current assembly.
+- **A file needs no uid problem to be stripped: a bind-failed in-memory instance marks it dirty.** The editor booted while the DLL was newer → instance restoration fails at load → loaded≠disk → dirty → the next save flushes the stripped form. `editor/run/save_before_running=false` (set in project.godot) removes the bulk flush (F5 no longer saves all dirty files — edits save via Ctrl+S). Restart the editor after any DLL change; the strip guard's `--editor-check` warns when an editor booted before the current assembly.
 - **`project.godot` InputMap:** write `"events": [Object(...), Object(...)]` single-line. Multi-line event arrays can lose entries on editor re-save.
 - **`project.godot` `DEFAULT` settings** pin to the engine version the project was *created* on, not the current one. Opt into current-engine defaults explicitly (e.g. write the `[physics]` block). See `scene_authoring.md` for `project.godot` editing philosophy.
 
@@ -87,7 +90,4 @@ After any manual `.tres`/`.tscn` edit, editor reopen, or `.tscn` conflict resolu
 
 When a Resource type has values that vary per instance, create **separate `.tres` files per configuration**. Shared Resources load once, so the last-saved value wins for every reference. Encode the distinguishing value in the filename — `fire_x2.tres`, not a generic `fire_material_trait.tres` reused with different intended Strengths.
 
-## Deep archive
-
-Full incident detail (dates, specific PRs, edge cases) lives in the cold-tier auto-memory archive. Semantic-search, or read the files directly under `.claude/auto-memory/archive/`:
-`archive_godot_build_gotchas.md`, `archive_mcp_uid_gotchas.md`, `archive_godot_scriptclass_filenamematch_gotcha.md`
+<!-- retire-when: review-by: 2026-12-24 -->

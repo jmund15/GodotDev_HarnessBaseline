@@ -631,6 +631,22 @@ class OvernightTests(unittest.TestCase):
         self.assertEqual(1, json.loads(result.stdout)["docs_scanned"])
         self.assertEqual(0, self.call("--archive-closed").returncode)
 
+    def test_the_vault_layout_comes_from_the_vault_project_dir_key(self):
+        vault = self.root / "vault"
+        folder = vault / "Notes/Proj/Agent/TODO/Overnight"
+        folder.mkdir(parents=True)
+        (folder / "a.md").write_text("## Decisions for you\n\n**Q1 — x? Options: O1 a; O2 b. Default: a.**\n",
+                                     encoding="utf-8")
+        (self.root / ".claude/skills/project_subsystems").mkdir(parents=True)
+        (self.root / ".claude/skills/project_subsystems/adaptation.json").write_text(
+            json.dumps({"vault_project_dir": "Notes/{project}/Agent"}), encoding="utf-8")
+        (self.root / ".claude/baseline.lock.json").write_text(json.dumps(
+            {"substitutions": {fx.placeholder("VAULT_ROOT"): str(vault), fx.placeholder("PROJECT_NAME"): "Proj"}}),
+            encoding="utf-8")
+        result = self.call("--open-questions")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(1, json.loads(result.stdout)["docs_scanned"])
+
     def test_no_source_holds_a_placeholder_token_a_consumer_install_would_expand(self):
         pattern = re.compile(r"\{\{[A-Z_]+\}\}")
         for path in (HOOK, Path(__file__)):

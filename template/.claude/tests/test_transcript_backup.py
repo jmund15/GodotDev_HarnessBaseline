@@ -5,8 +5,8 @@ A subagent's PreCompact payload carries the parent's `session_id` and `transcrip
 no agent field at all (measured 2026-09-28: subagent aa11f55a's compaction logged only session_id,
 transcript_path, cwd, prompt_id, hook_event_name and trigger), so an `auto` trigger beside a subagent
 transcript written after the parent's (`_hook_state.is_subagent_payload` owns the full test) is the subagent signal; `agent_id`
-is still honored when present. Session 8d42ad95 wrote five parent-transcript backups for compactions the parent
-never ran, and each one popped the parent's `model_ladder_ready`. Session f3a34186 lost the opposite way: its
+is still honored when present. Session 00000000 wrote five parent-transcript backups for compactions the parent
+never ran, and each one popped the parent's `model_ladder_ready`. A live session lost the opposite way: its
 500k auto-compact window put the parent's compaction at 46% of the status-line window, under the old 50% gauge
 floor, so the parent's five auto compactions wrote no backup. Each case runs the real hook as a process against
 a planted state dir, project dir and subagent transcript; an exit outside {0} or a traceback is a CRASH, never
@@ -28,7 +28,7 @@ HOOK = os.path.join(HOOKS, "transcript_backup.py")
 sys.path.insert(0, HOOKS)
 import _hook_state  # noqa: E402
 
-SID = "8d42ad95-291b-460f-ae26-bb26828ad554"
+SID = "00000000-0000-4000-8000-000000000379"
 
 
 def run(tmp, payload, state_dir, env_extra=None):
@@ -160,13 +160,13 @@ def main():
                       files == [] and state.get("model_ladder_ready") is True))
         cases.append(("auto beside a live subagent over the parent: no parent log or reminder",
                       not log_exists and not manifest and "POST-CONTINUATION" not in out))
-        # Session f3a34186 23:08: the parent idled after its own compaction (last call 434k, boundary
+        # A live session, 23:08: the parent idled after its own compaction (last call 434k, boundary
         # postTokens 41k, then about 120k tokens of re-injected rows) while a Workflow agent at 469k compacted.
         out, crashed, state, files, _, _ = scenario({}, base, used=434_000, post=41_000, tail_chars=360_000,
                                                     subagent=469_000)
         cases.append(("a parent idle after its own compaction reads from the boundary: the subagent's compaction",
                       not crashed and files == [] and state.get("model_ladder_ready") is True))
-        # Session f3a34186 01:02: a Workflow agent on a smaller window compacted at 238k while the parent, at
+        # The same session, 01:02: a Workflow agent on a smaller window compacted at 238k while the parent, at
         # 383k, had written nothing for 130 s.
         out, crashed, state, files, _, _ = scenario({}, base, used=383_000, subagent=230_000, parent_age=130)
         cases.append(("a smaller live subagent beside a parent quiet for 130 s: the subagent's compaction",
@@ -176,7 +176,7 @@ def main():
                  dict(used=150_000, subagent=469_000, subagent_age=5)),
                 ("auto, the parent wrote after a smaller live subagent", {},
                  dict(used=150_000, subagent=230_000, subagent_age=10, parent_age=5)),
-                # Session f3a34186: autoCompactWindow 500k on a 1M model, the parent compacting at 467k (46%).
+                # The same session: autoCompactWindow 500k on a 1M model, the parent compacting at 467k (46%).
                 ("auto at 467k on a 1M window, no live subagent", {}, dict(used=467_000)),
                 ("auto beside a smaller live subagent", {}, dict(used=467_000, subagent=200_000)),
                 ("auto beside a subagent near the parent's size", {}, dict(used=467_000, subagent=480_000)),

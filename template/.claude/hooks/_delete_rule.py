@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The worktree and clone deletion rule of the loss floor (T1). `dangerous_shell_guard` asks it whether a recursive
-delete of a checkout loses work. It replaces `_regenerable_clone.py`.
+delete of a checkout loses work.
 
 A checkout (a linked worktree directly under `<project>/.claude/worktrees/`, or a standalone clone under a
 `.claude/scratch/` of the project or of one of its worktrees) may go only when every condition holds; each failed one
@@ -257,49 +257,6 @@ def empty_leftover(path: str) -> bool:
     return _holds_no_file(root) and not any(p.name == ".git" for p in root.rglob("*"))
 
 
-# `.claude/tmp` holds the owner's loose files beside the folders a proof plants there. Only a folder whose name a proof
-# builds from `PROOF_PLANT_PREFIX`, a kind and `tempfile.mkdtemp`'s eight-character suffix is a proof's own fixture.
-PROOF_PLANT_PREFIX = "pe_absent_"
-_PROOF_PLANT = re.compile("^" + re.escape(PROOF_PLANT_PREFIX) + r"[a-z]+_[a-z0-9_]{8}$")
-# The id git gives a tree with no entry, per object format (SHA-1, SHA-256).
-_EMPTY_TREES = frozenset({"4b825dc642cb6eb9a060e54bf8d69288fbee4904",
-                          "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"})
-
-
-def is_proof_plant(name: str) -> bool:
-    """True when `name`, a folder directly under a checkout's `.claude/tmp`, is one a proof planted."""
-    return bool(_PROOF_PLANT.match(name))
-
-
-def _holds_only_empty_commits(repo: Path) -> bool:
-    """A standalone repository with no remote, no changed or untracked file, whose every commit has the empty tree:
-    a proof's `git commit --allow-empty` fixture, which loses only messages."""
-    if not (repo / ".git").is_dir() or _git(["remote"], repo) != "":
-        return False
-    if _git(["status", "--porcelain", "--untracked-files=all"], repo) != "":
-        return False
-    trees = _git(["log", "--all", "--format=%T"], repo)
-    return trees is not None and all(line in _EMPTY_TREES for line in trees.split())
-
-
-def is_plant_exhaust(path: Path) -> bool:
-    """True when `path` is a proof's planted folder that is no link and holds no git repository at any depth except
-    one `_holds_only_empty_commits`. A folder that cannot be read is not exhaust."""
-    if not is_proof_plant(path.name) or path.is_symlink():
-        return False
-    try:
-        for here, dirs, files in os.walk(path, followlinks=False):
-            if ".git" in files:
-                return False
-            if ".git" in dirs:
-                if not _holds_only_empty_commits(Path(here)):
-                    return False
-                dirs.remove(".git")
-    except OSError:
-        return False
-    return True
-
-
 def _scratch_start(parts: list[str]) -> int | None:
     """The index just past the first `.claude/scratch` or `.claude/tmp` pair in `parts`, or None."""
     for index, pair in enumerate(zip(parts, parts[1:])):
@@ -382,15 +339,11 @@ def scratch_problem(entry: str, root: Path | None = None, project_root: Path | N
     """Why an ignored `.claude/scratch` or `.claude/tmp` entry (`entry`, from the checkout `root`) keeps the delete
     denied, or None when it is a job's own output: no link, no folder named by a session id (that session's output;
     a file a session id names is no folder), no loose file directly in a `.claude/scratch` (evidence, not a job's
-    output folder), and no git repository except a clean pushed standalone clone or a `.git` that names no commit. A
-    folder a proof planted under `.claude/tmp` (`is_plant_exhaust`) is its own fixture. Without `root`, the entry's
-    name alone is judged."""
+    output folder), and no git repository except a clean pushed standalone clone or a `.git` that names no commit.
+    Without `root`, the entry's name alone is judged."""
     parts = entry.split("/")
     start = _scratch_start(parts)
     if start is None:
-        return None
-    if parts[start - 1] == "tmp" and start < len(parts) and is_proof_plant(parts[start]) \
-            and (root is None or is_plant_exhaust(root.joinpath(*parts[:start + 1]))):
         return None
     leaf_is_file = root is not None and (root / entry).is_file()
     for index, name in enumerate(parts[start:], start):
@@ -409,8 +362,6 @@ def scratch_problem(entry: str, root: Path | None = None, project_root: Path | N
     try:
         for here, dirs, files in os.walk(top, followlinks=False):
             rel = os.path.relpath(here, root).replace("\\", "/")
-            if rel.endswith(".claude/tmp"):  # a proof's planted folder is its own fixture, never walked
-                dirs[:] = [d for d in dirs if not is_plant_exhaust(Path(here) / d)]
             if ".git" in files and _is_stray_pointer(Path(here)):
                 files = [name for name in files if name != ".git"]  # judged by its files, like any folder
             if ".git" in dirs and _names_no_commit(Path(here) / ".git"):
@@ -897,7 +848,7 @@ def is_regenerable_clone(token: str, cwd: str, project_root: str, reasons: list[
     return not why
 
 
-# --- Saved copies (v1 `_regenerable_clone._saved_copy_holds`) --------------------------------------------------------
+# --- Saved copies --------------------------------------------------------
 # A saved copy is a file under the project's `.claude/scratch` in one of these formats whose name carries the
 # target's directory name; the name only narrows candidates, and every check below reads the artifact's content.
 _SAVED_COPY_SUFFIXES = (".bundle", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz",

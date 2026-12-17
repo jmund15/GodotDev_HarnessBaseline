@@ -73,10 +73,10 @@ Rewrite the body so the doc reads as one continuous, current account, as if writ
 - Keep examples concrete — "set ProjectileCount to 3" not "configure the count property".
 - No screenshots. Focus on textual descriptions.
 - Search Obsidian first — do not guess file paths.
-- Formulas: CLAUDE.md §3. Read them from the vault. If missing, ask the user.
+- Formulas: the repo's `CLAUDE.md` design-source section. Read them from the vault. If missing, ask the user.
 
 ## Cross-references
 - [`agents/documentation_structure.md`](../../commands/agents/documentation_structure.md) — `/doc_*` documentation-folder structure: folder classification, the 4-doc system template, domain routing, Related Systems callouts
 - `mermaid_diagrams` skill — mermaid conventions for any diagram emitted into a vault doc
-- CLAUDE.md §3 *Obsidian (The Design Source)* — always-loaded summary of this convention
+- The repo's `CLAUDE.md` design-source section — always-loaded summary of this convention
 - `ai-worker prompts/modifier.obsidian.md` — worker-side output-affecting subset, auto-applied to vault `write_doc` calls. Lives with the ai-worker server (separate host, not in this repo — provenance/availability: `environment_bootstrap` skill); sync when either changes *and* the server is reachable

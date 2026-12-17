@@ -4,7 +4,7 @@ disable-model-invocation: true
 
 # `/pr_ready` — Boot-warning correlation and warning budget
 
-Read at `/pr_ready` Step 0b after the boot's `analyze_godot_logs.py` summary returns, to classify each warning group, and again to compare the groups with the warning baseline. Entrypoint: [`../pr_ready.md`](../pr_ready.md).
+Read at a `/pr_ready` project step (`adaptation.py get pr_ready`) that boots the project, after the boot's `analyze_godot_logs.py` summary returns, to classify each warning group, and again to compare the groups with the warning baseline. Entrypoint: [`../pr_ready.md`](../pr_ready.md).
 
 ## Diff correlation — what makes a boot warning a finding
 

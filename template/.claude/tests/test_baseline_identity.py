@@ -631,9 +631,14 @@ _SESSION_URL = "https://claude.ai/code/" + "session_" + "0" * 24
 _MACHINE_USER = "plant" + "eduser"
 
 
+# The login folder the hook reads transcripts from: none here, so a push proof never reads this machine's.
+PLANTED_CONFIG_DIR = os.path.join(tempfile.gettempdir(), "no-claude-login-for-push-proofs")
+
+
 def _push_env() -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(HOME="/home/" + _MACHINE_USER, USERPROFILE="C:/Users/" + _MACHINE_USER,
+               CLAUDE_CONFIG_DIR=PLANTED_CONFIG_DIR,
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
     return env
 

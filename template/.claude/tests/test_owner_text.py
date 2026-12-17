@@ -9,7 +9,7 @@ _transcript_summary.TranscriptSummaryBuilder), the provider guard's `owner:` quo
 table is parsed from `_owner_text.__doc__`, so a projection change that is not written into the table
 fails here.
 
-`fixtures/owner_text/live_rows.jsonl` holds rows cut from a captured live transcript (trimmed; ids, paths and remotes renamed):
+`fixtures/owner_text/live_rows.jsonl` holds rows cut from a captured live transcript (trimmed; ids, paths, remotes and every owner word replaced):
 a compaction summary, a typed command with its `ARGUMENTS:` companion, an owner prompt and an owner answer.
 
     python3 .claude/tests/test_owner_text.py
@@ -28,13 +28,13 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 HERE = Path(__file__).resolve().parent
 HOOKS = HERE.parent / "hooks"
 TOOLS = HERE.parent / "tools"
-LIVE_SESSION = "5e551011-0000-4000-8000-00000000c0de"
+LIVE_SESSION = "00000000-0000-4000-8000-00000000c0de"
 LIVE = {item["label"]: item["row"] for item in map(
     json.loads, (HERE / "fixtures" / "owner_text" / "live_rows.jsonl").read_text(encoding="utf-8").splitlines())}
 # Words a compaction summary quotes from the session it recaps: never the owner speaking.
 SUMMARY_WORDS = "All touched tests pass. Nothing is committed."
-# Words the owner typed as `/session_end` arguments (command row 17737 of the captured session).
-COMMAND_WORDS = "The closeout did not tell me any of that"
+# Words the owner typed as `/session_end` arguments (the command row of the captured session).
+COMMAND_WORDS = "The report did not tell me any of that"
 
 
 def load(name, path):
@@ -400,7 +400,7 @@ def main():
                   bool(holds) and not holds("<pasted_content id=\"a\">--lean</pasted_content id=\"a\">", "lean")))
 
     # Client 2.1.316 writes `api-request-blob` rows, a copy of each request's user turn (row cut from
-    # session f3a34186, fixtures/compaction_intent/rows.jsonl). 51 of that session's 124 "owner messages" were these.
+    # a live session, fixtures/compaction_intent/rows.jsonl). 51 of that session's 124 "owner messages" were these.
     blob_template = next(json.loads(line)["row"] for line in
                          (HERE / "fixtures" / "compaction_intent" / "rows.jsonl").read_text(encoding="utf-8").splitlines()
                          if json.loads(line)["kind"] == "blob")

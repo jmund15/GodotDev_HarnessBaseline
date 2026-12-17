@@ -24,7 +24,7 @@ HOOKS = os.path.join(HERE, "..", "hooks")
 sys.stdout.reconfigure(encoding="utf-8")
 FAILURES = []
 
-SID = "7b8b1489-e6b9-4ddd-8bc0-8d242f22dc8b"
+SID = "00000000-0000-4000-8000-000000000377"
 OWNER_UUID = "e644b14b-34a6-45da-8d52-1efb3eb606fc"
 TOKEN = "--lean"
 QUOTE = "Build job J1 of the lean-spend plan " + TOKEN
@@ -48,14 +48,14 @@ def load_module(name, path):
 
 
 def owner_prompt(uuid, text):
-    # Shape cut from a captured prompt row (session 7b8b1489), trimmed to the keys the classifier reads.
+    # Shape cut from a captured prompt row (session 00000000), trimmed to the keys the classifier reads.
     return {"type": "user", "uuid": uuid, "parentUuid": None, "isSidechain": False, "promptSource": "sdk",
             "entrypoint": "sdk-cli", "userType": "external", "sessionId": SID,
             "timestamp": "2026-10-11T00:54:07.277Z", "message": {"role": "user", "content": text}}
 
 
 def tool_result_row(uuid, text):
-    # Shape cut from a captured tool_result row (session 7b8b1489), trimmed.
+    # Shape cut from a captured tool_result row (session 00000000), trimmed.
     return {"type": "user", "uuid": uuid, "isSidechain": False, "sessionId": SID,
             "message": {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": "toolu_fixture", "content": text}]}}

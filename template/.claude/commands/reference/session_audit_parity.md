@@ -4,7 +4,7 @@ disable-model-invocation: true
 
 # `/session_audit` — Phase 1.5 scan details
 
-Read at `/session_audit` §1.5a for the stub-marker scan and at §1.5d for the shape of a critical parity report. Entrypoint: [`../session_audit.md`](../session_audit.md).
+Read at `/session_audit` §1.5a for the stub-marker scan, at §1.5b for the deletion list and at §1.5d for the shape of a critical parity report. Entrypoint: [`../session_audit.md`](../session_audit.md).
 
 ## Deletion list
 
@@ -16,7 +16,7 @@ Phase 1.5b runs `python3 .claude/tools/deleted_origins.py <base>..<head>`, and f
     > <origin commit body line>
 ```
 
-A rename in the range is listed under its old path. `(created as <old path>)` appears when the file was renamed before its removal. `nothing removed` means the list is empty. Beside the list, name each changed configuration entry inside a kept file: a hook registration and its arguments, a dispatcher's chain member, a config key, a settings value.
+A rename in the range is listed under its old path. `(created as <old path>)` appears when the file was renamed before its removal. `nothing removed` means the list is empty.
 
 ## Stub-marker scan
 

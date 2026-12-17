@@ -96,6 +96,13 @@ class Topology(RepoCase):
         self.git('merge', '-q', '--no-edit', main_tip)
         self.assertEqual(push_range.close_paths(str(self.repo), base, 'HEAD'), ['.claude/hooks/branch_only.py'])
 
+    def test_a_master_default_branch_with_no_origin_head_is_the_default_branch(self):
+        base, main_tip = self._synced_branch()
+        self.git('update-ref', 'refs/remotes/origin/master', main_tip)
+        self.git('update-ref', '-d', 'refs/remotes/origin/main')
+        self.git('merge', '-q', '--no-edit', main_tip)
+        self.assertEqual(push_range.close_paths(str(self.repo), base, 'HEAD'), ['.claude/hooks/branch_only.py'])
+
     def test_merge_resolution_paths_are_proved(self):
         base, main_tip = self._synced_branch()
         self.git('merge', '-q', '--no-commit', main_tip)

@@ -33,7 +33,7 @@ An entry with no concrete detection signal waits for the next pass, when the pat
 
 ## Brevity budget
 
-The `MEMORY.md` index auto-loads into every session; its 200-line/25KB cap is `CLAUDE.core.md` *Memory*'s. Cold `archive/` files are search-only, so length matters far less there. Three litmus tests sit inside the cap:
+The `MEMORY.md` index auto-loads into every session; its 200-line/25KB cap is the runtime's. Cold `archive/` files are search-only, so length matters far less there. Three litmus tests sit inside the cap:
 
 - An index line carries one rule; a second comma-label means a second line.
 - A line whose prefix already names the topic takes the rule into that topic file, not a new link. The index hits its byte cap through link count, so a store of individually-compliant entries can still blow it.

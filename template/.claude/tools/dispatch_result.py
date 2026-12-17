@@ -1015,7 +1015,7 @@ def main(argv=None):
         import dispatch_take
         return dispatch_take.main(argv[1:])
     ap = argparse.ArgumentParser(description="Write each dispatch job's deliverable to <outDir>/<label>.md.",
-                                 epilog="Subcommands: `check <report.md> --block <name>=<fields>` checks a job's "
+                                 epilog="Subcommands: `check <report.md> [--block <name>=<fields>]` checks a job's "
                                         "report blocks; `consume <out dir> --label <label>` prints a finished "
                                         "job's digest, checks and diff; `take <out dir> --label <label>` prints "
                                         "a returned author job's commits, asserts, new files and watcher state. "

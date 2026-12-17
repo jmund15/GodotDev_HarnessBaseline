@@ -20,7 +20,7 @@ unless a qualified seat in the same panel carries every mandate the seat does (l
 weakness: a review seat from such a row alone leaves defects a qualified seat finds, or reports invalid ones.
 The retirement observation: a lone seat from the row matches a qualified seat's valid-finding recall on the
 plan-review pin A/B; its entry then moves to `roles`. A row holding the tier in both `roles` and `supplementary`
-is admitted alone here, because the ledger's clause 9 (`review_ledger.py`) floors its coverage.
+is admitted alone here, because the ledger stamps a supplementary seat's rows and never lets one cover alone (`review_ledger.py` `_supplementary`).
 
 `cheaper_claimants(model, tier, transport, reading_tokens, data, job=job)` is the fact list behind the preflight's claimant line
 (`dispatch_size.fact_lines`): each row on `transport` that claims `tier` in registry `roles`,

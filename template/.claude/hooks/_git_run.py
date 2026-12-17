@@ -1,6 +1,5 @@
 """
-Library (not a hook): the one git subprocess. Stdlib only, below shell parsing and policy, so every hook and
-tool spawns git here and nothing here decides anything.
+Library (not a hook): the one git subprocess the floor hooks and the tools that import it use. Stdlib only, below shell parsing and policy; nothing here decides anything.
 
     run(args, *, cwd=None, env=None, input=None, timeout=30, prefix=(), optional_locks=True, creationflags=0) -> GitResult
     soft_text(call, **run_kwargs) -> str | None    stdout when git exits 0, else None

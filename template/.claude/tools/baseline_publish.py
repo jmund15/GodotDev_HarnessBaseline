@@ -625,13 +625,18 @@ def _scrub(worktree: Path, records: list[dict], lock: dict,
             _write_lf(destination, stripped)
     _git(worktree, ["add", "-A"])
     diff_text = _lf(_git(worktree, ["diff", "--cached"]).stdout).decode("utf-8", errors="replace")
-    hits = baseline_identity.scan_changed(diff_text, profile)
+    # The worktree's HEAD is the shared repo's current tree: what it holds is already public.
+    leaks = profile.get("leaks")
+    if leaks is None:
+        leaks = baseline_identity.leak_index_for_repo("HEAD", worktree)
+    hits = baseline_identity.scan_changed(diff_text, {**profile, "leaks": leaks})
     accepted = set(accept_hits) | _judged_accepted_hits(records, lock)
     remaining = [hit for hit in hits if _hit_id(hit) not in accepted]
     if remaining:
         raise PublishError("identity scan found hit(s): " + ", ".join(_hit_id(h) for h in remaining))
     used = sorted(accepted & {_hit_id(hit) for hit in hits})
-    return "accepted hits: " + (", ".join(used) if used else "none")
+    unchecked = f"; leak gate: {leaks.notice} (unchecked, not clean)" if leaks.notice else ""
+    return "accepted hits: " + (", ".join(used) if used else "none") + unchecked
 
 
 # ---------------------------------------------------------------------------
@@ -868,11 +873,15 @@ def _row_reasons(root: Path, rows: list[str]) -> list[tuple[str, str]]:
     return [(relpath, newest[relpath]) for relpath in rows if relpath in newest]
 
 
+_WITHHELD_WHY = "withheld by the identity profile or the leak gate"
+
+
 def _message_hits(profile: dict, texts: list[str]) -> list[list]:
-    """Per-text identity hits, through the same engine `_scrub` uses: one synthetic
-    added-line diff, so each hit's line number is its text's 1-based index."""
-    diff = "--- a/message\n+++ b/message\n@@ -0,0 +1,%d @@\n" % len(texts)
-    diff += "".join(f"+{text}\n" for text in texts)
+    """Per-text identity and leak hits, through the same engine `_scrub` uses: one synthetic added-line
+    diff, so each hit's line number is its text's 1-based index. A text's own line breaks fold to spaces."""
+    flat = [" ".join(text.splitlines()) for text in texts]
+    diff = "--- a/message\n+++ b/message\n@@ -0,0 +1,%d @@\n" % len(flat)
+    diff += "".join(f"+{text}\n" for text in flat)
     per_text: list[list] = [[] for _ in texts]
     for hit in baseline_identity.scan_changed(diff, profile):
         line = getattr(hit, "line", 0)
@@ -881,44 +890,59 @@ def _message_hits(profile: dict, texts: list[str]) -> list[list]:
     return per_text
 
 
-def _withhold_identity_lines(profile: dict, entries: list[tuple[str, str]]
-                             ) -> tuple[list[tuple[str, str]], list[dict]]:
-    """Split `(row, text)` free-text lines into kept and withheld. A withheld line is named in the
-    journal by its row and hit kinds only: the text itself never enters the shared baseline."""
-    hits = _message_hits(profile, [text for _row, text in entries])
-    kept: list[tuple[str, str]] = []
+def _withhold_identity_lines(profile: dict, entries: list[tuple[str, str, str]]
+                             ) -> tuple[list[tuple[str, str, str]], list[dict]]:
+    """Split `(part, row, text)` lines into kept and withheld, rescanning what is kept until it is clean: a
+    leak run that crossed a withheld line's neighbours is judged again as the text the commit will hold. A
+    withheld line is named in the journal by its part, row and hit kinds only: the text itself never enters
+    the shared baseline. `profile["leaks"]` is the pre-push gate's index, so a line it refuses is withheld
+    here instead of at the push."""
+    kept = list(entries)
     withheld: list[dict] = []
-    for (row, text), line_hits in zip(entries, hits):
-        if line_hits:
-            withheld.append({"row": row,
-                             "hit_kinds": sorted({hit.token_kind for hit in line_hits})})
-        else:
-            kept.append((row, text))
+    while kept:
+        flagged = {index: hits for index, hits in enumerate(_message_hits(profile, [text for *_head, text in kept]))
+                   if hits}
+        if not flagged:
+            break
+        for index, hits in flagged.items():
+            part, row, _text = kept[index]
+            withheld.append({"part": part, "row": row, "hit_kinds": sorted({hit.token_kind for hit in hits})})
+        kept = [entry for index, entry in enumerate(kept) if index not in flagged]
     return kept, withheld
+
+
+def _count_line(withheld: list[dict], part: str, noun: str) -> list[str]:
+    """The one line that stands where `part` lines were withheld, so the text still accounts for every one."""
+    count = sum(1 for entry in withheld if entry["part"] == part)
+    return [f"- {count} {noun} {_WITHHELD_WHY}"] if count else []
 
 
 def _publish_message(root: Path, journal: dict, profile: dict, label: str) -> tuple[str, str]:
     """The publish commit's title and body: what shipped, from where, and why. The body is what a
     consumer's `git log --grep` finds when it looks for a fix's origin in the baseline clone, so the
-    source is the hashed consumer label -- never the local checkout path -- and a free-text line
-    the identity profile flags is left out and recorded on the journal instead."""
+    source is the hashed consumer label -- never the local checkout path -- and a line the identity profile
+    or the leak index in `profile` flags (a session id, an owner's words) is left out and recorded on the
+    journal instead. Withheld row lines leave one count line."""
     source = journal["source"]
     rows = journal["rows_published"]
     subject = _source_subject(source)
-    reasons = _row_reasons(root, rows)
-    kept, withheld = _withhold_identity_lines(
-        profile, [("source_subject", subject), *((relpath, f"- {relpath}: {reason}") for relpath, reason in reasons)]
-    )
-    kept_rows = {row for row, _text in kept}
+    entries = [("subject", "source_subject", subject),
+               *(("row", relpath, line) for relpath, line in zip(rows, _row_lines(rows, journal.get("row_meta")))),
+               *(("why", relpath, f"- {relpath}: {reason}") for relpath, reason in _row_reasons(root, rows))]
+    kept, withheld = _withhold_identity_lines(profile, entries)
+
+    def text_of(part: str) -> list[str]:
+        return [text for kept_part, _row, text in kept if kept_part == part]
+
     lines = [f"Source: {source['kind']} {label} @ {source['commit']}"]
-    if "source_subject" in kept_rows:
+    if text_of("subject"):
         lines.append(f"Source subject: {subject}")
     lines.append("Rows:")
-    lines.extend(_row_lines(rows, journal.get("row_meta")))
-    why_lines = [text for row, text in kept if row != "source_subject"]
-    if why_lines:
+    lines.extend(text_of("row"))
+    lines.extend(_count_line(withheld, "row", "row line(s)"))
+    if text_of("why"):
         lines.append("Why:")
-        lines.extend(why_lines)
+        lines.extend(text_of("why"))
     journal["message_withheld"] = withheld
     return f"feat(baseline): publish {journal['id']}", "\n".join(lines)
 
@@ -926,24 +950,45 @@ def _publish_message(root: Path, journal: dict, profile: dict, label: str) -> tu
 def _write_pr_body(path: Path, journal_id: str, source: dict, rows: list[str],
                     step_evidence: list[dict], carried: list[str] | None = None,
                     row_meta: dict[str, dict] | None = None, label: str = "",
-                    withheld: list[dict] | None = None) -> None:
+                    withheld: list[dict] | None = None, *, profile: dict) -> list[dict]:
+    """Write the PR body and return the lines `profile` withheld from it, by part, row and hit kinds. Every
+    line that names a row or carries journal text passes the same screen as the commit message; a withheld
+    line leaves a count line, and a withheld row's name is never listed under the withheld message lines."""
     withheld = withheld or []
+    carried = carried or []
+    named = [entry["row"] for entry in withheld]
+    kept, dropped = _withhold_identity_lines(profile, [
+        *(("row", relpath, line) for relpath, line in zip(rows, _row_lines(rows, row_meta))),
+        *(("carried", str(index), line) for index, line in enumerate(carried)),
+        *(("name", row, f"- {row}") for row in named),
+        *(("step", step["name"], f"- {step['name']}: {step['evidence']}") for step in step_evidence),
+    ])
+
+    def text_of(part: str) -> list[str]:
+        return [text for kept_part, _row, text in kept if kept_part == part]
+
+    kept_by_key = {(part, row): text for part, row, text in kept}
+    names = [text[2:] for text in text_of("name")]
     lines = [
         f"# baseline publish {journal_id}",
         "",
         f"Source: {source['kind']} `{label}` @ `{source['commit']}`",
         "",
         "## Rows",
-        *_row_lines(rows, row_meta),
+        *text_of("row"),
+        *_count_line(dropped, "row", "row line(s)"),
         "",
-        *(["## Carried rows", *carried, ""] if carried else []),
+        *(["## Carried rows", *text_of("carried"), *_count_line(dropped, "carried", "carried row(s)"), ""]
+          if carried else []),
         *(["## Withheld message lines",
-           f"- {len(withheld)} withheld: " + ", ".join(entry["row"] for entry in withheld), ""]
+           f"- {len(withheld)} withheld: " + ", ".join(names)
+           + (f" ({len(named) - len(names)} not named)" if len(names) < len(named) else ""), ""]
           if withheld else []),
         "## Steps 1-5",
-        *(f"- {step['name']}: {step['evidence']}" for step in step_evidence),
+        *(kept_by_key.get(("step", step["name"]), f"- {step['name']}: {_WITHHELD_WHY}") for step in step_evidence),
     ]
     _write_lf(path, "\n".join(lines) + "\n")
+    return dropped
 
 
 def _pinned_has_ci_workflow(baseline_cache: Path, pinned_sha: str) -> bool:
@@ -1052,10 +1097,10 @@ def _open_pr(worktree: Path, journal: dict, journal_path: Path, root: Path,
         body_path = _journal_dir(root) / f"{journal_id}.pr.md"
         lock = sync.load_lock(root)
         label = baseline_identity._consumer_label(lock.get("baseline_repo") or "", root.name)
-        _write_pr_body(body_path, journal_id, journal["source"], journal["rows_published"],
-                       journal["steps"][:5],
-                       _carried_rows(lock, journal["rows_published"]),
-                       journal.get("row_meta"), label, journal.get("message_withheld"))
+        journal["pr_body_withheld"] = _write_pr_body(
+            body_path, journal_id, journal["source"], journal["rows_published"], journal["steps"][:5],
+            _carried_rows(lock, journal["rows_published"]), journal.get("row_meta"), label,
+            journal.get("message_withheld"), profile=profile)
         listed = _gh_text(worktree, ["pr", "list", "--head", branch, "--state", "all",
                                       "--json", "url,state"])
         matches = []
@@ -1417,13 +1462,16 @@ def _steps_from_index(journal: dict, journal_path: Path, root: Path, lock: dict,
                        baseline_cache: Path, baseline_before: str, accept_hits: list[str],
                        no_ci: bool, full_battery: bool, dry_run: bool, start: int,
                        open_only: bool = False) -> None:
-    # One profile for both the published diff and the commit message: the same identity facts
+    # One profile for the published diff, the commit message and the PR body: the same identity facts
     # govern what a consumer pulls and what its history records.
     reader = sync.BaselineSource(baseline_cache, baseline_before, sync._BatchReader(baseline_cache, baseline_before))
     try:
         profile = baseline_identity.build_profile_for_repo(root, source=reader)
     finally:
         reader.close()
+    # The pre-push gate's own index, over the pinned tree the push compares against: built once, read by the
+    # scrub, the commit message and the PR body.
+    profile["leaks"] = baseline_identity.leak_index_for_repo(baseline_before, baseline_cache)
     if start <= 2:
         materialized_head = _step(journal, journal_path, 2, lambda: _materialize(
             root, source, records, lock, baseline_cache, baseline_before, worktree, branch

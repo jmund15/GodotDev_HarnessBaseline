@@ -4,10 +4,10 @@
 A stale-class-registry editor resave silently drops the `[ext_resource type="Script"]`
 + `script = ExtResource(...)` binding from a custom-Resource .tres. The resource then
 loads as a bare Godot.Resource, and any cast to its C# type throws InvalidCastException
--- with a green build and no warning. This bit the encounter/floor/procgen config .tres
-TWICE: fixed in 67873ef1, then re-stripped by 55ef215c across 22 files (only 4 tests
+-- with a green build and no warning. This bit one project's config .tres
+TWICE: a fix, then a re-strip across 22 files (only 4 tests
 cast-and-caught it; the damage was far wider). See
-gotcha_godot_editor_resave_hazards.
+rules/godot_files.md.
 
 Detection: a strip is a SECTION that keeps its `[sub_resource ...]` / `[resource]` header and loses its
 `script = ExtResource(...)` line (the editor writes `resource_local_to_scene = ""` in its place, often
@@ -21,7 +21,7 @@ unreadable case stays a loss. Diff-scoped -- already-committed state isn't re-fl
 strip at commit time.
 
 Residual gap: an editor resave that drops a whole scripted section together with the property that held it
-(the fresh-worktree first-open variant in gotcha_godot_editor_resave_hazards) reads as a deletion.
+(the fresh-worktree first-open variant in rules/godot_files.md) reads as a deletion.
 
 Modes:
     tres_script_strip_guard.py              # scan staged (git diff --cached); exit 1 on strip
@@ -232,7 +232,7 @@ def scratch_list(session_id=""):
 INSTRUCTION = (
     "A custom-Resource .tres section that keeps its place but loses its `script = ExtResource(...)` line "
     "loads as a bare Godot.Resource -> casts to its C# type throw at runtime with a green build (the "
-    "stale-registry editor-resave strip; gotcha_godot_editor_resave_hazards). "
+    "stale-registry editor-resave strip; rules/godot_files.md). "
     "Restore the binding with `tres_script_strip_guard.py --worktree --repair-inplace` "
     "(by hand where the file has no `resource_local_to_scene = \"\"` marker), then stage the file again."
 )
@@ -415,7 +415,7 @@ def worktree_scan(revert, repair=False):
         lead = header + (
             "Fix now: verify each diff is a strip (not an intentional removal), then "
             "`tres_script_strip_guard.py --worktree --repair-inplace` (keeps the editor's "
-            "normalization, re-adds bindings from HEAD). See gotcha_godot_editor_resave_hazards.\n"
+            "normalization, re-adds bindings from HEAD). See rules/godot_files.md.\n"
         )
         sys.stdout.write(bounded_report(lead, rows, scratch_list()))
     return 0
@@ -430,7 +430,11 @@ def editor_boot_check():
     """
     import datetime
 
-    dll = Path(__file__).resolve().parents[1] / ".godot" / "mono" / "temp" / "bin" / "Debug" / "{{PROJECT_NAME}}.dll"
+    root = Path(__file__).resolve().parents[2]
+    project = next(iter(sorted(root.glob("*.csproj"))), None)
+    if project is None:
+        return 0
+    dll = root / ".godot" / "mono" / "temp" / "bin" / "Debug" / (project.stem + ".dll")
     if not dll.exists():
         return 0
     try:
@@ -446,17 +450,22 @@ def editor_boot_check():
     if not out:
         return 0  # no editor running
     try:
-        editor_start = datetime.datetime(1601, 1, 1) + datetime.timedelta(microseconds=int(out) / 10)
+        started = int(out) / 10_000_000 - 11644473600  # a FILETIME (UTC, 100 ns since 1601) as epoch seconds
     except ValueError:
         return 0
-    dll_mtime = datetime.datetime.fromtimestamp(dll.stat().st_mtime)
-    if editor_start < dll_mtime:
+    try:
+        built = dll.stat().st_mtime
+    except OSError:
+        return 0
+    if started < built:
+        editor_start = datetime.datetime.fromtimestamp(started)
+        dll_mtime = datetime.datetime.fromtimestamp(built)
         print(
             f"[tres-script-strip-guard] EDITOR BOOTED BEFORE THE CURRENT ASSEMBLY BUILD "
-            f"(editor {editor_start:%H:%M} vs {{PROJECT_NAME}}.dll {dll_mtime:%H:%M}). "
+            f"(editor {editor_start:%H:%M} vs {dll.name} {dll_mtime:%H:%M}). "
             "Restart the editor so its cached resources bind against the current DLL; an "
             "editor-resave across the stale assembly strips .tres script bindings "
-            "(gotcha_godot_editor_resave_hazards)."
+            "(rules/godot_files.md)."
         )
     return 0
 

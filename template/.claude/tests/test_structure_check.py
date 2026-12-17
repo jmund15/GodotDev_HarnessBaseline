@@ -262,6 +262,18 @@ def command_cases():
         check("an empty framework root is 'could not check' (2)", code == 2 and "Fw/" in text, (code, text))
 
 
+def evidence_cases():
+    import shlex
+    with planted() as root:
+        project = structure_check.Project(root)
+        for path in ("Beta/Odd Folder/x.png", "Beta/plain.png"):
+            project.findings.clear()
+            project.add("R1", "FIX", path, "d", "r")
+            command = project.findings[0]["evidence"][0]["command"]
+            check(f"the evidence command of {path!r} names it as one pathspec",
+                  shlex.split(command) == ["git", "ls-files", "--", path], command)
+
+
 def since_cases():
     with planted() as root:
         _git_fixture.commit_all(root, "base")
@@ -306,6 +318,7 @@ def main():
     reference_cases()
     exception_cases()
     command_cases()
+    evidence_cases()
     since_cases()
     nested_root_cases()
     if FAILURES:

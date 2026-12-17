@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Session load census: every byte a session pays before a task starts, as a
-regression check with budgets. Productionized from
-`.claude/scratch/harness-finish-3a/{load_census,hook_profile}.py`.
+regression check with budgets.
 
 Sections (computed on every run and printed always, except `reach`):
   - listing     -- every `commands/**/*.md` and `skills/*/SKILL.md` frontmatter
@@ -218,7 +217,7 @@ PHASE_GATE_CUES = (
 )
 MD_REF_RE = re.compile(r"`((?:\.claude/)?(?:[\w.-]+/)+[\w.-]+\.md|skills/[\w-]+)`")
 
-# Shared-state hooks skipped by name (copied from hook_profile.py): running
+# Shared-state hooks skipped by name: running
 # them against synthetic payloads would touch real machine-wide registries,
 # and no env-var seam isolates them (unlike ISOLATED_SHARED_STATE_HOOKS below).
 SHARED_STATE_HOOK_SKIP = {
@@ -758,8 +757,7 @@ def _hook_name(command: str) -> str:
 def edit_hook_chain(settings: dict) -> dict:
     """Subprocess count per tool call, PreToolUse+PostToolUse combined. The
     budgeted number is the `Edit` count specifically (the quantity the plan's
-    2026-09-14 baseline of 11 measured, via hook_profile.py's edit-cs /
-    edit-harness-md cases); `Write` is reported alongside for visibility since
+    2026-09-14 baseline of 11 measured); `Write` is reported alongside for visibility since
     at least one hook (`pre_read_dispatch.py`, matcher `Read|Grep|Glob|Write|
     ...`) fires on Write but not Edit, so the two counts can diverge."""
     counts = {"Write": 0, "Edit": 0}

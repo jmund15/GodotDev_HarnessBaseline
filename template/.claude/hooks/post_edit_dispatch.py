@@ -10,6 +10,7 @@ merge into one additionalContext payload.
 Order (cheapest text scans first, then the file-reading guards):
   0. harness_shell_write_check.process — a Bash or PowerShell call that changed a governed harness file with `instruction_quality` not in context
   1. check_logger_tag_prefix.process — untagged JmoLogger call on an added line
+  1b. pronoun_fact_report.process    — a gendered pronoun the edit adds to a `.claude/` text file
   2. design_surface_reminder.process — an exported bool the edit introduced beside an exported slot whose type the repo shows to be a family
   3. plan_memory_reminder.process    — a plan write whose declared files a memory domain owns (once per session and domain set)
   3b. reach_carry.process            — the reference units an earlier event had no room for, delivered ahead of this event's own
@@ -59,6 +60,7 @@ from _reach_artifact import SCRATCH, WORKFLOWS  # noqa: E402
 CHAIN = (
     ("harness_shell_write_check", "advisory"),
     ("check_logger_tag_prefix", "advisory"),
+    ("pronoun_fact_report", "advisory"),
     ("design_surface_reminder", "advisory"),
     ("plan_memory_reminder", "advisory"),
     ("reach_carry", "emitter"),

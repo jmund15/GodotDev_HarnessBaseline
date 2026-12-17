@@ -52,7 +52,6 @@ READS = [
     (("remote",), "remote"),
     (("stash", "list"), "stash"),
     (("log", "-g", "--format=%H", "refs/stash"), "stash_refs"),
-    (("log", "--all", "--format=%T"), "trees"),
     (("config", "-f", ".gitmodules", "-z"), "gitmodules"),
     (("config", "-f", ".gitmodules", "--list"), "gitmodules_list"),
     (("ls-files", "--stage", "-z"), "stage"),
@@ -64,11 +63,10 @@ READS = [
 ]
 CLEAN = {"listing": None, "default": "", "unpushed": "", "anycommit": "", "offremote": "",
          "toplevel": None, "common": None, "short": "abc\n", "head": "abc def\n", "verify": "", "status": "",
-         "remote": "origin\n", "stash": "", "stash_refs": "", "trees": "", "gitmodules": "", "gitmodules_list": "",
+         "remote": "origin\n", "stash": "", "stash_refs": "", "gitmodules": "", "gitmodules_list": "",
          "stage": "",
          "ignored": "", "ignored_in": "", "others": "", "contains": "", "parents": "", "picked": "", "ancestor": "",
          "tree": ""}
-EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 
 def read_name(args):
@@ -443,8 +441,8 @@ IGNORED_SECRET, IGNORED_CACHE = "!! secret.local\n", "!! .cache/\n"
 
 @pytest.mark.parametrize("own", [False, True])
 def test_an_ignored_file_in_a_nested_submodule_keeps_the_worktree_unless_this_session_made_it(plant, own):
-    """v1 test_conformance_j8.py v23: a unique ignored file loses work, an ignored cache or empty folder does not; in a
-    worktree this session created, the ignored file goes with it (v1's `allow_ignored`, kept by the port: b2 G5)."""
+    """A unique ignored file loses work, an ignored cache or empty folder does not; in a
+    worktree this session created, the ignored file goes with it (`allow_ignored`)."""
     plant.submodule("child", status=IGNORED_SECRET)
     plant.write({"child/secret.local": "irreplaceable fixture evidence"})
     assert plant.judge(own=own)[0] is own
@@ -675,7 +673,7 @@ def test_the_projects_listed_outputs_include_a_test_runs_files(tmp_path):
         assert rule._listed(name, patterns), name
 
 
-# Owner-picked outputs (U62078): `.agents/`, `bin/`, `obj/` when git ignores them and `desktop.ini` regenerate; a
+# Owner-picked outputs:`.agents/`, `bin/`, `obj/` when git ignores them and `desktop.ini` regenerate; a
 # lookalike name, an unignored `bin/` and an edited tracked file are work. One row per verdict, run through both
 # readers of the rule's answer: `losses` (a linked worktree's status) and `_unheld_files` (an orphan's listing).
 OUTPUT_ROWS = {
@@ -717,7 +715,7 @@ def test_what_a_status_line_loses(tmp_path, status, lost):
     ("!! Binary/\n", "Binary/x.dat", True), ("?? Art/desktop.ini.bak\n", "Art/desktop.ini.bak", True),
 ])
 def test_what_a_status_line_loses_for_the_owner_picked_outputs(tmp_path, status, made, lost):
-    """U62078: `.agents/`, `bin/`, `obj/` (when git ignores them) and `desktop.ini` regenerate; a lookalike name or an
+    """`.agents/`, `bin/`, `obj/` (when git ignores them) and `desktop.ini` regenerate; a lookalike name or an
     unignored `bin/` is work."""
     write(tmp_path, made, "x\n")
     assert bool(rule.losses(status, tmp_path)) is lost
@@ -798,27 +796,13 @@ def test_a_clean_clone_in_every_token_form(tmp_path):
 
 
 # --- Repositories inside a worktree's scratch and tmp -----------------------------------------------------------------
-PLANT_DIR = ".claude/tmp/pe_absent_delete_dxf68feq"
 # (id, folders holding a `.git` and the reads each plants, files beside them, the ignored entry git prints, retires).
-# A clone's reads are a clean pushed clone's unless planted; `trees` is `git log --all --format=%T`.
+# A clone's reads are a clean pushed clone's unless planted.
 INNER = {
     "tmp_unborn": ({".claude/tmp/run_x/probe": {}}, (), "!! .claude/tmp/", True),
     "tmp_work": ({".claude/tmp/run_x/probe": {"anycommit": "abc\n", "remote": "", "offremote": "abc\n"}}, (), "!! .claude/tmp/", False),
     "tmp_file": ({".claude/tmp/run_x/probe": {"status": "?? notes.md\n"}}, (".claude/tmp/run_x/probe/notes.md",),
                  "!! .claude/tmp/", False),
-    "plant_work": ({}, (PLANT_DIR + "/.claude/scratch/%s/o.txt" % PEER_SID,), "!! .claude/tmp/", True),
-    "plant_repo": ({PLANT_DIR + "/repo": {"anycommit": "abc\n", "remote": "", "offremote": "abc\n", "trees": "t1\n"}}, (), "!! .claude/tmp/",
-                   False),
-    "plant_fixture": ({PLANT_DIR + "/.claude/scratch/probe": {"anycommit": "abc\n", "remote": "", "offremote": "abc\n", "trees": EMPTY_TREE + "\n"}},
-                      (PLANT_DIR + "/.claude/scratch/%s/out/job.log" % PEER_SID,), "!! .claude/tmp/", True),
-    "plant_remote": ({PLANT_DIR + "/repo": {"anycommit": "abc\n", "offremote": "abc\n", "trees": EMPTY_TREE + "\n"}},
-                     (), "!! .claude/tmp/", False),
-    "plant_dirty": ({PLANT_DIR + "/repo": {"anycommit": "abc\n", "remote": "", "offremote": "abc\n", "trees": EMPTY_TREE + "\n",
-                                           "status": "?? notes.md\n"}}, (), "!! .claude/tmp/", False),
-    "plant_beside": ({".claude/tmp/notes/probe": {"anycommit": "abc\n", "remote": "", "offremote": "abc\n"}},
-                     (PLANT_DIR + "/.claude/scratch/%s/o.txt" % PEER_SID,), "!! .claude/tmp/", False),
-    "plant_like": ({".claude/tmp/pe_absent_delete_dxf68feq0/probe": {"anycommit": "abc\n", "remote": "", "offremote": "abc\n"}}, (),
-                   "!! .claude/tmp/", False),
     "nested": ({".claude/scratch/clone": {"status": "?? notes.md\n"}}, (".claude/scratch/clone/notes.md",),
                "!! .claude/scratch/", False),
 }
@@ -1125,7 +1109,7 @@ def test_a_submodule_whose_files_git_cannot_list_is_the_owners_call_even_with_a_
     assert not got and any("the owner decides" in r and "cannot list files" in r for r in reasons), reasons
 
 
-# --- A saved copy stands in for a push (S-F3: v1 `_saved_copy_holds`) ------------------------------------------------------
+# --- A saved copy stands in for a push (`_saved_copy_holds`) ------------------------------------------------------
 NESTED_LINES = {"A  kept.txt", "?? side.txt"}  # what git prints for the nested repository below; `test_floor_retire` checks
 
 

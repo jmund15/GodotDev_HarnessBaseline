@@ -280,9 +280,9 @@ def build_reminder(file_path: str, session_id: str = "", agent_id: str = "") -> 
         f"Harness edit `.claude/{name}`: apply `instruction_quality`. Most-missed gates: "
         "§3 SSOT (link, don't restate), §4 verify every cited path resolves, "
         "§6 cut non-decision rationale, §7 skill triggers, §13-16 for hooks."
-        + f" {read_class_files(file_path)}: they hold sections 7-18. {principles_line(file_path, session_id, agent_id)} This "
-        f"edit's commit message carries the `premises` block its cause, count or ruling needs (`{contract}`). "
-        f"If you return this edit uncommitted, write that whole message to `<your report's path>.msg.txt` and name "
+        + f" {read_class_files(file_path)}: they hold sections 7-18. {principles_line(file_path, session_id, agent_id)} If you "
+        f"return this edit uncommitted, write its whole commit message, with the `premises` block `CLAUDE.core.md` "
+        f"*Commits* asks for (`{contract}`), to `<your report's path>.msg.txt` and name "
         f"it on a `commitMessage:` line under `changedPaths` (`skills/orchestration/reference/writer_returns.md`). A rule marked `basis: thin` or `basis: reasoned` binds like any other "
         f"(`{layers}` §Doctrine commits): record what contradicts it, and never cite it as settled."
     )

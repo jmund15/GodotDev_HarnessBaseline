@@ -1,0 +1,2 @@
+{"type": "attachment", "isSidechain": false, "timestamp": "2026-11-21T14:51:03.177Z"}
+{"type": "derived-from", "v": 1, "sessionId": "00000000-0000-4000-8000-000000000041", "sessions": [{"type": "claude_code_session", "id": "00000000-0000-4000-8000-000000000041", "via": "compact"}]}

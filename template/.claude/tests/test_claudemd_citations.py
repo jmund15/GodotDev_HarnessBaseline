@@ -37,7 +37,7 @@ CITATION = re.compile(
     r"(CLAUDE(?:\.(?:core|coding|godot|interactive))?\.md)`?[ ,]*"
     r"(?:(Core Principles )?" + SECTION + r" ?|(?=\*[^*\n]+\*))"
 )
-TOKEN = re.compile(r"[^\s.,;:)(\[\]`\"'’/*]+")
+TOKEN = re.compile(r"[^\s.,;:?!)(\[\]`\"'’/*]+")
 FAILURES = []
 
 
@@ -270,6 +270,10 @@ def main():
           not list(citations("as the global ~/.claude/" + cite + "Worker Model Delegation directs")))
     check("a citation of the global CLAUDE.md by name is not judged against the project file",
           not list(citations("the worker route in the global " + cite + "Tool routing")))
+    core_index = planted_indices["CLAUDE.core.md"]
+    for mark in ("?", "!"):
+        check("a citation ending a question or exclamation resolves its heading (%s)" % mark,
+              resolves("Core Principles" + mark + " Then", *core_index) is True)
     check("a backticked file name with a bare section sign is still checked",
           len(list(citations("`CLAUDE.md` " + SECTION + "9"))) == 1)
     seen, blind = private_index_fixture()

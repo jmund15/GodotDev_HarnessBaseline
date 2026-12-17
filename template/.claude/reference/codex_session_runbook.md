@@ -18,7 +18,7 @@ requests the registry's `maxContextTokens` window using `[1m]`, not another mode
 Use long context only for a named turn that needs more than the default window printed by
 `model_registry.py context-window <model>`. The threshold and multipliers live in
 `reference/external_models.json` (`longContextTier`); compact after that turn. The Codex band
-from `provider_bands.py for-role <tier>` and the preflight governs concurrency. A Codex sidecar's `-M` (fan-out job
+from `model_registry.py for-role <tier>` and the preflight governs concurrency. A Codex sidecar's `-M` (fan-out job
 `"longContext": true`) holds the max window for the whole run, so the child never compacts at the
 default window: use it only to resume (`-r`) a run already past the default window, never on a
 fresh job.

@@ -955,9 +955,20 @@ _STDIN_READ = re.compile(r"\bstdin\b(?!\s*=)")
 
 
 def _reads_stdin(text: str) -> bool:
-    """True when the source names stdin other than as a `stdin=` keyword: a hook reads its payload there, and
-    a spawn's `stdin=subprocess.DEVNULL` only detaches the child's."""
-    return bool(_STDIN_READ.search(text))
+    """True when the source reads `sys.stdin` (by attribute or an imported name): a hook reads its payload there.
+    A `stdin=` keyword only detaches a child's, and a comment or docstring reads nothing. Source that does not
+    parse falls back to the text pattern, which over-matches."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return bool(_STDIN_READ.search(text))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "stdin" and isinstance(node.value, ast.Name) \
+                and node.value.id == "sys":
+            return True
+        if isinstance(node, ast.ImportFrom) and node.module == "sys" and any(a.name == "stdin" for a in node.names):
+            return True
+    return False
 
 
 def scan(root: Path, layers: dict[str, str], check: set[str] | None = None) -> list[Finding]:

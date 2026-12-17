@@ -12,7 +12,7 @@ metadata:
 
 After fixing one temporal-coupling protocol, the parent dispatched an opus fixer. The brief's Secondary section read *"Audit for other instances and report. Unexamined candidates: <eight paths>"* — the output of the parent's own quick sweep.
 
-The owner rejected the shape: *"the fixer shouldn't just be finding based on your 8 candidates the whole point is that you didn't really explore well enough or thorough enough to make me confident. That's why I told you to dispatch a new agent that can dedicate its entire process to finding and resolving those issues. So don't underscope an agent based on your incomplete research ever again."*
+The owner rejected the shape: *(paraphrased: the fixer should not be limited to the parent's eight candidates; the delegate was dispatched because the parent's exploration was not thorough enough, so a delegate must never be scoped by incomplete research.)*
 
 **Why it was wrong, beyond taste:** the delegate was dispatched BECAUSE the parent's exploration was thin. Handing it that exploration's output makes the thin sweep the delegate's ceiling — it can only confirm or subtract, never exceed. The parent pays full executor price for coverage it already had, and the resulting "audited, N found" reads as exhaustive when it is a restatement.
 

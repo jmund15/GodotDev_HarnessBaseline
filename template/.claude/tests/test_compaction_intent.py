@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Proof: the owner's opening goal survives every compaction whole, on a session shaped like f3a34186.
+"""Proof: the owner's opening goal survives every compaction whole, on a session shaped like a live one.
 
-Session f3a34186 (2026-11-01/02, client 2.1.316) compacted 8 times and lost its goal from summary 6 on. The
+A live session (2026-11-01/02, client 2.1.316) compacted 8 times and lost its goal from summary 6 on. The
 causes this proof plants, each from that session's evidence:
 
 - Its auto-compact window (500k on a 1M model) put the parent's auto compaction at 46% of the status-line
@@ -32,7 +32,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 HERE = Path(__file__).resolve().parent
 HOOKS = HERE.parent / "hooks"
 FIXTURE = HERE / "fixtures" / "compaction_intent" / "rows.jsonl"
-SID = "f3a34186-0000-4000-8000-intentproof0"
+SID = "00000000-0000-4000-8000-intentproof0"
 sys.path.insert(0, str(HOOKS))
 from amend_delivery import HOOK_TEXT_CAP as HOOK_OUTPUT_LIMIT  # noqa: E402
 

@@ -183,7 +183,7 @@ def _parse_porcelain_v2(out: str) -> dict[str, str]:
 
 
 def _capture_state(repo_root: str) -> dict[str, str]:
-    """Capture all fingerprint inputs in 2 git subprocess calls (3 if Jmodot).
+    """Capture all fingerprint inputs in 2 git subprocess calls (3 with watched submodules).
 
     Empty values on failure collapse into the same fingerprint until something
     succeeds — so a transient git failure won't trigger spurious deltas.

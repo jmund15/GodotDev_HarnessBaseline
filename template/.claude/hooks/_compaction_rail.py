@@ -19,7 +19,7 @@ Do not write Primary Request and Intent, Key Technical Concepts, Files and Code 
 Solving, All user messages, Pending Tasks or Optional Next Step: the brief and Results so far carry them. Keep the
 whole summary under 12,000 characters; when it would run over, shorten Remaining before any Results so far line."""
 
-# Rail 4 (owner 2026-10-08): carried results grow every compaction (rail 3's second summaries ran 17-24k
+# Rail 4: carried results grow every compaction (rail 3's second summaries ran 17-24k
 # characters against its 12k cap) and an early result reads with the weight of a recent one. Recent results
 # keep their quotes; earlier ones fold to a per-file index of line numbers that a re-read recovers.
 RAIL_4 = """This is a delegated task. Its brief is re-injected verbatim after compaction: do not restate it.

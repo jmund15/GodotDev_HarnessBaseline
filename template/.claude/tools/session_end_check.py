@@ -53,9 +53,8 @@ PHASES = [
     ("6   Worklog sweep",         "worklog",               True),
     ("7   Commit",                "commit_push",           True),
 ]
-# A mandatory phase that runs a project command binds only where the project ships that command, as
-# Phase 5.4 binds only with an atlas generator: without it the phase records blocked and the close goes on.
-PROJECT_COMMAND_PHASES = frozenset({"harness_prune"})
+# A mandatory phase binds only where the project ships its command (`commands/<stem>.md`), as Phase 5.4 binds
+# only with an atlas generator: a layer a project lacks ships no command, and the phase records blocked.
 
 # Anchored to the project like `--repo`: a cwd-relative path from any other cwd reads as
 # "artifact missing", a false red the exit code cannot distinguish from a real gap.
@@ -456,7 +455,7 @@ def unresolved_pull(repo):
 
 def phase_mandatory(stem, mandatory, project_dir=None):
     """Whether `stem` must end completed or skipped: its PHASES flag, unless it runs a command the project lacks."""
-    if not mandatory or stem not in PROJECT_COMMAND_PHASES:
+    if not mandatory:
         return mandatory
     return os.path.isfile(os.path.join(project_dir or _PROJECT_DIR, '.claude', 'commands', stem + '.md'))
 
@@ -742,6 +741,11 @@ def main():
         return 2
     if a.current_inputs:
         print('retired: use review_ledger.py uncovered (session_end.md Phase 1)')
+        return 2
+    if (a.switches or a.quote is not None) and not a.plan:
+        print('REFUSED: --no and --quote apply only with --plan')
+        print('accepts: --plan [--no <%s> --quote "<the owner\'s words>"]' % '|'.join(OWNER_SWITCHES))
+        print('example: session_end_check.py --session <id> --plan --no audit --quote "<the owner\'s words>"')
         return 2
 
     path = a.transcript or transcript_for(a.session, a.repo)

@@ -122,7 +122,7 @@ ccp_start() {
 # The text-only shim sits between the child and the proxy (scripts/lib/text_only_shim.py). Claude Code's
 # auto-compaction asks for the summary with "Respond with TEXT ONLY" and still attaches every tool; a model that
 # answers with a tool call kills the run ("summarization produced empty response" — measured 2026-09-09,
-# gpt-5.6-luna at effort low, 3 of 3). The shim forwards that request with no tools and re-issues an empty
+# a GPT model at effort low, 3 of 3). The shim forwards that request with no tools and re-issues an empty
 # answer once, for any model. SIDECAR_NO_SHIM=1 bypasses it (diagnosis only).
 shim_start() {
   SHIM_PORT="$(python3 "$CCP_PROBE" freeport)"
@@ -179,7 +179,7 @@ sc_validate_effort
 
 # Claude Code defaults an UNRECOGNIZED model to a 200,000-token window, and every GPT id is
 # unrecognized to it (the `[claude-code:unrecognized_model]` warning is the same fact surfacing).
-# For gpt-5.6-luna that under-declares by 72K: OpenAI's own catalog states 272,000. The child
+# For a GPT model in the registry that under-declares by 72K: OpenAI's own catalog states 272,000. The child
 # compacts against whatever it believes the window is, so leaving the default costs real context.
 #
 # The value comes from the registry, never a literal here, and never DeepSeek's 1000000 — that
@@ -190,7 +190,7 @@ sc_validate_effort
 # Reserve the child's output cap out of the declared window. The provider enforces input + max_output <= its
 # window, and a compaction request carries the whole context plus that cap: declared at the provider's own
 # window, a read that lands past the compaction point leaves the compaction request itself too long, and the
-# child dies "Prompt is too long" with no compact_boundary (2026-09-08, gpt-5.6-luna: 243.5k input, 32k cap).
+# child dies "Prompt is too long" with no compact_boundary (2026-09-08, a GPT model: 243.5k input, 32k cap).
 # The cap is the transport's `childOutputCap` (model_registry.py `child-output-cap`), which also sizes the
 # compaction point the preflight predicts. SIDECAR_MAX_OUTPUT_TOKENS overrides it for one child, and
 # SIDECAR_OUTPUT_RESERVE overrides the subtraction alone.
@@ -229,7 +229,7 @@ sc_scrub_env
 #
 # API_TIMEOUT_MS and the two stream watchdogs: Claude Code ends a request at 600000 ms by default, and
 # its watchdogs end one that gets no parsed content event for that long, pings included. A compaction
-# request waits on the proxy's server compaction plus the summary, which runs 5-11 min on gpt-6.1-sol;
+# request waits on the proxy's server compaction plus the summary, which runs 5-11 min on a high-effort GPT model;
 # the client then re-sends it and the proxy pays for the compaction again. The child waits as long as
 # the text-only shim waits on the proxy (`Shim.upstream_timeout_s`); tests/test_codex_child_timeout.py
 # keeps them in step.

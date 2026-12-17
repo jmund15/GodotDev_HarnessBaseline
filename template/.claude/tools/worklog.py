@@ -16,8 +16,10 @@ Formats are the ones commands/reference/worklog_formats.md defines. Each item `a
 runtime session (`CLAUDE_CODE_SESSION_ID`): a `Session:` sub-bullet on a BLOCK, a ` · session <id>` tag on
 an FSLINE, and no BLOCK line when `--source` already is that session. `session_additions` reads them back. Class and domain are validated
 against the canonical tables in skills/worklog_reference/SKILL.md, read at run time (`--skill`
-names a different copy), and each subsystem id in skills/project_subsystems/SKILL.md's registry is a
-domain whose long and short forms are that id (`--subsystems` names a different copy); a missing, unreadable or table-less owner is a refusal that names it, never
+names a different copy), the project's own rows, in any reference file of that skill's folder that carries the same table heading,
+add domains (`--domains` names a different folder; an absent folder or a file without the heading adds none), and each
+subsystem id in skills/project_subsystems/SKILL.md's registry is a domain whose long and short forms are that id
+(`--subsystems` names a different copy); a missing, unreadable or table-less owner is a refusal that names it, never
 an empty list. A domain is accepted in the table's long or short form, and the long form is what a
 section heading carries. Scope is 1-4; a scope-4 item needs a plan doc, which Future Scope does not
 carry. A duplicate (case-insensitive title anywhere, or a same-domain near-duplicate by token
@@ -48,10 +50,12 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / ".claude" / "hooks"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _hook_state import replace_path  # noqa: E402
-LOCK = Path(".claude/baseline.lock.json")
+import adaptation  # noqa: E402
 SKILL = Path(".claude/skills/worklog_reference/SKILL.md")
 SUBSYSTEMS = Path(".claude/skills/project_subsystems/SKILL.md")
+PROJECT_DOMAINS = SKILL.parent / "reference"  # reference files here that carry the domain table add the project's own rows
 WORKLOG_NAME = "Worklog.md"
 ARCHIVE_NAME = "Worklog-Archive.md"
 MIRROR = Path(".claude/worklog-titles.md")
@@ -83,9 +87,6 @@ LAST_UPDATED = re.compile(r"^last_updated: \d{4}-\d{2}-\d{2}$")
 LAST_SYNCED = re.compile(r"^Last synced: \d{4}-\d{2}-\d{2}$")
 MIRROR_SUFFIX = re.compile(r"(?:\s+\[(?:after: [^\]]*|quick-win)\])+$")
 
-# A literal token here would be expanded by a consumer's install (baseline push refuses it);
-# assembled from parts, as hooks/overnight_ask_guard.py does.
-TOKEN = "{" + "{%s}" + "}"
 CLASS_SECTION = "## Classification"
 DOMAIN_SECTION = "## Canonical domain list"
 DOMAIN_TABLE_HEADER = "Long form (Active section header)"
@@ -168,6 +169,33 @@ def read_canonical(path):
     if not domains:
         raise ValueError("%s: no domain rows under %r" % (path, DOMAIN_SECTION))
     return classes, tuple(domains)
+
+
+def project_domains(folder, domains):
+    """`domains` plus each row of every `*.md` in `folder` that carries the domain table's heading, in the shape
+    `read_canonical` reads; a row whose short form is already known adds nothing. An absent folder, or a file
+    without the heading, adds none; a file with the heading and a malformed row is a refusal that names it."""
+    extra = []
+    known = {short for _, short in domains}
+    try:
+        files = sorted(Path(folder).glob("*.md"))
+    except OSError:
+        return domains
+    for path in files:
+        try:
+            rows = table_rows(read_text(path), DOMAIN_SECTION)
+        except (OSError, ValueError):
+            continue
+        for row in rows:
+            if not row[0] or row[0] == DOMAIN_TABLE_HEADER or set(row[0]) <= set("-: "):
+                continue
+            if len(row) < 2 or not row[1]:
+                raise ValueError("%s: domain row %r carries no short form" % (path, row[0]))
+            short = row[1].strip("`")
+            if short not in known:
+                extra.append((row[0], short))
+                known.add(short)
+    return domains + tuple(extra)
 
 
 def subsystem_domains(path, domains):
@@ -901,16 +929,9 @@ def complete_one(args, query, ref, paths):
 
 
 def vault_todo(root=None):
-    """`<VAULT_ROOT>/DevProjects/<PROJECT_NAME>/Claude/TODO` from the lock's substitutions, the owner
-    hooks/overnight_ask_guard.py reads; raises ValueError naming the lock when it holds neither."""
-    lock = Path(root or REPO) / LOCK
-    try:
-        subs = json.loads(read_text(lock))["substitutions"]
-        vault, project = subs[TOKEN % "VAULT_ROOT"], subs[TOKEN % "PROJECT_NAME"]
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise ValueError("%s has no readable VAULT_ROOT and PROJECT_NAME substitutions (%r)"
-                         % (lock, exc))
-    return Path(vault) / "DevProjects" / project / "Claude" / "TODO"
+    """`TODO` under `adaptation.vault_project_dir`; raises ValueError naming the lock when it holds neither
+    VAULT_ROOT nor PROJECT_NAME."""
+    return adaptation.vault_project_dir(root or REPO) / "TODO"
 
 
 def resolve_paths(args):
@@ -933,6 +954,7 @@ def add_paths(args):
     """apply an `add` invocation; returns the exit code."""
     try:
         classes, domains = read_canonical(Path(args.skill) if args.skill else REPO / SKILL)
+        domains = project_domains(Path(args.domains) if args.domains else REPO / PROJECT_DOMAINS, domains)
         domains = subsystem_domains(Path(args.subsystems) if args.subsystems else REPO / SUBSYSTEMS, domains)
         paths = resolve_paths(args)
     except ValueError as exc:
@@ -990,6 +1012,7 @@ def main(argv=None):
     add.add_argument("--dry-run", action="store_true", help="print the plan, write nothing")
     add.add_argument("--skill", help="SKILL.md holding the canonical class and domain tables")
     add.add_argument("--subsystems", help="SKILL.md holding the subsystem registry; each id is a domain")
+    add.add_argument("--domains", help="folder of reference files; each carrying the domain table heading adds its rows; absent adds none")
     add.add_argument("--worklog")
     add.add_argument("--archive")
     add.add_argument("--mirror")

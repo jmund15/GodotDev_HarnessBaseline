@@ -17,15 +17,14 @@ could run -- a PreToolUse `allow` approves the entire string, so an allow-path m
 (`instruction_quality` §13).
 """
 import os
-import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _shell_lex import command_words, executable_spans, executable_text, executable_word  # noqa: E402,F401
+from _shell_lex import (OPAQUE_WRAPPERS, command_index, command_words, executable_spans, executable_text,  # noqa: E402,F401
+                        executable_word, is_python, walk)
 
-_PYTHON = re.compile(r"^(?:python[\d.]*|py)$")
-_PREFIXES = frozenset(("nohup", "setsid", "exec"))
 _PYTHON_VALUE_OPTIONS = frozenset({"-X", "-W", "-Q"})
+_THROUGH = tuple(OPAQUE_WRAPPERS)
 
 
 def _base(word):
@@ -33,22 +32,24 @@ def _base(word):
 
 
 def runs_script(command, script, *, flag=None):
-    """True when a segment of `command` executes `script` (a basename), directly or as python's script, with `flag`
-    among its words when given. A mention (a path argument, quoted data, a heredoc body) is not a run."""
-    for _left, _right, segment in executable_spans(command):
-        parsed = command_words(segment)
-        if not parsed:
-            continue
-        words = [word.value for word in parsed[0][executable_word(parsed[0], segment):]]
-        while words and words[0] in _PREFIXES:
-            words = words[1:]
-        if not words or (flag and flag not in words):
-            continue
-        program = _base(words[0]).lower().removesuffix(".exe")
-        target = _python_script(words[1:]) if _PYTHON.match(program) else words[0]
-        if target and _base(target) == script:
-            return True
+    """True when a segment of `command`, or of any body it runs (`bash -c`, `eval`, a substitution), executes
+    `script` (a basename), directly or as python's script, behind any wrapper word (`env`, `time`, `nohup`, `sudo`),
+    with `flag` among its words when given: a long flag also counts in its `--flag=value` form. A mention (a path
+    argument, quoted data, a heredoc body) is not a run."""
+    for _kind, _text, segments, _depth in walk(command):
+        for segment in segments:
+            tokens = [word.value for word in segment.words]
+            words = tokens[command_index(tokens, _THROUGH):]
+            if not words or (flag and not _has_flag(words, flag)):
+                continue
+            target = _python_script(words[1:]) if is_python(words[0]) else words[0]
+            if target and _base(target) == script:
+                return True
     return False
+
+
+def _has_flag(words, flag):
+    return flag in words or (flag.startswith("--") and any(word.startswith(flag + "=") for word in words))
 
 
 def _python_script(args):

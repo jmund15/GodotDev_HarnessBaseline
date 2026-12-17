@@ -13,8 +13,8 @@ holds neither. Only the model's text counts: a marker in a tool result is not wh
     hook_cap_probe.py grade STREAM --start MARKER --end MARKER [--allowed-tool-calls N]   (default 1)
     hook_cap_probe.py emit ...      (the registered hook command a child runs; not called by hand)
 
-`--model` is a `claude --model` value; resolve the cheapest fanout row with `model_registry.py`. Each child follows
-A1's command line: `--setting-sources local`, a cwd with no `.claude`, `--no-session-persistence`, `--tools Bash`.
+`--model` is a `claude --model` value; resolve the cheapest fanout row with `model_registry.py`. Each child runs
+with `--setting-sources local`, a cwd with no `.claude`, `--no-session-persistence`, `--tools Bash`.
 Streams, settings and one result row per run go under `--out` (default `.claude/scratch/hook_cap_probe`).
 `fill` is ascii | multibyte | escape; `unit` is what `size` counts: chars (decoded context) or bytes (UTF-8).
 """

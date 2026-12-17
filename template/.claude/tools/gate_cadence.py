@@ -6,7 +6,8 @@
   - `slice`, `merge`, `close`: command forms a rails' `Your checks` line prints verbatim (`tools/guard_text.py`).
   - `wide`: one row per wide runner (`runner` invocation regex, `exempt` argument regexes, optional `narrow` rule:
     `requires` regexes or a `declared` {arg, glob, decl, admit} rule, optional `hint` the deny prints as the narrow
-    form to write instead), read through `hooks/_wide_runs.py` by `hooks/_dispatch_checks.py` and
+    form to write instead; `declared` reads the `dotnet test` filter grammar, `FullyQualifiedName~<term>` or a bare
+    term, so a runner with another filter syntax narrows by `requires`), read through `hooks/_wide_runs.py` by `hooks/_dispatch_checks.py` and
     `hooks/wide_test_guard.py`.
   - `reach` ({name, paths: [glob], cmd, optional readers: [glob] naming the tracked files that may read another by its
     path}), `reach_exempt` (globs) and `reach_fallback` (the full form): the table `tools/reach_run.py` runs a slice from.

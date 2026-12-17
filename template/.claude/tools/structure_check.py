@@ -25,6 +25,7 @@ import fnmatch
 import json
 import posixpath
 import re
+import shlex
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -205,7 +206,7 @@ class Project:
     def add(self, rule, action, path, description, rationale, quote=None, category="rule", critical=False, **fields):
         if self.excepted(rule, path):
             return
-        evidence = {"file": path, "quote": quote} if quote else {"command": f"git ls-files -- {path}", "output": path}
+        evidence = {"file": path, "quote": quote} if quote else {"command": f"git ls-files -- {shlex.quote(path)}", "output": path}
         self.findings.append(dict(fields, rule=rule, agent=AGENT, action=action, category=category,
                                   critical=critical, file=f"{path}:1", description=description,
                                   rationale=rationale, evidence=[evidence]))

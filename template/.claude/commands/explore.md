@@ -36,9 +36,9 @@ Map each question to the selected lens whose mandate owns it, and write the map 
 
 Invoking `/explore` is this fan-out's authorization (`orchestration` §0). Every lens job is pinned, so `tools/sidecar_fanout.py` places it: each job runs on the plan the ladder's selection line picks, as a native `dispatch.js` agent when that is the session's own plan and as a sidecar otherwise. `prepare` never picks the plan.
 
-**In a drive with a design job to follow,** a spec that names a `designJob` writes a chains file that runs the design job in the same dispatch: the lenses run first, `explore_result.py`'s consolidation runs as a step inside that dispatch, and the design job receives the checked dossier path with its coverage status, with no session step between (the engine hand-off contract). That join runs only where every lens and the design job are native and the dispatch fits the session's width. When any of them needs a sidecar, or the join does not fit, run the lens-only fan-out below, close it with `explore_result.py`, and launch the design job with the dossier path and status once it passes the gate; the session reads, copies and judges none of it between the two. The fallback costs one launch step. Say at route selection which of the two applies, because a refusal at launch costs more than the sentence.
+**In a drive with a design job to follow,** the fan-out below runs the lenses only: close it with `explore_result.py`, then launch the design job with the dossier path and coverage status once it passes the gate. The session reads, copies and judges none of the dossier between the two.
 
-One `prepare` call (a standalone `/explore`, and the lens-only fallback) writes the briefs, the context and the fan-out's jobs file and launches it. Write `<run dir>/spec.json`:
+One `prepare` call writes the briefs, the context and the fan-out's jobs file and launches it. Write `<run dir>/spec.json`:
 
 ```json
 {

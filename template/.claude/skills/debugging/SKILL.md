@@ -64,7 +64,7 @@ Catching yourself in any of these → return to Phase 1 and gather evidence. The
 
 **Skills:** the project's testing skill, where it ships one (failing-test-first for Phase 5; suite classification) · [`architecture_philosophy`](../architecture_philosophy/SKILL.md) (lifecycle and constructor rules behind init-timing bugs; the Deletion Test) · [`architecture_brainstorm`](../architecture_brainstorm/SKILL.md) (handoff target when the architecture itself is the suspect)
 
-**Commands:** the project's regression gate (`change_control` §Gate cadence names it; Phase 5 broader verification) · `/test_skill debugging` (adversarial validation of this skill)
+**Commands:** the project's regression gate (`change_control` §Gate cadence names it; Phase 5 broader verification)
 
 ## detailed
 

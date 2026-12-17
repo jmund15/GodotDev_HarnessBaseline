@@ -17,8 +17,8 @@ floor, the owner's stop). The record lapses ENDED_RECORD_HOURS after the end; `-
 or none) when supplied, requires each open `Q` row's next line to be an `Evidence: {...}` file or
 command item that tools/verify_claims.py VERIFIES, and, when the doc holds a `Q` row, the `Next session: <currency> · <model>`
 line in `## Outcome`. `--open-questions` retains legacy missing-Default rows as open.
-Both Close-doc readers default `<dir>` to `<VAULT_ROOT>/DevProjects/<PROJECT_NAME>/Claude/TODO/Overnight`
-from `baseline.lock.json` substitutions.
+Both Close-doc readers default `<dir>` to `TODO/Overnight` under `adaptation.vault_project_dir` (the lock's
+`VAULT_ROOT` and `PROJECT_NAME` with the `vault_project_dir` key).
 `--archive-closed <dir>` moves each session's docs to <dir>/archive/ once none holds an open,
 malformed or unreadable row and none of its sessions is armed and still running; it never overwrites an archived file.
 `--arm` also opens a task record holding the goal as its one requirement unless the session holds one; a failure there never unarms.
@@ -33,12 +33,13 @@ import sys
 import time
 from pathlib import Path
 
-from _checkout_root import main_checkout_root as checkout_root
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+import adaptation  # noqa: E402
+from _checkout_root import main_checkout_root as checkout_root  # noqa: E402
 from _hook_state import replace_path, update_json_locked, write_json_atomic
 from _owner_text import ENVELOPE_RE, LEADING_INJECTION_RE
 
 ENDED_RECORD_HOURS = 16
-TOKEN = "{" + "{%s}" + "}"  # a literal token here would be expanded by a consumer's install
 _ALLOWED_HEADINGS = {"Outcome", "Decisions made", "Decisions for you", "Left undone"}
 _REQUIRED_HEADINGS = {"Outcome", "Decisions for you", "Left undone"}
 _Q_ROW = re.compile(
@@ -72,14 +73,10 @@ def _root():
 
 
 def overnight_dir(root=None):
-    lock = Path(root or _root()) / ".claude/baseline.lock.json"
     try:
-        subs = json.loads(lock.read_text(encoding="utf-8"))["substitutions"]
-        vault, project = subs[TOKEN % "VAULT_ROOT"], subs[TOKEN % "PROJECT_NAME"]
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise ValueError(f"No Overnight dir given and {lock} has no readable VAULT_ROOT and "
-                         f"PROJECT_NAME substitutions ({exc!r}); pass the dir.") from exc
-    return str(Path(vault) / "DevProjects" / project / "Claude/TODO/Overnight")
+        return str(adaptation.vault_project_dir(root or _root()) / "TODO/Overnight")
+    except ValueError as exc:
+        raise ValueError(f"No Overnight dir given and {exc}; pass the dir.") from exc
 
 
 def session_id(value=None):

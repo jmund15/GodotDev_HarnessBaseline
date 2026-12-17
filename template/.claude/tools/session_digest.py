@@ -220,7 +220,7 @@ def recover_meta_command_prompts(path: Path) -> list[dict]:
     `TranscriptSummaryBuilder._process_user_message` returns on `isMeta` before ever checking for
     that trailing argument text, so a command invoked WITH arguments is as invisible as the static
     skill/command body every re-invocation re-injects. Observed 2026-09-14, session
-    `417af437-e526-4a44-bc5c-af551368213a`: three `/overnight <goal>` turns dropped this way, the
+    `00000000-0000-4000-8000-000000000373`: three `/overnight <goal>` turns dropped this way, the
     scan reporting 6 prompts where the owner typed 7. Recovered here rather than in
     `_transcript_summary.py`, which `kill_guard.py`/`transcript_backup.py`/`ladder_ingest.py` also
     read unchanged.

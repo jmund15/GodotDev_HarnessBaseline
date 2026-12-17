@@ -211,7 +211,7 @@ def _implicit_file(words, start):
     The first word no option consumes is the script; a body option ends the search, so a `-Command` body's mention is
     never mistaken for one."""
     at = start
-    while at < len(words) - 1:
+    while at < len(words):
         value = words[at].value
         if not value.startswith('-'):
             return words[at], words[at + 1:]

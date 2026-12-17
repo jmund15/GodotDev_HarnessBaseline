@@ -165,6 +165,8 @@ with tempfile.TemporaryDirectory() as raw:
     bare = planted("v2", None)
     composing = planted("v1", lists)
     unlisting = planted("other", "X = 1\n")
+    single_quoted = planted("single", "WATCH_COMPOSED_INPUTS = {'.claude/settings.json': []}\n")
+    other_constant = planted("constant", 'SETTINGS_RELPATH = ".claude/settings.json"\nWATCH_COMPOSED_INPUTS = {}\n')
     for tool in ("Write", "Edit"):
         for rel in ("settings.json", "reference/memory_domains.md"):
             check("%s %s in a checkout with no composer passes" % (tool, rel),
@@ -173,6 +175,10 @@ with tempfile.TemporaryDirectory() as raw:
                   "block" in (guard.process(ed(os.path.join(composing, ".claude", *rel.split("/")), "a", "{}", tool)) or {}))
     check("settings.json in a checkout whose composer does not list it passes",
           not guard.process(ed(os.path.join(unlisting, ".claude", "settings.json"), "a")))
+    check("a composer that spells its keys with single quotes still blocks",
+          "block" in (guard.process(ed(os.path.join(single_quoted, ".claude", "settings.json"), "a")) or {}))
+    check("a composer that names the file only in another constant does not block",
+          not guard.process(ed(os.path.join(other_constant, ".claude", "settings.json"), "a")))
     os.makedirs(os.path.join(composing, ".claude", ".claude", "scratch"), exist_ok=True)
     check("a stray .claude/.claude/ does not stand in for the checkout",
           "block" in (guard.process(ed(os.path.join(composing, ".claude", "settings.json"), "a")) or {}))

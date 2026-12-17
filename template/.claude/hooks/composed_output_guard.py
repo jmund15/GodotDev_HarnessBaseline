@@ -17,6 +17,7 @@ generator is found by walking up from the file.
 Contract: `process(payload)` returns {"block": message} or None (pre_edit_dispatch.py).
 """
 import json
+import ast
 import os
 import re
 import sys
@@ -94,6 +95,24 @@ def _in_user_claude(path):
     return norm(path).startswith(norm(os.path.expanduser("~/.claude")))
 
 
+def _lists(source, rel):
+    """True when `source` (a composer's text) assigns `WATCH_COMPOSED_INPUTS` a literal mapping with the key `rel`.
+    A composer that does not parse, or builds the mapping at run time, lists nothing the guard can read."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return False
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "WATCH_COMPOSED_INPUTS"
+                                                for t in node.targets):
+            try:
+                listed = ast.literal_eval(node.value)
+            except ValueError:
+                return False
+            return isinstance(listed, dict) and rel in listed
+    return False
+
+
 def _composes(path, tail):
     """True when the checkout holding `path` has a composer that lists `tail`. The checkout's composer is the nearest
     ancestor's `.claude/tools/baseline_sync.py`, and the walk ends at the directory holding `.git`: a `.claude/`
@@ -103,7 +122,7 @@ def _composes(path, tail):
     while True:
         try:
             with open(os.path.join(d, ".claude", "tools", "baseline_sync.py"), encoding="utf-8", errors="replace") as fh:
-                return '".claude/%s"' % tail in fh.read()
+                return _lists(fh.read(), ".claude/" + tail)
         except OSError:
             pass
         up = os.path.dirname(d)
@@ -130,8 +149,7 @@ def process(payload):
     if not inputs:
         return None
     if tail == "settings.json":
-        shipped = [f[len(".claude/"):] for f in settings_files()]
-        overlays = [n for n in shipped if n != tail and n not in inputs]
+        overlays = [f for f in settings_files() if f != ".claude/" + tail and f not in inputs]
         inputs = [inputs[0], *overlays, *inputs[1:]]
     home = ("rules/harness_tooling.md" if tail == "settings.json"
             else "reference/memory_domains.base.md header")

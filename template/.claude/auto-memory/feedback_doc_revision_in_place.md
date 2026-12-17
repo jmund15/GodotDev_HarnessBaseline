@@ -9,7 +9,7 @@ When correcting a saved doc (design doc, plan, retrospective, README, etc.), rew
 
 **Where the reasoning trail goes:** the commit message or the session, not the doc. A top-of-doc callout listing rulings and marking sections superseded is the same failure as a buried addendum: the reader meets revision scaffolding instead of the doc. Rule home: `obsidian_conventions` §Revising a doc.
 
-**Concrete 2:** 2026-09-23, owner rulings folded into a finished combat review as a `[!warning]` callout plus "§4–§5 superseded"; owner: "Docs should ALWAYS read as one continuous intuitive read, not jarring and interrupted by revisions injected."
+**Concrete 2:** 2026-09-23, owner rulings folded into a finished combat review as a `[!warning]` callout plus "§4–§5 superseded"; owner (paraphrased): docs should always read as one continuous intuitive read, never interrupted by injected revisions.
 
 **Tool choice (context-cost):**
 - 1-3 section corrections: prefer `Edit` on the vault path. Diff-only context cost; ~40-70% savings vs full overwrite.

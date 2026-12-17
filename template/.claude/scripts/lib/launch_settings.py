@@ -102,16 +102,15 @@ def merge(base_json, root, shape="", prompt_file="", workdir="", record="", prog
                     for hook in row.get("hooks", [])) for row in rows_):
                 row = {"hooks": [{"type": "command", "command": command, "timeout": 15}]}
                 rows_.append({"matcher": matcher, **row} if matcher else row)
-        # The author prompt promises amendment delivery; the child's own checkout may predate the hook, so the
-        # launcher's root supplies it. A checkout that registers it gets no second copy: the client dedupes only
-        # identical command strings, so both would start on every tool call.
-        if shape == "author":
-            command = 'python3 "%s"' % (root / "hooks/amend_delivery.py").as_posix()
-            for event, matcher in (("PreToolUse", "*"), ("Stop", None)):
-                if _registers_amend(child_dir, event):
-                    continue
-                row = {"hooks": [{"type": "command", "command": command, "timeout": AMEND_BOUND}]}
-                base.setdefault("hooks", {}).setdefault(event, []).append({"matcher": matcher, **row} if matcher else row)
+        # Every briefed prompt promises amendment delivery (`sc_read_prompt`); the child's own checkout may predate the
+        # hook, so the launcher's root supplies it. A checkout that registers it gets no second copy: the client dedupes
+        # only identical command strings, so both would start on every tool call.
+        command = 'python3 "%s"' % (root / "hooks/amend_delivery.py").as_posix()
+        for event, matcher in (("PreToolUse", "*"), ("Stop", None)):
+            if _registers_amend(child_dir, event):
+                continue
+            row = {"hooks": [{"type": "command", "command": command, "timeout": AMEND_BOUND}]}
+            base.setdefault("hooks", {}).setdefault(event, []).append({"matcher": matcher, **row} if matcher else row)
     sys.path.insert(0, (root / "tools").as_posix())
     import adaptation, tool_profiles
     kind_plugin = (tool_profiles.load_table()["kinds"].get(shape) or {}).get("plugin", "")

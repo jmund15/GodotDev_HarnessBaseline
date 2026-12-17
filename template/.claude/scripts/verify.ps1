@@ -5,8 +5,9 @@
 .DESCRIPTION
   Two verbs govern testing in this repo:
 
-      verify   after every slice and at every Part close   (this script)
-      gate     once, at the drive close, with no flags     (regression_gate.ps1)
+      verify   after every slice, at every Part close and at drive close   (this script)
+      gate     in the main check after the land; a session runs one locally
+               only to reproduce a main-check red                        (regression_gate.ps1)
 
   `verify` expands one or more DOMAIN names into the Logic filter and Integration
   segments that domain owns, then runs them after the gate's static guards
@@ -102,7 +103,7 @@ $domainKeys = @($map.domains.PSObject.Properties.Name | Where-Object { $_ })
 $mergeKeys  = @($map.merges.PSObject.Properties.Name | Where-Object { $_ })
 
 # A domain's logic_partition is one name or a list. Each is a Tests.Logic.<name> substring filter, so it
-# names a namespace folder or the prefix of root-level test classes.
+# names a namespace folder or the prefix of root-level test classes (Tests.Logic.WidgetFactoryTest -> Widget).
 function Get-LogicPartitions {
     param([string] $Domain)
     @($map.domains.$Domain.logic_partition | Where-Object { $_ })
@@ -111,7 +112,7 @@ function Test-LogicPartition {
     param([string] $Name)
     $logicRoot = Join-Path $repo 'Tests\Logic'
     if ((Test-Path (Join-Path $logicRoot $Name)) -or (Get-ChildItem -Path $logicRoot -Filter "$Name*.cs" -File -ErrorAction SilentlyContinue | Select-Object -First 1)) { return $true }
-    # A namespace may differ from its folder.
+    # A namespace may differ from its folder (Tests.Logic.WidgetController lives under Widgets/).
     [bool] (Get-ChildItem -Path $logicRoot -Filter '*.cs' -File -Recurse | Select-String -Pattern ('^\s*namespace\s+[\w.]*Tests\.Logic\.' + [regex]::Escape($Name)) -List | Select-Object -First 1)
 }
 
@@ -154,7 +155,7 @@ if ($SelfTest) {
             if ($src -notmatch '\[(TestSuite|TestCase)\b') { continue }
             $nsm = [regex]::Match($src, '(?m)^\s*namespace\s+([\w.]+)')
             if (-not $nsm.Success) { continue }
-            $ns = $nsm.Groups[1].Value -replace '^{{PROJECT_NAMESPACE}}\.', ''
+            $ns = $nsm.Groups[1].Value -replace '^{{PROJECT_NAME}}\.', ''
             $classes = @([regex]::Matches($src, '(?m)^(?:\w+\s+)*?class\s+(\w+)') | ForEach-Object { $_.Groups[1].Value })
             if ($classes.Count -eq 0) { $classes = @([regex]::Match($src, '\bclass\s+(\w+)').Groups[1].Value) }
             $prefix = "Tests.$tier."
@@ -254,7 +255,7 @@ Write-Output "VERIFY scope=$scopeLabel"
 if ($gaps.Count -gt 0) { Write-Output "  gaps: $($gaps -join ', ')  (declared, not silently skipped)" }
 
 # ---------------------------------------------------------------- static guards
-# The gate's guard set, so a guard red surfaces here and not first at the drive-close gate. -RetryOnly
+# The gate's guard set, so a guard red surfaces here and not first in the main check. -RetryOnly
 # continues a run whose guards already passed.
 if (-not $RetryOnly) {
     $py = Get-PythonCommand
@@ -282,7 +283,7 @@ function Invoke-Runner {
     # and make every green run compare non-zero.
     Write-Host ''
     Write-Host "--- $Label ---"
-    $argv = @('-NoProfile', '-File', $Script, '-Repo', $repo) + $ScriptArgs
+    $argv = Get-RunnerArgv -Script $Script -Repo $repo -ScriptArgs $ScriptArgs
     & pwsh @argv | ForEach-Object { Write-Host $_ }
     return $LASTEXITCODE
 }
@@ -323,5 +324,5 @@ if ($blockedTiers.Count -gt 0) {
     exit 4
 }
 Write-Output "VERIFY=$(if ($exitCode -eq 0) { 'PASS' } else { 'FAIL' }) scope=$scopeLabel tiers=$ran"
-Write-Output 'A verify result does not back a commit; the drive-close gate does.'
+Write-Output 'A verify result is no gate verdict; the full gate runs in the main check after the land.'
 exit $exitCode

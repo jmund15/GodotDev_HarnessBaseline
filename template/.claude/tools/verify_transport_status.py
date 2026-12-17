@@ -3,11 +3,11 @@
 
 WHY THIS EXISTS. A dispatcher should never have to work out whether a provider is usable -- that
 decision is already made, and re-deriving it costs a turn and can be got wrong. The suspension is
-therefore reported by six surfaces, and six surfaces are six chances to disagree. This asserts they
+therefore reported by several surfaces (the registry, the launcher's `--check`, each dispatch probe and the selectable
+roster), and each surface is a chance to disagree. This asserts they
 do not, in BOTH states, so the guarantee is checked rather than hoped for.
 
-Run it after editing any of: external_models.json, model_registry.py, deepseek_sidecar.sh,
-session_model_rails.py, CLAUDE.md, orchestration/SKILL.md.
+Run it after editing any of: external_models.json, model_registry.py, deepseek_sidecar.sh.
 
     python3 .claude/tools/verify_transport_status.py            # check current state only
     python3 .claude/tools/verify_transport_status.py --both     # flip through both states and restore
@@ -82,12 +82,6 @@ def surfaces(state):
     rc, txt = sh(["--check"])
     out["sidecar_check_rc"] = rc
     out["sidecar_check_txt"] = txt
-
-    # Hooks are re-imported per call: they read the registry at call time, and a module-level cache
-    # would make this test pass while the live hook reported a stale state.
-    import importlib
-    import session_model_rails
-    importlib.reload(session_model_rails)
     return out
 
 

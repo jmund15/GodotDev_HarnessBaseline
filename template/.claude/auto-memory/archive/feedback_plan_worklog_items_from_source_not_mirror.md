@@ -13,6 +13,6 @@ When planning or scoping a worklog-sourced task, read the item's full **Context 
 **Why:** 2026-05-19, Batch B quick-win sweep. Planned three items off mirror titles + code reads, never reading their source Context blocks until execution forced it. Two items were materially misread:
 - *"Decide spell-vs-spell stacking semantics"* — assumed from the title to mean pierce/hit-source stacking; ran a whole Socratic decision on that. The actual Context was about **Reaction resolution** (`FindReaction` single-match vs `ResolveAll` stacking). The user answered the wrong question.
 - *"Blackboard.NotifySubscribers Warning → Error"* — looked mechanical; its Context cited a **Design §12 commitment** (a documented design conflict) invisible in the title.
-Both surfaced *after* plan approval, at execution time. User: *"bro why was this not decided in the plan .... these questions should not arise afterwards."*
+Both surfaced *after* plan approval, at execution time. User: *(paraphrased: these questions should have been decided in the plan and should not arise afterwards.)*
 
 **How to apply:** in plan Phase 1 for any worklog item, bounded-read its block in `Worklog.md` (grep the title → read the block). The mirror exists for always-loaded awareness and discovery; the Context/Where/Source lines are the spec. Title + code exploration is not enough — the title can mislead about scope entirely. Related: [[feedback_resolve_questions_in_plan_not_execution]].

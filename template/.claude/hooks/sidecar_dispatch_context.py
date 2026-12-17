@@ -564,18 +564,8 @@ def fanout_capacity_refusal(fanout, root, deadline):
             if transport in seen:
                 return seen[transport]
             seen[transport] = None
-            got = capacity.cached(transport, data=table)
-            if got is not None and got.get("status") in capacity.BLOCKING:
-                allowed = min(PREFLIGHT_TIMEOUT, deadline - time.monotonic())
-                if allowed < 1:
-                    return None
-                result = run_bounded([sys.executable, str(TOOLS / "provider_capacity.py"), transport],
-                                     allowed, cwd=root or str(TOOLS), env=dict(os.environ, PYTHONIOENCODING="utf-8"))
-                if result.returncode != 0:
-                    return None
-                got = json.loads(result.stdout)
-                if capacity.validate_reading(got, transport, model_registry.cost_model_for(transport, table)):
-                    return None
+            got = capacity.confirmed_blocking(transport, table, min(PREFLIGHT_TIMEOUT, deadline - time.monotonic()),
+                                              run_bounded, cwd=root)
             seen[transport] = got
             return got
 

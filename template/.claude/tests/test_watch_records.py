@@ -882,7 +882,7 @@ with tempfile.TemporaryDirectory(prefix="watch_wake_") as temp:
     # The result line is cut from a live claude -p stream whose child outlived its result, trimmed.
     result_line = json.dumps({"type": "result", "subtype": "success", "is_error": True, "num_turns": 103,
                               "result": "Credit balance is too low", "stop_reason": "stop_sequence",
-                              "session_id": "d40986a3", "terminal_reason": "api_error", "api_error_status": 400})
+                              "session_id": "00000000", "terminal_reason": "api_error", "api_error_status": 400})
     s = Session("linger")
     fan = s.root / "fan"
     fan.mkdir()
@@ -892,7 +892,7 @@ with tempfile.TemporaryDirectory(prefix="watch_wake_") as temp:
     now = time.time()
 
     def plant_stream(path, age, task_after=False):
-        rows = [json.dumps({"type": "assistant", "session_id": "d40986a3"}), result_line]
+        rows = [json.dumps({"type": "assistant", "session_id": "00000000"}), result_line]
         if task_after:  # claude -p's background-task bookkeeping after the result is not a new turn
             rows.append(json.dumps({"type": "system", "subtype": "task_updated", "task_id": "b1"}))
         Path(path).write_text("\n".join(rows) + "\n", encoding="utf-8")
@@ -1796,7 +1796,7 @@ finally:
 check(code == 0 and out.getvalue().splitlines() == ["DONE j1", "NONE"],
       "a held DONE line prints before NONE when the live set empties", repr(out.getvalue()))
 
-# --- 2026-10-19, session 30b7e19d: a WAITING-MEMORY line held for the next wake printed the first WAIT sample
+# --- 2026-10-19, session 00000000: a WAITING-MEMORY line held for the next wake printed the first WAIT sample
 # after the launcher's READY. A held line for a condition that cleared is dropped; one still standing prints its latest reading.
 def held_memory_run(second, third):
     scripted = iter([([], 1, set()), second, third])

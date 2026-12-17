@@ -13,12 +13,12 @@ Every invocation that commits the index (`--continue` included) is judged, not o
     writes_git_state(sub, rest)             -> bool    whether it may change the index, a ref, the configuration or
                                                        a tracked file (the floor's same-call rule counts these)
     incoming_heads(cwd, git_env=None)       -> list    the ref holding the incoming side, or []
-    merge_authored(rest, cwd, git_env=None) -> set|None  same, for a guard that scans the whole tree
     stage_record_path(index) -> Path, stage_record_base(record) -> str|None
                                             the record `tools/index_commit.py stage` writes beside a private
                                             index, and the HEAD it was staged over (None when unreadable)
 
-`hooks/dangerous_shell_guard.py` reads this for what a merge authored.
+`hooks/prototype_containment_guard.py`, `hooks/tres_nullstrip_guard.py` and `hooks/tres_script_strip_guard.py` read
+`publication(...).authored(...)` for what a merge authored.
 """
 import json
 import os
@@ -36,7 +36,7 @@ from _git_commit import (commit_source, incoming_paths, index_sourced_paths,
                          resolve_index, run_git, staged_paths)  # noqa: E402
 from _git_run import run as git_run  # noqa: E402
 
-__all__ = ["authored_paths", "publishes_index", "writes_index", "writes_git_state", "merge_authored",
+__all__ = ["authored_paths", "publishes_index", "writes_index", "writes_git_state",
            "incoming_heads", "publication"]
 
 
@@ -245,20 +245,3 @@ def authored_paths(paths, cwd, git_env=None):
             if blobs[("", norm)] != blobs[("HEAD", norm)]
             and all(blobs[("", norm)] != blobs[(head, norm)] for head in heads)]
 
-
-def merge_authored(rest, cwd, git_env=None):
-    """The paths a commit closing a merge, cherry-pick or revert authors, or None when none of the
-    three is in progress.
-
-    A guard whose scan is the whole tree, not a caller-supplied path list, asks this instead of
-    `authored_paths`: None means "judge everything", so an ordinary commit is judged exactly as
-    before, and a set means "only these paths". The set is bounded by the index -- only staged
-    content can be authored -- so the per-path blob reads stay small on a large tree. An unreadable
-    index returns None too: narrowing on a failed read would drop every finding, which reads as an
-    allow."""
-    if not incoming_heads(cwd, git_env):
-        return None
-    paths, _failed = staged_paths(rest, cwd, git_env)
-    if paths is None:
-        return None
-    return set(authored_paths(paths, cwd, git_env))

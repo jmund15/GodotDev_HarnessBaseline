@@ -191,7 +191,7 @@ def test_a_kill_check_that_raises_denies_a_taskstop(monkeypatch, tmp_path):
 
 
 # A loaded floor member that raises denies whatever the call: its matcher only scopes a failed import, so a spelling
-# the matcher misses (`k\ill`, `k"i"ll`) cannot turn the fault into an allow (N-F6).
+# the matcher misses (`k\ill`, `k"i"ll`) cannot turn the fault into an allow.
 LOADED_FLOOR = sorted(name for name in pre_bash_dispatch._FLOOR_MEMBERS
                       if not isinstance(getattr(pre_bash_dispatch, name, None), (type(None), pre_bash_dispatch._ImportStub)))
 
@@ -237,7 +237,7 @@ def _decision_output(command, cwd):
 
 def test_a_json_deny_carries_no_rewrite_or_context_and_gives_back_once_keys(monkeypatch, tmp_path):
     """A deny printed as JSON is a deny as an exit-2 block is: the denied call runs nothing, so no earlier member's
-    rewrite or context rides on it, and the once-keys those members spent go back (N-F7)."""
+    rewrite or context rides on it, and the once-keys those members spent go back."""
     given = []
     monkeypatch.setattr(pre_bash_dispatch, "give_back", lambda start, stop: given.append((start, stop)))
     rewrite = _Member("planted_rewriter", updatedInput={"command": "echo rewritten"}, additionalContext="planted line")
@@ -305,7 +305,7 @@ def test_a_decision_whose_git_reads_run_out_of_time_denies(monkeypatch, plant):
 
 
 def test_a_member_outside_the_floor_keeps_its_own_budget(monkeypatch, plant):
-    """b2: only the floor members' git reads are bounded; a v1 member after them (an approver behind a long sidecar
+    """Only the floor members' git reads are bounded; a v1 member after them (an approver behind a long sidecar
     preflight) reads git on its own budget, so a spent floor budget denies nothing it did not judge."""
     import _git_run
 

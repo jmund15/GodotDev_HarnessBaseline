@@ -40,10 +40,10 @@ reset_run() { # <label>
   P="$TMPD/$1.stream"; : > "$P"
 }
 rec_field() { python3 -c 'import json,sys; v=json.load(open(sys.argv[1],encoding="utf-8")).get(sys.argv[2]); print("" if v is None else v)' "$(sc_to_native "$1")" "$2" 2>/dev/null; }
-SID="3f687832-cdf4-4df8-96b3-9de89478ee62"
+SID="00000000-0000-4000-8000-000000000376"
 killed() { # the captured stream's first events, then the child dies with no result event
-  printf '%s\n' '{"type":"system","subtype":"hook_started","hook_id":"1892aa5f-521a-4fdf-a8e8-0ac9dcd5bb47","hook_name":"SessionStart:startup","hook_event":"SessionStart","uuid":"fa726b3e-1846-4e4d-83b9-b48f01265ca9","session_id":"3f687832-cdf4-4df8-96b3-9de89478ee62"}'
-  printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"x"}],"id":"msg_98362d63429e4b9d8fef3ca4f9609198","model":"gpt-6.1-sol","role":"assistant","stop_reason":null,"stop_sequence":null,"type":"message","usage":{"input_tokens":17876,"output_tokens":0},"context_management":null},"parent_tool_use_id":null,"session_id":"3f687832-cdf4-4df8-96b3-9de89478ee62","uuid":"501bc8bf-638b-40e5-bba4-6168771b14b0","timestamp":"2026-10-20T16:14:39.264Z"}'
+  printf '%s\n' '{"type":"system","subtype":"hook_started","hook_id":"1892aa5f-521a-4fdf-a8e8-0ac9dcd5bb47","hook_name":"SessionStart:startup","hook_event":"SessionStart","uuid":"fa726b3e-1846-4e4d-83b9-b48f01265ca9","session_id":"00000000-0000-4000-8000-000000000376"}'
+  printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"x"}],"id":"msg_98362d63429e4b9d8fef3ca4f9609198","model":"gpt-6.1-sol","role":"assistant","stop_reason":null,"stop_sequence":null,"type":"message","usage":{"input_tokens":17876,"output_tokens":0},"context_management":null},"parent_tool_use_id":null,"session_id":"00000000-0000-4000-8000-000000000376","uuid":"501bc8bf-638b-40e5-bba4-6168771b14b0","timestamp":"2026-10-20T16:14:39.264Z"}'
   return 1
 }
 use_line() { # <n> : one assistant request of 200k fresh input and 20k output

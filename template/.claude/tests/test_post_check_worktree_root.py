@@ -53,28 +53,21 @@ def panel(tmp_path, monkeypatch):
     write(artifacts / "seats.json", {"review:harness-quality": {
         "model": "requested-test", "effort": "high", "tier": "executor", "mandates": ["harness-quality"], "mustRead": []}})
     write(artifacts / "roster.json", [{"key": "harness-quality", "mandates": ["harness-quality"], "tier": "executor"}])
-    write(artifacts / "scope.json", {"files": ["subject.md"]})
-    write(artifacts / "premises.json", [head])
     write(artifacts / "blobs.json", {"subject.md": blob})
+    (artifacts / "inputs").mkdir()
     monkeypatch.chdir(main)
     monkeypatch.setenv("HARNESS_REVIEW_LEDGER", "ledger.jsonl")
     monkeypatch.setenv("HARNESS_ESCAPE_LOG", "escape.jsonl")
     argv = ["review", "--workflow-dir", str(directory.relative_to(main)), "--seats-file", str((artifacts / "seats.json").relative_to(main)),
             "--root", str(subject.relative_to(main)), "--expect-total", "0", "--stage", "candidate",
             "--subject", "doc:subject.md", "--roster", str((artifacts / "roster.json").relative_to(main)),
-            "--scope-json", str((artifacts / "scope.json").relative_to(main)),
-            "--premise-commits", str((artifacts / "premises.json").relative_to(main)), "--head", head,
+            "--inputs", str((artifacts / "inputs").relative_to(main)), "--head", head,
             "--blobs", str((artifacts / "blobs.json").relative_to(main)), "--out", "out/report.json"]
     return main, subject, argv, head, blob
 
 
-@pytest.mark.parametrize("frozen", [True, False])
-def test_relative_artifacts_record_in_subject_checkout(panel, frozen):
+def test_relative_artifacts_record_in_subject_checkout(panel):
     main, subject, argv, head, blob = panel
-    if not frozen:
-        for flag in ("--premise-commits", "--blobs"):
-            index = argv.index(flag)
-            del argv[index:index + 2]
     code = post_check.main(argv)
     report = json.loads((main / "out/report.json").read_text())
     assert code == 0, report
@@ -82,7 +75,6 @@ def test_relative_artifacts_record_in_subject_checkout(panel, frozen):
     assert not (main / "ledger.jsonl").exists()
     rows = [json.loads(line) for line in (subject / "ledger.jsonl").read_text().splitlines()]
     assert rows[0]["head"] == head
-    assert rows[0]["premise_commits"] == ([head] if frozen else [])
     assert rows[0]["files"] == {"subject.md": blob}
 
 
@@ -109,7 +101,7 @@ def test_intake_absolutizes_paths_but_not_revisions(panel, monkeypatch):
     monkeypatch.setattr(post_check, "review", lambda args, **kw: captured.append(args) or 0)
     assert post_check.main(argv) == 0
     args = captured[0]
-    for name in ("root", "workflow_dir", "seats_file", "roster", "scope_json", "premise_commits", "blobs", "out"):
+    for name in ("root", "workflow_dir", "seats_file", "roster", "inputs", "blobs", "out"):
         path = Path(getattr(args, name))
         assert path.is_absolute(), (name, path)
         assert path.is_relative_to(main)
@@ -147,11 +139,11 @@ def test_sidecar_close_uses_same_intake(panel, monkeypatch):
     captured = []
     monkeypatch.setattr(post_check, "review", lambda args, **kw: captured.append(args) or 0)
     args = SimpleNamespace(ledger_stage="candidate", ledger_subject="doc:subject.md",
-        ledger_roster=".claude/scratch/panel/roster.json", ledger_scope_json=".claude/scratch/panel/scope.json",
-        ledger_task="proof", ledger_premise_commits=".claude/scratch/panel/premises.json", ledger_head=head,
-        ledger_blobs=".claude/scratch/panel/blobs.json", no_new_decision=False, root=str(subject.relative_to(main)))
+        ledger_roster=".claude/scratch/panel/roster.json", ledger_inputs=".claude/scratch/panel/inputs",
+        ledger_task="proof", ledger_head=head,
+        ledger_blobs=".claude/scratch/panel/blobs.json", root=str(subject.relative_to(main)))
     assert sidecar_fanout.close_review(args, Path(".claude/scratch/panel")) == 0
     parsed = captured[0]
-    for name in ("sidecar_dir", "out", "root", "roster", "scope_json", "premise_commits", "blobs"):
+    for name in ("sidecar_dir", "out", "root", "roster", "inputs", "blobs"):
         assert Path(getattr(parsed, name)).is_absolute(), name
     assert parsed.head == head

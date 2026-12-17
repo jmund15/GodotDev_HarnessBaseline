@@ -25,7 +25,7 @@ mandates: rt-boundary
 interleave: Step 2 (premise leak), 4, 5, 7
 
 ```
-Does the design make Jmodot reference `{{PROJECT_NAME}}.*`, or leak game-specific logic into the framework? Cite the violated seam.
+Does the design make the framework reference `{{PROJECT_NAME}}.*`, or leak game-specific logic into the framework? Cite the violated seam.
 ```
 
 ### rt-abstraction (missed existing abstraction) — floor lens

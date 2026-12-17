@@ -72,7 +72,7 @@ def test_edit_context_can_fix_attribute_outside_snippet(tmp_path):
 
 
 def test_crlf_edit_matches_live_client_normalization(tmp_path):
-    # Captured live Edit probe, session 10749e62-d94f-4520-a85f-12bcd127afe9.
+    # Captured live Edit probe, session 00000000-0000-4000-8000-000000000370.
     path = tmp_path / 'Probe.cs'
     path.write_bytes(b'[Export]\r\npublic Node Thing = default!;\r\n')
     result = pe.process({'tool_name': 'Edit', 'tool_input': {

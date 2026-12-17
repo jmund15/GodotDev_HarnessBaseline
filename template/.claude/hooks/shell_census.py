@@ -9,7 +9,7 @@ sidecar launcher older than AGE_MIN minutes.
 OWNERSHIP. Not every long-running shell belongs to this session: one machine commonly runs
 several Claude Code sessions at once, each spawning its own shells that match the same
 `shell-snapshots`/`_sidecar.sh` selection, and a wrong ownership label invites a wrong kill
-decision (`auto-memory/gotcha_concurrent_session_hazards.md`). Each selected root is classified by
+decision. Each selected root is classified by
 every live registered pid on any chain above it (`reap.host_above`): "own" when every such pid's rows
 name only this session, "other" when one names only other sessions, else "owner unknown", which
 also covers no registered ancestor. The reaper's snapshot supplies the parent and child links,

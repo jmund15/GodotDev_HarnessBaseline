@@ -398,8 +398,8 @@ def doctrine_check(payload, tiers=None, embed_slice=False):
     the load is to check the call against them and re-issue it, because they exist to change the call. Both are
     observed state, never the route or pin they inform. A compaction clears the ladder, and the skill unless the
     client re-attached it whole (`_hook_state.skill_in_context` reads that attachment from the payload's transcript). A full SKILL.md Read marks the skill loaded
-    too (skill_load_marker.py), so a caller without the Skill tool (`has_skill_tool`) is told that Read and one
-    with it the Skill call: each deny names the one load its caller can perform. State the lock cannot write fails open with the fault note
+    too (skill_load_marker.py). Each deny names the load that credits this checkout: the Skill route and the full Read
+    while a Skill delivery is known to deliver this checkout's copy, else the full Read alone (`skill_step`). State the lock cannot write fails open with the fault note
     (instruction_quality §16): no load could be recorded.
 
     The ladder is met by a full Read or by `model_registry.py for-role` for every tier the call implies.

@@ -1,4 +1,4 @@
-"""A session cut from real artifacts: the 2026-10-18 launches of session 30b7e19d (transcript lines, fan-out
+"""A session cut from real artifacts: the 2026-10-18 launches of session 00000000 (transcript lines, fan-out
 inventories, trimmed records, a reaped run's empty record and pid file), rebuilt under a temp root.
 
 `materialize(root)` writes `<root>/<SESSION_ID>.jsonl`, the out dirs under `<root>/.claude/scratch/`, and returns
@@ -9,9 +9,9 @@ import shutil
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIXTURES = os.path.join(HERE, "fixtures", "om_session_pending")
-SESSION_ID = "30b7e19d-8945-4de9-ab38-4b02699ef340"
+SESSION_ID = "00000000-0000-4000-8000-000000000117"
 REAL_REPO = "C:/Users/dev/proj"
-OUT_DIRS = {"run2": ("codify_30b7e19d_run2",), "exec": ("codify_30b7e19d_exec",),
+OUT_DIRS = {"run2": ("codify_00000000_run2",), "exec": ("codify_00000000_exec",),
             "exec_out": ("laneb", "parts", "exec_out")}
 GATEFIX_LAUNCH = "2109d988-73f6-4f6d-87a5-781ad8d7e51a"
 

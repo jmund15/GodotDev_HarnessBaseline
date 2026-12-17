@@ -505,6 +505,21 @@ def case_area_totals_reconcile_with_an_unassigned_row():
     assert totals["tests"] == areas["Alpha"]["tests"] + areas["Beta"]["tests"] + un["tests"], totals
 
 
+def case_line_totals_read_the_ref_never_the_working_tree():
+    repo = _repo()
+    _commit(repo, {ADAPTATION: json.dumps({"areas": AREA_ROWS}), ".claude/tools/alpha_a.py": "1\n2\n3\n",
+                   ".claude/tests/test_beta.py": "1\n2\n"}, "base")
+    clean = _census_inproc(repo)
+    with open(os.path.join(repo, ".claude/tools/alpha_a.py"), "a", encoding="utf-8", newline="\n") as fh:
+        fh.write("4\n5\n6\n7\n")
+    os.remove(os.path.join(repo, ".claude/tests/test_beta.py"))
+    with open(os.path.join(repo, ".claude/tools/untracked.py"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("1\n2\n")
+    dirty = _census_inproc(repo)
+    assert dirty["size"] == clean["size"], (clean["size"], dirty["size"])
+    assert [r["lines"] for r in dirty["tools"] if r["path"] == ".claude/tools/alpha_a.py"] == [3], dirty["tools"]
+
+
 def case_absent_areas_key_puts_every_file_in_unassigned():
     repo = _repo()
     _commit(repo, {".claude/tools/a.py": "1\n2\n", ".claude/tests/test_a.py": "1\n"}, "base")

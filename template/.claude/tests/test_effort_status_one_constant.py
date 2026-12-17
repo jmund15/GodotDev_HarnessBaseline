@@ -1,18 +1,16 @@
 #!/usr/bin/env python3
 """Proof for X2 D10: one six-rung effort ladder and one workflow terminal-status tuple.
 
-Every caller that orders efforts reads `model_registry.EFFORT_ORDER`; each caller keeps its own
-`none` rule (review_ledger: none weakest). Every caller that reads a
+Every caller that orders efforts reads `model_registry.EFFORT_ORDER`. Every caller that reads a
 workflow host record's status reads `model_registry.WORKFLOW_TERMINAL_STATES`. The status half is
 proved in test_dispatch_result.py (a stopped run is finished) and the ultra candidate in
-test_orchestration_metrics_candidates.py; this file proves the shared values and the `none` rules.
+test_metrics_report_candidates.py; this file proves the shared values.
 
 Run: python3 .claude/tests/test_effort_status_one_constant.py
 """
 import importlib.util
 import os
 import sys
-import types
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -37,35 +35,11 @@ class OneLadderTests(unittest.TestCase):
     def test_registry_owns_the_six_rung_ladder(self):
         self.assertEqual(tuple(model_registry.EFFORT_ORDER), LADDER)
 
-    def test_orchestration_metrics_ranks_ultra_above_max(self):
-        om = load("orchestration_metrics_one_ladder", os.path.join("tools", "orchestration_metrics.py"))
+    def test_metrics_report_ranks_ultra_above_max(self):
+        om = load("metrics_report_one_ladder", os.path.join("tools", "metrics_report.py"))
         ranked = sorted(LADDER, key=om._effort_rank)
         self.assertEqual(ranked, list(LADDER))
         self.assertLess(om._effort_rank("ultra")[0], om._effort_rank("?")[0])
-
-
-class NoneRulesStayPerCaller(unittest.TestCase):
-    """`none` is not a rung. review_ledger ranks it weakest."""
-
-    def setUp(self):
-        self.rl = load("review_ledger_one_ladder", os.path.join("tools", "review_ledger.py"))
-
-    def _depth(self, seat_effort, row):
-        cover = types.SimpleNamespace(tiers=lambda: ["seat-tier"])
-        mode = self.rl.Mode(seat={"effort": seat_effort, "tier": None, "load": None})
-        return self.rl._clause_depth(cover, row, None, None, mode=mode)
-
-    def _row(self, effort):
-        return {"reviewer": "panel", "tier": "seat-tier", "effort": effort, "seatMandates": []}
-
-    def test_none_mandate_cannot_cover_a_low_seat(self):
-        self.assertFalse(self._depth("low", self._row("none")))
-
-    def test_low_mandate_covers_a_none_seat(self):
-        self.assertTrue(self._depth("none", self._row("low")))
-
-    def test_ultra_mandate_covers_a_max_seat(self):
-        self.assertTrue(self._depth("max", self._row("ultra")))
 
 
 class OneTerminalStatusTuple(unittest.TestCase):

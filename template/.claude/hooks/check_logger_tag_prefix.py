@@ -28,6 +28,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _win_path  # noqa: E402
 from _hook_parts import pre_edit_text  # noqa: E402  the one preimage reconstructor for every PostToolUse hook
 
 
@@ -105,7 +106,7 @@ def process(payload):
     if not findings:
         return None
 
-    rel = file_path.replace("\\", "/").rsplit("/{{PROJECT_NAME}}/", 1)[-1]
+    rel = _win_path.identity(file_path, os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or os.getcwd())[1]
     lines = [
         f"[logger_tag_prefix] {rel}: {len(findings)} JmoLogger.Info/Debug call(s) "
         f"appear untagged. Per logging_methodology skill, prefix with [Subsystem]:"

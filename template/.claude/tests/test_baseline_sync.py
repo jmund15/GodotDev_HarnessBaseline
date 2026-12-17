@@ -1598,7 +1598,8 @@ def test_v2_triage_json_fields_and_truncation() -> None:
         assert result.returncode == 0, result.stderr.decode(errors="replace")
         rows = _json_output(result)
         assert len(rows) == 1
-        assert set(rows[0]) == {"relpath", "status", "layer", "sha", "prior_verdict", "diff", "identity"}
+        assert set(rows[0]) == {"relpath", "status", "layer", "sha", "prior_verdict", "diff", "since_verdict",
+                                "since_verdict_reason", "identity", "subjects"}
         assert rows[0]["identity"] == []
         assert rows[0]["relpath"] == rel
         assert rows[0]["status"] == "tracked"
@@ -1656,6 +1657,79 @@ def test_triage_relists_a_fork_edited_since_its_verdict() -> None:
 
 
 
+def _edit_and_commit(root: Path, relpath: str, data: bytes) -> None:
+    _write(root / relpath, data)
+    _commit(root, "edit " + relpath)
+
+
+def test_triage_since_verdict_is_the_change_after_the_judged_content() -> None:
+    rel = ".claude/commands/forked_since.md"
+    upstream = b"shared 1\nshared 2\n"
+    judged = b"shared 1\nshared 2\nproject fork line\n"
+    current = b"shared 1\nshared 2\nproject fork line\nuniversal fix\n"
+    with _fixture() as path:
+        root, baseline, _remote_path, _commit_sha = _v2_fixture(
+            path, {rel: {"status": "forked", "upstream": upstream, "local": judged,
+                         "judged": _verdict(judged, "fork")}})
+        _edit_and_commit(root, rel, current)
+        row = _json_output(_run_baseline(root, baseline, "triage", "--batch", "50", "--json"))[0]
+        added = [l for l in row["since_verdict"].splitlines() if l.startswith("+") and not l.startswith("+++")]
+        removed = [l for l in row["since_verdict"].splitlines() if l.startswith("-") and not l.startswith("---")]
+        assert added == ["+universal fix"] and removed == []
+        assert row["since_verdict_reason"] is None
+        assert "+project fork line" in row["diff"] and "+universal fix" in row["diff"]
+        text = _run_baseline(root, baseline, "triage", "--batch", "50")
+        assert text.returncode == 0 and "universal fix" in text.stdout.decode()
+
+
+def test_triage_since_verdict_covers_a_tracked_and_a_local_row() -> None:
+    tracked, local_rel = ".claude/tools/t_since.py", ".claude/tools/l_since.py"
+    old, new = b"a = 1\n", b"a = 1\nb = 2\n"
+    with _fixture() as path:
+        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, {
+            tracked: {"upstream": b"a = 0\n", "local": old, "judged": _verdict(old, "keep-local")},
+            local_rel: {"status": "local", "manifest": False, "local": old, "judged": _verdict(old, "keep-local")},
+        })
+        _edit_and_commit(root, tracked, new)
+        _edit_and_commit(root, local_rel, new)
+        rows = {r["relpath"]: r for r in _json_output(_run_baseline(root, baseline, "triage", "--batch", "50", "--json"))}
+        for rel in (tracked, local_rel):
+            assert "+b = 2" in rows[rel]["since_verdict"], rows[rel]
+            assert rows[rel]["since_verdict_reason"] is None
+
+
+def test_triage_since_verdict_is_empty_when_the_content_is_the_judged_one() -> None:
+    # Triage never lists a row at its judged sha, so the unchanged outcome is read at the fact's own function.
+    rel = ".claude/commands/forked_same.md"
+    content = b"fork = 1\n"
+    probe = ("import sys, json; sys.path.insert(0, sys.argv[1]); import baseline_sync as b; from pathlib import Path; "
+             "root = Path(sys.argv[2]); data = b._content_bytes(root, sys.argv[3]); "
+             "print(json.dumps(b._since_verdict(root, sys.argv[3], b.sha(data), data)))")
+    with _fixture() as path:
+        root, _baseline, _remote_path, _commit_sha = _v2_fixture(
+            path, {rel: {"status": "forked", "upstream": b"up\n", "local": content}})
+        result = subprocess.run([sys.executable, "-c", probe, str(ENGINE.parent), str(root), rel],
+                                capture_output=True, check=False)
+        assert result.returncode == 0, result.stderr.decode(errors="replace")
+        assert json.loads(result.stdout) == ["", None]
+
+
+def test_triage_since_verdict_is_null_with_a_reason_when_it_cannot_be_read() -> None:
+    no_verdict = ".claude/commands/forked_none.md"
+    lost = ".claude/commands/forked_lost.md"
+    with _fixture() as path:
+        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, {
+            no_verdict: {"status": "forked", "local": b"fork = 1\n"},
+            lost: {"status": "forked", "local": b"fork = 2\n",
+                   "judged": _verdict(b"never committed\n", "fork")},
+        })
+        rows = {r["relpath"]: r for r in _json_output(_run_baseline(root, baseline, "triage", "--batch", "50", "--json"))}
+        for rel in (no_verdict, lost):
+            assert rows[rel]["since_verdict"] is None
+        assert rows[no_verdict]["since_verdict_reason"] == "no-prior-verdict"
+        assert rows[lost]["since_verdict_reason"] == "judged-content-unrecoverable"
+
+
 def test_v2_forget_success_refusal_and_repeat() -> None:
     rel = ".claude/tools/forget.py"
     with _fixture() as path:
@@ -1696,6 +1770,27 @@ def test_v2_forget_refuses_a_row_the_pinned_base_still_ships() -> None:
         assert ok.returncode == 0, ok.stderr.decode(errors="replace")
         assert unshipped not in _load_lock(root)["files"]
         assert shipped in _load_lock(root)["files"]
+
+
+def test_v2_forget_refuses_only_a_row_the_next_pull_would_write_back() -> None:
+    """A pull lists an `offer` row and skips a path outside the profile's layers, so forgetting either
+    leaves nothing to write back; an `auto` row of the profile is refused."""
+    offered = ".claude/tools/offered_gone.py"
+    other_layer = ".claude/tools/other_layer_gone.py"
+    adopted = ".claude/tools/adopted_gone.py"
+    with _fixture() as path:
+        root, baseline, _remote_path, _commit_sha = _v2_fixture(
+            path, {offered: {"local": None, "sync": "offer"},
+                   other_layer: {"local": None, "layer": "godot"},
+                   adopted: {"local": None}}
+        )
+        refused = _run_baseline(root, baseline, "forget", adopted, "--layers", "pure")
+        assert refused.returncode == 1, (refused.stdout + refused.stderr).decode(errors="replace")
+        for relpath in (offered, other_layer):
+            ok = _run_baseline(root, baseline, "forget", relpath, "--layers", "pure")
+            assert ok.returncode == 0, (relpath, (ok.stdout + ok.stderr).decode(errors="replace"))
+            assert relpath not in _load_lock(root)["files"]
+        assert adopted in _load_lock(root)["files"]
 
 
 def _republish_manifest(baseline: Path, paths: list[str]) -> None:
@@ -5041,6 +5136,81 @@ def test_unproven_tools_never_reads_a_deleted_tool_awaiting_its_delete_publish()
         assert engine.unproven_tools(path, files, list(files)) == []
 
 
+def _held_proof_rows(proofs: dict[str, tuple[str, dict]], tools: dict[str, str]):
+    """`_v2_fixture` rows: tool rows (`tools`: path -> status) and local proof rows (`proofs`: path -> (body, judged))."""
+    rows = {}
+    for rel, status in tools.items():
+        rows[rel] = {"status": status, "manifest": status == "tracked", "local": b"x = 1\n", "upstream": b"x = 1\n"}
+        if status == "local":
+            rows[rel]["judged"] = {"sha": _sha(b"x = 1\n")}
+    for rel, (body, judged) in proofs.items():
+        rows[rel] = {"status": "local", "manifest": False, "local": body, "judged": judged}
+    return rows
+
+
+def test_a_local_proof_whose_subjects_all_ship_is_listed_until_a_verdict_settles_it() -> None:
+    """A proof held local while its subjects ship surfaces in `triage` and `check --strict` as facts (the proof,
+    its subjects and their status); a keep-local verdict on its current content, a local subject, or a proof
+    that ships settles it. The tool never decides ship or keep."""
+    T, P = ".claude/tools/", ".claude/tests/"
+    body = b"pass\n"
+    held, kept, local_subject, mixed = (P + "test_alpha_held.py", P + "test_beta_kept.py",
+                                        P + "test_gamma_local.py", P + "test_delta_mixed.py")
+    judged = {"sha": _sha(body)}
+    with _fixture() as path:
+        rows = _held_proof_rows(
+            {held: (body, dict(judged)), kept: (body, {**judged, "verdict": "keep-local"}),
+             local_subject: (body, dict(judged)), mixed: (body, dict(judged))},
+            {T + "alpha.py": "tracked", T + "beta.py": "tracked", T + "gamma.py": "local",
+             T + "delta.py": "tracked", T + "delta_mixed.py": "local"})
+        rows[P + "test_alpha_shipped.py"] = {"status": "tracked", "local": body, "upstream": body}
+        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, rows)
+        triage = _run_baseline(root, baseline, "triage", "--batch", "50", "--json")
+        assert triage.returncode == 0, triage.stderr.decode(errors="replace")
+        listed = {row["relpath"]: row for row in _json_output(triage)}
+        assert set(listed) == {held}, set(listed)
+        assert listed[held]["subjects"] == [{"tool": T + "alpha.py", "status": "tracked"}], listed[held]
+        strict = _run_baseline(root, baseline, "check", "--strict")
+        assert strict.returncode == 1 and ("held-proof: " + held + " (subjects: " + T + "alpha.py tracked)") in strict.stdout.decode(), strict.stdout.decode()
+        for quiet in (kept, local_subject, mixed):
+            assert ("needs-judgment: " + quiet) not in strict.stdout.decode(), quiet
+
+
+def test_judging_a_held_proof_keep_local_settles_it_and_shipping_it_removes_it() -> None:
+    """`ignore` prints the facts as the row lands local; `judge --verdict keep-local` records the decision the
+    row's status alone cannot say, so the row never lists again until its content moves; `classify --status
+    tracked` ships it instead."""
+    T, P = ".claude/tools/", ".claude/tests/"
+    body, edited = b"pass\n", b"pass  # edited\n"
+    kept, shipped = P + "test_alpha_kept.py", P + "test_alpha_shipped.py"
+    with _fixture() as path:
+        rows = _held_proof_rows({}, {T + "alpha.py": "tracked"})
+        for rel in (kept, shipped):
+            rows[rel] = {"status": "tracked", "row": False, "manifest": False, "local": body}
+        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, rows)
+        ignored = _run_baseline(root, baseline, "ignore", kept, shipped)
+        text = ignored.stdout.decode()
+        assert ignored.returncode == 0, ignored.stderr.decode(errors="replace")
+        for rel in (kept, shipped):
+            assert f"held-proof: {rel} (subjects: {T}alpha.py tracked)" in text, text
+        listed = {row["relpath"] for row in _json_output(_run_baseline(root, baseline, "triage", "--json"))}
+        assert listed == {kept, shipped}, listed
+        judged = _run_baseline(root, baseline, "judge", kept, "--verdict", "keep-local")
+        assert judged.returncode == 0 and "no change" not in judged.stdout.decode().lower(), judged.stdout.decode()
+        row = _load_lock(root)["files"][kept]
+        assert row["status"] == "local" and row["judged"] == {"sha": _sha(body), "verdict": "keep-local"}, row
+        shipping = _run_baseline(root, baseline, "classify", shipped, "--status", "tracked", "--force")
+        assert shipping.returncode == 0, shipping.stderr.decode(errors="replace")
+        after = {row["relpath"]: row for row in _json_output(_run_baseline(root, baseline, "triage", "--json"))}
+        # The shipped proof is an ordinary unpublished tracked row now: its subjects are no longer a question.
+        assert set(after) == {shipped} and after[shipped]["status"] == "tracked" and after[shipped]["subjects"] == [], after
+        assert _run_baseline(root, baseline, "judge", kept, "--verdict", "keep-local").stdout.decode().lower().count("no change")
+        _write(root / kept, edited)
+        _commit(root, "edit the kept proof")
+        again = {row["relpath"]: row for row in _json_output(_run_baseline(root, baseline, "triage", "--json"))}
+        assert set(again) == {kept, shipped} and again[kept]["subjects"], again
+
+
 def test_new_tool_with_a_row_less_proof_judged_push_in_this_call_publishes() -> None:
     engine = _load_engine()
     with _fixture() as path:
@@ -5920,6 +6090,8 @@ def main() -> int:
         test_pull_proves_the_engine_and_its_dependencies_together,
         test_pull_delivers_a_binary_row_byte_for_byte,
         test_unproven_tools_binds_every_tool_in_one_scan,
+        test_a_local_proof_whose_subjects_all_ship_is_listed_until_a_verdict_settles_it,
+        test_judging_a_held_proof_keep_local_settles_it_and_shipping_it_removes_it,
         test_unproven_tools_reads_a_loss_floor_row_as_the_proof_of_a_floor_module,
         test_unproven_tools_never_reads_a_frozen_fixture_copy_as_a_tool,
         test_unproven_tools_never_reads_a_deleted_tool_awaiting_its_delete_publish,
@@ -5996,6 +6168,7 @@ def main() -> int:
         test_v2_forget_success_refusal_and_repeat,
         test_v2_forget_refuses_a_row_the_pinned_base_still_ships,
         test_v2_forget_decides_from_the_head_the_next_pull_adopts,
+        test_v2_forget_refuses_only_a_row_the_next_pull_would_write_back,
         test_v2_forget_fails_closed_when_the_pinned_base_cannot_be_read,
         test_v2_gc_success_refusal_and_repeat,
         test_v2_classify_local_declines_an_upstream_only_path,
@@ -6113,6 +6286,10 @@ def main() -> int:
         test_carry_starts_from_a_pulled_row_whose_judged_sha_is_older,
         test_triage_relists_a_local_row_edited_since_its_keep_local_verdict,
         test_triage_relists_a_fork_edited_since_its_verdict,
+        test_triage_since_verdict_is_the_change_after_the_judged_content,
+        test_triage_since_verdict_covers_a_tracked_and_a_local_row,
+        test_triage_since_verdict_is_empty_when_the_content_is_the_judged_one,
+        test_triage_since_verdict_is_null_with_a_reason_when_it_cannot_be_read,
         test_historic_817_lock_reads_its_twelve_upstream_updated_rows,
         test_historic_240_lock_reads_its_stale_rows_in_sync,
         test_v2_state_old_and_new_agree_over_the_sampled_lock_versions,

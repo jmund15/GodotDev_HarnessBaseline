@@ -29,7 +29,7 @@
   worktree's in-flight run.
 
   LOCK-EXPIRY CONTRACT: when the lock window expires, the wrapper emits LOCKWAIT_MS=<full
-  wait> + STATUS=LOCK_TIMEOUT lock=<checkout|runtime-slots> and exits 125 -- a live holder owns
+  wait> + STATUS=LOCK_TIMEOUT lock=<checkout|machine-slots|runtime-slots> and exits 125 -- a live holder owns
   the lock and the run never started (no counts line follows). The gate's LOCKED tier routes this to the queue (never
   INVALID); DIRECT callers read the status line and retry when the machine is quiet -- never
   as a test failure.

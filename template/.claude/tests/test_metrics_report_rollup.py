@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Re-runnable proof: `orchestration_metrics.py --rollup` prices a whole session from computed rows.
+"""Re-runnable proof: `metrics_report.py --rollup` prices a whole session from computed rows.
 
 Each case plants a throwaway ~/.claude/projects tree (HOME redirected, a planted one-model registry,
 CLAUDE_PROJECT_DIR pointing at the temp dir so no real archive or verdict file is read) and calls the
@@ -9,7 +9,7 @@ line. The rollup is read-only: it never writes the archive or the pending verdic
 Planted model `model-a` lists at fresh $4, cache read $0.20, output $20, 5-minute cache write $5 and
 1-hour cache write $8 per million tokens.
 
-    python3 .claude/tests/test_orchestration_metrics_rollup.py
+    python3 .claude/tests/test_metrics_report_rollup.py
 """
 import contextlib
 import copy
@@ -28,8 +28,15 @@ TOOLS = os.path.join(HERE, "..", "tools")
 if TOOLS not in sys.path:
     sys.path.insert(0, TOOLS)
 import orchestration_metrics as om  # noqa: E402
+import metrics_report as mr  # noqa: E402
+
+
+def _owner(name):
+    """The module that holds a path constant: the report tool owns its candidates file, the library the rest."""
+    return mr if name == "CANDIDATES_FILE" else om
+
 import watch_records as wr  # noqa: E402
-TOOL = os.path.join(TOOLS, "orchestration_metrics.py")
+TOOL = os.path.join(TOOLS, "metrics_report.py")
 LIVE_REGISTRY = os.path.join(HERE, "..", "reference", "external_models.json")
 SID = "0a1b2c3d-4e5f-4a6b-8c7d-rollup-proof-01"
 T0 = datetime(2026, 10, 6, 12, 0, 0, tzinfo=timezone.utc)
@@ -206,9 +213,9 @@ class Plant:
     @contextlib.contextmanager
     def live(self):
         """The planted environment a spawned CLI reads, applied in this process: environment names, module
-        path constants, cwd and the runner's stamp path. `om.main()` and `build_rollup` then see the same
+        path constants, cwd and the runner's stamp path. `mr.main()` and `build_rollup` then see the same
         inputs without a fresh interpreter per case."""
-        saved = {name: getattr(om, name) for name in self.module_paths()}
+        saved = {name: getattr(_owner(name), name) for name in self.module_paths()}
         saved_cwd = os.getcwd()
         saved_argv = sys.argv
         import session_timeline
@@ -216,7 +223,7 @@ class Plant:
         old_stamp = getattr(runner, "STAMP_PATH", None)
         with mock.patch.dict(os.environ, self.env(), clear=True):
             for name, value in self.module_paths().items():
-                setattr(om, name, value)
+                setattr(_owner(name), name, value)
             if old_stamp is not None:
                 runner.STAMP_PATH = os.path.join(self.root, ".claude", "logs", "harness_tests_stamp.json")
             os.chdir(self.root)
@@ -228,7 +235,7 @@ class Plant:
                 if old_stamp is not None:
                     runner.STAMP_PATH = old_stamp
                 for name, value in saved.items():
-                    setattr(om, name, value)
+                    setattr(_owner(name), name, value)
 
     def _run_main(self, argv):
         out = _Capture()
@@ -236,7 +243,7 @@ class Plant:
             sys.argv = [TOOL] + argv
             try:
                 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-                    code = om.main()
+                    code = mr.main()
             except SystemExit as exc:
                 code = exc.code
         return code, out.getvalue()
@@ -437,7 +444,7 @@ class RollupClassTests(unittest.TestCase):
             journal=[{"type": "launched"}, started("a1", "retried", 3), finished("a1", 3, "failed"),
                      {"type": "started", "key": key(3), "agentId": "a2", "label": "retried", "phase": "Work"},
                      finished("a2", 3)])
-        starts = len(om.journal_attempts(rdir)['starts'])
+        starts = len(mr.journal_attempts(rdir)['starts'])
         progress = wr.workflow_progress({'run_dir': rdir, 'jobs': [{'label': 'retried'}]})[0]
         self.assertEqual([starts, progress], [2, 1])
 
@@ -530,7 +537,7 @@ class RollupClassTests(unittest.TestCase):
                                               "unique_critical": 0}}, "distinct": 4, "shared": 1,
                               "uncovered": []}}
         with self.plant.live():
-            built = om.build_rollup(self.plant.session, overlaps=overlaps)
+            built = mr.build_rollup(self.plant.session, overlaps=overlaps)
         row = dispatch_rows(built)[0]
         self.assertEqual(row["yield"], {"found": 4, "unique": 3, "duplicate": 1})
         self.assertEqual(row["waste"], "duplicate-share")

@@ -83,7 +83,7 @@ AGY_RESET_EPOCH = int(datetime(2026, 11, 24, 23, 46, 6, tzinfo=timezone.utc).tim
 # x2b-s2.record.json.out (2026-11-05): retry envelope trimmed of uuid; no message text was present.
 BARE_RETRIES = [ev(type="system", subtype="api_retry", attempt=n, max_retries=10,
                    retry_delay_ms=2000, error_status=429, error="rate_limit",
-                   session_id="1acaefef-ba39-4e93-b419-a4044e5e1a34") for n in range(1, 11)]
+                   session_id="00000000-0000-4000-8000-000000000375") for n in range(1, 11)]
 
 
 def stream(name, lines, age=0):

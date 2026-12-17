@@ -230,12 +230,16 @@ class Delegate(unittest.TestCase):
             "no pin": [self.job(), self.job(label="b", rows=None)],
             "duplicate label": [self.job(), self.job()],
             "unsafe label": [self.job(), self.job(label="a/b")],
+            "list kind": [self.job(), self.job(label="b", kind=["author"])],
+            "object kind": [self.job(), self.job(label="b", kind={"author": 1})],
+            "list label": [self.job(), self.job(label=["b"])],
         }
         for name, jobs in cases.items():
             with self.subTest(name):
                 code, out, err = self.prepare(jobs)
                 self.assertNotEqual(code, 0, out)
                 self.assertTrue((err or out).strip(), name)
+                self.assertNotIn("Traceback", err, name + ": a crash is no refusal")
                 self.assertFalse((self.root / ".claude" / "worktrees" / "alpha").exists(), name + ": a worktree was made")
                 self.assertFalse((self.out / "jobs.json").exists(), name + ": a jobs file was written")
         code, out, err = self.prepare([self.job()], task={"id": TASK_ID})

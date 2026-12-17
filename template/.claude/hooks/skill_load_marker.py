@@ -7,8 +7,9 @@ its bare name; a successful full Read of `.claude/skills/<name>/SKILL.md` record
 way. A bounded Read counts when its response starts at line 1 and covers all file lines; a partial
 Read records nothing. The ladder note fires once per compaction.
 
-Each load also sets the compaction-scoped `skill_in_context:<name>` key, which a compaction clears. A subagent
-shares its parent's session_id, so its load (payload `agent_id`) sets `skill_in_context:<name>@<agent_id>` and
+Each load also sets the compaction-scoped `skill_loads:<name>` key (`skill_in_context` still reads the older
+`skill_in_context:<name>` key), which a compaction clears. A subagent
+shares its parent's session_id, so its load (payload `agent_id`) sets `skill_loads:<name>@<agent_id>` and
 leaves `skills_loaded` and the ladder note to the parent: one agent's load never puts a skill in another's context.
 A load records the digest of the `SKILL.md` body it delivered: a Read, the file it read (any checkout's); a Skill
 call or typed command, the session project's copy, which the client delivers. A session holding a copy the file has

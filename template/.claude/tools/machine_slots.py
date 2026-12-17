@@ -701,7 +701,7 @@ def parallel_budget(wanted):
             held = take(folder=root, deadline=time.time(), inherit=False, reserve=False)
             if not held:
                 break
-            extras.extend(held)
+            extras.append(held)
             width += 1
         os.environ['HARNESS_SLOT_BUDGET'] = '1'
         yield width
@@ -710,7 +710,8 @@ def parallel_budget(wanted):
             os.environ.pop('HARNESS_SLOT_BUDGET', None)
         else:
             os.environ['HARNESS_SLOT_BUDGET'] = old
-        release_all(extras)
+        for lease in extras:
+            release_all(lease)
         release_all(base)
 
 

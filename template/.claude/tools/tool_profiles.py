@@ -166,8 +166,9 @@ def _validate_transport_mcp(table):
             if server not in row["mcpServers"] or server not in catalog:
                 raise ValueError("kind %r: mcpTools names %r, which the kind does not hold or mcpServerTools does "
                                  "not list" % (name, server))
-            unknown = sorted(set(tools) - set(catalog[server]))
-            if not (isinstance(tools, list) and tools) or unknown:
+            named = isinstance(tools, list) and bool(tools) and all(isinstance(t, str) for t in tools)
+            unknown = sorted(set(tools) - set(catalog[server])) if named else []
+            if not named or unknown:
                 raise ValueError("kind %r: mcpTools.%s must be a non-empty list of tools of that server%s"
                                  % (name, server, " (unknown: %s)" % ", ".join(unknown) if unknown else ""))
     policy = table.get("transportMcp", {})

@@ -11,6 +11,6 @@ A `switch (type)` statement that maps types to behaviors expresses a **CLOSED-SE
 
 **Concrete (2026-05-10):** `KnockbackCollisionResponse` was an empty marker, identical to `PierceCollisionResponse`; conflated physics+combat layers. Deletion fixed the layer violation; adding the case to the existing switch would have entrenched it.
 
-**User verbatim:** *"I don't like switch states normally but [they] aren't going to extend the amount of options."*
+**User (paraphrased):** *a switch is acceptable here because its set of options is closed and will not grow.*
 
 **Migrated from MCP** (was `Architectural_Closed_Set_Switch`, entityType `architectural_rule`) 2026-05-11 — moved to auto-memory so the rule loads at SessionStart.

@@ -133,14 +133,6 @@ def _read(handle):
             "cpu_sec": (kernel + user) / 1e7, "private_mb": private / (1024 * 1024)}
 
 
-def _terminate(handle):
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
-    return k32.TerminateProcess(handle, 1)
-
-
 def is_search_image(path):
     lowered = (path or "").lower()
     base = lowered.replace("/", "\\").rsplit("\\", 1)[-1]
@@ -215,7 +207,7 @@ def _kill_verified(pid, ppid, first):
         row = fresh.get(pid)
         if not row or row["ppid"] != ppid or not parent_dead(fresh, ppid, again["created"]):
             return None
-        if not _terminate(handle):
+        if not _procs.terminate(handle):
             return None
         return ("[runaway-scan-reaper] killed orphaned search pid %d (parent %d gone) | private %d MB | "
                 "CPU %d s | %s" % (pid, ppid, again["private_mb"], again["cpu_sec"], _tail(again["cmd"])))

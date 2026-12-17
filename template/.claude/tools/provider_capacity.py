@@ -18,9 +18,10 @@ window only extends the lockout, so `http_failure(429)` is status `rate-limited`
 transport in a cooldown: no probe starts until `_rateLimitedUntil[transport]`. A read that answers
 clears the cooldown.
 
-A rate limit or an unreadable meter is unknown, never exhaustion: the last good reading is served
-while each of its windows has not reset (`_fallback_cache`), and with none the failure is returned as
-it is so every route can launch with a warning. Every live read's outcome is appended beside the
+A rate limit or a network or server failure is unknown, never exhaustion: the last good reading is
+served while each of its windows has not reset (`_fallback_cache`), and with none the failure is
+returned as it is so every route can launch with a warning. A malformed or auth-error result is returned
+as it is: a changed meter or a bad key is a fault to see, and a cached reading would hide it. Every live read's outcome is appended beside the
 usage samples (`usage_samples.record_read`), since a failed read writes no sample.
 
 A cached `exhausted` or `dispatch-floor` reading (`BLOCKING`) is the one that stops work and the one an
@@ -691,6 +692,29 @@ def cached(transport, data=None, now=None, cache_path=None):
     if not isinstance(cfg, dict):
         return None
     return _fresh(cache_path or _cache_path(), transport, cfg.get("costModel"), now)
+
+
+def confirmed_blocking(transport, data, timeout, run, cwd=None):
+    """The cached reading, with a BLOCKING one re-read live through this CLI under `timeout` seconds.
+
+    `run(argv, timeout, cwd=, env=)` is a bounded runner returning `returncode` and `stdout`. No cache or an
+    open cached reading spawns nothing. A blocking reading the live read fails to confirm (no time, a failed
+    or timed-out run, an invalid reading) returns None: an unconfirmed refusal decides nothing.
+    """
+    got = cached(transport, data=data)
+    if got is None or got.get("status") not in BLOCKING:
+        return got
+    if timeout < 1:
+        return None
+    result = run([sys.executable, str(Path(__file__).resolve()), transport], timeout,
+                 cwd=cwd or str(TOOLS), env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+    if result.returncode != 0:
+        return None
+    try:
+        live = json.loads(result.stdout)
+    except ValueError:
+        return None
+    return None if validate_reading(live, transport, model_registry.cost_model_for(transport, data)) else live
 
 
 def _observed_before(entry, newer_than):

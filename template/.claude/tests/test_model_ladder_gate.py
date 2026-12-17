@@ -931,7 +931,7 @@ def _identical_checkouts(tmp_path, monkeypatch):
 
 
 def test_a_load_in_one_checkout_credits_another_holding_identical_text(tmp_path, monkeypatch):
-    """Owner ruling b9a508a5 Q8: the doctrine credits by content, so a session switching between checkouts whose
+    """Owner ruling (a live session's Q8): the doctrine credits by content, so a session switching between checkouts whose
     copies match never re-reads it. Each route counts: the Skill call (the project's copy), a full Read of either
     checkout's SKILL.md, and the ladder Read; the dispatch is judged in the other checkout, launcher shape included."""
     for sid, load_skill, ladder_root, gated in (('xsame001', 'skill', 'P', 'B'), ('xsame002', 'readB', 'B', 'P'),

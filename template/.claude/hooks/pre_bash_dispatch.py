@@ -257,7 +257,7 @@ _BASELINE_GUARD_IMPORT_ERROR = _IMPORT_ERRORS.get('baseline_classification_guard
 # The members whose verdict reads the index a commit publishes, with their argv tail: each judges the last commit of
 # a Bash payload from the staged content (`_commit_scope.publication`). The chain below runs them on the index as the
 # call finds it; git's commit-msg hook runs the same list on the index git is writing (`commit_time`), so an index
-# write earlier in the same call is judged there (D-IW). dangerous_shell_guard's own index checks have their
+# write earlier in the same call is judged there. dangerous_shell_guard's own index checks have their
 # commit-time half in `commit_msg_check`, which `commit_time` runs first. A new member that reads the index joins
 # this list, and both points run it.
 COMMIT_JUDGES = (
@@ -523,7 +523,7 @@ def commit_time(message_path, environ=None, cwd=None):
     """The refusal for the commit git is about to write, or None: git's commit-msg hook calls it through
     `.claude/githooks/commit-msg`. The floor's own index checks run first (`dangerous_shell_guard.commit_msg_check`),
     then every `COMMIT_JUDGES` member judges `git commit` of the index git is writing (its `GIT_INDEX_FILE`), as the
-    chain judges it, so an index write earlier in the same Bash call cannot reach a commit unjudged (D-IW). The commit
+    chain judges it, so an index write earlier in the same Bash call cannot reach a commit unjudged. The commit
     that closes a merge passes, as `commit_msg_check` passes it. A member's fault refuses where the chain would deny
     on it (a floor member), and is a note otherwise."""
     environ = os.environ if environ is None else environ

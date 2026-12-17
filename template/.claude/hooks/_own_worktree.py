@@ -19,7 +19,7 @@ from pathlib import Path
 import _git_commit
 import _git_run
 from _delete_rule import _UNSAFE_PATH_CHARS, project_data
-from _shell_lex import (lex, parse, Simple, CommandList, AndOr, Pipeline, simples)
+from _shell_lex import (lex, parse, Simple, CommandList, AndOr, Pipeline, simples, is_python)
 from _git_commit import git_invocation
 from _shell_walk import resolve_cd, resolve_path, literal_values, literal_word, may_set, _UNPROVABLE
 from _transcript_calls import Call, Result, session_events
@@ -199,7 +199,7 @@ def _create_name(words, state) -> str | None:
     `git worktree add` does."""
     readings = [literal_word(word, state) for word in words]
     tools = project_data('worktree_create_tools')
-    if (len(readings) < 4 or None in readings[:4] or readings[0] not in ('python', 'python3', 'py')
+    if (len(readings) < 4 or None in readings[:4] or not is_python(readings[0])
             or readings[2] != 'create' or not isinstance(tools, list)
             or re.split(r'[/\\]', readings[1])[-1] not in tools):
         return None
@@ -363,7 +363,7 @@ def session_created_worktree(path: str, transcript_path: str | None) -> bool:
         for event in events:
             if isinstance(event, Call):
                 command, cwd, stamp = event.command, event.cwd, event.stamp
-                if stamp is not None and cwd and ('worktree' in command or ' create ' in command):
+                if stamp is not None and cwd:
                     # The loop adapter alone rewrites text, which it needs to unroll a literal loop; every ordinary
                     # add is read at its parsed points through the word and Git seams (F7).
                     unrolled = _unrolled_loops(_literalized(command, cwd))

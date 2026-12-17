@@ -158,7 +158,7 @@ def covered_by_filters(qualified_name, filters):
 
 def find_violations(authored=None):
     """Return [(kind, name, detail)] -- kind is 'ungated' (a suite no gate filter selects) or 'uncovered'
-    (a suite file it could not read). `authored` is `_commit_scope.merge_authored`'s answer -- None to
+    (a suite file it could not read). `authored` is what `Publication.authored` returns for a merge -- None to
     judge every suite file."""
     findings = []
     filters = declared_filters()

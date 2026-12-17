@@ -2,6 +2,9 @@
   "index_prebuild": [
     "python3 .claude/hooks/generate_family_manifest.py"
   ],
+  "post_pull": [
+    "python3 .claude/tools/structure_check.py --refs --since {pre_pull}"
+  ],
   "lens_preloads": {
     "plc-architecture-quality": [
       "rules/scene_authoring.md"
@@ -90,15 +93,15 @@
     "test_gen_godot_class_index.py": "index generator",
     "test_godot_docs_cache_contract.py": "argument and skip paths of a docs cache script",
     "test_test_profile.py": "per-test profile report",
-    "test_workstation_profile_godot.py": "toolchain checks for the setup stamp",
-    "test_verify_doc_citations_contract.py": "merged into test_verify_doc_citations.py (past-EOF and unknown-kind cases moved)"
+    "test_workstation_profile_godot.py": "toolchain checks for the setup stamp"
   },
   "proof_bindings": {
     ".claude/CLAUDE.core.md": ["test_lookup_shape_cites.py"],
     ".claude/CLAUDE.coding.md": ["test_lookup_shape_cites.py"],
     ".claude/CLAUDE.godot.md": ["test_claude_core_standalone.py", "test_claudemd_citations.py", "test_harness_policy_contracts.py", "test_load_census_live_budgets.py"],
     ".claude/guards/common.godot.md": ["test_harness_policy_contracts.py"],
-    ".claude/rules/harness_tooling.md": ["test_harness_policy_contracts.py"]
+    ".claude/rules/harness_tooling.md": ["test_harness_policy_contracts.py"],
+    ".claude/commands/agents/pr_test_checklist_conventions.md": ["test_prose_adaptation_seams.py"]
   },
   "proof_timeouts": {
     "test_regression_gate_held.ps1": 600,

@@ -8,8 +8,8 @@ check its code can; the checks that need disk or shell run here, over inputs the
   post_check.py review   (--run-label L | --workflow-dir D | --sidecar-dir D |
                           --result F | --findings F [--digest G --snapshot M]...)
                          [--root R --spill-dir S --expect-total N --expect-sources N]
-                         [--reviewed-snapshot M]... [--seats-file S --premise-commits C --head H --blobs B]
-                         [--stage S --subject X --roster R [--task T] [--no-new-decision]] --out OUT
+                         [--reviewed-snapshot M]... [--seats-file S --inputs D --head H --blobs B]
+                         [--stage S --subject X --roster R [--task T]] --out OUT
   post_check.py claims   (--run-label L | --workflow-dir D | --sidecar-dir D | --result F)
                          [--root R --spill-dir S] --out OUT
 
@@ -108,7 +108,6 @@ class Source:
 
     def __init__(self):
         self.rows, self.jobs, self.record, self.errors, self.findings_path = [], [], None, [], None
-        self.selection = None
 
 
 def _seat_order(seats_file):
@@ -236,8 +235,6 @@ def read_source(args):
         directory = Path(args.sidecar_dir)
         review = directory / "review.json"
         document = fold_check._read_json(review, "sidecar review")
-        if isinstance(document, dict):
-            src.selection = document.get("reviewerSelection")
         src.rows = fold_check.original_rows(review, allow_empty=not (directory / "fold_jobs.json").is_file())
         consolidated = len(fold_check.load_rows(review, allow_empty=True))
         if args.expect_total is not None and args.expect_total != consolidated:
@@ -261,9 +258,6 @@ def read_source(args):
             raise Unusable("review needs --workflow-dir, --sidecar-dir or --findings")
         src.rows = fold_check.original_rows(args.findings, allow_empty=not args.digest)
         src.findings_path = args.findings
-        shape = fold_check._read_json(args.findings, "findings")
-        if isinstance(shape, dict) and isinstance(shape.get("perAgent"), list):
-            src.record = ("--result", args.findings)
         if len(args.digest) != len(args.snapshot):
             raise Unusable("each --digest needs one --snapshot, in order")
         for digest, manifest in zip(args.digest, args.snapshot):
@@ -311,22 +305,21 @@ def applied_job(args, src):
     root = Path(args.root or REPO).resolve()
     roster = review_ledger._load_roster(args.roster, review_ledger.load_catalog())
     mandates = sorted({m for seat in roster for m in seat["mandates"]})
-    seats = {m: review_ledger._depth_seats(roster, m) for m in mandates}
-    cover = review_ledger.cover_at(root, {}, subject=args.subject)
+    try:
+        ledger = review_ledger.open_ledger(root)
+    except review_ledger.LedgerUnreadable as exc:
+        raise Unusable(str(exc)) from exc
     files = review_ledger.normalize_files(root, args.files)
     blobs = {}
     for rel in files:
-        by_mandate = {m: sorted({b for row in cover.rows if (b := (row.get("files") or {}).get(rel))
-                                 and review_ledger.query(cover, files=[rel], mandates=[m], roster=roster,
-                                     mode=review_ledger.Mode(overrides={rel: b}), applicable=False
-                                 ).pairs[m, rel].state is None}) for m in mandates}
+        by_mandate = {m: sorted({held for row in ledger.rows if (held := (row.get("files") or {}).get(rel))
+                                 and ledger.covered(m, rel, held)}) for m in mandates}
         covering = [m for m in mandates if by_mandate[m]]
-        blob = (review_ledger.reviewed_blob(cover, rel, covering, seats, skip_derived=True)
-                if covering else None)
+        blob = ledger.read_blob(rel, covering) if covering else None
         if blob is None:
             raise Unusable(f"no common covered blob for {rel}; per-mandate blobs: {json.dumps(by_mandate)}")
         blobs[rel] = blob
-    manifest = {"kind": "blobs", "root": str(root), "files": blobs, "head": cover.ctx.head}
+    manifest = {"kind": "blobs", "root": str(root), "files": blobs, "head": review_ledger.Ctx(root).head}
     manifest_path = str(args.out) + ".applied.snapshot.json"
     _write(manifest_path, manifest)
     subject = fold_check.Subject(root, files, manifest, manifest_path=manifest_path)
@@ -392,7 +385,7 @@ def _covering_mandates(rows, rel, wanted):
                    and row.get("outcome") in COVERING and row.get("mandate") in wanted})
 
 
-def record_inline(cwd, args, wanted, changed, failures, subjects, roster):
+def record_inline(cwd, args, wanted, changed, failures, subjects):
     """Record each mandate whose predecessor is covered over the exact checked post-fold bytes: a fold only
     transcribes, so it adds no unit a reviewer has not seen. `changed` maps a subject (by id) to its changed files without parent design."""
     voided = set()
@@ -404,19 +397,21 @@ def record_inline(cwd, args, wanted, changed, failures, subjects, roster):
         else:
             voided.update(failure.get("files") or [])
     written, recorded = 0, set()
+    try:
+        ledger = review_ledger.open_ledger(Path(cwd))
+    except review_ledger.LedgerUnreadable as exc:
+        raise Unusable(str(exc)) from exc
     for subject in subjects:
         if set(subject.allowed) <= voided:
             continue
         pre = reviewed_blobs(subject)
-        cover = review_ledger.cover_at(cwd, pre, subject=args.subject)
         for rel in changed.get(id(subject), []):
             if rel in voided or subject.post_bytes(rel) is None:
                 continue
             previous = pre.get(rel)
             root = previous is None and fold_check.is_test_path(rel)
-            mandates = sorted(wanted) if root else [m for (m, _), pair in review_ledger.query(
-                cover, files=[rel], mandates=sorted(wanted), roster=roster, applicable=False
-            ).pairs.items() if previous and pair.state is None]
+            mandates = sorted(wanted) if root else [m for m in sorted(wanted)
+                                                    if previous and ledger.covered(m, rel, previous)]
             try:
                 post = review_snapshot.hash_object(cwd, subject.post_bytes(rel), rel, write=True, filters=True)
             except OSError as exc:
@@ -427,8 +422,7 @@ def record_inline(cwd, args, wanted, changed, failures, subjects, roster):
                 _write(stem + ".from.json", {rel: previous})
                 request = review_ledger.RecordRequest(
                     stage=args.stage, subject=args.subject, inline="fold", outcome="clean", mandate=mandate,
-                    files=[rel], blobs=stem + ".blobs.json", from_map=stem + ".from.json",
-                    no_new_decision=bool(args.no_new_decision), task=args.task)
+                    files=[rel], blobs=stem + ".blobs.json", from_map=stem + ".from.json", task=args.task)
                 code, rows, _out, err = review_ledger.attempt(review_ledger.record, request, Path(cwd))
                 if code:
                     raise Unusable(f"review_ledger record --inline failed for {mandate}: {err.strip()}")
@@ -477,7 +471,7 @@ def record_panel(cwd, args, src, subjects):
     if src.record is None:
         return None
     flag, value = src.record
-    files = {f for s in subjects for f in s.files}
+    files = {f for s in subjects for f in s.files} | set(args.files or [])
     frozen = {}
     if args.blobs:
         # A frozen blob map names the reviewed subject; without it a fold-less review records no file.
@@ -488,10 +482,10 @@ def record_panel(cwd, args, src, subjects):
             pass  # record reads the same map and reports it unreadable
 
     files = sorted(files)
-    if not files and not args.scope_json and not args.blobs:
-        return (1, "", "the review names no reviewed file (no fold subject, --blobs or --scope-json), so its "
-                       "ledger row would cover nothing: record it with the reviewed blob map (fan-out "
-                       "--ledger-blobs) or the scope file (--ledger-scope-json)")
+    if not files and not args.blobs:
+        return (1, "", "the review names no reviewed file (no fold subject or --blobs), so its ledger row would "
+                       "cover nothing: record it with the reviewed blob map (fan-out --ledger-blobs) or a fold "
+                       "subject (--fold-subject)")
     blobs_path = None
     blobs = {rel: sha for s in subjects for rel, sha in reviewed_blobs(s).items()}
     if args.blobs and not (frozen and set(blobs) - set(frozen)):
@@ -505,8 +499,7 @@ def record_panel(cwd, args, src, subjects):
     request = review_ledger.RecordRequest(
         stage=args.stage, subject=args.subject,
         **{flag.lstrip("-").replace("-", "_"): value}, roster=args.roster, files=files or None,
-        blobs=blobs_path, premise_commits=args.premise_commits, head=args.head,
-        scope_json=args.scope_json, task=args.task, no_new_decision=bool(args.no_new_decision),
+        blobs=blobs_path, inputs=args.inputs, head=args.head, task=args.task,
         seats_file=args.seats_file if flag == "--workflow-dir" else None)
     code, rows, _out, err = review_ledger.attempt(review_ledger.record, request, Path(cwd))
     return code, rows or "", err
@@ -522,7 +515,7 @@ def review(args, *, independent=None):
         src.record = None
     elif args.ruled:
         raise Unusable('--ruled requires --applied: a fold applies no ruling')
-    rigor = review_ledger._rigor(args.task, Path(args.root or REPO))
+    rigor = finding_bar.run_rigor(args.task, Path(args.root or REPO))
     for job in src.jobs:
         job['bar'] = rigor
     out = Path(args.out)
@@ -582,7 +575,7 @@ def review(args, *, independent=None):
         if done is not None and done[0] != 0:
             failures.append({"kind": "ledger-record-failed", "detail": done[2].strip()})
         ledger_report["panelRows"] = len(done[1]) if done is not None and done[0] == 0 else 0
-        written, _ = record_inline(cwd, args, wanted, changed, failures, subjects, roster)
+        written, _ = record_inline(cwd, args, wanted, changed, failures, subjects)
         ledger_report["inlineRows"] = written
     held = held_rows(src.rows, src.jobs, rigor=rigor, views=fold_check.load_rows(src.findings_path, allow_empty=True)
                      if src.findings_path else None)
@@ -616,8 +609,6 @@ def review(args, *, independent=None):
               "belowBar": below_bar_ids(src.rows, src.jobs, held, rigor),
               "changedPaths": changed_paths,
               "foldReport": fold_out + ".json" if fold_report else None, "mode": "review", "source": source}
-    if src.selection is not None:
-        report["reviewerSelection"] = src.selection
     report["errors"].extend(f"{f['kind']}: {f['detail']}" for f in failures)
     _write(out, report)
     for failure in failures:
@@ -925,13 +916,12 @@ def build_parser():
     rev.add_argument("--stage")
     rev.add_argument("--subject")
     rev.add_argument("--roster")
-    rev.add_argument("--scope-json")
     rev.add_argument("--seats-file", help="launched seats beside the report; numbers review sources in launch order and records from the live workflow journal")
-    rev.add_argument("--premise-commits", help="the frozen audit commit list, passed unchanged to record")
+    rev.add_argument("--inputs", help="the frozen audit input directory (decisions.json, task.json, plan.md), "
+                                      "passed unchanged to record")
     rev.add_argument("--head", help="the frozen reviewed commit, passed unchanged to record")
     rev.add_argument("--blobs", help="the frozen reviewed blob map, passed unchanged to record")
     rev.add_argument("--task", help="the task id every ledger row carries, so a drive's reviews list as one unit")
-    rev.add_argument("--no-new-decision", action="store_true")
     rev.add_argument("--out", required=True)
     clm = subs.add_parser("claims", help="quote verdicts over the claims a dispatch returned")
     where = clm.add_mutually_exclusive_group(required=True)
@@ -958,10 +948,20 @@ def _expand_path_lists(args):
         raise Unusable(str(exc)) from exc
 
 
+RETIRED_FLAGS = {"--premise-commits": "--inputs <dir>, the directory holding decisions.json, task.json and plan.md",
+                 "--scope-json": "--blobs <map.json>, or the fold subjects, name the reviewed files",
+                 "--no-new-decision": "none: the flag is gone"}
+
+
 def main(argv=None, *, independent=None):
+    for token in argv if argv is not None else sys.argv[1:]:
+        flag = token.partition("=")[0]
+        if flag in RETIRED_FLAGS:
+            print(f"post_check: {flag} is retired: {RETIRED_FLAGS[flag]}", file=sys.stderr)
+            return 2
     args = build_parser().parse_args(argv)
     for field in ("root", "out", "workflow_dir", "sidecar_dir", "findings", "result", "spill_dir",
-                  "roster", "scope_json", "seats_file", "premise_commits", "blobs"):
+                  "roster", "seats_file", "inputs", "blobs"):
         if getattr(args, field, None):
             setattr(args, field, str(Path(getattr(args, field)).resolve()))
     for field in ("digest", "snapshot"):

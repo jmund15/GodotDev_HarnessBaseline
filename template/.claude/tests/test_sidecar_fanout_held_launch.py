@@ -3,7 +3,7 @@
 
 1. A held fan-out's pending launch is cancelled when the launch is stopped: a newer launch of the same jobs
    file supersedes it, and an interrupted driver abandons a job it is still holding instead of firing it at the
-   reset. Observed 2026-11-27 (session 594dbbcf): a J5 driver held for a reset launched a sidecar hours after
+   reset. Observed 2026-11-27 (a live session): a J5 driver held for a reset launched a sidecar hours after
    the session had stopped waiting for it, and a native launch of the same brief then found the live seat.
 2. A hold for a plan reset over a plan that HOLDS the job now is a judgment about how soon the result is
    needed; the tool starts now and reports the facts (hold length, the fit's pace, the other plan's room, the
@@ -12,7 +12,7 @@
 3. A review fold places through the capacity check: its author job is not named onto a plan at its dispatch
    floor, and it carries fallback plans so a capacity-refused launch is re-placed.
 4. A plan whose short window is closed is waited for at its reset, never launched on; a job named onto the
-   plan waits for that plan's own reset instead of stopping. Observed 2026-11-26 (session 07a0e9cc, round 27):
+   plan waits for that plan's own reset instead of stopping. Observed 2026-11-26 (a live session, round 27):
    13 jobs launched on anthropic-secondary while its 5h window was closed until 03:00Z and all exited 10.
 
 Run: python3 .claude/tests/test_sidecar_fanout_held_launch.py
@@ -268,7 +268,7 @@ class HoldReported(unittest.TestCase):
 class ClosedWindowAdmission(unittest.TestCase):
     """A plan whose short window is closed is waited for at its reset, never launched on.
 
-    Observed 2026-11-26 (session 07a0e9cc, round 27 driver log): 13 jobs were placed on anthropic-secondary
+    Observed 2026-11-26 (a live session, round 27 driver log): 13 jobs were placed on anthropic-secondary
     while its 5h window was closed until 03:00Z, the placement line said "this job waits for the reset", and
     the driver launched them all; every one exited 10 on turn 1. A reading at a dispatch floor states the
     closed window only in its windows' headroom, which the wave's spent check did not read; and a job named

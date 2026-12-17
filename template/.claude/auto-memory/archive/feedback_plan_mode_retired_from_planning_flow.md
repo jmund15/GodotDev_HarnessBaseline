@@ -6,7 +6,7 @@ metadata:
   type: feedback
 ---
 
-**Plan Mode is retired from every planning path in this harness** (owner directive 2026-08-05: *"plans should exist but plan mode itself is not necessary and we've basically outgrown it"*). No command enters it, no gate depends on it, and `EnterPlanMode`/`ExitPlanMode` appear in no `allowed-tools` list.
+**Plan Mode is retired from every planning path in this harness** (owner directive 2026-08-05: *(paraphrased: plans should still exist, but plan mode itself is no longer needed)*). No command enters it, no gate depends on it, and `EnterPlanMode`/`ExitPlanMode` appear in no `allowed-tools` list.
 
 **What survives unchanged — do not let the retirement erode any of it:**
 

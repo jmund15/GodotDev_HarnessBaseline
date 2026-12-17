@@ -54,7 +54,7 @@ def job_env(env=None):
 class ProcessTree:
     """Every process a command starts, ended together. Windows: a Job Object with kill-on-close;
     POSIX: the command's own session. On Windows the process joins the job only after Popen returns,
-    so a grandchild it starts before that assignment stays outside the job and survives `end()`."""
+    so a grandchild it starts before that assignment stays outside the job; `end()` ends it through the root's process tree (`end_tree`)."""
 
     def __init__(self, proc):
         self.proc, self.job = proc, None

@@ -36,7 +36,7 @@ REAL_SESSION_REGISTRY_DIRS = reap.session_registry_dirs
 REAL_PS_TEXT = reap.ps_text
 REAL_TASKKILL = reap.taskkill
 
-SID = "9ecb32b6-e8a8-45d1-9f2e-8331d8d0c9f3"
+SID = "00000000-0000-4000-8000-000000000371"
 SESSION_PID = 43144
 
 def owner_row(text, sidechain=False):

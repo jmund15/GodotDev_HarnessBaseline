@@ -95,7 +95,6 @@ def _ai_worker_absent() -> bool:
 # absent tool and silently changes search behavior instead. The grant is decided by which MCP servers
 # CONNECT, not by auth: semantic-search connects at init; ai-worker connects a turn or two later, so a short
 # dispatch can still miss it.
-# Canon: gotcha_sidecar_child_mcp_tool_grant.md (connection timing); gotcha_sidecar_mcp_deferral_by_route.md (route delivery).
 #
 # Both granted bullets read the same on every route and machine: whether a child's schemas are deferred behind
 # ToolSearch is a fact the child sees in its own tool list, so each bullet says "if ToolSearch is among your tools,
@@ -105,7 +104,7 @@ def _ai_worker_absent() -> bool:
 # absent or not granted, the bullet grants the route the child has instead: the same bounded Read it already named
 # as the tool-not-found fallback, plus a subagent. Unknown keeps the granted bullet.
 DELEGATE_TOOL_GRANT_HEAD = """\
-[delegate tool grant — overrides tool routing wherever CLAUDE.core.md §9 or a rails block names an absent tool; canon: gotcha_sidecar_child_mcp_tool_grant]
+[delegate tool grant — overrides tool routing wherever CLAUDE.core.md §9 or a rails block names an absent tool]
 """
 DELEGATE_SEARCH_GRANT = (
     "- semantic-search IS available here (mcp__plugin_semantic-search_semantic-search__search, same name as a normal session). "
@@ -345,7 +344,7 @@ def _effort_from_status_line(session_id) -> str:
 
     Only the status line's payload carries `effort.level`; no hook payload does. statusline.py
     writes the level to this file so a session can be told its real effort instead of an
-    assumption (owner question 2026-09-15)."""
+    assumption."""
     if not session_id:
         return ""
     safe = "".join(c for c in str(session_id) if c.isalnum() or c in "-_")[:64]
@@ -357,7 +356,7 @@ def _effort_from_status_line(session_id) -> str:
 
 
 def effort_line(payload: dict, delegate: bool = False) -> str:
-    """Session-effort visibility (user directive 2026-07-28): models cannot reliably
+    """Session-effort visibility: models cannot reliably
     see their own effort, and Agent-tool dispatches inherit it invisibly — so state
     it when the harness exposes it, and state the safe assumption when it doesn't.
     Printed for EVERY session model (the rails filter applies only to RAILS).

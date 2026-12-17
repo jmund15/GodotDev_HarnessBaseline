@@ -2,8 +2,7 @@
 
 `fields(path, text)` returns the set of fields a written file carries, `shell_writes(command, cwd)` the artifact paths a
 shell command writes (the loss floor's write grammar), and `launch_artifacts(payload)` the `(path, text)` pairs a launch
-call names, so a launch whose artifact an earlier window wrote is judged on the file as it stands. A field comes from a value the launch path's own readers parse, never from words in prose
-(`plans/archive/reference-reach.md` K5, design F15):
+call names, so a launch whose artifact an earlier window wrote is judged on the file as it stands. A field comes from a value the launch path's own readers parse, never from words in prose:
 
 - a jobs or args file under `.claude/scratch/` (`.json`): `sidecar_fanout.parse_jobs` and `normalize_job` give the jobs;
   `tool_profiles` gives a job's kind row and its declared `runs`; `_wide_runs.classify` over those and each job's brief

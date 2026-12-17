@@ -89,8 +89,8 @@ def test_condition_quote_restores_git_bash_path_rewrite(tmp_path, monkeypatch):
     monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
     tr.open_record("msys", "owner-session", "MSYS quote")
     transcript = tmp_path / "session.jsonl"
-    row = {"uuid": "a625ae7a-b355-4d82-ace2-fb4da63cccab", "type": "user",
-           "message": {"role": "user", "content": "That is good. /feature_drive --lean and my google account"}}
+    row = {"uuid": "00000000-0000-4000-8000-000000000401", "type": "user",
+           "message": {"role": "user", "content": "Fine, go ahead. /feature_drive --lean and the other plan"}}
     transcript.write_text(json.dumps(row) + "\n", encoding="utf-8")
     mangled = "C:/Program Files/Git/feature_drive --lean"
     monkeypatch.setenv("MSYSTEM", "MINGW64")
@@ -163,6 +163,27 @@ def _plant_owner_transcript(cfg, proj, sid, rows):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8", newline="\n")
     return path
+
+
+def test_item_text_restores_git_bash_path_rewrite_before_matching_the_owner_turn(tmp_path, monkeypatch):
+    """`add requirement "/codify the gate" --provenance owner` from Git Bash arrives as
+    `C:/Program Files/Git/codify the gate`: it is restored like a condition quote, or the row stores the
+    rewritten text as an `agent` row."""
+    tr = load()
+    monkeypatch.setenv("HARNESS_TASK_RECORD_DIR", str(tmp_path / "records"))
+    monkeypatch.delenv("CLAUDE_CODE_SIDECAR", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
+    proj, cfg, sid = tmp_path / "proj", tmp_path / "cfg", "msys-item-0001"
+    proj.mkdir()
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(proj))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", sid)
+    _plant_owner_transcript(cfg, proj, sid, [_owner_row_tmp("u1", "Run /codify the gate first")])
+    monkeypatch.setenv("MSYSTEM", "MINGW64")
+    monkeypatch.setenv("EXEPATH", "C:\\Program Files\\Git\\bin")
+    tr.open_record("msysitem", sid, "MSYS item")
+    row = tr.add_item("msysitem", "requirement", "C:/Program Files/Git/codify the gate", provenance="owner")
+    assert row["provenance"] == "owner" and row["text"] == "/codify the gate", row
 
 
 def test_requirement_provenance(tmp_path, monkeypatch):
@@ -408,7 +429,7 @@ def test_a_stored_long_string_does_not_block_later_writes(tmp_path, monkeypatch)
     assert [d["text"] for d in tr.load("legacy")["decisions"]] == ["short"]
 
 
-TASK_SID = "76ed7baa-8baf-4db4-b89f-6f971ca2d5c0"
+TASK_SID = "00000000-0000-4000-8000-000000000041"
 
 
 def task_for_checks():
@@ -428,7 +449,7 @@ def task_for_checks():
             check("task_for: a session argument picks that session's record",
                   tr.task_for(None, session=TASK_SID[:8]) == "hsr")
             check("task_for: a session with no record resolves no task",
-                  tr.task_for(None, session="00000000-0000") is None)
+                  tr.task_for(None, session="ffffffff-0000") is None)
             check("task_for: an explicit id wins over the active record", tr.task_for("other") == "other")
             check("task_for: False opts out", tr.task_for(False) is None)
             text = tr.acceptance_text("hsr")
@@ -642,11 +663,11 @@ def main():
             except KeyError:
                 check("inline authorship refuses another session", True)
             try:
-                reviewed = review_ledger.Ctx(Path(repo), "HEAD").hash_files(["subject.txt"])
+                reviewed = review_ledger.Ctx(Path(repo)).hash_files(["subject.txt"])
                 fold = tr.add_job("roles", "fold-record", "fold", "workflow", "accepted", role="fold",
                                   subject=["subject.txt"], base_files=reviewed, inputs=["design.txt"])
                 check("checked fold keeps reviewed base and hashed inputs", fold.get("baseFiles") == reviewed
-                      and fold.get("inputFiles", {}).get("design.txt") == review_ledger.Ctx(Path(repo), "HEAD").hash("design.txt"), fold)
+                      and fold.get("inputFiles", {}).get("design.txt") == review_ledger.Ctx(Path(repo)).hash_files(["design.txt"])["design.txt"], fold)
             except TypeError as exc:
                 check("checked fold keeps reviewed base and hashed inputs", False, str(exc))
             d = tr.add_item("roles", "decision", "accepted recommendation", evidence=[str(Path(repo, "design.txt"))])
@@ -660,24 +681,18 @@ def main():
                                     subject=["subject.txt"])
             check("native accepted actor comes from its runtime row", native.get("model") == "gpt-6.1-sol"
                   and native.get("modelObserved") is True and native.get("identityBasis") == "workflowTranscript", native)
-            lineage = review_ledger.subject_lineage(Path(repo), "roles", "plan:subject.txt", ["subject.txt"], "plan-check")
-            check("inline architect joins the accepted blob chain", any(r.get("role") == "architect"
-                  and r.get("group") == "anthropic" for r in lineage["primary"]), lineage)
             runtime = Path(repo, "legacy.record.json")
             runtime.write_text(json.dumps({"transport": "anthropic", "modelVersion": "claude-opus-5-5"}), encoding="utf-8")
             tr.add_job("roles", str(runtime), "legacy", "sidecar", "done")
-            before = review_ledger.subject_lineage(Path(repo), "roles", "plan:subject.txt", ["subject.txt"], "design")
             backfill = tr.add_job("roles", str(runtime), "legacy", "sidecar", "accepted", role="architect", subject=["subject.txt"])
-            after = review_ledger.subject_lineage(Path(repo), "roles", "plan:subject.txt", ["subject.txt"], "design")
-            check("legacy backfill needs explicit role revision and runtime evidence", any("legacy" in r["reason"]
-                  for r in before["unknown"]) and not any(r.get("run") == str(runtime) for r in after["unknown"])
-                  and backfill.get("modelObserved") is True, (before, after))
+            check("legacy backfill takes the explicit role revision and the runtime evidence",
+                  backfill.get("modelObserved") is True and backfill.get("role") == "architect", backfill)
             input_cli = cli("job", "roles", "--run", str(runtime), "--label", "input-cli", "--source", "sidecar",
                             "--state", "accepted", "--role", "drafter", "--subject", "subject.txt",
                             "--input", "design.txt", cwd=repo,
                             env=dict(os.environ, CLAUDE_PROJECT_DIR=repo))
             check("job CLI stores inherited input blobs through the hashing owner", input_cli.returncode == 0
-                  and json.loads(input_cli.stdout).get("inputFiles") == {"design.txt": review_ledger.Ctx(Path(repo), "HEAD").hash("design.txt")},
+                  and json.loads(input_cli.stdout).get("inputFiles") == {"design.txt": review_ledger.Ctx(Path(repo)).hash_files(["design.txt"])["design.txt"]},
                   input_cli.stderr)
             jobs = tr.all_jobs("roles")
             check("adopted architect survives archive with role actor and hashes", any(j.get("role") == "architect"

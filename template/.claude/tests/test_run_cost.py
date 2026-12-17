@@ -163,7 +163,7 @@ class RunCostTests(unittest.TestCase):
                       "cache_read_input_tokens": 0,
                       "cache_creation": {"ephemeral_5m_input_tokens": 30997, "ephemeral_1h_input_tokens": 0},
                       "output_tokens": 6}},
-            "parent_tool_use_id": None, "session_id": "dbf7e4ef-9663-4b58-a73d-a650abebba9c"}
+            "parent_tool_use_id": None, "session_id": "00000000-0000-4000-8000-000000000372"}
         good = self.put("good.record.json", self.sol_record("good"))
         for body in ("", "{", "[]", "null", "{}"):
             for entry in ("live.stream", "live.record.json", "live.out.json"):

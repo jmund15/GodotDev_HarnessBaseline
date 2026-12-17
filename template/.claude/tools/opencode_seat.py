@@ -1,7 +1,7 @@
 """The free OpenCode CLI seat's decisions, computed from facts in process.
 
-The launcher script that ran the CLI is retired, and S7 deletes this file. `tools/sidecar_fanout.py` is its
-one remaining importer. Every choice that is a function of facts lives here, so a proof drives the choice
+The launcher script that ran the CLI is retired and no registry transport names it. `tools/sidecar_fanout.py` is
+this file's one remaining importer. Every choice that is a function of facts lives here, so a proof drives the choice
 directly: the flag and shape refusals, the permission config and its probe verdict, the schema gate, the
 attached-file read caps, the catalog verdict, and the parse of the CLI's event stream, its rescue decision
 and its attestation.
@@ -142,7 +142,7 @@ def seat_policy(shape, resolved, disallowed, profile, profiles):
             "toolProfile": record_seat_drops(profile, allowed, drops_bash)}
 
 
-# The retired launcher's name: `sidecar_fanout.py` still matches a registry transport's `launcher` against it until S7.
+# The retired launcher's name: `sidecar_fanout.py` matches a registry transport's `launcher` against it; no row names it now.
 LAUNCHER = "opencode_run_sidecar.sh"
 
 
