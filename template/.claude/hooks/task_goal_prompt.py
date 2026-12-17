@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """UserPromptSubmit advisory (a `prompt_dispatch.py` CHAIN member): the session's task-record goal at every prompt.
 
-A long run reports where its whole goal stands at each turn end (`CLAUDE.interactive.md` §Reporting to the owner), and
-each turn starts at a prompt: an owner message or a wake (a task notification). The compaction hook re-injects the
-record only after a compaction, so by a later turn's reply the goal sits far back and its phase line has drifted.
+A long run reports where its whole goal stands when the work is done, at a natural break and when the owner asks
+(`CLAUDE.interactive.md` §Reporting to the owner), and each turn starts at a prompt: an owner message or a wake (a task
+notification). The compaction hook re-injects the record only after a compaction, so by a later turn the goal sits far
+back and its phase line has drifted.
 This member prints `task_record.goal_block` for the session's active record (title, every requirement and exclusion,
 whole) as additionalContext: facts only, never a standing. A session with no active record, a payload with no session
 id or an unreadable payload prints nothing; a record that cannot be read prints that it is not shown and the command

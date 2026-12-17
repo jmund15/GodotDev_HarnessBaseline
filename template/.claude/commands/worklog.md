@@ -4,7 +4,7 @@ description: Run a worklog operation: add, complete, promote, unblock, triage, s
 
 The single executor for all worklog operations. Source of truth: `DevProjects/{{PROJECT_NAME}}/Claude/TODO/Worklog.md` (Obsidian); its title mirror, read only when an operation needs it, is `.claude/worklog-titles.md`. This file owns the tier model, the form dispatch and the rules every operation obeys; each operation's recipe lives in a reference file read at that step.
 
-**Two open tiers, both mirrored, both reachable.** `## Active` is the ready pool; keep it scannable by readiness, not by a fixed item count. `## Ledger` holds unscheduled specified debt and every `When: after` item, in identical block shape. Drive surveys ready items in Active and Ledger and reports waiting Ledger items separately; named-item lookup can resolve a ready Ledger item without changing its tier. COMPLETE and TRIAGE scan Active and Ledger; PROMOTE searches Future Scope; UNBLOCK searches Ledger (`.claude/commands/reference/worklog_promote_unblock.md`). TRIAGE moves a Ledger item to Active only when its `When: after` condition has cleared; an explicit `promote` remains separate. An add never silently demotes a ready item. Classification + scope rules, domain list, trigger catalog, completion signals, which-operation litmus: `worklog_reference` skill.
+**Two open tiers, both mirrored, both reachable.** `## Active` is the ready pool; keep it scannable by readiness, not by a fixed item count. `## Ledger` holds unscheduled specified debt and every `When: after` item, in identical block shape. Drive surveys ready items in Active and Ledger and reports waiting Ledger items separately; named-item lookup can resolve a ready Ledger item without changing its tier. COMPLETE and TRIAGE scan Active and Ledger; PROMOTE searches Future Scope; UNBLOCK searches Ledger (`.claude/commands/reference/worklog_promote_unblock.md`). TRIAGE moves a Ledger item to Active only when its `When: after` condition has cleared; an explicit `promote` remains separate. An add never silently demotes a ready item. Classification + scope rules, domain list, deferral decision and routing, completion signals, which-operation litmus: `worklog_reference` skill.
 
 ## Forms
 
@@ -15,9 +15,9 @@ Argument: `$ARGUMENTS`
 | (no args) or `show` | Print Active (the ready pool) grouped by domain, from the mirror unless full content is needed. Footer-count `## Ledger`; **exclude `## Future Scope`**. |
 | `show ledger` | Print `## Ledger` grouped by domain, same format. Opt-in — `show` prints its count, never its contents. |
 | `show all` | `show` plus the full `## Ledger` listing plus the `## Future Scope` callout contents, each grouped by domain. |
-| `add <free text>` | ADD, bypassing auto-detect's confirm. `When: future` or a strong-trigger phrase (`worklog_reference` *Trigger Catalog*) routes to Future Scope as an `FSLINE`. |
+| `add <free text>` | ADD. `When: future` or distant-horizon intent (`worklog_reference` §Future-scope triggers) routes to Future Scope as an `FSLINE`. |
 | `complete <id-or-search>` | COMPLETE the matched item — its `BLOCK` leaves `Worklog.md`, an `XLINE` lands in `Worklog-Archive.md`. Multiple matches → ask. |
-| `sweep` | Three confirmation-driven passes: add-sweep, completion-sweep, promotion-sweep. |
+| `sweep` | Two confirmation-driven passes: completion-sweep, promotion-sweep. |
 | `triage` | Bulk cleanup walk: evaluate per-item readiness and dispositions, walk confirmation-driven, execute inline, rebalance Active and Ledger. Use when the ready list is no longer scannable, items look stale, or selection is blocked by backlog noise. |
 | `unblock <condition>` | Strip `When: after <condition>` from all fuzzy-matching items; show matches before writing. |
 | `promote <title>` | Move a `When: future` item from Future Scope back to Active, reconstructing a full `BLOCK`. |

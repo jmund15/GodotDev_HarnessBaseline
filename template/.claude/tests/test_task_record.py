@@ -751,6 +751,25 @@ def main():
     except KeyError as exc:
         check("--supersedes of an unknown live decision is refused", "D999" in str(exc), str(exc))
     check("the refused supersede wrote nothing", "replaces nothing" not in [d["text"] for d in tr.load("s1-drive")["decisions"]])
+
+    # A requirement supersedes one row in place: the id keeps its slot and the old row is kept.
+    text_of = lambda r: r["text"] if isinstance(r, dict) else r
+    tr.add_item("s1-drive", "requirement", "a reading that turned a passing remark into a limit")
+    slot = "R%d" % len(tr.load("s1-drive")["requirements"])
+    tr.add_item("s1-drive", "requirement", "the owner's aim, read with its reason", supersedes=[slot])
+    reqs = tr.load("s1-drive")["requirements"]
+    kept = [r for r in tr.load("s1-drive").get("superseded_items") or [] if r.get("id") == slot]
+    check("a superseding requirement replaces its row in place and keeps the old row",
+          len(reqs) == int(slot[1:]) and text_of(reqs[-1]) == "the owner's aim, read with its reason"
+          and kept and text_of(kept[-1]["item"]) == "a reading that turned a passing remark into a limit", (reqs, kept))
+    for bad, label in ((["R999"], "a row that does not exist"), (["D1"], "a decision id"), ([slot, slot], "two rows")):
+        try:
+            tr.add_item("s1-drive", "requirement", "replaces nothing", supersedes=bad)
+            check("a requirement supersede of %s is refused" % label, False, "no refusal")
+        except (KeyError, tr.EvidenceRefused):
+            check("a requirement supersede of %s is refused" % label, True)
+    check("a refused requirement supersede wrote nothing",
+          "replaces nothing" not in [text_of(r) for r in tr.load("s1-drive")["requirements"]])
     earlier = tr.add_item("s1-drive", "decision", "ruling recorded before its correction")
     later = tr.add_item("s1-drive", "decision", "the correction, recorded first")
     tr.supersede("s1-drive", earlier["id"], by=later["id"])

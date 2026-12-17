@@ -37,7 +37,7 @@ import re
 import sys
 import shlex
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 # `tools/` behind `hooks/`, as v1's parser left it: the v1 hooks that load this module import `tools/sidecar_argv.py`
 # (the sidecar launcher readers) by name.
@@ -45,10 +45,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     from _shell_lex import (literal_launcher_body, executable_index, lex, options,
-                            executable_text, executable_spans, command_words, executable_word, SHELLS, bodies,
-                            PowerShellText)
+                            executable_text, executable_spans, command_words, executable_word, SHELLS,
+                            launched_bodies, PowerShellText, POWERSHELLS)
 except Exception as _exc:  # each guard that needs the parser imports it itself and denies on its failure
-    literal_launcher_body = executable_index = lex = options = bodies = None
+    literal_launcher_body = executable_index = lex = options = launched_bodies = None
     PowerShellText = ()
     executable_spans = command_words = executable_word = None
     SHELLS = frozenset()
@@ -64,7 +64,7 @@ from _git_options import GIT_OPTIONS, NO_OPTIONS, leading  # noqa: E402
 from _git_run import git_environ, soft_text  # noqa: E402,F401  git_environ: v1 importers until cutover
 from _shell_walk import (_EXPORTS, _UNPROVABLE, _export_pair, _git_env_at, _head,  # noqa: E402
                          arguments, body_meaning, command_environment, expand_literal, git_environment_name,
-                         literal_values, literal_word, resolve_cd, resolve_path)
+                         literal_values, literal_word, moves_configuration, resolve_cd, resolve_path)
 
 __all__ = [
     "CommitInvocation", "LauncherWord", "COMMIT_LIKE",
@@ -188,20 +188,27 @@ def _git_invocation_parts(segment, state=None):
     for option in given:
         if option.name == "-C" and option.takes:
             chdirs.append(view[at + 2 + option.at] if view is not None else words[at + 2 + option.at])
-        if option.name == "-c" and option.takes:
-            # `-c key=value` reaches the judging reads as git's own env form, so `git config --get` sees it.
-            entry = "'%s'" % option.value.replace("'", "'\\''")
-            if option.value == _UNPROVABLE:
-                flag_env["GIT_CONFIG_PARAMETERS"] = _UNPROVABLE  # a setting the shell does not hold
-            elif flag_env.get("GIT_CONFIG_PARAMETERS") != _UNPROVABLE:
-                flag_env["GIT_CONFIG_PARAMETERS"] = (flag_env.get("GIT_CONFIG_PARAMETERS", "") + " " + entry).strip()
-        if option.name == "--config-env":
-            # The value comes from an environment variable when git runs: a configuration the guard does not hold.
-            flag_env["GIT_CONFIG_PARAMETERS"] = _UNPROVABLE
         for flag, var in _REPO_FLAGS:
             if option.name == flag and option.value is not None:
                 flag_env[var] = option.value
+    flag_env.update(config_env(given))
     return args[j:], tuple(chdirs) or None, {**prefix_env, **flag_env}, flag_env
+
+
+def config_env(given):
+    """{GIT_CONFIG_PARAMETERS: ...} for the `-c` and `--config-env` options of `given` (`_git_options.leading`'s
+    options), or {} when there are none. A `-c key=value` reaches the judging reads as git's own env form, so
+    `git config --get` sees it; a value the shell does not hold, and `--config-env` (its value comes from an
+    environment variable when git runs), make the configuration one the guard does not hold (`_UNPROVABLE`)."""
+    entries = ""
+    for option in given:
+        if option.name == "--config-env":
+            return {"GIT_CONFIG_PARAMETERS": _UNPROVABLE}
+        if option.name == "-c" and option.takes:
+            if option.value == _UNPROVABLE:
+                return {"GIT_CONFIG_PARAMETERS": _UNPROVABLE}
+            entries = (entries + " '%s'" % option.value.replace("'", "'\\''")).strip()
+    return {"GIT_CONFIG_PARAMETERS": entries} if entries else {}
 
 
 def invocation_env(state, words, at, flag_env):
@@ -392,6 +399,71 @@ def _git_call(segment, state):
                             read_rest=read_rest, raw_rest=raw_rest)
 
 
+_ALIAS_DEPTH = 5  # aliases of aliases git follows before this reads the call as unread
+
+
+def _aliases(cwd, env):
+    """{name: value} of the `alias.*` entries git reads in `cwd` with `env`, or None when its configuration is not one
+    the guard holds (a `-c`, `GIT_CONFIG_*` or HOME value the shell does not hold)."""
+    if any(value == _UNPROVABLE for key, value in (env or {}).items() if moves_configuration(key)):
+        return None
+
+    def read():
+        found = {}
+        for line in (run_git(['config', '--get-regexp', r'^alias\.'], cwd, env) or '').splitlines():
+            name, _, value = line.partition(' ')
+            found[name[len('alias.'):]] = value
+        return found
+    return cached(('git-aliases', os.path.normcase(os.path.realpath(cwd or '.')), tuple(sorted((env or {}).items()))),
+                  read)
+
+
+def _alias_words(value):
+    """The words of an alias that is one plain git command (its subcommand first), or None: a `!` shell command, a
+    leading global option, a second command or a substitution is more than the guard reads."""
+    parsed = lex(value)
+    if len(parsed) != 1 or parsed[0].substitutions:
+        return None
+    words = [word.value for word in parsed[0].words]
+    return words if words and not words[0].startswith('!') and not leading(words)[0] else None
+
+
+def alias_expansion(sub, cwd, env=None):
+    """`(subcommand, words)` git runs for `git <sub> <rest>`: the subcommand it expands to and the words that go before
+    `rest`. git runs an alias as its expansion, and a name a builtin owns is never an alias, so `ci` reads as the
+    `commit` it spells. An alias with a leading option, a `!` shell command, a chain past `_ALIAS_DEPTH`, a configuration
+    the guard does not hold, and a name that is no builtin where the repository is unknown (`cwd` None) read as an
+    unread subcommand (`_UNPROVABLE`), as `git $SUB` does. The one reading every git reader decides on."""
+    extra = []
+    for depth in range(_ALIAS_DEPTH + 1):
+        if sub == _UNPROVABLE:
+            break
+        aliases = _aliases(cwd, env) if cwd is not None else None
+        name = sub.lower()  # a configuration variable name is case-insensitive
+        if aliases is not None and name not in aliases:
+            return sub, extra
+        builtins = cached(('git-builtins',),
+                          lambda: frozenset((run_git(['--list-cmds=builtins'], cwd) or '').split()))
+        if sub in builtins:
+            return sub, extra
+        words = _alias_words(aliases[name]) if aliases is not None else None
+        if words is None or depth >= _ALIAS_DEPTH:
+            return _UNPROVABLE, extra
+        sub, extra = words[0], words[1:] + extra
+    return sub, extra
+
+
+def _resolve_alias(call):
+    """`call` as git runs it (`alias_expansion`)."""
+    sub, extra = alias_expansion(call.sub, call.cwd, call.git_env)
+    if sub == call.sub and not extra:
+        return call
+    return replace(
+        call, sub=sub, rest=extra + call.rest,
+        read_rest=None if call.read_rest is None else extra + call.read_rest,
+        raw_rest=None if call.raw_rest is None else extra + call.raw_rest)
+
+
 def _git_invocations(command, cwd, inherited, source_offsets=None, body_path=(), meaning=None, inherit=True,
                      spelled=None):
     """`meaning`: the top call's `Meaning`, which every body it runs reads (a name the parent redefines runs other
@@ -440,13 +512,11 @@ def _git_invocations(command, cwd, inherited, source_offsets=None, body_path=(),
                                           body_meaning(values.meaning, body.body), inherit=body.scoped,
                                           spelled=written))
             continue
-        # Every body the segment runs besides those above (`bodies`): a trap's action, `watch`, `cmd /c`,
-        # `pwsh -Command` and a heredoc a PowerShell reads, wherever the launcher word stands. The shell holds a
+        # Every body the segment runs besides those above: a heredoc a PowerShell reads, and the program a launcher
+        # word takes (a trap's action, `watch`, `cmd /c`, `pwsh -Command`) wherever it stands. The shell holds a
         # trap's state at exit and a wrapper owns the rest, so each call inside is opaque.
-        for _kind, body in (bodies(seg) if bodies is not None else ()):
-            if body in covered:
-                continue
-            covered.append(body)
+        for body in ([hd.body for hd in seg.heredocs if hd.reader in POWERSHELLS]
+                     + [text for _kind, text in (launched_bodies(seg) if launched_bodies is not None else ())]):
             found.extend(CommitInvocation(call.sub, call.rest, None, {}, {}, {}, opaque="wrapper",
                                           spelled=call.spelled)
                          for call in _git_invocations(body, None, {}, meaning=body_meaning(values.meaning, body),
@@ -456,14 +526,14 @@ def _git_invocations(command, cwd, inherited, source_offsets=None, body_path=(),
             continue
         call.spelled = written
         if call.cwd is None and call.opaque == "wrapper":
-            found.append(call)
+            found.append(_resolve_alias(call))
             continue
         if source_offsets is not None:
             end = _subcommand_end(seg, [call.sub, *call.rest])  # an absolute offset into the command
             if end is not None:
                 call.subcommand_end = source_offsets[end]
                 call.body_path = body_path
-        found.append(call)
+        found.append(_resolve_alias(call))
     return found
 
 
@@ -819,7 +889,7 @@ def fold_tracked_adds(command, cwd, *, _exported=None, _inherited=None):
         seed[_EXPORTS] = _export_pair(exported)
     original = command
     body_replacements = []
-    values = literal_values(command, cwd)
+    values = literal_values(command, cwd, known=seed)
     for start, end, segment in executable_spans(command):
         parsed_words = command_words(segment)
         if parsed_words is None:
@@ -827,7 +897,7 @@ def fold_tracked_adds(command, cwd, *, _exported=None, _inherited=None):
         words = parsed_words[0]
         before_env = dict(exported)
         before_env.update(_git_env_at(values.at(start)))
-        known = dict(inherited, **values.at(start))
+        known = values.at(start)
         target = known.get('PWD')
         launched = _launcher_context(segment, target, before_env, known)
         if launched is None:
@@ -844,7 +914,8 @@ def fold_tracked_adds(command, cwd, *, _exported=None, _inherited=None):
                                       shlex.quote(folded)))
     for start, end, replacement in reversed(body_replacements):
         command = command[:start] + replacement + command[end:]
-    values = literal_values(command, cwd, known=seed)  # the rewritten command, read at its offsets
+    if body_replacements:
+        values = literal_values(command, cwd, known=seed)  # the rewritten command, read at its offsets
     spans = list(executable_spans(command))
     replacements = []
     for first, second in zip(spans, spans[1:]):

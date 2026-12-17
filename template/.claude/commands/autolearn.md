@@ -44,7 +44,7 @@ The analyst returns two outputs:
 1. **Audit table:** one row per prompt, friction and `fix` ID with a disposition. A row that cites an existing rule as cover also states why that rule failed to prevent the cost.
 2. **Causal pass:** an uncapped read across rows for shared causes and for early corrections that did not hold across compaction segments. Zero lessons is valid; no minimum applies.
 
-Each proposal names its executor: `/codify` for a guidance or memory edit, a fix job for a code or hook edit, `/worklog` for a deferral. Non-proposal dispositions stay in the audit table even when they leave the packet.
+Each proposal names its executor: `/codify` for a guidance or memory edit, a fix job for a code or hook edit, `/worklog` only for a deferral a `worklog_reference` §Do-now gate reason holds. Non-proposal dispositions stay in the audit table even when they leave the packet.
 
 The pass is done when the parent has reconciled the table's distinct IDs and counts against the digest `pages` totals and the `git log` output, read the source rows behind every `accepted` or disputed claim, and ruled on each proposal the analyst returned.
 
@@ -74,7 +74,7 @@ Scan the session for:
 
 **Friction** (mandatory disposition — the class that is otherwise glossed over and never fixed)
 - Every digest friction row: a denied tool call, an error that needed a workaround, a blocking wait, a user interrupt, a user complaint about process ("this used to not happen", "why do you keep…")
-- Each row → `fixed` / `harness` (name the file and the edit shape: allow rule, hook fix, skill line, launcher flag) / `worklog` / `accepted: <class>: <why>` (`guard-working` | `outside` | `owner-held` | `one-off`). Friction that recurred in this digest, or that an earlier ledger row records (§Packet outcomes), routes to `harness` unless `/codify` §Step 0 rules no change; then it is `accepted` with the target's quoted text
+- Each row → `fixed` / `harness` (name the file and the edit shape: allow rule, hook fix, skill line, launcher flag) / `accepted: <class>: <why>` (`guard-working` | `outside` | `owner-held` | `one-off`). Friction that recurred in this digest, or that an earlier ledger row records (§Packet outcomes), routes to `harness` unless `/codify` §Step 0 rules no change; then it is `accepted` with the target's quoted text
 - Unlike corrections, friction needs no user words to count: the tool error is the signal
 
 **Fixed defects** — each commit this session made whose subject starts `fix` (the `commits` of `python3 .claude/tools/close_predicates.py --scope --json <file>`, which `/session_end` Phase 1 already wrote, read with `git show -s --format='%h %s' <sha>...`; one session URL spans the sessions a `/clear` chains, so a grep of it over-reads) is a signal with no correction or friction row needed: `/codify` §Step 0 names the choice upstream of the defect, and the commit is its `Signal:` evidence.

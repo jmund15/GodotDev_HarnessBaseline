@@ -29,7 +29,7 @@ On bare `show`, if a Future Scope item looks relevant to current session work (r
 
 Opt-in read of `User-Tasks.md`.
 
-1. **`READ(User-Tasks.md)`.** File absent → print `User-Tasks.md does not exist yet — no items have been routed to it. Use /worklog user-add or accept an auto-detect proposal to start populating it.` and stop.
+1. **`READ(User-Tasks.md)`.** File absent → print `User-Tasks.md does not exist yet — no items have been routed to it. Use /worklog user-add to start populating it.` and stop.
 2. **Print grouped by domain.** Per `## <Domain>` section, print the heading and its entries verbatim, preserving date order (newest at top). Do not reformat, sort across domains, or strip dates.
 
 ## Operation: HISTORY

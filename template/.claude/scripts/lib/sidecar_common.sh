@@ -2617,6 +2617,11 @@ sc_write_record() {
   sc_native n_lib "$SC_ROOT/scripts/lib"; sc_native n_raw "$raw_tmp"; sc_native n_rec "$SC_RECORD"
   sc_native n_schema "$SC_SCHEMA_FILE"; sc_native n_progress "${SC_PROGRESS:-}"
   sc_native n_brief "$brief_tmp"; sc_native n_append "${SC_APPEND_FILE:-}"
+  # The publisher imports live harness modules, which a peer's edit can leave half-saved for a minute or two. The run
+  # is paid for and its output is on disk, so an import failure (exit 75, below) runs the publish again until the
+  # module reads whole, up to 150 tries 2 s apart; the record is written last, so a rerun repeats nothing.
+  local publish_try=0
+  while :; do
   LIBDIR_V="$n_lib" RAW_V="$n_raw" EFFORT_V="$SC_EFFORT" MODEL_V="$SC_MODEL" RC_V="$rc" \
     PARENT_SESSION_V="$SC_PARENT_SESSION_ID" LAUNCH_ID_V="$SC_LAUNCH_ID" \
     HB_V="$hb" HS_V="$hs" DSHA_V="$dsha" REC_V="$n_rec" \
@@ -2629,8 +2634,21 @@ sc_write_record() {
     PERM_V="${SC_PERM_MODE:-}" MAXOUT_V="${SC_MAX_OUTPUT:-}" STALL_V="${SC_STALL_SEC:-}" WORKPRI_V="${SC_WORK_PRIORITY:-}" \
     PINBASIS_V="${SC_PIN_BASIS:-}" \
     RESUMED_V="${SC_RESUMED_FROM:-}" PROF_V="${SC_TOOL_PROFILE:-}" PROMPT_V="${SC_PROMPT_FILE:-}"     BRIEFTXT_V="$n_brief" APPENDTXT_V="$n_append" \
-    python3 - <<'PYEOF' || publish_rc=$?
+    python3 - <<'PYEOF' && { publish_rc=0; break; }
 import json, os, sys, tempfile, time
+
+
+def _retryable_import_failure(kind, exc, tb):
+    import traceback
+    traceback.print_exception(kind, exc, tb)
+    sys.stderr.flush()
+    while exc is not None:
+        if isinstance(exc, (SyntaxError, ImportError)):
+            os._exit(75)
+        exc = exc.__cause__ or exc.__context__
+
+
+sys.excepthook = _retryable_import_failure
 raw = open(os.environ["RAW_V"], encoding="utf-8", errors="replace").read()
 parser = os.environ.get("PARSER_V") or "claude"
 sys.path.insert(0, os.path.join(os.path.dirname(os.environ["REGCLI_V"])))
@@ -3035,6 +3053,10 @@ if ledger:
     except Exception:
         pass  # spend ledger is advisory; never fail the run over it
 PYEOF
+    publish_rc=$?
+    [ "$publish_rc" -eq 75 ] && [ "$publish_try" -lt 150 ] || break
+    publish_try=$((publish_try + 1)); sleep 2
+  done
   rm -f "$raw_tmp" ${brief_tmp:+"$brief_tmp"}
   [ "$publish_rc" -eq 0 ] && SC_RECORD_PUBLISHED=1
   sc_cleanup_published_inventory "$publish_rc"

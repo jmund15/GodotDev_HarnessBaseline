@@ -713,10 +713,10 @@ def main():
               json.loads((receipts / "sync_subsystems.json").read_text()).get("status") == "completed")
         rc, out = plan("--no", "worklog-completion", "--quote", said, now=now)
         planned = json.loads((receipts / "plan.json").read_text()) if (receipts / "plan.json").exists() else {}
-        check("the worklog completion switch skips only that half; the add-sweep still runs",
+        check("the worklog completion switch skips only that half; the re-gate still runs",
               rc == 0 and "worklog" not in {p.stem for p in receipts.glob("*.json")} - {"plan"}
               and (planned.get("worklog") or {}).get("halves", {}).get("completion") == "owner-skip"
-              and (planned.get("worklog") or {}).get("halves", {}).get("add") == "run", detail=repr(planned.get("worklog")))
+              and (planned.get("worklog") or {}).get("halves", {}).get("regate") == "run", detail=repr(planned.get("worklog")))
         check("the audit switch is an owner switch, not an always-run phase",
               "audit" in checker.OWNER_SWITCHES and "audit" not in checker.ALWAYS_RUN)
         rc_a, out_a = plan("--no", "audit", "--quote", said, now=now)
@@ -759,7 +759,7 @@ def main():
         planned = json.loads((receipts / "plan.json").read_text())
         written = json.loads((receipts / "predicates.json").read_text())
         check("without a switch both worklog halves run, with no predicate behind either",
-              rc_h == 0 and planned["worklog"]["halves"] == {"add": "run", "completion": "run"}
+              rc_h == 0 and planned["worklog"]["halves"] == {"regate": "run", "completion": "run"}
               and "predicate" not in planned["worklog"], detail=repr(planned.get("worklog")))
         check("the plan's predicate file holds the gated stems alone",
               set(written) == set(checker.GATED), detail=repr(sorted(written)))

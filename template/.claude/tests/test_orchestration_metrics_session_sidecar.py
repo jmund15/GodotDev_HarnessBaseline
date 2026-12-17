@@ -396,6 +396,13 @@ def _run(root):
     cases.append(("a cd inside a command substitution stays out of the launch's directory",
                   os.path.normcase(os.path.abspath(str(substitution_cwd)))
                   == os.path.normcase(os.path.abspath("/start/night"))))
+    import sidecar_argv
+    quoted = om._launcher_calls('python3 x/sidecar_f""anout.py j.json')
+    cases.append(("the rating scan skips the walk for a command that spells no launcher name",
+                  not sidecar_argv.may_run_launcher("cd night && git status | head -3")))
+    cases.append(("a launcher name split by an empty quote pair still passes the scan's prefilter and is a launch",
+                  sidecar_argv.may_run_launcher('python3 x/sidecar_f""anout.py j.json')
+                  and quoted == [("fanout", ["j.json"])]))
     cases.append(("direct launcher record is included", "direct" in labels))
     cases.append(("a -R path built from a leading cd and a shell variable resolves", "varpath" in labels))
     cases.append(("a glued -R<path> is read the way getopts reads it", "glued" in labels))
