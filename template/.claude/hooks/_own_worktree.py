@@ -324,6 +324,41 @@ def _background_add_ran(visible: bool, output: str, summary: str) -> bool:
     return code is not None and code[1] == '0'
 
 
+def _call_claims(command: str, cwd: str, lane_root: Path) -> dict:
+    """What one transcript call proves about each worktree it adds, as {normcased path: (by_exit, visible_ok,
+    visible_failed)}: `by_exit` when a zero exit proves the add succeeded, `visible_ok` when its clean output does,
+    `visible_failed` when a failed result's clean text proves it did not fail. A path the call does not add has no
+    entry. The reading names no target, so every target and every read of one decision shares it
+    (`_git_commit.cached`: one reading per command, directory and lane root in a memo block).
+
+    The loop adapter alone rewrites text, which it needs to unroll a literal loop; every ordinary add is read at its
+    parsed points through the word and Git seams (F7). Each reading proves the add on its own, so either one owns it:
+    the exit code (every later list joins by `&&`) or the add's own visible output. When the add is the call's last
+    command, its exit status is the call's, and that status decides."""
+    def compute():
+        unrolled = _unrolled_loops(_literalized(command, cwd))
+        adds = _worktree_adds(command, cwd, lane_root)
+        shown = _worktree_adds(unrolled, cwd, lane_root) if unrolled is not None else adds
+        last = lex(command)[-1:]
+        last_is_add = bool(last and (git_invocation(command[last[0].start:last[0].end])
+                                     or [[]])[0][:2] == ['worktree', 'add'])
+        claims = {}
+        for named in {os.path.normcase(str(path)) for add in shown for path in add.targets}:
+            def names(add, named=named):
+                return any(os.path.normcase(str(path)) == named for path in add.targets)
+            by_exit = unrolled is None and any(add.at_end and names(add) for add in adds)
+            ours = [add for add in shown if names(add)]
+            visible_ok = any(add.visible and add.every_success for add in ours)
+            visible_failed = any(add.visible and add.every_failure for add in ours)
+            if by_exit and last_is_add:
+                visible_ok = visible_failed = False
+            if by_exit or visible_ok or visible_failed:
+                claims[named] = (by_exit, visible_ok, visible_failed)
+        return claims
+    return _git_commit.cached(("own-call", command, cwd, os.path.normcase(str(lane_root)),
+                               tuple(project_data('worktree_create_tools') or ())), compute)
+
+
 def session_created_worktree(path: str, transcript_path: str | None) -> bool:
     """Prove ownership of this live linked worktree, not just its name (`orchestration` reference `worktrees.md`).
 
@@ -338,6 +373,10 @@ def session_created_worktree(path: str, transcript_path: str | None) -> bool:
     A backgrounded add's result is the background notice; its call ends at the completed `<task-notification>`
     for that task id, and success reads the output file (visible add) or the notice's exit code (other add).
     Missing timestamps, results or provable control flow fail closed.
+
+    Cost: only a call that began no later than the worktree's birth and ended no earlier is read (every proof needs
+    `start <= born <= end`), and its reading (`_call_claims`) is shared by every target and read of one decision.
+    The shell walk is no longer paid for each of a long transcript's thousands of calls.
     """
     if not path or not transcript_path or _UNSAFE_PATH_CHARS.search(path):
         return False
@@ -356,37 +395,29 @@ def session_created_worktree(path: str, transcript_path: str | None) -> bool:
     except (OSError, ValueError):
         return False
     lane_root = Path(common.strip()).resolve().parent / '.claude' / 'worktrees'
+    key = os.path.normcase(str(target))
     for events in session_events(transcript_path):
-        pending = {}
+        # id -> the call, kept only when it began no later than the worktree's birth: a call that began after it can
+        # prove nothing (every proof below needs `start <= born`), so it is never read.
+        calls = {}
         # task id -> (start, by_exit, every_success, every_failure, output file) of an add awaiting its notification
         backgrounded = {}
         for event in events:
             if isinstance(event, Call):
-                command, cwd, stamp = event.command, event.cwd, event.stamp
-                if stamp is not None and cwd:
-                    # The loop adapter alone rewrites text, which it needs to unroll a literal loop; every ordinary
-                    # add is read at its parsed points through the word and Git seams (F7).
-                    unrolled = _unrolled_loops(_literalized(command, cwd))
-                    # Each reading proves the add on its own, so either one owns it: the exit code (every later list
-                    # joins by `&&`) or the add's own visible output. When the add is the call's last command, its
-                    # exit status is the call's, and that status decides.
-                    adds = _worktree_adds(command, cwd, lane_root)
-                    by_exit = unrolled is None and any(add.at_end and _same_path(p, target)
-                                                       for add in adds for p in add.targets)
-                    shown = _worktree_adds(unrolled, cwd, lane_root) if unrolled is not None else adds
-                    ours = [add for add in shown if any(_same_path(p, target) for p in add.targets)]
-                    visible_ok = any(add.visible and add.every_success for add in ours)
-                    visible_failed = any(add.visible and add.every_failure for add in ours)
-                    last = lex(command)[-1:]
-                    if by_exit and last and (git_invocation(command[last[0].start:last[0].end])
-                                             or [[]])[0][:2] == ['worktree', 'add']:
-                        visible_ok = visible_failed = False
-                    if by_exit or visible_ok or visible_failed:
-                        pending[event.id] = (stamp, by_exit, visible_ok, visible_failed)
+                if event.stamp is not None and event.cwd and event.stamp <= born:
+                    calls[event.id] = event
             elif isinstance(event, Result):
-                start, by_exit, visible_ok, visible_failed = pending.pop(event.id, (None, False, False, False))
-                notice = _BACKGROUND_NOTICE.search(event.text)
-                if notice and start is not None and not event.is_error:
+                call = calls.pop(event.id, None)
+                notice = _BACKGROUND_NOTICE.search(event.text) if call is not None else None
+                # A foreground call ends at its result, so one that ended before the worktree existed proves nothing
+                # either (`born <= event.stamp` below); a backgrounded one ends at its notification, read later.
+                if call is None or (not notice and (event.stamp is None or event.stamp < born)):
+                    continue
+                claim = _call_claims(call.command, call.cwd, lane_root).get(key)
+                if not claim:
+                    continue
+                start, (by_exit, visible_ok, visible_failed) = call.stamp, claim
+                if notice and not event.is_error:
                     # The notice is the result, not git's output: the call ends at its notification. A backgrounded
                     # add proves its own success from the output file only when its path and the file's are clean.
                     backgrounded[notice[1]] = (start, by_exit, visible_ok, visible_failed, notice[2])

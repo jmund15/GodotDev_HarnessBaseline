@@ -24,8 +24,25 @@ LIVE = os.path.join(HERE, "..", "reference", "model_ladder_evidence.md")
 
 HEAD = "## Role guidance\n\n| model | strengths | effort | ± |\n|---|---|---|---|\n"
 
+# A planted Terms table: the check reads shapes from the ladder file under test, never from a copy of its own.
+# `copy pass` is a term no word list of the old check knew; it names a shape only because this table says so.
+TERMS_ROWS = [
+    ("default", "—"), ("chained research", "—"), ("review", "supplementary/review"),
+    ("added review seat", "supplementary/review"), ("converged execution", "executor/execution"),
+    ("tight-spec execution", "executor/execution"), ("debugging", "executor/debugging"),
+    ("survey", "fanout/survey"), ("mechanical fan-out", "fanout/mechanical"),
+    ("copy pass", "fanout/mechanical"), ("extract", "fanout/mechanical, scout/locate"),
+    ("planning", "architect/planning"), ("architecting", "architect/architecting"),
+]
 
-def table(pm_cell, effort_cell="`low` converged"):
+
+def terms_block(rows=None):
+    lines = ["## Role definitions", "", "Terms the cells use:", "", "| term | covers | meaning |", "|---|---|---|"]
+    lines += ["| %s | %s | planted |" % row for row in (TERMS_ROWS if rows is None else rows)]
+    return "\n".join(lines) + "\n\n"
+
+
+def table(pm_cell, effort_cell="`low` converged execution", terms=None):
     """A minimal Role guidance table carrying `pm_cell` and `effort_cell`.
 
     Both columns are checked, so the fixture must have both: a table missing `effort` is now
@@ -35,6 +52,7 @@ def table(pm_cell, effort_cell="`low` converged"):
     os.close(fd)
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("# Model Ladder\n\n## Pick by work shape\n\n| a | b |\n|---|---|\n| x | y |\n\n")
+        fh.write(terms_block(terms))
         fh.write(HEAD + "| somemodel | a role | %s | %s |\n\n## Next section\n"
                  % (effort_cell, pm_cell))
     return path
@@ -73,10 +91,10 @@ def named_code(pm_cell, rows=("opus", "somemodel")):
     fd, path = tempfile.mkstemp(suffix=".md")
     os.close(fd)
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(HEAD)
+        fh.write(terms_block() + HEAD)
         for name in rows[:-1]:
-            fh.write("| %s | a role | `low` | + fine |\n" % name)
-        fh.write("| %s | a role | `low` | %s |\n\n## Next section\n" % (rows[-1], pm_cell))
+            fh.write("| %s | a role | `low` default | + fine |\n" % name)
+        fh.write("| %s | a role | `low` default | %s |\n\n## Next section\n" % (rows[-1], pm_cell))
     return lpc.main([path], data=REGISTRY)
 
 
@@ -85,13 +103,38 @@ COVER_REG = {"models": [{"id": "x-cmodel", "family": "cmodel", "alias": "cmodel"
                          "supplementary": ["architect"]}]}
 
 
-def coverage_code(effort_cell):
-    """Exit code for a one-row table whose row claims fanout and executor, plus a review seat."""
+def coverage_path(effort_cell):
     fd, path = tempfile.mkstemp(suffix=".md")
     os.close(fd)
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(HEAD + "| cmodel | a role | %s | + fine |\n\n## Next section\n" % effort_cell)
-    return lpc.main([path], data=COVER_REG)
+        fh.write(terms_block() + HEAD + "| cmodel | a role | %s | + fine |\n\n## Next section\n" % effort_cell)
+    return path
+
+
+def coverage_code(effort_cell, claims=None):
+    """Exit code for a one-row table whose row claims fanout and executor, plus a review seat."""
+    data = COVER_REG if claims is None else {"models": [dict(COVER_REG["models"][0], roles=list(claims))]}
+    return lpc.main([coverage_path(effort_cell)], data=data)
+
+
+def ladder_without_terms():
+    fd, path = tempfile.mkstemp(suffix=".md")
+    os.close(fd)
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(HEAD + "| somemodel | a role | `low` default | + fine |\n\n## Next section\n")
+    return path
+
+
+def registry_terms_defined():
+    """Each word list model_registry computes an effort from names whole words of a live Terms term."""
+    sys.path.insert(0, os.path.join(HERE, "..", "tools"))
+    import model_registry
+    table, _ = lpc.terms(LIVE)
+    defined = [" ".join(lpc._norm(t).split()) for t in table]
+    wanted = set(model_registry._FANOUT_TERMS)
+    for group in list(model_registry._EFFORT_TERMS.values()) + list(model_registry._READING_TERMS.values()):
+        wanted.update(group)
+    return all(any(" %s " % lpc._norm(w) in " %s " % d for d in defined) for w in wanted)
 
 
 # A planted row whose registry avoids two efforts, and claims no tier, so only the avoid check can fire.
@@ -106,7 +149,7 @@ def avoid_code(effort_cell):
     fd, path = tempfile.mkstemp(suffix=".md")
     os.close(fd)
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(HEAD + "| amodel | a role | %s | + fine |\n\n## Next section\n" % effort_cell)
+        fh.write(terms_block() + HEAD + "| amodel | a role | %s | + fine |\n\n## Next section\n" % effort_cell)
     return lpc.main([path], data=AVOID_REG)
 
 
@@ -241,18 +284,18 @@ CASES = [
      lambda: effort_code("`xhigh` matched `high` at 2x the tokens") == 1),
 
     ("the same guidance without figures passes",
-     lambda: effort_code("`xhigh` deep review -- below it most planted defects go unfound") == 0),
+     lambda: effort_code("`xhigh` review (below it most planted defects go unfound)") == 0),
 
     # Whether an effort cell states a law or a start rung is a judgment of meaning; an absolute word
     # alone decides nothing (the rule stays in ladder_ingest.md, where the author reads it).
     ("an absolute word alone in the EFFORT cell decides nothing",
-     lambda: effort_code("`high` for debugging; below `high` is never enough on a hidden cause") == 0),
+     lambda: effort_code("`high` debugging (below `high` is never enough on a hidden cause)") == 0),
     ("a start rung with its moving signal passes",
-     lambda: effort_code("`medium` to start; rises with how well a defect can hide") == 0),
+     lambda: effort_code("`medium` debugging; rises with how well a defect can hide") == 0),
 
     # Effort cells are mostly rung tokens; the check must not fire on the ordinary shape.
     ("an ordinary effort cell passes",
-     lambda: effort_code("`high` while ambiguous / `medium` exec / `low` tight specs") == 0),
+     lambda: effort_code("`high` planning · `medium` converged execution · `low` tight-spec execution") == 0),
 
     # ---- a cell may name another row's family, never one the reader cannot find ----
     ("naming a family with a ladder row passes",
@@ -277,19 +320,51 @@ CASES = [
 
     # ---- every claimed tier's everyday shapes have a start rung ------------
     ("a claimed fanout tier with no survey or mechanical rung fails",
-     lambda: coverage_code("`low` converged execution and debugging; an added review seat") == 1),
+     lambda: coverage_code("`low` converged execution, debugging, added review seat") == 1),
     ("a claimed executor tier with no debugging rung fails",
-     lambda: coverage_code("`max` surveys and an added review seat / `low` converged execution and extraction") == 1),
+     lambda: coverage_code("`max` survey, added review seat · `low` converged execution, extract") == 1),
     ("a supplementary tier with no review-seat rung fails",
-     lambda: coverage_code("`max` surveys and debugging / `low` converged execution and extraction") == 1),
+     lambda: coverage_code("`max` survey, debugging · `low` converged execution, extract") == 1),
     ("every claimed shape named passes",
-     lambda: coverage_code("`max` surveys, debugging and an added review seat / `low` converged execution and extraction") == 0),
+     lambda: coverage_code("`max` surveys, debugging and added review seat · `low` converged execution, extract") == 0),
     ("an effort cell naming an effort its registry row avoids fails",
-     lambda: avoid_code("`medium` planning · `max` an added review seat") == 1),
+     lambda: avoid_code("`medium` planning · `max` added review seat") == 1),
     ("a range ending at an avoided effort fails",
      lambda: avoid_code("`medium`–`max` chained research") == 1),
     ("a cell naming only allowed efforts passes",
      lambda: avoid_code("`medium` planning · `high`–`xhigh` chained research") == 0),
+
+
+    # ---- coverage is a fact check on the Terms table: a cell names each shape by a defined term ----
+    # A planted term no word list knew names its shape; a stray keyword inside a sentence names nothing.
+    ("a defined term the old word lists lacked covers its shape",
+     lambda: coverage_code("`max` survey, debugging, added review seat · `low` converged execution, copy pass") == 0),
+    ("a stray keyword inside an undefined phrase covers no shape",
+     lambda: coverage_code("`max` survey, debugging, added review seat · `low` converged execution, a mechanical overview") == 1),
+    ("a synonym of a defined term is undefined and covers nothing",
+     lambda: coverage_code("`max` surveying, debugging, added review seat · `low` converged execution, extract") == 1),
+    ("a plural, a capital and a hyphen variant are the same defined term",
+     lambda: coverage_code("`max` Surveys, debugging, added review seat · `low` Converged-Execution, extract") == 0),
+    ("the undefined item is named, with the segment it sits in",
+     lambda: [(item, why) for _, _, item, why in lpc.term_problems(coverage_path("`max` surveying, debugging"))]
+     == [("surveying", "undefined")]),
+    ("parentheses and the tail after a semicolon or `higher` name no shape",
+     lambda: effort_code("`high` debugging (a stray unknown phrase), higher as the cause hides deeper; "
+                         "`high` proposed, an unknown tail") == 0),
+    ("a segment naming no shape fails", lambda: effort_code("`low`") == 1),
+    ("a segment that does not open with an effort fails", lambda: effort_code("debugging first") == 1),
+    ("a claimed tier the Terms table defines no shape for fails",
+     lambda: coverage_code("`max` survey, debugging, added review seat · `low` converged execution, extract",
+                           claims=("fanout", "executor", "orchestrator")) == 1),
+    ("a ladder with no Terms table exits 2, never 0",
+     lambda: lpc.main([ladder_without_terms()]) == 2),
+    ("a term the list grammar would split exits 2",
+     lambda: lpc.main([table("+ fine", "`low` debugging", terms=TERMS_ROWS + [("a, b", "—")])]) == 2),
+    ("a covers entry naming no tier exits 2",
+     lambda: lpc.main([table("+ fine", "`low` debugging", terms=TERMS_ROWS + [("odd", "nobody/x")])]) == 2),
+    # effort_for matches these words in a cell; a rename in the table must not orphan them.
+    ("every term the registry computes an effort from sits inside a defined Terms term",
+     lambda: registry_terms_defined()),
 
     # ---- the live file ----------------------------------------------------
     ("the shipped ladder is clean", lambda: lpc.main([LIVE]) == 0),

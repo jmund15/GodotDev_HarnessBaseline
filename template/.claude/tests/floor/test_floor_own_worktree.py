@@ -1115,3 +1115,85 @@ def test_a_saved_edit_discards_from_a_subdirectory_of_a_peers_worktree(own, nest
 
 def test_an_unsaved_edit_stays_denied_from_a_subdirectory(own, nested):
     assert own.run('cd "%s" && git checkout -- f.txt' % nested.as_posix(), rows=[]).denied
+
+
+# --- the transcript scan costs once per transcript, never once per call or per target ----------------------
+# A session's transcript holds thousands of Bash calls and the floor reads it on every guarded delete or discard,
+# so the per-call reading must be shared by every target and every read in one process, and a call that names
+# no worktree word must not pay the shell walk. Cost is counted in work done (parses and walks), never seconds.
+PLAIN = ["git status --short", "echo hi", "python3 tool.py --flag value", "ls -la | head -3", "cd /tmp && make all"]
+
+
+def _filler(own, commands, begins=None, ends=None):
+    """One finished Bash call per command, stamped `begins` to `ends` (by default before the worktree's birth)."""
+    begins, ends = begins or own.started, ends or own.started
+    rows = []
+    for number, command in enumerate(commands):
+        rows.append({"type": "assistant", "timestamp": begins, "cwd": str(own.root),
+                     "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_f%d" % number,
+                                                                    "name": "Bash", "input": {"command": command}}]}})
+        rows.append({"type": "user", "timestamp": ends, "cwd": str(own.root),
+                     "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_f%d" % number,
+                                                              "is_error": False, "content": "ok"}]},
+                     "toolUseResult": {"stdout": "ok", "stderr": "", "interrupted": False}})
+    return rows
+
+
+@pytest.fixture
+def walks(monkeypatch):
+    """Counts of the shell parses and walks `_own_worktree` runs."""
+    import _own_worktree as ow
+    count = {"parse": 0, "walk": 0}
+
+    def counted(name, key):
+        real = getattr(ow, name)
+
+        def wrapper(*args, **kwargs):
+            count[key] += 1
+            return real(*args, **kwargs)
+        monkeypatch.setattr(ow, name, wrapper)
+    counted("parse", "parse")
+    counted("literal_values", "walk")
+    return count
+
+
+def test_a_call_outside_the_worktrees_birth_is_never_read(own, walks):
+    """Ownership needs a call that began no later than the worktree's birth and ended no earlier, so a call wholly
+    before or wholly after it proves nothing and costs no parse."""
+    import _own_worktree as ow
+    later = (datetime.fromisoformat(own.finished) + timedelta(seconds=5)).isoformat()
+    rows = _filler(own, PLAIN * 4) + _filler(own, PLAIN * 4, begins=later, ends=later)
+    assert not ow.session_created_worktree(str(own.wt), str(own.transcript(rows)))
+    assert walks == {"parse": 0, "walk": 0}
+
+
+def test_a_second_target_or_read_of_one_transcript_reads_no_call_again(own, walks):
+    import _git_commit
+    import _own_worktree as ow
+    g(own.root, "worktree", "add", "-q", "-b", "scratch/other", ".claude/worktrees/other", "HEAD")
+    transcript = own.transcript(_filler(own, PLAIN * 4, ends=own.finished) + own.rows())
+    with _git_commit.memoized():  # one floor decision
+        assert ow.session_created_worktree(str(own.wt), str(transcript))
+        first = dict(walks)
+        assert first["parse"] > 0
+        assert ow.session_created_worktree(str(own.wt), str(transcript))
+        assert not ow.session_created_worktree(str(own.root / ".claude/worktrees/other"), str(transcript))
+        assert walks == first
+
+
+@pytest.mark.parametrize("command,owned", [
+    pytest.param(CREATE, True, id="plain"),
+    pytest.param(CREATE.replace("worktree", 'wor""ktree'), True, id="empty quote pair inside the subcommand"),
+    pytest.param(CREATE.replace("worktree", '"worktree"'), True, id="quoted subcommand"),
+    pytest.param("W=worktree; " + CREATE.replace(" worktree ", " $W "), True, id="subcommand held in a variable"),
+    pytest.param('G=git; ' + CREATE.replace("git ", "$G ", 1), True, id="program held in a variable"),
+    pytest.param("P=.claude/worktrees/mine; " + CREATE.replace(".claude/worktrees/mine", '"$P"'), True,
+                 id="target held in a variable"),
+    pytest.param(CREATE.replace("worktree", "$UNSET"), False, id="subcommand from an unassigned name"),
+    pytest.param("echo " + CREATE, False, id="named by an echo"),
+    pytest.param("git worktree list", False, id="a different subcommand"),
+])
+def test_a_respelled_add_is_owned_exactly_as_the_plain_one_is(own, command, owned):
+    import _own_worktree as ow
+    transcript = own.transcript(_filler(own, PLAIN) + [own.created_row(command), own.result_row()])
+    assert ow.session_created_worktree(str(own.wt), str(transcript)) is owned

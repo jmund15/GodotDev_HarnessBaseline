@@ -52,6 +52,23 @@ const jobs = [{ label: 'w', promptPath: 'w.md', kind: 'author' }, { label: 'r', 
       check(engine + ' runs with a repo root', false, e.stack)
     }
   }
+  // The job file's `runs` ride in the prompt as the engine's own line, where hooks/_job_prompt.declared_runs reads them
+  // (correction_record_guard admits a ledger row on a declared /codify or /autolearn run, never on the brief's words).
+  const declaring = [{ label: 'a', promptPath: 'a.md', kind: 'author', runs: ['/codify', 'python3 x.py'] },
+    { label: 'b', promptPath: 'b.md', kind: 'author', writes: ['out/**'] },
+    { label: 'c', promptPath: 'c.md', kind: 'author' }].map(j => ({ ...j, model: 'm-small', effort: 'low' }))
+  for (const [engine, args] of [['dispatch.js', { jobs: declaring }],
+                                ['dispatch_chains.js', { chains: declaring.map(j => ({ name: j.label, jobs: [j] })) }]]) {
+    try {
+      const { prompts } = await run(engine, args)
+      const lineOf = (name) => (prompts.find(p => p.includes(name + '.md')) || '').split('\n').filter(l => l.startsWith('Declared runs: '))
+      check(engine + ' records a job\'s declared runs as its own line', lineOf('a').join('|') === 'Declared runs: ["/codify","python3 x.py"]', lineOf('a').join('|'))
+      check(engine + ' records a writes-only job as declaring no runs', lineOf('b').join('|') === 'Declared runs: []', lineOf('b').join('|'))
+      check(engine + ' records no line for a job declaring neither', lineOf('c').length === 0, lineOf('c').join('|'))
+    } catch (e) {
+      check(engine + ' records declared runs', false, e.stack)
+    }
+  }
   // The sidecar launchers read the brief through sidecar_common.sh's sc_read_prompt.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'amend-'))
   const brief = path.join(dir, 'b.md').replace(/\\/g, '/')

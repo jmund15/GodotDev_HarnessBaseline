@@ -176,7 +176,7 @@ cat > "$WORK/stub_claude" <<'STUB'
 #!/usr/bin/env bash
 : > "$STUB_ARGV"
 for a in "$@"; do printf '%s\n' "$a" >> "$STUB_ARGV"; done
-[ -n "${STUB_ENV:-}" ] && printf '%s\n%s\n' "${CLAUDE_CODE_MAX_OUTPUT_TOKENS:-<unset>}" "${CLAUDE_CODE_SIDECAR_KIND:-<unset>}" > "$STUB_ENV"
+[ -n "${STUB_ENV:-}" ] && printf '%s\n%s\n%s\n' "${CLAUDE_CODE_MAX_OUTPUT_TOKENS:-<unset>}" "${CLAUDE_CODE_SIDECAR_KIND:-<unset>}" "${CLAUDE_CODE_SIDECAR_RUNS:-<unset>}" > "$STUB_ENV"
 [ -n "${STUB_STDIN:-}" ] && cat > "$STUB_STDIN"
 STUB
 chmod +x "$WORK/stub_claude"
@@ -259,7 +259,8 @@ for launcher in "${LAUNCHERS[@]}"; do
     SC_MODEL=m SC_FORMAT=json SC_PROMPT=p SC_TIMEOUT="" SC_DISALLOWED="" SC_MAX_TURNS=""
     SC_RESUME_SID="" SC_SCRUB=() SC_APPEND_ARGS=() EXTRA_ARGS=() VERBOSE_ARGS=() EFFORT_ARGS=() SC_ADD_DIRS=()
     SC_SHAPE=$kind SC_TOOLS="" CLAUDE_CONFIG_DIR="$CFG" SC_MAX_OUTPUT=123456
-    unset CLAUDE_CODE_MAX_OUTPUT_TOKENS CLAUDE_CODE_SIDECAR_KIND
+    unset CLAUDE_CODE_MAX_OUTPUT_TOKENS CLAUDE_CODE_SIDECAR_KIND CLAUDE_CODE_SIDECAR_RUNS SC_JOB_RUNS
+    [ "$kind" = scout ] && SC_JOB_RUNS='["/codify"]'
     export STUB_ARGV="$argv" STUB_ENV="$envf" CLAUDE_CONFIG_DIR="$CFG"
     eval "$state"
     eval "$body"
@@ -268,6 +269,11 @@ for launcher in "${LAUNCHERS[@]}"; do
         "$(sed -n 1p "$envf" 2>/dev/null || echo '<never ran>')"
   check "$launcher: the child gets the kind launcher exported ($kind)" "$kind" \
         "$(sed -n 2p "$envf" 2>/dev/null || echo '<never ran>')"
+  # The job file's declared runs (SC_JOB_RUNS, set by the fan-out) reach the child for the guard that reads them
+  # (hooks/correction_record_guard.py); a job declaring none exports none.
+  case "$kind" in scout) want='["/codify"]' ;; *) want='<unset>' ;; esac
+  check "$launcher: the child gets the job's declared runs ($kind)" "$want" \
+        "$(sed -n 3p "$envf" 2>/dev/null || echo '<never ran>')"
 done
 done
 

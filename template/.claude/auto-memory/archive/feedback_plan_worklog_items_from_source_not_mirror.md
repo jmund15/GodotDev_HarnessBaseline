@@ -1,11 +1,9 @@
 ---
 name: feedback-plan-worklog-items-from-source-not-mirror
 description: "When scoping/planning a worklog item, read its full Context block in Worklog.md — never plan off the title-only mirror. The mirror is a discovery index, not a spec."
-metadata: 
+metadata:
   node_type: memory
   type: feedback
-retire_when:
-  - review-by: 2026-12-07
 ---
 
 When planning or scoping a worklog-sourced task, read the item's full **Context / Where / Source** sub-bullets in `Worklog.md` (the Obsidian source). Do NOT plan off the title-only mirror (`.claude/worklog-titles.md`) plus your own code exploration.

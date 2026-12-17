@@ -9,6 +9,7 @@ usr\\bin\\bash.exe does not add /usr/bin to PATH, so a `bash -c` command names i
 import os
 import shutil
 import subprocess
+import threading
 
 _GIT_ROOTS = (r"C:\Program Files\Git", r"C:\Program Files (x86)\Git")
 
@@ -101,3 +102,53 @@ def resolve_argv(argv):
         if bad:
             return argv, "refused: %s runs under cmd.exe, which would re-parse the argument %r" % (name, bad[0])
     return [found, *argv[1:]], None
+
+
+_REGION_HOLDS = {}
+_REGION_LOCK = threading.Lock()
+_REGION_READY_S = 30
+
+
+def hold_user_region(exe=None):
+    """Keep one MSYS process of this install alive, started under this process's own TMP and TEMP, and return it (None
+    off Windows, with no Git Bash, or when it did not come up). Git Bash's `/tmp` is a `usertemp` mount: the first MSYS
+    process to start fixes its target from that process's TMP and TEMP in a per-user region, and every MSYS process of
+    the install started while any one lives joins it. So a caller that is about to hand children a temp folder it will
+    delete calls this first, from an environment that still names the machine's temp: the folder then never becomes
+    the `/tmp` of an unrelated shell. The holder ends with this process (its stdin is a pipe from here, and `read`
+    returns when that closes), and one holder serves every later call for the same `exe`. Returns only after the
+    holder is running, since a child started before it can still be first."""
+    if os.name != "nt":
+        return None
+    exe = exe or bash()
+    if not exe:
+        return None
+    key = os.path.normcase(os.path.abspath(exe))
+    with _REGION_LOCK:
+        held = _REGION_HOLDS.get(key)
+        if held and held.poll() is None:
+            return held
+        try:
+            proc = subprocess.Popen([exe, "-c", "echo up; read x"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        except OSError:
+            return None
+        ready = threading.Thread(target=proc.stdout.readline, daemon=True)
+        ready.start()
+        ready.join(_REGION_READY_S)
+        if ready.is_alive() or proc.poll() is not None:
+            proc.kill()
+            return None
+        _REGION_HOLDS[key] = proc
+        return proc
+
+
+def release_user_regions():
+    """End every holder `hold_user_region` started."""
+    with _REGION_LOCK:
+        held = list(_REGION_HOLDS.values())
+        _REGION_HOLDS.clear()
+    for proc in held:
+        proc.kill()
+        proc.wait()
+

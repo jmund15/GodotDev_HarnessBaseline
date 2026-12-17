@@ -2,8 +2,8 @@
 """Proof for scripts/validate_commands.py.
 
 Plants a command tree and runs the checks against it: a template variable counts as injected only when a
-declared orchestrator names it, a `###` subheading or an unlisted `##` section never feeds a checklist
-count, the external-model registry check skips an absent file and fails an unreadable one, and the
+declared orchestrator names it, a checklist's counts are read from its file (a `###` subheading or an
+unlisted `##` section never feeds a listed one), project names come from the adaptation key, the external-model registry check skips an absent file and fails an unreadable one, and the
 fixture checklist selectors accept `I+test`.
 
     python3 .claude/tests/test_validate_commands.py
@@ -40,10 +40,10 @@ def variable_checks(vc):
     with tempfile.TemporaryDirectory() as tmp:
         commands = Path(tmp) / "commands"
         write(commands / "agents" / "x_agents.md", "### a\nuse {{FOO}}\n")
-        saved = vc.COMMANDS_DIR, vc.AGENTS_DIR, vc.KNOWN_INJECTIONS
+        saved = vc.COMMANDS_DIR, vc.AGENTS_DIR, vc._config
         vc.COMMANDS_DIR, vc.AGENTS_DIR = commands, commands / "agents"
         try:
-            vc.KNOWN_INJECTIONS = {"FOO": ["orch.md"]}
+            vc._config = lambda: {"known_injections": {"FOO": ["orch.md"]}}
             write(commands / "orch.md", "nothing here\n")
             out = "\n".join(vc.check_template_variables())
             check("a declared orchestrator that never names the variable fails", out.startswith("[FAIL]") and "FOO" in out, out)
@@ -53,7 +53,7 @@ def variable_checks(vc):
             (commands / "orch.md").unlink()
             out = "\n".join(vc.check_template_variables())
             check("a declared orchestrator that is absent fails", out.startswith("[FAIL]") and "orch.md" in out, out)
-            vc.KNOWN_INJECTIONS = {}
+            vc._config = lambda: {"known_injections": {}}
             out = "\n".join(vc.check_template_variables())
             check("an undeclared variable fails", out.startswith("[FAIL]") and "no known injection source" in out, out)
             # Built from parts: the baseline sync renders a literal placeholder on every pull.
@@ -62,29 +62,80 @@ def variable_checks(vc):
             out = "\n".join(vc.check_template_variables())
             check("a baseline sync placeholder needs no orchestrator", out.startswith("[PASS]"), out)
         finally:
-            vc.COMMANDS_DIR, vc.AGENTS_DIR, vc.KNOWN_INJECTIONS = saved
+            vc.COMMANDS_DIR, vc.AGENTS_DIR, vc._config = saved
 
 
 def count_checks(vc):
-    planted = (
-        "# Q\n\n## Design (D)\n\n- [ ] **a**\n\n### Design (D)\n\n- [ ] **b**\n\n"
-        "## Other\n\n- [ ] **c**\n- [ ] **c2**\n\n## Intuitiveness (I)\n\n- [ ] **d**\n"
-    )
+    """A count is read from the checklist file, so a file that outgrows any old number still passes."""
+    sections = ["Compliance (C)", "Design (D)", "Semantics (S)", "Robustness (R)", "Performance (P)", "Intuitiveness (I)"]
+
+    def code_quality(per_section, extra=""):
+        body = "# Q\n\n"
+        for name in sections:
+            body += f"## {name}\n\n" + "".join(f"- [ ] **{name[0]}{i}**\n" for i in range(per_section.get(name, 30))) + "\n"
+        return body + extra
+
     with tempfile.TemporaryDirectory() as tmp:
         checklists = Path(tmp)
-        write(checklists / "code_quality.md", planted)
-        write(checklists / "test_quality.md", "# T\n\n- [ ] **t**\n")
-        saved = vc.CHECKLISTS_DIR, vc.EXPECTED_COUNTS, vc.EXPECTED_CODE_QUALITY_TOTAL, vc.EXPECTED_TEST_QUALITY_TOTAL
+        saved = vc.CHECKLISTS_DIR
         vc.CHECKLISTS_DIR = checklists
-        vc.EXPECTED_COUNTS = {"Design (D)": 2, "Intuitiveness (I)": 1}
-        vc.EXPECTED_CODE_QUALITY_TOTAL = 3
-        vc.EXPECTED_TEST_QUALITY_TOTAL = 1
         try:
+            write(checklists / "code_quality.md", code_quality({}))
+            write(checklists / "test_quality.md", "# T\n\n" + "".join(f"- [ ] **t{i}**\n" for i in range(40)))
+            write(checklists / "code_quality_godot.md", "## Godot Compliance (C)\n\n" + "".join(f"- [ ] **g{i}**\n" for i in range(30)))
+            write(checklists / "test_quality_godot.md", "## Godot Quality\n\n" + "".join(f"- [ ] **q{i}**\n" for i in range(30)))
             out = "\n".join(vc.check_checklist_counts())
-            check("a `###` subheading keeps the listed section's count, and an unlisted `##` section ends it",
-                  out.startswith("[PASS]"), out)
+            check("checklists larger than any old pinned count pass", out.startswith("[PASS]"), out)
+
+            write(checklists / "code_quality.md", code_quality({"Design (D)": 0}))
+            out = "\n".join(vc.check_checklist_counts())
+            check("a listed section with no item fails and names it", out.startswith("[FAIL]") and "Design (D)" in out, out)
+
+            planted = "# Q\n\n## Design (D)\n\n- [ ] **a**\n\n### Design (D)\n\n- [ ] **b**\n\n## Other\n\n- [ ] **c**\n"
+            write(checklists / "code_quality.md", planted)
+            out = "\n".join(vc.check_checklist_counts())
+            check("an unlisted `##` section's items never feed a listed section, so the listed ones stay empty",
+                  out.startswith("[FAIL]") and "Compliance (C)" in out and "Design (D)" not in out, out)
+
+            write(checklists / "code_quality.md", code_quality({}))
+            write(checklists / "test_quality.md", "# T\n\nno items\n")
+            out = "\n".join(vc.check_checklist_counts())
+            check("a test checklist with no item fails", out.startswith("[FAIL]") and "test_quality.md" in out, out)
+
+            write(checklists / "test_quality.md", "# T\n\n- [ ] **t**\n")
+            (checklists / "code_quality_godot.md").write_text("# empty companion\n", encoding="utf-8")
+            out = "\n".join(vc.check_checklist_counts())
+            check("a present companion checklist with no item fails", out.startswith("[FAIL]") and "code_quality_godot.md" in out, out)
+            (checklists / "code_quality_godot.md").unlink()
+            (checklists / "test_quality_godot.md").unlink()
+            out = "\n".join(vc.check_checklist_counts())
+            check("an absent companion is not checked", out.startswith("[PASS]"), out)
         finally:
-            vc.CHECKLISTS_DIR, vc.EXPECTED_COUNTS, vc.EXPECTED_CODE_QUALITY_TOTAL, vc.EXPECTED_TEST_QUALITY_TOTAL = saved
+            vc.CHECKLISTS_DIR = saved
+
+
+def config_checks(vc):
+    """Project names live in the adaptation key `command_validation`, never in the script."""
+    with tempfile.TemporaryDirectory() as tmp:
+        commands = Path(tmp) / "commands"
+        write(commands / "agents" / "x_agents.md", "### zz-one\nuse {{FOO}}\n")
+        write(commands / "orch.md", "injects {{FOO}} and zz-one\n")
+        saved = vc.COMMANDS_DIR, vc.AGENTS_DIR, vc._config
+        vc.COMMANDS_DIR, vc.AGENTS_DIR = commands, commands / "agents"
+        try:
+            vc._config = lambda: {"known_injections": {"FOO": ["orch.md"]}, "agent_sources": {"x_agents.md": ["orch.md"]},
+                                  "orchestrators": ["orch.md"], "agent_models": {}, "agent_prefixes": ["zz"]}
+            check("a configured injector passes", "\n".join(vc.check_template_variables()).startswith("[PASS]"))
+            out = "\n".join(vc.check_agent_names())
+            check("a configured agent prefix and source are honoured", out.startswith("[PASS]") and "1/1" in out, out)
+            vc._config = lambda: {"known_injections": {}, "agent_sources": {}, "orchestrators": [], "agent_models": {}, "agent_prefixes": []}
+            check("a variable absent from the configuration fails",
+                  "\n".join(vc.check_template_variables()).startswith("[FAIL]"))
+        finally:
+            vc.COMMANDS_DIR, vc.AGENTS_DIR, vc._config = saved
+    real = vc._config()
+    check("the configuration names the audit agents, each with a model and a template",
+          "sa-design-semantics" in real["agent_models"] and all(len(v) == 2 for v in real["agent_models"].values()), str(real)[:200])
 
 
 def shipped_tree_checks(vc):
@@ -154,6 +205,7 @@ def main():
     vc = load_validator()
     variable_checks(vc)
     count_checks(vc)
+    config_checks(vc)
     shipped_tree_checks(vc)
     reference_checks(vc)
     registry_checks(vc)
