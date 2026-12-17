@@ -1,0 +1,26 @@
+diff --git a/src/features/tasks/TaskFields.tsx b/src/features/tasks/TaskFields.tsx
+index 807810df6..e9f967955 100644
+--- a/src/features/tasks/TaskFields.tsx
++++ b/src/features/tasks/TaskFields.tsx
+@@ -75,2 +79,5 @@ export function WhoField({ people, value, onChange }: { people: readonly { id: I
+-export function LabelsField({ chosen, value, projectId, max, onChange }: {
+-  chosen: Parameters<typeof LabelChips>[0]["labels"];
++export function LabelsField({ label = "Labels", chosen: given, value, projectId, max, onChange }: {
++  /** The row's name where it picks labels for something other than a task (a rule's argument). */
++  label?: string;
++  /** The labels as the host holds them (a task's own, archived ones included); without it the row names the picks from the set. */
++  chosen?: Parameters<typeof LabelChips>[0]["labels"];
+@@ -91,2 +100,2 @@ export function LabelsField({ chosen, value, projectId, max, onChange }: {
+-      label="Labels"
+-      wide={open}
++      label={label}
++      wide={open || chosen.length > 0}
+diff --git a/src/features/types/StepCards.tsx b/src/features/types/StepCards.tsx
+index 2028a8663..e098c1312 100644
+--- a/src/features/types/StepCards.tsx
++++ b/src/features/types/StepCards.tsx
+@@ -149,3 +149 @@ export function StepsCard({ type, ctx }: { type: TypeView; ctx: EditContext }) {
+-                <Field kind="group" label="Labels">
+-                  <LabelPicker value={std?.labels ?? []} onChange={(labels) => void patchStd(row.id, { labels })} />
+-                </Field>
++                <LabelsField value={std?.labels ?? []} onChange={(labels) => void patchStd(row.id, { labels })} />

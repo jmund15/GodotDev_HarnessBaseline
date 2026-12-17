@@ -8,6 +8,7 @@ Read at `/codify` Step 7 for a text fix or rule-removal candidate. Use fresh rea
 
 ## Shared controls
 
+- Every proof dispatch declares `args.probe: true` (`/orchestration_metrics` §Stop-gate).
 - Launch each reader as a `kind: arm` fan-out job with `armDisclosure: "none"` and the arm's text in `contextFiles` (`reference/sidecar_dispatch.md` §Job kind). Every other tier adds delegate rails and an autonomy line ("Never end on a question") that push against the owner-ask actions several probes score. The reader's transcript (`costUsageSource` in its `-R` record) holds its `prompt_snapshot`, the system prompt it received.
 - State the task's goal, never the decision under test. Score the action taken (the launch command, edit or tool call) over an answer about the decision. A probe that names the decision tests competence; the live failure is a decision made as a side step of another goal.
 - Hand readers the production access path (a file to open, not its text inlined) and log what they opened, so "not read" and "read and misapplied" stay separate. Bound the setup to what the real decision reads: the rule file by path plus the files that step opens, with a turn bound, never an open source tree.

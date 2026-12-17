@@ -165,6 +165,99 @@ class Evidence(unittest.TestCase):
                 self.assertEqual(len(opens), 1)
 
 
+COMMENT_FIXTURE = os.path.join(HERE, "fixtures", "owner_comments", "live_rows.jsonl")
+COMMENT_TEXTS = ["The first correction text: make the card rows one line, a tabbed header.",
+                 "The second correction text: the page loads too slowly; tapping speeds it up."]
+
+
+class OwnerComments(unittest.TestCase):
+    """The owner's artifact comments reach the packet: rows cut from a live session (trimmed, words replaced) where the
+    owner wrote two comments, said only "Commented" in chat, and the agent then read them with a comment tool."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        live = {item["label"]: item["row"] for item in map(
+            json.loads, Path(COMMENT_FIXTURE).read_text(encoding="utf-8").splitlines())}
+        rows = [
+            {"type": "user", "timestamp": "2026-12-17T18:20:00.000Z",
+             "message": {"role": "user", "content": "EARLIER-CHAT make the page plain."}},
+            {"type": "assistant", "timestamp": "2026-12-17T18:21:00.000Z",
+             "message": {"role": "assistant", "content": [{"type": "text", "text": "ASSISTANT-REPLY-BEFORE"}]}},
+            live["queued_commented"], live["read_all_comments_call"], live["read_all_comments_result"],
+            {"type": "user", "timestamp": "2026-12-17T18:40:00.000Z",
+             "message": {"role": "user", "content": "LATER-CHAT after the correction."}},
+        ]
+        self.transcript = self.root / "comments.jsonl"
+        self.transcript.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    def run_codify(self, *args):
+        import codify_prompt
+        stdout = StringIO()
+        argv = ["--root", str(self.root), "--transcript", str(self.transcript), "--session", SID, *args]
+        opens, original = [], open
+
+        def track(path, *a, **kw):
+            if Path(path) == self.transcript:
+                opens.append(path)
+            return original(path, *a, **kw)
+
+        with patch("builtins.open", side_effect=track), redirect_stdout(stdout), redirect_stderr(StringIO()):
+            code = codify_prompt.main(argv)
+        lines = stdout.getvalue().splitlines()
+        return code, lines, opens
+
+    def test_chat_correction_carries_the_comments_written_before_it_in_time_order(self):
+        code, lines, opens = self.run_codify("--at", "2026-12-17 18:32", "--closing", "Commented")
+        self.assertEqual(code, 0)
+        packet = Path(lines[0]).read_text(encoding="utf-8")
+        order = [packet.index(t) for t in ("EARLIER-CHAT", COMMENT_TEXTS[0], COMMENT_TEXTS[1], "Commented")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("### 2026-12-17T18:26:47Z", packet)
+        self.assertIn("### 2026-12-17T18:31:41Z", packet)
+        self.assertIn("(comment", packet)
+        self.assertIn("Card rows, in Page (page)", packet)
+        self.assertNotIn("untrusted-comment", packet)
+        self.assertNotIn("LATER-CHAT", packet)
+        self.assertEqual(len(opens), 1)
+
+    def test_a_comment_is_no_turn_of_its_own(self):
+        code, lines, _ = self.run_codify("--at", "2026-12-17 18:32", "--closing", "Commented", "--turns", "2")
+        packet = Path(lines[0]).read_text(encoding="utf-8")
+        self.assertIn("last 2 owner messages", packet)
+        self.assertIn("ASSISTANT-REPLY-BEFORE", packet)
+        self.assertEqual(packet.count("### Before "), 2)
+
+    def test_a_correction_given_as_a_comment_is_taken(self):
+        import codify_prompt
+        code, lines, _ = self.run_codify("--at", "2026-12-17 18:31", "--closing", "the page loads too slowly")
+        self.assertEqual(code, 0)
+        packet, prompt = Path(lines[0]), Path(lines[1])
+        text = packet.read_text(encoding="utf-8")
+        self.assertIn(COMMENT_TEXTS[0], text)
+        self.assertIn(COMMENT_TEXTS[1], text)
+        self.assertIn("EARLIER-CHAT", text)
+        self.assertNotIn("Commented", text)
+        self.assertIn("last 2 owner messages", text)
+        self.assertIn("### Before 2026-12-17T18:31:41Z", text)
+        self.assertIn("ASSISTANT-REPLY-BEFORE", text)
+        words = prompt.read_text(encoding="utf-8")
+        self.assertIn("the owner's comment sent 2026-12-17 at 18:31 UTC", words)
+        self.assertEqual(codify_prompt.differs(prompt), [])
+
+    def test_closing_words_of_the_element_label_do_not_select_a_comment(self):
+        code, _, _ = self.run_codify("--at", "2026-12-17 18:26", "--closing", "Rule that stays")
+        self.assertNotEqual(code, 0)
+
+    def test_the_prompt_tells_the_delegate_where_comments_are(self):
+        _, lines, _ = self.run_codify("--at", "2026-12-17 18:32", "--closing", "Commented")
+        text = Path(lines[1]).read_text(encoding="utf-8")
+        self.assertIn("(comment", text)
+        import codify_prompt
+        self.assertEqual(codify_prompt.differs(lines[1]), [])
+
+
 class Backstop(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

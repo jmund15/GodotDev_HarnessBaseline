@@ -746,6 +746,23 @@ case("a fan-out job with an inventory workdir runs its checks in that workdir, n
 case("a fan-out job's commits in its workdir since the run start list as changed, with their diff",
      lambda: "CHANGED unchanged marker.txt" not in _wd_run[1] and "marker.txt" in _wd_run[1]
      and "+job" in _wd_run[1])
+open(_wd_record + ".out", "w", encoding="utf-8").write('{"type":"result","result":"sidecar final"}\n')
+_wd_rec_run = cli("consume", _wd_record, "--label", "w1", "--brief", _wd_brief, "--check-timeout", "20")
+case("a fan-out job consumed through its record file runs its checks in the inventory's workdir too",
+     lambda: _wd_rec_run[0] == 0 and "CHECK 1 PASS" in _wd_rec_run[1])
+# A worktree job's writeSet names its run folder by an absolute path outside the worktree; git refuses a pathspec
+# outside the repository for the whole call, which must not hide the worktree's own committed files.
+_wo_rundir = os.path.join(TMP, "sc_workdir_rundir")
+os.makedirs(_wo_rundir)
+_wo_record, _wo_brief, _wo_dir = plant_sidecar("sc_workdir_out", {"check": [_wd_check],
+                                                                  "writeSet": ["marker.txt", _wo_rundir.replace(os.sep, "/") + "/"]})
+open(os.path.join(_wo_dir, "w1.out.json"), "w", encoding="utf-8").write('{"type":"result","result":"sidecar final"}\n')
+_wo_base = subprocess.run(["git", "-C", _wd, "rev-list", "--max-parents=0", "HEAD"], capture_output=True, text=True).stdout.strip()
+with open(os.path.join(_wo_dir, "fanout-a.inventory.json"), "w", encoding="utf-8") as fh:
+    json.dump({"schemaVersion": 1, "jobs": [{"label": "w1", "recordPath": _wo_record, "workdir": _wd, "startHead": _wo_base}]}, fh)
+_wo_run = cli("consume", _wo_dir, "--label", "w1", "--brief", _wo_brief, "--check-timeout", "20")
+case("a writeSet entry outside the job's checkout leaves the checkout's committed files listed as changed",
+     lambda: _wo_run[0] == 0 and "CHANGED committed marker.txt" in _wo_run[1])
 
 # The worktree's commits are dated after the run start, so no commit precedes it: the recorded start head is the base.
 _hd_record, _hd_brief, _hd_dir = plant_sidecar("sc_start_head", {"check": [_wd_check], "writeSet": ["marker.txt"]})

@@ -771,8 +771,9 @@ def cmd_digest(
 #                for a directory below this machine's temp root (`_temp_root_slugs`) is a proof run's own, with an
 #                authored id, and is not counted.
 #   owner_words  a run of at least `MIN_OWNER_RUN` characters that occurs, after lowercasing and whitespace
-#                folding, in a human-origin prompt, a queued prompt, a typed command's arguments or an
-#                AskUserQuestion answer of a top-level transcript. `_owner_text.owner_turn_text` decides which
+#                folding, in a human-origin prompt, a queued prompt, a typed command's arguments, an
+#                AskUserQuestion answer or a comment the owner wrote on an artifact (`_owner_text.owner_comments`:
+#                the artifact server's result, `by_user` true) of a top-level transcript. `_owner_text.owner_turn_text` decides which
 #                rows are the owner; an SDK child's transcript, a tool result, a compaction summary and a task
 #                notification are not. Tokens inside a window that also occurs in the public tree (the shared
 #                repo's current main) are excluded: an owner pastes harness text, and that text is public.
@@ -787,7 +788,7 @@ MIN_OWNER_RUN = 40
 _CACHE_FLOOR = 24  # the shortest folded prompt the cache keeps, so a caller may try any run from here up
 _ALNUM_SHARE = 0.62  # of a run's characters, so punctuation and markup never count as prose
 _GRAM_BITS = 1 << 27
-_CACHE_VERSION = 2
+_CACHE_VERSION = 3  # 3: a comment the owner wrote on an artifact is owner words
 _UUID_RE = re.compile(
     r"(?<![0-9A-Za-z])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9A-Za-z])", re.I)
 _HEX8_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{8}(?![0-9A-Za-z])", re.I)
@@ -873,6 +874,7 @@ def _owner_prompts(path: Path, owner_text) -> list:
         lines = handle.readlines()
     prompts = []
     entrypoint = None
+    pending = {}
     for number, line in enumerate(lines, 1):
         # `classify` reads a row only through a `message` object or a `queued_command` attachment, so a line with
         # neither key text is a row it cannot read; the parser decides every other row, whatever the JSON spacing.
@@ -886,12 +888,14 @@ def _owner_prompts(path: Path, owner_text) -> list:
             origin = entry.get("origin")
             if isinstance(origin, dict) and origin.get("kind") not in (None, "human"):
                 continue
-            text = owner_text.owner_turn_text(owner_text.classify(entry, number, raw=line))
+            texts = [owner_text.owner_turn_text(owner_text.classify(entry, number, raw=line))]
+            texts += [comment["text"] for comment in owner_text.owner_comments(entry, pending)]
         except Exception:  # a malformed row is not an owner statement
             continue
-        folded = _fold(_REMINDER_RE.sub(" ", text)) if text else ""
-        if len(folded) >= _CACHE_FLOOR:
-            prompts.append((number, folded))
+        for text in texts:
+            folded = _fold(_REMINDER_RE.sub(" ", text)) if text else ""
+            if len(folded) >= _CACHE_FLOOR:
+                prompts.append((number, folded))
     return [] if entrypoint == "sdk-cli" else prompts
 
 

@@ -1177,6 +1177,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/commands/reference/codify_history.md",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/commands/reference/codify_landing.md",
       "layer": "pure",
       "sync": "auto"
@@ -4012,6 +4017,16 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/fixtures/drift_scan/r31_labels.diff",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/fixtures/drift_scan/r31_tape.diff",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/fixtures/evidence/review/journal.jsonl",
       "layer": "pure",
       "sync": "auto"
@@ -4283,6 +4298,11 @@
     },
     {
       "path": ".claude/tests/fixtures/orchestration_archive_summary/console.txt",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/fixtures/owner_comments/live_rows.jsonl",
       "layer": "pure",
       "sync": "auto"
     },

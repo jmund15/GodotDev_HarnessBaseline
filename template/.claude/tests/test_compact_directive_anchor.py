@@ -606,6 +606,36 @@ def main():
                       compact.needs_context({"content": long_reply + "it starts in S4"})))
         cases.append(("a long reply naming an owner message id (U12) gets no answered text",
                       not compact.needs_context({"content": long_reply + "see U12 and U345"})))
+        comment_row = {"content": "(comment 2026-12-17T18:26Z) shorter, with a code O1 [on: Card rows]",
+                       "recovered": "owner_comments"}
+        cases.append(("a comment read is never a reply to the assistant text before it: no answered text, short or naming a code",
+                      not compact.needs_context(comment_row)
+                      and compact.needs_context({"content": comment_row["content"]})))
+        # A review round brings dozens of comments in one read; they are one message of the anchor, never forty.
+        live = {item["label"]: item["row"] for item in map(json.loads, (Path(__file__).resolve().parent / "fixtures"
+                / "owner_comments" / "live_rows.jsonl").read_text(encoding="utf-8").splitlines())}
+        round_result = json.loads(json.dumps(live["read_all_comments_result"]))
+        block = round_result["message"]["content"][0]
+        body = json.loads(block["content"])
+        wrap = lambda words: "<untrusted-comment-0123456789ab>%s</untrusted-comment-0123456789ab>" % words
+        threads = []
+        for n in range(40):
+            thread = json.loads(json.dumps(body["threads"][0]))
+            thread["id"] = "00000000-0000-4000-8000-%012d" % n
+            thread["first_comment"].update(id="00000000-0000-4000-8000-1%011d" % n, text=wrap("ROUND-COMMENT-%02d " % n + "w" * 60),
+                                           created_at="2026-12-17T18:%02d:00Z" % (10 + n // 2))
+            threads.append(thread)
+        block["content"] = json.dumps(dict(body, threads=threads), separators=(",", ":"))
+        round_rows = [*base_rows(), live["read_all_comments_call"], round_result]
+        round_transcript = write_transcript(tmp, round_rows, name="round")
+        out, crashed, _ = run_hook(tmp, payload | {"transcript_path": str(round_transcript)})
+        result_id = "U%d" % len(round_rows)
+        cases.append(("forty comments in one read leave every chat message and the output bound intact",
+                      not crashed and within(out) and DIRECTIVE in out and "Continue" in out and "/overnight finish" in out
+                      and ("ignore the hash " + UNREFERENCED) in out))
+        cases.append(("...as one message, whose words stay recoverable whole from the uncapped file",
+                      out.count("--- U") <= base_rows().__len__() and result_id in out
+                      and all("ROUND-COMMENT-%02d" % n in (Path(tmp) / FULL_REL).read_text(encoding="utf-8") for n in range(40))))
         cases.append(("the stamp helper prints month-day hour:minute and is empty without a timestamp",
                       compact.stamp("2026-09-14T13:01:00Z") == "09-14 13:01" and compact.stamp(None) == ""
                       and compact.stamp("2026") == ""))

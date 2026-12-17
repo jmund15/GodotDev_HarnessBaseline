@@ -4,8 +4,10 @@
 The compaction summary is model-written. Across several compactions the owner's directive survives
 only as a paraphrase, and the model cannot see what the paraphrase dropped (the owner restated the
 directive right after two compactions). This hook re-injects the
-owner's messages, oldest first with send times: typed prompts, command arguments and question
-answers, read through `session_digest.owner_prompts`, the digest's own definition.
+owner's messages, oldest first with send times: typed prompts, command arguments, question
+answers and the owner's comments on an artifact, read through `session_digest.owner_prompts`, the digest's own
+definition. One read of comments is one message here, whatever its count, so a review round of dozens takes the
+room of one long message, clipped and recoverable whole with `--show`, and never displaces the chat messages.
 
 The hook supplies evidence; it never decides which messages still hold. The injection frames them as
 a record of what the owner said and when, each bound to the scope it was given, and leaves the model
@@ -259,7 +261,11 @@ def _text_blocks(row: dict) -> list:
 
 
 def needs_context(message: dict) -> bool:
-    """A reply whose own words carry no ruling: an answer, a short reply, or one naming a packet code."""
+    """A reply whose own words carry no ruling: an answer, a short reply, or one naming a packet code. Comments
+    the owner wrote on an artifact are not a reply to the assistant text before them: each names the element it
+    is about."""
+    if message.get("recovered") == "owner_comments":
+        return False
     text = message.get("content") or ""
     return (text.startswith("(answer)") or len(text) <= SHORT_REPLY_CHARS or bool(CODE_REF.search(text)))
 
