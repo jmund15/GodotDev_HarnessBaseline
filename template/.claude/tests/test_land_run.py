@@ -271,6 +271,35 @@ def case_rebase_conflict_stops():
 
 
 @case
+def case_rebase_replaying_a_resolved_merge_lands_by_merge():
+    with tmpdir() as tmp:
+        origin, work, _ = make(tmp)
+        base = git("rev-parse", "HEAD~1", cwd=work)
+        git("checkout", "-q", "-b", "lane", base, cwd=work)
+        write(os.path.join(work, "notes.md"), "lane\n")
+        git("add", "-A", cwd=work)
+        git("commit", "-q", "-m", "lane", cwd=work)
+        git("checkout", "-q", "--detach", base, cwd=work)
+        write(os.path.join(work, "notes.md"), "side\n")
+        git("add", "-A", cwd=work)
+        git("commit", "-q", "-m", "side", cwd=work)
+        subprocess.run(["git", "merge", "-q", "lane"], cwd=work, capture_output=True)
+        write(os.path.join(work, "notes.md"), "resolved\n")
+        git("add", "-A", cwd=work)
+        git("commit", "-q", "-m", "merge lane", cwd=work)
+        sha = git("rev-parse", "HEAD", cwd=work)
+        git("push", "-q", "origin", "HEAD:refs/heads/land/t3", cwd=work)
+        moved = push_peer(origin, tmp, {"peer.md": "peer\n"}, "peer")
+        rc, out = land(work, sha, "land/t3")
+        landed = git("rev-parse", "main", cwd=origin)
+        check("a branch whose lane merge a plain rebase would replay into a conflict lands green by merging main in",
+              rc == 0 and "LAND_RESULT=green" in out and ("landed=" + landed) in out, out)
+        check("... keeping the resolved merge and main's commit",
+              git("show", "main:notes.md", cwd=origin) == "resolved"
+              and subprocess.run(["git", "merge-base", "--is-ancestor", moved, "main"], cwd=origin).returncode == 0, out)
+
+
+@case
 def case_lock_rows_both_land():
     with tmpdir() as tmp:
         origin, work, sha = make(tmp, base_files=LOCK_BASE)
@@ -346,7 +375,8 @@ def case_push_refused_with_main_unmoved_is_red():
 CASES = [case_land_runs_no_close_or_gate, case_args_refused, case_commit_main_holds_is_noop,
          case_same_branch_pushed_again_still_lands, case_stacked_branch_still_lands_its_base,
          case_leftover_never_blocks_checkout, case_fetch_drop_retried, case_push_drop_retried,
-         case_rebase_disjoint_lands, case_rebase_conflict_stops, case_lock_rows_both_land,
+         case_rebase_disjoint_lands, case_rebase_conflict_stops,
+         case_rebase_replaying_a_resolved_merge_lands_by_merge, case_lock_rows_both_land,
          case_push_losing_twice_lands_on_the_next_round, case_push_refused_with_main_unmoved_is_red]
 
 def main():

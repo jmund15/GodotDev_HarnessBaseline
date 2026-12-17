@@ -186,7 +186,8 @@ class FinalUsageTests(unittest.TestCase):
         self.record['outputTokens'] += 1
         self.assertIn('negative remainder', self.view()['costPricingProblem'])
 
-    def test_record_writer_uses_final_transcript_and_keeps_compaction_fields(self):
+    def writer_run(self, registry_cli=None):
+        """Run the record writer on the planted capture. `registry_cli` names the model_registry.py whose folder the writer imports from."""
         import os
         import subprocess
         import sidecar_launch
@@ -219,11 +220,15 @@ sc_write_record "$(< "$FIXTURE/raw.json")" 0
 ''', newline='\n')
         env = dict(os.environ, COMMON=(ROOT / '.claude/scripts/lib/sidecar_common.sh').as_posix(),
                    FIXTURE=self.root.as_posix(), MODEL=MODEL,
-                   REGISTRY=(ROOT / '.claude/tools/model_registry.py').as_posix(),
+                   REGISTRY=(registry_cli or ROOT / '.claude/tools/model_registry.py').as_posix(),
                    HARNESS_MODEL_REGISTRY=str(registry))
-        proc = subprocess.run([sidecar_launch.git_bash(), str(script)], env=env,
-                              capture_output=True, text=True, timeout=60)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return subprocess.Popen([sidecar_launch.git_bash(), str(script)], env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def test_record_writer_uses_final_transcript_and_keeps_compaction_fields(self):
+        proc = self.writer_run()
+        _, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, err)
         rec = json.loads(self.path.read_text())
         self.assertEqual(rec['costUsageBasis'], 'transcript-final')
         self.assertEqual(rec['costCompactionBasis'], 'tier')
@@ -231,6 +236,24 @@ sc_write_record "$(< "$FIXTURE/raw.json")" 0
         self.assertTrue(rec['compactionRail'])
         self.assertAlmostEqual(rec['costUSD'], self.view()['costUSD'], places=6)
         self.assertFalse(mr.is_spend(rec['costModel'], rec['costBasis']))
+
+    def test_record_writer_waits_out_a_half_saved_registry(self):
+        import shutil
+        tools = self.root / 'tools'
+        shutil.copytree(ROOT / '.claude/tools', tools, ignore=shutil.ignore_patterns('__pycache__'))
+        live = tools / 'model_registry.py'
+        # The first import finds the module half-saved; every later one finds it whole.
+        live.write_text("""import pathlib
+_seen = pathlib.Path(__file__).with_name('half_saved_seen')
+if not _seen.exists():
+    _seen.write_text('x')
+    raise SyntaxError('half-saved')
+""" + live.read_text(encoding='utf-8'), encoding='utf-8')
+        proc = self.writer_run(registry_cli=live)
+        _, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertIn('SyntaxError', err)
+        self.assertEqual(json.loads(self.path.read_text())['costUsageBasis'], 'transcript-final')
 
     def test_ledger_reader_uses_the_same_final_request_path(self):
         import orchestration_metrics as metrics

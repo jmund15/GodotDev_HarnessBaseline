@@ -4677,6 +4677,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/floor/test_floor_git_alias.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/floor/test_floor_git_discard.py",
       "layer": "pure",
       "sync": "auto"

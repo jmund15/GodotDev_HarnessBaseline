@@ -954,6 +954,13 @@ def bodies(segment):
     out = [("sh", sub.body) for sub in segment.substitutions]
     out += [("pwsh" if hd.reader in POWERSHELLS else "sh", hd.body) for hd in segment.heredocs
             if hd.reader in _SHELL_WORDS]
+    return out + launched_bodies(segment)
+
+
+def launched_bodies(segment):
+    """(kind, text) of each program a launcher word of `segment` takes (`bodies`' last part): `bash -c`, `su root -c`,
+    `eval`, `trap`, `watch`, `cmd /c`, `pwsh -Command`, wherever the launcher stands in the segment."""
+    out = []
     values = [w.value for w in segment.words]
     for k, value in enumerate(values):
         name = base(value)

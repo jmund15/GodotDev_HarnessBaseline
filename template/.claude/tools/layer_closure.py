@@ -120,7 +120,7 @@ def _fixture(rel: str) -> bool:
     return FIXTURE_TREE in "/" + rel
 
 
-SKIP_WALK = {".cache", "cache", "logs", "scratch", "worktrees", "sessions", "__pycache__", "plans"}
+SKIP_WALK = {".cache", "cache", "logs", "scratch", "worktrees", "sessions", "__pycache__", "plans", "work"}
 
 
 @dataclass(frozen=True)

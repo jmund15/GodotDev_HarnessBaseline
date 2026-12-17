@@ -855,8 +855,7 @@ def add_one(f, paths, distinct, dry_run):
     print("added: %s" % f["title"])
     sid = runtime_session()
     if sid:
-        print("this session's open worklog additions: %d (each defers only for a reason worklog_reference "
-              "§Do-now gate names)" % len(session_additions(plan["text"], sid)))
+        print("this session's open worklog additions: %d" % len(session_additions(plan["text"], sid)))
     return "added"
 
 

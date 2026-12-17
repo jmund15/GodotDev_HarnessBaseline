@@ -453,9 +453,6 @@ _BASH_BUILTINS = frozenset((
     "printf", "pushd", "pwd", "read", "readarray", "readonly", "return", "set", "shift", "shopt", "source", "suspend",
     "test", "times", "trap", "true", "type", "typeset", "ulimit", "umask", "unalias", "unset", "wait",
 ))
-# A segment that closes a compound command is no command the walk runs; the parser attaches no Simple to it, so a
-# substitution in it runs when the compound is reached, never at the point its text stands.
-_CLOSERS = frozenset(("}", "fi", "done", "esac", ")"))
 
 
 def _bare_names(text):
@@ -1286,15 +1283,12 @@ class LiteralValues:
         """The ids of the top-level `&&`/`||`/`;` items whose own closing segment holds a body the walk does not
         trust. A closer is no command the walk reaches, and its redirect is expanded when the compound is reached,
         so the poison belongs at the item's start rather than at the closer's text."""
-        owned = {simple.segment.start for simple in simples(parsed.tree)}
         items = [and_or for and_or, _terminator in parsed.tree.items]
         starts = [self._item_start(item) for item in items]
         found = set()
         for segment in parsed.segments:
-            if segment.start in owned or not segment.substitutions:
+            if segment.start not in parsed.closers or not segment.substitutions:
                 continue
-            if segment.words and segment.words[0].value not in _CLOSERS:
-                continue  # a header or subject is read at its construct's entry
             if self._body_removes_here(segment, state):
                 index = max((k for k, start in enumerate(starts) if start <= segment.start), default=0)
                 found.add(id(items[index]))

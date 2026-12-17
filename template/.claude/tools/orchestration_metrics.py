@@ -2472,6 +2472,10 @@ def _launch_feed(state, index, line):
         command = tool_input.get('command')
         if not isinstance(command, str):
             continue
+        # Rating attribution only: a command that cannot spell a launcher skips the walk, the scan's main cost.
+        # Guards call _resolved_launcher_calls directly and keep the full walk.
+        if not sidecar_argv.may_run_launcher(command):
+            continue
         run_cwd, calls = _resolved_launcher_calls(command, cwd)
         for kind, _script, args in calls:
             jobs_path = _fanout_jobs_path(args, run_cwd) if kind == 'fanout' else None
@@ -2486,11 +2490,14 @@ def _launch_scan(transcript):
     """The launch scan of one session transcript, resumed from its `hooks/_transcript_scan.py` cache."""
     global _LAUNCH_SCAN
     if _LAUNCH_SCAN is None:
+        import _shell_lex
+        import _shell_walk
         import _transcript_scan
         import _win_path
         _LAUNCH_SCAN = _transcript_scan.Scanner(
             'metrics_launches', lambda: {'launches': [], 'versions': {}, 'written': {}}, _launch_feed,
-            sources=[__file__, sidecar_argv.__file__, _win_path.__file__], errors='replace',
+            sources=[__file__, sidecar_argv.__file__, _win_path.__file__, _shell_lex.__file__, _shell_walk.__file__],
+            errors='replace',
             params={'project_dir': _PROJECT_DIR})
     import _transcript_scan
     try:

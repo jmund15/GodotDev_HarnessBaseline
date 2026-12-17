@@ -98,8 +98,8 @@ ALWAYS_RUN = {
     "digest": "the digest always runs: the audit, autolearn and the recap read it",
     "ratings": "the dispatch ratings always run: the ladder reads them",
     "gate": "the regression gate always runs where its predicate says one is owed: it keeps unverified work from landing",
-    "worklog": "the worklog add-sweep always runs: it keeps a deferral the next session must find; "
-               "--no-worklog-completion skips only the completion half",
+    "worklog": "the worklog re-gate always runs: an item this session added stays open only with a Do-now gate "
+               "reason; --no-worklog-completion skips only the completion half",
     "commit": "commit, push and the state file always run: a close that skips them loses the session's work "
               "for the next session",
 }
@@ -661,7 +661,7 @@ def plan_close(path, sid, repo, directory, switches, quote):
         value = (row.get('predicate') or {}).get('value') if stem in GATED else True
         row['action'] = 'owner-skip' if stem in owned else ('skip' if value is False else 'run')
         if stem == 'worklog':
-            row['halves'] = {'add': 'run', 'completion': 'owner-skip' if 'worklog-completion' in switches else 'run'}
+            row['halves'] = {'regate': 'run', 'completion': 'owner-skip' if 'worklog-completion' in switches else 'run'}
         plan[stem] = row
     if owner:
         plan['owner'] = owner

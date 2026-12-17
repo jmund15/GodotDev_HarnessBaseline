@@ -36,19 +36,27 @@ function Invoke-RemoteGit {
     }
 }
 
-# Replays the branch's own commits (those after their fork from $Onto) onto $Onto and returns the new tip. A conflict
-# aborts the rebase and stops the run: the lock driver is the only merge driver that resolves rows here.
-# The runner has no git identity, so the replayed commits keep the pushed tip's committer.
+# Integrates the branch onto $Onto and returns the new tip: its own commits (those after their fork from $Onto) replayed
+# onto $Onto, which keeps main linear. A rebase replays commit by commit, so it can conflict where the branch's net
+# change does not (a lane merge's resolved conflict, replayed on a file main never touched); that conflict is retried as
+# one merge of $Onto into the branch, which conflicts only where the branch and main both changed. A conflict in both
+# stops the run: the lock driver is the only merge driver that resolves rows here.
+# The runner has no git identity, so the replayed commits keep the pushed tip's committer and a merge commit takes
+# it as its author too.
 function Invoke-Rebase([string] $Onto) {
     $fork = (& git merge-base $Onto $Sha).Trim()
     & git checkout -q --force --detach $Sha | Out-Null
-    $env:GIT_COMMITTER_NAME = (& git log -1 --format=%cn $Sha)
-    $env:GIT_COMMITTER_EMAIL = (& git log -1 --format=%ce $Sha)
+    $env:GIT_COMMITTER_NAME = $env:GIT_AUTHOR_NAME = (& git log -1 --format=%cn $Sha)
+    $env:GIT_COMMITTER_EMAIL = $env:GIT_AUTHOR_EMAIL = (& git log -1 --format=%ce $Sha)
     & git rebase -q --onto $Onto $fork | Out-Null
     if ($LASTEXITCODE -ne 0) {
-        $paths = (@(& git diff --name-only --diff-filter=U) -join ', ')
         & git rebase --abort
-        Stop-Land 'rebase' "$Branch conflicts with origin/main $($Onto.Substring(0, 12)) in $paths; rebase locally and push again"
+        & git merge -q --no-edit $Onto | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            $paths = (@(& git diff --name-only --diff-filter=U) -join ', ')
+            & git merge --abort
+            Stop-Land 'rebase' "$Branch conflicts with origin/main $($Onto.Substring(0, 12)) in $paths; rebase locally and push again"
+        }
     }
     return (& git rev-parse HEAD).Trim()
 }

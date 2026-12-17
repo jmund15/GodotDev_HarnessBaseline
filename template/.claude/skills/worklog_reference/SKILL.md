@@ -6,9 +6,9 @@ description: >-
 
 # Worklog Reference
 
-The **decision-time** half of the worklog system: it tells you *whether* a deferral should be logged, *how* to classify it, and *where* it routes. The `/worklog` slash command is the **execution** half — it owns the operation recipes (show / add / complete / sweep / triage / drive / unblock / promote / user-add). Reach for this skill when CLAUDE.md's auto-detect fires on a deferral phrase and you need to compose a correct `Add to Worklog` proposal; reach for `/worklog` when you need to actually perform a write.
+The **decision-time** half of the worklog system: it tells you *whether* a deferral should be logged, *how* to classify it, and *where* it routes. The `/worklog` slash command is the **execution** half — it owns the operation recipes (show / add / complete / sweep / triage / drive / unblock / promote / user-add). Reach for this skill when you decide whether work is deferred and how to classify and route it; reach for `/worklog` when you need to actually perform a write.
 
-Doc topology (Active / Ledger / Future Scope buckets, opaque `Worklog-Archive.md` + `User-Tasks.md` siblings), the ADD routes, Active readiness and scannability, and the op summaries are canon in `commands/worklog.md`, not restated here. This skill owns classification, scope, domains and the expanded trigger catalog.
+Doc topology (Active / Ledger / Future Scope buckets, opaque `Worklog-Archive.md` + `User-Tasks.md` siblings), the ADD routes, Active readiness and scannability, and the op summaries are canon in `commands/worklog.md`, not restated here. This skill owns classification, scope, domains and how a deferral is decided and routed.
 
 ## File paths (cite, don't guess)
 
@@ -87,7 +87,7 @@ A readiness classifier: *can this item be worked on now?* Distinct from scope (e
 - Re-visit cadence is months, not days/weeks.
 - Tagging it `future` does NOT lose information the agent will need to proactively surface (no condition to watch for in commits).
 
-If even one fails → keep it as a regular Active item. **When in doubt → regular Active.** The cost of a too-visible item is one mirror line; the cost of a hidden-and-forgotten item is a permanent leak.
+If even one fails → keep it as a regular Active item. **When in doubt → regular Active.** A visible item costs the owner a read and a later pickup; a hidden-and-forgotten item is a permanent leak.
 
 ## Canonical domain list
 
@@ -101,40 +101,23 @@ When deciding which `### Header` an item belongs under, pick the closest match (
 
 If an item genuinely doesn't fit, use `Other` — never invent a new domain without surfacing it to the user first.
 
-## Full Trigger Catalog (auto-detect signals)
+## Deciding and routing a deferral
 
-These signals extend `CLAUDE.interactive.md` §Corrections and surfaced work; treat each as a candidate and take it through the Do-now gate below.
+An item is made only when you defer work for one of the Do-now gate's reasons below, never from a phrase, a sweep or a default, because an item nobody decided to defer costs the owner a read and a pickup for work the session could have done. The sections after the gate route an item already made.
 
 ### Do-now gate (runs before any logging)
 
 **Relevant work surfaced mid-session is done now by default.** Do it inline when it is smaller than its handoff; otherwise dispatch it through `orchestration` in the background and keep the main task moving. Never ask "do now or log?". Needing an agent, touching many files, taking longer than expected or sitting off the session's topic are not defer reasons.
 
-Defer only for one of these, and name it in the entry's Context:
+An item's Context names which of these gate reasons holds, and the route it takes:
 1. **Owner judgment** — ask the owner about a fork blocking the current task. If they defer owner-only work, route its concrete action to User-Tasks (or leave a roadmap-owned Part in `user-owned`); do not create a Claude-ready Worklog item for the unanswered question.
 2. **External block** — git topology (merge order, another branch or worktree), an unreleased model, quota budget, or a peer's file under live edit. Route with `When: after <condition>`.
 3. **Design first** — scope 4 with no design doc. Route it to the project's design track.
 4. **Owner deferral** — the owner said defer, or typed `/worklog add`.
 5. **Collision** — the work writes into the current task's write set or a gate in progress. Do it once that closes, in this session when it can.
-6. **Own plan** — the work, below scope 4, needs its own design or plan and lies outside the session's goal. Log it with its measured size and name it in the reply; it joins the current drive only when the owner adds it. Work the goal covers is done or dispatched in this session, however much design it needs.
+6. **Own plan** — the work, below scope 4, needs its own design or plan and lies outside the session's goal; name it in the reply, and it joins the current drive only when the owner adds it. Work the goal covers is done or dispatched in this session, however much design it needs.
 
-A defect named in a turn ends that turn fixed, dispatched, logged with one of these reasons, or declined with a reason and an offer.
-
-### Regular-deferral triggers (→ Active section, no `When:` line)
-
-These phrases send an item through the Do-now gate first; it lands here only when a defer reason holds.
-
-#### My-side triggers (things I might say)
-- **Hedging on cleanup:** "this is a bit duplicated", "could be cleaner", "not pretty but works", "smells off"
-- **Scope-trim language:** "for now I'll just...", "skipping this for this PR", "out of scope", "not addressing this here", "deferring this"
-- **Future-tense intentions:** "we could also...", "we should also...", "worth noting...", "we'll come back to this", "next pass should..."
-- **Plan-output markers:** `[Deferred]`, `DEFERRED:`, `TODO:`, `FIXME:` appearing in plan files, summaries, or review notes
-- **Implicit deferral:** noting a smell, a refactor opportunity, a dead-code candidate, a missing test, a stale doc — and *not* fixing it in this turn
-
-#### Your-side triggers (things the user might say)
-- **Direct verbs:** "defer", "punt", "park", "later", "follow-up", "follow up"
-- **Postponement:** "remind me to...", "don't forget...", "make sure we come back to..."
-- **Scope-shift:** "next pass", "another time", "different session", "not now", "save that for"
-- **Plan-trim signals:** explicitly removing items from a plan during scoping discussion
+A watch for a recurrence, a lead or a measurement no decision waits on follows `CLAUDE.interactive.md` §Corrections and surfaced work; a recurrence surfaces again on its own. A defect named in a turn ends that turn fixed, dispatched, logged with one of these reasons, or declined with a reason and an offer.
 
 ### Conditional-gate triggers (→ Ledger, `When: after <condition>`)
 
@@ -164,13 +147,9 @@ A change landed on main without a PR whose open question is feel gets one succin
 
 **When in doubt → regular Active.** False-routing to User-Tasks is a permanent leak (the doc isn't surveyed by sweep/triage/drive); false-routing to Active just costs one mirror line.
 
-If unsure whether something qualifies for the worklog at all → **ask, don't skip**. A redundant prompt is cheap; a missed entry is a permanent leak.
-
 ### Inferring class + scope at log time
 
-When the auto-detect rule fires `Add to Worklog: <title> (<domain>)?`, also propose a class + scope inferred from context:
-
-> `Add to Worklog: <title> — <domain> · <class> · scope <n>?`
+When you add an item, infer its class and scope from context.
 
 Inference heuristics (class cues; scope comes from the Scope table's litmus):
 - "Investigate / why does X happen / pre-existing failure" → `debug`.
@@ -181,9 +160,7 @@ Inference heuristics (class cues; scope comes from the Scope table's litmus):
 - "Plan / design / brainstorm" → `design`.
 - Bug-class language ("breaks", "regression", "not working") with known cause → `fix`.
 
-User's `y` accepts your proposed class+scope. User can override mid-confirm: `y, scope 3` or `y, refactor not feature`.
-
-### Non-triggers (don't fire on these)
+### Not an item
 - **Policy-blocked one-shot decisions** waiting on user action — e.g., a denied harness action waiting for the user to push manually. That's a single decision, not a tracked todo.
 - **In-progress turns** where the deferred item is being addressed *this turn* but in a later step. Wait until end-of-turn to evaluate.
 

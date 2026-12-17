@@ -40,6 +40,7 @@ commands are never executed.
     task_record.py set <task_id> [--phase P] [--next N] [--owner O] [--files PATH ...]
                        [--rigor light|normal|thorough] [--mode fix-now|attended|unattended]
     task_record.py add <task_id> requirement|exclusion|decision|artifact "<text>" [--evidence P ...] [--provenance owner|approved|agent]
+    task_record.py add <task_id> requirement|exclusion "<text>" --supersedes <Rn|En>   (replaces that row in place)
     task_record.py add <task_id> decision "<text>" --evidence-item '<json>' [--evidence-item '<json>' ...] [--supersedes <Dn> ...]
     task_record.py supersede <task_id> <Dn> --by <Dm>
     task_record.py job <task_id> --run RID --label L --source workflow|sidecar|session --state launched|running|<a FINISHED_JOB_STATES word> [--log PATH]
@@ -599,8 +600,10 @@ def add_item(task_id, kind, text, evidence=None, reproduction=None, evidence_ite
     text = _msys_restored(text)
     if reproduction is not None:
         raise EvidenceRefused(REPRODUCTION_REPLACEMENT)
-    if supersedes and kind != "decision":
-        raise EvidenceRefused("--supersedes is only for a decision")
+    if supersedes and kind not in ("decision", "requirement", "exclusion"):
+        raise EvidenceRefused("--supersedes is only for a decision, requirement or exclusion")
+    if supersedes and kind != "decision" and len(supersedes) != 1:
+        raise EvidenceRefused("a %s supersedes exactly one row, which it replaces in place" % kind)
     if provenance not in PROVENANCES:
         raise KeyError("provenance must be one of %s" % ", ".join(PROVENANCES))
     if provenance != "agent" and kind not in ("requirement", "exclusion"):
@@ -633,7 +636,18 @@ def add_item(task_id, kind, text, evidence=None, reproduction=None, evidence_ite
             state.setdefault("decisions", []).append(row)
             return _decision_view(row)
         if kind in ("requirement", "exclusion"):
-            state.setdefault(field, []).append(resolved)
+            rows = state.setdefault(field, [])
+            if supersedes:
+                old_id = supersedes[0]
+                prefix = "R" if kind == "requirement" else "E"
+                index = int(old_id[1:]) - 1 if old_id[:1] == prefix and old_id[1:].isdigit() else -1
+                if not 0 <= index < len(rows):
+                    raise KeyError("%s names no %s in %s" % (old_id, kind, task_id))
+                state.setdefault("superseded_items", []).append(
+                    {"id": old_id, "kind": kind, "item": rows[index], "supersededAt": now()})
+                rows[index] = resolved
+            else:
+                rows.append(resolved)
             if resolved["provenance"] == "owner":
                 _note_source(state, resolved["session_id"])
             return resolved
@@ -1203,7 +1217,9 @@ def main(argv=None):
     p.add_argument("--provenance", choices=PROVENANCES, default="agent",
                    help="requirement or exclusion: owner (quote found in an owner turn), approved, or agent")
     p.add_argument("--evidence-item", action="append", help="decision evidence JSON; repeat for each item")
-    p.add_argument("--supersedes", action="append", help="a live decision id this decision replaces; it moves to the archive")
+    p.add_argument("--supersedes", action="append",
+                   help="a live decision id this decision replaces (it moves to the archive), or the one R<n>/E<n> "
+                        "row a requirement or exclusion replaces in place")
     p.add_argument("--reproduction", help=argparse.SUPPRESS)
     p = sub.add_parser("supersede"); p.add_argument("task_id"); p.add_argument("old_id")
     p.add_argument("--by", required=True, help="the live decision that replaces old_id")
