@@ -116,15 +116,16 @@ sc_cat() {
 # sc_slurp [--no-cr] VAR file -- `VAR="$(cat file)"`: the text without its trailing newlines (and without CRs under
 # --no-cr, as `tr -d '\r' < file` does); rc 1 for a file that is not readable.
 sc_slurp() {
-  local _nocr=0 _t=""
+  local _nocr=0 _t="" _pair=0
   [ "$1" != --no-cr ] || { _nocr=1; shift; }
   [ -r "$2" ] && [ ! -d "$2" ] || { printf -v "$1" ''; return 1; }
   IFS= read -r -d '' _t < "$2" 2>/dev/null || :
   [ "$_nocr" = 0 ] || _t="${_t//$'\r'/}"
-  # msys bash's `$(...)` drops trailing CRLF pairs as well as newlines.
+  # msys bash's `$(...)` drops trailing CRLF pairs as well as newlines; every other bash drops only newlines.
+  case "$OSTYPE" in msys*|cygwin*) _pair=1 ;; esac
   while :; do
     case "$_t" in
-      *$'\r\n') _t="${_t%$'\r\n'}" ;;
+      *$'\r\n') if [ "$_pair" = 1 ]; then _t="${_t%$'\r\n'}"; else _t="${_t%$'\n'}"; fi ;;
       *$'\n') _t="${_t%$'\n'}" ;;
       *) break ;;
     esac

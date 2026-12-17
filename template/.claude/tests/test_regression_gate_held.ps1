@@ -456,8 +456,8 @@ try {
 . '$(Join-Path $scriptsDir 'PeerActivity.ps1')'
 $wfn
 $gfn
-`$pp = (Get-Process -Id `$PID).Parent
-if (`$pp) { [void]`$pp.WaitForExit(30000) }
+`$until = (Get-Date).AddSeconds(30)
+while (-not (Test-Path -LiteralPath `$env:HELD_OWNER_GO) -and (Get-Date) -lt `$until) { Start-Sleep -Milliseconds 100 }
 `$walk = Get-OwnerRoot
 `$r = Get-RunOwnerRoot
 `$g = Resolve-GateOwnerRoot
@@ -466,18 +466,20 @@ if (`$pp) { [void]`$pp.WaitForExit(30000) }
         [System.IO.File]::WriteAllText($childScript, $body, [System.Text.UTF8Encoding]::new($false))
         $stand = Start-Owned 'Start-Sleep -Seconds 120' 'u5-root'
         $standStart = Get-ProofStamp $stand.Id
-        # Both launchers start before either is awaited: the two children share nothing, and each walks its chain only once
-        # its launcher has exited, so the walk always finds the chain broken.
+        # Both launchers start before either is awaited: the two children share nothing. Each child walks its chain only once
+        # this proof, the launcher's own parent, has seen the launcher exit and written the child's go file, so the walk always
+        # finds the chain broken.
         $launched = foreach ($c in @(@{ n = 'live'; pid = "$($stand.Id)"; start = $standStart; want = $stand.Id },
                                      @{ n = 'stale'; pid = '4'; start = '2001-01-01T00:00:00.0000000Z'; want = 0 })) {
             $out = Join-Path $work "owner-$($c.n).json"
             # The launcher exits at once, so the child's own parent chain reaches no session: a detached gate's child.
-            $launch = "`$env:HARNESS_OWNER_ROOT_PID='$($c.pid)'; `$env:HARNESS_OWNER_ROOT_START='$($c.start)'; `$env:HELD_OWNER_OUT='$out'; " +
+            $launch = "`$env:HARNESS_OWNER_ROOT_PID='$($c.pid)'; `$env:HARNESS_OWNER_ROOT_START='$($c.start)'; `$env:HELD_OWNER_OUT='$out'; `$env:HELD_OWNER_GO='$out.go'; " +
                       "Start-Process '$($Pwsh.FilePath)' -ArgumentList @($PwshLeadArg'-NoProfile','-File','$childScript') $HiddenWindowArg -RedirectStandardOutput '$out.stdout' -RedirectStandardError '$out.stderr'"
             [pscustomobject]@{ c = $c; out = $out; l = (Start-Owned $launch "u5-launch-$($c.n)") }
         }
         foreach ($x in $launched) {
             $c = $x.c; $out = $x.out; $l = $x.l; [void]$l.WaitForExit(15000)
+            Set-Content -LiteralPath "$out.go" -Value 'go'
             $deadline = (Get-Date).AddSeconds(30)
             while ((Get-Date) -lt $deadline -and -not (Test-Path -LiteralPath $out)) { Start-Sleep -Milliseconds 200 }
             $res = if (Test-Path -LiteralPath $out) { Get-Content -LiteralPath $out -Raw | ConvertFrom-Json } else { $null }

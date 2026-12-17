@@ -1,5 +1,6 @@
 """A must-read entry is credited only by a read of its own checkout: another checkout's file of the same
 relative path never credits it, and a linked worktree's own read still credits that worktree's row."""
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -34,10 +35,14 @@ class CheckoutCreditTests(unittest.TestCase):
 
     def test_the_same_repo_in_two_spellings_still_credits(self):
         must_read = [{"path": "Plans/X.md", "lines": 10}]
-        drive_spelling = "/c" + REPO.as_posix()[2:]
-        reads = [(rr.target_path("Read:" + drive_spelling + "/Plans/X.MD", REPO), [(1, 10)])]
-        _, _, unread, _ = rr.gap_verdict([], must_read, reads)
-        self.assertEqual(unread, [])
+        spellings = [REPO.as_posix()]
+        if os.name == "nt":
+            # A Git Bash drive spelling names the same checkout only where drive letters exist.
+            spellings.append("/c" + REPO.as_posix()[2:])
+        for spelling in spellings:
+            reads = [(rr.target_path("Read:" + spelling + "/Plans/X.MD", REPO), [(1, 10)])]
+            _, _, unread, _ = rr.gap_verdict([], must_read, reads)
+            self.assertEqual(unread, [], spelling)
 
 
 if __name__ == "__main__":

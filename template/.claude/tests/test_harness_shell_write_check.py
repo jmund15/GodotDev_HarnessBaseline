@@ -26,6 +26,7 @@ for _path in (HERE, HOOKS):
 import _compaction_record  # noqa: E402
 import _hook_call  # noqa: E402
 import _hook_state  # noqa: E402
+import _settings_probe  # noqa: E402
 import harness_edit_skill_reminder  # noqa: E402
 import post_edit_dispatch  # noqa: E402
 import pre_bash_dispatch  # noqa: E402
@@ -280,8 +281,7 @@ class ShellWriteCheck(unittest.TestCase):
         import harness_shell_write_check
         self.assertIn(harness_shell_write_check, [module for module, _ in pre_bash_dispatch.HOOKS])
         self.assertIn("harness_shell_write_check", [entry[0] for entry in post_edit_dispatch.CHAIN])
-        with open(os.path.join(HERE, "..", "settings.json"), encoding="utf-8") as fh:
-            settings = json.load(fh)
+        settings = _settings_probe.settings(os.path.join(HERE, ".."))
         matchers = [group["matcher"] for group in settings["hooks"]["PostToolUse"] for hook in group["hooks"]
                     if "post_edit_dispatch.py" in hook["command"]]
         self.assertTrue(matchers and all("PowerShell" in m.split("|") for m in matchers), matchers)
