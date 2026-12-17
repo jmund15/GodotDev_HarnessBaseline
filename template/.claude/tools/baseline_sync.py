@@ -1119,13 +1119,19 @@ def _is_proof_path(relpath: str) -> bool:
 
 
 def _proof_subjects(root: Path, lock: dict) -> dict[str, dict[str, str]]:
-    """`{proof: {tool row: its status}}` over every tool row of the lock: `_bound_proofs`, the one binding of a
-    proof to the tools it tests, read from the proof's side."""
+    """`{proof: {tool row: its status}}` over every tool row of the lock, read from the proof's side: the proofs
+    `_bound_proofs` binds by name, plus the proofs the runner's own selection (`Catalog.bindings`) binds to the tool
+    by what the proof imports, loads or runs, so a proof named for a behavior still reaches its subject."""
     files = lock.get("files") or {}
     tools = [rel for rel, row in files.items() if _TOOL_RELPATH.search(rel)]
     subjects: dict[str, dict[str, str]] = {}
-    for tool, proofs in (_bound_proofs(root, tools) if tools else {}).items():
-        for proof in proofs:
+    if not tools:
+        return subjects
+    catalog = _proof_catalog()
+    reached = catalog.Catalog.open(catalog.View.worktree(root)).bindings(tools, include_excluded=True)
+    named = _bound_proofs(root, tools)
+    for tool in tools:
+        for proof in dict.fromkeys(named[tool] + reached[tool]):
             subjects.setdefault(proof, {})[tool] = _entry_status(files[tool])
     return subjects
 

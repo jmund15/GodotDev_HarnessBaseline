@@ -1138,3 +1138,12 @@ def test_writes_git_state_splits_reads_from_writes(words, writes):
     else:
         sub, *rest = [_UNPROVABLE if word.startswith("$") else word for word in words.split()]
     assert writes_git_state(sub, rest) is writes, words
+
+
+def test_an_absent_pathspec_file_denies_with_the_step_to_write_it_first(tmp_path):
+    repo = seed_repo(tmp_path / "repo", (("a.txt", "a\n"),))
+    write(repo, "a.txt", "b\n")
+    got = bash("git commit -q -m m --pathspec-from-file=later.txt", repo, session_id="s1")
+    assert got.denied and "later.txt" in got.reason and "own Bash call" in got.reason, got.reason[:300]
+
+

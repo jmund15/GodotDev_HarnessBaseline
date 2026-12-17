@@ -66,6 +66,7 @@ REPO = Path(__file__).resolve().parents[2]
 HOOKS = REPO / ".claude" / "hooks"
 sys.path.insert(0, str(HOOKS))
 import _git_run  # noqa: E402
+from _shell_lex import is_python  # noqa: E402
 try:
     from _hook_state import replace_path  # noqa: E402
 except ImportError:
@@ -99,7 +100,7 @@ TAIL_LINES = 15
 _KILL_WORD = re.compile(r"(?<![\w./-])(?:taskkill(?:\.exe)?|Stop-Process|kill)(?![\w-])", re.I)
 _SEGMENT = re.compile(r"&&|\|\||[;|&\n`]|\$\(")
 _TEXT_COMMANDS = frozenset(("git", "grep", "egrep", "fgrep", "rg", "echo", "printf", "cat", "head", "tail", "wc", "ls"))
-_REAPER_LAUNCHERS = frozenset(("python", "python3", "py", "bash", "sh"))
+_REAPER_SHELLS = frozenset(("bash", "sh"))
 _RETURNED = re.compile(r"^\s*changedPaths:[ \t]*(.*?)\s*$", re.M)
 _COMMIT = re.compile(r"^\s*commitMessage:[ \t]*(.*?)\s*$", re.M)
 
@@ -516,7 +517,7 @@ def _kills_process(command):
         launcher = os.path.splitext(os.path.basename(words[0].replace("\\", "/")))[0].lower()
         if launcher in _TEXT_COMMANDS:
             continue
-        if launcher in _REAPER_LAUNCHERS and any(
+        if (is_python(launcher) or launcher in _REAPER_SHELLS) and any(
                 w.strip("\"'").replace("\\", "/").rsplit("/", 1)[-1] == "reap.py" for w in words[1:3]):
             continue
         return True

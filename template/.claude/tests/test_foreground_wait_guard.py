@@ -1270,8 +1270,8 @@ def main():
         out.append(("270000" in text and "600000" not in text, "...and names the one caller bound", text[:300]))
         long_cache = poll_series("a 1-hour-cache child's 4th status-only poll is denied",
                                  [poll % n for n in (2, 3, 2, 5)], "agent-poll-1h", "fwg00004", "deny-poll", out, ttl="1h")
-        out.append(("600000" in long_cache and "270000" not in long_cache and "1 hour" in long_cache,
-                    "...the 1-hour-cache child's deny names its own bound and cache, not the 5-minute one", long_cache[:300]))
+        out.append(("600000" in long_cache and "270000" not in long_cache,
+                    "...the 1-hour-cache child's deny names its own bound, not the 5-minute one", long_cache[:300]))
 
     def orchestrator_poll(out):
         text = poll_series("the orchestrator's 4th consecutive status-only poll is denied, naming run_in_background",

@@ -50,14 +50,14 @@ import adaptation  # noqa: E402
 import gate_cadence  # noqa: E402
 from _checkout_root import nearest_checkout  # noqa: E402
 from _shell_walk import resolve_cd  # noqa: E402
-from _shell_lex import OPAQUE_WRAPPERS, command_index, python_commands, walk  # noqa: E402
+from _shell_lex import OPAQUE_WRAPPERS, command_index, is_python, python_commands, walk  # noqa: E402
 from _prompt_provenance import in_delegate  # noqa: E402
 
 CHDIRS = {"cd", "pushd", "set-location", "sl"}
 
 SCAN_DEPTH, MAX_SCRIPT_BYTES = 2, 300_000
 POWERSHELLS = ("pwsh", "powershell")
-INTERPRETERS = ("bash", "sh", "zsh", "python", "python3", "py", "node")
+INTERPRETERS = ("bash", "sh", "zsh", "node")  # a Python spelling is `is_python`'s
 LAUNCHER_RE = re.compile(r"\b(pwsh|powershell|python3?|bash|Start-Process|subprocess|Popen)\b|&\s|^\s*\.?[/\\]", re.I)
 PRINTED_OPEN = re.compile(r"(?:=|\b(?:write-host|write-output|write-warning|write-error|echo|printf))\s*$", re.I)
 RUNTIME_FILTER_RE = re.compile(r"[$`{%]")
@@ -349,9 +349,9 @@ def _command_runs(command, cwd, root, rows, depth=0, reads=None, kind=None):
                 if "-file" in lowered and lowered.index("-file") + 1 < len(args):
                     yield from _file_runs(args[lowered.index("-file") + 1], cwd, root, rows, depth, reads)
                 continue
-            if exe in INTERPRETERS:
+            if exe in INTERPRETERS or is_python(words[0]):
                 if "-c" in args and args.index("-c") + 1 < len(args):
-                    if exe in ("python", "python3", "py"):
+                    if is_python(words[0]):
                         yield from _python_runs(args[args.index("-c") + 1], cwd, root, rows, depth, reads)
                 else:
                     script = next((arg for arg in args if not arg.startswith("-")), None)

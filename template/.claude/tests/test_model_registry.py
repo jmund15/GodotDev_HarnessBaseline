@@ -101,6 +101,14 @@ def res(role, seat):
     return mr.route_rows(role, seat, data=DATA)
 
 
+def _refusal(name):
+    try:
+        mr.canonical_tier(name)
+    except mr.RegistryError as err:
+        return str(err)
+    return ""
+
+
 def raises(fn):
     try:
         fn()
@@ -899,6 +907,10 @@ CASES = [
     # ---- refusals ---------------------------------------------------------
     ("an unknown role raises and names the legal set",
      lambda: raises(lambda: mr.canonical_tier("reviewer"))),
+    ("a job kind refused as a role names the tier its kind reaches; a plain unknown name names none",
+     lambda: ("`reviewer` is a job kind that runs at tier executor" in _refusal("reviewer")
+              and "`author` is a job kind that runs at tier executor" in _refusal("author")
+              and "job kind" not in _refusal("nonsense"))),
 
     # ---- the sidecar line is the hop, spelled out -------------------------
     ("a cross-transport row prints its launcher and alias",

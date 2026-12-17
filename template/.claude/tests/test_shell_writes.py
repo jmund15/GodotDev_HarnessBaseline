@@ -201,3 +201,15 @@ def test_the_ownership_walk_of_a_foreign_shell_holds_no_environment_baseline():
 ])
 def test_a_redirected_blob_read_names_its_source_past_any_global_option(command, source):
     assert [row.source for row in writes.written_targets(command)] == [source], command
+
+
+@pytest.mark.parametrize("program", ["python3.12", "/usr/bin/python3.12", "C:/Python312/python3.12.exe", "python3", "py"])
+def test_every_python_spelling_is_read_as_the_interpreter_for_its_inline_code(program):
+    """jD: a versioned interpreter's inline write and removal are read as `python3`'s are, not left as an unread program
+    whose writes no path names."""
+    body = "import os; open('x','w').write('y'); os.remove('z')"
+    _verb, targets = writes.program_writes([program, "-c", body])
+    assert targets is not None, program
+    assert {(t.path, t.removed) for t in targets if t.path} == {("x", False), ("z", True)}, (program, targets)
+    assert [row.path for row in writes.deleted_targets(f"{program} -c \"{body}\"")] == ["z"], program
+    assert [row.path for row in writes.written_targets(f"{program} -c \"{body}\"")] == ["x"], program

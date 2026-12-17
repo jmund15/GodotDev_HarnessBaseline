@@ -13,9 +13,14 @@
       holds is judged like any other row.
       KEEP-REFERENCED: something that runs reads the entry, i.e. a tracked or untracked file of a
       code or config suffix (CODE_SUFFIXES) names it. A prose, log or vault-note mention is
-      recorded under `referrers.prose` and keeps nothing.
-      References: one `git grep --untracked` pass over the repo plus every vault
-      DevProjects/{{PROJECT_NAME}}/Claude/**/*.md. Any unread vault input (unreadable, dehydrated
+      recorded under `referrers.prose` and keeps nothing. A live decision in a task record
+      (gitignored; `task_record.record_dir` names the store) whose evidence cites the entry (`evidence_items[].file`, a flat
+      `evidence[].path`) is a code referrer, recorded as that record's path: a premise check reads the cited
+      file. A superseded decision holds nothing. An entry holding a sidecar job record (`*.record.json`) the
+      metrics archive has not consumed is held too, each such record a code referrer: `orchestration_metrics.py
+      --archive` needs the file, and an unreadable record or archive marks a CANDIDATE row `unverified`.
+      References: one `git grep --untracked` pass over the repo plus every `.md` under the project's vault
+      folder (the `vault_project_dir` key, `tools/adaptation.py`). Any unread vault input (unreadable, dehydrated
       OneDrive placeholder, or an absent vault) marks every CANDIDATE row `unverified`.
       Exit 0 when bucket counts and bytes reconcile to the entry total, 1 otherwise.
 
@@ -30,7 +35,7 @@
       (a verdict never carries the owner's word for work git has nowhere else), its entry vanished,
       its newest mtime or `gitWork` changed, or a new code referrer appeared since the inventory.
       ARCHIVE copies `archiveFiles` (default: every .md in the entry) to
-      <vault>/DevProjects/{{PROJECT_NAME}}/Claude/Archived/Scratch/<YYYY-MM>/<entry>/, verifies
+      <vault>/<project vault folder>/Archived/Scratch/<YYYY-MM>/<entry>/, verifies
       size and read-back, then deletes the entry; every key-shape match (`vault_sync.mask_bytes`) is
       replaced by a marker in the copy and counted per file in the output; a failed copy leaves the entry. Registered
       git worktrees inside an entry go through `git worktree remove` first.
@@ -56,14 +61,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
+import adaptation  # noqa: E402  (the project's vault folder: `vault_project_dir`)
+import task_record  # noqa: E402  (the gitignored task records a decision's evidence lives in)
 import vault_read  # noqa: E402  (the dehydration-aware vault reader)
 import vault_sync  # noqa: E402  (owns the key shapes an archive masks)
 from _git_run import run as git_run  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_VAULT = vault_read.DEFAULT_VAULT
-VAULT_DOCS = Path('DevProjects/{{PROJECT_NAME}}/Claude')
-ARCHIVE_DIR = VAULT_DOCS / 'Archived' / 'Scratch'
 BUCKETS = ('KEEP-WORKTREE', 'KEEP-GIT', 'KEEP-REFERENCED', 'KEEP-RECENT', 'CANDIDATE')
 VERDICTS = ('DELETE', 'ARCHIVE', 'KEEP')
 PROSE_CAP = 20
@@ -105,9 +110,90 @@ def repo_references(repo, names):
     return refs
 
 
+def _record_label(path, repo):
+    """A record's path as a referrer: repo-relative inside the checkout, absolute for a store outside it."""
+    try:
+        return path.resolve().relative_to(Path(repo).resolve()).as_posix()
+    except ValueError:
+        return path.resolve().as_posix()
+
+
+def task_record_references(repo, names):
+    """Scratch entries a live decision's evidence cites, as {name: {record path}}. Task records sit in the
+    gitignored store `task_record.record_dir` names, which `git grep` never reads, yet a premise check reads each cited file.
+    A superseded decision is closed history (`task_record.py` moves it to `archived`) and holds nothing; a record
+    has no closed mark of its own, so every record's live decisions hold."""
+    store = task_record.record_dir(repo)
+    try:
+        stems = sorted(n[:-len('.json')] for n in os.listdir(store) if n.endswith('.json'))
+    except FileNotFoundError:
+        return {}
+    refs = {}
+    for task_id in stems:
+        label = _record_label(Path(store) / (task_id + '.json'), repo)
+        for decision in (task_record.load(task_id, directory=store) or {}).get('decisions') or []:
+            if not isinstance(decision, dict):
+                continue
+            rows = [r for key in ('evidence_items', 'evidence') for r in decision.get(key) or [] if isinstance(r, dict)]
+            for cited in (r.get('file') or r.get('path') for r in rows):
+                for segment in _mentions(cited) if isinstance(cited, str) else ():
+                    name = _entry_for(segment, names)
+                    if name:
+                        refs.setdefault(name, set()).add(label)
+    return refs
+
+
+RECORD_SUFFIX = '.record.json'
+UNREAD_ARCHIVE_STATUSES = ('malformed', 'unreadable', 'non-object')
+
+
+def sidecar_record_references(repo, scratch, names):
+    """Scratch entries holding a sidecar job record the metrics archive has not consumed, as ({name: {record
+    path}}, {name}): the second set names entries whose records or the archive could not be read, so the
+    entry is `unverified`. The archive reads each record through `orchestration_metrics._sidecar_record_row` and
+    skips a (run, label) pair already in its ledger (`load_record_ledger`); both are reused here, so a record
+    is owed exactly when the next `--archive` would still need it. Deleting its folder first loses the
+    record's cost and rating data (`missing: session-sidecar-record`)."""
+    found = {}
+    for name in names:
+        root = Path(scratch) / name
+        if root.is_dir() and not _is_link(root):
+            records = []
+            for base, dirs, files in os.walk(root):
+                dirs[:] = [d for d in dirs if d != '.git' and not _is_link(Path(base) / d)]
+                records += [Path(base) / f for f in sorted(files) if f.endswith(RECORD_SUFFIX)]
+            if records:
+                found[name] = records
+        elif root.name.endswith(RECORD_SUFFIX) and root.is_file():
+            found[name] = [root]
+    if not found:
+        return {}, set()
+    import orchestration_metrics as metrics
+    ledger_problems = []
+    archived, ignored = metrics.load_record_ledger(ledger_problems)
+    archive_unread = any(p.get('status') in UNREAD_ARCHIVE_STATUSES for p in ledger_problems)
+    refs, unread = {}, set()
+    for name, records in found.items():
+        if archive_unread:
+            unread.add(name)
+        for record in records:
+            problems = []
+            row = metrics._sidecar_record_row(str(record), diagnostics=problems, priced=False)
+            if any(p.get('status') in UNREAD_ARCHIVE_STATUSES + ('missing',) for p in problems):
+                unread.add(name)
+            elif row and row['run'] not in ignored and (row['run'], row.get('label')) not in archived:
+                refs.setdefault(name, set()).add(_record_label(record, repo))
+    return refs, unread
+
+
+def vault_docs():
+    """The project's vault folder under the vault root; raises ValueError naming the lock when it names no project."""
+    return adaptation.vault_project_rel(REPO)
+
+
 def vault_references(vault, names):
     """Return (refs, counts); counts separate read, unreadable, unattempted and absent."""
-    texts, counts = vault_read.read_vault(vault, VAULT_DOCS)
+    texts, counts = vault_read.read_vault(vault, vault_docs())
     refs = {}
     for path, text in texts:
         for segment in _mentions(text):
@@ -298,12 +384,15 @@ def _row(path, scratch, worktrees, references, keep_days, now, verified, main):
             'proseFiles': prose, 'bucket': bucket, 'unverified': bucket == 'CANDIDATE' and not verified}
 
 
-def _references(repo, vault, names):
+def _references(repo, scratch, vault, names):
+    """(refs, vault counts, names whose sidecar records or archive could not be read)."""
     refs = repo_references(repo, names)
     vault_refs, counts = vault_references(vault, names)
-    for name, paths in vault_refs.items():
-        refs.setdefault(name, set()).update(paths)
-    return refs, counts
+    sidecar_refs, unread = sidecar_record_references(repo, scratch, names)
+    for found in (vault_refs, task_record_references(repo, names), sidecar_refs):
+        for name, paths in found.items():
+            refs.setdefault(name, set()).update(paths)
+    return refs, counts, unread
 
 
 def build_inventory(repo=REPO, scratch=None, vault=DEFAULT_VAULT, keep_days=14, now=None):
@@ -312,11 +401,12 @@ def build_inventory(repo=REPO, scratch=None, vault=DEFAULT_VAULT, keep_days=14, 
     now = time.time() if now is None else now
     entries = sorted(scratch.iterdir(), key=lambda p: p.name)
     names = {p.name for p in entries}
-    refs, counts = _references(repo, vault, names)
+    refs, counts, unread = _references(repo, scratch, vault, names)
     worktrees = registered_worktrees(repo)
     verified = vault_verified(counts)
     main = MainCommits(repo)
-    rows = [_row(p, scratch, worktrees, refs, keep_days, now, verified, main) for p in entries]
+    rows = [_row(p, scratch, worktrees, refs, keep_days, now, verified and p.name not in unread, main)
+            for p in entries]
     buckets = {b: {'count': 0, 'bytes': 0} for b in BUCKETS}
     for row in rows:
         buckets[row['bucket']]['count'] += 1
@@ -425,7 +515,7 @@ def archive_entry(path, scratch, vault, files=None):
     """Copy the named files (default: every .md) into the vault archive with key shapes masked and verify each copy.
 
     Returns (archive folder, [(path relative to the entry, matches masked)] for each file that held any)."""
-    dest_root = Path(vault) / ARCHIVE_DIR / time.strftime('%Y-%m') / path.name
+    dest_root = Path(vault) / vault_docs() / 'Archived' / 'Scratch' / time.strftime('%Y-%m') / path.name
     if path.is_file():
         sources = [path]
     elif files is not None:
@@ -500,7 +590,7 @@ def apply(inv, verdicts, vault):
     repo, scratch = Path(inv['repo']), Path(inv['scratch'])
     rows = {r['name']: r for r in inv['rows']}
     names = {p.name for p in scratch.iterdir()}
-    refs, counts = _references(repo, vault, names)
+    refs, counts, unread = _references(repo, scratch, vault, names)
     if not vault_verified(counts):
         print('REFUSED: vault inputs unread now (unreadable={} unattempted={} absent={})'.format(
             counts['unreadable'], counts['unattempted'], counts['absent']))
@@ -520,8 +610,10 @@ def apply(inv, verdicts, vault):
         if not path.exists():
             drift = 'entry no longer exists'
         else:
-            live = _row(path, scratch, worktrees, refs, inv['keepDays'], live_now, True, main)
-            if live['gitWork']:
+            live = _row(path, scratch, worktrees, refs, inv['keepDays'], live_now, name not in unread, main)
+            if live['unverified']:
+                drift = 'its sidecar records or the metrics archive are unreadable now'
+            elif live['gitWork']:
                 drift = 'holds git work git has nowhere else, so only the owner removes it: ' + '; '.join(live['gitWork'])
             elif live['newestMtime'] != row['newestMtime']:
                 drift = 'newest mtime changed since the inventory'
@@ -591,6 +683,11 @@ def main(argv=None):
             print('FAILED   ' + problem)
         print('trimmed={} bytes={} failed={}'.format(len(removed), sum(size for _, size in removed), len(failed)))
         return 1 if failed else 0
+    try:
+        vault_docs()
+    except ValueError as exc:  # the lock names no project, so the vault folder is unknown
+        print('REFUSED: ' + str(exc))
+        return 2
     if args.cmd == 'inventory':
         result = build_inventory(repo=args.repo, scratch=args.scratch, vault=args.vault,
                                  keep_days=args.keep_days)

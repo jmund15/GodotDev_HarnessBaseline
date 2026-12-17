@@ -1055,7 +1055,7 @@ def _proved_by_grammar(words, at, state, meaning):
     if _shell_writes is None:
         return False
     readings = [literal_word(word, state) for word in words[at:]]
-    if not readings or readings[0] is None or _shell_writes.base(readings[0]) in _shell_writes.INTERPRETERS:
+    if not readings or readings[0] is None or _shell_writes.is_interpreter(_shell_writes.base(readings[0])):
         return False
     verb, targets = _shell_writes.program_writes(readings, path_set=meaning.path_written,
                                                  env=changed_environment(command_environment(state, words, at), state))

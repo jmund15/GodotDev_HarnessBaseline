@@ -32,6 +32,9 @@ if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 import adaptation  # noqa: E402
 
+sys.path.insert(0, _HOOKS_DIR)
+from _shell_lex import is_python  # noqa: E402
+
 # Pattern: command starts with cd (possibly quoted path) followed by &&
 CD_COMPOUND_PATTERN = re.compile(r'^cd\s+(".*?"|\'.*?\'|\S+)\s*&&')
 
@@ -49,9 +52,10 @@ SAFE_SEGMENT_COMMANDS = frozenset({
 
 # Never auto-approvable, whatever a project lists in `adaptation.json`: interpreters and
 # shells (arbitrary inline code would ride the approval) and anything that deletes, moves,
-# copies, writes or reaches the network.
+# copies, writes or reaches the network. Every Python spelling is an interpreter
+# (`_shell_lex.is_python`), so no name for it is listed here.
 NEVER_SAFE = frozenset({
-    "python", "python3", "py", "node", "npx", "npm", "node.js",
+    "node", "npx", "npm", "node.js",
     "bash", "sh", "zsh", "pwsh", "powershell", "cmd", "cmd.exe",
     "rm", "del", "erase", "rd", "rmdir", "mv", "move", "cp", "copy", "xcopy",
     "robocopy", "write", "tee", "curl", "wget", "ssh", "scp", "ftp", "nc",
@@ -88,7 +92,7 @@ def _effective_safe_commands() -> frozenset:
                 file=sys.stderr,
             )
             continue
-        if entry in NEVER_SAFE:
+        if entry in NEVER_SAFE or is_python(entry):
             print(
                 f"compound_cd_approver: read_only_commands entry {entry!r} is in NEVER_SAFE "
                 "-- skipped",

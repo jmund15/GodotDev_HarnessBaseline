@@ -20,7 +20,7 @@ Run the stages and halts in [`drive_spine.md`](../skills/_brainstorm_shared/driv
 
 Which entry command fits a piece of work (this one, `/architecture_brainstorm`, `/part_drive`) follows [`execution_depth.md`](../skills/_brainstorm_shared/execution_depth.md) §Entry routing; this command's own input is the `<topic-or-part>` above.
 
-**Preflight (before any exploration):** load the doctrine per [`design_contract.md`](../skills/_brainstorm_shared/design_contract.md) clause 1, so it is citable. Read the focus doc that [`plan_file_format.md`](../skills/_brainstorm_shared/plan_file_format.md)'s focus-deviation rule names, and report topic misalignment per its focus-note rule.
+**Preflight (before any exploration):** load the doctrine per [`design_contract.md`](../skills/_brainstorm_shared/design_contract.md) clause 1, so it is citable. Read `Claude/Meta/Development-Focus.md` and report topic misalignment per [`plan_file_format.md`](../skills/_brainstorm_shared/plan_file_format.md)'s focus-note rule.
 
 **Entry preconditions (halt, don't improvise):**
 

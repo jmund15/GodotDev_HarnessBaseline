@@ -75,6 +75,14 @@ def main():
         cases.append(("NEVER_SAFE: 'rm' is never added to the allowlist", not is_allowed(out)))
         cases.append(("NEVER_SAFE: the rejection names the entry on stderr", "rm" in err))
 
+        # --- jD: every Python spelling is an interpreter, so a versioned one never joins the allowlist ---
+        for program in ("python3.12", "py"):
+            tmp = fx.make_scratch(HOOK_NAME, REAL_HOOK, seed={"read_only_commands": [program]})
+            scratches.append(tmp)
+            out, err, _rc = run_hook(os.path.join(tmp, "hooks", HOOK_NAME), "cd /repo && %s -c 'print(1)'" % program)
+            cases.append(("NEVER_SAFE: the interpreter `%s` is never added to the allowlist" % program,
+                          not is_allowed(out) and program in err))
+
         # --- validation: shape regex rejects an entry with disallowed characters ----------
         tmp = fx.make_scratch(HOOK_NAME, REAL_HOOK, seed={"read_only_commands": ["Dotnet Build"]})
         scratches.append(tmp)

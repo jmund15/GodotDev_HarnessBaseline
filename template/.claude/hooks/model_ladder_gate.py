@@ -29,6 +29,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _checkout_root  # noqa: E402
+from _shell_lex import is_python  # noqa: E402
 from _hook_state import (fire_once_since_compaction, ladder_loads, ladder_text_digest, record_ladder_load,  # noqa: E402
                          mark_ladder_slice, read_json_salvage, state_path, update_json_locked, skill_in_context, consume_ladder_receipt, fail_ladder_receipt,
                          ladder_receipt_failure, normalize_stdout, skill_delivery_root, stdout_sha256)
@@ -164,7 +165,6 @@ def mark_loaded(payload):
     return bool(written and marked)
 
 
-_INTERPRETERS = ("python", "python3", "py", "py.exe", "python.exe", "python3.exe")
 _MODEL_REGISTRY = re.compile(r"(?:^|[/\\])model_registry\.py$")
 _EXIT_KEYS = ("exitCode", "exit_code", "code")
 
@@ -179,7 +179,7 @@ def _invokes_for_role(command):
         except ValueError:
             tokens = part.split()
         for index in range(len(tokens) - 2):
-            if (os.path.basename(tokens[index]).lower() in _INTERPRETERS
+            if (is_python(tokens[index])
                     and _MODEL_REGISTRY.search(tokens[index + 1]) and tokens[index + 2] == "for-role"):
                 return True
     return False

@@ -25,8 +25,8 @@ section heading carries. Scope is 1-4; a scope-4 item needs a plan doc, which Fu
 carry. A duplicate (case-insensitive title anywhere, or a same-domain near-duplicate by token
 overlap) writes nothing and exits 2; `--distinct` waives the near-duplicate check only.
 
-The vault TODO directory is `<VAULT_ROOT>/DevProjects/<PROJECT_NAME>/Claude/TODO` from
-.claude/baseline.lock.json's substitutions, the same owner hooks/overnight_ask_guard.py reads; a
+The vault TODO directory is `TODO` under `adaptation.vault_project_dir` (the lock's VAULT_ROOT and
+PROJECT_NAME with the `vault_project_dir` key), the same owner hooks/overnight_ask_guard.py reads; a
 lock without them is a refusal that names it. `--worklog`/`--archive`/`--mirror` override every path.
 
 `complete` runs steps 1-7 of commands/reference/worklog_complete.md: the BLOCK leaves

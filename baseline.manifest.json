@@ -5197,6 +5197,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_command_text_runs_script.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_compact_directive_anchor.py",
       "layer": "pure",
       "sync": "auto"
@@ -5444,6 +5449,21 @@
     {
       "path": ".claude/tests/test_editor_live_build_guard.py",
       "layer": "godot",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_effort_fill.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_effort_for.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_effort_record_fields.py",
+      "layer": "pure",
       "sync": "auto"
     },
     {
@@ -6272,7 +6292,17 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_oc_credential.sh",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_oc_proxy_probe.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_ollama_healthcheck.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -6553,6 +6583,11 @@
     },
     {
       "path": ".claude/tests/test_pre_workflow_dispatch.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_pre_workflow_effort_fill.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -7422,6 +7457,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_sidecar_nested_launcher_dir.sh",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_sidecar_perm_default.sh",
       "layer": "pure",
       "sync": "auto"
@@ -7462,6 +7502,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_sidecar_record_load_fields.sh",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_sidecar_record_rescues.sh",
       "layer": "pure",
       "sync": "auto"
@@ -7488,6 +7533,11 @@
     },
     {
       "path": ".claude/tests/test_sidecar_review_cli.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_sidecar_save_before_compact.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -7757,6 +7807,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_transport_effort_values.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_tree_cpu.py",
       "layer": "pure",
       "sync": "auto"
@@ -7768,6 +7823,11 @@
     },
     {
       "path": ".claude/tests/test_tres_format_worktree.py",
+      "layer": "godot",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_tres_guard_registration.py",
       "layer": "godot",
       "sync": "auto"
     },

@@ -24,13 +24,13 @@
     "close": ["python3 .claude/scripts/harness_tests.py --close"],
     "wide": [
       {
-        "runner": "(?i)(?:(?:python3?|py)\\s+)?(?:\\S*/)?harness_tests\\.py\\b",
+        "runner": "(?i)(?:(?:\\S*/)?(?:python[0-9.]*|py)(?:\\.exe)?\\s+)?(?:\\S*/)?harness_tests\\.py\\b",
         "exempt": ["^--help$", "^--tiers$"],
         "narrow": null,
         "hint": "scoped proofs (`--for`/`--proofs-for`) run at the dispatcher's merge: dispatch a `gate` job with them"
       },
       {
-        "runner": "(?i)(?:(?:python3?|py)\\s+-m\\s+)?pytest\\b",
+        "runner": "(?i)(?:(?:\\S*/)?(?:python[0-9.]*|py)(?:\\.exe)?\\s+-m\\s+)?pytest\\b",
         "exempt": ["^--help$", "^--collect-only$"],
         "narrow": {"requires": ["\\btest_[\\w.-]+\\.py\\b"]},
         "hint": "narrow: `python3 -m pytest .claude/tests/test_<unit>.py`; the whole battery runs at the dispatcher's merge: dispatch a `gate` job"

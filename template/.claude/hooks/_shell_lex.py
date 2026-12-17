@@ -1326,7 +1326,8 @@ def shell_code(command):
 
 
 Invocation = namedtuple("Invocation", "kind script path args")
-_PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?|py")
+PYTHON_PROGRAM = r"python(?:3(?:\.\d+)?)?|py"  # the program names `is_python` accepts, as pattern text for a command-line regex
+_PYTHON = re.compile(PYTHON_PROGRAM)
 
 
 def is_python(word):

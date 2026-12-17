@@ -828,3 +828,15 @@ def test_the_pid_lookup_reads_the_one_process_table_reader(table, expected, monk
         return table
     monkeypatch.setattr(_win_processes, "table", planted)
     assert kg._win_commandline("4242") == expected
+
+
+@pytest.mark.parametrize("program", ["python3", "py", "python3.12", "/usr/bin/python3.12", "C:/Python312/python3.12.exe"])
+def test_every_python_spelling_is_read_as_the_interpreter(program):
+    """jD: one predicate (`_shell_lex.is_python`) decides it, so a versioned interpreter's inline kill is read, its
+    launcher script is protected, and its `reap.py` call is the reaper's own."""
+    import re
+    code = "import subprocess; subprocess.run(['taskkill', '/F', '/IM', 'claude.exe'])"
+    assert len(list(kg._commands_run(f'{program} -c "{code}"'))) > 1, program
+    launcher = f"{program} .claude/tools/sidecar_launch.py --job x"
+    assert any(re.search(pattern, launcher) for pattern, _why in kg.PROTECTED), program
+    assert kg._name_selectors(f"{program} .claude/tools/reap.py --help") == [], program

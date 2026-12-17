@@ -1102,5 +1102,13 @@ def test_advance_notice_agrees_with_the_deny_on_every_state(tmp_path, monkeypatc
         assert bool(gate.advance_notice(payload)) is denied, (skill, ladder, digest)
 
 
+def test_every_python_spelling_runs_model_registry_for_role():
+    """jD: one predicate (`_shell_lex.is_python`) says which program word is a Python interpreter."""
+    gate = load('model_ladder_gate')
+    for program in ("python3", "py", "python3.12", "/usr/bin/python3.12", "C:/Python312/python3.12.exe"):
+        assert gate._invokes_for_role(program + " .claude/tools/model_registry.py for-role executor"), program
+    assert not gate._invokes_for_role('echo "python3.12 .claude/tools/model_registry.py for-role executor"')
+
+
 if __name__ == "__main__":
     raise SystemExit(main())
