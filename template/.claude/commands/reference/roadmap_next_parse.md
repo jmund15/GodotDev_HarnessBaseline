@@ -4,7 +4,7 @@ disable-model-invocation: true
 
 # Phase 2 — Parse Parts tables (bundled)
 
-Per the user `CLAUDE.md` *Local worker* — 3+ files for synthesis → route through `mcp__ai-worker__read_files` (offline fallback: a Haiku subagent per `common.md §3`):
+Per the user `CLAUDE.md` *Local worker* — 3+ files for synthesis → route through `mcp__ai-worker__read_files` (offline fallback per `common.md §3`: a substitute executor at the tier `orchestration` §5 picks):
 
 ```
 read_files(

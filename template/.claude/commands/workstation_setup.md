@@ -5,6 +5,7 @@ stamp-inputs:
   - ".claude/reference/project_stack.md"
   - ".claude/commands/workstation_setup.md"
   - ".claude/commands/reference/workstation_setup_land_runner.md"
+  - ".claude/commands/reference/workstation_setup_git_config.md"
   - ".claude/tools/vault_sync.py"
   - ".claude/hooks/vault_mirror_start.py"
   - ".claude/tools/user_scope.py"
@@ -48,9 +49,10 @@ reports one NOT-ADOPTED row for them, runs every other phase, and counts the gap
 3. Harness baseline: `python3 .claude/tools/baseline_sync.py check --strict`. Exit 0 → PROVISIONED.
    A non-zero exit is reported with its states; `/sync_baseline` owns the follow-up. Do not pull
    unprompted.
-4. `git -C <repo> config core.hooksPath .claude/githooks`; `git -C <repo> config --get core.hooksPath`
-   prints `.claude/githooks`. Its commit-msg hook re-checks at commit time that the commit reverts no
-   peer's commit, and runs every commit judge on the index git writes.
+4. Git config (per-clone hooks path, lock and measurement merge drivers, commit-graph changed-path
+   filters; global long paths): run the steps of
+   [`workstation_setup_git_config.md`](reference/workstation_setup_git_config.md); each setting's
+   `--get` prints its value.
 
 ## Phase 1 — Prerequisites (verify, report versions)
 
