@@ -61,12 +61,16 @@ def checked_run(args, allowed=(0, 2), **kwargs):
     return result
 
 
-def review_keys():
-    """The first two review lenses with a fenced prompt block; each project names its own lenses.
+PLACEHOLDER_KEYS = ["review-lens-a", "review-lens-b"]
 
-    A project without the coding-layer review registry has no lens to name: the brief texts only quote a key."""
+
+def review_keys():
+    """The first two review lenses with a fenced prompt block, or None when the project holds fewer.
+
+    Each project names its own lenses in `review_agents.project.md`; the shared registry holds only the preamble.
+    A project without lenses has none to name: the brief texts only quote a key."""
     if not os.path.isfile(REVIEW_REGISTRY):
-        return ["review-lens-a", "review-lens-b"]
+        return None
     def lens(*args):
         return checked_run([sys.executable, LENS] + list(args), allowed=(0,), capture_output=True,
                            text=True, encoding="utf-8", cwd=ROOT, timeout=60).stdout
@@ -78,9 +82,7 @@ def review_keys():
             break
         if "```\n" in lens("get", key):
             keys.append(key)
-    if len(keys) < 2:
-        raise RuntimeError("review registry has fewer than 2 lenses with a prompt block: %r" % listed)
-    return keys
+    return keys if len(keys) == 2 else None
 
 
 STATE = tempfile.mkdtemp(prefix="nestedfanout_state_")
@@ -102,10 +104,11 @@ def run(payload, extra_env=None):
 
 def main():
     try:
-        key_a, key_b = review_keys()
+        real_keys = review_keys()
     except RuntimeError as exc:
         print("FAIL lens.py index review did not run:", exc)
         return 1
+    key_a, key_b = real_keys or PLACEHOLDER_KEYS
     tmp = tempfile.mkdtemp(prefix="nestedfanout_")
     transcript = os.path.join(tmp, "t.jsonl")
     with open(transcript, "w", encoding="utf-8") as fh:
@@ -190,9 +193,9 @@ def main():
             json.dump({"roster": [{"key": key} for key in keys]}, fh)
         return path
 
-    lens_registries = os.path.isfile(REVIEW_REGISTRY) and os.path.isfile(PLAN_CHECK_REGISTRY)
+    lens_registries = real_keys and os.path.isfile(PLAN_CHECK_REGISTRY)
     if not lens_registries:
-        print("ok   lens-brief cases need the coding-layer registries, and this project lacks one")
+        print("ok   lens-brief cases need the coding-layer registries and two review lenses, and this project lacks one")
     else:
         try:
             checked_run(
