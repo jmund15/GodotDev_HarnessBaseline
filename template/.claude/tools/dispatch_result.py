@@ -588,9 +588,17 @@ def _changed_rows(root, write_set, returned, since, base="HEAD"):
     """One row per path in writeSet or the deliverable's changedPaths: its git status (`unchanged` when
     git lists none), and whether it lies outside writeSet. A gitignored file counts (`!!`) when its
     mtime is after `since` (epoch seconds): a new proof or fixture under a gitignored writeSet entry is a change.
-    A path committed between `base` and HEAD reads `committed`."""
-    scope = list(write_set) + [p for p in returned if p not in write_set]
+    A path committed between `base` and HEAD reads `committed`. A path outside `root` (a worktree job's run folder
+    in the main checkout) is not git's to read there, since one such pathspec fails the whole call: it reads
+    `written` when a file under it changed after `since`."""
+    every = list(write_set) + [p for p in returned if p not in write_set]
+    outside = [p for p in every if not _under(root, p)]
+    scope = [p for p in every if p not in outside]
     rows, seen = [], set()
+    for path in outside:
+        if _tree_written_since(path, since):
+            seen.add(path)
+            rows.append({"status": "written", "path": path, "outside": not _inside(path, write_set)})
     if scope:
         for line in _git(root, "status", "--short", "--ignored", "--untracked-files=all", "--", *scope).splitlines():
             if len(line) < 4:
@@ -605,10 +613,35 @@ def _changed_rows(root, write_set, returned, since, base="HEAD"):
                 if path and path not in seen:
                     seen.add(path)
                     rows.append({"status": "committed", "path": path, "outside": not _inside(path, write_set)})
-    for path in scope:
+    for path in every:
         if path not in seen:
             rows.append({"status": "unchanged", "path": path, "outside": not _inside(path, write_set)})
     return rows
+
+
+def _under(root, path):
+    """True for a relative path, or an absolute one inside `root`."""
+    if not os.path.isabs(path):
+        return True
+    try:
+        Path(path).resolve().relative_to(Path(root).resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _tree_written_since(path, since):
+    """True when `path`, or any file under it, has an mtime after `since`."""
+    if os.path.isfile(path):
+        return os.path.getmtime(path) > since
+    for folder, _, names in os.walk(path):
+        for name in names:
+            try:
+                if os.path.getmtime(os.path.join(folder, name)) > since:
+                    return True
+            except OSError:
+                continue
+    return False
 
 
 def _inside(path, write_set):
@@ -716,7 +749,7 @@ def _sidecar_origin(root, source, label, brief):
         raise Refused(f"label {label} ran as a native Workflow job, so this out dir holds its {label}.md and no "
                       f"sidecar record. Give consume the Workflow run dir instead: "
                       f"<session dir>/subagents/workflows/<run id> (the run id is in the Workflow call's result)")
-    job = _inventory_job(out_dir, label) if Path(source).is_dir() else {}
+    job = _inventory_job(out_dir, label)
     workdir = job.get("workdir")
     brief = brief or job.get("brief")
     try:

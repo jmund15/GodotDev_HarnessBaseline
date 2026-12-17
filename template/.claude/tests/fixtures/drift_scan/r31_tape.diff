@@ -1,0 +1,38 @@
+diff --git a/src/ui/Tape.tsx b/src/ui/Tape.tsx
+index afdcecd25..4dc1b4b02 100644
+--- a/src/ui/Tape.tsx
++++ b/src/ui/Tape.tsx
+@@ -132,22 +133,11 @@ function TrailTape({ look, head, lead, places }: { look?: CSSProperties; head: R
+-    <>
+-      <button
+-        ref={key_}
+-        type="button"
+-        data-kit="text"
+-        data-tape=""
+-        className={`${reach.reach} ${styles.go}`}
+-        aria-expanded={open}
+-        aria-haspopup="dialog"
+-        aria-label={`Where it lives: ${whereWords}`}
+-        onClick={(e) => (e.stopPropagation(), setOpen(true))}
+-      >
+-        {tape}
+-      </button>
+-      <Modal kind="popover" open={open} anchor={key_} title="Where it lives" onClose={() => setOpen(false)}>
+-        <List label="Where it lives">
+-          {places.map((p) => (
+-            <ListRow key={p.id} primary={p.label} onActivate={p.onPick && (() => (setOpen(false), p.onPick?.()))} hitProps={{ "aria-label": `Go to ${p.label}` }} />
+-          ))}
+-        </List>
+-      </Modal>
+-    </>
++    <button
++      type="button"
++      data-kit="text"
++      data-tape=""
++      className={`${reach.reach} ${styles.go}`}
++      aria-label={`Go to ${places[last].label}, where it lives: ${whereWords}`}
++      title={shortened ? whereWords : undefined}
++      onClick={(e) => (e.stopPropagation(), onGo())}
++    >
++      {tape}
++    </button>

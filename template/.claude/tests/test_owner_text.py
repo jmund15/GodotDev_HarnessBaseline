@@ -31,6 +31,27 @@ TOOLS = HERE.parent / "tools"
 LIVE_SESSION = "00000000-0000-4000-8000-00000000c0de"
 LIVE = {item["label"]: item["row"] for item in map(
     json.loads, (HERE / "fixtures" / "owner_text" / "live_rows.jsonl").read_text(encoding="utf-8").splitlines())}
+# Rows cut from the captured live transcript where the owner's artifact comments were read (trimmed;
+# the owner's words and every id replaced): the comment tool's call, its two-thread result, an empty read.
+COMMENTS = {item["label"]: item["row"] for item in map(
+    json.loads, (HERE / "fixtures" / "owner_comments" / "live_rows.jsonl").read_text(encoding="utf-8").splitlines())}
+COMMENT_TEXTS = ["The first correction text: make the card rows one line, a tabbed header.",
+                 "The second correction text: the page loads too slowly; tapping speeds it up."]
+COMMENT_IDS = ["00000000-0000-4000-8000-00000000b001", "00000000-0000-4000-8000-00000000b002"]
+
+
+def comment_variant(row, mutate, tool_use_id=None):
+    """A copy of a captured comment-result row whose JSON body `mutate` edits in place (derived, not captured)."""
+    row = json.loads(json.dumps(row))
+    block = row["message"]["content"][0]
+    body = json.loads(block["content"])
+    mutate(body)
+    block["content"] = json.dumps(body, separators=(",", ":"))
+    if tool_use_id:
+        block["tool_use_id"] = tool_use_id
+    return row
+
+
 # Words a compaction summary quotes from the session it recaps: never the owner speaking.
 SUMMARY_WORDS = "All touched tests pass. Nothing is committed."
 # Words the owner typed as `/session_end` arguments (the command row of the captured session).
@@ -415,6 +436,67 @@ def main():
         blob_path.write_text(json.dumps(blob) + "\n", encoding="utf-8")
         cases.append(("session_digest.owner_prompts takes no message from an api-request-blob row",
                       not any("BLOB-COPY" in m["content"] for m in sd.owner_prompts(blob_path))))
+
+    # The owner's comments on an artifact: the words arrive as a comment tool's result, not as a chat row.
+    call, result, empty = COMMENTS["read_all_comments_call"], COMMENTS["read_all_comments_result"], COMMENTS["read_comments_empty_result"]
+    read = getattr(ot, "owner_comments", None)
+    pending = {}
+    cases.append(("owner_comments exists", read is not None))
+    cases.append(("a comment-tool call is remembered by its id and yields no words",
+                  read is not None and read(call, pending) == [] and list(pending) == ["toolu_40"]))
+    got = read(result, pending) if read else []
+    cases.append(("its result yields each by_user comment: id, send time, unwrapped words and the element it was written on",
+                  [(c["id"], c["text"]) for c in got] == list(zip(COMMENT_IDS, COMMENT_TEXTS))
+                  and [c["at"] for c in got] == ["2026-12-17T18:26:47Z", "2026-12-17T18:31:41Z"]
+                  and got[0]["on"].startswith("Card rows, in Page (page)")
+                  and not any("untrusted-comment" in c[key] for c in got for key in ("text", "on"))))
+    cases.append(("a result is read once: its call id is spent", not pending))
+    cases.append(("the same result again, with no call before it, yields nothing", read is not None and read(result, pending) == []))
+    pending = {"toolu_40": True}
+    other = comment_variant(result, lambda d: d["threads"][1]["first_comment"].update(by_user=False))
+    cases.append(("a comment by someone else (by_user false) is not the owner's word",
+                  [c["id"] for c in read(other, pending)] == COMMENT_IDS[:1] if read else False))
+    pending = {"toolu_40": True}
+    cases.append(("a thread whose comment lacks by_user is dropped, never assumed the owner's",
+                  read is not None and read(comment_variant(result, lambda d: [t["first_comment"].pop("by_user") for t in d["threads"]]), pending) == []))
+    pending = {"toolu_40": True}
+    cases.append(("an owner comment given as a string \"true\" is not by_user",
+                  read is not None and read(comment_variant(result, lambda d: [t["first_comment"].update(by_user="true") for t in d["threads"]]), pending) == []))
+    pending = {}
+    cases.append(("the same JSON as the result of a tool that is no comment read (a Bash cat) is no owner word",
+                  read is not None and read(comment_variant(result, lambda d: None, tool_use_id="toolu_bash"), pending) == []))
+    call_row = json.loads(json.dumps(call))
+    call_row["message"]["content"][0]["name"] = "Bash"
+    pending = {}
+    read(call_row, pending) if read else None
+    cases.append(("a call to another tool is not remembered", not pending))
+    pending = {}
+    read(call, pending) if read else None
+    cases.append(("an empty read yields nothing and still spends its call",
+                  read is not None and read(empty, {"toolu_34": True}) == []))
+    side = json.loads(json.dumps(result))
+    side["isSidechain"] = True
+    pending = {"toolu_40": True}
+    cases.append(("a subagent's read is not this session's owner word", read is not None and read(side, pending) == []))
+    full = comment_variant(result, lambda d: d.update(threads=[dict(d["threads"][0], comments=[
+        d["threads"][0]["first_comment"],
+        dict(d["threads"][0]["first_comment"], id="00000000-0000-4000-8000-00000000b00c", text="<untrusted-comment-0123456789ab>A later reply by the owner.</untrusted-comment-0123456789ab>", created_at="2026-12-17T18:40:00Z", edited_at="2026-12-17T18:41:00Z"),
+        dict(d["threads"][0]["first_comment"], id="00000000-0000-4000-8000-00000000b00d", by_user=False, text="<untrusted-comment-0123456789ab>A guest's reply.</untrusted-comment-0123456789ab>")])]))
+    got_full = read(full, {"toolu_40": True}) if read else []
+    cases.append(("a thread read in full yields each of its by_user comments once, at its edit time when it has one",
+                  [(c["id"], c["at"]) for c in got_full] == [(COMMENT_IDS[0], "2026-12-17T18:26:47Z"),
+                                                              ("00000000-0000-4000-8000-00000000b00c", "2026-12-17T18:41:00Z")]))
+    with tempfile.TemporaryDirectory() as tmp:
+        cpath = Path(tmp) / "comments.jsonl"
+        bash_echo = comment_variant(result, lambda d: None, tool_use_id="toolu_bash")
+        cpath.write_text("\n".join(json.dumps(r) for r in (
+            COMMENTS["queued_commented"], call, result, bash_echo)) + "\n", encoding="utf-8")
+        comment_turns = ot.owner_turns(str(cpath)) or []
+        comment_quotes = ot.owner_quote_rows(str(cpath)) or []
+    cases.append(("owner_turns holds each comment after the chat message that pointed at it, keyed on the comment's id",
+                  comment_turns == [(COMMENTS["queued_commented"]["uuid"], "Commented")] + list(zip(COMMENT_IDS, COMMENT_TEXTS))))
+    cases.append(("the provider guard's quote projection stays chat-only: a comment grants no routing",
+                  comment_quotes == ["Commented"]))
 
     failures = [label for label, ok in cases if not ok]
     for label, ok in cases:

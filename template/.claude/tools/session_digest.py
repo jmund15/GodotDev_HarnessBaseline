@@ -311,6 +311,55 @@ def _answer_rows(line: str, index: int, asked: dict) -> list[dict]:
             if tool_use_id and tool_use_id in asked and not is_error and text.strip()]
 
 
+COMMENT_ON_CHARS = 70
+
+
+def recover_owner_comments(path: Path) -> list[dict]:
+    """The owner's comments on an artifact, which reach the transcript only as a comment tool's result.
+
+    The owner gives most UI corrections as comments and says only "Commented" in chat, so the words they
+    point at sat in a tool result no prompt reader looked at (observed 2026-12-17: the
+    packet of `codify_prompt.py` held none of the 18:26 and 18:31 comments). One row per read that brings
+    comments not seen before; `_comment_rows` says which count."""
+    state = {"pending": {}, "seen": {}}
+    recovered = []
+    with open(path, encoding="utf-8") as fh:
+        for i, line in enumerate(fh, 1):
+            recovered += _comment_rows(line, i, state["pending"], state["seen"])
+    return recovered
+
+
+def _comment_rows(line: str, index: int, pending: dict, seen: dict) -> list[dict]:
+    """`recover_owner_comments` for one transcript line. `pending` holds the comment-read tool_use ids asked so far
+    and `seen` the comments already returned, both JSON-native so a resumed scan keeps them. The row sits at the
+    result's line, one row for the whole read: a round of dozens of comments is one owner message for the
+    compaction anchor, whose budget it must not take from the chat messages, and each comment keeps its own send
+    time in the content and in `comments`. A comment read again, with the same words, is no new owner word; an edit
+    is. Which comments count (`by_user`, a call this module saw, no subagent) is `_owner_text.owner_comments`."""
+    if "read_comments" not in line and "read_all_comments" not in line and not any(t in line for t in pending):
+        return []
+    try:
+        entry = json.loads(line)
+    except (json.JSONDecodeError, ValueError):
+        return []
+    fresh = []
+    for comment in _owner_text.owner_comments(entry, pending):
+        key = "%s\0%s" % (comment["id"], comment["text"])
+        if key not in seen:
+            seen[key] = True
+            fresh.append(comment)
+    if not fresh:
+        return []
+    def clipped(text):
+        return text if len(text) <= COMMENT_ON_CHARS else text[:COMMENT_ON_CHARS - 1].rstrip() + "…"
+    lines = ["(comment %s) %s%s" % ((c["at"] or "")[:16] + "Z", c["text"], " [on: %s]" % clipped(c["on"]) if c["on"] else "")
+             for c in fresh]
+    stamps = [c["at"] for c in fresh if c["at"]]
+    return [{"index": index, "timestamp": max(stamps, key=lambda at: _aw_epoch(at) or 0) if stamps else entry.get("timestamp"),
+             "content": "\n".join(lines), "signals": [], "matched_patterns": [], "recovered": "owner_comments",
+             "comments": fresh}]
+
+
 def merge_recovered_prompts(user_messages: list[dict], recovered: list[dict]) -> list[dict]:
     """Fold recovered prompts into the builder's list, in transcript order. Rows that share a
     line index share one evidence ID and keep both bodies."""
@@ -367,16 +416,18 @@ def _owner_feed(state: dict, index: int, line: str) -> None:
         state["messages"].append(found[1])
     state["meta"] += _meta_command_rows(line, index)
     state["answers"] += _answer_rows(line, index, state["asked"])
+    state["comments"] += _comment_rows(line, index, state["pending"], state["seen"])
 
 
 OWNER_SCAN = _transcript_scan.Scanner(
-    "owner_prompts", lambda: {"messages": [], "meta": [], "answers": [], "asked": {}}, _owner_feed,
+    "owner_prompts",
+    lambda: {"messages": [], "meta": [], "answers": [], "asked": {}, "comments": [], "pending": {}, "seen": {}}, _owner_feed,
     sources=[__file__, _transcript_summary.__file__, _owner_text.__file__])
 
 
 def owner_prompts(path: Path, *, on_assistant=None) -> list[dict]:
-    """Every owner message in transcript order: typed prompts, command arguments and question
-    answers. The one definition this digest and hooks/compact_directive_anchor.py both read. One pass
+    """Every owner message in transcript order: typed prompts, command arguments, question
+    answers and the owner's artifact comments (one row per comment-tool read). The one definition this digest and hooks/compact_directive_anchor.py both read. One pass
     folds the builder's user messages and both recover passes, resumed from the transcript scan cache.
     A caller that also needs assistant rows can receive (line index, row) in the same cold pass.
     """
@@ -390,7 +441,7 @@ def owner_prompts(path: Path, *, on_assistant=None) -> list[dict]:
                 row = _message_row(line, "assistant")
                 if row is not None:
                     on_assistant(index, row)
-    return merge_recovered_prompts(state["messages"], state["meta"] + state["answers"])
+    return merge_recovered_prompts(state["messages"], state["meta"] + state["answers"] + state["comments"])
 
 
 def owner_turn_transcript(project_dir, session_id):

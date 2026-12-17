@@ -37,6 +37,29 @@ TOOL_WORDS = "the quarry cart rolled past the seventh marker while the tide was 
 COMPACT_WORDS = "the summary says the glasshouse inventory was reconciled against the ferry manifest"
 SDK_WORDS = "child brief: audit the copper kettle ledger against the tin roof receipts thoroughly"
 SHORT_PHRASE = "please fix the bug"
+# The owner's artifact comments reach a transcript only as a comment tool's result; rows cut from a captured one (trimmed).
+COMMENT_WORDS = "the lantern stairs read as one flat wall of text and need a tabbed header instead"
+GUEST_WORDS = "a guest wrote that the harbor bell tower should chime twice before the morning ferry"
+ECHO_WORDS = "a file the shell printed holds a pasted comment about the moss garden gate hinges"
+COMMENT_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "owner_comments" / "live_rows.jsonl"
+
+
+def _comment_rows() -> list:
+    live = {item["label"]: item["row"] for item in map(json.loads, COMMENT_FIXTURE.read_text(encoding="utf-8").splitlines())}
+    wrap = lambda words: "<untrusted-comment-0123456789ab>%s</untrusted-comment-0123456789ab>" % words
+
+    def result(tool_use_id, owner_words, guest_words):
+        row = json.loads(json.dumps(live["read_all_comments_result"]))
+        block = row["message"]["content"][0]
+        body = json.loads(block["content"])
+        body["threads"][0]["first_comment"]["text"] = wrap(owner_words)
+        body["threads"][1]["first_comment"].update(text=wrap(guest_words), by_user=False)
+        block.update(tool_use_id=tool_use_id, content=json.dumps(body, separators=(",", ":")))
+        return row
+
+    echoed = result("toolu_bash", ECHO_WORDS, ECHO_WORDS)
+    return [dict(row, entrypoint="cli") for row in (live["read_all_comments_call"],
+                                                    result("toolu_40", COMMENT_WORDS, GUEST_WORDS), echoed)]
 
 
 def _slug(path: str) -> str:
@@ -69,6 +92,7 @@ def _plant(config: Path) -> Path:
              message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t2",
                                                     "content": "User has answered your questions"}]}),
     ]
+    owner += [_row(**row) for row in _comment_rows()]
     (proj / (REAL_ID + ".jsonl")).write_text("\n".join(owner) + "\n", encoding="utf-8")
     (proj / REAL_DIR_ID).mkdir()
     # A proof run in a throwaway checkout writes its own transcript under a temp-folder project, with an authored id.
@@ -160,6 +184,28 @@ def test_a_queued_prompt_and_an_answer_are_owner_words(tmp: Path) -> None:
     index = _index(tmp)
     assert "owner_words" in _kinds(index, QUEUED_WORDS)
     assert "owner_words" in _kinds(index, ANSWER_WORDS)
+
+
+@_with_tmp
+def test_an_owner_comment_read_through_the_comment_tool_is_owner_words(tmp: Path) -> None:
+    assert "owner_words" in _kinds(_index(tmp), COMMENT_WORDS)
+
+
+@_with_tmp
+def test_another_persons_comment_and_a_comment_shaped_tool_output_pass(tmp: Path) -> None:
+    assert _kinds(_index(tmp), GUEST_WORDS, ECHO_WORDS) == set()
+
+
+@_with_tmp
+def test_a_cache_built_before_comments_counted_is_rebuilt_not_trusted(tmp: Path) -> None:
+    import pickle
+    projects = _plant(tmp / "config")
+    cache = tmp / "cache"
+    cache.mkdir()
+    old = {"version": identity._CACHE_VERSION - 1, "files": {}, "bits": bytearray(identity._GRAM_BITS >> 3)}
+    (cache / "owner_words.pkl").write_bytes(pickle.dumps(old, protocol=5))
+    index = identity.LeakIndex(projects, lambda: "", cache_dir=cache)
+    assert "owner_words" in _kinds(index, COMMENT_WORDS)
 
 
 @_with_tmp

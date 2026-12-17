@@ -20,9 +20,36 @@ from pathlib import Path
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+os.environ["HARNESS_HOOK_STATE_DIR"] = tempfile.mkdtemp(prefix="digest_answers_state_")  # the transcript scan cache
 spec = importlib.util.spec_from_file_location("sd", os.path.join(HERE, "..", "tools", "session_digest.py"))
 sd = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sd)
+
+# Rows cut from the captured live transcript where the owner's artifact comments were read (trimmed; words and ids replaced).
+COMMENTS = {item["label"]: item["row"] for item in map(
+    json.loads, (Path(HERE) / "fixtures" / "owner_comments" / "live_rows.jsonl").read_text(encoding="utf-8").splitlines())}
+COMMENT_TEXTS = ["The first correction text: make the card rows one line, a tabbed header.",
+                 "The second correction text: the page loads too slowly; tapping speeds it up."]
+
+
+def comment_variant(row, mutate, tool_use_id=None, uuid=None):
+    """A copy of a captured comment-result row whose JSON body `mutate` edits in place (derived, not captured)."""
+    row = json.loads(json.dumps(row))
+    block = row["message"]["content"][0]
+    body = json.loads(block["content"])
+    mutate(body)
+    block["content"] = json.dumps(body, separators=(",", ":"))
+    if tool_use_id:
+        block["tool_use_id"] = tool_use_id
+    return row
+
+
+def asked(row, tool_id):
+    """The captured comment-tool call under another call id."""
+    row = json.loads(json.dumps(row))
+    row["message"]["content"][0]["id"] = tool_id
+    return row
+
 
 ANSWER = 'The user answered: "Which edits?"="Do all recommendations"'
 MISSING_ID_ANSWER = 'The user answered: "Missing ids?"="Must not match"'
@@ -121,6 +148,72 @@ def main():
         missing_id_found = sd.recover_question_answers(missing_id_path)
         cases.append(("a question and result without ids never match",
                       not any(MISSING_ID_ANSWER in r["content"] for r in missing_id_found)))
+
+        # The owner's artifact comments: words that reach the transcript only as a comment tool's result.
+        call, result = COMMENTS["read_all_comments_call"], COMMENTS["read_all_comments_result"]
+        reread = comment_variant(result, lambda d: None, tool_use_id="toolu_41")
+        edited = comment_variant(result, lambda d: d["threads"][0]["first_comment"].update(
+            text="<untrusted-comment-0123456789ab>The first correction, reworded.</untrusted-comment-0123456789ab>",
+            edited_at="2026-12-17T18:40:00Z") or d.update(threads=d["threads"][:1]), tool_use_id="toolu_42")
+        strangers = comment_variant(result, lambda d: [t["first_comment"].update(by_user=False) for t in d["threads"]],
+                                    tool_use_id="toolu_43")
+        echoed = comment_variant(result, lambda d: None, tool_use_id="toolu_bash")
+        sidechain = dict(comment_variant(result, lambda d: None, tool_use_id="toolu_44"), isSidechain=True)
+        comment_rows = [COMMENTS["queued_commented"], call, result, asked(call, "toolu_41"), reread,
+                        asked(call, "toolu_42"), edited, asked(call, "toolu_43"), strangers, echoed,
+                        asked(call, "toolu_44"), sidechain]
+        comment_path = Path(tmp) / "comments.jsonl"
+        comment_path.write_text("\n".join(json.dumps(r) for r in comment_rows) + "\n", encoding="utf-8")
+        recover_comments = getattr(sd, "recover_owner_comments", None)
+        found_comments = recover_comments(comment_path) if recover_comments else None
+        cases.append(("recover_owner_comments exists", recover_comments is not None))
+        cases.append(("one row per read that brings new owner words: the first read and the edit, not the re-read, strangers, echo or subagent",
+                      [m["index"] for m in found_comments or []] == [3, 7]))
+        first = (found_comments or [{}])[0]
+        cases.append(("a read's row sits at its result line, stamped with the latest comment's send time, flagged as recovered comments",
+                      first.get("timestamp") == "2026-12-17T18:31:41Z" and first.get("recovered") == "owner_comments"))
+        cases.append(("its content holds each comment's words under its own send minute, and the element it was written on",
+                      all(t in first.get("content", "") for t in COMMENT_TEXTS)
+                      and "(comment 2026-12-17T18:26Z) " + COMMENT_TEXTS[0] in first.get("content", "")
+                      and "(comment 2026-12-17T18:31Z) " + COMMENT_TEXTS[1] in first.get("content", "")
+                      and "[on: Card rows, in Page (page)" in first.get("content", "")))
+        cases.append(("its structured comments keep id, send time, whole words and element for a reader that needs each",
+                      [(c["id"], c["at"], c["text"]) for c in first.get("comments", [])]
+                      == [("00000000-0000-4000-8000-00000000b001", "2026-12-17T18:26:47Z", COMMENT_TEXTS[0]),
+                          ("00000000-0000-4000-8000-00000000b002", "2026-12-17T18:31:41Z", COMMENT_TEXTS[1])]
+                      and first["comments"][0]["on"].startswith("Card rows, in Page (page)")))
+        second = (found_comments or [{}, {}])[1] if len(found_comments or []) > 1 else {}
+        cases.append(("an edited comment is new owner words: the reworded text at its edit time, once",
+                      [(c["id"], c["at"], c["text"]) for c in second.get("comments", [])]
+                      == [("00000000-0000-4000-8000-00000000b001", "2026-12-17T18:40:00Z", "The first correction, reworded.")]))
+        long_on = comment_variant(result, lambda d: d["threads"][0]["anchor"].update(
+            label="<untrusted-comment-0123456789ab>%s</untrusted-comment-0123456789ab>" % ("an element name " * 30)),
+            tool_use_id="toolu_45")
+        long_path = Path(tmp) / "long.jsonl"
+        long_path.write_text("\n".join(json.dumps(r) for r in (asked(call, "toolu_45"), long_on)) + "\n", encoding="utf-8")
+        long_row = ((recover_comments(long_path) if recover_comments else []) or [{}])[0]
+        cases.append(("the element label in a row's content is clipped, the whole label stays structured",
+                      bool(long_row.get("content")) and len(long_row["content"].partition("[on: ")[2].partition("]")[0]) in range(1, 72)
+                      and len(long_row["comments"][0]["on"]) == len(("an element name " * 30).strip())))
+        owned = sd.owner_prompts(comment_path)
+        cases.append(("owner_prompts returns the chat message and each new comment read, in transcript order",
+                      [m["index"] for m in owned] == [1, 3, 7]
+                      and owned[0]["content"] == "Commented" and owned[1].get("recovered") == "owner_comments"))
+        cases.append(("a comment read is a substantive owner prompt for the digest and the compaction anchor",
+                      all(sd.is_substantive_owner_prompt(m) for m in owned)))
+        cache_path = Path(tmp) / "resumed.jsonl"
+        head = comment_rows[:4]
+        cache_path.write_text("\n".join(json.dumps(r) for r in head) + "\n", encoding="utf-8")
+        before = sd.owner_prompts(cache_path)
+        with open(cache_path, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write("\n".join(json.dumps(r) for r in comment_rows[4:7]) + "\n")
+        after = sd.owner_prompts(cache_path)
+        cases.append(("a scan resumed from its cache still knows which comments it read: the re-read adds no row, the edit does",
+                      [m["index"] for m in before] == [1, 3] and [m["index"] for m in after] == [1, 3, 7]))
+        cold = sd.merge_recovered_prompts(sd._digest_dict(cache_path)["user_messages"] or [],
+                                          sd.recover_meta_command_prompts(cache_path) + sd.recover_question_answers(cache_path)
+                                          + (recover_comments(cache_path) if recover_comments else []))
+        cases.append(("the resumed scan equals a cold full parse", after == cold))
 
         real_argv = sys.argv
         real_pick = sd.pick_transcript

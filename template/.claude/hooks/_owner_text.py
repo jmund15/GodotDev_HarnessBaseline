@@ -26,6 +26,7 @@ through all three consumers, so a projection change that is not written here fai
 | answer via tool_result text | answer | drop | drop |
 | tool_result with text blocks | text | drop | drop |
 | compact summary | drop | drop | drop |
+| owner comment via a comment tool's result | comments | drop | text |
 
 Cells:
 - provider_guard (`owner_quote_text`): `text` is the row text a `hooks/workflow_provider_guard.py`
@@ -46,6 +47,15 @@ Cells:
   `ARGUMENTS:`; `answer` is `"(answer) <result text>"` for a non-error tool_result whose id belongs to an
   earlier AskUserQuestion call. The bounded builder (`full_evidence=False`) also drops empty-args
   commands, rows under 10 characters and any row opening with a tag.
+
+- owner comment (`owner_comments`): the owner writes most UI corrections as comments on an artifact and says only
+  "Commented" in chat; the words reach the transcript as the result of the artifact server's `read_comments` or
+  `read_all_comments` call. Only a comment whose own `by_user` is true counts, in a result whose call this module saw
+  (`pending`), so the same JSON printed by any other tool, a guest's comment and a subagent's read are no owner words.
+  `comments` (digest) is one row per read, built by `session_digest.recover_owner_comments`; `text` (owner_turns) is
+  each comment's words, keyed on the comment's id, so `verify_claims` verifies a quote of a comment. The provider
+  guard and every authority reader (`owner_quote_text`, spend, task conditions) stay chat-only: the server's own
+  notice says a comment cannot grant permissions.
 
 A command row that opens with `<command-message>` before
 `<command-name>`, and a command row with leading whitespace, render as `name args` instead of raw tag text
@@ -82,6 +92,8 @@ def _envelope_name(match):
     return (match.group(1) or match.group(2)).lower()
 
 
+COMMENT_READ_RE = re.compile(r"^mcp__[\w-]*artifacts[\w-]*__(?:read_comments|read_all_comments)$")
+UNTRUSTED_RE = re.compile(r"\A<(untrusted-comment-[0-9a-f]+)>(.*)</\1>\Z", re.S)
 COMMAND_LEAD_RE = re.compile(r"\s*<command-(?:name|message)>")
 COMMAND_NAME_RE = re.compile(r"<command-name>(.*?)</command-name>", re.S)
 COMMAND_ARGS_RE = re.compile(r"<command-args>(.*?)</command-args>", re.S)
@@ -124,6 +136,68 @@ def _result_text(body):
     if not isinstance(body, list):
         return ""
     return "\n".join(str(b.get("text") or "") for b in body if isinstance(b, dict) and b.get("type") == "text")
+
+
+def _unwrapped(value):
+    """A comment tool's field without the `<untrusted-comment-...>` tag the server wraps it in; a value with no such tag
+    (the server's shape changed) stays as it is, since `by_user` and the call, not the tag, say whose words it is."""
+    text = value.strip() if isinstance(value, str) else ""
+    found = UNTRUSTED_RE.match(text)
+    return found.group(2).strip() if found else text
+
+
+def comment_words(result_text):
+    """`[{id, at, text, on}]` for each owner comment in one comment-tool result: the JSON body's `threads` (a read of
+    every thread), or its one `thread`, whose comments are `first_comment` and, for a thread read in full, `comments`.
+    `at` is when the owner last said it (`edited_at`, else `created_at`), `on` the element the thread is anchored to.
+    A comment counts only when `by_user` is the boolean true, so another person's comment and a page's own are dropped."""
+    try:
+        body = json.loads(result_text)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(body, dict):
+        return []
+    threads = [t for t in body.get("threads") or [] if isinstance(t, dict)]
+    if isinstance(body.get("thread"), dict):
+        threads.append(body["thread"])
+    found, seen = [], set()
+    for thread in threads:
+        anchor = thread.get("anchor") if isinstance(thread.get("anchor"), dict) else {}
+        on = _unwrapped(anchor.get("label"))
+        comments = [thread.get("first_comment")] + list(thread.get("comments") or [])
+        for comment in comments:
+            if not isinstance(comment, dict) or comment.get("by_user") is not True:
+                continue
+            ident, text = comment.get("id"), _unwrapped(comment.get("text"))
+            if not text or (ident, text) in seen:
+                continue
+            seen.add((ident, text))
+            found.append({"id": ident, "at": comment.get("edited_at") or comment.get("created_at"), "text": text, "on": on})
+    return found
+
+
+def owner_comments(entry, pending):
+    """The owner's comments one transcript entry brings, `comment_words` of a comment-tool result this module's `pending`
+    saw asked. `pending` is `{tool_use_id: True}`, JSON-native so a resumed scan keeps it: an assistant entry that calls a
+    comment-read tool adds its id, and the result with that id spends it. A sidechain entry, an errored result and a result
+    whose id was never asked bring nothing. A comment with no time of its own takes the entry's."""
+    if not isinstance(entry, dict) or entry.get("isSidechain"):
+        return []
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, list):
+        return []
+    found = []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        if entry.get("type") == "assistant" and block.get("type") == "tool_use" and block.get("id") \
+                and COMMENT_READ_RE.match(str(block.get("name") or "")):
+            pending[block["id"]] = True
+        elif entry.get("type") == "user" and block.get("type") == "tool_result" and pending.pop(block.get("tool_use_id"), None):
+            if not block.get("is_error"):
+                found += [dict(c, at=c["at"] or entry.get("timestamp")) for c in comment_words(_result_text(block.get("content")))]
+    return found
 
 
 def _pairs(entry, message, tool_results):
@@ -216,21 +290,28 @@ def owner_turn_text(row):
     return owner_quote_text(row) or owner_answer_text(row) or owner_command_text(row)
 
 
-def _rows(path):
-    """Every classifiable row of a transcript file, in order; None when it cannot be read. A malformed row is
-    not an owner statement, and never a crash."""
+def _entries(path):
+    """`(OwnerRow or None, [owner comments])` for every readable line of a transcript file, in order; None when it
+    cannot be read. A malformed line is not an owner statement, and never a crash."""
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
             lines = handle.readlines()
     except OSError:
         return None
-    rows = []
+    entries, pending = [], {}
     for index, line in enumerate(lines):
         try:
-            rows.append(classify(json.loads(line), index + 1, raw=line))
+            entry = json.loads(line)
+            entries.append((classify(entry, index + 1, raw=line), owner_comments(entry, pending)))
         except Exception:
             continue
-    return rows
+    return entries
+
+
+def _rows(path):
+    """Every classifiable row of a transcript file, in order; None when it cannot be read."""
+    entries = _entries(path)
+    return None if entries is None else [row for row, _ in entries]
 
 
 def _turns(path, project):
@@ -248,13 +329,23 @@ def _turns(path, project):
 def owner_turns(path):
     """`(OwnerRow.uuid, text)` for every turn the owner spoke, in order (`owner_turn_text`): each `owner_quote_text`
     row, each AskUserQuestion answer (`owner_answer_text`) and each command's typed arguments
-    (`owner_command_text`). None when the file cannot be read.
+    (`owner_command_text`), then each comment the owner wrote on an artifact (`owner_comments`) as `(comment id, words)`
+    at the line where a comment tool returned it. None when the file cannot be read.
 
     An unreadable transcript must not read like one that carries nothing: both deny, but a reader of
     this proof has to be able to tell the two apart. `tools/verify_claims.py` reads the owner through
     this; the provider guard reads `owner_quote_rows`, which drops answers and command arguments.
     """
-    return _turns(path, owner_turn_text)
+    entries = _entries(path)
+    if entries is None:
+        return None
+    turns = []
+    for row, comments in entries:
+        text = owner_turn_text(row)
+        if text:
+            turns.append((row.uuid, text))
+        turns += [(c["id"] or _identity({"text": c["text"]}, None), c["text"]) for c in comments]
+    return turns
 
 
 def owner_answer_pairs(path):

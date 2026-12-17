@@ -4,9 +4,13 @@ disable-model-invocation: true
 
 # `/codify` — landing details
 
-Read at `/codify` §Step 6 to place and word a retirement trigger, amend running jobs the rule rules wrong, and state the baseline status of a touched path. Entrypoint: [`../codify.md`](../codify.md).
+Read at `/codify` §Step 6 to decide and word a retirement trigger, amend running jobs the rule rules wrong, state the baseline status of a touched path, and record the pass. Entrypoint: [`../codify.md`](../codify.md).
 
 ## Retirement trigger
+
+**A landing that compensates a named model weakness is a registry driver note, not a retirement marker.** Placement and the `weakness` and `removeWhen` fields follow `instruction_quality` §3. `tools/rule_retirement.py` lists each note's `removeWhen` for the [rule-removal ablation](codify_text_probe.md#rule-removal-ablation).
+
+**Otherwise, record a retirement trigger only when the rule can become wrong for a named reason.** With no known invalidating condition, write no marker, omit the report row, and write no permanence label; never invent a generic "architecture/model changes" trigger.
 
 A trigger goes in `retire_when:` in the memory file's frontmatter, or a `<!-- retire-when: ... -->` or `<!-- basis: ... -->` comment on the line below a rule landing in a command, skill or `rules/` file. Name the condition that would make the rule wrong, in this order:
 
@@ -19,6 +23,10 @@ A trigger goes in `retire_when:` in the memory file's frontmatter, or a `<!-- re
 `tools/rule_retirement.py` evaluates them, `/autolearn` proposes the retirement once one fires, and a trigger no kind matches (`claude >= X`, `tool:<name> absent`, `load_census budget` and `model-rule` are retired kinds) is reported as malformed — it retires nothing.
 
 CLAUDE.md and a `rules/` file may carry one file-level `review-by` comment covering every rule in the file; the always-loaded bundle is paid every session, so per-rule comments would grow it. An evidence marker is per rule.
+
+## Recording the pass
+
+Record the pass, landed or not, unless `/autolearn` records it as a packet row: `python3 .claude/tools/autolearn_outcomes.py record --date <YYYY-MM-DD> --session <id> --target <home path> --signal <the choice that went wrong> --recommended apply --outcome applied|recorded --fix text|reach|tool|hook|remove|none --reason <why this fix; for a repeat, why the earlier one failed> [--held-if <the Held-if line, if any>]`. `/autolearn` reads that line later, so an observation left out of the row has no reader. A `recorded` row prints the earlier rows nearest its signal, by shared words and paths, of any date, target or outcome. A listed `declined` row is the owner's ruling against a fix for that choice, and it holds while its reason and signal do ([`autolearn`](../autolearn.md) *Packet outcomes*). Judge same-choice from them and from Step 0 item 5's search by the choice, since a same choice in other words is not listed. When one is the same choice, the row just written wrongly recorded a first slip: run Step 6 on the repeat and record its landing, naming that row in `--reason`.
 
 ## Running jobs
 
