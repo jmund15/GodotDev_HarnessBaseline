@@ -1225,3 +1225,14 @@ def test_a_crafted_delete_verb_is_one_row(plant, tmp_path, monkeypatch):
     transcript.write_text("", encoding="utf-8")
     peer_absent = "wipe -r -f .claude/scratch/session_end/%s/p1" % OTHER
     assert bash(peer_absent, plant, transcript_path=transcript).updated["command"] == "true"
+
+
+@pytest.mark.parametrize("name,blocked", [
+    ("owner_turns_%s_p1.md" % SID, False),
+    ("owner_turns_%s_p1.md" % OTHER, True),
+    ("owner_turns_%s_%s.md" % (SID, OTHER), True),
+])
+def test_a_file_named_for_ids_is_a_peers_only_when_it_carries_another_session_id(plant, tmp_path, name, blocked):
+    write(plant, ".claude/scratch/digests/" + name, "digest\n")
+    got = bash("rm -rf .claude/scratch/digests", plant, transcript_path=tmp_path / (SID + ".jsonl"))
+    assert got.denied is blocked, got.reason

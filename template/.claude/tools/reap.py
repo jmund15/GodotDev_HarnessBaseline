@@ -141,6 +141,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / ".claude" / "hooks"))
 import _msys  # noqa: E402
+import _shell_lex  # noqa: E402
+from _shell_lex import is_python  # noqa: E402
 import _hook_state  # noqa: E402
 import _win_home  # noqa: E402
 import _win_processes  # noqa: E402
@@ -188,13 +190,19 @@ def build_parser():
 # option's value after `=` (an option's next-word value is a token of its own), after at least one character, ending
 # the token or preceding a dot (`csharp-ls.dll`, `lua-ls`, `--require=C:/x/peer-ls.js`): a bare `-ls` flag is no
 # server.
-MCP_INTERPRETERS = frozenset({"node", "node.exe", "python", "python.exe", "python3", "python3.exe",
-                              "pwsh", "pwsh.exe", "dotnet", "dotnet.exe"})
-NEVER = (
-    (MCP_INTERPRETERS, re.compile(r"mcp-|mcp_|-mcp|_mcp|semantic-search")),
-    (MCP_INTERPRETERS, re.compile(r"(?:^[^-]|[=]).*-ls(?:\.|$)")),
+MCP_OTHER_INTERPRETERS = frozenset({"node", "pwsh", "dotnet"})
+
+
+def mcp_interpreter(image):
+    """True when the process image `image` can host an MCP or LSP server: any Python spelling
+    (`_shell_lex.is_python`), `node`, `pwsh` or `dotnet`."""
+    return is_python(image) or _shell_lex.base(image) in MCP_OTHER_INTERPRETERS
+
+
+NEVER_SIGNATURES = (
+    re.compile(r"mcp-|mcp_|-mcp|_mcp|semantic-search"),
+    re.compile(r"(?:^[^-]|[=]).*-ls(?:\.|$)"),
 )
-NEVER_IMAGES = frozenset().union(*(images for images, _ in NEVER))
 # A Claude Code process is its image: the binary a launcher or a user starts. A running binary the auto-updater
 # renamed keeps its launch-time name in the process table, so no renamed form joins the set.
 CLAUDE_IMAGES = frozenset({"claude", "claude.exe"})
@@ -513,9 +521,9 @@ def never_reason(row, table):
     if host_kind(table, row["pid"]) == "host":
         return _host_reason(table, row["pid"])
     image = (row.get("name") or "").lower()
-    if image in NEVER_IMAGES:
+    if mcp_interpreter(image):
         args = [t.strip('"') for t in re.findall(r'"[^"]*"|\S+', (row.get("cmd") or "").lower())[1:]]
-        if any(image in images and signature.search(arg) for images, signature in NEVER for arg in args):
+        if any(signature.search(arg) for signature in NEVER_SIGNATURES for arg in args):
             return "shared INFRA (an MCP/LSP server other sessions use)"
     if PROXY_IMAGE.match(row.get("name") or "") and not launch_of(row.get("pid")):
         return "a transport PROXY other sessions may route through (no SIDECAR_LAUNCH_ID)"

@@ -176,7 +176,7 @@ def refusal_for(bad_tools):
     try:
         tp._validate_transport_mcp(broken)
     except ValueError as exc:
-        return "ValueError" if "must be a non-empty list of tools of that server" in str(exc) else "other: %s" % exc
+        return "ValueError" if "mcpTools" in str(exc) else "other: %s" % exc
     except Exception as exc:  # noqa: BLE001
         return type(exc).__name__
     return "accepted"

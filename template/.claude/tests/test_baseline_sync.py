@@ -1503,6 +1503,37 @@ def test_candidates_lists_a_row_less_test_only_when_its_subject_ships() -> None:
         assert orphan not in lines, out
 
 
+def test_candidates_lists_a_row_less_proof_named_for_a_behavior_when_it_reaches_a_shipped_tool() -> None:
+    """A proof is judged by the tools it imports, loads or runs, never by its file name: a behavior-named proof
+    that reaches a shipped tool is listed; one that reaches only a local tool, or none, is not."""
+    shipped = ".claude/tools/shipped_tool.py"
+    local_tool = ".claude/tools/local_tool.py"
+    by_import = ".claude/tests/test_behaviour_by_import.py"
+    by_load = ".claude/tests/test_behaviour_by_load.py"
+    by_run = ".claude/tests/test_behaviour_by_run.py"
+    only_local = ".claude/tests/test_behaviour_only_local.py"
+    nothing = ".claude/tests/test_behaviour_nothing.py"
+    with _fixture() as path:
+        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, {
+            shipped: {"upstream": b"x = 1\n"},
+            local_tool: {"status": "local", "manifest": False, "local": b"y = 2\n"}})
+        _write(root / by_import, b"import shipped_tool\n")
+        _write(root / by_load, b"import importlib.util\n"
+                               b"spec = importlib.util.spec_from_file_location('m', '.claude/tools/shipped_tool.py')\n")
+        _write(root / by_run, b"import subprocess\nsubprocess.run(['python3', '.claude/tools/shipped_tool.py'])\n")
+        _write(root / only_local, b"import local_tool\n")
+        _write(root / nothing, b"pass\n")
+        _commit(root, "behavior-named proofs")
+        result = _run_baseline(root, baseline, "candidates")
+        out = result.stdout.decode("utf-8", errors="replace")
+        assert result.returncode == 0, out + result.stderr.decode("utf-8", errors="replace")
+        lines = out.splitlines()
+        for listed in (by_import, by_load, by_run):
+            assert listed in lines, out
+        for skipped in (only_local, nothing):
+            assert skipped not in lines, out
+
+
 def test_a_never_ship_prefix_hides_an_upstream_offer_but_never_an_upstream_row_a_pull_delivers() -> None:
     """`never_ship` is the project's own directory: an upstream offer under it is no work item. An `auto` row the
     baseline delivers under it still is one, because a shipped proof may read it, and a bare pull writes it."""
@@ -6097,6 +6128,7 @@ def main() -> int:
         test_unproven_tools_never_reads_a_deleted_tool_awaiting_its_delete_publish,
         test_new_tool_with_a_row_less_proof_judged_push_in_this_call_publishes,
         test_candidates_lists_a_row_less_test_only_when_its_subject_ships,
+        test_candidates_lists_a_row_less_proof_named_for_a_behavior_when_it_reaches_a_shipped_tool,
         test_carry_refuses_a_new_tool_whose_proof_is_local,
         test_carry_refuses_a_citer_whose_named_dependency_is_not_carried,
         test_dependency_check_failure_refuses_the_push,

@@ -2021,8 +2021,20 @@ def canonical_tier(name):
         raise RegistryError(
             f"unknown role {name!r}; legal: {', '.join(TIER_ORDER)} "
             f"(plus `validation`, which resolves to the fanout rows at a lower effort pin)"
+            f"{_job_kind_clause(name)}"
         )
     return tier
+
+
+def _job_kind_clause(name):
+    """`; `<name>` is a job kind that runs at tier <tier>` when `name` is a job kind, else empty. The import is
+    lazy: `_dispatch_checks` imports this module."""
+    try:
+        from _dispatch_checks import kind_tiers
+        tier = kind_tiers().get(name)
+    except Exception:
+        return ""
+    return f"; `{name}` is a job kind that runs at tier {tier}" if tier else ""
 
 
 def entry_tiers(entry):

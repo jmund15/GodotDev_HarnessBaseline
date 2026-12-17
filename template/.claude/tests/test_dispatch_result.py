@@ -497,6 +497,9 @@ case("a check that only names kill, or runs the reaper, is not a process kill",
      lambda: all(_tool.floor_reason(c) is None for c in _KILL_ALLOWED))
 case("a check that runs taskkill, kill or Stop-Process is refused even beside a mention of reap.py",
      lambda: all(_tool.floor_reason(c) == "kills a process outside tools/reap.py" for c in _KILL_REFUSED))
+case("a reaper call by any Python spelling is the reaper, not a process kill",
+     lambda: not any(_tool._kills_process(p + " .claude/tools/reap.py kill --pid 1")
+                     for p in ("python3", "py", "python3.12", "/usr/bin/python3.12", "python3.12.exe")))
 _DISCARD_REFUSED = ("git reset --hard HEAD", "git clean -fd", "cd x && git checkout -- notes.txt")
 _DISCARD_ALLOWED = ("git clean -n", "git status --short", "git diff --stat")
 case("a check that the floor's git check would block as a discard is refused; a dry run or a read is not",

@@ -552,7 +552,7 @@ def sweep(surfaces, repo=REPO, vault=None, after=None, plan=None):
         truncated += [{"surface": surface["surface"], "path": path, "omitted": n} for path, n in cut.items()]
         found_duties += duties(repo, surface, reader, corpus)
     coverage = {"files": len(files), "ignoredTests": len(ignored), "truncated": truncated, "vault": vault_counts,
-                "vaultVerified": all(vault_read.verified(c) for c in vault_counts),
+                "vaultVerified": bool(vault_counts) and all(vault_read.verified(c) for c in vault_counts),
                 "jsonlInventory": jsonl_inventory(repo),
                 "excludedRows": {reason: len(rows) for reason, rows in excluded.items()}}
     subjects = []

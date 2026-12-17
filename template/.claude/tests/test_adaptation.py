@@ -124,6 +124,49 @@ def case_the_shipped_table_is_well_formed_and_no_shipped_adaptation_file_holds_a
                 assert adaptation.retired_keys(json.load(fh)) == [], name
 
 
+def case_the_relative_form_and_the_vault_root_come_from_the_same_key():
+    tmp = tempfile.mkdtemp(prefix="adaptation_vault_rel_")
+    try:
+        token = "{" + "{%s}" + "}"
+        os.makedirs(os.path.join(tmp, ".claude"), exist_ok=True)
+        lock = os.path.join(tmp, ".claude", "baseline.lock.json")
+        with open(lock, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({"substitutions": {token % "VAULT_ROOT": "/vault", token % "PROJECT_NAME": "Sample"}}, fh)
+        _claude_dir_with(tmp, None)
+        assert adaptation.vault_project_rel(tmp).as_posix() == "DevProjects/Sample/Claude", adaptation.vault_project_rel(tmp)
+        assert adaptation.vault_root(tmp).as_posix() == "/vault", adaptation.vault_root(tmp)
+        _claude_dir_with(tmp, json.dumps({"vault_project_dir": "Notes/{project}/Agent"}))
+        assert adaptation.vault_project_rel(tmp).as_posix() == "Notes/Sample/Agent", adaptation.vault_project_rel(tmp)
+        assert adaptation.vault_project_dir(tmp) == adaptation.vault_root(tmp) / adaptation.vault_project_rel(tmp)
+        os.remove(lock)
+        for reader in (adaptation.vault_project_rel, adaptation.vault_root):
+            try:
+                reader(tmp)
+                raised = ""
+            except ValueError as exc:
+                raised = str(exc)
+            assert lock in raised, (reader.__name__, raised)
+    finally:
+        _rm(tmp)
+
+
+def case_the_vault_verb_prints_the_absolute_and_the_relative_form():
+    import subprocess
+    tool = os.path.join(os.path.dirname(os.path.abspath(adaptation.__file__)), "adaptation.py")
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(adaptation.__file__))))
+    adaptation._CACHE.clear()
+    got = {}
+    for form in ("dir", "relative"):
+        run = subprocess.run([sys.executable, "-B", tool, "vault", form], capture_output=True, text=True, timeout=60)
+        assert run.returncode == 0, (form, run.returncode, run.stderr)
+        got[form] = run.stdout.strip()
+    assert got["dir"] == adaptation.vault_project_dir(root).as_posix(), got
+    assert got["relative"] == adaptation.vault_project_rel(root).as_posix(), got
+    assert got["dir"].endswith(got["relative"]), got
+    bad = subprocess.run([sys.executable, "-B", tool, "vault", "nowhere"], capture_output=True, text=True, timeout=60)
+    assert bad.returncode == 2, (bad.returncode, bad.stderr)
+
+
 def case_the_retired_free_seat_key_is_named_and_no_longer_a_key():
     got = adaptation.retired_keys({"seat_forbidden_trees": ["TreeA"]})
     assert len(got) == 1 and got[0].startswith("seat_forbidden_trees"), got
@@ -139,6 +182,8 @@ def main():
     except (AssertionError, KeyError) as exc:
         cases.append(("areas key reads and wrong type falls back: %s" % (exc,), False))
     for case in (case_the_vault_project_dir_is_one_key_every_vault_reader_resolves,
+                 case_the_relative_form_and_the_vault_root_come_from_the_same_key,
+                 case_the_vault_verb_prints_the_absolute_and_the_relative_form,
                  case_retired_keys_are_named_with_where_and_replacement,
                  case_a_table_row_is_one_path_and_walks_nested_lists,
                  case_a_path_ending_in_a_list_names_each_row_and_never_crashes,

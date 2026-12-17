@@ -107,7 +107,8 @@ PYEOF
 # The narrower grant is only safe if it actually lands: a silent miss makes the check return an
 # empty overlap list, which reads as "nothing relevant" rather than as a failure. The mandate's
 # `checked.obsidianOpened` field is the tripwire — treat false as a broken run, not a clean one.
-VAULT_DIR="$HOME/OneDrive/Documents/ObsidianVault/DevProjects/{{PROJECT_NAME}}"
+# The folder is the project's `vault_project_dir`, resolved by adaptation.py from the lock: no layout is held here.
+VAULT_DIR="$(python3 "$REPO/.claude/tools/adaptation.py" vault dir)" || { echo "vault dir unresolved — the grant would not land" >&2; exit 2; }
 [ -d "$VAULT_DIR" ] || { echo "vault dir missing: $VAULT_DIR — the grant would not land and the check would return a false empty" >&2; exit 2; }
 ARGS=(-f "$PROMPT_TMP" -S "$SCHEMA" -t "-mcp:semantic-search,-mcp:ai-worker" -a "$VAULT_DIR" -G scout
       -l worklog:relevance -R "$RECORD" -d "$REPO" -e "$EFFORT" -o json)

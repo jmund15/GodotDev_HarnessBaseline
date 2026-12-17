@@ -927,6 +927,13 @@ def test_a_repository_in_a_jobs_tmp_is_judged_by_what_git_holds_in_it(world):
     with _git_commit.memoized():
         why = rule.scratch_problem(".claude/tmp", path, world.root)
     assert why and "no remote" in why
+    empty_path = world.base / "tmp_empty"
+    empty = empty_path / ".claude/tmp/run_e/repo"
+    _git_fixture.init_repo(empty)
+    git(empty, "commit", "-q", "--allow-empty", "-m", "unpushed")
+    with _git_commit.memoized():
+        why = rule.scratch_problem(".claude/tmp", empty_path, world.root)
+    assert why and "no remote" in why
 
 
 def commit_file(path, rel, text):

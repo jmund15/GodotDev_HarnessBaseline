@@ -345,8 +345,8 @@ def vault_checks():
     bare = plant("vault_none", {".claude/commands/alpha.md": ALPHA})
     none = citers.sweep([{"kind": "path", "surface": ".claude/commands/alpha.md", "change": "rewrite"}],
                         repo=bare, vault=vault)
-    check("a project listing no doc_roots reads no vault root",
-          none["coverage"]["vault"] == [], none["coverage"]["vault"])
+    check("a project listing no doc_roots reads no vault root, and reads it unverified, never clean",
+          none["coverage"]["vault"] == [] and none["coverage"]["vaultVerified"] is False, none["coverage"])
 
 
 def plan_checks():

@@ -1,7 +1,8 @@
 """Proof for worklog_relevance_sidecar.sh, the wrapper over the deepseek launcher. `--check` reaches the launcher with a
-planted key and capacity reading. A dispatch with an effort of none, and one whose notes vault is absent, are refused
+planted key and capacity reading. A dispatch with an effort of none, and one whose lock names an absent notes vault, are refused
 before any spend. No network, no paid call."""
 import json
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -33,8 +34,16 @@ def contract(temp_root):
     no_effort = run_bash(WRAPPER, ROOT, env, ["-e", "none", "--", "planted scope"])
     assert no_effort.returncode == 2 and "effort none refused" in no_effort.stderr, (no_effort.returncode, no_effort.stderr[-300:])
 
-    # The HOME in this proof holds no notes vault, so the wrapper refuses before it dispatches.
-    no_vault = run_bash(WRAPPER, ROOT, env, ["--", "planted scope"])
+    # A checkout whose lock names a vault root that does not exist: the wrapper refuses before it dispatches.
+    tree = temp_root / "tree"
+    for rel in (".claude/scripts/worklog_relevance_sidecar.sh", ".claude/tools/adaptation.py",
+                ".claude/workflows/worklog_relevance.prompt.md", ".claude/workflows/worklog_relevance.schema.json"):
+        (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / rel, tree / rel)
+    (tree / ".claude/baseline.lock.json").write_text(json.dumps({"substitutions": {
+        "{" + "{VAULT_ROOT}" + "}": (temp_root / "no-vault").as_posix(), "{" + "{PROJECT_NAME}" + "}": "Sample"}}),
+        encoding="utf-8", newline="\n")
+    no_vault = run_bash(tree / ".claude/scripts/worklog_relevance_sidecar.sh", tree, env, ["--", "planted scope"])
     assert no_vault.returncode == 2 and "vault dir missing" in no_vault.stderr, (no_vault.returncode, no_vault.stderr[-300:])
 
 

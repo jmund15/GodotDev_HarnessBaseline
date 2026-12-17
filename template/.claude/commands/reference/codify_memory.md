@@ -20,7 +20,7 @@ Read at `/codify` §Step 6 when §Step 4 routes an item to auto-memory (`.claude
 
 Admission, tier and placement are `CLAUDE.core.md` *Memory*'s, `instruction_quality` §5's and [`/codify`](../codify.md) §Step 4–§Step 5's. **A note an SSOT already states lands nothing.** When `CLAUDE*.md`, a `rules/` file, a skill or command, a hook deny or the system prompt carries the decision in full, write no note. A clause that owner lacks (the non-obvious why, an unreplicated how) folds into the owner, or stays as one cold line when no owner fits; incident narrative alone is commit evidence. The same test deletes an existing note.
 
-Never store a large code block in auto-memory: link to its source.
+Never store a large code block in auto-memory: link to its source. A note a lock row ships paraphrases the owner's words and names no real session id, because the publish leak gate refuses a real session id and a long verbatim run of the owner's words (`instruction_quality` H14).
 
 **Step 2: Catalog the failure mode (if applicable)**
 When the new entity codifies a **recurring failure pattern** (regression class, bug shape, mistake-shape with detection signal), propose a corresponding entry in [`checklists/known_failure_modes.md`](../checklists/known_failure_modes.md). The catalog is the **detection-pattern layer** that critic agents fetch per entry on demand, such as the coding layer's plan-review `plc-memory-alignment` and explore `exp-memory` lenses.

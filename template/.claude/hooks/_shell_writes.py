@@ -43,7 +43,7 @@ from itertools import takewhile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _git_options import (CONFIG_READ_FLAGS, CONFIG_WRITE_FLAGS, GIT_OPTIONS, GLOBAL_FLAG, GLOBAL_VALUE,  # noqa: E402
                           NO_OPTIONS, RISKY, WORKTREE_OPTIONS, leading)
-from _shell_lex import (_PYTHON, command_index, executable_spans, lex, literal_launcher_body,  # noqa: E402
+from _shell_lex import (command_index, executable_spans, is_python, lex, literal_launcher_body,  # noqa: E402
                         options)
 from _shell_walk import (_UNPROVABLE, _head, changed_environment, command_environment, leaves_paths,  # noqa: E402
                          literal_word, moves_configuration, names_program, resolve_cd, resolve_path, writes_named_file)
@@ -51,7 +51,7 @@ from _shell_walk import (_UNPROVABLE, _head, changed_environment, command_enviro
 Write = namedtuple("Write", "path source base verb at scope", defaults=(None, None))
 
 _UNRESOLVED = re.compile(r"[$`*?\[\]{}()~]")
-_INTERPRETERS = {"python", "python3", "py", "node", "perl", "ruby", "pwsh", "powershell", "bash", "sh"}
+_OTHER_INTERPRETERS = {"node", "perl", "ruby", "pwsh", "powershell", "bash", "sh"}
 _INLINE_FLAGS = {"-c", "-e", "-Command", "-command", "-"}
 _WRAPPERS = {"env", "command", "sudo", "nice", "time", "exec"}
 _Q = r"(['\"`])"
@@ -630,7 +630,12 @@ def _base(word):
 
 
 base = _base  # the program a word names, as every row keys it
-INTERPRETERS = _INTERPRETERS
+
+
+def is_interpreter(verb):
+    """True when the program name `verb` (`base` of a word) is an interpreter whose code a body reader reads: any
+    Python spelling (`_shell_lex.is_python`) or a name in `_OTHER_INTERPRETERS`."""
+    return is_python(verb) or verb in _OTHER_INTERPRETERS
 
 
 def _name(source):
@@ -787,7 +792,7 @@ def program_writes(words, *, code="", splits=None, leaves=None, path_set=False, 
         scripted = unread or any(a in ("-e", "-f") for a in held) or any(
             "e" in a for a in held if a.startswith("-") and not a.startswith("--"))
         return verb, rows(each(operands if scripted else operands[1:])) + [_UNREAD]
-    if verb in _INTERPRETERS:
+    if is_interpreter(verb):
         inline = [args[i + 1] for i, arg in enumerate(args[:-1]) if arg in _INLINE_FLAGS]
         if any(body is None for body in inline) or (not inline and not code):
             return verb, None  # code the reader does not hold (unread inline code, a script file) may write any path
@@ -839,7 +844,7 @@ def deleted_targets(command, cwd=""):
     found = []
     for base, _segment, words in segment_states(command, cwd):
         verb, targets = program_writes(words, code=command if "<<" in command else "")
-        if verb in _INTERPRETERS:
+        if is_interpreter(verb):
             found += [Write(t.path, None, base, verb) for t in targets or () if t.removed and t.path is not None]
     return found
 
@@ -865,8 +870,8 @@ _CODE_OPTION = {
     "ruby": re.compile(r"-e$"),
     "pwsh": re.compile(r"-(?:c|command)$", re.IGNORECASE),
 }
-_FAMILY = {"python": "python", "python3": "python", "py": "python", "node": "node", "bash": "shell", "sh": "shell",
-           "perl": "perl", "ruby": "ruby", "pwsh": "pwsh", "powershell": "pwsh"}
+_FAMILY = {"node": "node", "bash": "shell", "sh": "shell", "perl": "perl", "ruby": "ruby", "pwsh": "pwsh",
+           "powershell": "pwsh"}
 # A segment that closes a compound: what it pipes on is what the commands inside it printed.
 _CLOSERS = {"", "}", "done", "fi", "esac"}
 _GROUP_PIPE = re.compile(r"\s*\)\s*\|(?!\|)")  # a `( )` whose output is piped on; the pipe is no segment's `op`
@@ -875,7 +880,7 @@ _GROUP_PIPE = re.compile(r"\s*\)\s*\|(?!\|)")  # a `( )` whose output is piped o
 def _program_source(verb, args):
     """Where the interpreter `verb` takes its program from over `args`: ("inline", code), ("script", path),
     ("stdin", None), or ("module", name) for `python -m`, whose stdin is data."""
-    family = _FAMILY[verb]
+    family = "python" if is_python(verb) else _FAMILY[verb]
     i = 0
     while i < len(args):
         arg = args[i]
@@ -930,7 +935,7 @@ def _output_text(verb, args, stdin, base, bodies):
         files = [a for a in args if not a.startswith("-")]
         if files:
             return "\n".join(bodies.get(_body_key(base, a), "") for a in files)
-    return "" if verb in _INTERPRETERS else stdin
+    return "" if is_interpreter(verb) else stdin
 
 
 def written_targets(command, tool="Bash", cwd=""):
@@ -948,7 +953,7 @@ def written_targets(command, tool="Bash", cwd=""):
             piped = "\n".join(printed)
         group_end = seg.end if seg.op == ")" else None
         argv = words[command_index(words, through=("sudo",)):]  # past `then`, `do`, `timeout 60`, `env X=1`
-        if argv and _PYTHON.fullmatch(_base(argv[0])):
+        if argv and is_python(argv[0]):
             argv = ["python3", *argv[1:]]
         verb, args = (_base(argv[0]), argv[1:]) if argv else ("", [])
         blob = _git_blob_source(args) if verb == "git" else None
@@ -957,7 +962,7 @@ def written_targets(command, tool="Bash", cwd=""):
         stdin = _stdin_text(seg, base, bodies, piped)
         code = "\n".join(hd.body for hd in seg.heredocs)
         shell_code = None  # code this segment runs as shell commands
-        if verb in _INTERPRETERS:
+        if is_interpreter(verb):
             kind, value = _program_source(verb, args)
             if kind == "script":
                 code = bodies.get(_body_key(base, value), "")

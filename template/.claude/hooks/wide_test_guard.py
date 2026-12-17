@@ -43,7 +43,7 @@ sys.path.insert(0, os.path.join(ROOT, ".claude", "tools"))
 import _wide_runs  # noqa: E402
 import adaptation  # noqa: E402
 from _command_text import executable_text  # noqa: E402
-from _shell_lex import walk  # noqa: E402
+from _shell_lex import base, command_index, walk  # noqa: E402
 
 ADMIT_VAR = "HARNESS_WIDE_RUN_ADMITTED"
 
@@ -69,21 +69,35 @@ def deny_text(wide, checks):
     return " ".join(text)
 
 
+ASSIGNERS = frozenset(("export", "declare", "local", "typeset", "readonly", "set"))
+
+
 def sets_admit(command):
-    """True when a segment of `command`, or of any body it runs, assigns the entry-check variable: `NAME=1` (inline,
-    `export`, `env`), `$env:NAME = 1` or a `SetEnvironmentVariable` call. The `.ps1` entry points set it after their own
-    check so nested entry points skip a second one; a job that sets it first skips every check behind a script the hook
-    cannot read. Reading the name (`grep`, `echo $NAME`) assigns nothing."""
+    """True when a segment of `command`, or of any body it runs, assigns the entry-check variable where the shell
+    assigns: a `NAME=1` prefix of the command (inline, or after `env`), a `NAME=1` argument of `export`, `declare`,
+    `local`, `typeset`, `readonly` or `set`, a `$env:NAME = 1` command or a `SetEnvironmentVariable` call. The `.ps1`
+    entry points set it after their own check so nested entry points skip a second one; a job that sets it first skips
+    every check behind a script the hook cannot read. Reading the name (`grep NAME=1`, `echo NAME=1`, `echo $NAME`)
+    assigns nothing."""
     name = ADMIT_VAR.lower()
     for _kind, _text, segments, _depth in walk(command):
         for segment in segments:
-            words = [word.value.lower() for word in segment.words]
-            for at, word in enumerate(words):
-                bare = word.split(":", 1)[-1] if word.startswith(("$env:", "env:")) else word
-                if bare.startswith(name + "=") or (bare == name and words[at + 1:at + 2]
-                                                   and words[at + 1].startswith("=")):
+            tokens = [word.value for word in segment.words]
+            words = [token.lower() for token in tokens]
+            at = command_index(tokens)
+            if any(word.startswith(name + "=") for word in words[:at]):
+                return True
+            if at < len(words):
+                program = base(tokens[at])
+                if program in ASSIGNERS and any(word.startswith(name + "=") for word in words[at + 1:]):
                     return True
-                if "setenvironmentvariable" in word and name in " ".join(words[at:at + 2]):
+                head = words[at]
+                bare = head.split(":", 1)[-1] if head.startswith(("$env:", "env:")) else None
+                if bare is not None and (bare.startswith(name + "=") or (bare == name and words[at + 1:at + 2]
+                                                                         and words[at + 1].startswith("="))):
+                    return True
+            for index, word in enumerate(words):
+                if "setenvironmentvariable" in word and name in " ".join(words[index:index + 2]):
                     return True
     return False
 

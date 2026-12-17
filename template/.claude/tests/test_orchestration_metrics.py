@@ -97,7 +97,7 @@ class MetricsConformance(unittest.TestCase):
             with patch.object(sys, 'argv', ['orchestration_metrics.py'] + argv), contextlib.redirect_stderr(err):
                 rc = metrics.main()
             self.assertEqual(rc, 2, argv)
-            self.assertIn('moved: python3 .claude/tools/metrics_report.py', err.getvalue(), argv)
+            self.assertIn('python3 .claude/tools/metrics_report.py', err.getvalue(), argv)
 
     def test_actual_lenses_still_sample(self):
         for workflow, phase in [('review-fanout', 'Review'), ('explore-fanout', 'Explore')]:

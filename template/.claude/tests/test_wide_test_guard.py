@@ -37,7 +37,7 @@ GATE_TYPE, AUTHOR_TYPE = _KINDS["gate"]["agentType"], _KINDS["author"]["agentTyp
 
 TMP = tempfile.mkdtemp(prefix="wide_guard_")
 CLOSE = "python3 .claude/scripts/harness_tests.py --close"
-RUNNER_ROW = {"runner": r"(?:(?:python3?|py)\s+)?(?:\S*/)?harness_tests\.py\b",
+RUNNER_ROW = {"runner": r"(?:(?:\S*/)?(?:python[0-9.]*|py)(?:\.exe)?\s+)?(?:\S*/)?harness_tests\.py\b",
               "exempt": ["^--help$"], "narrow": None}
 ROW_TABLE = {"slice": ["for `.claude/**` units: the edited unit's proof file, run directly"],
              "merge": [], "close": ["python3 .claude/scripts/harness_tests.py --close"],
@@ -172,6 +172,15 @@ def case_delegate_verdicts():
               bool(said) and "HARNESS_WIDE_RUN_ADMITTED" in said and "gate" in said, str(said))
     check("a delegate that only reads the admit variable's name is admitted",
           verdict("grep -n HARNESS_WIDE_RUN_ADMITTED .claude/scripts/WideRunGuard.ps1") is None)
+    for command in ("git grep -n HARNESS_WIDE_RUN_ADMITTED=1 -- .claude",
+                    "echo HARNESS_WIDE_RUN_ADMITTED=1",
+                    "grep -rn 'HARNESS_WIDE_RUN_ADMITTED=1' .claude/scripts"):
+        check("a read-only mention of the assignment text is admitted: %s" % command[:48],
+              verdict(command) is None, str(verdict(command)))
+    for command in ("FOO=1 HARNESS_WIDE_RUN_ADMITTED=1 bash .claude/scripts/run_x.sh",
+                    "declare -x HARNESS_WIDE_RUN_ADMITTED=1",
+                    "bash -c 'HARNESS_WIDE_RUN_ADMITTED=1 bash .claude/scripts/run_x.sh'"):
+        check("an assignment form is still refused: %s" % command[:48], bool(verdict(command)), command)
     check("a gate job may set the admit variable",
           verdict("export HARNESS_WIDE_RUN_ADMITTED=1", agent_type=GATE_TYPE) is None)
     check("a root session's close run is admitted", verdict(CLOSE, agent_id=None, agent_type=None) is None)
@@ -182,6 +191,21 @@ def case_delegate_verdicts():
           verdict(CLOSE, tool="Read") is None)
     both = verdict(CLOSE + " && python3 .claude/scripts/harness_tests.py --for .claude/x.py")
     check("every wide run of the command is refused", bool(both), str(both))
+
+
+def case_versioned_interpreter():
+    root = guard.ROOT
+    run = ".claude/scripts/harness_tests.py --close"
+    for command in ("python3.12 " + run, "/usr/bin/python3.12 " + run, "python3.12 -c \"import subprocess; "
+                    "subprocess.run(['python3', '.claude/scripts/harness_tests.py', '--close'])\""):
+        check("a versioned interpreter's wide run is classified: %s" % command[:40],
+              bool(wide_runs.classify(command, TMP, root)), command)
+    write("run_ver.sh", "python3 .claude/scripts/harness_tests.py --close\n")
+    plain = wide_runs.classify("bash run_ver.sh", TMP, root)
+    check("the plain interpreter opens a script (control)", bool(plain))
+    check("a versioned interpreter opens the same script",
+          [r["runner"] for r in wide_runs.classify("python3.12 run_ver.sh", TMP, root)] ==
+          [r["runner"] for r in plain])
 
 
 def case_sidecar():
@@ -385,7 +409,7 @@ if __name__ == "__main__":
     guard.ROOT = planted_root("harness", ROW_TABLE)
     try:
         for fn in (case_classifier, case_delegate_verdicts,
-                   case_sidecar, case_print_child, case_reach, case_reads, case_gate_type_owner, case_unreadable_table,
+                   case_versioned_interpreter, case_sidecar, case_print_child, case_reach, case_reads, case_gate_type_owner, case_unreadable_table,
                    case_invalid_rows, case_declared_narrowing, case_must_allow,
                    case_command_mode):
             try:

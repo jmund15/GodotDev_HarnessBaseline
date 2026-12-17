@@ -28,6 +28,8 @@ commands `/reindex_search` Step 3 runs. Command line:
     (`pr_pipeline.gate`); an entry the dict lacks exits 2. A candidate file that is unparseable, not a JSON
     object, or wrong-typed for a key it carries makes `get` and `run` exit 1 after naming it on stderr: these
     two verbs are a boundary read, where an unreadable answer must not read as the default.
+  - `python3 .claude/tools/adaptation.py vault dir|relative` prints the project's vault folder (absolute, or relative
+    to the vault root) with `/` separators; exit 1 when the lock names no vault root or project.
   - `python3 .claude/tools/adaptation.py plugin <name>` prints `state:`, `root:` and `error:` lines for one
     plugin; exit 1 when it is unreadable.
   - `python3 .claude/tools/adaptation.py run <key>` runs each entry of a list key once from the repo
@@ -57,8 +59,11 @@ one list the core's consumers, their proofs and the plugin's own contract proof 
 `orchestration_metrics.py` skips, and `usage_markers` the folder-name fragments `usage_report.py` credits to `bench`.
 `adaptation.py plugin <name>` prints the state, root and error.
 `vault_project_dir` is where the project's agent-facing vault folder (worklog, `TODO/Overnight`, documentation) sits under the
-lock's `VAULT_ROOT`: a relative path whose `{project}` word becomes the lock's `PROJECT_NAME`. `vault_project_dir()` resolves
-it, for `hooks/overnight_ask_guard.py` and `tools/worklog.py`; a project whose vault is laid out differently sets the key.
+lock's `VAULT_ROOT`: a relative path whose `{project}` word becomes the lock's `PROJECT_NAME`. Every reader of that
+folder resolves it here and holds no copy of the layout: `vault_project_dir()` is the absolute path, `vault_project_rel()`
+the relative form for a reader that joins its own vault root (`--vault`), `vault_root()` the lock's `VAULT_ROOT`, and
+`adaptation.py vault dir|relative` prints the first two for a shell script. A project whose vault is laid out
+differently sets the key.
 `rigor_defaults` maps project classes to path globs and levels, read by `tools/triage.py`.
 `land_prefix` is the branch prefix whose pushes a project's land runner integrates and fast-forwards onto the
 default branch, with no proof run (empty: no runner), read by `/commit_push` step 6.
@@ -472,19 +477,35 @@ def get(claude_dir, key, problems=None, through_layer=None):
     return None if value is _MISSING else value
 
 
-def vault_project_dir(root) -> Path:
-    """`<VAULT_ROOT>/<vault_project_dir with {project} filled>` for the checkout at `root`, from that checkout's
-    `baseline.lock.json` substitutions and `adaptation.json`. Raises ValueError naming the lock when it holds no
-    readable VAULT_ROOT and PROJECT_NAME."""
-    root = Path(root)
-    lock = root / ".claude" / "baseline.lock.json"
+def _lock_substitution(root, name: str) -> str:
+    """The lock's `{{<name>}}` substitution for the checkout at `root`. Raises ValueError naming the lock when it
+    holds no readable value."""
+    lock = Path(root) / ".claude" / "baseline.lock.json"
     token = "{" + "{%s}" + "}"  # a literal token here would be expanded by a consumer's install
     try:
-        subs = json.loads(lock.read_bytes().decode("utf-8"))["substitutions"]
-        vault, project = subs[token % "VAULT_ROOT"], subs[token % "PROJECT_NAME"]
+        value = json.loads(lock.read_bytes().decode("utf-8"))["substitutions"][token % name]
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise ValueError(f"{lock} has no readable VAULT_ROOT and PROJECT_NAME substitutions ({exc!r})") from exc
-    return Path(vault) / get(root / ".claude", "vault_project_dir").replace("{project}", project)
+        raise ValueError(f"{lock} has no readable {name} substitution ({exc!r})") from exc
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{lock} has no readable {name} substitution ({value!r})")
+    return value
+
+
+def vault_root(root) -> Path:
+    """The lock's `VAULT_ROOT` for the checkout at `root`. Raises ValueError naming the lock when it holds none."""
+    return Path(_lock_substitution(root, "VAULT_ROOT"))
+
+
+def vault_project_rel(root) -> Path:
+    """The `vault_project_dir` key with `{project}` filled from the lock's `PROJECT_NAME`, relative to the vault root:
+    what a reader that joins its own vault root appends. Raises ValueError naming the lock when it holds no project."""
+    root = Path(root)
+    return Path(get(root / ".claude", "vault_project_dir").replace("{project}", _lock_substitution(root, "PROJECT_NAME")))
+
+
+def vault_project_dir(root) -> Path:
+    """`vault_root(root) / vault_project_rel(root)`: the project's vault folder as one absolute path."""
+    return vault_root(root) / vault_project_rel(root)
 
 
 class Plugin(NamedTuple):
@@ -609,11 +630,21 @@ def main(argv=None) -> int:
             # so the value must not pick up a platform CR.
             stream.reconfigure(encoding="utf-8", errors="replace", newline="\n")
     args = list(sys.argv[1:] if argv is None else argv)
-    if len(args) != 2 or args[0] not in ("get", "run", "plugin"):
-        print("usage: adaptation.py get|run <key> | plugin <name>", file=sys.stderr)
+    if len(args) != 2 or args[0] not in ("get", "run", "plugin", "vault"):
+        print("usage: adaptation.py get|run <key> | plugin <name> | vault dir|relative", file=sys.stderr)
         return 2
     verb, key = args
     claude_dir = Path(__file__).resolve().parent.parent
+    if verb == "vault":
+        if key not in ("dir", "relative"):
+            print("usage: adaptation.py vault dir|relative", file=sys.stderr)
+            return 2
+        try:
+            print((vault_project_dir if key == "dir" else vault_project_rel)(claude_dir.parent).as_posix())
+        except ValueError as exc:
+            print(f"adaptation: {exc}", file=sys.stderr)
+            return 1
+        return 0
     if verb == "plugin":
         found = plugin(claude_dir, key)
         print("state: %s" % found.state)

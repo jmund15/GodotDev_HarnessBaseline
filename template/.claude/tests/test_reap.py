@@ -1468,6 +1468,8 @@ def main():
         ("dotnet.exe", '"C:/Program Files/dotnet/dotnet.exe" C:/x/csharp-ls.dll'),
         ("pwsh.exe", 'pwsh -File "C:/Program Files/x/mcp_server.ps1"'),
         ("python.exe", "python tools/lsp-ls"),
+        ("python3.12.exe", "python3.12 C:/x/semantic-search-mcp.py"),
+        ("python3.12", "python3.12 semantic-search/worker.py"),
     )
     for image, command in infra_cases:
         process = row(940, 1, image, command)

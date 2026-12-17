@@ -69,11 +69,70 @@ def test_effort_none_refuses_before_forwarding():
     assert code == 2 and seen is None and "effort none refused" in error, (code, seen, error)
 
 
+def plant_tree(tmp, project="Sample", key=None, vault_exists=True):
+    """A checkout in `tmp` that holds the wrapper, the tool that resolves the vault folder, the mandate, the schema,
+    a stubbed launcher that records its arguments, and a lock naming `project` and a vault root under `tmp`.
+    Returns (wrapper, the vault folder the lock and `key` resolve to)."""
+    scripts, workflows, tools = (tmp / ".claude" / name for name in ("scripts", "workflows", "tools"))
+    for folder in (scripts, workflows, tools):
+        folder.mkdir(parents=True)
+    shutil.copy(SCRIPTS / "worklog_relevance_sidecar.sh", scripts / "worklog_relevance_sidecar.sh")
+    shutil.copy(REPO / ".claude/tools/adaptation.py", tools / "adaptation.py")
+    shutil.copy(REPO / ".claude/workflows/worklog_relevance.prompt.md", workflows / "worklog_relevance.prompt.md")
+    shutil.copy(REPO / ".claude/workflows/worklog_relevance.schema.json", workflows / "worklog_relevance.schema.json")
+    (scripts / "deepseek_sidecar.sh").write_text(
+        '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$(dirname "$0")/args.txt"\ncat "$(dirname "$0")/envelope.json"\n',
+        encoding="utf-8", newline="\n")
+    vault = tmp / "vault"
+    token = "{" + "{%s}" + "}"
+    (tmp / ".claude" / "baseline.lock.json").write_text(json.dumps({"substitutions": {
+        token % "VAULT_ROOT": vault.as_posix(), token % "PROJECT_NAME": project}}), encoding="utf-8", newline="\n")
+    if key:
+        (tmp / ".claude/skills/project_subsystems").mkdir(parents=True)
+        (tmp / ".claude/skills/project_subsystems/adaptation.json").write_text(
+            json.dumps({"vault_project_dir": key}), encoding="utf-8", newline="\n")
+    folder = vault / (key.replace("{project}", project) if key else "DevProjects/%s/Claude" % project)
+    if vault_exists:
+        folder.mkdir(parents=True)
+    return scripts / "worklog_relevance_sidecar.sh", folder
+
+
+def run_planted(wrapper, *flags):
+    tmp = wrapper.parents[2]
+    home = tmp / "home"
+    home.mkdir(exist_ok=True)
+    return subprocess.run([sidecar_dispatch_context._msys.bash() or "bash", str(wrapper), *flags, "--", "scope"],
+                          capture_output=True, text=True, timeout=30, env=dict(os.environ, HOME=str(home)))
+
+
 def test_absent_notes_vault_refuses_before_dispatch():
-    home = tempfile.mkdtemp(prefix="wl_home_")
-    done = subprocess.run([sidecar_dispatch_context._msys.bash() or "bash", str(SCRIPTS / "worklog_relevance_sidecar.sh"), "--", "scope"],
-                          capture_output=True, text=True, timeout=30, env=dict(os.environ, HOME=home))
+    tmp = Path(tempfile.mkdtemp(prefix="wl_novault_"))
+    wrapper, folder = plant_tree(tmp, vault_exists=False)
+    done = run_planted(wrapper)
     assert done.returncode == 2 and "vault dir missing" in done.stderr, (done.returncode, done.stderr)
+    assert folder.as_posix() in done.stderr, (folder, done.stderr)
+    assert not (wrapper.parent / "args.txt").exists(), "the launcher ran after the refusal"
+
+
+def test_a_lock_naming_no_vault_refuses_before_dispatch():
+    tmp = Path(tempfile.mkdtemp(prefix="wl_nolock_"))
+    wrapper, _ = plant_tree(tmp)
+    (tmp / ".claude" / "baseline.lock.json").unlink()
+    done = run_planted(wrapper)
+    assert done.returncode == 2 and "baseline.lock.json" in done.stderr, (done.returncode, done.stderr)
+    assert not (wrapper.parent / "args.txt").exists(), "the launcher ran after the refusal"
+
+
+def test_the_vault_grant_is_the_projects_folder_the_key_names():
+    for key, project in ((None, "Other"), ("Notes/{project}/Agent", "Third")):
+        tmp = Path(tempfile.mkdtemp(prefix="wl_grant_"))
+        wrapper, folder = plant_tree(tmp, project=project, key=key)
+        (wrapper.parent / "envelope.json").write_text(json.dumps({"result": json.dumps(COHERENT)}), encoding="utf-8",
+                                                      newline="\n")
+        done = run_planted(wrapper)
+        assert done.returncode == 0, (done.returncode, done.stdout, done.stderr)
+        args = (wrapper.parent / "args.txt").read_text(encoding="utf-8").splitlines()
+        assert args[args.index("-a") + 1] == folder.as_posix(), (key, args)
 
 
 def test_a_bad_option_is_still_bad_usage():
@@ -92,22 +151,9 @@ def run_full(result, *flags):
     """Run the real wrapper against a stubbed launcher, in a temp tree that resolves its sibling
     mandate, schema and vault the way the shipped checkout does."""
     tmp = Path(tempfile.mkdtemp(prefix="wl_sidecar_full_"))
-    scripts = tmp / ".claude" / "scripts"
-    workflows = tmp / ".claude" / "workflows"
-    scripts.mkdir(parents=True)
-    workflows.mkdir(parents=True)
-    shutil.copy(SCRIPTS / "worklog_relevance_sidecar.sh", scripts / "worklog_relevance_sidecar.sh")
-    shutil.copy(REPO / ".claude/workflows/worklog_relevance.prompt.md", workflows / "worklog_relevance.prompt.md")
-    shutil.copy(REPO / ".claude/workflows/worklog_relevance.schema.json", workflows / "worklog_relevance.schema.json")
-    (scripts / "deepseek_sidecar.sh").write_text('#!/usr/bin/env bash\ncat "$(dirname "$0")/envelope.json"\n',
-                                                 encoding="utf-8", newline="\n")
-    (scripts / "envelope.json").write_text(json.dumps({"result": json.dumps(result)}), encoding="utf-8", newline="\n")
-    home = tmp / "home"
-    (home / "OneDrive/Documents/ObsidianVault/DevProjects/{{PROJECT_NAME}}").mkdir(parents=True)
-    done = subprocess.run([sidecar_dispatch_context._msys.bash() or "bash",
-                           str(scripts / "worklog_relevance_sidecar.sh"), *flags, "--", "scope"],
-                          capture_output=True, text=True, timeout=30, env=dict(os.environ, HOME=str(home)))
-    return done
+    wrapper, _ = plant_tree(tmp)
+    (wrapper.parent / "envelope.json").write_text(json.dumps({"result": json.dumps(result)}), encoding="utf-8", newline="\n")
+    return run_planted(wrapper, *flags)
 
 
 def test_a_coherent_result_is_printed():

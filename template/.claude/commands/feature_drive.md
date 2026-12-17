@@ -25,7 +25,7 @@ Ground at the depth the sizing states (`drive_spine.md` §Stages): the session's
 3. Check fit against `architecture_philosophy` (modular, data-driven, deletion-test, §Orthogonal axis, §Authored-Data Integrity). The owner stop settles taste, so this step verifies the design is non-redundant and extension-shaped.
 4. Distill the design into the plan file at `.claude/plans/<slug>.md`, context-free per [*Plan-file format*](../skills/_brainstorm_shared/plan_file_format.md): decisions as fact, rationale inline, and owner rulings recorded as constraints, so an executor never needs the transcript. When the captured work carries a harness deliverable that stands on its own beside the production change, partition into one plan per `PLAN_SHAPE` per that file and audit them in one `/plan_check` invocation. Inseparable mixed plans use the code lenses plus the meta lenses `/plan_check` requires.
 5. Set the header `**Roadmap:** ad-hoc — /feature_drive`, which keeps `/session_end` drift detection from hunting a Part.
-6. Read the focus doc that [*Plan-file format*](../skills/_brainstorm_shared/plan_file_format.md)'s focus-deviation rule names, and name any misalignment between the captured design and the current focus in the design-capture summary.
+6. Read `Claude/Meta/Development-Focus.md` and name any misalignment between the captured design and the current focus in the design-capture summary, per [*Plan-file format*](../skills/_brainstorm_shared/plan_file_format.md)'s focus-note rule.
 
 The drive then enters the spine at plan. A `/plan_check` non-convergence that resolves to a taste fork routes to the owner stop above instead of halting.
 

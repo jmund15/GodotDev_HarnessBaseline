@@ -325,16 +325,25 @@ _ANY_SESSION_ID = ANY_SESSION_ID
 
 def _peer_session_folder(target: str, transcript_path: str | None) -> str | None:
     """The first name, in `target`'s path below scratch or among its direct children, that carries a session id
-    other than this session's: a folder another session's output lives in. This session's own id counts only as
-    a whole name, so a prefixed or extended name is a peer's."""
+    other than this session's: a folder another session's output lives in. A folder is this session's only as a
+    whole name (a prefixed or extended folder name is not one this session made). A file is this session's when
+    every session id its name carries is this one's, such as `owner_turns_<this id>_p1.md`."""
     sid = os.path.splitext(os.path.basename(transcript_path or ""))[0].lower()
     below = os.path.relpath(_norm(target), _norm(os.path.join(_project_root(), '.claude', 'scratch')))
-    names = [p for p in below.replace("\\", "/").split("/") if p]
+    parts = [p for p in below.replace("\\", "/").split("/") if p]
     try:
-        names += os.listdir(target)
+        children = [(n, os.path.join(target, n)) for n in os.listdir(target)]
     except OSError:
-        pass
-    return next((n for n in names if _ANY_SESSION_ID.search(n) and n.lower() != sid), None)
+        children = []
+    for name, path in [(n, None) for n in parts] + children:
+        ids = _ANY_SESSION_ID.findall(name)
+        if not ids:
+            continue
+        if path is not None and os.path.isfile(path) and all(i.lower() == sid for i in ids):
+            continue
+        if name.lower() != sid:
+            return name
+    return None
 
 
 def _peer_working_in(target: str, transcript_path: str | None) -> str | None:
@@ -2186,6 +2195,11 @@ def scope_verdict(sub, rest, cwd, git_env=None, inline_env=None, refs_pending=()
             return ("BLOCKED harness `git %s` — `%s` is expanded by the shell after the hook reads the command, so "
                     "the paths it publishes cannot be listed. Write it literally%s."
                     % (sub, unexpanded, "" if sub == "commit" else ", one `git %s` call per ref" % sub))
+        spec_file = _pathspec_file(rest) if sub == "commit" else None
+        if spec_file and failed_cmd == "pathspec-from-file " + spec_file:
+            return ("BLOCKED harness commit — the pathspec file `%s` is absent when the hook reads the command, so "
+                    "the commit scope cannot be verified. Write that file in its own Bash call, then commit."
+                    % spec_file)
         return ("BLOCKED harness commit — `git %s` failed; cannot verify commit scope." % failed_cmd
                 + unexpanded_hint(failed_cmd))
     return None

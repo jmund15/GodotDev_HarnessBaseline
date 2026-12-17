@@ -65,7 +65,7 @@ PROTECTED = (
     (r"sidecar_fanout\.py", "a sidecar fan-out — its in-flight arms are billed and unresumable"),
     # Bound to the process's script argument (after an optional interpreter and flags): a shell whose command
     # line only mentions the script name, as in `python -c "...sidecar_launch.py"`, is not a launcher.
-    (r"^\"?(?:(?:[A-Za-z]:[/\\][^\"\n]*?[/\\]|[^\s\"]*[/\\])?(?:bash|sh|python3?|py)(?:\.exe)?\"?\s+(?:-\S+\s+)*)?"
+    (r"^\"?(?:(?:[A-Za-z]:[/\\][^\"\n]*?[/\\]|[^\s\"]*[/\\])?(?:bash|sh|" + _shell_lex.PYTHON_PROGRAM + r")(?:\.exe)?\"?\s+(?:-\S+\s+)*)?"
      r"\"?(?:\S*[/\\])?(?:\S*_sidecar\.sh|sidecar_launch\.py)\b",
      "a sidecar launcher child — the arm dies with it"),
     (r"harness_tests\.py", "the harness proof runner"),
@@ -615,7 +615,7 @@ _PYTHON_C = re.compile(r"-[bBdEiIOPqsSuvx]*c")
 def _python_args(words):
     """A Python stage's arguments, else None."""
     verbs = _verbs(words)
-    return verbs[0][1] if verbs and _bare(verbs[0][0]) in ("python", "python3", "py") else None
+    return verbs[0][1] if verbs and _shell_lex.is_python(verbs[0][0]) else None
 
 
 def _win32_scan_text(words):
@@ -685,7 +685,7 @@ def _name_selectors(cmd):
         for n, seg in enumerate(segments):
             words = [w.value for w in seg.words]
             verb = _segment_verb(words)
-            if not words or verb in readers or (verb in ("python", "python3", "py")
+            if not words or verb in readers or (_shell_lex.is_python(verb)
                                                 and any(_shell_lex.base(w) == "reap.py" for w in words)):
                 continue
             stages.append((n, segments, words, _verbs(words)))

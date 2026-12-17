@@ -30,4 +30,4 @@ Gathering and judging are separate jobs. Gathering evidence (search, extraction,
 
 ## Return checklist
 
-A job over enumerable items returns the checklist `orchestration` §4 names; an unchecked item is not done. Read the checklist first, then spot-check its evidence; it never replaces a diff review or verification gate. `couldNotSatisfy` names real blockers, and a delegate reports a rail/brief conflict instead of resolving it silently.
+A job over enumerable items returns the checklist `orchestration` §4 names. Read the checklist first, then spot-check its evidence; it never replaces a diff review or verification gate. `couldNotSatisfy` names real blockers, and a delegate reports a rail/brief conflict instead of resolving it silently.
