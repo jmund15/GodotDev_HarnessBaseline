@@ -5932,6 +5932,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_job_brief_restore.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_job_inbox.py",
       "layer": "pure",
       "sync": "auto"
@@ -6218,6 +6223,11 @@
     },
     {
       "path": ".claude/tests/test_model_registry_for_role.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_model_registry_inputs.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -7308,6 +7318,11 @@
     },
     {
       "path": ".claude/tests/test_sidecar_fanout_brief_path.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_sidecar_fanout_brief_tools.py",
       "layer": "pure",
       "sync": "auto"
     },
