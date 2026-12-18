@@ -92,6 +92,8 @@ _FULL_LINE = re.compile(r"^FULL:\s*(\S.*?)\s*$")
 # The one set of host workflow statuses that mean the run has finished (`model_registry` re-exports this).
 WORKFLOW_TERMINAL_STATES = ("completed", "failed", "killed", "cancelled", "error", "stopped")
 TERMINAL_STATUSES = frozenset(WORKFLOW_TERMINAL_STATES)
+# Seconds a check may run once admitted; time queued for a machine slot is not counted (`_run_check`). Carried from the
+# harness adoption with no measurement behind it: a dispatcher whose check runs longer passes `--check-timeout`.
 DEFAULT_CHECK_TIMEOUT = 540
 DIGEST_LINES = 30
 DIGEST_CHARS = 2000
@@ -837,6 +839,17 @@ def _sidecar_claims_verdict(path):
     return "FAIL", _tail(f"claims {status}" + (f" ({detail})" if detail else "") + (f": {errors}" if errors else ""))
 
 
+def _run_check(run_bounded, argv, check_timeout, cwd):
+    """One check under its cap. The cap counts the check's own running seconds: while a process under it waits in the
+    machine-slot queue (`machine_slots.waiting_tags`, read from the tag the check's environment carries) the clock
+    stands still, so the machine's load never reads as a hang; after admission a hang still reaches the cap."""
+    import uuid
+    import machine_slots
+    tag = "consume-" + uuid.uuid4().hex
+    env = dict(os.environ, **{machine_slots.WAIT_TAG_ENV: tag})
+    return run_bounded(argv, check_timeout, cwd=cwd, env=env, waiting=lambda: tag in machine_slots.waiting_tags())
+
+
 def _judge(root, label, origin, check_timeout, result):
     """Write the deliverable, list changed paths and the diff, then run the brief's checks in order (or
     mark them HELD when the brief is newer than the run start). Shared by every source."""
@@ -921,7 +934,7 @@ def _judge(root, label, origin, check_timeout, result):
             continue
         shell = _shell_command(command, origin["run"], out_dir, label)
         try:
-            proc = run_bounded([bash, "-c", shell], check_timeout, cwd=str(work))
+            proc = _run_check(run_bounded, [bash, "-c", shell], check_timeout, str(work))
         except OSError as exc:
             verdict, tail = "FAIL", str(exc)
         else:
@@ -960,7 +973,7 @@ def main_consume(argv):
     ap.add_argument("source", help="a Workflow run's transcript dir, a sidecar fan-out out dir or a -R record")
     ap.add_argument("--label", required=True, help="the job label to consume")
     ap.add_argument("--check-timeout", type=float, default=DEFAULT_CHECK_TIMEOUT,
-                    help="seconds each check may run before it reports TIMEOUT")
+                    help="seconds each check may run, not counting time queued for a machine slot, before it reports TIMEOUT")
     ap.add_argument("--brief", default=None, help="the brief path, when the source does not name it (a -R record never does); without one no check runs")
     ap.add_argument("--root", default=None, help="the checkout the job worked in (default: this tool's own)")
     args = ap.parse_args(argv)

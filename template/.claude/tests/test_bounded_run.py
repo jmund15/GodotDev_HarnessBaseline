@@ -77,6 +77,17 @@ class BoundedRunTests(unittest.TestCase):
         self.assertIn(4242, closed, "a job the process never joined leaks its handle")
 
     @unittest.skipUnless(os.name == "nt", "taskkill is the Windows tree kill")
+    def test_the_deadline_counts_only_the_seconds_the_command_is_not_waiting(self):
+        import threading
+        sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
+        stop = threading.Event()
+        threading.Timer(3, stop.set).start()
+        result = _bounded_run.run_bounded(sleeper, timeout=1, waiting=lambda: not stop.is_set())
+        self.assertTrue(stop.is_set(), "the clock stood still while it waited")
+        self.assertIsNone(result.returncode, "it was stopped at the cap once it stopped waiting")
+        broken = _bounded_run.run_bounded(sleeper, timeout=1, waiting=lambda: 1 / 0)
+        self.assertIsNone(broken.returncode, "an unreadable wait never stops the clock")
+
     def test_an_exited_command_costs_no_taskkill_spawn(self):
         from unittest import mock
         real_run = _bounded_run.subprocess.run
