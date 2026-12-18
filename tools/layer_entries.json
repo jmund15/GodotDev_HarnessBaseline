@@ -522,8 +522,6 @@
     ".claude/tests/fixtures/dispatch_table/clean_launch_row.json": "pure",
     ".claude/tests/fixtures/dispatch_table/fanout_detach_output.txt": "pure",
     ".claude/tests/fixtures/dispatch_table/handoff_then_sidecar_pending.json": "pure",
-    ".claude/tests/fixtures/drift_scan/r31_labels.diff": "pure",
-    ".claude/tests/fixtures/drift_scan/r31_tape.diff": "pure",
     ".claude/tests/fixtures/evidence/review/journal.jsonl": "pure",
     ".claude/tests/fixtures/evidence/review/missing.txt": "pure",
     ".claude/tests/fixtures/evidence/review/tracked.txt": "pure",

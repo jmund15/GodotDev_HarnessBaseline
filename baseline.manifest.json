@@ -4017,16 +4017,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/fixtures/drift_scan/r31_labels.diff",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/fixtures/drift_scan/r31_tape.diff",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tests/fixtures/evidence/review/journal.jsonl",
       "layer": "pure",
       "sync": "auto"

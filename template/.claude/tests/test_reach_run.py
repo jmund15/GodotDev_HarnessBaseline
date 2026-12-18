@@ -45,6 +45,17 @@ READER_TABLE = {
 }
 
 
+DIR_TABLE = {
+    "reach": [
+        {"name": "app", "paths": ["src/**", "site/**"], "cmd": "python3 rec.py app {paths}",
+         "readers": ["probe/**/*.test.ts", "site/**/*.test.mjs"]},
+        {"name": "plain", "paths": ["src/**", "site/**"], "cmd": "python3 rec.py plain {paths}"},
+    ],
+    "reach_exempt": TABLE["reach_exempt"],
+    "reach_fallback": "python3 rec.py fallback",
+}
+
+
 WIDE_TABLE = {
     "reach": TABLE["reach"] + [{"name": "second project", "paths": ["review/**"], "cmd": "python3 rec.py wide {paths}"}],
     "reach_exempt": TABLE["reach_exempt"],
@@ -243,15 +254,15 @@ def case_git_collection():
 def case_readers():
     root = plant("readers", READER_TABLE)
     git(root, "init", "-q", "-b", "main")
-    target = "src/features/cards/Card.module.css"
+    target = "src/features/panels/Panel.module.css"
     put(root, "probe/same.test.ts",
         'readFileSync(new URL("../%s", import.meta.url), "utf8");\n' % target)
     put(root, "probe/root.test.ts", 'readFileSync("%s", "utf8");\n' % target)
     put(root, "probe/other.test.ts",
-        'readFileSync(new URL("../src/ui/Card.module.css", import.meta.url), "utf8");\n')
-    put(root, "probe/bare.test.ts", 'readFileSync("Card.module.css", "utf8");\n')
+        'readFileSync(new URL("../src/ui/Panel.module.css", import.meta.url), "utf8");\n')
+    put(root, "probe/bare.test.ts", 'readFileSync("Panel.module.css", "utf8");\n')
     put(root, "src/direct.test.ts",
-        'readFileSync(new URL("./features/cards/Card.module.css", import.meta.url), "utf8");\n')
+        'readFileSync(new URL("./features/panels/Panel.module.css", import.meta.url), "utf8");\n')
     git(root, "add", "-A")
     git(root, "commit", "-qm", "readers")
     code, out, calls = run(root, "--paths", target)
@@ -264,6 +275,54 @@ def case_readers():
           "probe/other.test.ts" not in app[1:], str(app))
     check("a bare base name in a reader names no changed file", "probe/bare.test.ts" not in app[1:], str(app))
     check("a file outside the readers globs is not added", "src/direct.test.ts" not in app[1:], str(app))
+    check("the run still passes", code == 0, out)
+
+
+def case_directory_and_glob_readers():
+    root = plant("dirreaders", DIR_TABLE)
+    git(root, "init", "-q", "-b", "main")
+    css = "src/features/panels/Panel.module.css"
+    state = "site/live/pages/home-state.mjs"
+    put(root, css, ".a { top: 0; }\n")
+    put(root, state, "export default [];\n")
+    put(root, "probe/tree.test.ts", 'const files = sourceFiles("src");\n')
+    put(root, "probe/glob.test.ts", 'const sheets = glob("src/**/*.css");\n')
+    put(root, "probe/tpl.test.ts", 'const text = readFileSync(`../src/features/panels/${name}.css`, "utf8");\n')
+    put(root, "site/live/pages.test.mjs", 'const dir = path.join(here, "pages");\n')
+    put(root, "site/live/heavy.test.mjs", 'const found = scripts("site/");\n')
+    put(root, "probe/words.test.ts", 'const tags = ["code", "tags"];\n')
+    put(root, "probe/commented.test.ts", '// readFileSync("src/features/panels/Panel.module.css")\nconst a = 1;\n')
+    put(root, "probe/lib.test.ts", 'const found = collectAll("src");\n')
+    put(root, "site/live/pick.test.mjs", 'const dir = findAll(here, "pages");\n')
+    put(root, "site/live/pages/sibling.test.mjs", 'const all = gather("*.mjs");\n')
+    put(root, "probe/stars.test.ts", 'const all = gather("*.mjs");\n')
+    put(root, "probe/labels.test.ts", 'const tags = ["code", "site"];\n')
+    put(root, "probe/otherdir.test.ts", 'const dir = path.join(here, "pages");\n')
+    put(root, "probe/root.test.ts", 'const repoRoot = path.resolve(here, "../..");\n')
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "readers")
+    code, out, calls = run(root, "--paths", css, state)
+    app = next((c for c in calls if c[0] == "app"), [])
+    check("the changed paths are in the plan", css in app and state in app, "%s %s" % (app, out))
+    for reader in ("probe/tree.test.ts", "probe/glob.test.ts", "probe/tpl.test.ts",
+                   "site/live/pages.test.mjs", "site/live/heavy.test.mjs",
+                   "probe/lib.test.ts", "site/live/pick.test.mjs", "site/live/pages/sibling.test.mjs"):
+        check("a directory, glob or template reader is added: " + reader, reader in app, "%s %s" % (app, out))
+    for reader in ("probe/words.test.ts", "probe/otherdir.test.ts", "probe/root.test.ts", "probe/commented.test.ts",
+                   "probe/stars.test.ts"):
+        check("a literal that names no folder or file holding a changed path is not added: " + reader, reader not in app,
+              "%s %s" % (app, out))
+    said = [line for line in out.splitlines() if " adds " in line]
+    for reader, word, folder in (("probe/tree.test.ts", "src", "src"), ("probe/lib.test.ts", "src", "src"),
+                                 ("probe/labels.test.ts", "site", "site"), ("site/live/pages.test.mjs", "pages", "site/live/pages"),
+                                 ("site/live/pick.test.mjs", "pages", "site/live/pages")):
+        want = 'reach: app adds %s: the bare word "%s" names folder %s' % (reader, word, folder)
+        check("a reader added only by a bare folder word prints the reader, the word and the folder: " + reader,
+              any(line.startswith(want) for line in said), "%s %s" % (said, out))
+    for reader in ("probe/glob.test.ts", "probe/tpl.test.ts", "site/live/heavy.test.mjs", "site/live/pages/sibling.test.mjs"):
+        check("a reader added by a path, glob or template prints no word line: " + reader,
+              not any(" adds %s:" % reader in line for line in said), "%s" % said)
+    check("a word reader is still in the plan", all(r in app for r in ("probe/tree.test.ts", "probe/labels.test.ts")), "%s" % app)
     check("the run still passes", code == 0, out)
 
 
@@ -284,7 +343,7 @@ if __name__ == "__main__":
     try:
         for fn in (case_matched_entries, case_long_path_list_splits, case_fallback_and_exempt, case_wide_entries_in_a_dispatched_job, case_wide_verdict_reads_every_chunk, case_failure, case_dry_run,
                    case_no_config, case_refusal, case_git_collection,
-                   case_readers, case_readers_validation):
+                   case_readers, case_directory_and_glob_readers, case_readers_validation):
             try:
                 fn()
             except Exception as exc:  # noqa: BLE001 - a crash is a failure

@@ -9,13 +9,18 @@ is refused):
     once; `{paths}` in `cmd` becomes its matched paths, double-quoted and space-joined, and a `cmd`
     without it runs once as written. `readers` is optional: for each changed path the entry matches, every tracked file
     matching those globs whose text names that path joins the entry's matched paths. A file names a path when a quoted
-    string literal in it is that path (repo-relative) or resolves to it from the reader's own folder, so a same-named
-    file in another folder does not match. Collected paths that no longer exist are not passed; an entry whose matched
+    string literal in it is that path (repo-relative) or resolves to it from the reader's own folder (so a same-named
+    file in another folder does not match), when a glob literal or template path pattern it contains matches the path
+    (a directory prefix such as `src/ui` names files under it; a bare word counts when it is a folder that exists at
+    the root or beside the reader and holds the path, in any call, so a label array naming such a word adds its reader
+    for one extra run, and the run prints that reader with the word and the folder; a bare glob such as `*.css` matches only inside the reader's own folder), or when the quoted path
+    resolves to the path's folder. Comments are masked. Collected
+    paths that no longer exist are not passed; an entry whose matched
     paths were all deleted prints `skipped` rather than run a path-less form.
   - `reach_exempt`: globs for paths that owe no check.
   - `reach_fallback`: the project's full form. A changed path no entry matches and no exempt glob
     covers fails closed to it, and the run names those paths.
-A glob with no `/` matches a file name at any depth; `**` crosses folders, `*` and `?` do not.
+A glob with no `/` in the table matches a file name at any depth; `**` crosses folders, `*` and `?` do not.
 
 Paths default to `git diff --name-only <merge-base with main>...HEAD` plus uncommitted and untracked
 files; `--base` replaces the merge-base ref, `--paths` replaces collection and is passed as given. Commands run from the
@@ -40,6 +45,7 @@ sys.path.insert(0, HERE)
 import adaptation  # noqa: E402
 import cli_usage  # noqa: E402
 import gate_cadence  # noqa: E402
+from drift_scan import mask_comments as _mask_lines, template_parts  # noqa: E402  (the one comment masker and template scanner)
 
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "hooks"))
 import _git_run  # noqa: E402
@@ -51,7 +57,8 @@ ACCEPTS = "[--base <ref>] [--dry-run] [--paths <path> ...]; paths come from git 
 EXAMPLE = "python3 .claude/tools/reach_run.py --dry-run --paths src/ui/AddKeys.tsx shared/dates.ts"
 
 
-def glob_regex(pattern):
+def glob_regex(pattern, anywhere=True):
+    """A regex for a glob; a pattern with no `/` matches a file name at any depth unless `anywhere` is false."""
     pattern = pattern.replace("\\", "/")
     out, i = [], 0
     while i < len(pattern):
@@ -71,7 +78,7 @@ def glob_regex(pattern):
             out.append(re.escape(pattern[i]))
             i += 1
     body = "".join(out)
-    if "/" not in pattern:
+    if anywhere and "/" not in pattern:
         body = "(?:.*/)?" + body
     return re.compile("^" + body + "$")
 
@@ -123,43 +130,101 @@ def commands(cmd, paths):
 
 
 QUOTED = [re.compile(p, re.S) for p in (
-    r'"((?:\\.|[^"\\])*)"',
-    r"'((?:\\.|[^'\\])*)'",
+    r'"((?:\\.|[^"\\\n])*)"',
+    r"'((?:\\.|[^'\\\n])*)'",
     r"`((?:\\[\s\S]|[^`\\])*)`",
 )]
 
+def mask_comments(text):
+    """`text` with comment text blanked to spaces (columns kept); strings are kept whole, so a `//` in one stays."""
+    return "\n".join(_mask_lines(text.splitlines()))
 
-def literals(text):
-    """The body of every quoted string literal in `text`."""
-    return [m.group(1) for pattern in QUOTED for m in pattern.finditer(text)]
+
+def _pure_dots(lit):
+    return bool(lit) and set(lit) <= set("./")
 
 
-def names(reader, text, target):
-    """True when a string literal in `text` is `target`: repo-relative, or resolved from `reader`'s folder."""
+def _template_regex(raw):
+    """A template body with `${...}` holes as a regex over a path, when its static text names a folder; else None."""
+    chunks = template_parts(raw)
+    if chunks is None:
+        return None
+    text = "".join(body for kind, body in chunks if kind == "lit")
+    if "/" not in text or not re.search(r"[A-Za-z0-9]", text):
+        return None
+    return re.compile("^" + "".join(re.escape(body) if kind == "lit" else "[^/]*" for kind, body in chunks) + "$")
+
+
+def path_refs(reader, text):
+    """Paths `text` names, from a reader in `reader`'s folder: (exact paths, directories it reads, path patterns, bare
+    words), where the words map each folder a bare word names to that word and a folder a path names is not among them.
+
+    A quoted literal names a path when it is that path (repo-relative or from the reader's folder), matches it as a glob
+    (`*`, `?`, `**`) or template (`${...}` over a folder path), or is a directory that holds it. A bare word is read as
+    a directory when it is a folder that exists at the root or beside the reader, whatever call it sits in; a bare glob
+    is read from the reader's own folder only; a pure-dots literal (a root computed as `../..`) names no folder of its
+    own."""
     here = posixpath.dirname(reader)
-    for raw in literals(text):
+    masked = mask_comments(text)
+    exact, dirs, patterns, words = set(), set(), [], {}
+    for m in (mm for pattern in QUOTED for mm in pattern.finditer(masked)):
+        raw = m.group(1).replace("\\", "/").strip()
+        if not raw or "://" in raw:
+            continue
         if "${" in raw:
+            if _template_regex(posixpath.normpath(raw)) is None:
+                continue
+            for base in (posixpath.normpath(raw), posixpath.normpath(posixpath.join(here, raw))):
+                rx = _template_regex(base)
+                if rx is not None:
+                    patterns.append(rx)
             continue
-        lit = raw.split("?")[0].split("#")[0].replace("\\", "/").strip()
-        if not lit or "://" in lit:
+        if "*" in raw or ("?" in raw and "=" not in raw and ":" not in raw):
+            pat = raw.split("#")[0]
+            if _pure_dots(pat):
+                continue
+            patterns.append(glob_regex(posixpath.normpath(pat), anywhere=False))
+            patterns.append(glob_regex(posixpath.normpath(posixpath.join(here, pat)), anywhere=False))
             continue
-        if target in (posixpath.normpath(lit), posixpath.normpath(posixpath.join(here, lit))):
-            return True
-    return False
+        lit = raw.split("?")[0].split("#")[0].strip()
+        if not lit or _pure_dots(lit):
+            continue
+        for c in (posixpath.normpath(lit), posixpath.normpath(posixpath.join(here, lit))):
+            if c == ".":
+                continue
+            c = c[:-1] if c.endswith("/") else c
+            if not c:
+                continue
+            exact.add(c)
+            if os.path.isdir(os.path.join(ROOT, c)):
+                if "/" in lit:
+                    dirs.add(c)
+                else:
+                    words.setdefault(c, lit)
+    return exact, dirs, patterns, {c: w for c, w in words.items() if c not in dirs}
 
 
 def readers_for(globs, targets):
-    """Tracked files matching `globs` whose text names one of `targets`."""
-    found = []
+    """(readers, why): tracked files matching `globs` whose text names one of `targets`, and for each reader added only
+    by a bare word the (word, folder) pairs that reached a target. A word is the one reach that is over-inclusive on
+    data (a label array naming a folder), so the plan states it."""
+    found, why = [], {}
     for reader in (p for p in git_lines("ls-files") if matches(p, globs)):
         try:
             with open(os.path.join(ROOT, reader), encoding="utf-8", errors="replace") as fh:
                 text = fh.read()
         except OSError:
             continue
-        if any(names(reader, text, target) for target in targets):
+        exact, dirs, patterns, words = path_refs(reader, text)
+        if any(target in exact or any(target.startswith(d + "/") for d in dirs)
+               or any(rx.match(target) for rx in patterns) for target in targets):
             found.append(reader)
-    return sorted(found)
+            continue
+        by_word = sorted({(w, c) for c, w in words.items() if any(target.startswith(c + "/") for target in targets)})
+        if by_word:
+            found.append(reader)
+            why[reader] = by_word
+    return sorted(found), why
 
 
 def plan(table, paths):
@@ -168,8 +233,8 @@ def plan(table, paths):
     for entry in table["reach"]:
         hit = [p for p in paths if matches(p, entry["paths"])]
         if hit:
-            extra = readers_for(entry["readers"], hit) if entry.get("readers") else []
-            steps.append((entry["name"], entry["cmd"], hit + [p for p in extra if p not in hit]))
+            extra, why = readers_for(entry["readers"], hit) if entry.get("readers") else ([], {})
+            steps.append((entry["name"], entry["cmd"], hit + [p for p in extra if p not in hit], why))
             covered.update(hit)
     exempt = table.get("reach_exempt") or []
     loose = [p for p in paths if p not in covered and not matches(p, exempt)]
@@ -222,7 +287,10 @@ def main(argv):
               % (len(loose), ", ".join(loose)))
         return 2
     failed, left = [], []
-    for name, cmd, hit in steps:
+    for name, cmd, hit, why in steps:
+        for reader, pairs in sorted(why.items()):
+            for word, folder in pairs:
+                print('reach: %s adds %s: the bare word "%s" names folder %s, which holds a changed path' % (name, reader, word, folder))
         live = [p for p in hit if p not in gone]
         if "{paths}" in cmd and not live:
             print("reach: %s %d path(s) -> skipped (all deleted)" % (name, len(hit)))
