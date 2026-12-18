@@ -186,7 +186,16 @@ def main(tmp):
     case('snapshot digest mismatch -> full', base, base + '// note', routed=False,
          post="Get-ChildItem $ledgerDir -Filter '*.result.json' | ForEach-Object { $r = Get-Content $_.FullName -Raw | ConvertFrom-Json; $r.treeDigest = 'bad'; $r | ConvertTo-Json -Depth 12 | Set-Content $_.FullName }")
     case('last full green wins, not older convenient base', base, base + '// note', routed=False,
-         post="[IO.File]::WriteAllText((Join-Path $repo 'Sample.cs'), 'class Sample { int Other = 2; }'); Start-Sleep -Milliseconds 30; Save-Green -Id 'newest'; [IO.File]::WriteAllText((Join-Path $repo 'Sample.cs'), 'class Sample { int Value = 1; }// note')")
+         post="[IO.File]::WriteAllText((Join-Path $repo 'Sample.cs'), 'class Sample { int Other = 2; }'); "
+              "Save-Green -Id 'newest'; "
+              "$stamps = @{ 'producer' = '2026-09-14T13:01:00.0000000Z'; 'newest' = '2026-09-14T13:02:00.0000000Z' }; "
+              "foreach ($id in @('producer', 'newest')) { "
+              "$p = Join-Path $ledgerDir ($id + '.result.json'); "
+              "$r = Get-Content -LiteralPath $p -Raw | ConvertFrom-Json; "
+              "$r.finishedAt = $stamps[$id]; "
+              "$r | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $p; "
+              "(Get-Item -LiteralPath $p).LastWriteTimeUtc = [datetime]::Parse($stamps[$id]).ToUniversalTime() }; "
+              "[IO.File]::WriteAllText((Join-Path $repo 'Sample.cs'), 'class Sample { int Value = 1; }// note')")
     case('manual StaticOnly with code change remains insufficient', base, base.replace('1', '2'), routed=False, static=True)
     case('manual StaticOnly may prove qualifying comments', base, base + '// note', routed=True, static=True)
     case('directive change -> full', '#define A\n' + base, '#define B\n' + base, routed=False)

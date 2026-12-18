@@ -53,6 +53,7 @@ import adaptation  # noqa: E402
 import layer_closure  # noqa: E402
 import cli_usage  # noqa: E402
 import lock_merge  # noqa: E402  the lock's one serializer; the merge driver writes the same bytes
+from baseline_rows import entry_status as _entry_status, row_status  # noqa: E402,F401
 
 OPS = ("check", "diff", "pull", "update-lock", "migrate", "upgrade",
        "classify", "judge", "triage", "forget", "gc", "fork", "track",
@@ -1481,21 +1482,6 @@ def _prune_judged(entry: dict, relpath: str) -> None:
         entry.pop("judged", None)
 
 
-def _entry_status(entry: dict) -> str:
-    return str(entry.get("status", "tracked"))
-
-
-def row_status(lock: dict, relpath: str) -> str | None:
-    """A path's status: its row's, else `local` under the lock's `never_ship` prefixes, else None (unjudged).
-    An unjudged path is no decision, so `candidates` lists it until `classify` or `judge` records one."""
-    entry = (lock.get("files") or {}).get(relpath)
-    if entry is not None:
-        return _entry_status(entry)
-    if relpath.startswith(tuple(lock.get("never_ship") or ())):
-        return "local"
-    return None
-
-
 def _row_base(lock: dict, entry: dict) -> str | None:
     """The upstream commit a row's local copy last reconciled with: its own `base`, else the pin.
     An explicit `base: null` is a recorded unknown (a legacy `hash` naming no baseline commit),
@@ -1830,9 +1816,13 @@ def _triage_needed(root: Path, source: BaselineSource | Path, lock: dict,
     if status != "tracked":
         return False
     current = _content_sha(root, relpath) if current_sha is _UNREAD else current_sha
-    if current is None or current == judged.get("sha"):
-        return False
     subs = lock.get("substitutions", {})
+    if current is None:
+        # A deletion of a file the baseline still ships awaits `judge --verdict push`, which publishes it, or
+        # `classify --status local`; left unjudged, a publish never carries it and the shipped copy goes stale.
+        return not judged.get("deleted") and _upstream_sha(source, relpath, subs) is not None
+    if current == judged.get("sha"):
+        return False
     # Any reconcile point `_reconcile_base` could pick: the row's base, or the pin when it has one.
     base = _row_base(lock, entry)
     local_now = local_text(root, relpath, subs)

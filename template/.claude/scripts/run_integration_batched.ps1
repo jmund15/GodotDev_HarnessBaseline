@@ -151,7 +151,8 @@ $man = Read-BatchManifest -Path $manifestPath
 $quarantine = Get-AdaptationValue -Repo $repo -Key 'test_quarantine_filter' -Default ''
 $subUnits = Get-IntegrationSubUnits -Repo $repo -Segments $unitSegs -Manifest $man -MaxBatchTests $MaxBatchTests
 # Tagged classes run windowed as the Render unit and leave every batch; -Only keeps the ones in the selected segments.
-$renderClasses = @(Get-RendererTaggedClasses -Repo $repo | Where-Object { $c = $_; -not $Only -or @($unitSegs | Where-Object { ($c + ".").StartsWith("{{PROJECT_NAME}}.Tests.Integration.$_.") }).Count -gt 0 })
+$allRenderClasses = @(Get-RendererTaggedClasses -Repo $repo)   # unscoped, for the manifest's Render keep
+$renderClasses = @($allRenderClasses | Where-Object { $c = $_; -not $Only -or @($unitSegs | Where-Object { ($c + ".").StartsWith("{{PROJECT_NAME}}.Tests.Integration.$_.") }).Count -gt 0 })
 $plan = New-IntegrationPlan -Segments $unitSegs -Manifest $man -TargetBatchSec $TargetBatchSec -MaxBatchTests $MaxBatchTests -Quarantine $quarantine -SubUnits $subUnits -RenderClasses $renderClasses
 
 if ($DryRun) {
@@ -254,7 +255,7 @@ $bl = Read-IntegrationBaseline -Path $baselinePath
 $verdict = Get-IntegrationVerdict -Plan $plan -Only $Only -Baseline $bl.baseline -Sentinel $bl.sentinel `
     -ElapsedSec $totalSw.Elapsed.TotalSeconds -LockWaitMs $lockWaitAccumMs -RunsRoot $runsRoot
 $fresh = Get-FreshDurations -Plan $plan
-$manifestLine = Save-BatchManifest -Path $manifestPath -Plan $plan -Counters $counters -Fresh $fresh -AllSegments $allUnitSegs
+$manifestLine = Save-BatchManifest -Path $manifestPath -Plan $plan -Counters $counters -Fresh $fresh -AllSegments $allUnitSegs -RendererClasses $allRenderClasses
 foreach ($line in $verdict.Lines) { Write-Output $line }
 if ($manifestLine) { Write-Output $manifestLine }
 if ($verdict.Exit -eq 0) { Write-Output 'STATUS=DONE' }

@@ -10,6 +10,8 @@ import time
 import unittest
 from pathlib import Path
 from _module_closure import copy_closure  # noqa: E402
+from _git_fixture import built
+from _hook_call import copy_repo
 
 ROOT = Path(__file__).resolve().parents[2]
 # Every git here names its repository (`--git-dir`, a path argument), so none reads the checkout; the proof still starts
@@ -35,6 +37,19 @@ def git(*args, git_dir=None):
     return subprocess.run(base + list(args), check=True, capture_output=True, text=True).stdout.strip()
 
 
+def _build_template(folder):
+    """One bare origin and one initialised machine, built once and copied per case."""
+    remote = folder / 'remote.git'
+    git('init', '-q', '--bare', str(remote))
+    worktree = folder / 'machine' / 'DevProjects'
+    git_dir = folder / 'machine' / 'gitdir'
+    worktree.mkdir(parents=True)
+    vs.init(worktree, git_dir, str(remote))
+
+
+TEMPLATE = built('vault_sync_sync.template', _build_template)
+
+
 def plant(root, files):
     for rel, text in files.items():
         path = Path(root) / rel
@@ -47,15 +62,17 @@ class Vault(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name)
         self.remote = self.base / 'remote.git'
-        git('init', '-q', '--bare', str(self.remote))
+        copy_repo(TEMPLATE / 'remote.git', self.remote)
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def machine(self, name):
-        worktree, git_dir = self.base / name / 'DevProjects', self.base / name / 'gitdir'
-        worktree.mkdir(parents=True)
-        vs.init(worktree, git_dir, str(self.remote))
+        dest = self.base / name
+        copy_repo(TEMPLATE / 'machine', dest)
+        worktree, git_dir = dest / 'DevProjects', dest / 'gitdir'
+        git('config', 'core.worktree', worktree.as_posix(), git_dir=git_dir)
+        git('remote', 'set-url', 'origin', str(self.remote), git_dir=git_dir)
         return worktree, git_dir
 
     def tip(self):

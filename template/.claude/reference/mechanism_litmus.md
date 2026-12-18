@@ -13,13 +13,12 @@ removal. Overhead is fixed in how mechanisms are built, never by building none.
   does not end the failure.
 - **L3. Would escape.** Nothing cheaper already catches it. A silent failure escapes (a stale cached pass, a guard
   that fails open, a skipped step); a loud one (a crash, a red, a visible error) is caught by use. Cost counts the
-  mechanism's code and test lines, which `tools/mechanism_census.py` reports by area, beside its run time and the
-  context it loads. A change that adds or lengthens tests measures that run time at the change
-  (`tools/proof_cost.py`), with load held level across what it compares: the base and the changed test file run
-  alternately on one machine at one time, or the added tests' own times from one run where the runner reports
-  them, because machine load moves a single run more than a few cases add. Its report gives the difference with
-  its spread, and whoever judges the change weighs it
-  against what the cases catch.
+  mechanism's code and test lines, which `tools/mechanism_census.py` reports by area, beside what its tests cost to
+  run and the context it loads. A change that adds or changes tests measures that cost at the change in processes
+  per proof, one run of each side (`tools/proof_cost.py`, which also prints CPU, a figure load moves), because
+  machine load moves a single run's time more than a few cases add while a process count moves little. A proof that
+  polls still varies by a few percent between runs of the same code, so a difference that small is no change.
+  Whoever judges the change weighs the difference against what the cases catch.
 - **L4. Decidable.** It decides from facts. A deny meets `instruction_quality` §3's bar (wrong in every case its
   predicate matches); a check that does not block needs near-zero false alarms. A check that needs judgment is a line
   of text at the decision point, never a guard. A proof a valid edit can turn red fails L4 until it is cut to its

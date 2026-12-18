@@ -333,9 +333,12 @@ def staged_blobs(repo, git_dir, rels: list[str]) -> dict:
     return blobs
 
 
-def precommit(repo=None, git_dir=None, allow_deletions: int | None = None) -> tuple[int, dict]:
-    top = Path(_git(repo, git_dir, 'rev-parse', '--show-toplevel').decode('utf-8').strip())
-    changes = staged_changes(repo, git_dir)
+def precommit(repo=None, git_dir=None, allow_deletions: int | None = None,
+              changes: list[dict] | None = None) -> tuple[int, dict]:
+    # Git runs a hook from the worktree top and passes the worktree path when known, so the top needs no read.
+    top = Path(repo).resolve() if repo is not None else Path.cwd().resolve()
+    if changes is None:
+        changes = staged_changes(repo, git_dir)
     report = check_changes(changes, lambda rel: os.path.lexists(top / rel),
                            DELETION_CAP if allow_deletions is None else allow_deletions)
     refused = {r['path'] for r in report['refusals']}
@@ -400,6 +403,17 @@ def _first_line(result) -> str:
     return text.splitlines()[-1] if text else f'git exited {result.returncode}'
 
 
+def _head_sha(worktree, git_dir) -> str:
+    """The branch tip from its loose ref file (the commit just left it loose), else git's own answer."""
+    try:
+        sha = (Path(git_dir) / 'refs' / 'heads' / BRANCH).read_text(encoding='ascii').strip()
+        if len(sha) == 40 and all(char in '0123456789abcdef' for char in sha):
+            return sha
+    except (OSError, UnicodeDecodeError):
+        pass
+    return _git(worktree, git_dir, 'rev-parse', 'HEAD').decode('utf-8').strip()
+
+
 def _sync(worktree, git_dir, allow_deletions, first_push, report) -> int:
     probe = _git_run(worktree, git_dir, 'ls-remote', '--exit-code', '--heads', 'origin', BRANCH)
     if probe.returncode not in (0, 2):
@@ -410,31 +424,33 @@ def _sync(worktree, git_dir, allow_deletions, first_push, report) -> int:
             report['refusals'].append({'kind': 'first-push', 'path': '*'})
             return 1
     else:
-        fetch = _git_run(worktree, git_dir, 'fetch', '-q', 'origin', BRANCH)
+        # Fetch straight into the branch ref, as `update-ref` did, so the tip and the ref move need no extra read.
+        fetch = _git_run(worktree, git_dir, 'fetch', '-q', '--update-head-ok', 'origin',
+                         f'+refs/heads/{BRANCH}:refs/heads/{BRANCH}')
         if fetch.returncode:
             report['error'] = _first_line(fetch)
             return 3
-        tip = _git(worktree, git_dir, 'rev-parse', 'FETCH_HEAD').decode('utf-8').strip()
-        _git(worktree, git_dir, 'update-ref', f'refs/heads/{BRANCH}', tip)
     add = _git_run(worktree, git_dir, 'add', '-A')
     if add.returncode:
         report['error'] = _first_line(add)
         return 3
-    if _git_run(worktree, git_dir, 'diff', '--cached', '--quiet').returncode == 0:
+    # One staged-change read serves the emptiness check, precommit's judgement and the held-path reset.
+    changes = staged_changes(worktree, git_dir)
+    if not changes:
         return 0
-    verdict, judged = precommit(worktree, git_dir, allow_deletions)
+    verdict, judged = precommit(worktree, git_dir, allow_deletions, changes=changes)
     report.update({k: judged[k] for k in ('deletions', 'caseRenames', 'conflictCopies')})
     report['refusals'] += judged['refusals']
     if verdict:
         if any(r['kind'] not in PATH_REFUSALS for r in judged['refusals']):
             return 1
         held = {r['path'] for r in judged['refusals']}
-        held |= {c['old'] for c in staged_changes(worktree, git_dir) if c['path'] in held and 'old' in c}
+        held |= {c['old'] for c in changes if c['path'] in held and 'old' in c}
         reset = _git_run(worktree, git_dir, 'reset', '-q', '--', *sorted(held))
         if reset.returncode:
             report['error'] = _first_line(reset)
             return 3
-        if _git_run(worktree, git_dir, 'diff', '--cached', '--quiet').returncode == 0:
+        if not any(c['path'] not in held and c.get('old') not in held for c in changes):
             return 1
     env = {'VAULT_SYNC_ALLOW_DELETIONS': str(allow_deletions)} if allow_deletions is not None else None
     stamp = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -442,7 +458,7 @@ def _sync(worktree, git_dir, allow_deletions, first_push, report) -> int:
     if commit.returncode:
         report['error'] = _first_line(commit)
         return 1 if b'vault_sync: refused' in (commit.stderr or b'') else 3
-    report['commit'] = _git(worktree, git_dir, 'rev-parse', 'HEAD').decode('utf-8').strip()
+    report['commit'] = _head_sha(worktree, git_dir)
     push = _git_run(worktree, git_dir, 'push', '-q', 'origin', f'refs/heads/{BRANCH}:refs/heads/{BRANCH}')
     if push.returncode:
         report['error'] = _first_line(push)

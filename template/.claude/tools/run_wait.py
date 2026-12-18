@@ -143,7 +143,7 @@ def _age(seconds):
 def terminal_fact(path, now=None, runners=None, tail_bytes=TAIL_BYTES):
     """What a job's log or record file says about its end, as a fact: `missing`; `ended: <its last terminal line>`
     (a runner's terminal line, a bench `END <name> ok|halt|failed`, the client's `[exited with code N]`, or a record's
-    `ended: record exit=N` from its journal or `.exit` file); else `no terminal line, last write <age> ago`. Reads
+    `ended: record exit=N` from its journal, `.exit` file or a native seat's own `exitCode`); else `no terminal line, last write <age> ago`. Reads
     only the file's last `tail_bytes` bytes and starts no process; what the state means is the caller's to judge."""
     try:
         stat = os.stat(path)
@@ -160,7 +160,7 @@ def terminal_fact(path, now=None, runners=None, tail_bytes=TAIL_BYTES):
     start = max((m.start() for p in patterns for m in p.finditer(text)), default=None)
     if start is not None:
         return "ended: " + text[start:].split("\n", 1)[0].strip()[:LINE_CHARS]
-    if os.path.exists(path + ".journal.jsonl") or os.path.exists(path + ".exit"):
+    if path.endswith(".json") or os.path.exists(path + ".journal.jsonl") or os.path.exists(path + ".exit"):
         import watch_records
         code = watch_records.ended_code(path)
         if code is not None:

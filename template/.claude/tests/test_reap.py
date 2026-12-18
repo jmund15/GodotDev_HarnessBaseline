@@ -1173,17 +1173,19 @@ def main():
     s4_pane = row(560, 9999, "bash.exe", PANE)
     s4_launcher = row(563, 7208, "bash.exe", codex % ("C:/x/b4.md", "s4", "C:/x/s4"))
 
-    def judge(target, envs, sess=None, others=(), transcripts=(D,), other_project=()):
-        """(proof held, the code that withheld it or None) for `target` over this table. `envs` maps pid to block."""
+    def judge(target, envs, sess=None, others=(), transcripts=(D,), other_project=(), bare=None):
+        """(proof held, the code that withheld it or None) for `target` over this table. `envs` maps pid to block;
+        `bare` maps pid to the MSYS block of a process whose PEB is bare (a shell another shell exec'd)."""
+        bare = bare or {}
         reap.PROJECTS_ROOT = plant_transcript([owner_row("carry on")])
         for key, ids in ((S4_KEY, transcripts), ("C--y-OtherProject", other_project)):
             (reap.PROJECTS_ROOT / key).mkdir(exist_ok=True)
             for each in ids:
                 (reap.PROJECTS_ROOT / key / (each + ".jsonl")).write_text("{}\n", encoding="utf-8")
         reap.session_registry_dirs = lambda: [plant_registry({SESSION_PID: SID, 900: PEER_SID, **(sess or {})})]
-        reap.environ_of = lambda pid: envs.get(pid, env18())
-        reap.launch_environ = reap.environ_of
-        reap.msys_environ = lambda pid: b""
+        reap.environ_of = lambda pid: bare[pid] if pid in bare else envs.get(pid, env18())
+        reap.launch_environ = lambda pid: b"" if pid in bare else envs.get(pid, env18())
+        reap.msys_environ = lambda pid: bare.get(pid, b"")
         reap.process_exited = lambda pid, start: False
         tbl = table([target, *others])
         with reap.invocation(SID, S4_KEY):
@@ -1207,7 +1209,13 @@ def main():
         ("the owner's transcript is in no project: the explicit path still proves it", s4_pane,
          {560: env18(session=D)}, {"transcripts": ()}, (True, None)),
         ("a dead parent session owns the leftover despite its other live tag", s4_pane,
-         {560: env18(session=L, parent=D)}, {}, (True, None)))
+         {560: env18(session=L, parent=D)}, {}, (True, None)),
+        ("a shell another shell exec'd, its parents gone: its MSYS block names the dead owner its bare PEB lacks",
+         s4_pane, {}, {"bare": {560: env18(session=D)}}, (True, None)),
+        ("... and the same block naming this session is this session's own", s4_pane, {},
+         {"bare": {560: env18(session=SID)}}, (False, "own")),
+        ("... while a bare PEB over an empty MSYS block still names no owner", s4_pane, {}, {"bare": {560: b""}},
+         (False, "no-owner")))
     for label, target, envs, kw, want in s4_cases:
         got = judge(target, envs, **kw)
         ck("one decider: " + label, got == want, "got %r want %r" % (got, want))

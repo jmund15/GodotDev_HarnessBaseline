@@ -1,5 +1,6 @@
 """Proof for anthropic_console_secondary_sidecar.sh, the `anthropic-console-secondary` plan's launcher: `--check` and `--check --deep` run through a stub claude with the
-plan's credential planted, and a bad flag is refused. No network, no paid call."""
+plan's credential planted, and a bad flag is refused. No network, no paid call.
+The plan lookup is read in process; the launcher's own boundaries launch live."""
 import sys
 import tempfile
 from pathlib import Path

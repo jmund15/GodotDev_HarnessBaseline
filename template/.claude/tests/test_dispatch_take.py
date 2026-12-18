@@ -22,6 +22,10 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS.parent / "hooks"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _git_fixture import built, remove  # noqa: E402
+from _hook_call import copy_repo, run_main  # noqa: E402
+import dispatch_result  # noqa: E402
 TOOL = TOOLS / "dispatch_result.py"
 
 REPORT = "Done: the gate is fixed.\n" + "\n".join("detail line %d" % i for i in range(6))
@@ -78,40 +82,69 @@ def put(root, rel, text):
 
 
 def take(out, *args, env=None):
-    done = subprocess.run([sys.executable, str(TOOL), "take", str(out), *args], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", env=env)
+    """`dispatch_result.py take` in process, as the completed-process stand-in for the spawned CLI."""
+    done = run_main(dispatch_result, ["take", str(out), *args], env=env)
     return done.returncode, done.stdout, done.stderr
+
+
+def _build_template(root):
+    """The seed checkout and its job worktree, built once; each case copies both."""
+    repo = Path(root) / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    put(repo, ".claude/tests/test_a.py", TEST_A)
+    put(repo, ".claude/baseline.lock.json", json.dumps({"files": {
+        ".claude/tools/old.py": {"status": "tracked"}}}))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "base")
+    wt = Path(root) / "wt"
+    git(repo, "worktree", "add", "-q", "-b", "scratch/job", str(wt), "HEAD")
+    put(wt, ".claude/tests/test_a.py", TEST_A_AFTER)
+    put(wt, ".claude/tests/test_b.py", TEST_B)
+    put(wt, ".claude/tools/new_tool.py", "X = 1\n")
+    git(wt, "add", "-A")
+    git(wt, "commit", "-q", "-m", "first change")
+    put(wt, ".claude/tools/second.py", "Y = 2\n")
+    git(wt, "add", "-A")
+    git(wt, "commit", "-q", "-m", "second change")
+
+
+_TEMPLATE: dict = {}
+
+
+def _template():
+    if "path" not in _TEMPLATE:
+        path = built("dispatch_take.repo", _build_template)
+        _TEMPLATE["path"] = path
+        _TEMPLATE["shas"] = git(path / "wt", "rev-list", "--reverse", "main..HEAD").split()
+    return _TEMPLATE["path"], _TEMPLATE["shas"]
+
+
+def _repair_worktree(repo, wt):
+    """Point the copied worktree and repository at each other under their new paths."""
+    pointer = wt / ".git"
+    admin = repo / ".git" / "worktrees" / "wt"
+    # Git marks a worktree's `.git` file hidden, which Windows refuses to open for writing: replace the files.
+    pointer.unlink(missing_ok=True)
+    pointer.write_text("gitdir: %s\n" % admin.as_posix(), encoding="utf-8", newline="\n")
+    (admin / "gitdir").unlink(missing_ok=True)
+    (admin / "gitdir").write_text((wt / ".git").as_posix() + "\n", encoding="utf-8", newline="\n")
 
 
 class Take(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="dispatch_take_"))
+        self.addCleanup(remove, self.tmp)
+        template, shas = _template()
         self.repo = self.tmp / "repo"
-        self.repo.mkdir()
-        git(self.repo, "init", "-q", "-b", "main")
-        put(self.repo, ".claude/tests/test_a.py", TEST_A)
-        put(self.repo, ".claude/baseline.lock.json", json.dumps({"files": {
-            ".claude/tools/old.py": {"status": "tracked"}}}))
-        git(self.repo, "add", "-A")
-        git(self.repo, "commit", "-q", "-m", "base")
         self.wt = self.tmp / "wt"
-        git(self.repo, "worktree", "add", "-q", "-b", "scratch/job", str(self.wt), "HEAD")
-        put(self.wt, ".claude/tests/test_a.py", TEST_A_AFTER)
-        put(self.wt, ".claude/tests/test_b.py", TEST_B)
-        put(self.wt, ".claude/tools/new_tool.py", "X = 1\n")
-        git(self.wt, "add", "-A")
-        git(self.wt, "commit", "-q", "-m", "first change")
-        put(self.wt, ".claude/tools/second.py", "Y = 2\n")
-        git(self.wt, "add", "-A")
-        git(self.wt, "commit", "-q", "-m", "second change")
-        self.shas = git(self.wt, "rev-list", "--reverse", "main..HEAD").split()
+        copy_repo(template / "repo", self.repo)
+        copy_repo(template / "wt", self.wt)
+        _repair_worktree(self.repo, self.wt)
+        self.shas = shas
         self.out = self.tmp / "out"
         self.out.mkdir()
         self.plant_job("job", ended=True, workdir=self.wt)
-
-    def tearDown(self):
-        git(self.repo, "worktree", "remove", "--force", str(self.wt), check=False)
-        shutil.rmtree(self.tmp, ignore_errors=True)
 
     def plant_job(self, label, ended, workdir=None, stream=STREAM_TEXT, attempt=1, code="0"):
         record = self.out / (label + (".attempt%d" % attempt if attempt > 1 else "") + ".record.json")
@@ -296,11 +329,10 @@ class Take(unittest.TestCase):
             {"type": "result", "subtype": "success", "result": json.dumps(findings), "structured_output": findings},
         ]
         self.plant_job("seat", ended=True, stream="\n".join(json.dumps(row) for row in stream) + "\n")
-        done = subprocess.run([sys.executable, str(TOOL), "take", str(self.out), "--label", "seat",
-                               "--root", str(self.repo)], capture_output=True, text=True, encoding="utf-8")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("the marker was retired", done.stdout.split("REPORT", 1)[1])
-        self.assertNotIn("Still reading", done.stdout)
+        code, out, err = take(self.out, "--label", "seat", "--root", str(self.repo))
+        self.assertEqual(code, 0, err)
+        self.assertIn("the marker was retired", out.split("REPORT", 1)[1])
+        self.assertNotIn("Still reading", out)
 
 
 class WakeLine(unittest.TestCase):

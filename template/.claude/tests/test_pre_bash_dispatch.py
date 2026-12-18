@@ -2,11 +2,12 @@
 """Re-runnable proof for hooks/pre_bash_dispatch.py — the single PreToolUse entry for the
 Bash/PowerShell/Monitor family.
 
-Parity, not re-derivation: for each payload the twelve sub-hooks run standalone by subprocess
-(their own CLI contract) and the dispatcher runs once; the dispatcher's verdict must equal the
-native aggregation of the standalone results (any block ⇒ blocked; else deny > ask > allow; every
-additionalContext present). A malformed payload and a non-matching tool_name must exit 0 silent.
-Spawns run on threads: each case owns its session id and state dir.
+Parity, not re-derivation: for each payload the twelve sub-hooks run in process through
+`_hook_call`, the dispatcher runs in process over those same real sub-hooks, and one spawned
+dispatcher run checks the process boundary per entry; the dispatcher's verdict must equal the
+native aggregation of the sub-hook results (any block ⇒ blocked; else deny > ask > allow; every
+additionalContext present). One spawned run per sub-hook entry keeps each sub-hook's own CLI.
+A malformed payload and a non-matching tool_name must exit 0 silent.
 
     python3 .claude/tests/test_pre_bash_dispatch.py
 """
@@ -23,6 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 from _case_pool import _jobs as _case_jobs, _budget as _case_budget
+import _hook_call
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOKS_DIR = os.path.normpath(os.path.join(HERE, "..", "hooks"))
@@ -66,17 +68,15 @@ def said(proc):
     return proc.returncode == 2 or hso(proc).get("permissionDecision") == "deny", proc.stderr + reason
 
 
-def standalone_verdict(payload_text, env):
-    """Native aggregation over the twelve standalone runs."""
+def aggregate_verdicts(verdicts):
+    """Native aggregation over sub-hook outcomes `(exit_code, hookSpecificOutput)`: any block ⇒ blocked; else
+    deny > ask > allow; every non-empty additionalContext kept in order."""
     blocked, decision, contexts = False, None, []
     rank = {"deny": 3, "ask": 2, "allow": 1}
-    procs = pmap(lambda hook: run([sys.executable, os.path.join(HOOKS_DIR, hook[0])] + hook[1], payload_text, env),
-                 SUB_HOOKS)
-    for p in procs:
-        if p.returncode == 2:
+    for code, out in verdicts:
+        if code == 2:
             blocked = True
             continue
-        out = hso(p)
         if out.get("permissionDecision") == "deny":
             blocked = True
         pd = out.get("permissionDecision")
@@ -88,11 +88,33 @@ def standalone_verdict(payload_text, env):
     return blocked, decision, contexts
 
 
+def standalone_verdict(payload_text, env):
+    """Native aggregation over the twelve sub-hooks called in process through `_hook_call`."""
+    verdicts = []
+    for hook in SUB_HOOKS:
+        code, _out, _err, out = _hook_call.call(os.path.join(HOOKS_DIR, hook[0]), payload_text, env=env, argv=hook[1])
+        verdicts.append((code, out))
+    return aggregate_verdicts(verdicts)
+
+
+def dispatcher_verdict_in_process(payload_text, env):
+    """The dispatcher run in process through `_hook_call` over the same real sub-hooks."""
+    code, _stdout, _err, out = _hook_call.call(DISPATCH, payload_text, env=env)
+    blocked = code == 2 or out.get("permissionDecision") == "deny"
+    return blocked, out.get("permissionDecision"), out.get("additionalContext") or ""
+
+
 def dispatcher_verdict(payload_text, env):
     p = run([sys.executable, DISPATCH], payload_text, env)
     out = hso(p)
     blocked = p.returncode == 2 or out.get("permissionDecision") == "deny"
     return blocked, out.get("permissionDecision"), out.get("additionalContext") or "", p
+
+
+def sub_hook_cli_verdict(hook, payload_text, env):
+    """One spawned run of a sub-hook's own CLI: the process boundary its single case checks."""
+    p = run([sys.executable, os.path.join(HOOKS_DIR, hook[0])] + hook[1], payload_text, env)
+    return p.returncode, p.stderr, hso(p)
 
 
 def payload(tool, command, cwd=REPO):
@@ -695,6 +717,7 @@ def main():
     cases = [
         ("Bash", "git status --short | head -3"),
         ("Bash", "rm -rf build_out"),
+        ("Bash", "cd . && git status --short"),
         ("Bash", 'cd "%s" && git status --short' % REPO.replace("\\", "/")),
         ("Bash", "find . -name x"),
         ("PowerShell", "Get-ChildItem"),
@@ -703,17 +726,32 @@ def main():
     for tool, command in cases:
         # Distinct session ids: advisories dedupe per session, so a shared id would let the
         # standalone pass consume the nudge the dispatcher pass is then measured against.
-        s_blocked, s_decision, s_contexts = standalone_verdict(payload(tool, command), env)
-        d_blocked, d_decision, d_context, proc = dispatcher_verdict(payload(tool, command), env)
         label = "%s `%s`" % (tool, command[:40])
-        check(label + " — blocked parity (%s)" % s_blocked, s_blocked == d_blocked, proc.stderr)
+        s_blocked, s_decision, s_contexts = standalone_verdict(payload(tool, command), env)
+        i_blocked, i_decision, i_context = dispatcher_verdict_in_process(payload(tool, command), env)
+        d_blocked, d_decision, d_context, proc = dispatcher_verdict(payload(tool, command), env)
+        check(label + " — blocked parity (%s)" % s_blocked,
+              s_blocked == i_blocked == d_blocked, proc.stderr)
         if not s_blocked:
-            check(label + " — decision parity (%s)" % s_decision, s_decision == d_decision,
-                  repr((s_decision, d_decision)))
+            check(label + " — decision parity (%s)" % s_decision,
+                  s_decision == i_decision == d_decision, repr((s_decision, i_decision, d_decision)))
             check(label + " — every standalone advisory present (%d)" % len(s_contexts),
-                  all(c in d_context for c in s_contexts) and bool(d_context) == bool(s_contexts),
-                  d_context[:300])
+                  all(c in i_context for c in s_contexts) and all(c in d_context for c in s_contexts)
+                  and bool(i_context) == bool(s_contexts) == bool(d_context),
+                  (i_context + d_context)[:300])
             check(label + " — exit 0", proc.returncode == 0, proc.stderr)
+
+    # One spawned case per sub-hook entry: its own CLI agrees with the in-process call on the same payload.
+    probe = "git status --short"
+    for hook in SUB_HOOKS:
+        in_code, _out, _err, in_out = _hook_call.call(os.path.join(HOOKS_DIR, hook[0]), payload("Bash", probe),
+                                                      env=env, argv=hook[1])
+        p_code, p_err, p_out = sub_hook_cli_verdict(hook, payload("Bash", probe), env)
+        check("%s CLI run matches the in-process verdict" % hook[0],
+              p_code in (0, 2) and "Traceback" not in p_err
+              and (p_code == 2) == (in_code == 2)
+              and p_out.get("permissionDecision") == in_out.get("permissionDecision"),
+              "spawned exit %s %r vs in-process exit %s %r" % (p_code, p_out, in_code, in_out))
 
     # A planted violation must FIRE through the dispatcher, not just agree with a silent chain.
     # The delete's target is the call's own cwd-relative path: the repo may sit under the system temp, which

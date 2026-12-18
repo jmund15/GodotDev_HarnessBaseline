@@ -1,8 +1,8 @@
-"""Proof that the shared `/pr_pipeline` and the `pr_pipeline` reader agree, and that the loop adds no second per-PR path.
+"""Proof that the shared `/pr_pipeline` and the `pr_pipeline` reader agree, and that the loop runs its own fan-out and merge.
 
-Each hook point `tools/adaptation.py` defines has a row in the command's table and a reader in `/merge_pr` where the
-command says so; the command reviews through `/review_pr`, merges through `/merge_pr`, and never merges or force-pushes
-itself.
+Each hook point `tools/adaptation.py` defines has a row in the command's table; the command reads a point through the
+dotted reader. It runs the review fan-out itself (no `/review_pr` or `/merge_pr` command call), merges only on the
+owner's word, and never force-pushes.
 """
 import re
 import sys
@@ -32,23 +32,23 @@ def test_the_command_reads_a_point_through_the_dotted_reader():
     assert "adaptation.py get pr_pipeline.<point>" in body
 
 
-def test_the_command_reviews_through_review_pr_and_merges_through_merge_pr():
+def test_the_command_runs_the_review_fan_out_and_merges_only_on_the_owner_word():
     head, body = body_of("pr_pipeline.md")
     assert "disable-model-invocation: true" in head
-    assert "/review_pr <N>" in body and "/merge_pr <N>" in body
-    assert "gh pr merge" not in body
+    assert "lens_briefs.py prepare" in body
+    assert "agents/orchestrator_action_protocol.md" in body
+    assert "later_rounds.md" in body
+    assert "gh pr merge" in body
+    assert "/review_pr <N>" not in body and "/merge_pr <N>" not in body
     assert not re.search(r"git push\s+(--force\b|-f\b)", body)
 
 
-def test_merge_pr_runs_the_sync_entries_in_place_of_its_default_sync():
-    _, body = body_of("merge_pr.md")
-    assert "adaptation.py get pr_pipeline.sync" in body
-
-
-def test_the_command_grants_the_fan_out_tool_its_per_pr_review_grants():
-    """`/review_pr` fans out through `Workflow`. The nested-fan-out guard derives a fan-out command from its
-    `allowed-tools` grant, so the batch command that runs it grants `Workflow` too, and no delegate is told to run it."""
-    tools = {name: set(re.search(r"^allowed-tools:\s*(.*)$", body_of(name)[0], re.M).group(1).replace(" ", "").split(","))
-             for name in ("review_pr.md", "pr_pipeline.md")}
-    assert "Workflow" in tools["review_pr.md"]
-    assert "Workflow" in tools["pr_pipeline.md"]
+def test_the_command_grants_the_tools_its_fan_out_and_ledger_calls_need():
+    """The nested-fan-out guard derives a fan-out command from its `allowed-tools` grant, so the batch command that
+    runs the review fan-out grants `Workflow`; the ledger tools it calls are granted too."""
+    head, body = body_of("pr_pipeline.md")
+    tools = set(head.split("allowed-tools:", 1)[1].split("\n", 1)[0].replace(" ", "").split(","))
+    assert "Workflow" in tools
+    for tool in ("review_ledger", "post_check"):
+        if re.search(r"python3 \.claude/tools/%s\.py" % tool, body):
+            assert "Bash(python3 .claude/tools/%s.py:*)" % tool in tools

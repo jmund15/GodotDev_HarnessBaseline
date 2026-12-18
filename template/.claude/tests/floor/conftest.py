@@ -222,3 +222,50 @@ def fill(text, **tokens):
     for key, value in tokens.items():
         text = text.replace("<%s>" % key, str(value))
     return text
+
+
+class GitSpy:
+    """Every git spawn the floor makes, numbered by the floor decision (one `pre_bash_dispatch.dispatch` call) it
+    belongs to. `rows` holds (decision, argv, cwd, env overlay, stdin) per spawn; decision 0 is outside any decision."""
+
+    def __init__(self):
+        self.rows = []
+        self.decisions = 0
+
+    def spawns(self, decision):
+        return sum(1 for row in self.rows if row[0] == decision)
+
+    def repeats(self):
+        """(decision, argv, cwd) of each spawn that repeats an earlier read of the same decision with the same argv,
+        cwd, git environment and stdin: the memo's own key, so each repeat is a read the memo should have answered."""
+        seen, out = set(), []
+        for row in self.rows:
+            if row[0] == 0:
+                continue
+            if row in seen:
+                out.append(row[:3])
+            seen.add(row)
+        return out
+
+
+@pytest.fixture
+def git_spy(monkeypatch):
+    """Count the git spawns each floor decision makes, in process (`_git_run.run` is the one spawn point)."""
+    import _git_run
+    import pre_bash_dispatch
+    spy = GitSpy()
+    run, dispatch = _git_run.run, pre_bash_dispatch.dispatch
+
+    def counted_run(args, *rest, **kwargs):
+        env = tuple(sorted((kwargs.get("env") or {}).items()))
+        cwd = os.path.normcase(os.path.realpath(str(kwargs.get("cwd") or ".")))
+        spy.rows.append((spy.decisions, tuple(args), cwd, env, kwargs.get("input")))
+        return run(args, *rest, **kwargs)
+
+    def counted_dispatch(*args, **kwargs):
+        spy.decisions += 1
+        return dispatch(*args, **kwargs)
+
+    monkeypatch.setattr(_git_run, "run", counted_run)
+    monkeypatch.setattr(pre_bash_dispatch, "dispatch", counted_dispatch)
+    return spy

@@ -14,6 +14,7 @@ overlay with `_git_run.run`'s meaning (a `None` value unsets), passed to every q
 """
 import os
 
+import _git_commit
 import _git_run
 from _hook_state import SETUP_SURFACE_FILES as _SETUP_SURFACES, read_json_salvage
 
@@ -27,7 +28,7 @@ EMPTY_TREE = {
 def _soft(repo_root, args, git_env=None):
     """Stripped stdout of a read-only git call in `repo_root`, or "": these readers fall back when a value is
     absent and never raise."""
-    return (_git_run.soft_text(args, cwd=repo_root, timeout=None, env=git_env) or "").strip()
+    return (_git_commit.git_read(args, repo_root, git_env, timeout=None) or "").strip()
 
 
 def _object_format(repo_root, git_env=None):

@@ -33,6 +33,7 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
+import _git_commit
 import _git_run
 from _win_path import native_path
 
@@ -329,7 +330,7 @@ def checkout_roots(start):
     start = native_path(str(start or ""))
     root = harness_root(start)
     try:
-        done = _git_run.run(["-C", root, "worktree", "list", "--porcelain"], timeout=20)
+        done = _git_commit.git_result(["-C", root, "worktree", "list", "--porcelain"], None, timeout=20)
     except (OSError, subprocess.SubprocessError):
         return None
     if done.returncode:

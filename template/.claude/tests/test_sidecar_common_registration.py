@@ -4,6 +4,8 @@
 Only external capacity/proxy/client seams are planted. The launcher, hooks, state writer,
 fan-out inventory and watcher are real. Run with Python; no model request is made.
 """
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -12,9 +14,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 import uuid
 from unittest import mock
+from unittest.mock import patch
 
 CLAUDE = Path(__file__).resolve().parents[1]
 ROOT = CLAUDE.parent
@@ -180,11 +184,31 @@ for loaded in [name for name in PATCHES if name in sys.modules]: PATCHES[loaded]
         wrapper.write_text('bash ' + shlex.join([posix(LAUNCHER), *argv]) + '\n', encoding='utf-8', newline='\n')
         return self.run_cmd([BASH, posix(wrapper)])
 
+    def hook_pretool(self, payload, env=None):
+        code, _stdout, stderr, hso = _hook_call.call(HOOK, payload, env=env or self.env, cwd=str(ROOT))
+        self.assertEqual(code, 0, stderr)
+        self.assertNotIn('Traceback', stderr)
+        return hso
+
+    def hook_launcher(self, argv, env=None):
+        """`hooks/sidecar_dispatch_context.py --launcher <native launcher> <argv...>` called in process:
+        the launcher's Python helper decisions without a bash start per case."""
+        import sidecar_dispatch_context as hook
+        err = io.StringIO()
+        with patch.dict(os.environ, env or self.env, clear=True), \
+                contextlib.chdir(str(ROOT)), contextlib.redirect_stderr(err):
+            code = hook.launcher_launch(native_launcher(), list(argv))
+        return code, err.getvalue()
+
+
+def native_launcher():
+    return str(LAUNCHER).replace('\\', '/')
+
 
 class Registration(LaunchFixture):
     def test_check_refuses_an_enum_flag_the_launch_refuses(self):
         env = dict(self.env, CLAUDE_PROJECT_DIR=str(self.work))
-        for flag, value, word in (('-D', 'standard', 'disclosure tier'), ('-G', 'writer', 'unknown kind'),
+        for flag, value, word in (('-D', 'standard', 'disclosure tier'),
                                   ('-p', 'yolo', 'permission mode'), ('-Y', 'vibes,tight', 'pin basis'),
                                   ('-Y', 'cell,vague', 'pin basis'), ('-Y', 'cell', 'pin basis'),
                                   ('-Y', ',tight', 'pin basis')):
@@ -195,6 +219,12 @@ class Registration(LaunchFixture):
         ok = self.run_cmd([BASH, posix(LAUNCHER), '--check', '-m', 'fixture-sol', '-e', 'high',
                            '-G', 'scout', '-f', posix(self.brief)], env=env)
         self.assertEqual(ok.returncode, 0, ok.stderr)
+
+    def test_the_launcher_kind_resolver_refuses_an_unknown_kind(self):
+        import tool_profiles
+        with self.assertRaises(ValueError) as caught:
+            tool_profiles.resolve_kind('writer', route='launcher')
+        self.assertIn('unknown kind', str(caught.exception))
 
     def test_wrapper_registers_checks_and_a_reused_record_keeps_the_new_pin(self):
         # -Y <pick>,<spec> records why the pin was chosen; an omitted -Y records null, never a guessed
@@ -258,8 +288,7 @@ class Registration(LaunchFixture):
     def test_wrapper_refusal_uses_hook_reason(self):
         argv = self.argv('refused', 'fixture-sol', 'author')
         payload = self.payload('bash ' + shlex.join([str(LAUNCHER).replace('\\', '/'), *argv]))
-        hook = self.run_cmd([sys.executable, str(HOOK)], payload)
-        reason = json.loads(hook.stdout)['hookSpecificOutput']['permissionDecisionReason']
+        reason = self.hook_pretool(payload)['permissionDecisionReason']
         proc = self.wrapper(argv)
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn(reason, proc.stderr)
@@ -271,19 +300,42 @@ class Registration(LaunchFixture):
         for flag in ('-l', '-R'):
             index = argv.index(flag)
             del argv[index:index + 2]
-        proc = self.wrapper(argv)
-        self.assertEqual(proc.returncode, 2, proc.stderr)
-        self.assertIn('literal -R and -l', proc.stderr)
+        code, stderr = self.hook_launcher(argv)
+        self.assertEqual(code, 2, stderr)
+        self.assertIn('literal -R and -l', stderr)
         self.assertEqual(self.pending(), [])
 
     def test_no_session_runs_untracked_with_note(self):
-        self.env.pop('CLAUDE_CODE_SESSION_ID')
-        proc = self.wrapper(self.argv('untracked'))
-        self.assertEqual(proc.returncode, 0, proc.stderr)
+        import sidecar_dispatch_context as hook
+        env = dict(self.env)
+        env.pop('CLAUDE_CODE_SESSION_ID')
+        calls = []
+        real_bounded = hook.run_bounded
+
+        def bounded(args, *rest, **kwargs):
+            if '--check' in args:
+                calls.append('preflight')
+                return types.SimpleNamespace(returncode=0, stdout='OK\n', stderr='')
+            return real_bounded(args, *rest, **kwargs)
+
+        real_tier = hook._dispatch_checks.tier_fit
+
+        def tier(*args, **kwargs):
+            calls.append('tier')
+            return real_tier(*args, **kwargs)
+
+        err = io.StringIO()
+        with patch.dict(os.environ, env, clear=True), contextlib.chdir(str(ROOT)), \
+                patch.object(hook, 'run_bounded', bounded), \
+                patch.object(hook._dispatch_checks, 'tier_fit', tier), \
+                contextlib.redirect_stderr(err):
+            code = hook.launcher_launch(native_launcher(), self.argv('untracked'))
+        self.assertEqual(code, 0, err.getvalue())
         self.assertEqual(self.pending(), [])
-        self.assertIn('CLAUDE_CODE_SESSION_ID', proc.stderr)
-        self.assertIn('not tracked', proc.stderr)
-        self.assertEqual(self.counts(), {'tier': 1, 'preflight': 1})
+        self.assertIn('CLAUDE_CODE_SESSION_ID', err.getvalue())
+        self.assertIn('not tracked', err.getvalue())
+        self.assertEqual({kind: calls.count(kind) for kind in ('tier', 'preflight')},
+                         {'tier': 1, 'preflight': 1})
 
     def test_direct_hook_launch_registers_once_checks_once_and_records_the_call_its_intent_names(self):
         # X1 S2 U6 / D3: the hook writes the intent at the record path, and the launch claims it (an atomic rename to
@@ -312,7 +364,9 @@ class Registration(LaunchFixture):
         self.assertEqual(Path(str(record) + '.exit').read_text().strip(), '0')
         self.assertFalse(intent.exists(), 'the intent was not claimed')
         self.assertTrue(Path(str(intent) + '.claimed').exists())
-        self.run_cmd([sys.executable, str(TABLE), '--launch'], payload)
+        code, _stdout, stderr, _output = _hook_call.call(TABLE, payload, env=self.env, cwd=str(ROOT),
+                                                         argv=('--launch',))
+        self.assertEqual(code, 0, stderr)
         self.assertEqual(len(self.pending()), 1)
         self.assertEqual(self.counts(), {'tier': 1, 'preflight': 1})
 

@@ -28,11 +28,11 @@ TOOLS_DIR = HERE.parent / "tools"
 REPO = HERE.parent.parent  # template/
 DISPATCH = HOOKS_DIR / "pre_bash_dispatch.py"
 GUARD_PATH = HOOKS_DIR / "baseline_classification_guard.py"
-BASELINE_SYNC = TOOLS_DIR / "baseline_sync.py"
 
 sys.path.insert(0, str(HERE))
 from _case_pool import emit_section, run_sections  # noqa: E402
-from _hook_call import call as call_hook  # noqa: E402
+from _hook_call import call as call_hook, copy_repo  # noqa: E402
+import _git_fixture  # noqa: E402
 from _must_allow_cases import must_allow_cases  # noqa: E402
 sys.path.insert(0, str(TOOLS_DIR))
 from sidecar_launch import git_bash  # noqa: E402
@@ -84,18 +84,57 @@ CONSUMER_PLANTED = {"head": _consumer_seed(),
                     "offend": {".claude/commands/from_upstream.md": "# from the merged ref\n"}}
 
 
-def _make_consumer_repo(files: dict | None = None) -> Path:
-    """A minimal baseline-consumer repo holding `_consumer_seed(files)`, one seed commit."""
-    root = Path(tempfile.mkdtemp(prefix="bcg_consumer_"))
+def _build_seed(root: Path) -> None:
     _git(root, "init", "-q")
     _git(root, "config", "user.email", "t@t")
     _git(root, "config", "user.name", "t")
-    for rel, text in _consumer_seed(files).items():
+    for rel, text in _consumer_seed().items():
         _write(root / rel, text)
     _write(root / "README.md", "seed\n")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "seed")
+
+
+def _seed_template() -> Path:
+    return _git_fixture.built("baseline_classification_guard.seed", _build_seed)
+
+
+def _make_consumer_repo(files: dict | None = None) -> Path:
+    """A copy of the one built consumer seed, plus any extra committed lock rows."""
+    root = Path(tempfile.mkdtemp(prefix="bcg_consumer_"))
+    copy_repo(_seed_template(), root)
+    if files:
+        lock_path = root / ".claude" / "baseline.lock.json"
+        lock = json.loads(lock_path.read_text(encoding="utf-8"))
+        lock["files"].update(files)
+        _write_json(lock_path, lock)
+        _git(root, "add", "--", ".claude/baseline.lock.json")
+        _git(root, "commit", "-q", "-m", "rows")
     return root
+
+
+def _build_dropped_rows(root: Path) -> None:
+    copy_repo(_seed_template(), root)
+    names = [".claude/commands/kept.md", ".claude/commands/peer.md"]
+    for name in names:
+        _write(root / name, "# row\n")
+    lock_path = root / ".claude" / "baseline.lock.json"
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    for name in names:
+        lock["files"][name] = {"status": "local", "layer": None, "judged": None}
+    _write_json(lock_path, lock)
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "rows")
+    del lock["files"][".claude/commands/peer.md"]
+    _write_json(lock_path, lock)
+
+
+def _add_row(repo: Path, rels: list[str]) -> None:
+    lock_path = repo / ".claude" / "baseline.lock.json"
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    for rel in rels:
+        lock["files"][rel] = {"status": "local", "layer": None, "judged": None}
+    _write_json(lock_path, lock)
 
 
 def _payload(cwd: str, command: str, tool_name: str = "Bash") -> str:
@@ -225,13 +264,8 @@ def main(only: int | None = None) -> int:
         cases.append(("1: the command is not rewritten (no private index, no resync)",
                       'updatedInput' not in _hso(proc), proc.stdout))
 
-        # --- 2: after `classify`, the same commit is allowed --------------------------------
-        classify_proc = subprocess.run(
-            [sys.executable, str(BASELINE_SYNC), "classify", rel, "--status", "local"],
-            cwd=repo, capture_output=True, text=True,
-        )
-        cases.append(("2 setup: classify succeeds", classify_proc.returncode == 0,
-                      "" if classify_proc.returncode == 0 else classify_proc.stdout + classify_proc.stderr))
+        # --- 2: after the row is in the lock, the same commit is allowed --------------------
+        _add_row(repo, [rel])
         proc = _run_dispatch(str(repo), 'git commit -m "add thing" -- .claude/commands/new_thing.md', env)
         check("2: the same commit is allowed once the row is classified",
               _classify(proc), "ALLOW", proc)
@@ -280,8 +314,7 @@ def main(only: int | None = None) -> int:
         # The failure is planted in the child's import system, never in the live hook file: every
         # concurrent session's Bash runs that file, and a timeout kill would leave the plant behind.
         live_before = GUARD_PATH.stat().st_mtime_ns
-        repo7 = Path(tempfile.mkdtemp(prefix="bcg_importfail_"))
-        _git(repo7, "init", "-q")
+        repo7 = _make_consumer_repo()
         proc = subprocess.run([sys.executable, "-c", _IMPORT_FAILURE_RUNNER, str(DISPATCH)],
                               input=_payload(str(repo7), "git commit -m x", "Bash"),
                               capture_output=True, text=True, timeout=90, env=env, encoding="utf-8", cwd=REPO)
@@ -297,10 +330,7 @@ def main(only: int | None = None) -> int:
         # --- 8: a commit inside a baseline author worktree is not judged --------------------
         repo8 = _make_consumer_repo()
         wt = repo8 / ".claude" / ".cache" / "baseline-worktrees" / "abc12345"
-        wt.mkdir(parents=True)
-        _git(wt, "init", "-q")
-        _git(wt, "config", "user.email", "t@t")
-        _git(wt, "config", "user.name", "t")
+        copy_repo(_seed_template(), wt)
         _write(wt / "template" / ".claude" / "hooks" / "new_thing.py", "x = 1\n")
         _git(wt, "add", "-A")
         proc = _run_dispatch(str(wt), 'git commit -m x', env)
@@ -333,19 +363,9 @@ def main(only: int | None = None) -> int:
     # A peer's temp-index commit updates HEAD but not the shared working-tree lock, so the
     # next pathspec commit of the lock silently reverts the peer's rows.
     def dropped_row_repo():
-        repo = _make_consumer_repo()
-        for name in ("kept.md", "peer.md"):
-            _write(repo / ".claude" / "commands" / name, "# %s\n" % name)
-            _git(repo, "add", "-A")
-            subprocess.run([sys.executable, str(BASELINE_SYNC), "classify",
-                            ".claude/commands/" + name, "--status", "local"],
-                           cwd=repo, capture_output=True, text=True, check=True)
-        _git(repo, "add", "-A")
-        _git(repo, "commit", "-q", "-m", "rows")
-        lock_path = repo / ".claude" / "baseline.lock.json"
-        lock = json.loads(lock_path.read_text(encoding="utf-8"))
-        del lock["files"][".claude/commands/peer.md"]
-        _write_json(lock_path, lock)
+        repo = Path(tempfile.mkdtemp(prefix="bcg_dropped_"))
+        copy_repo(_git_fixture.built("baseline_classification_guard.dropped_rows",
+                                     _build_dropped_rows), repo)
         return repo
 
     @section
@@ -385,9 +405,7 @@ def main(only: int | None = None) -> int:
     def _s11():
         repo15 = _make_consumer_repo()
         _write(repo15 / ".claude" / "commands" / "fresh.md", "# fresh\n")
-        _git(repo15, "add", "-A")
-        subprocess.run([sys.executable, str(BASELINE_SYNC), "classify", ".claude/commands/fresh.md",
-                        "--status", "local"], cwd=repo15, capture_output=True, text=True, check=True)
+        _add_row(repo15, [".claude/commands/fresh.md"])
         _git(repo15, "add", "-A")
         proc = _run_dispatch(
             str(repo15), 'git commit -m m -- .claude/baseline.lock.json .claude/commands/fresh.md', env)
@@ -575,13 +593,8 @@ def main(only: int | None = None) -> int:
         repo27 = _make_consumer_repo()
         rel27 = ".claude/commands/wrapped_thing.md"
         _write(repo27 / rel27, "# wrapped command\n")
+        _add_row(repo27, [rel27])
         _git(repo27, "add", "-A")
-        classified27 = subprocess.run(
-            [sys.executable, str(BASELINE_SYNC), "classify", rel27, "--status", "local"],
-            cwd=repo27, capture_output=True, text=True,
-        )
-        cases.append(("27 setup: classify succeeds", classified27.returncode == 0,
-                      classified27.stdout + classified27.stderr))
         proc = _run_dispatch(str(repo27), 'git commit -m "add thing" -- \\\n  ' + rel27, env)
         check("27: a backslash-newline wrapped pathspec commit reads the path -> allow",
               _classify(proc), "ALLOW", proc)
@@ -707,6 +720,8 @@ def main(only: int | None = None) -> int:
         sections[only]()
         emit_section(cases)
         return 0
+    _seed_template()
+    _git_fixture.built("baseline_classification_guard.dropped_rows", _build_dropped_rows)
     for _, found in run_sections(os.path.abspath(__file__), "--section", len(sections),
                                  names=["section %d" % k for k in range(len(sections))]):
         cases.extend(found)

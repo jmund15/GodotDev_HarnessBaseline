@@ -1,72 +1,179 @@
 #!/usr/bin/env python3
-"""Measure the run time a change adds to one or more proof files, base against change on one machine.
+"""Report the processes and CPU each named proof starts, base against change, from one run per side.
 
-    python3 .claude/tools/proof_cost.py [--base REV] [--runs N] [--json] PROOF [PROOF ...]
+    python3 .claude/tools/proof_cost.py [--base REV] [--json] PROOF [PROOF ...]
 
-Every proof runs `--runs` times (default 3) on each side. Within a round both sides run adjacent, and the
-side that goes first flips each round, so machine load moves the two sides alike. The base side is a private
-sparse checkout of `--base` (default: the merge-base of HEAD and the remote default branch, or local main
-if there is no remote default). If that default base equals HEAD and the named proofs are clean, pass `--base`
-to choose a comparison explicitly. A proof absent at base has no base side; only its own times are reported.
-Each run launches through the harness proof runner
-(`_proof_runner.attempt.run`), so admission, environment and timeouts match a harness proof run, and a proof
-takes a machine lane per run.
+Each proof runs once per side through the harness proof runner (`_proof_runner.attempt.run`), so admission,
+environment isolation and timeouts match a harness proof run, and a proof takes a machine lane per attempt. The
+base side is a private sparse checkout of `--base` (default: the merge-base of HEAD and the remote default
+branch, or local main if there is no remote default). Each side runs the named proofs present in its checkout
+and the report sums per side, so a proof folded into another keeps its base cost in the total. If that default
+base equals HEAD and the named proofs are clean, pass `--base` to choose a comparison explicitly.
 
-The report gives each side's median and range and the delta, with whether the delta exceeds the two sides'
-combined spread. It states facts only: whether the cost is worth what the cases catch is the reader's call
-(`skills/instruction_quality/SKILL.md` §3). A failing run is reported failing and never timed as a pass.
-See `reference/mechanism_litmus.md` L3.
+One probe runs before measuring: a Git Bash command starts one native grandchild at once and one after the
+probe's first read of the job's class-1 process total, so the second read must rise when descendants inherit the
+job. When it does not, a grandchild stayed outside the job object and every process count the report prints is a
+labelled lower bound. Where the platform cannot count (POSIX has no job object), the report says unavailable,
+never zero.
+
+The report states facts only: whether the cost is worth what the cases catch is the reader's call
+(`skills/instruction_quality/SKILL.md` §3). A failing run is reported failing and carries no count or delta.
+See `reference/mechanism_litmus.md` L3. The tool retires once the runner records each proof's process count in its
+pass record, so a change reads the recorded counts with no separate run.
 """
 import argparse
 import json
 import os
-import statistics
+import shutil
+import subprocess
 import sys
+import tempfile
+import time
 
 _SCRIPTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
 _CLAUDE_DIR = os.path.dirname(_SCRIPTS_DIR)
+_HOOKS_DIR = os.path.join(_CLAUDE_DIR, "hooks")
 REPO_ROOT = os.path.dirname(_CLAUDE_DIR)
 sys.path.insert(0, _SCRIPTS_DIR)
+sys.path.insert(0, _HOOKS_DIR)
 import harness_tests  # noqa: E402
+import _bounded_run  # noqa: E402
+import _msys  # noqa: E402
 from _proof_runner import attempt as _attempt  # noqa: E402
 
-DEFAULT_ROUNDS = 3
+PROBE_WAIT_S = 30
 
 
-def side_orders(rounds):
-    """The side order each round runs in: the base first on even rounds, the change first on odd ones."""
-    return [("base", "change") if index % 2 == 0 else ("change", "base") for index in range(rounds)]
+def _unavailable_reason():
+    """Why a process or CPU count could not be read on this host."""
+    if os.name != "nt":
+        return "this platform has no job object; a POSIX process group keeps no process count"
+    return "the job object's accounting could not be read"
 
 
-def _side(times, failure=None, absent=False):
+def _side(answer=None, failure=None, absent=False):
     if absent:
-        return {"absent": True, "failed": False, "detail": None,
-                "median": None, "min": None, "max": None, "runs": []}
+        return {"absent": True, "failed": False, "detail": None, "processes": None, "cpu_s": None, "reason": None}
     if failure is not None:
-        return {"absent": False, "failed": True, "detail": failure,
-                "median": None, "min": None, "max": None, "runs": list(times)}
-    if not times:
-        raise ValueError("a side with no failed run must have at least one passing run")
-    return {"absent": False, "failed": False, "detail": None,
-            "median": statistics.median(times), "min": min(times), "max": max(times), "runs": list(times)}
+        return {"absent": False, "failed": True, "detail": failure, "processes": None, "cpu_s": None, "reason": None}
+    processes = getattr(answer, "processes", None)
+    cpu_s = getattr(answer, "cpu_s", None)
+    reason = None if processes is not None and cpu_s is not None else _unavailable_reason()
+    return {"absent": False, "failed": False, "detail": None, "processes": processes, "cpu_s": cpu_s,
+            "reason": reason}
 
 
-def summarize(proof, base_times, change_times, base_failure=None, change_failure=None):
-    """One proof's report: each side's median and range, the delta and whether it exceeds the combined spread
-    (None when a side has one run: its spread is zero, so any delta would read as exceeding it).
+def _delta(base, change, key):
+    if base["absent"] or base["failed"] or change["failed"]:
+        return None
+    if base[key] is None or change[key] is None:
+        return None
+    return change[key] - base[key]
 
-    `base_times is None` means the proof is absent at the base revision. A side with `*_failure` set is
-    reported failing: it carries no median and no delta, so a red is never counted as a pass timing.
-    """
-    base = _side(base_times or [], base_failure, absent=base_times is None)
-    change = _side(change_times, change_failure)
-    delta = spread = exceeds = None
-    if not base["absent"] and not base["failed"] and not change["failed"]:
-        delta = change["median"] - base["median"]
-        spread = (base["max"] - base["min"]) + (change["max"] - change["min"])
-        exceeds = abs(delta) > spread if len(base["runs"]) > 1 and len(change["runs"]) > 1 else None
+
+def summarize(proof, base_answer=None, change_answer=None, base_failure=None, change_failure=None):
+    """One proof's report: each side's processes and CPU, and the delta where both sides are present and
+    passing. `base_answer is None` means the proof is absent at the base revision; a side with `*_failure` set
+    is reported failing and carries no count and no delta."""
+    base = _side(base_answer, base_failure, absent=(base_answer is None and base_failure is None))
+    change = _side(change_answer, change_failure,
+                   absent=(change_answer is None and change_failure is None))
     return {"proof": proof, "base": base, "change": change,
-            "delta": delta, "combined_spread": spread, "exceeds_spread": exceeds}
+            "delta": {key: _delta(base, change, key) for key in ("processes", "cpu_s")}}
+
+
+def totals(rows):
+    """Each side's summed processes and CPU over the proofs present in that side's checkout and passing; a side
+    with no counted proof, or one unavailable count, sums to None."""
+    out = {}
+    for side in ("base", "change"):
+        present = [row[side] for row in rows if not row[side]["absent"] and not row[side]["failed"]]
+        out[side] = {}
+        for key in ("processes", "cpu_s"):
+            values = [entry[key] for entry in present]
+            out[side][key] = None if not values or any(value is None for value in values) else sum(values)
+    out["delta"] = {key: None if out["base"][key] is None or out["change"][key] is None
+                    else out["change"][key] - out["base"][key] for key in ("processes", "cpu_s")}
+    return out
+
+
+def _job_total(tree):
+    """The job's cumulative process total while the tree's job is open."""
+    return tree.processes()
+
+
+def _wait_for_marker(path, proc, timeout=PROBE_WAIT_S):
+    end = time.monotonic() + timeout
+    while not os.path.exists(path):
+        if proc.poll() is not None or time.monotonic() > end:
+            return False
+        time.sleep(0.02)
+    return True
+
+
+def run_probe():
+    """Run the early/late grandchild probe once and return the two class-1 process totals read before `end()`:
+    `{"before": int|None, "after": int|None}`. The probe's bash starts one native grandchild at once; the second
+    starts only after the probe has written the trigger after its first `_job_total` read, so a job that counts
+    descendants shows a rise in the second total. None means the platform cannot count."""
+    if os.name != "nt":
+        return {"before": None, "after": None}
+    bash = _msys.bash()
+    if not bash:
+        return {"before": None, "after": None}
+    root = tempfile.mkdtemp(prefix="proof_cost_probe_")
+    try:
+        early = os.path.join(root, "early").replace(os.sep, "/")
+        trigger = os.path.join(root, "trigger").replace(os.sep, "/")
+        late = os.path.join(root, "late").replace(os.sep, "/")
+        python = sys.executable.replace(os.sep, "/")
+        early_code = "open(r'%s','w').close(); import time; time.sleep(60)" % early
+        late_code = "open(r'%s','w').close(); import time; time.sleep(60)" % late
+        tick = os.path.join(root, "tick").replace(os.sep, "/")
+        # The wait times out on an idle fifo, so polling starts no process that would count toward the rise. Only
+        # this one bash reads the fifo (its children are native Windows programs), unlike the shell proofs, where
+        # every child shared one and hung at exit; tests/lib/tick.sh is theirs.
+        script = ('mkfifo "%s" || exit 1\n'
+                  'exec 9<>"%s"\n'
+                  '"%s" -c "%s" &\n'
+                  'while [ ! -f "%s" ]; do read -t 0.05 -u 9 2>/dev/null || :; done\n'
+                  '"%s" -c "%s" &\n'
+                  'wait\n' % (tick, tick, python, early_code, trigger, python, late_code))
+        proc = subprocess.Popen([bash, "-c", script], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        tree = _bounded_run.ProcessTree(proc)
+        try:
+            if not _wait_for_marker(early, proc):
+                return {"before": None, "after": None}
+            before = _job_total(tree)
+            with open(trigger, "w", encoding="utf-8"):
+                pass
+            if before is None:
+                return {"before": None, "after": None}
+            if not _wait_for_marker(late, proc):
+                return {"before": before, "after": None}
+            after = _job_total(tree)
+            return {"before": before, "after": after}
+        finally:
+            tree.end()
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def probe_report(reading):
+    """The report-level probe verdict and line from the probe's two reads: counts are a lower bound when the
+    job total did not rise after the late grandchild started, exact when it did, unavailable when unreadable."""
+    before, after = reading.get("before"), reading.get("after")
+    if before is None or after is None:
+        line = "probe: process counts unavailable (%s)" % _unavailable_reason()
+        return {"lower_bound": None, "before": before, "after": after, "line": line}
+    if after <= before:
+        line = ("probe: a grandchild stayed outside the job object (job total %d -> %d); "
+                "every process count below is a lower bound" % (before, after))
+        return {"lower_bound": True, "before": before, "after": after, "line": line}
+    line = ("probe: no grandchild stayed outside the job object (job total %d -> %d); "
+            "every process count below is exact" % (before, after))
+    return {"lower_bound": False, "before": before, "after": after, "line": line}
 
 
 def _failure_detail(answer):
@@ -75,72 +182,92 @@ def _failure_detail(answer):
 
 
 def _proof_paths(repo_root, proofs):
+    """Repo-relative POSIX paths for `proofs`, rejecting a path outside the repository. Whether a proof exists
+    on each side is checked once both checkouts are open, so a proof folded away at change keeps its base row."""
     rels = []
     for proof in proofs:
         rel = os.path.relpath(os.path.abspath(proof), repo_root)
         if rel == ".." or rel.startswith(".." + os.sep):
             raise ValueError("proof outside the repository: %s" % proof)
-        if not os.path.isfile(os.path.join(repo_root, rel)):
-            raise FileNotFoundError("proof not found: %s" % proof)
         rels.append(rel.replace(os.sep, "/"))
     return rels
 
 
-def measure(repo_root, proofs, base_rev, rounds=DEFAULT_ROUNDS, ctx=None):
-    """One `summarize` report per proof, in the order given. `proofs` are repo-relative or absolute paths.
-
-    Both sides run through `_proof_runner.attempt.run`, which takes and releases a machine lane per attempt.
-    `ctx` overrides the runner context (a proof's test drives it); the default is the harness runner's own.
-    """
-    if rounds < 1:
-        raise ValueError("--runs must be at least 1")
+def measure(repo_root, proofs, base_rev, ctx=None, probe=None):
+    """The report for `proofs`: the probe's verdict, one row per proof, and each side's totals. `proofs` are
+    repo-relative or absolute paths. Each side runs each proof present in its checkout once through
+    `_proof_runner.attempt.run`, which takes and releases a machine lane per attempt, asking the runner's own
+    launch for each attempt's process and CPU counts (`usage={}`). `ctx` overrides the runner context (a proof's
+    test drives it); `probe` overrides the probe verdict."""
     rels = _proof_paths(repo_root, proofs)
+    originals = dict(zip(rels, proofs))
     base_commit = harness_tests._git(repo_root, ["rev-parse", "--verify", "--end-of-options",
                                                 base_rev + "^{commit}"]).strip()
     ctx = ctx or harness_tests._run_context(root=repo_root)
     durations = harness_tests.durations_path()
     known = harness_tests.read_json_salvage(durations) if os.path.exists(durations) else {}
     with harness_tests._revision_checkout(repo_root, base_commit) as base_root:
-        present = {rel: os.path.isfile(os.path.join(base_root, rel)) for rel in rels}
-        times = {rel: {"base": [] if present[rel] else None, "change": []} for rel in rels}
-        failures = {rel: {"base": None, "change": None} for rel in rels}
-        for order in side_orders(rounds):
-            for rel in rels:
-                for side in order:
-                    if side == "base" and not present[rel]:
-                        continue
-                    root = base_root if side == "base" else repo_root
-                    proof = os.path.join(root, rel)
-                    answer = _attempt.run(ctx, _attempt.AttemptJob(
-                        proof=proof, purpose="diagnostic", root=root, timeout=harness_tests._timeout_for(proof, known)))
-                    if answer.status == "pass":
-                        times[rel][side].append(answer.run_s)
-                    else:
-                        failures[rel][side] = failures[rel][side] or _failure_detail(answer)
-        return [summarize(rel, times[rel]["base"], times[rel]["change"],
-                          failures[rel]["base"], failures[rel]["change"]) for rel in rels]
+        present = {}
+        for rel in rels:
+            at_base = os.path.isfile(os.path.join(base_root, rel))
+            at_change = os.path.isfile(os.path.join(repo_root, rel))
+            if not at_base and not at_change:
+                raise FileNotFoundError("proof not found: %s" % originals[rel])
+            present[rel] = {"base": at_base, "change": at_change}
+        probe = probe if probe is not None else probe_report(run_probe())
+        rows = []
+        for rel in rels:
+            sides, failures = {"base": None, "change": None}, {"base": None, "change": None}
+            for side in ("base", "change"):
+                if not present[rel][side]:
+                    continue
+                root = base_root if side == "base" else repo_root
+                proof = os.path.join(root, rel)
+                answer = _attempt.run(ctx, _attempt.AttemptJob(
+                    proof=proof, purpose="diagnostic", root=root, usage={},
+                    timeout=harness_tests._timeout_for(proof, known)))
+                if answer.status == "pass":
+                    sides[side] = answer
+                else:
+                    failures[side] = _failure_detail(answer)
+            rows.append(summarize(rel, sides["base"], sides["change"],
+                                  failures["base"], failures["change"]))
+    return {"probe": probe, "rows": rows, "totals": totals(rows)}
 
 
-def render(result):
-    """A report's lines, one fact per line."""
-    lines = [result["proof"]]
+def _count(value, pattern):
+    return "unavailable" if value is None else pattern % value
+
+
+def _side_line(side):
+    if side["absent"]:
+        return "absent at this revision"
+    if side["failed"]:
+        return "FAILED (%s)" % side["detail"]
+    processes = ("unavailable (%s)" % side["reason"]) if side["processes"] is None else "%d" % side["processes"]
+    return "processes %s  cpu %s" % (processes, _count(side["cpu_s"], "%.3fs"))
+
+
+def render(report):
+    """A report's lines: the probe's line, one block per proof, and the per-side totals."""
+    lines = [report["probe"]["line"]]
+    for row in report["rows"]:
+        lines.append("")
+        lines.append(row["proof"])
+        for name in ("base", "change"):
+            lines.append("  %-6s %s" % (name, _side_line(row[name])))
+        delta = row["delta"]
+        lines.append("  delta  processes %s  cpu %s"
+                     % (_count(delta["processes"], "%+d"), _count(delta["cpu_s"], "%+.3fs")))
+    lines.append("")
+    lines.append("total")
     for name in ("base", "change"):
-        side = result[name]
-        if side["absent"]:
-            lines.append("  %-6s absent at the base revision" % name)
-        elif side["failed"]:
-            lines.append("  %-6s FAILED (%s), %d passing run(s) not counted"
-                         % (name, side["detail"], len(side["runs"])))
-        else:
-            lines.append("  %-6s median %.3fs  range %.3f-%.3fs  n=%d"
-                         % (name, side["median"], side["min"], side["max"], len(side["runs"])))
-    if result["delta"] is None:
-        lines.append("  new proof: no base side" if result["base"]["absent"] else "  no delta: a run failed")
-    else:
-        lines.append("  delta %+.3fs  combined spread %.3fs  %s"
-                     % (result["delta"], result["combined_spread"],
-                        "unjudged: one run on a side has no spread" if result["exceeds_spread"] is None
-                        else "exceeds spread" if result["exceeds_spread"] else "inside spread"))
+        side = report["totals"][name]
+        lines.append("  %-6s processes %s  cpu %s"
+                     % (name, _count(side["processes"], "%d"), _count(side["cpu_s"], "%.3fs")))
+    delta = report["totals"]["delta"]
+    lines.append("  delta  processes %s  cpu %s"
+                 % (_count(delta["processes"], "%+d"), _count(delta["cpu_s"], "%+.3fs")))
     return lines
 
 
@@ -150,36 +277,31 @@ def _default_base(repo_root):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Measure the run time a change adds to proof files.")
+    parser = argparse.ArgumentParser(description="Report the processes and CPU a change adds to proof files.")
     parser.add_argument("proofs", nargs="+", help="proof files to measure, repo-relative or absolute")
     parser.add_argument("--base", default=None, help="base revision (default: merge-base with the default branch)")
-    parser.add_argument("--runs", type=int, default=DEFAULT_ROUNDS, help="runs per side (default %d)"
-                        % DEFAULT_ROUNDS)
-    parser.add_argument("--json", action="store_true", help="print the reports as JSON")
+    parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(argv)
     base = args.base or _default_base(REPO_ROOT)
     if not base:
         print("proof_cost: no merge-base with the default branch; pass --base REV", file=sys.stderr)
         return 2
     try:
-        if args.base is None and args.runs >= 1 and base == harness_tests._head(REPO_ROOT):
+        if args.base is None and base == harness_tests._head(REPO_ROOT):
             paths = _proof_paths(REPO_ROOT, args.proofs)
             dirty = harness_tests._git(REPO_ROOT, ["--literal-pathspecs", "status", "--porcelain",
                                                    "--untracked-files=all", "--ignored=matching", "--", *paths])
             if not dirty:
                 raise ValueError("base equals HEAD and the named proofs are clean; pass --base REV")
-        reports = measure(REPO_ROOT, args.proofs, base, args.runs)
+        report = measure(REPO_ROOT, args.proofs, base)
     except (ValueError, FileNotFoundError, RuntimeError) as exc:
         print("proof_cost: %s" % exc, file=sys.stderr)
         return 2
     if args.json:
-        print(json.dumps(reports, indent=2))
+        print(json.dumps(report, indent=2))
     else:
-        for index, report in enumerate(reports):
-            if index:
-                print()
-            print("\n".join(render(report)))
-    return 1 if any(r["base"]["failed"] or r["change"]["failed"] for r in reports) else 0
+        print("\n".join(render(report)))
+    return 1 if any(row["base"]["failed"] or row["change"]["failed"] for row in report["rows"]) else 0
 
 
 if __name__ == "__main__":

@@ -462,7 +462,19 @@ def ended_code(record):
         with open(str(record) + ".exit", encoding="utf-8", errors="replace") as fh:
             return fh.read().strip()
     except OSError:
+        return native_code(record)
+
+
+def native_code(record):
+    """A native Workflow seat's exit code, or None. `sidecar_fanout.land_native_seats` writes the record only after
+    the run delivered, with the code inside it, so a native record holding an integer `exitCode` has ended."""
+    try:
+        with open(str(record), encoding="utf-8") as fh:
+            row = json.load(fh)
+    except (OSError, ValueError):
         return None
+    code = row.get("exitCode") if isinstance(row, dict) and row.get("native") is True else None
+    return str(code) if isinstance(code, int) and not isinstance(code, bool) else None
 
 
 def _journal_process_line(row):
@@ -482,7 +494,7 @@ def record_state(record, inventory=None, launched=None):
     launch time, a missing directory is a launch still allocating its record: NO-IDENTITY.
     `found_by` names the signal that decided it —
     `journal` (the launcher's `<record>.journal.jsonl`: an `ended` row, or the last `started` row's
-    process), `exit`, `pid` or `inventory`, else "" — so a caller reading a different vocabulary for the
+    process), `exit`, `record` (a native seat's own `exitCode`), `pid` or `inventory`, else "" — so a caller reading a different vocabulary for the
     same question maps this tuple instead of walking the files again, and a DIED or WATCH from the
     `pid` rung stays distinct from one found through the inventory.
     """
@@ -503,6 +515,9 @@ def record_state(record, inventory=None, launched=None):
             return "DONE", code, "exit"
     except OSError:
         pass
+    native = native_code(record)
+    if native is not None:
+        return "DONE", native, "record"
     if os.path.exists(record + ".pid"):
         return ("DIED", None, "pid") if _launcher_gone(record) else ("WATCH", None, "pid")
     fanout = inventory_process(record, inventory)

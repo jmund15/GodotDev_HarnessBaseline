@@ -89,11 +89,16 @@ def skills(root):
     return out
 
 
+def _load_json(path):
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
 def _bridge_timeout(root, event="PreToolUse"):
     """Seconds agy waits for the bridge: the sum of every `event` hook timeout settings.json registers, since the
     bridge runs the matching ones in sequence and agy must not cut it before the slowest chain decides."""
     try:
-        settings = json.load(open(os.path.join(root, ".claude", "settings.json"), encoding="utf-8"))
+        settings = _load_json(os.path.join(root, ".claude", "settings.json"))
     except (OSError, ValueError):
         return DEFAULT_HOOK_TIMEOUT
     return sum(h.get("timeout") or DEFAULT_HOOK_TIMEOUT
@@ -122,7 +127,7 @@ def _semantic_search():
     for version in sorted(versions, key=lambda v: [int(x) for x in v.split(".")], reverse=True):
         plugin = os.path.join(base, version)
         try:
-            server = json.load(open(os.path.join(plugin, ".mcp.json"), encoding="utf-8"))["mcpServers"]["semantic-search"]
+            server = _load_json(os.path.join(plugin, ".mcp.json"))["mcpServers"]["semantic-search"]
         except (OSError, ValueError, KeyError):
             continue
         sub = lambda s: s.replace("${CLAUDE_PLUGIN_ROOT}", plugin.replace("\\", "/"))
@@ -138,7 +143,7 @@ def mcp(root):
     if search:
         servers["semantic-search"] = search
     try:
-        project = json.load(open(os.path.join(root, ".mcp.json"), encoding="utf-8")).get("mcpServers", {})
+        project = _load_json(os.path.join(root, ".mcp.json")).get("mcpServers", {})
     except (OSError, ValueError):
         project = {}
     native = root.replace("\\", "/")

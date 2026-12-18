@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / ".claude/tools"))
 import review_snapshot as rs  # noqa: E402
 from _bounded_run import ProcessTree  # noqa: E402
+from _git_fixture import built  # noqa: E402
+from _hook_call import copy_repo  # noqa: E402
 
 
 def _git(root, *args):
@@ -43,7 +45,7 @@ class SnapshotSources(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="rs_")
         self.root = Path(self.tmp) / "repo"
-        build(self.root)
+        copy_repo(built("review_snapshot.repo", build), self.root)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)

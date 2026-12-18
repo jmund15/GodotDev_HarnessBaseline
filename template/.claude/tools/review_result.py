@@ -778,19 +778,22 @@ def _catalog_keys_of(key):
 def mandate_map(checked, mandates):
     """`checked.mandates` as a map over `mandates`, each `findings`, `clean` or `not-reached`, else None.
 
-    The map may key `mandates` themselves or their catalog keys;
-    a lens key then takes `not-reached` when any of its catalog keys has it, else `findings` when any has it,
-    else `clean`. A missing or unknown key voids the map."""
+    The map may key `mandates` themselves, their catalog keys, or both. A mandate is accounted for by its own key
+    or by every one of its catalog keys, and takes the worst token among those it holds: `not-reached`, then
+    `findings`, then `clean`. An unknown key or an unaccounted mandate voids the map."""
     value = checked.get("mandates") if isinstance(checked, dict) else None
     if not isinstance(value, dict) or not mandates or not all(v in MANDATE_TOKENS for v in value.values()):
         return None
-    if set(value) == set(mandates):
-        return dict(value)
     expanded = {key: _catalog_keys_of(key) for key in mandates}
-    if set(value) != {k for keys in expanded.values() for k in keys}:
+    if not set(value) <= set(mandates).union(*expanded.values()):
         return None
     rank = {token: i for i, token in enumerate(("clean", "findings", "not-reached"))}
-    return {key: max((value[k] for k in keys), key=rank.get) for key, keys in expanded.items()}
+    typed = {}
+    for key, keys in expanded.items():
+        if key not in value and not all(k in value for k in keys):
+            return None
+        typed[key] = max((value[k] for k in {key, *keys} if k in value), key=rank.get)
+    return typed
 
 
 def _coverage(body, mandates):

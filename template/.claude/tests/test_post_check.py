@@ -297,6 +297,12 @@ class SnapshotTests(unittest.TestCase):
             self.assertIn("usage", text.lower())
             self.assertIn("--out", text)
 
+    def test_the_cli_imports_and_runs_from_its_command_line(self):
+        done = subprocess.run([sys.executable, str(TOOLS / "post_check.py"), "snapshot", "--help"],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("--out", done.stdout)
+
 
 class BlobSubjectTests(unittest.TestCase):
     @needs_coding_mandates
@@ -1367,9 +1373,7 @@ class RevStandaloneTests(unittest.TestCase):
         env.roster.unlink()
         (env.root / "doc.md").write_text("Step 1: teh default\n", encoding="utf-8", newline="\n")
         (env.root / "src.py").write_text("def f():\n    return 1\n", encoding="utf-8", newline="\n")
-        git(env.root, "add", "doc.md", "src.py")
-        git(env.root, "commit", "-q", "-m", "base")
-        self.base = git(env.root, "rev-parse", "HEAD").strip()
+        self.base = _git_fixture.commit_all(env.root, "base")
         self.art = env.root.parent / (env.root.name + "_art")
         self.art.mkdir()
         self.addCleanup(lambda: __import__("shutil").rmtree(self.art, ignore_errors=True))
@@ -1391,8 +1395,7 @@ class RevStandaloneTests(unittest.TestCase):
     def commit(self, rel, text):
         root = self.env.root
         (root / rel).write_text(text, encoding="utf-8", newline="\n")
-        git(root, "add", rel)
-        git(root, "commit", "-q", "-m", "fold")
+        _git_fixture.commit_all(root, "fold")
 
     def doc_row(self):
         return {"id": "F1", "action": "FIX", "file": "doc.md:1", "description": "typo", "old": "teh default",

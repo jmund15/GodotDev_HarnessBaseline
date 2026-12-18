@@ -125,12 +125,12 @@ appended_notes() {  # $1 disclosure, $2 kind, $3 guard name the rails header car
     count=0
     for ((i=0; i<${#SC_APPEND_ARGS[@]}; i+=2)); do
       file="${SC_APPEND_ARGS[i+1]}"
-      if [ -f "$file" ] && python3 -c 'import pathlib,sys
-p=pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-sys.exit(not ("[delegate rails — shape %r" % sys.argv[2] in p
-              and "Driver notes (gpt-6-luna)" in p
-              and "Work unattended: never stop to ask." in p))' "$file" "$3"; then
-        count=$((count + 1))
+      if [ -f "$file" ]; then
+        content="$(<"$file")"
+        if [[ "$content" == *"[delegate rails — shape '$3'"* && "$content" == *"Driver notes (gpt-6-luna)"* \
+           && "$content" == *"Work unattended: never stop to ask."* ]]; then
+          count=$((count + 1))
+        fi
       fi
     done
     printf '%s:%s' "$SC_MODEL" "$count"
@@ -145,9 +145,16 @@ appended_tier() {  # $1 disclosure, $2 model, $3 hookless (1|'') -> the tier the
   ( SC_TRANSPORT=anthropic
     SC_MODEL="$2" SC_SHAPE=reviewer SC_DISCLOSURE="$1" SC_HOOKLESS="${3:-}" SC_WORKDIR="$(cd "$HERE/../.." && pwd)"
     sc_resolve_model >/dev/null 2>&1; sc_build_disclosure >/dev/null 2>&1
+    local tier="" line file re=', ([a-z]*) tier; home:'
     for ((i=0; i<${#SC_APPEND_ARGS[@]}; i+=2)); do
-      sed -n 's/^\[delegate rails — shape .*, \([a-z]*\) tier; home:.*/\1/p' "${SC_APPEND_ARGS[i+1]}" 2>/dev/null
-    done | head -1 )
+      file="${SC_APPEND_ARGS[i+1]}"; [ -f "$file" ] || continue
+      while IFS= read -r line || [ -n "$line" ]; do
+        if [[ "$line" == "[delegate rails"* ]] && [[ "$line" =~ $re ]]; then tier="${BASH_REMATCH[1]}"; break; fi
+      done < "$file"
+      [ -z "$tier" ] || break
+    done
+    printf '%s' "$tier"
+  )
 }
 check "bare: an opus child's rails read at its row's condensed tier" "condensed" "$(appended_tier bare claude-opus-5-5)"
 check "pointer: a fable child's rails read at its row's minimal tier" "minimal" "$(appended_tier pointer claude-fable-5-2)"
@@ -182,7 +189,22 @@ STUB
 chmod +x "$WORK/stub_claude"
 
 argv_value() {  # $1 argv file, $2 flag -> the value following the flag, or <absent>
-  awk -v f="$2" 'prev == f { print; found = 1; exit } { prev = $0 } END { if (!found) print "<absent>" }' "$1"
+  local prev="" line
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [ "$prev" = "$2" ]; then printf '%s' "$line"; return 0; fi
+    prev="$line"
+  done < "$1"
+  printf '%s' "<absent>"
+}
+argv_has() {  # $1 argv file, $2 exact flag -> 0 when present
+  local line
+  while IFS= read -r line || [ -n "$line" ]; do [ "$line" = "$2" ] && return 0; done < "$1"
+  return 1
+}
+declare -A BODY
+body_of() {  # $1 launcher -> its run_claude function text, read once
+  [ -n "${BODY[$1]+x}" ] || BODY[$1]="$(awk '/^run_claude\(\) \{/ { on = 1 } on { print } on && /^}/ { exit }' "$SCRIPTS/$1")"
+  printf '%s' "${BODY[$1]}"
 }
 
 # One resolution per row feeds every launcher: sc_resolve_tools runs once per kind, and each launcher's run_claude
@@ -200,7 +222,7 @@ STATE_gate="$(resolve_state gate '')"
 MCP_CHECKS=(); MCP_JSON=()   # "<label>|<expected keys>" and each run's --mcp-config value, read by one parser
 for launcher in "${LAUNCHERS[@]}"; do
   src="$SCRIPTS/$launcher"
-  body="$(awk '/^run_claude\(\) \{/ { on = 1 } on { print } on && /^}/ { exit }' "$src")"
+  body="$(body_of "$launcher")"
   if [ -z "$body" ]; then
     ran=$((ran + 1)); echo "FAIL $launcher: run_claude not found"; fail=1; continue
   fi
@@ -230,7 +252,7 @@ for launcher in "${LAUNCHERS[@]}"; do
     check "$launcher $shape$tools: --allowedTools"     "$want_spec"     "$(argv_value "$argv" --allowedTools)"
     case "$shape" in author) want_deny="<absent>" ;; *) want_deny="mcp__ai-worker__write_doc" ;; esac
     check "$launcher $shape$tools: --disallowedTools" "$want_deny" "$(argv_value "$argv" --disallowedTools)"
-    check "$launcher $shape$tools: --strict-mcp-config" "yes" "$(grep -qx -- --strict-mcp-config "$argv" && echo yes || echo no)"
+    check "$launcher $shape$tools: --strict-mcp-config" "yes" "$(argv_has "$argv" --strict-mcp-config && echo yes || echo no)"
     MCP_CHECKS+=("$launcher $shape$tools|$want_servers"); MCP_JSON+=("$(argv_value "$argv" --mcp-config)")
   done
 done
@@ -251,7 +273,7 @@ done
 # while every table and argv proof stayed green. Both values are unset first, so an inherited env is no pass.
 for kind in scout gate; do
 for launcher in "${LAUNCHERS[@]}"; do
-  body="$(awk '/^run_claude\(\) \{/ { on = 1 } on { print } on && /^}/ { exit }' "$SCRIPTS/$launcher")"
+  body="$(body_of "$launcher")"
   argv="$WORK/argv.cap.$launcher.$kind"; envf="$WORK/env.cap.$launcher.$kind"
   case "$kind" in scout) state="$STATE_scout" ;; gate) state="$STATE_gate" ;; esac
   ( set +u
@@ -327,7 +349,7 @@ check "codex_proxy_sidecar.sh asks the registry for its transport's child output
 # (Windows caps a command line near 32 KB). Every launcher feeds the prompt on stdin, as codex/opencode did.
 BIG="$(head -c 40000 /dev/zero | tr '\0' x)"
 for launcher in "${LAUNCHERS[@]}"; do
-  body="$(awk '/^run_claude\(\) \{/ { on = 1 } on { print } on && /^}/ { exit }' "$SCRIPTS/$launcher")"
+  body="$(body_of "$launcher")"
   argv="$WORK/argv.big.$launcher"; stdin="$WORK/stdin.big.$launcher"
   ( set +u
     SC_CLAUDE="$WORK/stub_claude" SC_RUN_CWD="$WORK" SC_WORKDIR="$WORK"
@@ -339,7 +361,7 @@ for launcher in "${LAUNCHERS[@]}"; do
     eval "$body"
     run_claude </dev/null >/dev/null 2>&1 )
   check "$launcher: a 40 KB prompt rides stdin" "40000" "$(tr -d '\n' < "$stdin" 2>/dev/null | wc -c | tr -d ' ')"
-  check "$launcher: the prompt is not an argv element" "no" "$(grep -q '^xxxxxxxxxx' "$argv" 2>/dev/null && echo yes || echo no)"
+  check "$launcher: the prompt is not an argv element" "no" "$(while IFS= read -r line || [ -n "$line" ]; do [[ "$line" == xxxxxxxxxx* ]] && { echo yes; exit 0; }; done < "$argv"; echo no)"
 done
 
 # --------------------------------------------------------------- D. the flag and the fan-out

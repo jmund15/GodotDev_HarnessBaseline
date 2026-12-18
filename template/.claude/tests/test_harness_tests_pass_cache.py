@@ -2787,13 +2787,13 @@ def case_the_scheduler_identity_never_moves_the_launch_profile():
 
 
 _LAUNCHER_STATE = ("PYTEST_CURRENT_TEST", "GITHUB_RUN_ID", "GITHUB_SHA", "GITHUB_ENV", "RUNNER_TRACKING_ID",
-                   "ACTIONS_ORCHESTRATION_ID")
+                   "ACTIONS_ORCHESTRATION_ID", "SC_JOB_RUNS", "SC_STALL_SEC")
 
 
 def case_the_launchers_test_and_job_state_never_moves_the_launch_profile():
     """The main check's workers build their profile inside a pytest case, under the runner's job: pytest names the
-    case it runs (`PYTEST_CURRENT_TEST`) and the CI runner names its job and run (its reserved `GITHUB_`, `RUNNER_` and
-    `ACTIONS_` names). Both describe who launched the proof, never its launch world, so a proof never inherits them
+    case it runs (`PYTEST_CURRENT_TEST`), the CI runner names its job and run (its reserved `GITHUB_`, `RUNNER_` and
+    `ACTIONS_` names), and a delegate's sidecar launcher names its job (`SC_`). Each describes who launched the proof, never its launch world, so a proof never inherits them
     and a pass recorded under one case and run holds under another; a pass-through value still moves the profile."""
     repo, proof, _counter = make_repo()
     run_a = {name: "a-" + name for name in _LAUNCHER_STATE}
