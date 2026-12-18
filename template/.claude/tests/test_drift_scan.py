@@ -58,6 +58,22 @@ def run(repo, *args):
     return r.returncode, r.stdout + r.stderr
 
 
+def places(out, text):
+    """[(consumer file, line)] a `drift:` entry for the literal `text` lists after `still in`."""
+    found = []
+    for row in out.splitlines():
+        if row.startswith('drift: "%s" left ' % text):
+            for ref in row.split("still in ", 1)[1].split():
+                path, nums = ref.rsplit(":", 1)
+                found += [(path, int(n)) for n in nums.split(",")]
+    return sorted(found)
+
+
+def entries(out, text):
+    """The `drift:` rows printed for the literal `text`."""
+    return [row for row in out.splitlines() if row.startswith('drift: "%s" left ' % text)]
+
+
 SRC = '<button aria-label="Add key">Add key</button>\nconst x = "ab";\nconst y = "data-old";\nconst k = \'Keep label\';\n'
 SPEC = "await page.getByRole('button', { name: 'Add key' }).click();\nawait x('ab'); x('data-old'); x('Keep label');\n"
 
@@ -87,50 +103,58 @@ def main():
         code4, out4 = run(repo)
         cases.append(("a consumer that dropped the label is clean", code4 == 0 and "drift:" not in out4))
 
-        repo3 = mkrepo(tmp, "c", CFG, "const a = 'Task';\n", "")
+        repo3 = mkrepo(tmp, "c", CFG, "const a = 'Item';\n", "")
         write(repo3, "e2e/page.spec.ts",
-              "x('Tasks'); x('Task list'); y(`Task force`);\n"
-              "x(\"Task\");\n"
-              "x(`Task`);\n"
-              "x(/Task/i);\n"
-              "x(/^Task$/);\n"
-              "x('Task ');\n")
+              "x('Items'); x('Item list'); y(`Item force`);\n"
+              "x(\"Item\");\n"
+              "x(`Item`);\n"
+              "x(/Item/i);\n"
+              "x(/^Item$/);\n"
+              "x('Item ');\n")
         git(repo3, "add", "-A")
         git(repo3, "commit", "-q", "-m", "spec")
         write(repo3, "src/Page.tsx", "const a = 'Job';\n")
         git(repo3, "commit", "-q", "-am", "rename")
         code7, out7 = run(repo3)
-        cases.append(("a longer quoted string holding the literal is not a hit", "e2e/page.spec.ts:1\n" not in out7))
+        cases.append(("a longer quoted string holding the literal is not a hit", ("e2e/page.spec.ts", 1) not in places(out7, "Item")))
         cases.append(("a double-quoted, backtick and regex literal that is the whole text each hit",
-                      all("e2e/page.spec.ts:%d\n" % n in out7 for n in (2, 3, 4, 5, 6))))
+                      places(out7, "Item") == [("e2e/page.spec.ts", n) for n in (2, 3, 4, 5, 6)]))
+        cases.append(("one entry per removed literal lists every consumer line it still hits", len(entries(out7, "Item")) == 1))
         cases.append(("the summary counts only the whole-string lines", "5 consumer line(s)" in out7))
 
-        # r31 case 1: the literal left a tape but a source file the diff did not touch still renders it
+        # a literal one untouched source file still renders is moved, not removed
         repo4 = mkrepo(tmp, "d", CFG, "x\n", "")
-        write(repo4, "src/ui/Tape.tsx", "export const Tape = () => <button aria-label={`Go to ${p}, where it lives`} />;\n")
-        write(repo4, "src/features/mentions/PlaceTrail.tsx", 'return <Breadcrumb crumbs={crumbs} label="Where it lives" />;\n')
-        write(repo4, "e2e/task-view.spec.ts",
-              'await page.getByRole("navigation", { name: "Where it lives" }).last().click();\n'
-              'await page.getByRole("navigation", { name: "Where it lives" }).first().click();\n')
+        write(repo4, "src/ui/Header.tsx", "<button aria-label={`Go to ${p}`} />;\n<List label=\"Open elsewhere\" />;\n")
+        write(repo4, "src/features/Crumbs.tsx", 'return <Breadcrumb crumbs={crumbs} label="Open elsewhere" />;\n')
+        write(repo4, "e2e/view.spec.ts",
+              'await page.getByRole("navigation", { name: "Open elsewhere" }).last().click();\n'
+              'await page.getByRole("navigation", { name: "Open elsewhere" }).first().click();\n')
         git(repo4, "add", "-A")
-        git(repo4, "commit", "-q", "-m", "tape")
-        code8, out8 = run(repo4, "--diff-file", os.path.join(FIXTURES, "r31_tape.diff"))
+        git(repo4, "commit", "-q", "-m", "header")
+        git(repo4, "branch", "-f", "main", "HEAD")
+        write(repo4, "src/ui/Header.tsx", "<button aria-label={`Go to ${p}`} />;\n")
+        git(repo4, "commit", "-q", "-am", "drop the list")
+        code8, out8 = run(repo4)
         cases.append(("a literal one untouched source file still holds is not a hit, and the note names that file",
-                      code8 == 0 and "drift:" not in out8 and "src/features/mentions/PlaceTrail.tsx" in out8
+                      code8 == 0 and "drift:" not in out8 and "src/features/Crumbs.tsx" in out8
                       and "2 consumer line(s) not listed" in out8))
 
-        # r31 case 2: the diff moved the literal into another source file, which sits among many that hold it
+        # the diff moved the literal into another source file, which sits among many that hold it
         repo5 = mkrepo(tmp, "e", CFG, "x\n", "")
-        write(repo5, "src/features/types/StepCards.tsx", "<LabelsField value={v} />\n")
-        write(repo5, "src/features/tasks/TaskFields.tsx", 'export function LabelsField({ label = "Labels", value }) {}\n')
-        for n in ("LabelChips", "LabelPicker", "TaskPaper"):
-            write(repo5, "src/features/tasks/%s.tsx" % n, '<Field label="Labels" />\n')
-        write(repo5, "e2e/labels.spec.ts", 'const labels = card.getByRole("list", { name: "Labels", exact: true });\n')
+        write(repo5, "src/features/Steps.tsx", '<NotesField value={v} />\nconst n = "Notes";\n')
+        for n in ("Chips", "Picker", "Paper"):
+            write(repo5, "src/features/%s.tsx" % n, '<Field label="Notes" />\n')
+        write(repo5, "e2e/notes.spec.ts", 'const notes = row.getByRole("list", { name: "Notes", exact: true });\n')
         git(repo5, "add", "-A")
-        git(repo5, "commit", "-q", "-m", "labels")
-        code9, out9 = run(repo5, "--diff-file", os.path.join(FIXTURES, "r31_labels.diff"))
+        git(repo5, "commit", "-q", "-m", "notes")
+        git(repo5, "branch", "-f", "main", "HEAD")
+        write(repo5, "src/features/Steps.tsx", '<NotesField value={v} />\n')
+        write(repo5, "src/features/Fields.tsx", 'export function NotesField({ label = "Notes", value }) {}\n')
+        git(repo5, "add", "-A")
+        git(repo5, "commit", "-q", "-m", "move the word into a shared field")
+        code9, out9 = run(repo5)
         cases.append(("a literal the diff added to another source file is not a hit, and the note names that file",
-                      code9 == 0 and "drift:" not in out9 and "src/features/tasks/TaskFields.tsx" in out9))
+                      code9 == 0 and "drift:" not in out9 and "src/features/Fields.tsx" in out9))
 
         # a common word the diff did not move, held by two untouched files, or only by a test file, stays a hit
         repo6 = mkrepo(tmp, "f", CFG, "<b>Save</b><b>Done</b>\n", "")
@@ -219,7 +243,7 @@ def main():
 
         # a locator that matches by substring still finds a string that only gained text around the removed one
         def lines_hit(out, text):
-            return sorted(int(l.rsplit(":", 1)[1]) for l in out.splitlines() if l.startswith('drift: "%s"' % text))
+            return [n for _, n in places(out, text)]
 
         note = "Nothing set yet: it waits for both"
         subspec = (
@@ -320,6 +344,199 @@ def main():
         code26, out26 = run(r17)
         cases.append(("getByLabel is held by the one source that has the word as an aria-label, though three hold it as text",
                       lines_hit(out26, "Label") == [5, 6] and "src/Field.tsx still holds it" in out26))
+        # template case: a literal turned into a template whose interpolated default renders the same words is not removed
+        tmpl_src = ('export function NewLine({ noun = "entry" }: { noun?: string }) {\n'
+                    '  return <input aria-label="New entry" placeholder="Name the entry" />;\n'
+                    '}\n')
+        tmpl_new = ('export function NewLine({ noun = "entry" }: { noun?: string }) {\n'
+                    '  return <input aria-label={`New ${noun}`} placeholder={`Name the ${noun}`} />;\n'
+                    '}\n')
+        r30 = mkrepo(tmp, "t1", CFG, tmpl_src, 'page.getByRole("textbox", { name: "New entry", exact: true });\n')
+        write(r30, "src/Page.tsx", tmpl_new)
+        git(r30, "commit", "-q", "-am", "template with default")
+        code30, out30 = run(r30)
+        cases.append(("a removed literal the template's default still renders is not a hit",
+                      code30 == 0 and "drift:" not in out30))
+
+        # the other direction: a removed template still names the rendered string a consumer expects
+        tpl_old = 'const opts = { text: `Made “${name}” and put it on this page.` };\n'
+        tpl_new = 'const opts = { text: `Made “${name}” and picked it.` };\n'
+        rtpl = mkrepo(tmp, "t2", CFG, tpl_old,
+                     'await expect(editor.getByRole("status").filter({ hasText: "Made “Sample pass” and put it on this page." })).toBeVisible();\n')
+        write(rtpl, "src/Page.tsx", tpl_new)
+        git(rtpl, "commit", "-q", "-am", "status words")
+        code31, out31 = run(rtpl)
+        cases.append(("a removed template matches a consumer string its old shape rendered",
+                      code31 == 1 and any(l.startswith("drift:") and l.endswith("e2e/page.spec.ts:1") for l in out31.splitlines())))
+
+        # a template whose resolved default renders the same prefix keeps a consumer's concrete name
+        name_old = ('export function Line({ noun = "entry" }: { noun?: string }) {\n'
+                    '  return <input aria-label={`Entry name: ${row.name}`} />;\n'
+                    '}\n')
+        name_new = ('export function Line({ noun = "entry" }: { noun?: string }) {\n'
+                    '  return <input aria-label={`${noun[0].toUpperCase()}${noun.slice(1)} name: ${row.name}`} />;\n'
+                    '}\n')
+        r33 = mkrepo(tmp, "t3", CFG, name_old, 'editor.getByRole("textbox", { name: "Entry name: Draft", exact: true });\n')
+        write(r33, "src/Page.tsx", name_new)
+        git(r33, "commit", "-q", "-am", "name template")
+        code33, out33 = run(r33)
+        cases.append(("a template whose default renders the same prefix is not a hit", code33 == 0 and "drift:" not in out33))
+
+        # a common word: no count of holders or consumer files rules on it, so every consumer line stays a hit, in one entry
+        base_common = '<Panel id="defaults"><Button>Change</Button></Panel>\n'
+        new_common = '<Panel id="defaults"><Button>Choose</Button></Panel>\n'
+        r34 = mkrepo(tmp, "c1", CFG, base_common, "")
+        write(r34, "src/Other.tsx", "<Button>Change</Button>\n")
+        write(r34, "src/Third.tsx", "<Button>Change</Button>\n")
+        write(r34, "e2e/one.spec.ts", 'page.getByRole("button", { name: "Change", exact: true }).click();\n')
+        write(r34, "e2e/two.spec.ts", 'await expect(sheet.getByRole("button", { name: "Change", exact: true })).toBeVisible();\n')
+        git(r34, "add", "-A")
+        git(r34, "commit", "-q", "-m", "common word")
+        git(r34, "branch", "-f", "main", "HEAD")
+        write(r34, "src/Page.tsx", new_common)
+        git(r34, "commit", "-q", "-am", "drop common word")
+        code34, out34 = run(r34)
+        cases.append(("a common word named in several consumer files hits on every consumer line",
+                      code34 == 1 and places(out34, "Change") == [("e2e/one.spec.ts", 1), ("e2e/two.spec.ts", 1)]))
+        cases.append(("the entry for a literal is one row, with its holders and every consumer file:line",
+                      len(entries(out34, "Change")) == 1 and "src/Other.tsx" in out34 and "src/Third.tsx" in out34))
+        cases.append(("the summary counts the consumer lines", "2 consumer line(s)" in out34))
+        write(r34, "e2e/two.spec.ts",
+              'await expect(sheet.getByRole("button", { name: "Change", exact: true })).toBeVisible();\n'
+              'await row(owner, "defaults").getByRole("button", { name: "Change", exact: true }).click();\n')
+        git(r34, "commit", "-q", "-am", "second line in a consumer")
+        code35, out35 = run(r34)
+        cases.append(("two lines of one consumer file list under one file name",
+                      places(out35, "Change") == [("e2e/one.spec.ts", 1), ("e2e/two.spec.ts", 1), ("e2e/two.spec.ts", 2)]
+                      and len(entries(out35, "Change")) == 1))
+
+        # a template that renders more variants than the old caps (32 in one product, 16 through an alias) all still hit
+        funcs = "".join('function F%d({ a = "a%d", b = "b%d" }) {}\n' % (i, i, i) for i in range(10))
+        both = "".join('x("a%d b%d item");\n' % (i, j) for i in range(10) for j in range(10))
+        r37 = mkrepo(tmp, "v2", CFG, funcs + "const out = `${a + ' ' + b} item`;\n", "")
+        write(r37, "e2e/page.spec.ts", both)
+        git(r37, "add", "-A")
+        git(r37, "commit", "-q", "-m", "variants")
+        git(r37, "branch", "-f", "main", "HEAD")
+        write(r37, "src/Page.tsx", funcs + "const out = 1;\n")
+        git(r37, "commit", "-q", "-am", "drop the template")
+        code37, out37 = run(r37)
+        cases.append(("a concatenation of two names bound ten ways each hits on every one of its hundred variants",
+                      len(places(out37, "${a + ' ' + b} item")) == 100))
+        names = "".join('function G%d({ b = "b%d" }) {}\n' % (i, i) for i in range(20))
+        alias = names + 'function K({ a = "z" }) {}\nfunction L({ a = b }) {}\n'
+        r38 = mkrepo(tmp, "v3", CFG, alias + "const out = `${a} item`;\n", "")
+        write(r38, "e2e/page.spec.ts", "".join('x("b%d item");\n' % i for i in range(20)) + 'x("z item");\n')
+        git(r38, "add", "-A")
+        git(r38, "commit", "-q", "-m", "alias")
+        git(r38, "branch", "-f", "main", "HEAD")
+        write(r38, "src/Page.tsx", alias)
+        git(r38, "commit", "-q", "-am", "drop the template")
+        code38, out38 = run(r38)
+        cases.append(("a name that takes twenty values through an alias renders all twenty-one variants",
+                      len(places(out38, "${a} item")) == 21))
+        wide = "".join('function H%d({ a = "a%d", b = "b%d", c = "c%d" }) {}\n' % (i, i, i, i) for i in range(10))
+        r39 = mkrepo(tmp, "v4", CFG, wide + "const out = `${a}-${b}-${c} end`;\n", "")
+        write(r39, "e2e/page.spec.ts", 'x("a3-b7-c1 end");\n')
+        git(r39, "add", "-A")
+        git(r39, "commit", "-q", "-m", "wide")
+        git(r39, "branch", "-f", "main", "HEAD")
+        write(r39, "src/Page.tsx", wide + "const out = 1;\n")
+        git(r39, "commit", "-q", "-am", "drop the template")
+        cases.append(("a product past the cap reads as a wildcard, so a consumer string it fits still hits",
+                      run(r39)[0] == 1))
+
+        # the bound's paths: a string outside the product fits only the wildcard, a name past the bound reads as unknown
+        r39b = mkrepo(tmp, "v4b", CFG, wide + "const out = `${a}-${b}-${c} end`;\n", "")
+        write(r39b, "e2e/page.spec.ts", 'x("a3-b7-zz end");\n')
+        git(r39b, "add", "-A")
+        git(r39b, "commit", "-q", "-m", "wide")
+        git(r39b, "branch", "-f", "main", "HEAD")
+        write(r39b, "src/Page.tsx", wide + "const out = 1;\n")
+        git(r39b, "commit", "-q", "-am", "drop the template")
+        cases.append(("a string outside a product past the cap hits only through the wildcard", run(r39b)[0] == 1))
+        for count, want, label in ((256, 0, "a name bound to exactly the cap is expanded, so a string outside its values is no hit"),
+                                   (257, 1, "a name bound to more values than the cap reads as unknown, so any string it fits hits")):
+            many = "".join('function N%d({ a = "v%d" }) {}\n' % (i, i) for i in range(count))
+            rn = mkrepo(tmp, "n%d" % count, CFG, many + "const out = `${a.slice(0, 1)} item`;\n", "")
+            write(rn, "e2e/page.spec.ts", 'x("zzz item");\n')
+            git(rn, "add", "-A")
+            git(rn, "commit", "-q", "-m", "many")
+            git(rn, "branch", "-f", "main", "HEAD")
+            write(rn, "src/Page.tsx", many + "const out = 1;\n")
+            git(rn, "commit", "-q", "-am", "drop the template")
+            cases.append((label, run(rn)[0] == want))
+
+        # an intermediate product past the cap is dropped even when a later step would shrink it (`.slice` keeps one letter)
+        pair = "".join('function Q%d({ a = "a%d", b = "b%d" }) {}\n' % (i, i, i) for i in range(20))
+        rq = mkrepo(tmp, "q", CFG, pair + "const out = `${`${a}${b}`.slice(0, 1)} item`;\n", "")
+        write(rq, "e2e/page.spec.ts", 'x("zzz item");\n')
+        git(rq, "add", "-A")
+        git(rq, "commit", "-q", "-m", "pair")
+        git(rq, "branch", "-f", "main", "HEAD")
+        write(rq, "src/Page.tsx", pair + "const out = 1;\n")
+        git(rq, "commit", "-q", "-am", "drop the template")
+        cases.append(("a nested template whose product passes the cap reads as unknown", run(rq)[0] == 1))
+
+        # another source's template widened past the cap or the depth holds nothing; one that renders the literal does
+        holder_cfg = dict(CFG)
+        pairs = "".join('function P%d({ a = "q%d", b = "r%d" }) {}\n' % (i, i, i) for i in range(20))
+        holders = (("past the cap", pairs + "const t = `${a}${b} key`;\n", 1),
+                   ("past the depth", 'function P({ a = "q" }) {}\nconst t = `${' + "+".join(["a"] * 10) + '} key`;\n', 1),
+                   ("with a hole the file never binds", 'const t = `${a} key`;\n', 1),
+                   ("with a string chain the scan cannot read", 'function P({ a = "Add" }) {}\nconst t = `${a.replace("x", "y")} key`;\n', 1),
+                   ("with one side of a fallback unbound", 'function P({ a = "Add" }) {}\nconst t = `${a || other} key`;\n', 1),
+                   ("with one branch of a ternary unbound", 'function P({ a = "Add" }) {}\nconst t = `${c ? a : other} key`;\n', 1),
+                   ("not widened, rendering the literal", 'function P({ a = "Add" }) {}\nconst t = `${a} key`;\n', 0))
+        for i, (what, body, want) in enumerate(holders):
+            rh = mkrepo(tmp, "h%d" % i, holder_cfg, 'const l = "Add key";\n', "page.getByText('Add key', { exact: true });\n")
+            write(rh, "src/Other.tsx", body)
+            git(rh, "add", "-A")
+            git(rh, "commit", "-q", "-m", "holder")
+            git(rh, "branch", "-f", "main", "HEAD")
+            write(rh, "src/Page.tsx", "const l = 1;\n")
+            git(rh, "commit", "-q", "-am", "drop the literal")
+            code_h, out_h = run(rh)
+            cases.append(("a template %s %s a removed literal" % (what, "leaves a hit on" if want else "holds"),
+                          code_h == want and (want == 0 or places(out_h, "Add key") == [("e2e/page.spec.ts", 1)])
+                          and ("held:" in out_h) == (want == 0)))
+
+        # a wide pattern that might render the literal keeps another source from being its one holder
+        rw = mkrepo(tmp, "hw", CFG, 'const l = "Add key";\n', "page.getByText('Add key', { exact: true });\n")
+        write(rw, "src/Other.tsx", 'const l = "Add key";\n')
+        write(rw, "src/Third.tsx", 'const t = `${a} key`;\n')
+        git(rw, "add", "-A")
+        git(rw, "commit", "-q", "-m", "holders")
+        git(rw, "branch", "-f", "main", "HEAD")
+        write(rw, "src/Page.tsx", "const l = 1;\n")
+        git(rw, "commit", "-q", "-am", "drop the literal")
+        code_w, out_w = run(rw)
+        cases.append(("a certain holder beside a wide one that might render the literal is not the one holder",
+                      code_w == 1 and "held:" not in out_w and "2 other source file(s)" in out_w))
+
+        # a removed pattern with a hole the file never binds fits more than the scan can list: no other source holds it in exact mode
+        rp = mkrepo(tmp, "hp", CFG, 'const t = `${a} key`;\n', "page.getByText('Add key', { exact: true });\n")
+        write(rp, "src/Other.tsx", 'const l = "Add key";\n')
+        git(rp, "add", "-A")
+        git(rp, "commit", "-q", "-m", "holder")
+        git(rp, "branch", "-f", "main", "HEAD")
+        write(rp, "src/Page.tsx", "const l = 1;\n")
+        git(rp, "commit", "-q", "-am", "drop the template")
+        code_p, out_p = run(rp)
+        cases.append(("a removed template with an unbound hole is not held by another source's string",
+                      code_p == 1 and "held:" not in out_p))
+
+        # a consumer comment quoting a removed literal is not a use
+        r36 = mkrepo(tmp, "m13", CFG, 'const a = "Add key";\n', "")
+        write(r36, "src/Page.tsx", "const a = 1;\n")
+        write(r36, "e2e/page.spec.ts",
+              '// the old "Add key" button is gone\n'
+              'await page.getByRole("button", { name: "Add key" }).click();\n')
+        git(r36, "commit", "-q", "-am", "drop and comment")
+        code36, out36 = run(r36)
+        cases.append(("a consumer comment quoting a removed literal is not a hit",
+                      code36 == 1 and lines_hit(out36, "Add key") == [2]))
+
         r19 = mkrepo(tmp, "a2", CFG, 'export const ROW = { labels: "Label" };\n', "row.getByLabel('Label', { exact: true });\n")
         write(r19, "src/Field.tsx", '<input aria-label="Label" />\n')
         write(r19, "src/Wide.tsx", "<input aria-label='Label' />\n")
