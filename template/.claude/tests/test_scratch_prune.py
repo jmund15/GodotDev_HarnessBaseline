@@ -17,10 +17,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import _git_fixture  # noqa: E402
+from _module_closure import copy_closure  # noqa: E402
 import adaptation  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-DOCS = adaptation.vault_project_rel(ROOT).as_posix()  # the layout this checkout's own key resolves to
 TOOL = ROOT / '.claude/tools/scratch_prune.py'
 spec = importlib.util.spec_from_file_location('scratch_prune', TOOL)
 prune = importlib.util.module_from_spec(spec)
@@ -63,7 +63,10 @@ class ScratchPruneTests(unittest.TestCase):
         self.scratch = self.repo / '.claude' / 'scratch'
         self.scratch.mkdir(parents=True)
         self.vault = base / 'vault'
-        (self.vault / DOCS).mkdir(parents=True)
+        # Every case reads the vault through a planted checkout's lock: the template and a fresh consumer have none.
+        self.plant_checkout('Sample')
+        self.docs = adaptation.vault_project_rel(prune.REPO).as_posix()
+        (self.vault / self.docs).mkdir(parents=True)
         _git_fixture.init_repo(self.repo)
         self.write(self.repo / '.gitignore', '.claude/scratch/\n')
         self.write(self.repo / 'readme.md', 'fixture\n')
@@ -98,9 +101,10 @@ class ScratchPruneTests(unittest.TestCase):
         ver_path = Path(self.temp) / 'verdicts.json'
         inv_path.write_text(json.dumps(inv), encoding='utf-8')
         ver_path.write_text(json.dumps(verdicts), encoding='utf-8')
-        return subprocess.run([sys.executable, '-B', str(TOOL), 'apply', '--inventory', str(inv_path),
-                               '--verdicts', str(ver_path), '--vault', str(self.vault)],
-                              capture_output=True, text=True, timeout=120)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = prune.apply(prune._load_json(inv_path), prune._load_json(ver_path), Path(self.vault))
+        return subprocess.CompletedProcess(['scratch_prune.py', 'apply'], code, out.getvalue(), err.getvalue())
 
     # --- inventory -----------------------------------------------------------
 
@@ -129,7 +133,7 @@ class ScratchPruneTests(unittest.TestCase):
 
     def test_citation_in_vault_note_is_recorded_as_prose_and_keeps_nothing(self):
         self.entry('vaultcited')
-        self.write(self.vault / DOCS / 'Notes/a.md',
+        self.write(self.vault / self.docs / 'Notes/a.md',
                    'cited .claude/scratch/vaultcited/report.md\n')
         row = self.rows(self.inventory())['vaultcited']
         self.assertEqual('CANDIDATE', row['bucket'])
@@ -294,7 +298,7 @@ class ScratchPruneTests(unittest.TestCase):
 
     def test_unreadable_vault_file_marks_candidates_unverified_and_apply_refuses(self):
         self.entry('junk')
-        broken = self.write(self.vault / DOCS / 'broken.md', 'x\n')
+        broken = self.write(self.vault / self.docs / 'broken.md', 'x\n')
         real_read = Path.read_bytes
 
         def read_bytes(path):
@@ -315,7 +319,7 @@ class ScratchPruneTests(unittest.TestCase):
     def test_archived_entry_folder_named_like_a_file_is_not_a_vault_input(self):
         self.entry('junk')
         month = time.strftime('%Y-%m')
-        self.write(self.vault / DOCS / 'Archived/Scratch' / month
+        self.write(self.vault / self.docs / 'Archived/Scratch' / month
                    / 'notes.md' / 'notes.md', '# archived\n')
         inv = self.inventory()
         self.assertEqual(0, inv['vault']['unreadable'])
@@ -348,7 +352,7 @@ class ScratchPruneTests(unittest.TestCase):
         self.plant_checkout('Other', 'Notes/{project}/Agent')
         self.entry('vaultcited')
         self.write(self.vault / 'Notes/Other/Agent/a.md', 'cited .claude/scratch/vaultcited/report.md\n')
-        self.write(self.vault / DOCS / 'decoy.md', 'cited .claude/scratch/decoy/report.md\n')
+        self.write(self.vault / self.docs / 'decoy.md', 'cited .claude/scratch/decoy/report.md\n')
         self.entry('decoy')
         inv = self.inventory()
         rows = self.rows(inv)
@@ -365,7 +369,7 @@ class ScratchPruneTests(unittest.TestCase):
         self.assertTrue((dest / 'findings.md').is_file())
 
     def test_a_checkout_whose_lock_names_no_project_stops_with_the_lock_named(self):
-        checkout = Path(self.temp) / 'checkout'
+        checkout = Path(self.temp) / 'bare_checkout'
         checkout.mkdir()
         with mock.patch.object(prune, 'REPO', checkout):
             with self.assertRaises(ValueError) as caught:
@@ -373,7 +377,7 @@ class ScratchPruneTests(unittest.TestCase):
         self.assertIn('baseline.lock.json', str(caught.exception))
 
     def test_the_command_refuses_with_the_lock_named_when_the_vault_folder_is_unknown(self):
-        checkout = Path(self.temp) / 'checkout'
+        checkout = Path(self.temp) / 'bare_checkout'
         checkout.mkdir()
         out = io.StringIO()
         with mock.patch.object(prune, 'REPO', checkout), contextlib.redirect_stdout(out):
@@ -386,7 +390,7 @@ class ScratchPruneTests(unittest.TestCase):
     # --- a task record's decision evidence holds the scratch entry it cites ------
 
     def plant_task_record(self, decisions, archived=None, task_id='drive-x'):
-        """A task record store holding one record; the tool and its `apply` subprocess both read it through the env."""
+        """A task record store holding one record; the tool's inventory and apply both read it through the env."""
         store = Path(self.temp) / 'tasks'
         self.write(store / (task_id + '.json'), json.dumps({'task_id': task_id, 'decisions': decisions,
                                                              'archived': archived or []}))
@@ -500,12 +504,28 @@ class ScratchPruneTests(unittest.TestCase):
         self.assertFalse(root.exists())
         self.assertIn('deleted=1', run.stdout)
 
+    def test_apply_cli_parses_and_exits_zero(self):
+        root = self.entry('junk')
+        inv_path = Path(self.temp) / 'cli-inv.json'
+        ver_path = Path(self.temp) / 'cli-ver.json'
+        inv_path.write_text(json.dumps(self.inventory()), encoding='utf-8')
+        ver_path.write_text(json.dumps({'junk': {'verdict': 'DELETE', 'reason': 'no prose'}}), encoding='utf-8')
+        # The command reads the vault folder from the lock of the checkout it sits in: run a copy in the planted one.
+        copy_closure(prune.REPO / '.claude', 'tools/scratch_prune.py')
+        tool = prune.REPO / '.claude/tools/scratch_prune.py'
+        run = subprocess.run([sys.executable, '-B', str(tool), 'apply', '--inventory', str(inv_path),
+                              '--verdicts', str(ver_path), '--vault', str(self.vault)],
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual(0, run.returncode, run.stdout + run.stderr)
+        self.assertIn('deleted=1', run.stdout)
+        self.assertFalse(root.exists())
+
     def test_archive_copies_prose_to_vault_then_removes_entry(self):
         root = self.entry('study', {'findings.md': '# F1 result\n', 'sub/more.md': 'm\n', 'raw.json': '{}'})
         run = self.apply(self.inventory(), {'study': {'verdict': 'ARCHIVE', 'reason': 'F1 measurement'}})
         self.assertEqual(0, run.returncode, run.stdout + run.stderr)
         month = time.strftime('%Y-%m')
-        dest = self.vault / DOCS / 'Archived/Scratch' / month / 'study'
+        dest = self.vault / self.docs / 'Archived/Scratch' / month / 'study'
         self.assertEqual('# F1 result\n', (dest / 'findings.md').read_text(encoding='utf-8'))
         self.assertTrue((dest / 'sub/more.md').exists())
         self.assertFalse((dest / 'raw.json').exists())
@@ -517,7 +537,7 @@ class ScratchPruneTests(unittest.TestCase):
         self.entry('leaky', {'notes.md': 'before ' + token + ' after\n', 'clean.md': 'fine\n'})
         run = self.apply(self.inventory(), {'leaky': {'verdict': 'ARCHIVE', 'reason': 'x'}})
         self.assertEqual(0, run.returncode, run.stdout + run.stderr)
-        dest = (self.vault / DOCS / 'Archived/Scratch' / time.strftime('%Y-%m') / 'leaky')
+        dest = (self.vault / self.docs / 'Archived/Scratch' / time.strftime('%Y-%m') / 'leaky')
         archived = (dest / 'notes.md').read_bytes()
         self.assertNotIn(token.encode(), archived)
         self.assertIn(b'before ', archived)
@@ -530,7 +550,7 @@ class ScratchPruneTests(unittest.TestCase):
         root = self.entry('study', {'findings.md': '# F1\n'})
         inv = self.inventory()
         month = time.strftime('%Y-%m')
-        blocker = self.vault / DOCS / 'Archived/Scratch' / month / 'study'
+        blocker = self.vault / self.docs / 'Archived/Scratch' / month / 'study'
         self.write(blocker, 'a file where the archive dir must go\n')
         run = self.apply(inv, {'study': {'verdict': 'ARCHIVE', 'reason': 'F1'}})
         self.assertEqual(1, run.returncode, run.stdout + run.stderr)
@@ -602,7 +622,7 @@ class ScratchPruneTests(unittest.TestCase):
             self.assertTrue((self.scratch / 'work').exists(), verdict + ': ' + run.stdout)
             self.assertIn('skipped=1', run.stdout)
             self.assertIn('git work', run.stdout)
-        self.assertFalse((self.vault / DOCS / 'Archived/Scratch').exists())
+        self.assertFalse((self.vault / self.docs / 'Archived/Scratch').exists())
 
     def test_a_keep_verdict_on_a_git_work_row_is_kept(self):
         self.real_repo(self.scratch / 'work')
@@ -695,7 +715,7 @@ class ScratchPruneTests(unittest.TestCase):
         run = self.apply(self.inventory(), {'big': {'verdict': 'ARCHIVE', 'reason': 'oracles',
                                                     'archiveFiles': ['keep/oracle.cs', 'keep/n.md']}})
         self.assertEqual(0, run.returncode, run.stdout + run.stderr)
-        dest = self.vault / DOCS / 'Archived/Scratch' / time.strftime('%Y-%m') / 'big'
+        dest = self.vault / self.docs / 'Archived/Scratch' / time.strftime('%Y-%m') / 'big'
         self.assertEqual('class A{}', (dest / 'keep/oracle.cs').read_text(encoding='utf-8'))
         self.assertTrue((dest / 'keep/n.md').exists())
         self.assertFalse((dest / 'other.md').exists())

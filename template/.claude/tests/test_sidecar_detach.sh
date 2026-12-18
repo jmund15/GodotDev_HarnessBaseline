@@ -52,6 +52,12 @@ TMPBASE="${TEMP:-${TMPDIR:-/tmp}}"
 [ -d "$TMPBASE" ] || { echo "CANNOT RUN: no usable temp dir (TEMP/TMPDIR unset and /tmp missing)"; exit 2; }
 WORK="$(mktemp -d "$TMPBASE/sidecar-detach-test.XXXXXX" 2>/dev/null)" || { echo "CANNOT RUN: mktemp -d failed under $TMPBASE"; exit 2; }
 export SIDECAR_LEDGER_PATH="$WORK/ledger.jsonl"
+. "$HERE/lib/tick.sh"
+# One give-up budget for every wait in this proof, read against wall time so a saturated host's stretched
+# ticks never trip a guard that waits for a marker. It sits below the runner's 300 s bound for this proof
+# (its adaptation.pure.defaults.json proof_timeouts entry), so a wait that never ends fails its named case before the runner ends the proof.
+HANG_SEC=240
+read_file() { [ -f "$1" ] && printf '%s' "$(<"$1")"; }
 KILLED_PIDS_FILE="$WORK/.owned_pids"
 : > "$KILLED_PIDS_FILE"
 
@@ -149,13 +155,10 @@ declare -a FAILED_CASES=()
 pass() { PASS=$((PASS+1)); echo "  PASS  $1"; }
 fail() { FAIL=$((FAIL+1)); FAILED_CASES+=("$1"); echo "  FAIL  $1"; shift; for m in "$@"; do echo "        $m"; done; }
 
-poll_until() { # <timeout-seconds> <path>
-  local t="$1" p="$2" waited=0
-  while [ ! -e "$p" ]; do
-    sleep 0.2; waited=$((waited+1))
-    [ "$waited" -ge $((t * 5)) ] && return 1
-  done
-  return 0
+poll_until() { # <path>
+  local p="$1" dl=$((SECONDS + HANG_SEC))
+  while [ ! -e "$p" ] && [ "$SECONDS" -lt "$dl" ]; do tick 0.2; done
+  [ -e "$p" ]
 }
 
 win_pid_of() { # <bash pid> -> Windows pid, if this is a Windows/MSYS bash
@@ -168,7 +171,7 @@ run_launcher() { # runs the fake launcher with the given args, foreground, captu
   local outv="$1" errv="$2" rcv="$3"; shift 3
   local o e r
   o="$(SC_LIB_UNDER_TEST="$LIB" bash "$LAUNCHER" "$@" 2>"$WORK/.stderr_tmp")"; r=$?
-  e="$(cat "$WORK/.stderr_tmp")"
+  e="$(<"$WORK/.stderr_tmp")"
   printf -v "$outv" '%s' "$o"
   printf -v "$errv" '%s' "$e"
   printf -v "$rcv" '%s' "$r"
@@ -199,10 +202,10 @@ fi
 REC3="$WORK/case3.record.json"
 run_launcher out3 err3 rc3 -l -X -R "$REC3"
 if [ "$rc3" = "0" ] && [[ "$out3" == *"PARSED_LABEL=-X"* ]] \
-   && [ -s "${REC3}.pid" ] && [ "$(cat "${REC3}.exit" 2>/dev/null)" = "0" ] && [ ! -e "${REC3}.out" ]; then
+   && [ -s "${REC3}.pid" ] && [ "$(read_file "${REC3}.exit")" = "0" ] && [ ! -e "${REC3}.out" ]; then
   pass "3 -l -X -R <rec> treats -X as -l's value, foreground writer records exit 0 (CONTROL)"
 else
-  fail "3 -l -X -R <rec>" "rc=$rc3 (want 0)" "stdout=$out3" "exit=$(cat "${REC3}.exit" 2>/dev/null)"
+  fail "3 -l -X -R <rec>" "rc=$rc3 (want 0)" "stdout=$out3" "exit=$(read_file "${REC3}.exit")"
 fi
 
 # --- 4. -X -R <rec>, unwritable snapshot dir: exit 1, spawns nothing --------------------------
@@ -210,7 +213,7 @@ REC4="$WORK/case4.record.json"
 BADTEMP="$WORK/case4.not_a_dir"
 : > "$BADTEMP"   # a FILE, so mkdir -p "$BADTEMP/sidecar-snapshots" fails
 out4="$(TEMP="$BADTEMP" SC_LIB_UNDER_TEST="$LIB" bash "$LAUNCHER" -X -R "$REC4" 2>"$WORK/.stderr_tmp")"; rc4=$?
-err4="$(cat "$WORK/.stderr_tmp")"
+err4="$(<"$WORK/.stderr_tmp")"
 if [ "$rc4" = "1" ] && [[ "$err4" == *"cannot snapshot; detach refused"* ]] && [ ! -e "${REC4}.out" ]; then
   pass "4 unwritable snapshot dir exits 1 'cannot snapshot; detach refused', spawns nothing"
 else
@@ -226,8 +229,8 @@ if [ "$rc5" = "0" ] \
    && [[ "$out5" == *"DETACHED pid="* ]] && [[ "$out5" == *"OUT=${REC5}.out"* ]] \
    && [[ "$out5" == *"ERR=${REC5}.err"* ]] && [[ "$out5" == *"EXIT=${REC5}.exit"* ]] \
    && [[ "$out5" == *"WAIT="* ]]; then
-  if poll_until 30 "${REC5}.exit"; then
-    child_out5="$(cat "${REC5}.out" 2>/dev/null)"
+  if poll_until "${REC5}.exit"; then
+    child_out5="$(read_file "${REC5}.out")"
     if [[ "$child_out5" == *"PARSED_AUTHORIZED=1"* ]] && [[ "$child_out5" == *"PARSED_LABEL=case5label"* ]] \
        && [[ "$child_out5" == *"PARSED_RECORD=$REC5"* ]] && [[ "$child_out5" == *"PARSED_PROGRESS=$PROG5"* ]]; then
       pass "5 detach prints the 4 paths, child's echoed fields match every flag"
@@ -250,18 +253,20 @@ OUT67F="$WORK/case67.parent.out"; ERR67F="$WORK/case67.parent.err"
 PARENT67_PID=$!
 record_owned_pid "$PARENT67_PID"
 wait "$PARENT67_PID" 2>/dev/null
-out67="$(cat "$OUT67F")"
+out67="$(read_file "$OUT67F")"
 if [[ "$out67" != *"DETACHED pid="* ]]; then
-  fail "6/7 setup: detach launch itself failed" "out=$out67 err=$(cat "$ERR67F")"
+  fail "6/7 setup: detach launch itself failed" "out=$out67 err=$(read_file "$ERR67F")"
 else
-  CHILD_PID="$(printf '%s\n' "$out67" | sed -n 's/^DETACHED pid=//p')"
+  CHILD_PID=""
+  while IFS= read -r _line; do [[ "$_line" == "DETACHED pid="* ]] && { CHILD_PID="${_line#DETACHED pid=}"; break; }; done <<< "$out67"
   SNAPDIR="${TEMP:-${TMPDIR:-/tmp}}/sidecar-snapshots"
   CLAIM_FILE="$SNAPDIR/$(basename "$LAUNCHER").claim-${PARENT67_PID}.sh"
   LIVE_SNAP="$SNAPDIR/$(basename "$LAUNCHER").${CHILD_PID}.sh"
   # Wait for the job's own rename mark, not a fixed second: case 7 checks it WHILE still sleeping.
-  renamed=0; for _ in $(seq 1 150); do
+  renamed=0; _rn_dl=$((SECONDS + HANG_SEC))
+  while [ "$SECONDS" -lt "$_rn_dl" ]; do
     [ -e "$LIVE_SNAP" ] && [ ! -e "$CLAIM_FILE" ] && { renamed=1; break; }
-    sleep 0.2
+    tick 0.2
   done
   if [ -e "$LIVE_SNAP" ] && kill -0 "$CHILD_PID" 2>/dev/null && [ ! -e "$CLAIM_FILE" ]; then
     pass "7 live snapshot names the running job's pid (kill -0 OK), and its claim copy is gone"
@@ -272,15 +277,15 @@ else
       "kill0=$(kill -0 "$CHILD_PID" 2>/dev/null && echo alive || echo dead)" \
       "claim_left=$([ -e "$CLAIM_FILE" ] && echo yes || echo no)"
   fi
-  if poll_until 30 "${REC67}.exit"; then
-    ex="$(cat "${REC67}.exit")"; outj="$(cat "${REC67}.out" 2>/dev/null)"
+  if poll_until "${REC67}.exit"; then
+    ex="$(read_file "${REC67}.exit")"; outj="$(read_file "${REC67}.out")"
     if [ "$ex" = "3" ] && [[ "$outj" == *'{"case":"six-seven"}'* ]]; then
       pass "6 detached child: exit file holds 3, out file holds the JSON line"
     else
       fail "6 detached child result" "exit=$ex out=$outj"
     fi
   else
-    fail "6 detached child never finished (no ${REC67}.exit within 30s)"
+    fail "6 detached child never finished (no ${REC67}.exit within ${HANG_SEC}s)"
   fi
 fi
 
@@ -295,10 +300,9 @@ record_owned_pid "$PARENT_PID"
 # Wait for the parent to have printed DETACHED (it exits ~immediately after), then kill it -
 # whether it is still alive at that instant or has already exited on its own is the point: the
 # detached job (already forked, still 2s from finishing) must survive either way.
-waited=0
-while ! grep -q "^DETACHED pid=" "$PARENT_OUT8" 2>/dev/null; do
-  sleep 0.1; waited=$((waited+1))
-  [ "$waited" -ge 30 ] && break
+_c8_dl=$((SECONDS + HANG_SEC))
+while [[ "$(read_file "$PARENT_OUT8")" != *"DETACHED pid="* ]] && [ "$SECONDS" -lt "$_c8_dl" ]; do
+  tick 0.1
 done
 if [[ "$(uname -s 2>/dev/null)" == MINGW* || "$(uname -s 2>/dev/null)" == MSYS* ]]; then
   WIN_PARENT_PID="$(win_pid_of "$PARENT_PID")"
@@ -309,10 +313,10 @@ else
   kill -KILL "$PARENT_PID" 2>/dev/null
 fi
 wait "$PARENT_PID" 2>/dev/null
-if poll_until 6 "${REC8}.exit"; then
+if poll_until "${REC8}.exit"; then
   pass "8 the detached job's exit file appears even though the parent was killed right after launch"
 else
-  fail "8 parent-killed survival" "no ${REC8}.exit within 6s of killing pid $PARENT_PID"
+  fail "8 parent-killed survival" "no ${REC8}.exit within ${HANG_SEC}s of killing pid $PARENT_PID"
 fi
 
 # --- 9. reused record (.exit pre-exists): exit 1, every existing file byte-identical ----------
@@ -320,7 +324,7 @@ REC9="$WORK/case9.record.json"
 printf 'PRE-EXISTING\n' > "${REC9}.exit"
 SUM_BEFORE="$(sha1sum "${REC9}.exit" 2>/dev/null || cksum "${REC9}.exit")"
 out9="$(SC_LIB_UNDER_TEST="$LIB" bash "$LAUNCHER" -A -X -R "$REC9" -l case9 2>"$WORK/.stderr_tmp")"; rc9=$?
-err9="$(cat "$WORK/.stderr_tmp")"
+err9="$(<"$WORK/.stderr_tmp")"
 SUM_AFTER="$(sha1sum "${REC9}.exit" 2>/dev/null || cksum "${REC9}.exit")"
 if [ "$rc9" = "1" ] && [[ "$err9" == *"record path already used"* ]] && [ "$SUM_BEFORE" = "$SUM_AFTER" ] \
    && [ ! -e "${REC9}.out" ] && [ ! -e "${REC9}.pid" ]; then
@@ -332,7 +336,7 @@ fi
 # --- 9b. record directory missing: the refusal names the missing directory, not "already used" ----
 REC9B="$WORK/no-such-dir/case9b.record.json"
 SC_LIB_UNDER_TEST="$LIB" bash "$LAUNCHER" -A -X -R "$REC9B" -l case9b >/dev/null 2>"$WORK/.stderr_tmp"; rc9b=$?
-err9b="$(cat "$WORK/.stderr_tmp")"
+err9b="$(<"$WORK/.stderr_tmp")"
 if [ "$rc9b" != "0" ] && [[ "$err9b" == *"record directory does not exist"* ]] && [[ "$err9b" != *"already used"* ]]; then
   pass "9b a missing record directory is named as missing"
 else
@@ -347,8 +351,8 @@ P10A=$!
 P10B=$!
 record_owned_pid "$P10A"; record_owned_pid "$P10B"
 wait "$P10A" 2>/dev/null; wait "$P10B" 2>/dev/null
-RC10A="$(cat "$WORK/case10a.rc" 2>/dev/null)"; RC10B="$(cat "$WORK/case10b.rc" 2>/dev/null)"
-OUT10A="$(cat "$WORK/case10a.out" 2>/dev/null)"; OUT10B="$(cat "$WORK/case10b.out" 2>/dev/null)"
+RC10A="$(read_file "$WORK/case10a.rc")"; RC10B="$(read_file "$WORK/case10b.rc")"
+OUT10A="$(read_file "$WORK/case10a.out")"; OUT10B="$(read_file "$WORK/case10b.out")"
 DETACHED_COUNT=0
 [[ "$OUT10A" == *"DETACHED pid="* ]] && DETACHED_COUNT=$((DETACHED_COUNT+1))
 [[ "$OUT10B" == *"DETACHED pid="* ]] && DETACHED_COUNT=$((DETACHED_COUNT+1))
@@ -367,25 +371,25 @@ CNT11="$WORK/case11.cnt"
 : > "$CNT11"
 out11="$(SC_LIB_UNDER_TEST="$LIB" FAKE_MODE=resume FAKE_CNT="$CNT11" FAKE_FIXTURE="$FAKE_FIXTURE" \
   bash "$LAUNCHER" -A -X -R "$REC11" -l case11 2>"$WORK/.stderr_tmp")"; rc11=$?
-if [[ "$out11" == *"DETACHED pid="* ]] && poll_until 8 "${REC11}.exit"; then
-  ex11="$(cat "${REC11}.exit")"; child_err11="$(cat "${REC11}.err" 2>/dev/null)"; child_out11="$(cat "${REC11}.out" 2>/dev/null)"
+if [[ "$out11" == *"DETACHED pid="* ]] && poll_until "${REC11}.exit"; then
+  ex11="$(read_file "${REC11}.exit")"; child_err11="$(read_file "${REC11}.err")"; child_out11="$(read_file "${REC11}.out")"
   if [ "$ex11" = "0" ] && [[ "$child_err11" == *"resuming session sid-compacted"* ]] && [[ "$child_out11" == *"sid-resumed"* ]]; then
     pass "11 detached run resumes once through sc_resume_loop and exits 0"
   else
     fail "11 resume through detach" "exit=$ex11" "child stderr=$child_err11" "child stdout=$child_out11"
   fi
 else
-  fail "11 resume through detach setup" "rc=$rc11 out=$out11" "child stderr=$(cat "${REC11}.err" 2>/dev/null)" "child out=$(cat "${REC11}.out" 2>/dev/null)" "pid=$(cat "${REC11}.pid" 2>/dev/null)"
+  fail "11 resume through detach setup" "rc=$rc11 out=$out11" "child stderr=$(read_file "${REC11}.err")" "child out=$(read_file "${REC11}.out")" "pid=$(read_file "${REC11}.pid")"
 fi
 
 # --- 12. no -X: foreground exit code stays 7 and its durable writer records it (CONTROL) ----
 REC12="$WORK/case12.record.json"
 out12="$(SC_LIB_UNDER_TEST="$LIB" FAKE_EXIT=7 bash "$LAUNCHER" -R "$REC12" -l case12 2>"$WORK/.stderr_tmp")"; rc12=$?
 if [ "$rc12" = "7" ] && [[ "$out12" == *"PARSED_RECORD=$REC12"* ]] \
-   && [ -s "${REC12}.pid" ] && [ "$(cat "${REC12}.exit" 2>/dev/null)" = "7" ]; then
+   && [ -s "${REC12}.pid" ] && [ "$(read_file "${REC12}.exit")" = "7" ]; then
   pass "12 no -X returns exit 7 and the foreground writer records exit 7 (CONTROL)"
 else
-  fail "12 no -X foreground" "rc=$rc12 (want 7)" "out=$out12" "exit=$(cat "${REC12}.exit" 2>/dev/null)"
+  fail "12 no -X foreground" "rc=$rc12 (want 7)" "out=$out12" "exit=$(read_file "${REC12}.exit")"
 fi
 
 # --- 13. every lib launcher calls sc_reexec_snapshot "$@" right after sourcing the lib --------
@@ -429,7 +433,8 @@ echo
 REC14="$WORK/case14.record.json"
 FAKE_SLEEP=12 run_launcher out14 err14 rc14 -X -R "$REC14"
 c14_done_at_return=$( [ -e "${REC14}.exit" ] && echo yes || echo no )
-c14_pid="$(printf '%s\n' "$out14" | sed -n 's/^DETACHED pid=//p')"
+c14_pid=""
+while IFS= read -r _line; do [[ "$_line" == "DETACHED pid="* ]] && { c14_pid="${_line#DETACHED pid=}"; break; }; done <<< "$out14"
 [ -n "$c14_pid" ] && record_owned_pid "$c14_pid"
 c14_alive=$( [ -n "$c14_pid" ] && kill -0 "$c14_pid" 2>/dev/null && echo yes || echo no )
 if [ "$rc14" = "0" ] && [ -n "$c14_pid" ] && [ "$c14_done_at_return" = no ] && [ "$c14_alive" = yes ]; then
@@ -440,7 +445,7 @@ fi
 
 # --- 15. the atomic detached claim has a Windows identity on its first line ------------------
 if [ -r "/proc/$$/winpid" ]; then
-  first_claim="$(sed -n '1p' "${REC5}.pid")"
+  first_claim="$(<"${REC5}.pid")"; first_claim="${first_claim%%$'\n'*}"
   if [[ "$first_claim" == *"winpid="* ]]; then
     pass "15 detached first claim carries winpid"
   else
@@ -455,7 +460,7 @@ REC16="$WORK/case16.record.json"
 printf '%s
 ' '{"claims":[],"verification":{}}' > "${REC16}.claims.json"
 run_launcher out16 err16 rc16 -X -R "$REC16"
-poll_until 30 "${REC16}.exit"
+poll_until "${REC16}.exit"
 if [ "$rc16" = "0" ] && [ -f "${REC16}.post_check.json" ]; then
   pass "16 a foreign claims.json does not suppress the detached host check"
 else
@@ -465,9 +470,9 @@ fi
 # --- 17. a detached no-claims run is checked exactly once --------------------------------------
 REC17="$WORK/case17.record.json"
 FAKE_CHECK=1 run_launcher out17 err17 rc17 -X -R "$REC17"
-poll_until 30 "${REC17}.exit"
-c17_n="$(grep -c 'sidecar check:' "${REC17}.err" 2>/dev/null)"
-c17_n="${c17_n:-0}"
+poll_until "${REC17}.exit"
+c17_n=0
+if [ -f "${REC17}.err" ]; then while IFS= read -r _line; do [[ "$_line" == *'sidecar check:'* ]] && c17_n=$((c17_n+1)); done < "${REC17}.err"; fi
 if [ "$rc17" = "0" ] && [ "$c17_n" = "1" ]; then
   pass "17 a detached run is checked exactly once"
 else
@@ -479,7 +484,7 @@ fi
 # proof's own so the global sidecar-snapshots pile cannot answer the count.
 CK18="$WORK/case18temp"; mkdir -p "$CK18"
 out18="$(SC_LIB_UNDER_TEST="$LIB" TEMP="$CK18" bash "$LAUNCHER" --check 2>&1)"; rc18=$?
-n18="$(find "$CK18/sidecar-snapshots" -maxdepth 1 -type f -name '*.sh' 2>/dev/null | wc -l | tr -d ' ')"
+n18=0; for _f in "$CK18/sidecar-snapshots"/*.sh; do [ -f "$_f" ] && n18=$((n18+1)); done
 if [ "$rc18" = "0" ] && [[ "$out18" == *CHECK_OK* ]] && [ "$n18" = "0" ]; then
   pass "18 --check made no snapshot copy"
 else
@@ -489,7 +494,7 @@ fi
 # --- 19. a dispatch still takes one ------------------------------------------------------------
 CK19="$WORK/case19temp"; mkdir -p "$CK19"
 out19="$(SC_LIB_UNDER_TEST="$LIB" TEMP="$CK19" FAKE_EXIT=0 bash "$LAUNCHER" -l case19 2>&1)"; rc19=$?
-n19="$(find "$CK19/sidecar-snapshots" -maxdepth 1 -type f -name '*.sh' 2>/dev/null | wc -l | tr -d ' ')"
+n19=0; for _f in "$CK19/sidecar-snapshots"/*.sh; do [ -f "$_f" ] && n19=$((n19+1)); done
 if [ "$rc19" = "0" ] && [ "$n19" -ge 1 ]; then
   pass "19 a dispatch still takes a snapshot copy"
 else

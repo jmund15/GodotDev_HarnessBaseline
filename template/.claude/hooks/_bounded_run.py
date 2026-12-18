@@ -85,9 +85,8 @@ class ProcessTree:
             if job and self.job is None:
                 k32.CloseHandle(wintypes.HANDLE(job))
 
-    def cpu_seconds(self):
-        """The CPU seconds (user plus kernel) every process of the tree has used, exited ones included, or None where
-        the tree has no job (POSIX, or an assignment that failed). Read before `end()`, which closes the job."""
+    def _accounting(self):
+        """The job's class-1 accounting box while the job is open, else None."""
         if not self.job:
             return None
         import ctypes
@@ -101,7 +100,19 @@ class ProcessTree:
         box = _Accounting()
         if not k32.QueryInformationJobObject(job, 1, ctypes.byref(box), ctypes.sizeof(box), None):
             return None
-        return (box.user + box.kernel) / 1e7
+        return box
+
+    def cpu_seconds(self):
+        """The CPU seconds (user plus kernel) every process of the tree has used, exited ones included, or None where
+        the tree has no job (POSIX, or an assignment that failed). Read before `end()`, which closes the job."""
+        box = self._accounting()
+        return None if box is None else (box.user + box.kernel) / 1e7
+
+    def processes(self):
+        """The job's cumulative process total, exited ones included, or None where the tree has no job (POSIX, or
+        an assignment that failed) or the accounting cannot be read. Read before `end()`, which closes the job."""
+        box = self._accounting()
+        return None if box is None else int(box.total)
 
     def end(self):
         gone = {self.proc.pid}

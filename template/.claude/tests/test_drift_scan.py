@@ -15,7 +15,6 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.abspath(os.path.join(HERE, "..", "tools", "drift_scan.py"))
 ADAPT = ".claude/skills/project_subsystems/adaptation.json"
-FIXTURES = os.path.join(HERE, "fixtures", "drift_scan")
 CFG = {"sources": ["src/**"], "consumers": ["e2e/**"], "min_length": 4, "ignore": ["^data-"]}
 
 

@@ -37,6 +37,7 @@ _REPO = os.path.dirname(os.path.dirname(_TESTS_DIR))
 sys.path.insert(0, _TESTS_DIR)
 from _must_allow_cases import must_allow_cases  # noqa: E402
 from _module_closure import copy_closure  # noqa: E402
+import _commit_guard_cases as _cg  # noqa: E402
 HOOKS = os.path.join(_REPO, ".claude", "hooks")
 
 # The guard under test is copied with its import closure: a guard whose sibling is missing cannot import, and every
@@ -113,17 +114,16 @@ def _decoy(rel, tag, head):
 
 
 def _merge_repo(spec, authored):
-    """A repo stopped mid-merge. `authored=False`: the offending content is what MERGE_HEAD holds,
-    so the index equals the parent. `authored=True`: both parents hold a decoy and the conflict is
-    resolved to the offending content, which therefore differs from both."""
-    repo = _init_repo()
-    _write(repo, dict(spec["head"], **{"README.md": "seed\n"}))
+    """A repo stopped mid-merge, built from a copy of the shared template: the union base commit supplies
+    `spec["head"]`. `authored=False`: the offending content is what MERGE_HEAD holds, so the index equals the
+    parent. `authored=True`: both parents hold a decoy and the conflict is resolved to the offending content,
+    which therefore differs from both. The hook closure is installed into the copy's `.claude/hooks/`."""
+    repo = _cg.fresh_copy()
     if spec.get("setup"):
         spec["setup"](repo)
-    _git(repo, ["add", "-A"])
-    _git(repo, ["commit", "-q", "-m", "base"])
+        _git(repo, ["add", "-A"])
+        _git(repo, ["commit", "-q", "--amend", "--no-edit"])
     base = _git(repo, ["rev-parse", "HEAD"]).stdout.strip()
-
     _git(repo, ["checkout", "-q", "-b", "work", base])
     if authored:
         _write(repo, {rel: _decoy(rel, "work", spec["head"]) for rel in spec["offend"]})
@@ -152,15 +152,10 @@ def _git_path(repo, name):
 
 
 def _run(repo, hook, command):
+    """Run the installed guard's `--hook` main in process on the payload for `command`."""
     payload = {"tool_name": "Bash", "session_id": "mguard_proof", "cwd": repo,
                "tool_input": {"command": command}}
-    r = subprocess.run([sys.executable, os.path.join(repo, ".claude", "hooks", hook), "--hook"],
-                       input=json.dumps(payload), capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=180, cwd=repo)
-    if r.returncode not in (0, 2) or "Traceback (most recent call last)" in (r.stderr or ""):
-        return "crash", (r.stdout + r.stderr)[-400:]
-    denied = r.returncode == 2 or '"deny"' in (r.stdout or "")
-    return ("deny" if denied else "allow"), (r.stdout + r.stderr)[-400:]
+    return _cg._run(hook, payload, repo)
 
 
 def _case(failures, label, got, expected):
@@ -206,16 +201,16 @@ def merge_run_for(hook):
 
     for spec in specs:
         for authored in (False, True):
-            repo = _merge_repo(dict(spec, _hook=hook), authored)
-            _setup_checks(failures, repo, spec, authored)
+            state = _merge_repo(dict(spec, _hook=hook), authored)
+            _setup_checks(failures, state, spec, authored)
             expected = "deny" if authored else "allow"
             tail = "authored in the merge" if authored else "equals MERGE_HEAD"
             offending = ", ".join(spec["offend"])
-            _case(failures, "%s a merge whose offending content %s (%s), closed by `git commit` -> %s"
-                  % (hook, tail, offending, expected), _run(repo, hook, "git commit -q -F m"), expected)
-            _case(failures, "%s a merge whose offending content %s (%s), closed by `git merge --continue` -> %s"
-                  % (hook, tail, offending, expected), _run(repo, hook, "git merge --continue"), expected)
-            total += 4
+            for command, closer in (("git commit -q -F m", "`git commit`"), ("git merge --continue", "`git merge --continue`")):
+                repo = _cg.fresh_copy(state)
+                _case(failures, "%s a merge whose offending content %s (%s), closed by %s -> %s"
+                      % (hook, tail, offending, closer, expected), _run(repo, hook, command), expected)
+                total += 1
 
     allow_cases, cleanup = must_allow_cases(hook, planted=specs[0])
     try:

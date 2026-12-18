@@ -15,7 +15,8 @@ Sources, all read-only:
 - git history on `--ref` (default `main`): fix commits, files added, proof and hook listings;
 - the main check's state file (`--main-check`, default `origin/main-check-state:main_check.json`);
 - rulings (`--rulings`, default `.claude/census_reviews.jsonl`): an item changed when a commit, a red, a flaky row or
-  a deny for it comes after its last ruling date (the record's `date`, latest row for the item).
+  a deny for it comes after its last ruling date (the record's `date`, latest row for the item; on an equal date the
+  last row in file order is the item's ruling, and its `status` is the item's latest status).
 
 Definitions:
 - proof clearing kinds, for each recorded fail and the next recorded pass of the same proof: `same-head` (the two
@@ -44,8 +45,17 @@ Definitions:
   `[command hook`) and contains `DENIED` or `BLOCKED`. Attributed to the hook named by `hooks/<name>.py` in the text.
 - size by area: code lines are the `CODE_EXT` files under `.claude/` at `--ref` outside `.claude/tests/`; test lines are
   those under `.claude/tests/`. A file takes the `areas` row (`adaptation.json`, read through `adaptation.get`) whose
-  prefix is longest among those that start its path; a file no row matches is `unassigned`. `size.areas[name].change`
-  is the delta against the newest row of `census_readings.jsonl` (`--readings`), or null with no such row.
+  prefix is longest among those that start its path; a file no row matches is `unassigned`. A test file's area is the
+  area of the code file its name binds to by `named_for`; when it binds more than one code file, the one with the
+  longest stem decides; a test file that binds no code file takes the longest `areas` prefix that starts its own path.
+  `size.areas[name].change` is the delta against the newest row of `census_readings.jsonl` (`--readings`), or null with
+  no such row.
+- calls: Bash/PowerShell commands in transcripts in the window that name the entry point. It counts transcript-invoked
+  commands only: a call from a script, workflow or other launched process is not counted, so a ruling reads the item's
+  callers in current source before it weighs use.
+- zeroUseKept: tool and script rows with `calls == 0` whose latest ruling status is `standing` and whose latest ruling
+  date is before the census window's start (`--days`). Hooks and proofs are outside its scope: a working guard's
+  `denies` reads zero and a proof's runs are not calls. Each row is a fact for the ruler, not a re-open trigger.
 - redesign population (`mostFixed`): tracked mechanism files (`mechanism_path`: code, doctrine, workflows, git
   hooks) with a counted fix since `FIX_SINCE`, or since the file's last redesign (`--days` does not move it); data
   files (settings, locks, registries), project files, records, tests and scratch are excluded. `runtime_harness_path`
@@ -82,13 +92,16 @@ import subprocess
 import sys
 import time
 
+_SCRIPTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, _SCRIPTS_DIR)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
 import adaptation  # noqa: E402
 import _file_lock  # noqa: E402
 from _checkout_root import harness_root  # noqa: E402
 from _git_run import run as git_run  # noqa: E402
 from _hook_state import stat_present  # noqa: E402
+from _proof_runner.catalog import named_for  # noqa: E402
 
 STALE_DAYS = 32
 CODE_EXT = (".py", ".ps1", ".sh", ".js", ".mjs")
@@ -560,6 +573,17 @@ def most_fixed(repo, ref, prior, today):
              "sinceListing": hist[p].get("sinceListing") or {"fixes": 0, "cited": 0}} for p in top]
 
 
+def test_area(path, rows, code_stems):
+    """The area of a test file: its bound code file's area (the longest stem when several bind), or the longest
+    `rows` prefix starting the test's own path when it binds no code file; None when neither matches."""
+    name = os.path.basename(path)
+    bound = [(len(stem), code) for stem, paths in code_stems.items() if named_for(name, stem) for code in paths]
+    if bound:
+        longest = max(size for size, _code in bound)
+        return assign_area(sorted(code for size, code in bound if size == longest)[0], rows)
+    return assign_area(path, rows)
+
+
 def size_block(lines_at_ref, files, rows, prior):
     """Code and test lines per area and the `unassigned` row, over the `ref` tree's `CODE_EXT` files under `.claude/`
     (`files`, each counted from `lines_at_ref`, `ref_line_counts`)
@@ -568,6 +592,10 @@ def size_block(lines_at_ref, files, rows, prior):
     buckets = collections.OrderedDict((name, {"code": 0, "tests": 0}) for name, _ in rows)
     unassigned = {"code": 0, "tests": 0, "files": []}
     totals = {"code": 0, "tests": 0, "codeFiles": 0, "testsFiles": 0}
+    code_stems = collections.defaultdict(list)
+    for code in list_items(files, ".claude", CODE_FILE_RE):
+        if not code.startswith((".claude/tests/", ".claude/scratch/")):
+            code_stems[os.path.splitext(os.path.basename(code))[0]].append(code)
     for path in list_items(files, ".claude", CODE_FILE_RE):
         if path.startswith(".claude/scratch/"):
             continue
@@ -575,7 +603,7 @@ def size_block(lines_at_ref, files, rows, prior):
         lines = lines_at_ref.get(path, 0)
         totals[kind] += lines
         totals[kind + "Files"] += 1
-        area = assign_area(path, rows)
+        area = test_area(path, rows, code_stems) if kind == "tests" else assign_area(path, rows)
         if area is None:
             unassigned[kind] += lines
             unassigned["files"].append(path)
@@ -753,7 +781,7 @@ def build(args):
         name = os.path.basename(path)
         stem = re.sub(r"\.\w+$", "", name)
         refs = tool_refs[path]
-        own_proofs = [p for p in proof_names if p.startswith("test_" + stem) or p.startswith(stem + "_test")]
+        own_proofs = [p for p in proof_names if named_for(p, stem)]
         fx = fixes_for(path)
         tool_rows.append({"name": name, "path": path, "kind": "script" if "/scripts/" in path else "tool",
                           "calls": calls[name], "sessions": len(call_sessions[name]), "docRefs": len(refs),
@@ -764,8 +792,10 @@ def build(args):
     # Main check rows.
     main_check = read_main_check(repo, args, now)
 
-    # Rulings: changed since.
+    # Rulings: changed since, and standing zero-use items ruled before the window.
     changed = changed_since_rulings(repo, args, now, flaky_rows, deny_by_hook, events)
+    rulings, statuses = load_rulings(args.rulings or os.path.join(repo, ".claude", "census_reviews.jsonl"))
+    zero_use = zero_use_kept(tool_rows, rulings, statuses, cut_epoch)
 
     # Totals (G1-G5 groupings, measured on this reading's window).
     totals = totals_block(repo, args, now, fixes, proof_rows, hook_rows, tool_rows, ledger,
@@ -789,7 +819,7 @@ def build(args):
         "windowDays": args.days, "ref": args.ref, "checkoutsRead": checkouts_read,
         "transcriptFiles": len(tpaths), "totals": totals, "proofs": proof_rows, "hooks": hook_rows, "tools": tool_rows,
         "size": size, "reading": reading,
-        "mainCheck": main_check, "changedSinceRuling": changed,
+        "mainCheck": main_check, "changedSinceRuling": changed, "zeroUseKept": zero_use,
         "fixSampling": {"rule": "module docstring §fix-commit sampling rule", "count": len(sample), "commits": sample},
         "sources": {"runRecords": run_records, "flakyRows": len(flaky_rows), "gateLedgerRecords": len(ledger)},
     }
@@ -955,10 +985,11 @@ def read_main_check(repo, args, now):
 
 
 def load_rulings(path):
-    """Each item's latest ruling date from the census record: item -> date."""
-    latest = {}
+    """Each item's latest ruling from the census record: `(item -> date, item -> status)`. The row with the greatest
+    date wins; on an equal date the last row in file order does (rows are appended in ruling order)."""
+    latest, statuses = {}, {}
     if not path or not os.path.isfile(path):
-        return latest
+        return latest, statuses
     with open(path, encoding="utf-8") as fh:
         for line in fh:
             try:
@@ -968,9 +999,25 @@ def load_rulings(path):
             item, when = r.get("item"), r.get("date")
             if not item or not when:
                 continue
-            if item not in latest or str(when) > latest[item]:
+            if item not in latest or str(when) >= latest[item]:
                 latest[item] = str(when)
-    return latest
+                statuses[item] = r.get("status")
+    return latest, statuses
+
+
+def zero_use_kept(tool_rows, rulings, statuses, cut_epoch):
+    """Tool and script rows with no transcript calls whose latest ruling is `standing` and dated before the census
+    window's start (`cut_epoch`)."""
+    out = []
+    for row in tool_rows:
+        if row.get("calls") != 0 or statuses.get(row["path"]) != "standing" or row["path"] not in rulings:
+            continue
+        when = _parse_ts(rulings[row["path"]])
+        if when is None or when.timestamp() >= cut_epoch:
+            continue
+        out.append({"item": row["path"], "date": rulings[row["path"]], "calls": row["calls"],
+                    "sessions": row["sessions"]})
+    return out
 
 
 def commits_since(repo, rulings):
@@ -1008,7 +1055,7 @@ def commits_since(repo, rulings):
 
 def changed_since_rulings(repo, args, now, flaky_rows, deny_by_hook, events):
     out = []
-    rulings = load_rulings(args.rulings or os.path.join(repo, ".claude", "census_reviews.jsonl"))
+    rulings, _statuses = load_rulings(args.rulings or os.path.join(repo, ".claude", "census_reviews.jsonl"))
     history = commits_since(repo, rulings)
     for item, since in sorted(rulings.items()):
         when = _parse_ts(since) or now

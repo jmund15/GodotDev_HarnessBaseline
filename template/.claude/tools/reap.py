@@ -955,23 +955,31 @@ def owner_of(table, pid):
     the census), so they all resolve one owner. CLAUDE_CODE_SESSION_ID is the fallback: it names the
     session whose shell or seat the process is.
 
-    An MSYS snapshot re-exec has a bare PEB (MSYS keeps the inherited tag in its own block), so
-    when neither tag is in the process's own block the first tagged ancestor on every chain
-    (`stops_above`) names its session: a launcher's tree belongs to the shell that started it.
-    Chains whose first tags disagree name no owner. One PEB read per process, once per invocation."""
+    A shell another MSYS shell exec'd (a launcher's snapshot re-exec, a proof's subshell) has a bare
+    PEB (MSYS keeps the inherited tag in its own block), so when neither tag is in the PEB the first
+    tagged ancestor on every chain (`stops_above`) names its session: a launcher's tree belongs to the
+    shell that started it. When no single ancestor answers (its parents are gone, or their first tags
+    disagree), the process's own MSYS block does, the block `environ_of` reads, so the owner check and the
+    ownership check never read two different facts. One PEB read per process, once per invocation; the
+    MSYS block, a bash spawn, only in that last case."""
     found = _own_tag(pid)
     if found:
         return found
     stops = stops_above(table, pid, _own_tag)
-    if len({_own_tag(k)[0] for k in stops}) != 1:
-        return None, None
-    value, name = _own_tag(stops[0])
-    return value, "an ancestor's " + name
+    if len({_own_tag(k)[0] for k in stops}) == 1:
+        value, name = _own_tag(stops[0])
+        return value, "an ancestor's " + name
+    found = _tag_in(msys_environ(pid))
+    return (found[0], "its MSYS block's " + found[1]) if found else (None, None)
 
 
 def _own_tag(pid):
     """(session, tag name) from the process's own block, SIDECAR_PARENT_SESSION_ID first, else None."""
-    block = launch_block(pid)
+    return _tag_in(launch_block(pid))
+
+
+def _tag_in(block):
+    """(session, tag name) from `block`, SIDECAR_PARENT_SESSION_ID first, else None."""
     for env_name in (PARENT_ENV, SID_ENV):
         value = _env_value(block, env_name)
         if value:

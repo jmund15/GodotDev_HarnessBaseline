@@ -1,7 +1,8 @@
 """Re-runnable proof for `.claude/tools/mechanism_census.py` (its own docstring owns the census contract).
 
-Each case builds its own git repo, checkouts' run logs, transcripts and state files, runs the tool's CLI, and reads
-the JSON it writes. No case reads the machine's real logs.
+Each case copies the skeleton repository `_git_fixture` built once, plants its commits in process (dated histories
+take one fast-import), runs the tool's `main` in process, and reads the JSON it writes; one case spawns the CLI. No
+case reads the machine's real logs.
 
     python3 .claude/tests/test_mechanism_census.py
 """
@@ -11,6 +12,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,8 +48,32 @@ def _repo():
     return d
 
 
+def _write_tree(repo, files):
+    for rel, text in files.items():
+        path = os.path.join(repo, rel)
+        if text is None:
+            if os.path.exists(path):
+                os.remove(path)
+            continue
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+
+
+def _steps(repo, *steps):
+    """Commit each `(files, subject[, when])` step: undated steps commit in process through `_git_fixture.commit_all`
+    (no spawn); dated steps take the fast-import path `history` owns."""
+    if any(len(step) > 2 and step[2] is not None for step in steps):
+        return _git_fixture.history(repo, *steps)
+    ids = []
+    for step in steps:
+        _write_tree(repo, step[0])
+        ids.append(_git_fixture.commit_all(repo, step[1]))
+    return ids
+
+
 def _commit(repo, files, subject, when=None):
-    return _git_fixture.history(repo, (files, subject, when))[0]
+    return _steps(repo, (files, subject, when))[0]
 
 
 def _checkout_logs(root, runs, flaky=()):
@@ -137,7 +163,7 @@ def case_a_proof_copy_inside_a_fixture_tree_is_no_proof_row():
 
 def case_clearing_kinds_land_in_their_buckets():
     repo = _repo()
-    base, c_test, c_code, c_both = _git_fixture.history(
+    base, c_test, c_code, c_both = _steps(
         repo,
         ({".claude/tests/test_a.py": "a1", ".claude/tests/test_b.py": "b1", ".claude/tests/test_c.py": "c1",
           ".claude/tests/test_d.py": "d1", ".claude/tests/test_e.py": "e1", ".claude/hooks/h.py": "h1"}, "base"),
@@ -178,7 +204,7 @@ def case_proof_red_and_flaky_in_two_checkouts_count_both():
 
 def case_every_fix_commit_counts_whatever_its_scope_text():
     repo = _repo()
-    _git_fixture.history(repo, *[({".claude/hooks/h.py": str(n)}, subject) for n, subject in enumerate((
+    _steps(repo, *[({".claude/hooks/h.py": str(n)}, subject) for n, subject in enumerate((
         "base", "fix(hooks): a real fix", "fix(review): a review artifact", "fix(audit): an audit artifact",
         "fix(review-fold): a fold artifact", "fix(fold): a fold artifact"), 1)])
     census, _ = _census(repo, "--checkout", _checkout_logs(repo, []))
@@ -187,8 +213,8 @@ def case_every_fix_commit_counts_whatever_its_scope_text():
 
 def case_cleared_row_lists_files_and_names_no_cause():
     repo = _repo()
-    c1, c2 = _git_fixture.history(repo, ({".claude/tests/test_a.py": "a1", "other.py": "p1"}, "base"),
-                      ({".claude/tests/test_a.py": "a2", "other.py": "p2"}, "a fix and an unrelated peer edit"))
+    c1, c2 = _steps(repo, ({".claude/tests/test_a.py": "a1", "other.py": "p1"}, "base"),
+                    ({".claude/tests/test_a.py": "a2", "other.py": "p2"}, "a fix and an unrelated peer edit"))
     state = os.path.join(repo, "main_check.json")
     row = {"name": "test_a.py", "kind": "proof", "platform": "windows", "commit": c1, "session": None,
            "firstSeen": _iso(NOW), "clearedAt": _iso(NOW), "clearedBy": c2}
@@ -447,7 +473,7 @@ def case_a_helper_or_sibling_edit_is_not_the_proofs_own():
     """The proof file is the exact file: a fix touching a `tests/_*` helper or a sibling proof beside it is another
     file, so the clearing kind is `both`, never `proof-only`."""
     repo = _repo()
-    base, c_helper, c_sibling = _git_fixture.history(
+    base, c_helper, c_sibling = _steps(
         repo,
         ({".claude/tests/test_a.py": "a1", ".claude/tests/_helper.py": "h1", ".claude/tests/test_ab.py": "x1"}, "base"),
         ({".claude/tests/test_a.py": "a2", ".claude/tests/_helper.py": "h2"}, "fix(tests): proof and helper"),
@@ -598,9 +624,9 @@ def case_the_cli_runs_from_its_command_line():
 def _fixed_history(repo, targets):
     """Each path gets as many fix commits as its target: one base commit, then round i touches every path whose target
     is at least i."""
-    _git_fixture.history(repo, ({p: "base\n" for p in targets}, "chore: base"),
-             *[({p: "round %d\n" % i for p, t in targets.items() if t >= i}, "fix(hooks): round %d" % i)
-               for i in range(1, max(targets.values()) + 1)])
+    _steps(repo, ({p: "base\n" for p in targets}, "chore: base"),
+           *[({p: "round %d\n" % i for p, t in targets.items() if t >= i}, "fix(hooks): round %d" % i)
+             for i in range(1, max(targets.values()) + 1)])
 
 
 def _most_fixed(repo):
@@ -667,9 +693,9 @@ def _redesign_repo(body):
     """One file with three fixes, then a commit with commit-message `body` that carries the redesign."""
     x = ".claude/hooks/x.py"
     repo = _repo()
-    _git_fixture.history(repo, ({x: "base\n"}, "chore: base"),
-             *[({x: "fix %d\n" % i}, "fix(hooks): round %d" % i) for i in range(3)],
-             ({x: "redesigned\n", ".claude/plans/x-plan.md": "plan\n"}, "refactor(hooks): x\n\n" + body))
+    _steps(repo, ({x: "base\n"}, "chore: base"),
+           *[({x: "fix %d\n" % i}, "fix(hooks): round %d" % i) for i in range(3)],
+           ({x: "redesigned\n", ".claude/plans/x-plan.md": "plan\n"}, "refactor(hooks): x\n\n" + body))
     return repo, x
 
 
@@ -693,8 +719,8 @@ def case_plan_cited_share_since_listing():
     x = ".claude/hooks/x.py"
     repo = _repo()
     listed_day = (NOW - datetime.timedelta(days=3)).date().isoformat()
-    _git_fixture.history(repo, ({x: "base\n"}, "chore: base"), ({x: "1\n"}, "fix(hooks): one"),
-             ({x: "2\n"}, "fix(hooks): [abc S1] two"), ({x: "3\n"}, "fix(hooks): three"))
+    _steps(repo, ({x: "base\n"}, "chore: base"), ({x: "1\n"}, "fix(hooks): one"),
+           ({x: "2\n"}, "fix(hooks): [abc S1] two"), ({x: "3\n"}, "fix(hooks): three"))
     reading = {"date": listed_day, "head": "0" * 40,
                "mostFixed": [{"path": x, "fixes": 3, "listedSince": listed_day, "sinceListing": {"fixes": 0, "cited": 0}}]}
     hist = _fix_hist(repo, [x], reading)[x]
@@ -747,17 +773,17 @@ def case_a_commit_early_on_the_ruling_day_lists_the_item():
 def case_review_audit_fold_fixes_count():
     x = ".claude/hooks/x.py"
     repo = _repo()
-    _git_fixture.history(repo, ({x: "1\n"}, "base"), ({x: "2\n"}, "fix(hooks): real"),
-             *[({x: "%d\n" % (i + 3)}, subj)
-               for i, subj in enumerate(("fix(review): a", "fix(audit): b", "fix(fold): c", "fix(review-fold): d"))])
+    _steps(repo, ({x: "1\n"}, "base"), ({x: "2\n"}, "fix(hooks): real"),
+           *[({x: "%d\n" % (i + 3)}, subj)
+             for i, subj in enumerate(("fix(review): a", "fix(audit): b", "fix(fold): c", "fix(review-fold): d"))])
     assert _fix_hist(repo, [x])[x]["count"] == 5, _fix_hist(repo, [x])[x]
 
 
 def case_fix_history_reads_only_the_runtime_paths_it_is_asked_about():
     x, t = ".claude/hooks/x.py", ".claude/tests/t.py"
     repo = _repo()
-    _git_fixture.history(repo, ({x: "0\n", t: "0\n"}, "chore: base"), ({x: "1\n", t: "1\n"}, "fix(hooks): one"),
-             ({x: "2\n", t: "2\n"}, "fix(hooks): two"))
+    _steps(repo, ({x: "0\n", t: "0\n"}, "chore: base"), ({x: "1\n", t: "1\n"}, "fix(hooks): one"),
+           ({x: "2\n", t: "2\n"}, "fix(hooks): two"))
     both = _fix_hist(repo, [x, t, ".claude/hooks/*.py"])
     assert both[x]["count"] == 2 and both[t].get("count", 0) == 0 and both[".claude/hooks/*.py"].get("count", 0) == 0, both
     only_proof = _fix_hist(repo, [t])
@@ -797,6 +823,125 @@ def case_no_reading_leaves_listing_unknown():
     assert hist[".claude/hooks/x.py"]["listed"] is None, hist
     hist = _fix_hist(repo, [".claude/hooks/x.py"], reading={"date": "2026-11-21", "mostFixed": []})
     assert hist[".claude/hooks/x.py"]["listed"] is False, hist
+
+
+def _named_for():
+    """The runner's binding rule, imported from its one home (`_proof_runner.catalog`)."""
+    root = os.path.normpath(os.path.join(HERE, ".."))
+    for sub in ("scripts", "tools", "hooks"):
+        path = os.path.join(root, sub)
+        if path not in sys.path:
+            sys.path.insert(0, path)
+    from _proof_runner.catalog import named_for
+    return named_for
+
+
+def case_test_area_derives_from_its_bound_code_file_and_the_longest_stem_wins():
+    """A test's area is its bound code file's area, even where a test-prefix row also matches it; two bound code files
+    take the longest stem; a test binding no code file keeps the area its own path matches."""
+    named_for = _named_for()
+    rows = [["Tools", ".claude/tools/"], ["Core", ".claude/tools/widget_core"],
+            ["Specs", ".claude/tests/test_"], ["Other", ".claude/tests/"]]
+    files = {
+        ".claude/tools/widget.py": "1\n",
+        ".claude/tools/widget_core.py": "1\n2\n",
+        ".claude/tools/plain.py": "1\n2\n3\n",
+        ".claude/tests/test_widget.py": "1\n2\n3\n4\n",
+        ".claude/tests/test_widget_core.py": "1\n2\n3\n4\n5\n",
+        ".claude/tests/test_orphan.py": "1\n2\n",
+    }
+    repo = _repo()
+    _commit(repo, dict(files, **{ADAPTATION: json.dumps({"areas": rows})}), "base")
+
+    def prefix_area(path):
+        best = None
+        for name, prefix in rows:
+            if path.startswith(prefix) and (best is None or len(prefix) > len(best[1])):
+                best = (name, prefix)
+        return best[0] if best else None
+
+    code = [p for p in files if p.startswith(".claude/tools/")]
+    expected = {name: 0 for name, _prefix in rows}
+    for path, body in files.items():
+        if not path.startswith(".claude/tests/"):
+            continue
+        name = os.path.basename(path)
+        bound = sorted((c for c in code if named_for(name, os.path.splitext(os.path.basename(c))[0])),
+                       key=lambda c: -len(os.path.splitext(os.path.basename(c))[0]))
+        area = prefix_area(bound[0]) if bound else prefix_area(path)
+        expected[area] += body.count("\n")
+    got = {name: a["tests"] for name, a in _census_inproc(repo)["size"]["areas"].items()}
+    assert got == expected, "areas %s, expected %s" % (got, expected)
+    assert got == {"Tools": 4, "Core": 5, "Specs": 2, "Other": 0}, got
+
+
+def case_load_rulings_returns_dates_and_statuses_with_the_last_same_date_row_winning():
+    mod = _module()
+    tmp = tempfile.mkdtemp(prefix="census_rulings_")
+    path = os.path.join(tmp, "census_reviews.jsonl")
+    day = (NOW - datetime.timedelta(days=3)).date().isoformat()
+    older = (NOW - datetime.timedelta(days=9)).date().isoformat()
+    rows = [
+        {"date": older, "item": ".claude/tools/a.py", "status": "awaiting-owner"},
+        {"date": day, "item": ".claude/tools/a.py", "status": "approved"},
+        {"date": day, "item": ".claude/tools/a.py", "status": "rejected"},
+        {"date": older, "item": ".claude/tools/b.py", "status": "standing"},
+        {"date": day, "item": ".claude/tools/b.py", "status": "standing"},
+    ]
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        for row in rows:
+            fh.write(json.dumps(row) + "\n")
+    dates, statuses = mod.load_rulings(path)
+    assert dates == {".claude/tools/a.py": day, ".claude/tools/b.py": day}, dates
+    assert statuses == {".claude/tools/a.py": "rejected", ".claude/tools/b.py": "standing"}, statuses
+
+    repo = _repo()
+    _git_fixture.history(repo, ({".claude/tools/a.py": "1\n"}, "chore: base", NOW - datetime.timedelta(days=10)),
+                         ({".claude/tools/a.py": "2\n"}, "fix(tools): after the ruling",
+                          NOW - datetime.timedelta(days=1)))
+    out = mod.changed_since_rulings(repo, types.SimpleNamespace(rulings=path), NOW, [], {}, {})
+    changed = {row["item"]: row for row in out}
+    assert changed[".claude/tools/a.py"]["date"] == day, changed
+
+
+def case_zero_use_kept_lists_standing_zero_call_items_ruled_before_the_window():
+    repo = _repo()
+    old_day = (NOW - datetime.timedelta(days=60)).date().isoformat()
+    recent_day = (NOW - datetime.timedelta(days=2)).date().isoformat()
+    _commit(repo, {".claude/tools/idle_standing.py": "1\n", ".claude/tools/idle_nonstanding.py": "1\n",
+                   ".claude/tools/idle_recent.py": "1\n", ".claude/scripts/helper_standing.py": "1\n"}, "base")
+    rulings = os.path.join(repo, "census_reviews.jsonl")
+    rows = [
+        {"date": old_day, "item": ".claude/tools/idle_standing.py", "kind": "tool", "proposal": "keep",
+         "status": "standing"},
+        {"date": old_day, "item": ".claude/tools/idle_nonstanding.py", "kind": "tool", "proposal": "cut",
+         "status": "approved"},
+        {"date": recent_day, "item": ".claude/tools/idle_recent.py", "kind": "tool", "proposal": "keep",
+         "status": "standing"},
+        {"date": old_day, "item": ".claude/scripts/helper_standing.py", "kind": "script", "proposal": "keep",
+         "status": "standing"},
+    ]
+    with open(rulings, "w", encoding="utf-8", newline="\n") as fh:
+        for row in rows:
+            fh.write(json.dumps(row) + "\n")
+    census = _census_inproc(repo, "--rulings", rulings)
+    kept = {row["item"]: row for row in census["zeroUseKept"]}
+    assert set(kept) == {".claude/tools/idle_standing.py", ".claude/scripts/helper_standing.py"}, sorted(kept)
+    assert kept[".claude/tools/idle_standing.py"]["date"] == old_day, kept
+    assert kept[".claude/tools/idle_standing.py"]["calls"] == 0, kept
+
+
+def case_tool_own_proofs_count_matches_named_for_with_the_third_arm():
+    named_for = _named_for()
+    repo = _repo()
+    proofs = ["test_widget.py", "widget_test.py", "widget_alpha_test.js", "other_test.py"]
+    files = {".claude/tools/widget.py": "1\n"}
+    files.update({".claude/tests/" + name: "x\n" for name in proofs})
+    _commit(repo, files, "base")
+    row = next(r for r in _census_inproc(repo)["tools"] if r["path"] == ".claude/tools/widget.py")
+    expected = sum(1 for name in proofs if named_for(name, "widget"))
+    assert expected == 3, expected
+    assert row["proofs"] == expected, row
 
 
 CASES = [v for k, v in sorted(globals().items()) if k.startswith("case_") and callable(v)]

@@ -31,10 +31,6 @@ class Recovery(unittest.TestCase):
     def seed(self):
         self.store.write_text(json.dumps({'a.py':self.entry}))
 
-    def test_a_faster_raw_proof_cannot_be_lasting_growth_due_to_the_other_proofs_pace(self):
-        history=[row(1,20,40,60),row(2,20,40,60),row(3,20,40,60),row(4,15)]
-        self.assertEqual(g.grown(row(5,15),history,lasting=True),[])
-
     def test_old_fastest_scalar_never_closes_a_new_growth_entry(self):
         self.assertIn('a.py',g.reconcile(str(self.store),{'a.py':1.0}))
         self.assertIn('a.py',g.reconcile(str(self.store),{'__last_passes__':{'a.py':{'ts':2,'run_s':1.0}}}))

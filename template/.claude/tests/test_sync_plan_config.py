@@ -18,11 +18,13 @@ import importlib.util
 import io
 import json
 import os
+import queue
 import re
 import shutil
 import sys
 import tempfile
 import time
+import types
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -84,11 +86,13 @@ def load_script():
     return module
 
 
-def run(registry, *argv, table=None, plugins=None, replace_wait=None):
+def run(registry, *argv, table=None, plugins=None, replace_wait=None, live_cli=False):
     # `plugins` is the planted `plugins` table; unset plants none, so no run reads the machine's real plugin.
     """(exit code, stdout, every path opened) for one in-process run, over a planted process table.
     `replace_wait` shortens the seconds the script's replace waits out a denied rename (the shipped wait is 10 s per
-    file), for a case whose replace stays denied."""
+    file), for a case whose replace stays denied. `live_cli` runs the planted fake CLIs and the idle shim's node
+    probes as processes; otherwise each CLI call is answered in process from the same FAKE script, and the idle
+    installer runs in process."""
     module = load_script()
     # The fake node is a script on PATH: its start under a loaded machine is ambient, not the build the bound judges.
     module.BUILD_CHECK_S = 120
@@ -100,6 +104,8 @@ def run(registry, *argv, table=None, plugins=None, replace_wait=None):
     (planted / "adaptation.json").write_text(json.dumps({"plugins": plugins or {}}), encoding="utf-8")
     module.CLAUDE_DIR = planted.parents[1]
     module.process_table = lambda: dict(table or {})
+    if not live_cli:
+        module._run = in_process_run
     opened = []
     real_open = builtins.open
 
@@ -428,6 +434,157 @@ sys.exit(9)
 """
 
 
+def _tool_name(command):
+    name = Path(command).name.lower()
+    for suffix in (".cmd", ".bat", ".exe"):
+        if name.endswith(suffix):
+            return name[:-len(suffix)]
+    return name
+
+
+def _fake_cli(tool, args, env=None):
+    """Run the FAKE fixture script in process as `tool args`, under `env` when given; its file effects, stdout,
+    stderr and exit code match the spawned fake CLI."""
+    out, err = io.StringIO(), io.StringIO()
+    saved_argv, saved_stdin, saved_env = list(sys.argv), sys.stdin, dict(os.environ)
+    try:
+        if env is not None:
+            os.environ.clear()
+            os.environ.update({str(k): "" if v is None else str(v) for k, v in env.items()})
+        sys.argv = ["fake.py", tool, *[str(a) for a in args]]
+        sys.stdin = io.StringIO("")
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                exec(compile(FAKE, "<fake-cli>", "exec"), {"__name__": "__main__"})
+                code = 0
+            except SystemExit as exc:
+                if exc.code is None:
+                    code = 0
+                elif isinstance(exc.code, int):
+                    code = exc.code
+                else:
+                    print(exc.code, file=sys.stderr)
+                    code = 1
+    finally:
+        sys.argv, sys.stdin = saved_argv, saved_stdin
+        os.environ.clear()
+        os.environ.update(saved_env)
+    return types.SimpleNamespace(returncode=code, stdout=out.getvalue(), stderr=err.getvalue())
+
+
+class _LineQueue:
+    def __init__(self):
+        self.q = queue.Queue()
+
+    def __iter__(self):
+        while True:
+            line = self.q.get()
+            if line is None:
+                return
+            yield line
+
+
+class _FakeStdin:
+    def __init__(self, contract, lines):
+        self.contract, self.lines, self.buffer = contract, lines, ""
+
+    def write(self, text):
+        self.buffer += text
+        while "\n" in self.buffer:
+            line, self.buffer = self.buffer.split("\n", 1)
+            if not line.strip():
+                continue
+            msg = json.loads(line)
+            if msg.get("id") == 1:
+                result = {"protocolVersion": "2024-11-05", "capabilities": self.contract["capabilities"],
+                          "serverInfo": self.contract["serverInfo"]}
+            elif msg.get("id") == 2:
+                result = {"tools": [self.contract["tool"]]}
+            else:
+                continue
+            self.lines.q.put(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}) + "\n")
+
+    def flush(self):
+        pass
+
+    def close(self):
+        pass
+
+
+class _FakePopen:
+    """The FAKE node MCP server as an in-process process: the same two JSON-RPC replies, with no child."""
+
+    def __init__(self, argv, **_kwargs):
+        script = json.loads(Path(os.environ["FAKE_SCRIPT"]).read_text(encoding="utf-8"))
+        self.returncode = None
+        self.stdout = _LineQueue()
+        self.stdin = _FakeStdin(script["contract"], self.stdout)
+        self._killed = False
+        log = os.environ.get("FAKE_LOG")
+        if log:
+            with open(log, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"tool": "node", "argv": list(argv[1:]),
+                                     "configDir": os.environ.get("CLAUDE_CONFIG_DIR")}) + "\n")
+
+    def kill(self):
+        if not self._killed:
+            self._killed = True
+            self.stdout.q.put(None)
+
+    def wait(self, timeout=None):
+        self.kill()
+        return 0
+
+    def poll(self):
+        return 0 if self._killed else None
+
+
+class _FakeSubprocess:
+    DEVNULL = object()
+    PIPE = object()
+    TimeoutExpired = TimeoutError
+
+    @staticmethod
+    def run(argv, **kwargs):
+        return _fake_cli(_tool_name(argv[0]), argv[1:], env=kwargs.get("env"))
+
+    @staticmethod
+    def Popen(argv, **_kwargs):
+        return _FakePopen(argv)
+
+
+def _run_idle_in_process(args):
+    tools = str(HERE.parent / "tools")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    import semantic_search_idle_install as idle
+    out, err = io.StringIO(), io.StringIO()
+    saved = idle.subprocess
+    idle.subprocess = _FakeSubprocess
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = idle.main([str(a) for a in args])
+            except SystemExit as exc:
+                code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+            except Exception as exc:
+                print("semantic-search idle unload: %s" % exc, file=err)
+                code = 1
+    finally:
+        idle.subprocess = saved
+    return types.SimpleNamespace(returncode=code, stdout=out.getvalue(), stderr=err.getvalue())
+
+
+def in_process_run(argv, timeout=None, env=None):
+    """The script's `_run` seam, answering each planted CLI call in process; the live scenario keeps the real spawn."""
+    if len(argv) > 1 and Path(str(argv[1])).name == "semantic_search_idle_install.py":
+        return _run_idle_in_process(argv[2:])
+    tool = _tool_name(argv[0])
+    if tool in ("claude", "npm", "node"):
+        return _fake_cli(tool, argv[1:], env=env)
+    raise AssertionError("unexpected in-process command: %r" % (argv,))
+
+
 def fake_bin(root):
     """A dir of fake `claude`, `npm` and `node` that log to root/calls.jsonl and obey root/script.json."""
     bindir = root / "fakebin"
@@ -537,7 +694,7 @@ def session_start_commands(cfg):
 def scenario_below_target_updates_and_builds(case):
     root, primary, secondary, registry = plant_plugins()
     with faked(root):
-        code, out, _ = run(registry, "--check")
+        code, out, _ = run(registry, "--check", live_cli=True)
         log = calls(root)
         case("with the window elapsed, --check makes no claude call and reports the refresh as drift, so the "
              "SessionStart hook's detached sync runs it",
@@ -550,7 +707,7 @@ def scenario_below_target_updates_and_builds(case):
         case("--check writes no state file: it changes no config file",
              not (primary / "sync_plan_config.state.json").exists(), repr(sorted(os.listdir(primary))))
 
-        code, out, _ = run(registry)
+        code, out, _ = run(registry, live_cli=True)
         log = calls(root)
         updates = [c for c in log if c["argv"][:2] == ["plugin", "update"]]
         sec = installed(secondary)
@@ -581,14 +738,14 @@ def scenario_below_target_updates_and_builds(case):
         route = 'python "%s" --check --config-dir "%s"' % ((primary / "semantic-search-idle" / "check.py").as_posix(),
                                                            primary.as_posix())
         first = session_start_commands(secondary)
-        code, out, _ = run(registry)
+        code, out, _ = run(registry, live_cli=True)
         log = calls(root)
         case("each login's SessionStart runs its own login's shim check, never the route's, across a re-sync",
              own in first and route not in first and session_start_commands(secondary) == first
              and route in session_start_commands(primary), repr((first, session_start_commands(primary))))
         case("a login at target inside the refresh window runs nothing: no claude call, no npm",
              code == 0 and not [c for c in log if c["tool"] in ("claude", "npm")], repr((code, out, log)))
-        code, out, _ = run(registry, "--check")
+        code, out, _ = run(registry, "--check", live_cli=True)
         case("--check is clean after the sync", code == 0, repr((code, out)))
 
 

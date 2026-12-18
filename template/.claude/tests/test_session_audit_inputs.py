@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import lens
+import restate_scan
 import session_audit_inputs as inputs
 
 import _hook_call
@@ -611,11 +612,13 @@ class TriggerInputsTests(DoctrineFixture):
     def test_restate_scan_asks_for_strong_pairs_only(self):
         seen = []
 
-        def fake_run(argv, **kwargs):
+        def fake_main(argv):
             seen.append(argv)
-            return subprocess.CompletedProcess(argv, 0, stdout=b"", stderr=b"")
-        with patch.object(inputs.subprocess, "run", side_effect=fake_run):
-            inputs.restate_groups(self.repo, self.base_sha, [DOCTRINE])
+            print("restate_scan: planted strong scan")
+            return 3
+        with patch.object(restate_scan, "main", side_effect=fake_main):
+            code, text = inputs.restate_groups(self.repo, self.base_sha, [DOCTRINE])
+        self.assertEqual((code, text), (3, "restate_scan: planted strong scan\n"))
         self.assertEqual(len(seen), 1)
         self.assertIn("--strong", seen[0], "a single-channel pair is the scan's recall tail, not a second home")
 

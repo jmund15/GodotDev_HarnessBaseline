@@ -325,6 +325,17 @@ class ReviewIngestionTests(unittest.TestCase):
             part = review_result.ingest([seat("merged", body, mandates=lenses)])["coverage"][0]
             self.assertEqual(part["uncoveredMandates"], ["lens-a"], "a lens with any not-reached catalog key is uncovered")
             self.assertEqual(review_result.mandate_map(checked, lenses), {"lens-a": "not-reached", "lens-b": "clean"})
+            checked["mandates"] = {"lens-a": "clean", "lens-b": "clean", "m.A1": "clean", "m.A2": "findings",
+                                   "m.B": "clean"}
+            mixed = review_result.ingest([seat("merged", body, mandates=lenses)])["coverage"][0]
+            self.assertEqual((mixed["status"], mixed["uncoveredMandates"]), ("completed", []),
+                             "a map naming both a lens and its catalog keys covers the lens")
+            self.assertEqual(review_result.mandate_map(checked, lenses), {"lens-a": "findings", "lens-b": "clean"})
+            checked["mandates"] = {"lens-a": "clean", "m.A1": "clean", "m.B": "clean", "dup-scan-3": "clean"}
+            self.assertIsNone(review_result.mandate_map(checked, lenses), "an unknown key still voids the map")
+            checked["mandates"] = {"m.A1": "clean", "m.B": "clean"}
+            self.assertIsNone(review_result.mandate_map(checked, lenses), "a lens with neither its key nor all its "
+                              "catalog keys is unaccounted")
         finally:
             review_result._catalog_keys_of = saved
 

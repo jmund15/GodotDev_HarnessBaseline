@@ -9,8 +9,10 @@
 
 `main-check` waits for the main check that covers a landed sha (`main_check.json` on the state branch: `checkedTo`
 contains the sha; only a finished run moves it, and a no-verdict run never does) and prints one terminal line:
-`NOT LANDED <sha>` (exit 2) when origin's main does not hold the sha, as when a land rebased it and the pushed sha was passed, else `MAIN CHECK green` when no open row names the sha's `Claude-Session` trailer (exit 0), `MAIN CHECK red` naming this
-session's open rows and `main_check.RED_NEXT`, the next step on a red (exit 1), or `TIMEOUT` (exit 2). A run still live leaves the rows the last finished one wrote, so its
+`NOT LANDED <sha>` (exit 2) when origin's main does not hold the sha, as when a land rebased it and the pushed sha was passed, else `MAIN CHECK green` when no open row names the sha's `Claude-Session` trailer (exit 0) or `MAIN CHECK red` naming this
+session's open rows (exit 1), either followed by one `OTHER` line per open row that names another session or none,
+then `main_check.RED_NEXT` when a row of a local platform is open and `main_check.LINUX_NEXT` when a linux row is;
+or `TIMEOUT` (exit 2). A run still live leaves the rows the last finished one wrote, so its
 own `run` fields are never read. Its default timeout sits under one background call's ceiling; a check that outlasts it is waited for by
 starting the stage again. GitHub reports a red main check as a successful run, so the state branch holds the verdict.
 """
@@ -257,12 +259,29 @@ def main_check_verdict(sha, doc, contains, session, main=None):
             return ('NOT LANDED %s: origin\'s main does not hold it, so no main check will cover it; a land that rebased '
                     'gave it a new sha: pass the sha `watch` printed after LANDED' % sha[:12]), 2
         return None
-    mine = sorted({row['name'] for row in doc.get('rows', [])
-                   if row.get('clearedAt') is None and session and row.get('session') == session})
-    if not mine:
-        return 'MAIN CHECK green %s: no open row names this session' % checked[:12], 0
-    return ('MAIN CHECK red %s: %d proof(s) with open rows name this session: %s; list them: python3 .claude/scripts/main_check.py '
-            '--rows --session %s. %s' % (checked[:12], len(mine), ', '.join(mine), session, _main_check().RED_NEXT)), 1
+    open_rows = [row for row in doc.get('rows', []) if row.get('clearedAt') is None]
+    mine = sorted({row['name'] for row in open_rows if session and row.get('session') == session})
+    # A row naming no session (a baseline lane's, a gate row no commit claims) or another one reaches no landing session
+    # through its own verdict, so each is listed here; `change_control` §A red on main says who fixes it.
+    others = sorted((row for row in open_rows if not (session and row.get('session') == session)),
+                    key=lambda row: (row.get('firstSeen') or '', row['name']))
+    if mine:
+        head = ('MAIN CHECK red %s: %d proof(s) with open rows name this session: %s; list them: python3 '
+                '.claude/scripts/main_check.py --rows --session %s.' % (checked[:12], len(mine), ', '.join(mine), session))
+    else:
+        head = 'MAIN CHECK green %s: no open row names this session' % checked[:12]
+    lines = [head]
+    if others:
+        lines.append('%d other open row(s) on main, which `change_control` §A red on main gives to any session working '
+                     'in their area once their session has ended or when they name none:' % len(others))
+        lines += ['OTHER %s platform=%s session=%s since=%s' % (row['name'], row.get('platform') or '?',
+                                                                 row.get('session') or 'none',
+                                                                 (row.get('firstSeen') or '?')[:10]) for row in others]
+    if any(row.get('platform') != 'linux' for row in open_rows):
+        lines.append(_main_check().RED_NEXT)
+    if any(row.get('platform') == 'linux' for row in open_rows):
+        lines.append(_main_check().LINUX_NEXT)
+    return '\n'.join(lines), 1 if mine else 0
 
 
 def _main_check():

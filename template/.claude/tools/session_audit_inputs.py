@@ -233,13 +233,22 @@ def commit_diff_text(root, commit, limit=ARG_CHUNK):
 def restate_groups(root, session_base, files):
     if not files:
         return 2, "restate_scan: no subject files; nothing was scanned\n"
-    scan = Path(__file__).resolve().parent / "restate_scan.py"
+    import contextlib
+    import io
+    import restate_scan
     with tempfile.TemporaryDirectory() as tmp:
         listing = Path(tmp) / "paths.txt"
         listing.write_text("\n".join(files) + "\n", encoding="utf-8", newline="\n")
-        result = subprocess.run([sys.executable, str(scan), "--repo", str(root), "pairs", "--changed",
-                                 "--strong", "--base", session_base, "--paths", f"@{listing}"], capture_output=True, stdin=subprocess.DEVNULL)
-    return result.returncode, result.stdout.decode("utf-8", errors="replace")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = restate_scan.main(["--repo", str(root), "pairs", "--changed",
+                                          "--strong", "--base", session_base, "--paths", f"@{listing}"])
+            except SystemExit as exc:
+                code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+            except Exception:
+                code = 1
+    return code, out.getvalue()
 
 
 def session_decisions(root, session, task=None):

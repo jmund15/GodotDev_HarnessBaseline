@@ -354,6 +354,11 @@ class RealSubmoduleTests(unittest.TestCase):
         shutil.copytree(template / "parent", self.parent)
         self.commits = (template / "commits").read_text(encoding="utf-8").split()
         self.sub = self.parent / "Jmodot"
+        # Each case decides on git's answer, never on the hook's session-start bounds, which a loaded machine outruns
+        # (HealthTests prove the bounds); the runner's proof deadline still ends a real hang.
+        bounded, git_run = scl.run_bounded, scl._git_run.run
+        self.enterContext(patch.object(scl, "run_bounded", lambda cmd, _timeout, **kw: bounded(cmd, 600, **kw)))
+        self.enterContext(patch.object(scl._git_run, "run", lambda args, **kw: git_run(args, **dict(kw, timeout=600))))
 
     @classmethod
     def template(cls):

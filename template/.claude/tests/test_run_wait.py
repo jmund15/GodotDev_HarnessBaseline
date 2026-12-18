@@ -2,6 +2,7 @@
 run still going (exit 3) from one that ended without a verdict (exit 2). The mechanism runs on planted rows; the godot
 layer's rows run on logs cut from real runs wherever that layer ships."""
 import io
+import json
 import os
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -14,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / '.claude/tools/run_wait.py'
 sys.path.insert(0, str(TOOL.parent))
 import run_wait
+import watch_records  # noqa: E402
 
 GODOT_ROWS = TOOL.parent / 'run_wait.godot.json'
 
@@ -299,6 +301,12 @@ class TerminalFact(Base):
         path = self.log('{"transport": "x"}')
         Path(str(path) + '.exit').write_text('0\n', encoding='utf-8')
         self.assertEqual(run_wait.terminal_fact(str(path)), 'ended: record exit=0')
+
+    def test_a_native_records_own_exit_code_is_its_terminal_fact(self):
+        for code in (0, 1):
+            path = self.log(json.dumps({"exitCode": code, "schemaValid": code == 0, "native": True}), "seat.record.json")
+            self.assertEqual(run_wait.terminal_fact(str(path)), 'ended: record exit=%d' % code)
+            self.assertEqual(watch_records.record_state(str(path))[:2], ("DONE", str(code)))
 
     def test_a_record_with_no_exit_reports_its_last_write_age(self):
         path = self.log('{"transport": "x"}')

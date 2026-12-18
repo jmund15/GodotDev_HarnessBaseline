@@ -1,10 +1,12 @@
 """Sidecar review CLI consolidates full results and selects held F- and M-id evidence."""
+import atexit
 import contextlib
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,7 +15,9 @@ from unittest.mock import patch
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import _hook_call  # noqa: E402
 import review_ledger  # noqa: E402
 
 needs_plc_mandate = unittest.skipUnless("plc-instruction-quality" in review_ledger.load_catalog(),
@@ -272,11 +276,9 @@ class SidecarReviewCliTests(unittest.TestCase):
     def test_a_clean_review_with_no_findings_still_closes_with_a_post_check(self):
         jobs = [{"label": "one", "kind": "reviewer", "mandates": ["plc-instruction-quality"],
                  "contextFiles": [str(ROOT / ".claude/CLAUDE.md")], "mustRead": [CLAUDE_MD]}]
-        root = self.out / "review_root"  # the review's checkout: a planted repo holding the seats' mustRead file
-        (root / ".claude").mkdir(parents=True)
-        (root / ".claude" / "CLAUDE.md").write_text((ROOT / ".claude/CLAUDE.md").read_text(encoding="utf-8"),
-                                                    encoding="utf-8")
-        subprocess.run(["git", "init", "-q", str(root)], check=True, cwd=self.out)
+        root = self.out / "review_root"  # the review's checkout: a copy of the planted fold repository
+        template, _prepared = fold_repo_template()
+        _hook_call.copy_repo(str(template), str(root))
 
         def execute(planned, _parallel, _out, after_seats=False, wake_groups=None):
             results = {}
@@ -466,6 +468,39 @@ class SidecarReviewCliTests(unittest.TestCase):
 PREFOLD = "# Plan\n\nStep 3: teh default is local.\n"
 
 
+_FOLD_TEMPLATE = None
+
+
+def fold_repo_template():
+    """One built fold repository per proof process: a git repo with the subject files and manifests already
+    hashed. Each case copies it with `_hook_call.copy_repo`, so no commit, ref or index state crosses
+    cases and no case pays a fresh `git init` and blob hash. `run_cases` runs every case in its own child
+    process, so `main()` builds the template once and passes its path to the children."""
+    global _FOLD_TEMPLATE
+    if _FOLD_TEMPLATE is None:
+        shared = os.environ.get("HARNESS_FOLD_REPO_TEMPLATE")
+        if shared and (Path(shared) / "root" / ".git").exists():
+            manifests = json.loads((Path(shared) / "manifests.json").read_text(encoding="utf-8"))
+            _FOLD_TEMPLATE = (Path(shared) / "root", manifests)
+            return _FOLD_TEMPLATE
+        base = Path(tempfile.mkdtemp(prefix="fold_template_")).resolve()
+        atexit.register(shutil.rmtree, base, True)
+        root = base / "root"
+        root.mkdir()
+        subprocess.run(["git", "init", "-q", str(root)], check=True, cwd=base)
+        (root / ".claude").mkdir()
+        (root / ".claude" / "CLAUDE.md").write_text((ROOT / ".claude/CLAUDE.md").read_text(encoding="utf-8"),
+                                                    encoding="utf-8")
+        with open(root / ".git" / "info" / "exclude", "a", encoding="utf-8") as exclude:
+            exclude.write(".claude/\n")  # an ignored plant, so no fold sees it as a change outside its subject
+        for name in ("a.md", "b.md"):
+            (root / name).write_text(PREFOLD, encoding="utf-8")
+        manifests = {name: fold_check.snapshot_blobs(root, [name]) for name in ("a.md", "b.md")}
+        (base / "manifests.json").write_text(json.dumps(manifests), encoding="utf-8")
+        _FOLD_TEMPLATE = (root, manifests)
+    return _FOLD_TEMPLATE
+
+
 def plan_finding(plan, agent="plc-instruction-quality", line=3, old="teh default",
                  new="the default", description="typo"):
     return {"agent": agent, "mandate": agent, "action": "FIX", "category": "bug",
@@ -487,11 +522,11 @@ class SidecarFoldCliTests(unittest.TestCase):
         self.addCleanup(unstub_doctrine)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True, cwd=self.tmp.name)
-        self.art = self.root.parent / (self.root.name + "_art")
+        template, prepared = fold_repo_template()
+        self.root = Path(self.tmp.name).resolve() / "root"
+        _hook_call.copy_repo(str(template), str(self.root))
+        self.art = Path(self.tmp.name).resolve() / "art"
         self.art.mkdir()
-        self.addCleanup(lambda: __import__("shutil").rmtree(self.art, ignore_errors=True))
         self.out = self.art / "out"
         self.out.mkdir()
         self.jobs = self.art / "jobs.json"
@@ -499,17 +534,11 @@ class SidecarFoldCliTests(unittest.TestCase):
         self.template = self.art / "fold_template.md"
         self.template.write_text("Fold the findings.\n", encoding="utf-8")
         # The review root the folds run in: the seats' mustRead file lives in it, so nothing reads the live checkout.
-        (self.root / ".claude").mkdir()
-        (self.root / ".claude" / "CLAUDE.md").write_text((ROOT / ".claude/CLAUDE.md").read_text(encoding="utf-8"),
-                                                         encoding="utf-8")
-        with open(self.root / ".git" / "info" / "exclude", "a", encoding="utf-8") as exclude:
-            exclude.write(".claude/\n")  # an ignored plant, so no fold sees it as a change outside its subject
         self.plans, self.manifests = [], []
         for name in ("a.md", "b.md"):
             plan = self.root / name
-            plan.write_text(PREFOLD, encoding="utf-8")
             manifest = self.art / f"{name}.snapshot.json"
-            manifest.write_text(json.dumps(fold_check.snapshot_blobs(self.root, [name])), encoding="utf-8")
+            manifest.write_text(json.dumps(dict(prepared[name], root=str(self.root))), encoding="utf-8")
             self.plans.append(plan)
             self.manifests.append(manifest)
 
@@ -1017,4 +1046,6 @@ class SidecarFoldCliTests(unittest.TestCase):
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from _case_pool import run_cases, unittest_cases
+    template_root, _prepared = fold_repo_template()
+    os.environ["HARNESS_FOLD_REPO_TEMPLATE"] = str(template_root.parent)
     sys.exit(run_cases(unittest_cases(SidecarReviewCliTests, SidecarFoldCliTests)))

@@ -49,7 +49,8 @@ class AttemptJob(NamedTuple):
     `purpose` is `first` (the pool's uncached attempt), `confirm` (a retry), `diagnostic` (a red rerun outside
     a run's cache) or `judge` (the baseline shipped-set judge). `recheck` answers from the pass cache once the
     slot is held. `exclusive` is the SERIAL proof's own whole-machine claim. `shards` is how many pool entries the
-    proof runs as; `run()` resolves it from `proof_shards` so each shard takes its own machine lane.
+    proof runs as; `run()` resolves it from `proof_shards` so each shard takes its own machine lane. `usage`, when a
+    dict, asks the launch to fill it with the attempt's counted processes and CPU (`run_proof` `usage`).
     """
     proof: str
     purpose: str = "first"
@@ -61,12 +62,14 @@ class AttemptJob(NamedTuple):
     exclusive: bool = False
     stretch: object = None
     shards: object = None
+    usage: object = None
 
 
 class AttemptResult(NamedTuple):
     """One run's answer. The first three fields are the tuple every caller already unpacks; `timeout` is the
     typed replacement for reading the detail text. `busy` is the machine's CPU share across a failed run (None when
-    it passed or could not be read): how much room the red had."""
+    it passed or could not be read): how much room the red had. `processes` and `cpu_s` are the proof's counted
+    processes and CPU seconds over its commands and shards (None where not requested or unavailable)."""
     status: str
     run_s: float
     detail: str
@@ -74,6 +77,8 @@ class AttemptResult(NamedTuple):
     wait_s: float = 0.0
     wait_split: object = None
     busy: object = None
+    processes: object = None
+    cpu_s: object = None
 
 
 @dataclass
@@ -114,9 +119,10 @@ _CALLER_RUN_ENV = ("HARNESS_DEADLINE", "HARNESS_NO_PASS_CACHE", "HARNESS_REUSE_P
                    "HARNESS_MAIN_CHECK", "HARNESS_MAIN_CHECK_RUN", "MAIN_CHECK_REUSE_VERIFY",
                    "HARNESS_MACHINE_SLOTS", "HARNESS_CALLER_HOME", "HARNESS_PROOF_SHARD", "HARNESS_PROOF_SHARDS",
                    "PYTEST_CURRENT_TEST")
-# The namespaces a CI runner reserves for its job and run (GitHub Actions: `GITHUB_`, `RUNNER_`, `ACTIONS_`). They name
-# who launched the proof, never its launch world, and several change every run, so a proof never inherits them.
-_CALLER_JOB_PREFIXES = ("GITHUB_", "RUNNER_", "ACTIONS_")
+# The namespaces a launcher reserves for its job and run: a CI runner's (GitHub Actions: `GITHUB_`, `RUNNER_`, `ACTIONS_`)
+# and a delegate's sidecar launcher (`SC_`, which a proof run inside a delegate inherits). They name who launched the
+# proof, never its launch world, and several change every run, so a proof never inherits them.
+_CALLER_JOB_PREFIXES = ("GITHUB_", "RUNNER_", "ACTIONS_", "SC_")
 # Every run, local or main check, gives each proof what a clean runner has and a session does not, so a proof that
 # reads the ambient environment undeclared goes red at its writer's run, and a local pass answers the main check's
 # run of the same inputs. `_RUNNER_CLAUDE_DECLARED` is every `CLAUDE_*` name a proof may rely on, beside
@@ -294,12 +300,14 @@ def _remove_temp_root(root):
             time.sleep(0.5)
 
 
-def _run_child(cmd, env, timeout, out_path, cwd=None, stretch=None):
+def _run_child(cmd, env, timeout, out_path, cwd=None, stretch=None, usage=None):
     """(returncode, output), returncode None on timeout. Output goes to a file, never a pipe: a
     grandchild that outlives the proof keeps a pipe open past the timeout. Every process the proof
     started ends with it, on timeout or not, so none keeps writing into the next proof's world.
     `stretch()`, read again while the child runs, multiplies `timeout`: a proof's deadline follows the load
     the run measures (`deadline.LivePace`), while a fixed budget passes none.
+    `usage`, when a dict, receives `processes` and `cpu_s` from the job object before it is closed (None where
+    the platform cannot count).
     The child's stdin is DEVNULL, never this process's: a runner started with no console (a backgrounded shell)
     holds INVALID_HANDLE_VALUE there, and `CreateProcess` refuses a redirected spawn that carries it, with
     `[WinError 6] The handle is invalid`, so every proof would report cannot-run."""
@@ -321,9 +329,19 @@ def _run_child(cmd, env, timeout, out_path, cwd=None, stretch=None):
                 except subprocess.TimeoutExpired:
                     continue
         finally:
+            if usage is not None:
+                usage["processes"] = tree.processes()
+                usage["cpu_s"] = tree.cpu_seconds()
             tree.end()
     with open(out_path, "rb") as fh:
         return returncode, fh.read().decode("utf-8", "replace")
+
+
+def _add_usage(total, part):
+    """Sum one command's or shard's `processes` and `cpu_s` into `total`; an unavailable count leaves the sum
+    unavailable (None)."""
+    return {key: None if total.get(key) is None or part.get(key) is None else total[key] + part[key]
+            for key in ("processes", "cpu_s")}
 
 
 _RECORDER_FAULT_RE = re.compile(
@@ -574,10 +592,11 @@ def profile_digest(root=None, pytest_lane=False):
     return digest
 
 
-def _run_shard(path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lane, index, count):
-    """One child's run of `path`: `(status, detail, timed_out, reads)`. `index` is this child's
+def _run_shard(path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lane, index, count, usage=None):
+    """One child's run of `path`: `(status, detail, timed_out, reads, usage)`. `index` is this child's
     shard, or None for a whole run; `count` is the proof's shard count. `reads` is the read recorder's answer, or
-    None."""
+    None. `usage`, when a dict, receives `processes` and `cpu_s` summed over the proof's commands (None where
+    unavailable); None when not requested, and then no `usage` keyword reaches `_run_child`."""
     # The child's TEMP is a folder this run deletes: an MSYS process of its own would fix every concurrent Git Bash's
     # `/tmp` to it, so a holder started under the caller's TEMP comes first (`_msys.hold_user_region`).
     _msys.hold_user_region()
@@ -605,11 +624,18 @@ def _run_shard(path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lan
                        env.get("NODE_OPTIONS", ""))
         env["NODE_OPTIONS"] = " ".join(outer.split() + ["--require " + json.dumps(_NODE_RECORDER)])
     out, reads, returncode = "", None, None
+    usage_total = {"processes": 0, "cpu_s": 0.0} if usage is not None else None
     try:
         for command in _runner_cmds(path):
             pytest_run = command[1:3] == ["-m", "pytest"]
-            returncode, part = _run_child(command, env, timeout, os.path.join(temp_root, "proof_output.txt"),
-                                          cwd=root or REPO_ROOT, stretch=stretch)
+            if usage_total is None:
+                returncode, part = _run_child(command, env, timeout, os.path.join(temp_root, "proof_output.txt"),
+                                              cwd=root or REPO_ROOT, stretch=stretch)
+            else:
+                part_usage = {}
+                returncode, part = _run_child(command, env, timeout, os.path.join(temp_root, "proof_output.txt"),
+                                              cwd=root or REPO_ROOT, stretch=stretch, usage=part_usage)
+                usage_total = _add_usage(usage_total, part_usage)
             out += part
             if returncode != 0:
                 break
@@ -635,9 +661,13 @@ def _run_shard(path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lan
         detail = "" if status == "pass" else out  # a green proof carries no detail
     except OSError as exc:
         status, timed_out, detail = "cannot-run", False, "runner unavailable: %s" % exc
+        if usage_total is not None:
+            usage_total = {"processes": None, "cpu_s": None}
     finally:
         _remove_temp_root(temp_root)
-    return status, detail, timed_out, reads
+    if usage is not None:
+        usage.update(usage_total)
+    return status, detail, timed_out, reads, usage_total
 
 
 def _combine_shards(parts):
@@ -650,10 +680,14 @@ def _combine_shards(parts):
     return "pass", "", False
 
 
-def run_proof(path, timeout=None, root=None, *, reads_sink=None, reuse_cases=None, stretch=None, typed=False, pytest_lane=False, shard=None, shards=None):
+def run_proof(path, timeout=None, root=None, *, reads_sink=None, reuse_cases=None, stretch=None, typed=False, pytest_lane=False, shard=None, shards=None, usage=None):
     """(status, seconds, detail) — status is "pass", "cannot-run", "platform-skip" or "fail"; `typed=True`
     returns the same answer as an `AttemptResult` carrying the runner's own timeout as a field. A timeout's detail
     is `TIMEOUT after Ns` followed by everything the proof printed before it was ended (Python unbuffered).
+
+    `usage`, when a dict, turns on process and CPU counting: each command runs under a Windows job object and
+    the attempt's `processes` and `cpu_s` (summed over its commands and shards, None where unavailable) are put
+    into `usage` and on the `AttemptResult`. With no dict, `_run_child` is called without a `usage` keyword.
 
     A proof with a `proof_shards` row runs as that many children, side by side, each with `HARNESS_PROOF_SHARD` and
     `HARNESS_PROOF_SHARDS`, and `shard`/`shards` run one of them alone (the bridge's per-shard item). The children's
@@ -686,18 +720,28 @@ def run_proof(path, timeout=None, root=None, *, reads_sink=None, reuse_cases=Non
         timeout = DEFAULT_TIMEOUT
     plan = [(shard, shards or shard_count(path, root))] if shard is not None else shard_plan(path, shards, root)
     start = time.time()
+    shard_usages = [{} for _ in plan] if usage is not None else [None for _ in plan]
     if len(plan) == 1:
         index, count = plan[0]
-        status, detail, timed_out, reads = _run_shard(path, timeout, root, reuse_cases, reads_sink, stretch,
-                                                      pytest_lane, index, count)
+        status, detail, timed_out, reads, used = _run_shard(
+            path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lane, index, count, shard_usages[0])
         readings = [reads] if reads else []
+        usage_parts = [used]
     else:
         with ThreadPoolExecutor(max_workers=len(plan)) as pool:
             futures = [pool.submit(_run_shard, path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lane,
-                                   index, count) for index, count in plan]
+                                   index, count, shard_usage)
+                       for (index, count), shard_usage in zip(plan, shard_usages)]
             parts = [future.result() for future in futures]
         status, detail, timed_out = _combine_shards(parts)
         readings = [part[3] for part in parts if part[3]]
+        usage_parts = [part[4] for part in parts]
+    usage_total = None
+    if usage is not None:
+        usage_total = {"processes": 0, "cpu_s": 0.0}
+        for part in usage_parts:
+            usage_total = _add_usage(usage_total, part or {})
+        usage.update(usage_total)
     if timed_out:
         # The output the proof printed before it was ended follows the runner's line, so the red names where it stopped.
         detail = "TIMEOUT after %ds\n%s" % (time.time() - start, detail)
@@ -714,7 +758,9 @@ def run_proof(path, timeout=None, root=None, *, reads_sink=None, reuse_cases=Non
                 if key in readings[0]:
                     reads_sink[key] = readings[0][key]
     elapsed = time.time() - start
-    result = AttemptResult(status, elapsed, detail, timeout=timed_out)
+    result = AttemptResult(status, elapsed, detail, timeout=timed_out,
+                           processes=None if usage_total is None else usage_total.get("processes"),
+                           cpu_s=None if usage_total is None else usage_total.get("cpu_s"))
     return result if typed else (status, elapsed, detail)
 
 

@@ -11,15 +11,22 @@ is [`../../reference/mechanism_litmus.md`](../../reference/mechanism_litmus.md).
 
 `git fetch -q origin main-check-state`, then read `mechanism_census.json` from that ref beside `main_check.json`. The
 census's `changedSinceRuling` array is the work list: one row per item that took a fix commit, a red, a flaky row or
-a deny since its last ruling, with the item's `date` and each event count. Never recompute the list: a re-measured
-count with no new event is no change, and a renamed file keeps its ruling. An item absent from the array is
-unchanged. When the ref carries no census file, write `census: never published` in the section and stop the step.
+a deny since its last ruling, with the item's `date` and each event count. Never recompute that list: a re-measured
+count with no new event is no change, and a renamed file keeps its ruling. Beside it, `zeroUseKept` lists each tool
+and script with no transcript call in the census window whose `standing` ruling predates the window, so the whole
+unused window is a fact newer than that ruling. Judge from each item's callers whether it warrants a ruling: no count
+decides it, and a zero is a fact about the window, since a rarely used tool reads zero once its last use rolls off.
+Hooks and proofs are not in that list: a working guard's `denies` read zero, and a proof's runs are not calls. An
+item in neither array needs no ruling. When the ref carries no census file, write `census: never published` in the
+section and stop the step.
 
 ## Propose
 
-Send the changed items to judged jobs, batched to fit each job's context. Each job reads its items' census rows
-(runs, seconds, fails, close reds, clearing kinds, flaky, denies, fix commits and their subjects) and the item's
-current code, and proposes keep, fix or cut per item, with the evidence:
+Send the changed items, and each `zeroUseKept` item you judged warrants a ruling, to judged jobs, batched to fit each
+job's context. Each job reads its items' census rows (runs, seconds, fails, close reds, clearing kinds, flaky, denies,
+calls, fix commits and their subjects), the item's current code and its callers in current source (`git grep -n
+'<its path>'`), because `calls` counts only commands a transcript names and misses a caller inside a script or tool.
+It names who uses the item now and what it costs, and proposes keep, fix or cut per item, with the evidence:
 - **fix** — the item pays but fails L4 or *A fix re-asks the litmus*, and its current code still decides the shared
   decision in more than one place or by a list of cases: name the decision and its one owner. A chain of fixes to one
   decision is one fix ruling, never one per case; a chain whose code already has that one owner is a keep, citing the

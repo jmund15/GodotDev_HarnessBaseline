@@ -1109,6 +1109,19 @@ def test_a_close_reads_an_earlier_git_write_in_its_repository_as_moving_what_it_
     assert guard.harness_push_verdict(["origin", "main"], str(repo), moved=True)
 
 
+@pytest.mark.parametrize("seed,command", [(LAND, "git push origin HEAD:land/abcd1234"),
+                                          (DECLARED, "git push origin HEAD:main")])
+def test_a_push_decision_reads_each_git_query_once(pushrepo, adapted, git_spy, seed, command):
+    """One floor decision reads each git query once: a repeat is a read the memo missed. The decision's spawn count
+    is printed beside it."""
+    repo, _base = pushrepo
+    adapted(seed)
+    got = bash(command, repo, session_id="s1")
+    assert got.kind == "allow", got.reason[:300]
+    print("\n%s: %d git spawns in the decision" % (command, git_spy.spawns(1)))
+    assert not git_spy.repeats(), "repeated reads of one decision: %s" % (git_spy.repeats()[:5],)
+
+
 @pytest.mark.parametrize("words,writes", [
     ("status", False), ("log -1", False), ("diff --stat", False), ("show HEAD", False), ("rev-parse HEAD", False),
     ("ls-files", False), ("cat-file -p HEAD", False), ("for-each-ref", False), ("init -q", False),

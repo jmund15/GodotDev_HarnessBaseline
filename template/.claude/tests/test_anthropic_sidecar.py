@@ -1,14 +1,21 @@
 """Proof for anthropic_sidecar.sh, the `anthropic` plan's launcher: `--check` and `--check --deep` run through a stub claude with the
 plan's credential planted, a bad flag is refused, and the child's prompt-cache TTL follows the kind and `SIDECAR_CACHE_TTL`.
+The kind rows' cacheTtl and the plan-for-launcher lookup are read in process; the launcher's own boundaries launch live.
 No network, no paid call."""
-import subprocess
+import contextlib
+import io
+import os
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _sidecar_launch import (anthropic_plan_contract, launch_env, plan_of, planted_reading, run_bash,  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from _sidecar_launch import (anthropic_plan_contract, launch_env, planted_reading, run_bash,  # noqa: E402
                              transport_cost_model, write_cache, write_stub)
+import model_registry  # noqa: E402
+import tool_profiles  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 LAUNCHER = ".claude/scripts/anthropic_sidecar.sh"
@@ -23,7 +30,7 @@ def child_ttls(tmp):
                       '"modelUsage":{"stub-model":{"contextWindow":200000}}}\'\n')
     # The preflight `--check` the launch's dispatch hook would run is test_sidecar_dispatch_context's subject.
     env = launch_env(tmp, [tmp / "bin"], CLAUDE_BIN=str(stub), STUB_LOG=str(tmp / "ttl.log"), HARNESS_SIDECAR_PREFLIGHT="0")
-    plan, config_dir, *_ = plan_of(ROOT, LAUNCHER, env)
+    plan, config_dir, *_ = launcher_plan(LAUNCHER, env)
     env["PROVIDER_CAPACITY_CACHE"] = str(write_cache(tmp / "capacity.json", plan,
                                                      planted_reading(plan, transport_cost_model(ROOT, plan))))
     Path(config_dir, ".credentials.json").parent.mkdir(parents=True, exist_ok=True)
@@ -42,9 +49,21 @@ def child_ttls(tmp):
 
 
 def kind_row_ttl(kind):
-    out = subprocess.run([sys.executable, str(ROOT / ".claude" / "tools" / "tool_profiles.py"), "kind-row",
-                          f"--kind={kind}", "--fields=cacheTtl"], capture_output=True, text=True, encoding="utf-8", timeout=60)
-    return out.stdout.strip()
+    """The kind row's cacheTtl, through tool_profiles in process."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc = tool_profiles.main(["kind-row", f"--kind={kind}", "--fields=cacheTtl"])
+    assert rc == 0, (kind, rc)
+    return out.getvalue().strip()
+
+
+def launcher_plan(launcher, env):
+    """`model_registry.py plan-for-launcher` in process over the launch's environment."""
+    out = io.StringIO()
+    with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out):
+        rc = model_registry.main(["plan-for-launcher", launcher])
+    assert rc == 0, (launcher, rc)
+    return out.getvalue().rstrip("\n").split("\t")
 
 
 if __name__ == "__main__":

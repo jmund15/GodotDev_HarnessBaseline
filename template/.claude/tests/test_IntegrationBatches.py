@@ -32,6 +32,7 @@ def main(tmp):
     trx_cases(tmp, batch)
     measured_wall_cases(tmp, batch)
     wall_model_cases(tmp, batch)
+    manifest_repair_cases(tmp, batch)
     batch.run(tmp, TOOL)
 
 
@@ -451,9 +452,113 @@ def wall_model_cases(tmp, batch):
         out.strip() == "A=1 B=2.5 C=1", f"rc={rc} {out!r} {err!r}"))
 
 
+ISO = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"
+
+
+def manifest_repair_cases(tmp, batch):
+    """A re-save keeps ISO stamps as ISO bytes and keeps the Render unit while renderer-tagged classes exist,
+    even when the run's plan carries no Render row (a scoped run)."""
+    stamps = os.path.join(tmp, "stamps.json")
+    with open(stamps, "w", encoding="utf-8", newline="\n") as f:
+        f.write(jsondump({"schema_version": 4,
+                          "units": {"A": {"seconds": 10.0, "tests": 20}, "B": {"seconds": 10.0, "tests": 20}},
+                          "batch_wall": {
+                              "A": {"wall": 15.0, "testSec": 10.0, "mode": "headless", "at": "2026-12-17T20:17:21Z"},
+                              "B": {"wall": 12.0, "testSec": 10.0, "mode": "headless", "at": "2026-01-01T00:00:00Z"}},
+                          "failure_counters": {}}))
+    body = ("$plan = @([pscustomobject]@{ label = 'Integration_B1'; segs = @('A'); status = 'GREEN'; ran = $true; "
+            "workWall = 14.0; expectedSec = 10.0 })\n"
+            f"[void](Save-BatchManifest -Path '{stamps}' -Plan $plan -Counters @{{}} -AllSegments @('A','B'))\n"
+            f"$raw = Get-Content -LiteralPath '{stamps}' -Raw\n"
+            "$atA = [regex]::Match($raw, '\"A\":\\s*\\{[^}]*\"at\":\\s*\"([^\"]*)\"').Groups[1].Value\n"
+            "$atB = [regex]::Match($raw, '\"B\":\\s*\\{[^}]*\"at\":\\s*\"([^\"]*)\"').Groups[1].Value\n"
+            "\"untouched=$atB touched=$atA\"")
+
+    def stamps_kept(rc, out, err):
+        fields = dict(p.split("=", 1) for p in out.strip().split() if "=" in p)
+        check("an ISO stamp a re-save did not touch stays the same ISO string",
+              rc == 0 and fields.get("untouched") == "2026-01-01T00:00:00Z", f"rc={rc} {out!r} {err!r}")
+        import re
+        check("a stamp the re-save wrote is ISO 8601 UTC",
+              bool(re.match(ISO, fields.get("touched", ""))), f"rc={rc} {out!r} {err!r}")
+    batch.add(body, stamps_kept)
+
+    def render_fixture(name, cs_body):
+        repo = os.path.join(tmp, name)
+        path = os.path.join(repo, "Tests", "Integration", "Visual", "SampleTests.cs")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(cs_body)
+        # Outside any Tests folder: the save keeps Render from the renderer list its caller passes, never its path.
+        man = os.path.join(repo, "integration_batch_durations.json")
+        with open(man, "w", encoding="utf-8", newline="\n") as f:
+            f.write(jsondump({"schema_version": 4,
+                              "units": {"Visual": {"seconds": 10.0, "tests": 20}, "Render": {"seconds": 2.3, "tests": 36}},
+                              "batch_wall": {
+                                  "Visual": {"wall": 15.0, "testSec": 10.0, "mode": "headless", "at": "2026-12-17T20:17:21Z"},
+                                  "Render": {"wall": 18.6, "testSec": 48.2, "mode": "windowed", "at": "2026-12-17T20:17:21Z"}},
+                              "failure_counters": {"Visual": 0, "Render": 1}}))
+        return repo, man
+
+    tagged_repo, tagged_man = render_fixture(
+        "taggedrepo", "[TestSuite]\n[RequiresRenderer]\npublic class TaggedTests { }\n")
+    body = ("$plan = @([pscustomobject]@{ label = 'Integration_B1'; segs = @('Visual'); status = 'GREEN'; ran = $true; "
+            "workWall = 14.0; expectedSec = 10.0 })\n"
+            f"[void](Save-BatchManifest -Path '{tagged_man}' -Plan $plan -Counters @{{ Visual = 0; Render = 1 }} "
+            f"-AllSegments @('Visual') -RendererClasses @('{{PROJECT_NAME}}.Tests.Integration.Visual.TaggedTests'))\n"
+            f"$raw = Get-Content -LiteralPath '{tagged_man}' -Raw\n"
+            "$w = $raw | ConvertFrom-Json\n"
+            "$rAt = [regex]::Match($raw, '\"Render\":\\s*\\{[^}]*\"at\":\\s*\"([^\"]*)\"').Groups[1].Value\n"
+            "\"units=$(($w.units.PSObject.Properties.Name | Sort-Object) -join ',') \" +\n"
+            "\"walls=$(($w.batch_wall.PSObject.Properties.Name | Sort-Object) -join ',') \" +\n"
+            "\"renderWall=$($w.batch_wall.Render.wall) renderMode=$($w.batch_wall.Render.mode) \" +\n"
+            "\"renderCount=$($w.failure_counters.Render) at=$rAt\"")
+
+    def render_kept(rc, out, err):
+        check("a save from a plan without a Render row keeps the Render unit, wall and counter while renderer-tagged classes exist",
+              rc == 0 and "units=Render,Visual " in out and "walls=Render,Visual " in out
+              and "renderWall=18.6 " in out and "renderMode=windowed " in out and "renderCount=1 " in out
+              and "at=2026-12-17T20:17:21Z" in out, f"rc={rc} {out!r} {err!r}")
+    batch.add(body, render_kept)
+
+    plain_repo, plain_man = render_fixture(
+        "plainrepo", "[TestSuite]\npublic class PlainTests { }\n")
+    body = ("$plan = @([pscustomobject]@{ label = 'Integration_B1'; segs = @('Visual'); status = 'GREEN'; ran = $true; "
+            "workWall = 14.0; expectedSec = 10.0 })\n"
+            f"[void](Save-BatchManifest -Path '{plain_man}' -Plan $plan -Counters @{{ Visual = 0 }} "
+            f"-AllSegments @('Visual') -RendererClasses @())\n"
+            f"$w = Get-Content -LiteralPath '{plain_man}' -Raw | ConvertFrom-Json\n"
+            "\"units=$(($w.units.PSObject.Properties.Name | Sort-Object) -join ',') \" +\n"
+            "\"walls=$(($w.batch_wall.PSObject.Properties.Name | Sort-Object) -join ',')\"")
+    batch.add(body, lambda rc, out, err: check(
+        "with no renderer-tagged class the Render unit is stale and is dropped",
+        rc == 0 and out.strip() == "units=Visual walls=Visual", f"rc={rc} {out!r} {err!r}"))
+
+    noop = os.path.join(tmp, "noop.json")
+    with open(noop, "w", encoding="utf-8", newline="\n") as f:
+        f.write(json_pretty({"schema_version": 4,
+                                   "units": {"A": {"seconds": 1.0, "tests": 1}},
+                                   "batch_wall": {"A": {"wall": 2.0, "testSec": 1.0, "mode": "headless",
+                                                        "at": "2026-12-17T20:17:21Z"}},
+                                   "failure_counters": {k: 0 for k in ("Alpha", "Beta", "Gamma", "Delta", "Epsilon")}}))
+    body = (f"$before = ([IO.File]::ReadAllText('{noop}')) -replace \"`r`n\", \"`n\"\n"
+            f"$m = Read-BatchManifest -Path '{noop}'\n"
+            f"$line = Save-BatchManifest -Path '{noop}' -Plan @() -Counters $m.counters\n"
+            f"$after = ([IO.File]::ReadAllText('{noop}')) -replace \"`r`n\", \"`n\"\n"
+            "\"kept=$($line.StartsWith('MANIFEST_KEPT')) same=$($before -ceq $after)\"")
+    batch.add(body, lambda rc, out, err: check(
+        "a save that changes no unit, wall or counter leaves the manifest bytes unchanged",
+        rc == 0 and out.strip() == "kept=True same=True", f"rc={rc} {out!r} {err!r}"))
+
+
 def jsondump(value):
     import json
     return json.dumps(value)
+
+
+def json_pretty(value):
+    import json
+    return json.dumps(value, indent=2, ensure_ascii=False) + "\n"
 
 
 if __name__ == "__main__":

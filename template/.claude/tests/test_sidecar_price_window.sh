@@ -45,8 +45,8 @@ rm -rf "$parse_dir"
 # ---- 2/3. the gate -----------------------------------------------------------------------------
 gate() {  # $1 transport, $2 model, $3 at, flags... -> "rc|window|mult" line, then the gate's stderr
   local transport="$1" model="$2" at="$3"; shift 3
-  local errf line rc
-  errf="$(mktemp)"
+  local errf="$WORK/.gate.err" line rc
+  : > "$errf"
   # The gate runs in the subshell's own shell (not a command substitution) so its SC_PRICE_*
   # globals are readable after it returns; a refusal exits that subshell, which is the rc we read.
   line="$( ( SC_TRANSPORT="$transport"; . "$LIB" >/dev/null 2>&1
@@ -56,10 +56,9 @@ gate() {  # $1 transport, $2 model, $3 at, flags... -> "rc|window|mult" line, th
              printf '0|%s|%s' "${SC_PRICE_WINDOW:-}" "${SC_PRICE_MULT:-}" ) )"
   rc=$?
   [ "$rc" -ne 0 ] && line="$rc|refused|"
-  printf '%s\n%s' "$line" "$(cat "$errf")"
-  rm -f "$errf"
+  printf '%s\n%s' "$line" "$(<"$errf")"
 }
-first() { printf '%s' "$1" | head -1; }
+first() { printf '%s' "${1%%$'\n'*}"; }
 
 out="$(gate deepseek flash "$PEAK" 2>&1)"
 case "$out" in *"11|refused|"*) ok "peak, no -W -> exit 11" ;; *) bad "peak, no -W: $out" ;; esac
@@ -81,10 +80,11 @@ case "$chk" in
 esac
 
 # ---- 4. declared effort vocabulary -------------------------------------------------------------
-effort() {  # $1 transport, $2 model, $3 effort -> "rc message"
+effort() {  # $1 transport, $2 model, $3 effort -> "0 <last message line>"
+  local msg
   ( SC_TRANSPORT="$1"; . "$LIB" >/dev/null 2>&1
     sc_parse_flags -m "$2" -e "$3" >/dev/null 2>&1; sc_resolve_model >/dev/null 2>&1
-    msg="$(sc_validate_effort 2>&1)"; echo "0 $msg" ) 2>&1 | tail -1
+    msg="$(sc_validate_effort 2>&1)"; printf '0 %s' "${msg##*$'\n'}" ) 2>&1
 }
 out="$( ( SC_TRANSPORT=deepseek; . "$LIB" >/dev/null 2>&1
          sc_parse_flags -m flash -e medium >/dev/null 2>&1; sc_resolve_model >/dev/null 2>&1
@@ -116,16 +116,41 @@ rm -rf "$tmpd"
 # call-site order for every launcher THIS tree ships and count those cases, rather than fixing a
 # launcher list that is only correct in a consumer.
 _launchers=0
+gate_calls_in() { # <script> -> the sc_gate_capacity / sc_gate_price_window calls, in file order
+  local line order="" out=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      sc_gate_capacity*) order+="sc_gate_capacity " ;;
+      sc_gate_price_window*) order+="sc_gate_price_window " ;;
+    esac
+  done < "$1"
+  printf '%s' "$order"
+}
 for launcher in anthropic_sidecar.sh codex_proxy_sidecar.sh deepseek_sidecar.sh opencode_sidecar.sh; do
   [ -f "$SCRIPTS/$launcher" ] || continue
   _launchers=$((_launchers + 1))
-  order="$(grep -n -E '^sc_gate_(capacity|price_window)' "$SCRIPTS/$launcher" | cut -d: -f2 | awk '{print $1}' | tr '\n' ' ')"
+  order="$(gate_calls_in "$SCRIPTS/$launcher")"
   expect "$launcher calls price-window after the unified capacity gate" "sc_gate_capacity sc_gate_price_window " "$order"
 done
 
 # ---- 7. --check runs the unified gates in dispatch order --------------------------------------------
-check_order="$(awk '/^sc_check_gates\(\)/{f=1;next} f&&/^}/{exit} f' "$LIB" | grep -v -E '^[[:space:]]*#' \
-  | grep -o -E 'sc_gate_(band|capacity|price_window)' | tr '\n' ' ')"
+check_order() {
+  local line in_fn=0 out="" ss m
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      sc_check_gates\(\)*) in_fn=1; continue ;;
+      '}'*) [ "$in_fn" = 1 ] && break ;;
+    esac
+    [ "$in_fn" = 1 ] || continue
+    [[ "$line" =~ ^[[:space:]]*# ]] && continue
+    ss="$line"
+    while [[ "$ss" =~ sc_gate_(band|capacity|price_window) ]]; do
+      m="${BASH_REMATCH[0]}"; out+="$m "; ss="${ss#*"$m"}"
+    done
+  done < "$LIB"
+  printf '%s' "$out"
+}
+check_order="$(check_order)"
 expect "sc_check_gates runs host band, target capacity, then price window" \
   "sc_gate_band sc_gate_capacity sc_gate_price_window " "$check_order"
 
@@ -138,8 +163,23 @@ chk_w="$( ( SC_TRANSPORT=deepseek; . "$LIB" >/dev/null 2>&1
            sc_check_model_override --check -m flash -W >/dev/null; sc_resolve_model >/dev/null 2>&1
            SC_CHECK_MODE=1 SC_PRICE_AT="$PEAK" sc_gate_price_window >/dev/null 2>&1 ); echo "rc=$?" )"
 expect "check mode at peak WITH -W passes" "rc=0" "$chk_w"
-ds_check="$(awk '/^if \[ "\$\{1:-\}" = "--check" \]; then/{f=1} f&&/^fi/{exit} f' "$SCRIPTS/deepseek_sidecar.sh" \
-  | grep -v -E '^[[:space:]]*#' | grep -o -E 'sc_check_model_override "\$@"|sc_check_gates' | tr '\n' ' ')"
+ds_check() {
+  local line in_fn=0 out="" ss m re='sc_check_model_override "\$@"|sc_check_gates'
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      'if [ "${1:-}" = "--check" ]; then'*) in_fn=1; continue ;;
+      'fi'*) [ "$in_fn" = 1 ] && break ;;
+    esac
+    [ "$in_fn" = 1 ] || continue
+    [[ "$line" =~ ^[[:space:]]*# ]] && continue
+    ss="$line"
+    while [[ "$ss" =~ $re ]]; do
+      m="${BASH_REMATCH[0]}"; out+="$m "; ss="${ss#*"$m"}"
+    done
+  done < "$SCRIPTS/deepseek_sidecar.sh"
+  printf '%s' "$out"
+}
+ds_check="$(ds_check)"
 expect "deepseek --check applies the dispatch's flags before its gates" 'sc_check_model_override "$@" sc_check_gates ' "$ds_check"
 
 # ---- 9. an unreadable effort vocabulary fails CLOSED (review F2) -----------------------------------
@@ -212,7 +252,10 @@ rc=0" "$(reg_check available)"
 rm -f "$stubcli"
 _reg_calls=0
 for launcher in anthropic_sidecar.sh codex_proxy_sidecar.sh deepseek_sidecar.sh opencode_sidecar.sh; do
-  grep -q -E '^[[:space:]]*sc_check_registry$' "$SCRIPTS/$launcher" 2>/dev/null && _reg_calls=$((_reg_calls + 1))
+  _f="$SCRIPTS/$launcher"; [ -f "$_f" ] || continue
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    if [[ "$_line" =~ ^[[:space:]]*sc_check_registry$ ]]; then _reg_calls=$((_reg_calls + 1)); break; fi
+  done < "$_f"
 done
 expect "every launcher's --check calls sc_check_registry" "$_launchers" "$_reg_calls"
 

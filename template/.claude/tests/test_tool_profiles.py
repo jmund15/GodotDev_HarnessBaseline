@@ -22,6 +22,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -865,6 +866,46 @@ for _k, _t, _b, _needle in _REFUSALS:
           (_r[0], _needle in _r[3]))
 # A delta a kind already holds changes nothing (the launcher reads no brief, so only -G and -t reach the resolver).
 check("packed: a +Bash grant a reviewer already holds changes nothing", _RB, _packed("reviewer", "+Bash")[1].split("|")[0])
+
+# ---- mcp_config_for: the strict child config sc_mcp_config wraps (shell proof keeps one live wrapper case) ----
+_MC = tempfile.mkdtemp(prefix="tool_profiles_mcpconfig_")
+_MC_CFG = os.path.join(_MC, "cfg")
+_MC_PLUG = os.path.join(_MC, "plug", "semantic-search")
+_MC_WORK = os.path.join(_MC, "work")
+os.makedirs(os.path.join(_MC_CFG, "plugins"))
+os.makedirs(_MC_PLUG)
+os.makedirs(_MC_WORK)
+with open(os.path.join(_MC_CFG, ".claude.json"), "w", encoding="utf-8", newline="\n") as _fh:
+    json.dump({"mcpServers": {"godot": {"command": "node", "args": ["g.js"]}, "ai-worker": {"command": "aiw"},
+                              "git": {"command": "gr"}}, "projects": {}}, _fh)
+with open(os.path.join(_MC_PLUG, ".mcp.json"), "w", encoding="utf-8", newline="\n") as _fh:
+    json.dump({"mcpServers": {"semantic-search": {"command": "node",
+               "args": ["${CLAUDE_PLUGIN_ROOT}/bin/server.js"]}}}, _fh)
+with open(os.path.join(_MC_CFG, "plugins", "installed_plugins.json"), "w", encoding="utf-8", newline="\n") as _fh:
+    json.dump({"version": 2, "plugins": {"semantic-search@dreb": [
+        {"scope": "user", "installPath": Path(_MC_PLUG).as_posix()}]}}, _fh)
+with open(os.path.join(_MC_WORK, ".mcp.json"), "w", encoding="utf-8", newline="\n") as _fh:
+    json.dump({"mcpServers": {"projsrv": {"command": "p"}}}, _fh)
+_MC_SS = "mcp__plugin_semantic-search_semantic-search__search"
+
+
+def _mcp_servers(spec):
+    return sorted(tp.mcp_config_for(spec, config_dir=_MC_CFG, workdir=_MC_WORK)["mcpServers"])
+
+
+for _spec, _want in [
+    ("Read,Glob,Grep", []),
+    ("Read," + _MC_SS, ["plugin:semantic-search:semantic-search"]),
+    ("mcp__godot__get_uid", ["godot"]),
+    ("mcp__godot", ["godot"]),
+    ("mcp__projsrv__a", ["projsrv"]),
+    ("mcp__nosuch__x", []),
+    ("Bash(git *),mcp__godot__get_uid", ["godot"]),
+]:
+    check("mcp-config %s loads %s" % (_spec, ",".join(_want)), _want, _mcp_servers(_spec))
+_mc_plugin = tp.mcp_config_for(_MC_SS, config_dir=_MC_CFG, workdir=_MC_WORK)["mcpServers"][
+    "plugin:semantic-search:semantic-search"]["args"][0]
+check("mcp-config plugin root is substituted", Path(_MC_PLUG).as_posix() + "/bin/server.js", _mc_plugin)
 
 if RAN < 201:
     print("FAIL expected >= 201 cases, ran %d" % RAN)

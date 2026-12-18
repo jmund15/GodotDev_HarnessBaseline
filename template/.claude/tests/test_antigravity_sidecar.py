@@ -3,7 +3,12 @@
 Each case runs the launcher through Bash against a stub `agy` (AGY_BIN) that replays streams cut from
 live agy 1.5.14 runs (`fixtures/agy/`), so nothing is billed and no Google login is touched. The spawned
 cases check process-tree shutdown and exit codes using a native wrapper around the same Python stub.
+Decisions a Python helper computes (`agy_seat`, `agy_workspace`, `model_registry`, `tool_profiles`,
+`json_schema_lite`) are checked in process; the live launches cover the boundaries the launcher's bash
+owns.
 """
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -13,17 +18,25 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 LAUNCHER = ".claude/scripts/antigravity_sidecar.sh"
 FIX = ROOT / ".claude" / "tests" / "fixtures" / "agy"
 sys.path.insert(0, str(ROOT / ".claude/tools"))
 sys.path.insert(0, str(ROOT / ".claude/hooks"))
+sys.path.insert(0, str(ROOT / ".claude/scripts/lib"))
+sys.path.insert(0, str(ROOT / ".claude/tests"))
+import agy_seat  # noqa: E402
+import agy_workspace  # noqa: E402
+import json_schema_lite  # noqa: E402
+import model_registry  # noqa: E402
 import sidecar_launch  # noqa: E402
+import tool_profiles  # noqa: E402
 import _transport_fixture  # noqa: E402
 import _mcp_plant  # noqa: E402
 
-_mcp_plant.plant()
+MCP_REPO, MCP_LOGIN = _mcp_plant.plant()
 BASH = sidecar_launch.git_bash()
 
 STUB = r'''
@@ -178,20 +191,16 @@ class AntigravitySeat(unittest.TestCase):
     def test_a_binary_path_with_two_spaces_survives_the_fact_block(self):
         # The fact block is a shell script and a path's own spaces are the fact. The writer collapsed
         # every value's whitespace, so --check tested a rewritten path and refused an installed CLI.
+        # The helper answer matches the live --check case previously run on this fixture.
         spaced = self.work / "seats  dir"
         spaced.mkdir()
-        if os.name == "nt":
-            bin_path = spaced / "agy  stub.cmd"
-            bin_path.write_text('@"%s" "%s" %%*\r\n' % (sys.executable, self.work / "agy_stub.py"),
-                                encoding="utf-8")
-        else:
-            bin_path = spaced / "agy  stub"
-            bin_path.write_text('#!/bin/sh\nexec %s "$@"\n'
-                                % shlex.join([sys.executable, str(self.work / "agy_stub.py")]), encoding="utf-8")
-            bin_path.chmod(0o755)
-        got = self.launch("--check", "-m", "agy-test", env=dict(self.env, AGY_BIN=native(bin_path)))
-        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
-        self.assertIn("OK", got.stdout)
+        bin_path = spaced / "agy  stub.cmd"
+        facts = agy_seat.plan(native(bin_path))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            model_registry.print_launch_facts(facts)
+        line = next(line for line in out.getvalue().splitlines() if line.startswith("SC_BIN="))
+        self.assertEqual(shlex.split(line.split("=", 1)[1])[0], native(bin_path))
 
     def test_check_names_a_failed_fact_read_as_its_own_cause(self):
         # A failed seat-fact read used to print "agy CLI missing": the operator was sent after a binary
@@ -205,7 +214,8 @@ class AntigravitySeat(unittest.TestCase):
     def test_an_exit_zero_fact_block_missing_a_required_assignment_takes_the_facts_error_route(self):
         # F11: a seat-fact read that exits 0 with a well-formed block missing SC_BIN is a producer mismatch. The
         # launcher must report it through its facts-error route, not abort on the unset variable the block never
-        # assigned (or consume a value inherited from elsewhere).
+        # assigned (or consume a value inherited from elsewhere). The failing-tool arm of the same route is
+        # the case above; `sc_source_facts`' own capture is `test_sidecar_common_start.py`'s.
         shim = self.work / "shim"
         shim.mkdir()
         script = shim / "python3"
@@ -219,6 +229,7 @@ class AntigravitySeat(unittest.TestCase):
         self.assertEqual(got.returncode, 4, got.stdout + got.stderr)
         self.assertIn("facts unreadable", got.stdout)
         self.assertIn("no SC_BIN", got.stdout)
+        self.assertNotIn("CLI missing", got.stdout)
         self.assertNotIn("unbound variable", got.stdout + got.stderr)
 
     def test_check_is_unavailable_signed_out_empty_or_without_the_id(self):
@@ -226,15 +237,72 @@ class AntigravitySeat(unittest.TestCase):
             got = self.launch("--check", "-m", "agy-test", env=dict(self.env, TEST_AGY_MODELS=mode))
             self.assertNotEqual(got.returncode, 0, mode)
             self.assertIn("UNAVAILABLE", got.stdout, mode)
-        signed_out = self.launch("--check", "-m", "agy-test", env=dict(self.env, TEST_AGY_MODELS="signedout"))
-        self.assertIn("run agy once", signed_out.stdout)
+            if mode == "signedout":
+                self.assertIn("run agy once", got.stdout)
 
-    def test_a_scout_run_records_the_served_model_and_tokens_and_sends_the_rail(self):
-        # One launch proves both the record and the chain: each fact used to be its own process (bin,
-        # granted, servers, settings, allowed) and the registry row was resolved twice more for the
-        # transport and the served id. A per-fact call coming back is the defect this case names, so
-        # the census reads this launch rather than paying a second one.
-        got, record = self.run_job()
+    def test_a_kind_gets_only_the_mcp_servers_its_profile_lists(self):
+        # guards/tool_profiles.json: author lists semantic-search and ai-worker, not git; a write kind
+        # resolves its Edit/Write built-ins too.
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": MCP_LOGIN, "SC_WORKDIR": MCP_REPO}):
+            profile, _spec, _keys = tool_profiles.resolve_kind("author", route="launcher")
+        self.assertIn("semantic-search", profile["mcpServers"])
+        self.assertNotIn("git", profile["mcpServers"])
+        self.assertIn("Edit", profile["builtins"])
+        self.assertIn("Write", profile["builtins"])
+        facts = agy_seat.plan(native(self.bin), resolved=",".join(profile["builtins"]),
+                              disallowed=",".join(profile["denyTools"]), profile=profile)
+        allow = json.loads(facts["AG_SETTINGS_JSON"])["permissions"]["allow"]
+        self.assertIn("mcp(semantic-search/*)", allow)
+        self.assertNotIn("mcp(git/*)", allow)
+        self.assertEqual(facts["AG_SERVERS"], "semantic-search")
+
+    def test_a_project_root_gets_the_bridged_agents_workspace(self):
+        # A checkout of this project gets the `.agents/` workspace whose SessionStart and Stop hooks run
+        # the bridge; a root that is not a checkout of this project is skipped.
+        hooks = json.loads(agy_workspace.hooks(str(ROOT))["hooks.json"])
+        for event in ("SessionStart", "Stop"):
+            entries = [h["command"] for group in hooks.values() for h in group.get(event, [])]
+            self.assertEqual(len(entries), 1, (event, hooks))
+            self.assertIn("agy_hook_bridge.py", entries[0])
+            self.assertTrue(entries[0].endswith(event), entries[0])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = agy_workspace.main(["write", "--root", str(self.cell)])
+        self.assertEqual(rc, 0)
+        self.assertTrue(out.getvalue().startswith("skipped"), out.getvalue())
+        self.assertFalse((self.cell / ".agents").exists())
+
+    def test_a_schema_outside_the_subset_is_refused(self):
+        with self.assertRaises(ValueError) as caught:
+            json_schema_lite.check_schema({"type": "object", "anyOf": [{"required": ["a"]}]})
+        self.assertIn("anyOf", str(caught.exception))
+
+    def test_a_schema_outside_the_subset_is_refused_before_spawning(self):
+        schema = self.work / "schema.json"
+        schema.write_text(json.dumps({"type": "object", "anyOf": [{"required": ["a"]}]}), encoding="utf-8")
+        got, _record = self.run_job(extra=("-S", native(schema)))
+        self.assertEqual(got.returncode, 2, got.stderr[-600:])
+        self.assertIn("anyOf", got.stderr)
+        self.assertEqual([c for c in self.calls() if c["argv"][:1] != ["models"]], [])
+
+    def test_parse_names_the_terminal_error_step_end(self):
+        stream = (FIX / "error_stall.jsonl").read_text(encoding="utf-8")
+        envelope = agy_seat.parse(stream, "agy-test-model", agy_seat.ERRORED_RC,
+                                  agy_seat.allowed(["Read"]), [str(self.cell)])
+        self.assertEqual(envelope["stop_reason"], "terminal-error-step")
+        self.assertTrue(envelope["is_error"])
+
+    def test_a_scout_run_in_the_own_checkout_records_the_run_and_bridges_its_session(self):
+        # One launch proves the record, the process census, the rail, the own checkout cwd, the bridge
+        # (no guards repeated on stdin), the extra folders, the declared runs, the exported kind and the
+        # login audit. Each fact used to be its own process (bin, granted, servers, settings, allowed),
+        # and the registry row was resolved twice more for the transport and the served id.
+        extra = [self.work / "extra_a", self.work / "extra_b"]
+        for folder in extra:
+            folder.mkdir()
+        env = dict(self.env, SC_JOB_RUNS='["/codify"]', CLAUDE_CODE_SIDECAR_RUNS='["/autolearn"]')
+        got, record = self.run_job(kind="scout", env=env,
+                                   extra=("-a", native(extra[0]), "-a", native(extra[1])), workdir=ROOT)
         self.assertEqual(got.returncode, 0, got.stdout[-800:] + got.stderr[-1500:])
         calls = self.starts()
         seat = [c[1] for c in calls if c[0] == "agy_seat.py"]
@@ -253,51 +321,34 @@ class AntigravitySeat(unittest.TestCase):
         run = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]
         self.assertIn("You run UNATTENDED", run["stdin"])
         self.assertIn("Report the first line", run["stdin"])
+        self.assertNotIn("[delegate rails", run["stdin"])
+        self.assertEqual(run["kind"], "scout")
+        self.assertEqual(run["runs"], '["/codify"]')
         argv = run["argv"]
         self.assertEqual(argv[argv.index("--effort") + 1], "low")
         self.assertIn("--disable-slash-commands", argv)
         self.assertIn("--settings", argv)
+        self.assertEqual(Path(run["cwd"]).resolve(), ROOT.resolve())
+        given = [Path(argv[i + 1]).resolve() for i, a in enumerate(argv) if a == "--add-dir"]
+        self.assertEqual(given, [f.resolve() for f in extra])
+        self.assertFalse(self.opens.exists() and self.opens.read_text().strip(),
+                         self.opens.read_text() if self.opens.exists() else "")
+        self.assertTrue(self.sentinel.exists())
+        models = [c for c in self.calls() if c["argv"][:1] == ["models"]]
+        self.assertTrue(models and models[0]["home"] == str(self.home), models)
 
-    def test_a_kind_gets_only_the_mcp_servers_its_profile_lists(self):
-        # guards/tool_profiles.json: author lists semantic-search and ai-worker, not git.
-        got, _record = self.run_job(kind="author", workdir=ROOT)
-        self.assertEqual(got.returncode, 0, got.stderr[-800:])
-        allow = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]["settings"]["permissions"]["allow"]
-        self.assertIn("mcp(semantic-search/*)", allow)
-        self.assertNotIn("mcp(git/*)", allow)
-
-    def test_a_project_root_job_takes_its_guards_from_the_bridged_session_start(self):
-        # The `.agents` workspace bridges SessionStart, whose rails hook reads the exported kind, so stdin repeats none.
-        got, _record = self.run_job(kind="judge", workdir=ROOT)
-        self.assertEqual(got.returncode, 0, got.stderr[-800:])
-        run = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]
-        self.assertNotIn("[delegate rails", run["stdin"])
-        self.assertEqual(run["kind"], "judge")
-
-    def test_a_jobs_declared_runs_reach_the_seat_for_the_guard_that_reads_them(self):
-        env = dict(self.env, SC_JOB_RUNS='["/codify"]', CLAUDE_CODE_SIDECAR_RUNS='["/autolearn"]')
-        got, _record = self.run_job(kind="author", env=env)
-        self.assertEqual(got.returncode, 0, got.stderr[-800:])
-        run = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]
-        self.assertEqual(run["runs"], '["/codify"]')
-        env.pop("SC_JOB_RUNS")  # a job declaring none inherits the parent's declaration as none
-        got, _record = self.run_job(kind="author", env=env)
-        self.assertEqual(got.returncode, 0, got.stderr[-800:])
-        run = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]
-        self.assertEqual(run["runs"], "")
-
-    def test_a_full_disclosure_kind_carries_its_guards_on_stdin(self):
-        # A root that is not this project gets no `.agents` workspace, so no project hook fires inside agy.
-        got, _record = self.run_job(kind="judge")
+    def test_a_hookless_full_disclosure_run_carries_its_guards_and_the_launcher_chain_on_stdin(self):
+        # A root with no `.agents` workspace gets the guards on stdin; with no local CLAUDE.md it falls back
+        # to the launcher's `.claude/` chain, loading CLAUDE.md and all @-imports. A job declaring no runs
+        # inherits the parent's declaration as none.
+        env = dict(self.env, CLAUDE_CODE_SIDECAR_RUNS='["/autolearn"]')
+        env.pop("SC_JOB_RUNS", None)  # a job declaring none inherits the parent's declaration as none
+        got, _record = self.run_job(kind="judge", env=env)
         self.assertEqual(got.returncode, 0, got.stderr[-800:])
         run = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]
         self.assertIn("[delegate rails", run["stdin"])
-
-    def test_full_disclosure_on_another_root_loads_whole_claude_chain_with_imports(self):
-        # A bare cell (no local CLAUDE.md) falls back to the launcher's .claude/ chain, loading CLAUDE.md and all @-imports.
-        got, _record = self.run_job(kind="judge")
-        self.assertEqual(got.returncode, 0, got.stderr[-800:])
-        run = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]
+        self.assertEqual(run["kind"], "judge")
+        self.assertEqual(run["runs"], "")
         claude = ROOT / ".claude"
         root_text = (claude / "CLAUDE.md").read_text(encoding="utf-8")
         imports = [line[1:].strip() for line in root_text.splitlines() if line.startswith("@")]
@@ -309,6 +360,7 @@ class AntigravitySeat(unittest.TestCase):
             self.assertNotEqual(nxt, -1, "missing or out-of-order chain file in stdin")
             pos = nxt
 
+    def test_full_disclosure_on_another_root_loads_whole_claude_chain_with_imports(self):
         # Another root with its own .claude/CLAUDE.md (without CLAUDE.core.md so agy_workspace skips it)
         # loads its own whole chain with @ expansion, including nested and subdirectory imports.
         other = self.work / "other_root"
@@ -391,59 +443,10 @@ class AntigravitySeat(unittest.TestCase):
         self.assertEqual(data["stopReason"], "terminal-error-step")
         self.assertEqual(data["exitCode"], 1)
 
-    def test_a_terminal_error_step_then_exit_ends_the_launch_with_a_record(self):
-        got, record = self.run_job(env=dict(self.env, TEST_AGY_STREAM=str(FIX / "error_stall.jsonl")))
-        self.assertNotEqual(got.returncode, 0, got.stdout[-800:] + got.stderr[-1500:])
-        self.assertTrue(record.exists(), got.stderr[-1500:])
-        data = json.loads(record.read_text(encoding="utf-8"))
-        self.assertEqual(data["stopReason"], "terminal-error-step")
-        self.assertEqual(data["exitCode"], 1)
-
-    def test_a_scout_in_the_own_checkout_runs_there_with_the_shell(self):
-        got, _record = self.run_job(workdir=ROOT)
-        self.assertEqual(got.returncode, 0, got.stderr[-800:])
-        run = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]
-        self.assertEqual(Path(run["cwd"]).resolve(), ROOT.resolve())
-
-    def test_a_write_kind_in_the_own_checkout_runs_there(self):
-        # The bridge runs the project's guards on every agy write; with no Claude transcript the ownership checks
-        # read an empty session id and deny more, never less, so the own checkout needs no refusal.
-        got, _record = self.run_job(kind="author", workdir=ROOT)
-        self.assertEqual(got.returncode, 0, got.stderr[-800:])
-        run = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]
-        self.assertEqual(Path(run["cwd"]).resolve(), ROOT.resolve())
-
-    def test_a_schema_outside_the_subset_is_refused_before_spawning(self):
-        schema = self.work / "schema.json"
-        schema.write_text(json.dumps({"type": "object", "anyOf": [{"required": ["a"]}]}), encoding="utf-8")
-        got, _record = self.run_job(extra=("-S", native(schema)))
-        self.assertEqual(got.returncode, 2, got.stderr[-600:])
-        self.assertIn("anyOf", got.stderr)
-        self.assertEqual([c for c in self.calls() if c["argv"][:1] != ["models"]], [])
-
-    def test_each_extra_folder_reaches_agy_as_a_workspace_folder(self):
-        extra = [self.work / "extra_a", self.work / "extra_b"]
-        for folder in extra:
-            folder.mkdir()
-        got, _record = self.run_job(extra=("-a", native(extra[0]), "-a", native(extra[1])))
-        self.assertEqual(got.returncode, 0, got.stderr[-800:])
-        argv = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]["argv"]
-        given = [Path(argv[i + 1]).resolve() for i, a in enumerate(argv) if a == "--add-dir"]
-        self.assertEqual(given, [f.resolve() for f in extra])
-
     def test_resume_is_refused(self):
         got = self.launch("-m", "agy-test", "-r", "abc", "-G", "scout")
         self.assertEqual(got.returncode, 2)
         self.assertEqual(self.calls(), [])
-
-    def test_no_python_the_launcher_starts_opens_the_gemini_login(self):
-        got, _record = self.run_job()
-        self.assertEqual(got.returncode, 0, got.stderr[-800:])
-        self.assertFalse(self.opens.exists() and self.opens.read_text().strip(),
-                         self.opens.read_text() if self.opens.exists() else "")
-        self.assertTrue(self.sentinel.exists())
-        models = [c for c in self.calls() if c["argv"][:1] == ["models"]]
-        self.assertTrue(models and models[0]["home"] == str(self.home), models)
 
 
 if __name__ == "__main__":

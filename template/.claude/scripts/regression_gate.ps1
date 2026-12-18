@@ -1894,7 +1894,7 @@ if ($script:Recompiled -and -not $sanityRed) {
     $verdict = Get-IntegrationVerdict -Plan $plan -Baseline $bl.baseline -Sentinel $bl.sentinel -ElapsedSec $intSw.Elapsed.TotalSeconds `
         -LockWaitMs $intLockMs -RunsRoot $script:RunDir
     $fresh = Get-FreshDurations -Plan $plan
-    $manifestLine = Save-BatchManifest -Path $manifestPath -Plan $plan -Counters $counters -Fresh $fresh -AllSegments $allUnitSegs
+    $manifestLine = Save-BatchManifest -Path $manifestPath -Plan $plan -Counters $counters -Fresh $fresh -AllSegments $allUnitSegs -RendererClasses $renderClasses
     $bi = 0
     foreach ($p in $plan) {
         $bi++

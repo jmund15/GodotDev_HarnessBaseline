@@ -35,6 +35,7 @@ FIXTURE = HERE / "fixtures" / "compaction_intent" / "rows.jsonl"
 SID = "00000000-0000-4000-8000-intentproof0"
 sys.path.insert(0, str(HOOKS))
 from amend_delivery import HOOK_TEXT_CAP as HOOK_OUTPUT_LIMIT  # noqa: E402
+import _compaction_rail  # noqa: E402
 
 GOAL_A = "GOAL-A-START " + " ".join(f"set-in-stone-{i}" for i in range(180))[:2850] + " GOAL-A-END"
 GOAL_B = "GOAL-B-START " + " ".join(f"idea-brainstorm-{i}" for i in range(250))[:4470] + " GOAL-B-END"
@@ -265,7 +266,7 @@ def main():
         cases.append(("a SessionStart(compact) carrying agent_id gets no parent owner messages",
                       parts and all(part == "" for part in parts) and not crashed))
         rail, _, _ = world.run("subagent_compaction_rail.py", PRE_AUTO)
-        cases.append(("subagent auto PreCompact: the subagent rail prints", '"Task" section' in rail))
+        cases.append(("subagent auto PreCompact: the subagent rail prints", _compaction_rail._SUBAGENT_TASK in rail))
 
     with tempfile.TemporaryDirectory() as tmp:
         world = World(tmp)

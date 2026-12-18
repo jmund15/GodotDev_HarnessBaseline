@@ -383,6 +383,8 @@ CWD_READS = {
     "tools/machine_slots.py": (1, "records the holder's own cwd as a fact in its lane note"),
     "tools/orchestration_metrics.py": (2, "a diagnostic prints the cwd it searched; the session-store match is a separate use"),
     "tools/sidecar_fanout.py": (5, "the cwd a launched job and its relative inputs resolve against"),
+    "tools/vault_sync.py": (1, "git runs the pre-commit hook from the worktree top, so the cwd is that top with no "
+                               "rev-parse spawn"),
     "scripts/_read_recorder/sitecustomize.py": (2, "records the cwd a child process ran in"),
 }
 CWD_PATTERN = re.compile(r"os\.getcwd\(\)|\bPath\.cwd\(\)|pathlib\.Path\.cwd\(\)|default=['\"]\.['\"]")

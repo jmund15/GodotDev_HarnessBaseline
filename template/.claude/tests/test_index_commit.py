@@ -31,17 +31,18 @@ import re
 import subprocess
 import sys
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from _case_pool import _jobs  # noqa: E402
+from _git_fixture import built  # noqa: E402
+from _hook_call import copy_repo, run_main  # noqa: E402
 from _module_closure import copy_closure  # noqa: E402
 REPO = HERE.parents[1]
 TOOL = REPO / ".claude" / "tools" / "index_commit.py"
 sys.path.insert(0, str(TOOL.parent))
 import lock_merge  # the lock's one serializer: the committed format every fixture lock must match
+import index_commit  # noqa: E402
 
 
 def lock_text(lock):
@@ -86,9 +87,9 @@ def git(root, args, env, check_rc=True, **kw):
     return proc
 
 
-def scene(tmp, name):
-    """A fresh repo: the tool plus its two imports, a lock with HEAD_ROWS, and a peer file."""
-    root = Path(tmp) / name
+def _build_scene(root):
+    """The seed repository every case copies: the tool plus its two imports, a lock with HEAD_ROWS, and a peer file."""
+    root = Path(root)
     (root / ".claude" / "tools").mkdir(parents=True)
     (root / ".claude" / "hooks").mkdir(parents=True)
     (root / ".claude" / "tests").mkdir(parents=True)
@@ -101,10 +102,23 @@ def scene(tmp, name):
     git(root, ["init", "-q", "-b", "main"], env)
     git(root, ["add", "-A"], env)
     git(root, ["commit", "-q", "-m", "seed"], env)
-    return root, env
+
+
+def scene(tmp, name):
+    """A fresh repo, copied from the built seed: the tool plus its two imports, a lock with HEAD_ROWS, and a peer file."""
+    root = Path(tmp) / name
+    copy_repo(built("index_commit.scene", _build_scene), root)
+    return root, git_env(root)
 
 
 def tool(root, env, args, extra_env=None):
+    run_env = dict(env)
+    if extra_env:
+        run_env.update(extra_env)
+    return run_main(index_commit, list(args), env=run_env, cwd=str(root))
+
+
+def tool_cli(root, env, args, extra_env=None):
     run_env = dict(env)
     if extra_env:
         run_env.update(extra_env)
@@ -758,6 +772,15 @@ def case_submodule_without_checkout(tmp):
           not (root / ".git" / "index-nocheckout").exists(), "")
 
 
+def case_cli_entry(tmp):
+    root, env = scene(tmp, "cli")
+    proc = tool_cli(root, env, ["--help"])
+    check("the tool imports and exits 0 from its registered command",
+          proc.returncode == 0 and "usage" in (proc.stdout + proc.stderr).lower(), proc.stderr)
+    proc = tool_cli(root, env, ["stage"])
+    check("the tool exits 2 on a stage missing --name", proc.returncode == 2, proc.stderr)
+
+
 def main():
     if not TOOL.exists():
         print("FAIL tool missing: %s" % TOOL)
@@ -769,7 +792,7 @@ def main():
              case_resync_before_commit, case_blob, case_blob_keeps_head_mode, case_no_commit_argv,
              case_usage_errors, case_entries_keep_modes_and_peer, case_resync_keeps_same_blob_peer_mode,
              case_resync_nochange_entry, case_failed_stage_keeps_peer_rows, case_resync_transaction,
-             case_submodule_gitlink, case_submodule_without_checkout)
+             case_submodule_gitlink, case_submodule_without_checkout, case_cli_entry)
 
     def attempt(case, tmp):
         try:
@@ -777,11 +800,11 @@ def main():
         except Exception as exc:  # a case that cannot stage its fixture is a failure
             check("%s crashed" % case.__name__, False, "%r" % (exc,))
 
-    # The cases spend their time spawning git and the tool, and each builds its own scene (a repo named for it),
-    # so they run beside each other.
-    with tempfile.TemporaryDirectory(prefix="index_commit_proof_") as tmp, ThreadPoolExecutor(max_workers=_jobs(None)) as pool:
-        for future in [pool.submit(attempt, case, tmp) for case in cases]:
-            future.result()
+    # The decision cases run the tool in process, whose working directory is process-wide, so they run in order;
+    # each copies the seed repository it mutates.
+    with tempfile.TemporaryDirectory(prefix="index_commit_proof_") as tmp:
+        for case in cases:
+            attempt(case, tmp)
     print("\n%d failure(s)" % len(failures) if failures else "\nall ok")
     for line in failures:
         print("  " + line)

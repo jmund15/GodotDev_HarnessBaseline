@@ -29,8 +29,16 @@ runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 
 CROWDED, ROOMY = 0.97, 0.20
-TIMEOUT = ("fail", 1.0, "TIMEOUT after 120s")
+# The runner's timeout detail: its own line, then everything the proof printed before it was ended
+# (_proof_runner/attempt.py), so the last line can be a case the proof finished.
+TIMEOUT = ("fail", 1.0, "TIMEOUT after 120s\nOK   a case the proof finished before it was ended")
 ASSERT = ("fail", 1.0, "AssertionError: planted")
+# A proof whose own subprocess call timed out: its captured traceback ends in the TimeoutExpired it raised.
+RAISED = ("fail", 1.0, "Traceback (most recent call last):\n  File \"proof.py\", line 9, in <module>\nsubprocess.TimeoutExpired: Command '[\'bash\']' timed out after 60 seconds")
+# A unittest proof's error, in the shape it prints: the traceback's exception line, then the run's tally last.
+ERRORED = ("fail", 1.0, "..E.\n" + "=" * 70 + "\nERROR: test_case (__main__.Seat.test_case)\n" + "-" * 70
+           + "\nTraceback (most recent call last):\n  File \"proof.py\", line 9, in test_case\n    env.pop(\"X\")\n"
+           "KeyError: 'X'\n\n" + "-" * 70 + "\nRan 4 tests in 1.000s\n\nFAILED (errors=1)")
 PASS = ("pass", 1.0, "")
 
 
@@ -112,9 +120,20 @@ class Contention(unittest.TestCase):
         self.assertEqual(code, 2, out)
         self.assertIn("CONTENDED", out)
         self.assertIn("contended (exit 2", out, "the summary names the proof among those the run could not judge")
+        for attempt in ("pool:", "alone:"):
+            shown = next((ln for ln in out.splitlines() if ln.split("|", 1)[-1].strip().startswith(attempt)), "")
+            self.assertIn("TIMEOUT after 120s", shown, "each attempt's line says it was ended at its bound: %r" % shown)
         self.assertNotIn("FAIL ", out)
         self.assertEqual(calls["test_hang.py"], 2)
         self.assertEqual(len(room.waits), 1, "the alone retry waits for room once, then runs whatever it finds")
+
+    def test_a_proof_raised_timeout_shows_its_own_timeout_line(self):
+        code, _, _, out = self.run_all({"test_raised.py": [(RAISED, CROWDED), (RAISED, CROWDED)]})
+        self.assertEqual(code, 2, out)
+        for attempt in ("pool:", "alone:"):
+            shown = next((ln for ln in out.splitlines() if ln.split("|", 1)[-1].strip().startswith(attempt)), "")
+            self.assertIn("TimeoutExpired", shown, "the attempt line names the timeout the proof raised: %r" % shown)
+            self.assertNotIn("Traceback", shown, "a traceback's header is not a timeout line: %r" % shown)
 
     def test_the_wait_for_room_ends_at_the_run_deadline(self):
         _, _, room, out = self.run_all({"test_busy.py": [(ASSERT, CROWDED), (ASSERT, CROWDED)]},
@@ -141,6 +160,14 @@ class Contention(unittest.TestCase):
         self.assertIn("FAIL ", out)
         self.assertNotIn("CONTENDED", out)
         self.assertEqual(room.waits, [], "a red that ran with room has nothing to wait out")
+
+    def test_a_contended_error_shows_the_line_that_names_it(self):
+        code, _, _, out = self.run_all({"test_err.py": [(ERRORED, CROWDED), (ERRORED, CROWDED)]},
+                                       durations={"test_err.py": 2.0})
+        self.assertEqual(code, 2, out)
+        for attempt in ("pool:", "alone:"):
+            shown = next((ln for ln in out.splitlines() if ln.split("|", 1)[-1].strip().startswith(attempt)), "")
+            self.assertIn("KeyError: 'X'", shown, "the attempt line names the failure, not the run's tally: %r" % shown)
 
     def test_an_assertion_red_that_repeats_alone_while_crowded_is_contended(self):
         code, _, _, out = self.run_all({"test_budget.py": [(ASSERT, CROWDED), (ASSERT, CROWDED)]},

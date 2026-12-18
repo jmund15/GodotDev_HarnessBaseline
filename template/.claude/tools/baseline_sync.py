@@ -53,6 +53,7 @@ import adaptation  # noqa: E402
 import layer_closure  # noqa: E402
 import cli_usage  # noqa: E402
 import lock_merge  # noqa: E402  the lock's one serializer; the merge driver writes the same bytes
+from baseline_rows import entry_status as _entry_status, row_status  # noqa: E402,F401
 
 OPS = ("check", "diff", "pull", "update-lock", "migrate", "upgrade",
        "classify", "judge", "triage", "forget", "gc", "fork", "track",
@@ -1479,21 +1480,6 @@ def _prune_judged(entry: dict, relpath: str) -> None:
         judged.pop("borderline", None)
     if not judged:
         entry.pop("judged", None)
-
-
-def _entry_status(entry: dict) -> str:
-    return str(entry.get("status", "tracked"))
-
-
-def row_status(lock: dict, relpath: str) -> str | None:
-    """A path's status: its row's, else `local` under the lock's `never_ship` prefixes, else None (unjudged).
-    An unjudged path is no decision, so `candidates` lists it until `classify` or `judge` records one."""
-    entry = (lock.get("files") or {}).get(relpath)
-    if entry is not None:
-        return _entry_status(entry)
-    if relpath.startswith(tuple(lock.get("never_ship") or ())):
-        return "local"
-    return None
 
 
 def _row_base(lock: dict, entry: dict) -> str | None:
