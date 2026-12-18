@@ -1257,6 +1257,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/commands/reference/pr_pipeline_reports.md",
+      "layer": "coding",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/commands/reference/pr_ready_boot_correlation.md",
       "layer": "godot",
       "sync": "auto"

@@ -444,16 +444,16 @@ def main():
 
         # --- pr_pipeline: the project steps of the shared batch PR loop (commands/pr_pipeline.md) ---------
         pipe = os.path.join(tmp, "pr_pipeline")  # its own dir: the shared one holds earlier cases' defaults files
-        points = ("discover", "sync", "pre_review", "gate", "checklist", "post_merge")
+        points = ("discover", "sync", "pre_review", "waive", "post_review", "gate", "checklist", "pre_merge", "post_merge")
         empty_points = {point: [] for point in points}
         claude_dir = _claude_dir_with(pipe, None)
-        cases.append(("pr_pipeline defaults to six empty hook points",
+        cases.append(("pr_pipeline defaults to empty hook points",
                       adaptation.DEFAULTS.get("pr_pipeline") == empty_points
                       and adaptation.get(claude_dir, "pr_pipeline") == empty_points))
         rows = {"gate": ["python3 tools/gate.py --full"], "post_merge": ["/update_roadmap"]}
         claude_dir = _claude_dir_with(pipe, json.dumps({"pr_pipeline": rows}))
         result, err = _capture_stderr(lambda: adaptation.load(claude_dir))
-        cases.append(("a pr_pipeline naming two points loads and leaves the other four empty",
+        cases.append(("a pr_pipeline naming two points loads and leaves the others empty",
                       result.get("pr_pipeline") == dict(empty_points, **rows) and err == ""))
         cases.append(("a dotted name reads one hook point; an unset point reads empty",
                       adaptation.get(claude_dir, "pr_pipeline.gate") == rows["gate"]
@@ -626,7 +626,7 @@ def main():
         code, out, _ = cli("get", "pr_pipeline.sync")
         cases.append(("get of an unset hook point prints nothing and exits 0", code == 0 and out == ""))
         code, out, _ = cli("get", "pr_pipeline")
-        cases.append(("get pr_pipeline prints the six points as one JSON line",
+        cases.append(("get pr_pipeline prints the nine points as one JSON line",
                       code == 0 and len(out.splitlines()) == 1 and json.loads(out) == dict(empty_points, gate=["a b", "/c"])))
         with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
             json.dump({"post_pull": ["a {pre_pull}", "b"]}, fh)

@@ -141,6 +141,7 @@
     ".claude/commands/reference/metrics_reports.md": "pure",
     ".claude/commands/reference/plan_check_detail.md": "coding",
     ".claude/commands/reference/plan_part_cross_reference.md": "coding",
+    ".claude/commands/reference/pr_pipeline_reports.md": "coding",
     ".claude/commands/reference/pr_ready_boot_correlation.md": "godot",
     ".claude/commands/reference/pr_ready_reachability.md": "coding",
     ".claude/commands/reference/regression_gate_reference.md": "godot",

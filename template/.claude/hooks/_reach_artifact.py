@@ -16,7 +16,7 @@ A scratch source file that quotes a `task` fence carries nothing: its kind is no
 |---|---|
 | `rows` | a job lists `rows` or an `alias` |
 | `slice-rows` | a job that is not a review job lists `rows` or an `alias`: the slice pins and the job-set split are decided for work jobs, and a review job's rows follow its panel's width |
-| `brief` | the file holds a `task` fence (a malformed one is still a brief). A job's `promptFile` is not one: the brief it names was authored when it was written, and a tool-written jobs file is no hand-written brief |
+| `brief` | the file holds a `task` fence (a malformed one is still a brief); or a jobs file names, for a job that is not a review job, a brief that holds no `task` fence: that brief's own write carried no field, so the jobs write is the last moment before launch. A fenced brief carried the field at its own write, and a review seat's brief is its panel's |
 | `plan` | a job carries a `plan` |
 | `workdir` | a job's `workdir` names a checkout other than `.` |
 | `owner-pin` | a job records `pick: owner` |
@@ -161,6 +161,16 @@ def _orders_a_runner(root, job, reads):
                for command in commands for run in _wide_runs.classify(command, root, root, reads))
 
 
+def _fenceless_brief(root, job, reads):
+    """True when the job names a brief that exists and holds no `task` fence. The brief is appended to `reads`."""
+    prompt = prompt_file(root, job)
+    if not prompt:
+        return False
+    reads.append(prompt)
+    text = _read(prompt, [""])
+    return text is not None and not _task_block(text)[1]
+
+
 def _effort_written(job):
     rows = job.get("rows")
     return bool(job.get("effort")) or (isinstance(rows, dict) and any(rows.values()))
@@ -176,6 +186,8 @@ def _job_fields(root, jobs, reads):
             found.add("rows")
             if row.get("guard") != "review":
                 found.add("slice-rows")
+        if row.get("guard") != "review" and _fenceless_brief(root, job, reads):
+            found.add("brief")
         if isinstance(job.get("plan"), str):
             found.add("plan")
         if isinstance(job.get("workdir"), str) and job["workdir"] != ".":

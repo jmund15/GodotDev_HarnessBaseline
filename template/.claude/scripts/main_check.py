@@ -475,12 +475,13 @@ def session_of(repo, commit):
 
 
 def range_session(repo, range_start, tip):
-    """The one session that landed every commit of the range, else None. The close runs no bisect, so a red belongs to a
-    session only when no other session landed beside it. One `log` reads every commit's trailer, each record opening
-    with a NUL."""
+    """The one session that landed every claimed commit of the range, else None. The close runs no bisect, so a red belongs
+    to a session only when no other session landed beside it. A commit with no trailer (a cherry-picked delegate commit)
+    claims no session and never hides the red from the one that landed the rest. One `log` reads every commit's
+    trailer, each record opening with a NUL."""
     out = git_try(repo, "log", "--format=%x00%(trailers:key=Claude-Session,valueonly)", "%s..%s" % (range_start, tip)).text
     sessions = {next((line.strip() for line in record.splitlines() if line.strip()), None)
-                for record in out.split("\0")[1:]}
+                for record in out.split("\0")[1:]} - {None}
     return sessions.pop() if len(sessions) == 1 else None
 
 

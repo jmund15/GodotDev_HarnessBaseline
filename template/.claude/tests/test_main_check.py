@@ -501,6 +501,13 @@ class Verdict(StageCase):
         self.run_planted('r2', self.red_record(self.red('test_other.py')))
         rows = [r for r in self.state['rows'] if r['name'] == 'test_other.py']
         self.assertEqual([(r['commit'], r['session']) for r in rows], [(None, None)])
+        # A commit with no trailer (a cherry-picked delegate commit) claims no session, so it never hides the red from the
+        # one session that landed the rest of the range.
+        self.land('fifth', session='sess-d', **{'.claude__notes.md': 'e\n'})
+        self.land('sixth', **{'.claude__notes.md': 'f\n'})
+        self.run_planted('r3', self.red_record(self.red('test_third.py')))
+        rows = [r for r in self.state['rows'] if r['name'] == 'test_third.py']
+        self.assertEqual([(r['commit'], r['session']) for r in rows], [(None, 'sess-d')])
 
     def test_a_case_that_outran_its_bound_gets_the_timeout_cause_and_a_crashed_worker_the_crash_cause(self):
         self.land('first', **{'.claude__tests__test_slow_unit.py': 'print("ok")\n',
