@@ -382,6 +382,176 @@ class MachineSlots(unittest.TestCase):
         self.assertIsNone(got)
         self.assertIn('test_x.py', out.read_text(encoding='utf-8'))
 
+    def _job(self, label, kind='author'):
+        """The environment of a dispatched job named `label`; `_wait` bounds its one call to a fraction of a second."""
+        env = {'CLAUDE_CODE_SIDECAR': 'anthropic', 'CLAUDE_CODE_SIDECAR_KIND': kind}
+        if label:
+            env['CLAUDE_CODE_SIDECAR_LABEL'] = label
+        stack = contextlib.ExitStack()
+        stack.enter_context(patch.dict(os.environ, env))
+        stack.enter_context(patch.object(slots, 'JOB_WAIT_S', 0.3))
+        if not label:
+            os.environ.pop('CLAUDE_CODE_SIDECAR_LABEL', None)
+            os.environ.pop('SC_LABEL', None)
+        return stack
+
+    def _job_that_missed_behind_a_head(self, label='job-a'):
+        """One lane, held; an unbounded head queued; the job asks once and gives up behind it (its pid sorts before
+        `later`'s, so the job came first). Then a waiter arrives that came after the job, the head is served and
+        leaves, and the lane frees. Returns that later waiter's ticket."""
+        os.environ['HARNESS_MACHINE_SLOTS'] = '1'
+        holder = slots.take(True)
+        head = self._plant(111)
+        with self._job(label):
+            self.assertIsNone(slots.admit(['python', 'test_x.py']), 'the job waits behind the head and owes its run')
+        later = self._plant(999999999999)
+        slots.release(head[1])
+        slots.release_all(holder)
+        return later
+
+    def test_a_dispatched_jobs_retry_is_served_ahead_of_a_waiter_that_came_after_its_first_try(self):
+        later = self._job_that_missed_behind_a_head()
+        with self._job('job-a'):
+            held = slots.admit(['python', 'test_x.py'])
+        self.assertIsNotNone(held, 'the retry queued behind a waiter that arrived after the job first asked')
+        slots.release_all(held)
+        self.assertEqual(slots._queued(str(Path(self.folder) / 'queue')), [later[0]], 'the later waiter keeps its ticket')
+
+    def test_a_served_jobs_place_is_forgotten_so_its_next_run_queues_at_the_back(self):
+        later = self._job_that_missed_behind_a_head()
+        with self._job('job-a'):
+            slots.release_all(slots.admit(['python', 'test_x.py']))
+        slots.release(later[1])
+        queue = str(Path(self.folder) / 'queue')
+        os.environ['HARNESS_MACHINE_SLOTS'] = '1'
+        holder = slots.take(True)
+        head = self._plant(111)
+        newer = self._plant(999999999999)
+        slots.release(head[1])
+        slots.release_all(holder)
+        with self._job('job-a'):
+            self.assertIsNone(slots.admit(['python', 'test_x.py']), 'a served job asks again as a new arrival')
+        self.assertEqual(slots._queued(queue), [newer[0]])
+
+    def test_a_job_that_stays_away_past_the_kept_time_loses_its_place(self):
+        later = self._job_that_missed_behind_a_head()
+        with self._job('job-a'), patch.object(slots, 'PLACE_KEPT_S', -1):
+            self.assertIsNone(slots.admit(['python', 'test_x.py']), 'a place kept past its time would hold the queue for a job that left')
+        self.assertEqual(slots._queued(str(Path(self.folder) / 'queue')), [later[0]])
+
+    def test_one_jobs_place_is_not_another_jobs(self):
+        self._job_that_missed_behind_a_head('job-a')
+        with self._job('job-b'):
+            self.assertIsNone(slots.admit(['python', 'test_x.py']), 'a job that never asked has no place to keep')
+
+    def test_a_dispatched_job_without_a_label_keeps_no_place(self):
+        self._job_that_missed_behind_a_head('')
+        with self._job(''):
+            self.assertIsNone(slots.admit(['python', 'test_x.py']))
+
+    def test_a_gate_jobs_unbounded_take_records_no_place(self):
+        os.environ['HARNESS_MACHINE_SLOTS'] = '1'
+        holder = slots.take(True)
+        try:
+            with self._job('job-g', kind='gate'):
+                self.assertIsNone(slots.take(False, deadline=time.time() + .2))
+        finally:
+            slots.release_all(holder)
+        self.assertFalse((Path(self.folder) / 'places.json').exists())
+
+    def test_run_keeps_the_jobs_place_across_retries_the_way_admit_does(self):
+        later = self._job_that_missed_behind_a_head()
+        argv = ['machine_slots.py', 'run', '--', sys.executable, '-c', 'pass']
+        with self._job('job-a'), patch.object(sys, 'argv', argv):
+            self.assertEqual(slots.main(), 0, 'the retried run waited behind a waiter that came after its first try')
+        self.assertEqual(slots._queued(str(Path(self.folder) / 'queue')), [later[0]])
+
+    def _wide_head_behind(self, holders, waiting_ones=0, waiting_wide=0, count=12, exclusive=False):
+        """A twelve-lane pool: `holders` general lanes held by another taker and the reserved lane held, then a take of
+        `count` lanes queued as the head (it collects the free lanes and waits for the holders'), then `waiting_ones`
+        one-lane and `waiting_wide` two-lane takes queued behind it. Everything the case starts is released when it
+        ends. Returns a namespace: `head` and `waiters` (result dicts, `held` once served) and `holders` (the lanes
+        the case holds, for it to release)."""
+        os.environ['HARNESS_MACHINE_SLOTS'] = '12'
+        out = type('Pool', (), {})()
+        out.holders = slots.take(False, holders) if holders else []
+        reserve = slots._reserve_lane(self.folder, 12, 'test')
+        out.head, out.waiters, threads = {}, [], []
+        def cleanup():
+            slots.release_all(out.holders)
+            slots.release(reserve)
+            for thread in threads:
+                thread.join(25)
+            for result in [out.head] + out.waiters:
+                slots.release_all(result.get('held'))
+        self.addCleanup(cleanup)
+        def take(result, exclusive, count):
+            result['held'] = slots.take(exclusive, count, deadline=time.time() + 12)
+        threads.append(threading.Thread(target=take, args=(out.head, exclusive, count)))
+        threads[-1].start()
+        self._wait_for_tickets(1)
+        until = time.monotonic() + 5
+        while not (Path(self.folder) / 'drain.lock').exists() and time.monotonic() < until:
+            time.sleep(.01)
+        for index in range(waiting_ones + waiting_wide):
+            out.waiters.append({})
+            threads.append(threading.Thread(target=take, args=(out.waiters[-1], False, 1 if index < waiting_ones else 2)))
+            threads[-1].start()
+            self._wait_for_tickets(2 + index)
+        return out
+
+    def _served(self, result, seconds=4.0):
+        """Whether `result` got its lanes within `seconds`."""
+        until = time.monotonic() + seconds
+        while not result.get('held') and time.monotonic() < until:
+            time.sleep(.02)
+        return bool(result.get('held'))
+
+    def test_a_wide_take_leaves_lanes_for_the_one_lane_takes_queued_behind_it(self):
+        pool = self._wide_head_behind(holders=1, waiting_ones=2)
+        self.assertTrue(self._served(pool.head), 'the head kept waiting for lanes the takers behind it need')
+        self.assertEqual(len(pool.head['held']), 9, 'it leaves two of the eleven general lanes: a quarter of them')
+        slots.release_all(pool.holders)
+        pool.holders = []
+        self.assertTrue(all(self._served(w) for w in pool.waiters), 'both queued takers got the lanes it left')
+
+    def test_a_wide_take_leaves_no_more_lanes_than_takers_wait(self):
+        pool = self._wide_head_behind(holders=1, waiting_ones=1)
+        self.assertTrue(self._served(pool.head))
+        self.assertEqual(len(pool.head['held']), 10, 'one waiting taker: one lane left')
+        slots.release_all(pool.holders)
+        pool.holders = []
+        self.assertTrue(self._served(pool.waiters[0]), 'the one waiting taker got the lane')
+
+    def test_a_wide_take_keeps_every_lane_when_nobody_waits(self):
+        os.environ['HARNESS_MACHINE_SLOTS'] = '12'
+        held = slots.take(False, 12)
+        try:
+            self.assertEqual(len(held), 11, 'nobody queued: it takes every general lane')
+        finally:
+            slots.release_all(held)
+
+    def test_wide_takers_queued_behind_a_wide_take_do_not_count_as_waiting_work(self):
+        pool = self._wide_head_behind(holders=1, waiting_wide=2)
+        self.assertFalse(self._served(pool.head, 1.5), 'two-lane takers are not the single runs the lanes are left for')
+
+    def test_a_whole_machine_take_never_leaves_lanes(self):
+        pool = self._wide_head_behind(holders=1, waiting_ones=2, count=1, exclusive=True)
+        self.assertFalse(self._served(pool.head, 1.5), 'a serial run asked for every general lane and waits for them')
+
+    def test_a_take_of_half_the_lanes_or_less_leaves_none(self):
+        pool = self._wide_head_behind(holders=7, waiting_ones=2, count=5)
+        self.assertFalse(self._served(pool.head, 1.5), 'five lanes is not most of the pool: it waits for all five')
+
+    def test_a_wide_ticket_is_marked_and_still_sorts_with_the_shared_ones(self):
+        queue = Path(self.folder) / 'queue'
+        queue.mkdir(parents=True, exist_ok=True)
+        plain = slots._ticket_name(str(queue), False, pid=1)
+        wide = slots._ticket_name(str(queue), False, pid=1, wide=True)
+        self.assertFalse(plain.endswith('x.lock') or plain.endswith('w.lock'))
+        self.assertTrue(wide.endswith('w.lock') and not wide.endswith('x.lock'))
+        self.assertTrue(slots._ticket_name(str(queue), True, pid=1).endswith('x.lock'))
+
     def test_windows_root_ignores_proof_home(self):
         with patch.object(slots.os, 'name', 'nt'), patch.dict(os.environ, {'USERPROFILE': 'C:/Users/worker', 'HOME': 'X:/fixture'}):
             os.environ.pop('HARNESS_SLOT_DIR')

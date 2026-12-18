@@ -18,11 +18,11 @@ each proof in it meets a private pool under its own temp root, so nothing inside
 parent holds. `harness_tests.py` is a coordinator that admits each proof itself, and `run` passes it through with no lane.
 A pool keeps `RESERVE` lanes that only a one-lane take may hold, so a single proof run never queues behind a long
 hold. A whole-machine take (`--exclusive`, a serial proof) collects every other lane;
-a wide take and a case pool's borrowed extra never collect a reserved lane. An every-lane take (`--count every`)
+a wide take and a case pool's borrowed extra never collect a reserved lane. A take of more than half the general lanes leaves up to a quarter of them (`yield_cap`) for the one-lane takes queued behind it, so one project's gate cannot hold every lane another's bounded work needs. An every-lane take (`--count every`)
 collects the reserve too, and while it is next in line or holds the pool no one-lane take is admitted.
 A full pool queues work before its proof timeout starts: whole-machine takes first, then the rest, each in arrival
 order, while a one-lane take behind them also takes a free reserved lane. A take that waits prints a
-`machine slots: queued` line to stderr naming the holders, so a queue never reads as a hang. Inside a dispatched job other than a `gate` job, a take waits one bounded call (`JOB_WAIT_S`), then exits 2 naming the run the job owes its dispatcher. Nested runners spend the parent's lane serially;
+`machine slots: queued` line to stderr naming the holders, so a queue never reads as a hang. Inside a dispatched job other than a `gate` job, a take waits one bounded call (`JOB_WAIT_S`), then exits 2 naming the run the job owes its dispatcher; a labelled job's later bounded calls keep its first queue place (`places.json`, for `PLACE_KEPT_S`), so retrying never sends it to the back. Nested runners spend the parent's lane serially;
 case pools borrow extra lanes only when free.
 
 The Windows pool is `%USERPROFILE%/.claude/.harness_slots`, independent of checkout and proof HOME.
