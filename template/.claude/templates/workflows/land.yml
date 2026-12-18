@@ -21,7 +21,7 @@ jobs:
       LAND_SHA: ${{ github.sha }}
     steps:
       - name: Check out the pushed commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ github.sha }}
           token: ${{ secrets.LAND_TOKEN }}
