@@ -149,6 +149,24 @@ def test_one_holder_serves_every_call_for_an_exe_and_a_dead_one_is_replaced():
         _msys.release_user_regions()
 
 
+@windows
+def test_the_holder_never_keeps_the_callers_working_folder(tmp_path, monkeypatch):
+    """The holder outlives its starter by a moment, and a process keeps its working folder until it ends: started in the
+    caller's folder it kept it, and a caller that removed that folder right after it exited (a proof's temp root) met a
+    sharing violation. Here the holder is alive while the caller's old folder is removed."""
+    work = tmp_path / "work"
+    work.mkdir()
+    _msys.release_user_regions()
+    monkeypatch.chdir(work)
+    holder = _msys.hold_user_region()
+    try:
+        assert holder is not None and holder.poll() is None
+        monkeypatch.chdir(tmp_path)
+        work.rmdir()
+    finally:
+        _msys.release_user_regions()
+
+
 def test_no_git_bash_means_no_holder():
     with mock.patch.object(_msys, "bash", return_value=None):
         assert _msys.hold_user_region() is None

@@ -117,7 +117,9 @@ def hold_user_region(exe=None):
     delete calls this first, from an environment that still names the machine's temp: the folder then never becomes
     the `/tmp` of an unrelated shell. The holder ends with this process (its stdin is a pipe from here, and `read`
     returns when that closes), and one holder serves every later call for the same `exe`. Returns only after the
-    holder is running, since a child started before it can still be first."""
+    holder is running, since a child started before it can still be first. The holder starts in the folder holding
+    `exe`, never in this process's working folder: it ends a moment after this process, and a process keeps its working
+    folder until it ends, so a caller that removes its own folder right after exiting would meet a sharing violation."""
     if os.name != "nt":
         return None
     exe = exe or bash()
@@ -130,7 +132,8 @@ def hold_user_region(exe=None):
             return held
         try:
             proc = subprocess.Popen([exe, "-c", "echo up; read x"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+                                    stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
+                                    cwd=os.path.dirname(os.path.abspath(exe)))
         except OSError:
             return None
         ready = threading.Thread(target=proc.stdout.readline, daemon=True)
