@@ -10,9 +10,20 @@ in quotes do not hit `Task`. Each hit prints as
 A literal that left one source file but is still rendered by another is moved, not removed, and does not hit. It
 counts as moved when another source file's added lines in the same diff hold it, or when exactly one other source file
 in the working tree holds it (a literal several files hold is a common word, and the spec may have targeted the screen
-that lost it, so it still hits). Test files (`*.test.*`, `*.spec.*`) never count as holders. Each moved literal that
-consumer lines name prints as `held: "<literal>" left <source file>; <holder> still holds it; <n> consumer line(s) not
-listed`, and does not change the exit code, so the reader can rule on a literal the filter hid.
+that lost it, so it still hits). A literal the same file still holds on another line was never removed. Test files
+(`*.test.*`, `*.spec.*`) never count as holders. Each moved literal that consumer lines name prints as `held:
+"<literal>" left <source file>; <holder> still holds it; <n> consumer line(s) not listed`, and does not change the
+exit code, so the reader can rule on a literal the filter hid.
+
+What holds a literal depends on how the consumer line matches it. A Playwright locator that takes text (`getByText`,
+`getByLabel`, `getByPlaceholder`, `getByTitle`, `getByAltText`, `getByRole`'s `name`, `hasText`, `toContainText`) matches
+by substring unless the call sets `exact: true`, and the `getBy*` forms and `hasText` ignore case and whitespace; a
+regex with no anchor is a substring match too. A source string that contains the literal as words of its own
+(`Look` is in `Look and feel`, not in `Looking`, `data-look` or `Avatar.look`), then holds it, where an exact use (a whole-text assertion, an anchored
+regex, a call the scan does not know) needs an equal string. `getByLabel`,
+`getByPlaceholder`, `getByTitle` and `getByAltText` read one attribute (`aria-label`, `placeholder`, `title`, `alt`),
+so the one other source that holds the literal in that attribute holds it for them, however many hold the word as text.
+A spec's link to the sources it exercises is not in what the scan reads, so the count of holders stands in for it.
 It runs no test and starts nothing.
 
 Config, key `drift_scan` of the project adaptation file (read through `tools/adaptation.py`):
@@ -38,6 +49,7 @@ import argparse
 import os
 import re
 import sys
+from collections import namedtuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -53,6 +65,7 @@ _QUOTED = re.compile(r"""'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]
 _REGEX = re.compile(r"/((?:[^/\\\n*]|\\.)(?:[^/\\\n]|\\.)*)/[a-z]*")
 _JSX_TEXT = re.compile(r"(?<![=\-])>([^<>{}]+)(?=<|$)")
 _TEST_FILE = re.compile(r"\.(?:test|spec)\.[^/]+$")
+_ATTR = re.compile(r"""["']?(aria-label|placeholder|title|alt)["']?\s*[=:]\s*\{?\s*(?:'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`)""")
 _CODE_CHARS = re.compile(r"[<>{}();=\[\]]|^\s*(//|/\*|\*|import |export |const |let |return )")
 
 
@@ -93,15 +106,108 @@ def literals(line):
     return [s.strip() for s in found if s.strip()]
 
 
-def whole_texts(line):
-    """The trimmed texts a consumer line names whole: each quoted string and each regex literal's body."""
-    found = {next(g for g in m.groups() if g is not None).strip() for m in _QUOTED.finditer(line)}
-    for m in _REGEX.finditer(line):
-        body = m.group(1)
-        body = body[1:] if body.startswith("^") else body
-        body = body[:-1] if body.endswith("$") and not body.endswith("\\$") else body
-        found.add(re.sub(r"\\(.)", r"\1", body).strip())
-    return found
+# How a consumer line matches the text it names: `mode` 'exact' (an equal string) or 'sub' (a string that contains
+# it), `fold` (case and whitespace ignored), `attr` (the one attribute the call reads, or None).
+Use = namedtuple("Use", "mode fold attr")
+EXACT = Use("exact", False, None)
+
+# Locators that take their text as argument 0, and the attribute each reads alone. `getByRole` takes it as `name`.
+_TEXT_CALLS = {"getByText": (True, None), "getByLabel": (True, "aria-label"), "getByPlaceholder": (True, "placeholder"),
+               "getByTitle": (True, "title"), "getByAltText": (True, "alt"), "toContainText": (False, None)}
+_ATTRS = ("aria-label", "placeholder", "title", "alt")
+_KEY = re.compile(r"""(?:([A-Za-z_$][\w$]*)|"([^"\n]+)"|'([^'\n]+)')\s*:\s*$""")
+_NAME = re.compile(r"([A-Za-z_$][\w$]*)\s*$")
+_CLOSE = {")": "(", "]": "[", "}": "{"}
+
+
+class _Frame:
+    __slots__ = ("kind", "name", "open", "close", "commas", "parent")
+
+    def __init__(self, kind, name, open_, parent):
+        self.kind, self.name, self.open, self.close, self.commas, self.parent = kind, name, open_, None, [], parent
+
+
+def string_frames(text):
+    """{offset of a string's opening quote: the innermost bracket frame holding it (or None)}. Strings and comments
+    are skipped whole, so a bracket inside one opens nothing; an unmatched closer is ignored. A regex literal holding
+    an unmatched bracket or a quote can fool it, which leaves a string read as an exact use."""
+    out, stack, i, n = {}, [], 0, len(text)
+    while i < n:
+        c, two = text[i], text[i:i + 2]
+        if two == "//":
+            i = text.find("\n", i)
+            i = n if i < 0 else i
+        elif two == "/*":
+            i = text.find("*/", i + 2)
+            i = n if i < 0 else i + 2
+        elif c in "'\"`":
+            start, i = i, i + 1
+            while i < n and text[i] != c and (c == "`" or text[i] != "\n"):
+                i += 2 if text[i] == "\\" else 1
+            out[start] = stack[-1] if stack else None
+            i += 1
+        elif c == "\\":
+            i += 2
+        else:
+            if c in "([{":
+                m = _NAME.search(text[max(0, i - 60):i]) if c == "(" else None
+                stack.append(_Frame(c, m.group(1) if m else None, i, stack[-1] if stack else None))
+            elif c in _CLOSE and stack and stack[-1].kind == _CLOSE[c]:
+                stack.pop().close = i
+            elif c == "," and stack:
+                stack[-1].commas.append(i)
+            i += 1
+    return out
+
+
+def use_at(text, frames, offset):
+    """The `Use` of the string whose opening quote sits at `offset`, from the call it is an argument of."""
+    frame = frames.get(offset)
+    if frame is None:
+        return EXACT
+    call, fold, attr, sub = None, True, None, False
+    if frame.kind == "(" and frame.name in _TEXT_CALLS and not [c for c in frame.commas if c < offset]:
+        call, (fold, attr), sub = frame, _TEXT_CALLS[frame.name], True
+    elif frame.kind == "{":
+        key = _KEY.search(text[max(0, offset - 60):offset])
+        key = next((g for g in key.groups() if g), None) if key else None
+        parent = frame.parent if frame.parent and frame.parent.kind == "(" else None
+        if key == "name" and parent is not None and parent.name == "getByRole":
+            call, sub = parent, True
+        elif key in ("hasText", "hasNotText"):
+            return Use("sub", True, None)
+    if not sub:
+        return EXACT
+    span = text[call.open:call.close if call.close is not None else len(text)]
+    if re.search(r"\bexact\s*:\s*true\b", span):
+        return Use("exact", False, attr)
+    return Use("sub", fold or bool(re.search(r"\bignoreCase\s*:\s*true\b", span)), attr)
+
+
+def named_uses(body):
+    """[(text, line number, Use)]: each trimmed whole quoted string and regex-literal body a consumer file names, and
+    how the call around it matches it."""
+    text = "\n".join(body)
+    frames, out, base = string_frames(text), [], 0
+    for n, line in enumerate(body, 1):
+        found = {}
+        for m in _QUOTED.finditer(line):
+            found[(next(g for g in m.groups() if g is not None).strip(), use_at(text, frames, base + m.start()))] = 1
+        for m in _REGEX.finditer(line):
+            raw = m.group(1)
+            whole = raw.startswith("^") or (raw.endswith("$") and not raw.endswith("\\$"))  # an anchor ties it to a string's edge
+            raw = raw[1:] if raw.startswith("^") else raw
+            raw = raw[:-1] if raw.endswith("$") and not raw.endswith("\\$") else raw
+            found[(re.sub(r"\\(.)", r"\1", raw).strip(), EXACT if whole else Use("sub", "i" in m.group(0).rsplit("/", 1)[1], None))] = 1
+        out += [(t, n, u) for t, u in found]
+        base += len(line) + 1
+    return out
+
+
+def norm(s, fold):
+    """`s` as a locator reads it: whitespace collapsed, and case ignored when `fold`."""
+    s = " ".join(s.split())
+    return s.casefold() if fold else s
 
 
 def mask_comments(lines, line_comments=True):
@@ -229,7 +335,8 @@ def added_code(path, added, new_text):
 
 
 def dropped(files, cfg, paths, old_text=lambda path: None, new_text=lambda path: None):
-    """[(literal, source path)] removed from a source file and not held by its added lines."""
+    """[(literal, source path)] removed from a source file and not held by it any more: its added lines and its other
+    lines hold none."""
     minlen = cfg.get("min_length", 1)
     ignore = [re.compile(p) for p in cfg.get("ignore", [])]
     out = []
@@ -237,6 +344,9 @@ def dropped(files, cfg, paths, old_text=lambda path: None, new_text=lambda path:
         if not matches(path, cfg["sources"]) or (paths and not any(path == p or matches(path, [p]) for p in paths)):
             continue
         kept = {s for line in added_code(path, added, new_text(path)) for s in literals(line)}
+        now = new_text(path)
+        if now is not None:
+            kept |= {s for line in mask_comments(now.splitlines(), has_line_comments(path)) for s in literals(line)}
         seen = set()
         for line in removed_code(path, hunks, old_text(path)):
             for s in literals(line):
@@ -260,35 +370,74 @@ def read_lines(repo, path):
         return None
 
 
-def holders(repo, cfg, files, wanted):
-    """{(literal, source path): [other non-test source files that hold it]} for the moved ones: another file's added
-    lines in this diff hold it, or exactly one other working-tree source file does. Comment text holds nothing."""
-    sources = [p for p in git(repo, "ls-files")[1].splitlines() if matches(p, cfg["sources"]) and not _TEST_FILE.search(p)]
-    added = {p: {s for line in added_code(p, files[p][1], "\n".join(read_lines(repo, p) or [])) for s in literals(line)}
-             for p in files if p in sources}
-    found = {}
-    by_text = {t for t, _ in wanted}
-    seen = {t: set() for t in by_text}
-    for path in sources:
-        body = read_lines(repo, path)
-        if body is None:
-            continue
-        text = "\n".join(body)
-        near = [t for t in by_text if t in text]
-        if not near:
-            continue
-        held = {s for line in mask_comments(body, has_line_comments(path)) for s in literals(line)}
-        for t in near:
-            if t in held:
-                seen[t].add(path)
-    for lit, src in wanted:
-        moved = sorted(p for p, lits in added.items() if p != src and lit in lits)
-        others = sorted(p for p in seen[lit] if p != src)
+class Holders:
+    """Which other source files hold a removed literal for a consumer line's `Use`. A source file's literals are read
+    once, with comment text blanked (it holds nothing), and so are its `aria-label`/`placeholder`/`title`/`alt` values."""
+
+    def __init__(self, repo, cfg, files):
+        self.repo, self.files = repo, files
+        self.sources = [p for p in git(repo, "ls-files")[1].splitlines() if matches(p, cfg["sources"]) and not _TEST_FILE.search(p)]
+        self._text, self._lits, self._attrs, self._added = {}, {}, {}, {}
+
+    def text(self, path):
+        if path not in self._text:
+            body = read_lines(self.repo, path)
+            self._text[path] = None if body is None else "\n".join(body)
+        return self._text[path]
+
+    def lits(self, path):
+        """The literals of a source file's working tree, comments blanked."""
+        if path not in self._lits:
+            body = (self.text(path) or "").splitlines()
+            self._lits[path] = [s for line in mask_comments(body, has_line_comments(path)) for s in literals(line)]
+        return self._lits[path]
+
+    def attrs(self, path, attr):
+        """The values a source file gives `attr`, comments blanked."""
+        if path not in self._attrs:
+            body = (self.text(path) or "").splitlines()
+            found = {}
+            for line in mask_comments(body, has_line_comments(path)):
+                for m in _ATTR.finditer(line):
+                    found.setdefault(m.group(1), []).append(next(g for g in m.groups()[1:] if g is not None).strip())
+            self._attrs[path] = found
+        return self._attrs[path].get(attr, [])
+
+    def added(self, path):
+        """The literals a diff's added lines put in a source file."""
+        if path not in self._added:
+            self._added[path] = [s for line in added_code(path, self.files[path][1], self.text(path)) for s in literals(line)]
+        return self._added[path]
+
+    def of(self, lit, src, use):
+        """The source files that hold `lit` for `use`, `[src]` when only `src` itself still does (a longer string of
+        its own), else `[]`. A literal is held when another source's added lines hold it or exactly one other source
+        does (several make it a common word); for an attribute call the one other source that has it in that
+        attribute holds it, however many hold it as text."""
+        fold, needle = use.fold, norm(lit, use.fold)
+        if use.mode == "sub":
+            edges = re.compile(r"(?<![\w/-])(?<!\w\.)" + re.escape(needle) + r"(?![\w/-])(?!\.\w)")
+
+            def has(s):
+                return edges.search(norm(s, fold)) is not None
+        else:
+            def has(s):
+                return s == lit
+        near = [p for p in self.sources if p != src and self.text(p) is not None
+                and (needle in norm(self.text(p), fold) if use.mode == "sub" else lit in self.text(p))]
+        moved = sorted(p for p in self.files if p in near and any(has(s) for s in self.added(p)))
         if moved:
-            found[(lit, src)] = moved
-        elif len(others) == 1:
-            found[(lit, src)] = others
-    return found
+            return moved
+        others = sorted(p for p in near if any(has(s) for s in self.lits(p)))
+        if len(others) == 1:
+            return others
+        if use.mode == "sub" and self.text(src) is not None and any(has(s) for s in self.lits(src)):
+            return [src]
+        if use.attr:
+            by_attr = sorted(p for p in near if any(has(s) for s in self.attrs(p, use.attr)))
+            if len(by_attr) == 1:
+                return by_attr
+        return []
 
 
 def main(argv=None):
@@ -320,19 +469,24 @@ def main(argv=None):
     named = {}
     consumers = consumer_files(repo, cfg)
     for path in consumers:
-        body = read_lines(repo, path)
-        for n, line in enumerate(body or [], 1):
-            for t in whole_texts(line):
-                named.setdefault(t, []).append((path, n))
-    moved = holders(repo, cfg, files, [d for d in drops if d[0] in named])
+        for text, n, use in named_uses(read_lines(repo, path) or []):
+            named.setdefault(text, []).append((path, n, use))
+    holders = Holders(repo, cfg, files)
     lines, hit, notes = [], set(), []
     for lit, src in drops:
-        if (lit, src) in moved:
-            notes.append((lit, src, moved[(lit, src)], len(named.get(lit, ()))))
-            continue
-        for path, n in named.get(lit, ()):
+        held, count = set(), 0
+        for path, n, use in named.get(lit, ()):
+            by = holders.of(lit, src, use)
+            if by == [src]:
+                continue
+            if by:
+                held.update(by)
+                count += 1
+                continue
             hit.add((lit, src))
             lines.append((lit, src, path, n))
+        if held:
+            notes.append((lit, src, sorted(held), count))
     order = {d: i for i, d in enumerate(drops)}
     for lit, src, path, n in sorted(lines, key=lambda r: (order[(r[0], r[1])], r[2], r[3])):
         print('drift: "%s" left %s; still in %s:%d' % (lit, src, path, n))

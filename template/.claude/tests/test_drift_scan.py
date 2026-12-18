@@ -217,6 +217,119 @@ def main():
         code22, out22 = run(r12)
         cases.append(("another file's added code literal still moves it", code22 == 0 and "held:" in out22))
 
+        # a locator that matches by substring still finds a string that only gained text around the removed one
+        def lines_hit(out, text):
+            return sorted(int(l.rsplit(":", 1)[1]) for l in out.splitlines() if l.startswith('drift: "%s"' % text))
+
+        note = "Nothing set yet: it waits for both"
+        subspec = (
+            'await page.getByText("{0}").click();\n'                                 # 1 substring: still found
+            'await page.getByText("{0}", {{ exact: true }}).click();\n'              # 2 exact
+            'await expect(box).toHaveText("{0}");\n'                                 # 3 whole text
+            'await expect(box).toContainText("{0}");\n'                              # 4 substring
+            'await page.getByRole("note", {{\n  name: "{0}",\n  exact: true,\n}}).click();\n'  # 5-8 exact, over lines
+            'await page.getByRole("note", {{ name: "{0}" }}).click();\n'             # 9 substring
+            'await page.locator("li").filter({{ hasText: "{0}" }}).click();\n'       # 10 substring
+            'await helper("{0}");\n').format(note)                                   # 11 a call the scan does not know
+        r13 = mkrepo(tmp, "s1", CFG, 'const a = "%s";\n' % note, subspec)
+        write(r13, "src/Page.tsx", 'const a = "%s.";\n' % note)
+        git(r13, "commit", "-q", "-am", "the string gained a period")
+        code23, out23 = run(r13)
+        cases.append(("a substring locator still finds a string that gained a period, and an exact, whole-text or unknown use still hits",
+                      lines_hit(out23, note) == [2, 3, 6, 11] and code23 == 1))
+
+        r14 = mkrepo(tmp, "s2", CFG, 'const a = "Please save the page now";\n',
+                     "x.getByText('Please save the page now');\nawait expect(b).toContainText('Please save the page now');\n")
+        write(r14, "src/Other.tsx", 'const b = "PLEASE SAVE THE PAGE NOW or else";\n')
+        git(r14, "add", "-A")
+        git(r14, "commit", "-q", "-m", "other holds it in capitals")
+        git(r14, "branch", "-f", "main", "HEAD")
+        write(r14, "src/Page.tsx", "const a = 1;\n")
+        git(r14, "commit", "-q", "-am", "dropped")
+        cases.append(("getByText matches a longer string without case, and toContainText with it",
+                      lines_hit(run(r14)[1], "Please save the page now") == [2]))
+
+        # a longer string in another file holds it for a substring locator, as an equal one does for an exact one
+        r16 = mkrepo(tmp, "s4", CFG, 'const a = "%s";\n' % note, 'await page.getByText("%s").click();\n' % note)
+        write(r16, "src/Other.tsx", 'const b = "%s, see below";\n' % note)
+        git(r16, "add", "-A")
+        git(r16, "commit", "-q", "-m", "other holds a longer string")
+        git(r16, "branch", "-f", "main", "HEAD")
+        write(r16, "src/Page.tsx", "const a = 1;\n")
+        git(r16, "commit", "-q", "-am", "dropped")
+        code24, out24 = run(r16)
+        cases.append(("one other source holding a longer string holds it for a substring locator, and says so",
+                      code24 == 0 and "drift:" not in out24 and "src/Other.tsx still holds it" in out24))
+        r20 = mkrepo(tmp, "s5", CFG, 'const a = "%s";\n' % note, 'await page.getByText("%s").click();\nawait helper("%s");\n' % (note, note))
+        write(r20, "src/Other.tsx", 'const b = "%s, see below";\n' % note)
+        write(r20, "src/Third.tsx", 'const c = "%s, again";\n' % note)
+        git(r20, "add", "-A")
+        git(r20, "commit", "-q", "-m", "two holders")
+        git(r20, "branch", "-f", "main", "HEAD")
+        write(r20, "src/Page.tsx", "const a = 1;\n")
+        git(r20, "commit", "-q", "-am", "dropped")
+        cases.append(("two other sources holding a longer string leave every use a hit (a common word)",
+                      lines_hit(run(r20)[1], note) == [1, 2]))
+
+        # a longer word that merely contains the literal does not hold it
+        r21 = mkrepo(tmp, "s6", CFG, 'const a = "Look";\n', 'await page.getByRole("dialog", { name: "Look" }).click();\n')
+        write(r21, "src/Other.tsx", 'const b = "Looking back";\nconst c = "Outlook";\nconst d = "data-look";\nconst e = "./Avatar.look";\n')
+        git(r21, "add", "-A")
+        git(r21, "commit", "-q", "-m", "other")
+        git(r21, "branch", "-f", "main", "HEAD")
+        write(r21, "src/Page.tsx", 'const a = "Peek";\n')
+        git(r21, "commit", "-q", "-am", "renamed")
+        cases.append(("a longer word, an attribute name or a path containing the literal does not hold it for a substring locator",
+                      lines_hit(run(r21)[1], "Look") == [1]))
+        write(r21, "src/Other.tsx", 'const b = "Look back.";\n')
+        git(r21, "commit", "-q", "-am", "a phrase with the word")
+        cases.append(("a phrase containing the literal as a word holds it", lines_hit(run(r21)[1], "Look") == []))
+
+        # a regex with no anchor is a substring match; one anchored at an edge needs a string that starts or ends so
+        r22 = mkrepo(tmp, "s7", CFG, 'const a = "Save";\n', "sheet(/Save/);\nsheet(/^Save/);\nsheet(/Save$/);\nsheet(/^Save$/);\n")
+        write(r22, "src/Other.tsx", 'const b = "Please Save now";\n')
+        git(r22, "add", "-A")
+        git(r22, "commit", "-q", "-m", "other")
+        git(r22, "branch", "-f", "main", "HEAD")
+        write(r22, "src/Page.tsx", 'const a = "Keep";\n')
+        git(r22, "commit", "-q", "-am", "renamed")
+        cases.append(("only a regex with no anchor is held by a string that contains the literal",
+                      lines_hit(run(r22)[1], "Save") == [2, 3, 4]))
+
+        # a string the source file still holds on an unchanged line is not removed
+        r18 = mkrepo(tmp, "k1", CFG, 'const a = "Keep me here";\nconst b = "Keep me here";\n', "x('Keep me here');\n")
+        write(r18, "src/Page.tsx", 'const a = 1;\nconst b = "Keep me here";\n')
+        git(r18, "commit", "-q", "-am", "one use left")
+        cases.append(("a literal the same file still holds on another line is not a hit", run(r18)[0] == 0))
+
+        # a locator that reads one attribute is held by the one source that holds the word in that attribute
+        r17 = mkrepo(tmp, "a1", CFG, 'export const ROW = { labels: "Label" };\n', "")
+        write(r17, "src/Field.tsx", '<input aria-label="Label" />\n')
+        write(r17, "src/Sheet.tsx", '<Field label="Label" />\n')
+        write(r17, "src/Chips.tsx", '<Chip words="Label" />\n')
+        write(r17, "e2e/page.spec.ts",
+              'row.getByLabel("Label", { exact: true });\n'            # 1 attribute form: held by Field.tsx
+              'row.getByLabel(\n  "Label",\n  { exact: true });\n'      # 2-4 the same over lines
+              'row.getByText("Label");\n'                              # 5 text: three holders, a common word
+              'row.getByPlaceholder("Label");\n')                      # 6 no placeholder holds it
+        git(r17, "add", "-A")
+        git(r17, "commit", "-q", "-m", "holders")
+        git(r17, "branch", "-f", "main", "HEAD")
+        write(r17, "src/Page.tsx", 'export const ROW = { labels: "Tags" };\n')
+        git(r17, "commit", "-q", "-am", "plural")
+        code26, out26 = run(r17)
+        cases.append(("getByLabel is held by the one source that has the word as an aria-label, though three hold it as text",
+                      lines_hit(out26, "Label") == [5, 6] and "src/Field.tsx still holds it" in out26))
+        r19 = mkrepo(tmp, "a2", CFG, 'export const ROW = { labels: "Label" };\n', "row.getByLabel('Label', { exact: true });\n")
+        write(r19, "src/Field.tsx", '<input aria-label="Label" />\n')
+        write(r19, "src/Wide.tsx", "<input aria-label='Label' />\n")
+        git(r19, "add", "-A")
+        git(r19, "commit", "-q", "-m", "two aria-labels")
+        git(r19, "branch", "-f", "main", "HEAD")
+        write(r19, "src/Page.tsx", 'export const ROW = { labels: "Tags" };\n')
+        git(r19, "commit", "-q", "-am", "plural")
+        cases.append(("two sources with the aria-label leave getByLabel a hit", lines_hit(run(r19)[1], "Label") == [1]))
+
         repo2 = mkrepo(tmp, "b", None, SRC, SPEC)
         write(repo2, "src/Page.tsx", "nothing\n")
         git(repo2, "commit", "-q", "-am", "x")
