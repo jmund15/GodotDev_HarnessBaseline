@@ -61,7 +61,8 @@
   "proof_bindings": {
     ".claude/CLAUDE.coding.md": ["test_claude_core_standalone.py", "test_claudemd_citations.py", "test_load_census_live_budgets.py"],
     ".claude/skills/architecture_philosophy/structure_rules.md": ["test_prose_adaptation_seams.py"],
-    ".claude/commands/agents/session_audit_agents.md": ["test_instruction_quality_lens_seats.py"]
+    ".claude/commands/agents/session_audit_agents.md": ["test_instruction_quality_lens_seats.py"],
+    ".claude/commands/pr_pipeline.md": ["test_pr_pipeline_command.py", "test_pr_pipeline_entries.py"]
   },
   "proof_timeouts": {
     "test_lens_briefs_prepare.py": 600

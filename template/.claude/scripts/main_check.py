@@ -55,7 +55,7 @@ finalize  Moves `checkedTo` to the tip on every close that finished, green or re
           `--force-with-lease`,
           rereading the remote state and reapplying the result once when the lease is lost.
 --rows    Prints the open rows of the local `origin/main-check-state` ref (fetch it first), no network, grouped by
-          `cause` (a row without one is unclassified), each with the `pass` that found it, under RED_NEXT when any row is open.
+          `cause` (a row without one is unclassified), each with the `pass` that found it, under `next_steps`: RED_NEXT when a row this machine reruns is open and LINUX_NEXT when a `lane_only` one is.
 --status  Prints the health line of that ref (`status()`), or nothing when it is clean and current: the land runs'
           lag first, then the full pass's (`full_status`).
 
@@ -108,6 +108,12 @@ ORIGIN_MAIN = "refs/remotes/%s/main" % REMOTE
 RED_NEXT = ("Rerun each red proof through `python3 .claude/scripts/harness_tests.py --proofs-for <proof file name from its row>` and judge it "
             "by `change_control` §A red on main; a red that clears later with no input change is flaky: fix it, "
             "never wait it out.")
+# A `linux` row's next step, printed in place of RED_NEXT for it: a local rerun passes, which RED_NEXT reads as flaky.
+LINUX_NEXT = ("A `linux` row is a red in the shared baseline's Linux CI lanes, which no local run reproduces; its commit is "
+              "the baseline sha. Read the failures of the newest run on the baseline's main (`gh run list --repo "
+              "<baseline.lock.json baseline_repo> --workflow baseline.yml --branch main`, then `gh run view <id> "
+              "--log-failed`): those are the live reds, since a linux row clears only on a green run. Fix the proof or "
+              "file here, then confirm it on the next publish's PR lanes or with `baseline_linux_preview.py`.")
 WORKFLOW = ".github/workflows/main_check.yml"
 WORKFLOW_FULL = ".github/workflows/main_check_full.yml"
 DEFAULT_CAP_MINUTES = 360
@@ -163,6 +169,17 @@ def parse_iso(text):
 
 def platform_name():
     return {"win32": "windows", "linux": "linux", "darwin": "macos"}.get(sys.platform, sys.platform)
+
+
+def lane_only(row):
+    """A `linux` row read off Linux: only the baseline's Linux lanes rerun it. On Linux it is this machine's own row."""
+    return row.get("platform") == "linux" and platform_name() != "linux"
+
+
+def next_steps(rows):
+    """The next-step lines for open `rows`: RED_NEXT when one reruns here, LINUX_NEXT when one is `lane_only`."""
+    return ([RED_NEXT] if any(not lane_only(row) for row in rows) else []) + (
+        [LINUX_NEXT] if any(lane_only(row) for row in rows) else [])
 
 
 def git_try(repo, *args, input=None):
@@ -475,12 +492,13 @@ def session_of(repo, commit):
 
 
 def range_session(repo, range_start, tip):
-    """The one session that landed every commit of the range, else None. The close runs no bisect, so a red belongs to a
-    session only when no other session landed beside it. One `log` reads every commit's trailer, each record opening
-    with a NUL."""
+    """The one session that landed every claimed commit of the range, else None. The close runs no bisect, so a red belongs
+    to a session only when no other session landed beside it. A commit with no trailer (a cherry-picked delegate commit)
+    claims no session and never hides the red from the one that landed the rest. One `log` reads every commit's
+    trailer, each record opening with a NUL."""
     out = git_try(repo, "log", "--format=%x00%(trailers:key=Claude-Session,valueonly)", "%s..%s" % (range_start, tip)).text
     sessions = {next((line.strip() for line in record.splitlines() if line.strip()), None)
-                for record in out.split("\0")[1:]}
+                for record in out.split("\0")[1:]} - {None}
     return sessions.pop() if len(sessions) == 1 else None
 
 
@@ -708,14 +726,17 @@ def pytest_passes(run_folder, serial, workers, proofs=None):
 def land_selection(repo, range_start, tip, rows, dispatched):
     """What the land's close runs (`harness_tests.range_selection`'s shape): a dispatched run proves the whole tree, as
     it owes the gate on any tree; else the range's selection, with each proof this platform's open rows name, so a fixed
-    row clears at the land that fixed it. A selection that fails proves the whole tree: it never skips."""
+    row clears at the land that fixed it. The `proof_skip_base_copies` adaptation key enables the base-copy skip. A
+    selection that fails proves the whole tree: it never skips."""
     if dispatched:
         return {"pass": "full", "proofs": None, "battery": None, "changed": None, "why": ["dispatched run"]}
     names = sorted({r.get("name") for r in rows if open_row(r) and r.get("kind") == "proof"
                     and r.get("platform") == platform_name() and r.get("name")})
     try:
         import harness_tests
-        return harness_tests.range_selection(repo, range_start, tip, also=names)
+        skip_base_copies = bool(adaptation.get(os.path.join(repo, ".claude"), "proof_skip_base_copies"))
+        return harness_tests.range_selection(repo, range_start, tip, also=names,
+                                             skip_base_copies=skip_base_copies)
     except Exception as exc:  # noqa: BLE001 - an unanswered selection widens to the whole tree, never to nothing
         return {"pass": "full", "proofs": None, "battery": None, "changed": None,
                 "why": ["the range selection failed: %s" % " ".join(str(exc).split())[:300]]}
@@ -817,13 +838,17 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES, f
         selection = {"pass": "full", "proofs": None, "battery": None, "changed": None, "why": ["nightly full pass"]}
     else:
         selection = land_selection(repo, range_start, tip, state["rows"], dispatched)
-    proofs = selection["proofs"] if selection["pass"] == "range" else None
+    skipped = selection.get("skipped") or []
+    proofs = selection["proofs"] if selection["pass"] == "range" or skipped else None
     closed = time.time()
     if proofs is None:
         say("close full %s..%s: %s" % (range_start[:12], tip[:12], "; ".join(selection["why"])))
     else:
-        say("close range %s..%s: %d of %d proofs for %d changed paths" % (
-            range_start[:12], tip[:12], len(proofs), selection["battery"], selection["changed"]))
+        if selection["pass"] == "full":
+            say("close full, skipped %d: %s" % (len(skipped), "; ".join(selection["why"])))
+        else:
+            say("close range %s..%s: %d of %d proofs for %d changed paths" % (
+                range_start[:12], tip[:12], len(proofs), selection["battery"], selection["changed"]))
         os.makedirs(run_dir(repo, run_id), exist_ok=True)
         with open(targets_path(run_dir(repo, run_id)), "w", encoding="utf-8", newline="\n") as fh:
             fh.write("".join(p + "\n" for p in proofs))
@@ -1151,12 +1176,16 @@ def first_failure_line(detail, cause=None):
     return (line or (lines[0] if lines else ""))[:FIRST_LINE_MAX]
 
 
-def new_row(name, kind, commit, session, first_line, now, cause=None, platform=None, proof_pass="full"):
+def new_row(name, kind, commit, session, first_line, now, cause=None, platform=None, proof_pass="full", load=None):
     """A fresh open row. `pass` names what found it: `range` (a land's selection) or `full` (the whole battery, the
-    whole gate, or a baseline lane)."""
-    return {"name": name, "kind": kind, "platform": platform or platform_name(), "commit": commit, "session": session,
-            "firstLine": first_line, "firstSeen": now, "clearedAt": None, "clearedBy": None, "cause": cause,
-            "pass": proof_pass}
+    whole gate, or a baseline lane). A timeout row keeps the `load` of the pass that ran it (`load_line`): a timeout
+    can be the machine's, and its reader judges which from the row."""
+    row = {"name": name, "kind": kind, "platform": platform or platform_name(), "commit": commit, "session": session,
+           "firstLine": first_line, "firstSeen": now, "clearedAt": None, "clearedBy": None, "cause": cause,
+           "pass": proof_pass}
+    if load:
+        row["load"] = load
+    return row
 
 
 def apply_result(doc, res):
@@ -1174,7 +1203,7 @@ def apply_result(doc, res):
     for row in rows:
         if not open_row(row):
             continue
-        if row.get("platform") == "linux" and platform != "linux":
+        if lane_only(row):
             if linux.get("green") and row.get("kind") == "proof":
                 row["clearedAt"], row["clearedBy"] = now, linux["sha"]
             continue
@@ -1233,11 +1262,14 @@ def run_finalize(repo, run_id):
     rows, new_reds = [], set()
     reds = (rec or {}).get("red") or []
     session = range_session(repo, range_start, tip) if reds else None
+    loads = (closed or {}).get("load") or {}
+    serial = adaptation.get(os.path.join(repo, ".claude"), "proof_serial") if reds else {}
     for red in reds:
         name, detail = red.get("proof"), red.get("detail")
         cause = red.get("cause")  # `timeout` or `crash`: a case that outran its bound
+        load = load_line(loads.get("serial" if name in (serial or {}) else "parallel")) if cause == "timeout" else None
         rows.append(new_row(name, "proof", None, session, first_failure_line(detail, cause), now, cause=cause,
-                            proof_pass=proof_pass))
+                            proof_pass=proof_pass, load=load))
         if cause is None:
             new_reds.add(name)
     if failed:
@@ -1286,14 +1318,15 @@ def print_rows(repo, session):
     for row in doc["rows"]:
         if open_row(row) and (not session or row.get("session") == session):
             groups.setdefault(row.get("cause") or "unclassified", []).append(row)
-    if groups:
-        print(RED_NEXT)
+    for line in next_steps([row for rows in groups.values() for row in rows]):
+        print(line)
     for cause in sorted(groups):
         print("cause=%s" % cause)
         for row in groups[cause]:
-            print("  %s %s kind=%s pass=%s commit=%s session=%s %s" % (
+            print("  %s %s kind=%s pass=%s commit=%s session=%s %s%s" % (
                 row.get("name"), row.get("platform"), row.get("kind"), row.get("pass") or "full",
-                (row.get("commit") or "-")[:8], row.get("session") or "-", row.get("firstLine") or ""))
+                (row.get("commit") or "-")[:8], row.get("session") or "-", row.get("firstLine") or "",
+                " (%s)" % row["load"] if row.get("load") else ""))
     return 0
 
 

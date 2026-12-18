@@ -304,7 +304,12 @@ function Read-BatchManifest {
                 $wall = [double] $p.Value.wall
                 if ($p.Value.PSObject.Properties['testSec']) { $testSec = [double] $p.Value.testSec }
                 if ($p.Value.PSObject.Properties['mode']) { $mode = [string] $p.Value.mode }
-                if ($p.Value.PSObject.Properties['at']) { $at = [string] $p.Value.at }
+                # ConvertFrom-Json turns an ISO string into a DateTime and [string] writes it in the machine's
+                # culture format, which no longer sorts as ISO; render the DateTime back to ISO 8601 UTC.
+                if ($p.Value.PSObject.Properties['at']) {
+                    $rawAt = $p.Value.at
+                    $at = if ($rawAt -is [datetime]) { $rawAt.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } else { [string] $rawAt }
+                }
                 if ($p.Value.PSObject.Properties['consecutive_failures']) { $failures = [int] $p.Value.consecutive_failures }
             } else { $wall = [double] $p.Value }
             if ($testSec -le 0) {
@@ -667,7 +672,8 @@ function Get-FreshDurations {
 # batch's fact; the unparsed batches are named in the partial list. Returns the MANIFEST_UPDATED line for a merge, else
 # a MANIFEST_KEPT line naming why the durations stayed.
 function Save-BatchManifest {
-    param([Parameter(Mandatory)] [string] $Path, $Plan, [hashtable] $Counters, $Fresh = $null, [string[]] $AllSegments = @())
+    param([Parameter(Mandatory)] [string] $Path, $Plan, [hashtable] $Counters, $Fresh = $null, [string[]] $AllSegments = @(),
+          [string[]] $RendererClasses = @())
     $greenWalls = @($Plan | Where-Object { $_.status -eq 'GREEN' -and $_.workWall -gt 0 })
     $measured = $Fresh -and $Fresh.durations.Count -gt 0
     if ($measured -or $greenWalls.Count -gt 0) {
@@ -683,7 +689,11 @@ function Save-BatchManifest {
                 foreach ($stale in @($merged.Keys | Where-Object { $_.StartsWith("$k.") })) { $merged.Remove($stale) }
             }
         }
-        $liveSegs = @($AllSegments) + @(if (@($Plan | Where-Object { $_.label -eq $script:RenderUnit }).Count -gt 0) { $script:RenderUnit })
+        # The Render unit is a virtual unit (no Tests/Integration folder), live while the repo declares renderer-tagged
+        # classes (the caller's whole, unscoped -RendererClasses list) or this run's plan carries its row: a scoped run
+        # plans no Render row, yet the next full run does.
+        $renderLive = @($Plan | Where-Object { $_.label -eq $script:RenderUnit }).Count -gt 0 -or @($RendererClasses).Count -gt 0
+        $liveSegs = @($AllSegments) + @(if ($renderLive) { $script:RenderUnit })
         foreach ($k in @($merged.Keys)) { if (($k -split '\.')[0] -notin $liveSegs) { $merged.Remove($k) } }
         $stamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
         $ranSegs = @{}
@@ -732,6 +742,10 @@ function Save-BatchManifest {
             $mjc | Add-Member -NotePropertyName failure_counters -NotePropertyValue ([pscustomobject]@{})
         }
         foreach ($k in $Counters.Keys) {
+            # Add-Member -Force moves a property to the end of the object, so rewriting an unchanged counter would
+            # reorder the manifest; leave rows whose count did not change in their place.
+            $existing = $mjc.failure_counters.PSObject.Properties[$k]
+            if ($existing -and [int] $existing.Value -eq [int] $Counters[$k]) { continue }
             $mjc.failure_counters | Add-Member -NotePropertyName $k -NotePropertyValue ([int] $Counters[$k]) -Force
         }
         $mjc | ConvertTo-Json -Depth 5 | Set-Content -Path $Path -Encoding utf8

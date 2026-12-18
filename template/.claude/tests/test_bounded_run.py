@@ -165,6 +165,48 @@ class BoundedRunTests(unittest.TestCase):
             self.assertEqual({10, 11}, _bounded_run.end_tree(10))
         self.assertEqual([10, 11], ended, "parents first, and never the stranger holding the old pid")
 
+    @unittest.skipUnless(os.name == "nt", "the Job Object accounting is Windows-only")
+    def test_processes_reports_the_job_total_including_a_grandchild_before_end(self):
+        import subprocess
+        proc = subprocess.Popen([sys.executable, "-c", HOLDER], stdout=subprocess.PIPE, text=True)
+        tree = _bounded_run.ProcessTree(proc)
+        assigned = tree.job is not None
+        grandchild = None
+        try:
+            grandchild = int(proc.stdout.readline().split()[1])
+            processes = tree.processes()
+            cpu_s = tree.cpu_seconds()
+        finally:
+            tree.end()
+            if grandchild is not None:
+                _reap(grandchild)
+            proc.stdout.close()
+        self.assertTrue(assigned, "the job was not assigned, so nothing was counted")
+        self.assertGreaterEqual(processes, 2, "the job's total excludes the parent or its grandchild")
+        self.assertIsNotNone(cpu_s, "the accounting read failed")
+        self.assertIsNone(tree.processes(), "a closed job has no total to read")
+
+    def test_processes_is_none_where_there_is_no_job(self):
+        import subprocess
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            if os.name == "nt":
+                from unittest import mock
+                k32 = mock.MagicMock()
+                k32.CreateJobObjectW.return_value = 4242
+                k32.OpenProcess.return_value = 5151
+                k32.AssignProcessToJobObject.return_value = 0
+                with mock.patch("ctypes.WinDLL", return_value=k32):
+                    tree = _bounded_run.ProcessTree(proc)
+            else:
+                tree = _bounded_run.ProcessTree(proc)
+            self.assertIsNone(tree.processes())
+            self.assertIsNone(tree.cpu_seconds())
+            tree.end()
+        finally:
+            _reap(proc.pid)
+            proc.wait()
+
     def test_a_missing_program_raises(self):
         with self.assertRaises(OSError):
             _bounded_run.run_bounded([os.path.join("no", "such", "program")], timeout=5)

@@ -86,7 +86,8 @@ TOOLS = {
 
 def _registered(tool, event="PreToolUse"):
     """(command line, timeout) for each hook settings.json registers for `event` on `tool`, in order."""
-    settings = json.load(open(SETTINGS, encoding="utf-8"))
+    with open(SETTINGS, encoding="utf-8") as fh:
+        settings = json.load(fh)
     out = []
     for group in settings.get("hooks", {}).get(event, []):
         matcher = group.get("matcher") or "*"

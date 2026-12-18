@@ -998,13 +998,25 @@ def case_an_attempts_status_follows_its_argv_and_exit(failures):
                            "fail"),
     }
     seen = {}
+    bad_answers = {}
     for label, (path, _want) in cases.items():
-        seen[label] = harness_tests._attempt.run_proof(path, timeout=60)[0]
+        usage = {}
+        answer = harness_tests._attempt.run_proof(path, timeout=60, typed=True, usage=usage)
+        seen[label] = answer.status
+        if os.name == "nt":
+            carried = (isinstance(answer.processes, int) and answer.processes >= 1
+                       and isinstance(answer.cpu_s, float) and answer.cpu_s >= 0.0
+                       and usage == {"processes": answer.processes, "cpu_s": answer.cpu_s})
+        else:
+            carried = (answer.processes is None and answer.cpu_s is None
+                       and usage == {"processes": None, "cpu_s": None})
+        if not carried:
+            bad_answers[label] = (answer.processes, answer.cpu_s, usage)
     bad = {label: (seen[label], want) for label, (_path, want) in cases.items() if seen[label] != want}
-    ok = not bad
-    print("%-4s an attempt's status follows its interpreter and exit" % ("ok" if ok else "FAIL"))
+    ok = not bad and not bad_answers
+    print("%-4s an attempt's status follows its interpreter and exit, and its answer carries its usage" % ("ok" if ok else "FAIL"))
     if not ok:
-        failures.append("attempt status table: %s" % bad)
+        failures.append("attempt status table: %s usage: %s" % (bad, bad_answers))
 
 
 def case_the_timeout_is_a_field_not_a_text_match(failures):
@@ -1028,6 +1040,63 @@ def case_the_timeout_is_a_field_not_a_text_match(failures):
         failures.append("typed timeout: killed=%r raised=%r printed=%r"
                         % ((killed.status, killed.timeout), (raised.status, raised.timeout),
                            (printed.status, printed.timeout)))
+
+
+def case_a_measured_attempt_keeps_the_childs_environment_exit_and_timeout(failures):
+    """Requesting a `usage` dict changes neither what the child sees nor what the attempt decides: its
+    environment reaches it, its exit code returns, and its deadline still kills it."""
+    tmp = tempfile.mkdtemp(prefix="ht_usage_child_")
+    out = os.path.join(tmp, "out.txt")
+    env = dict(os.environ, PLANTED_CHILD_VAR="kept")
+    usage = {}
+    code, text = harness_tests._attempt._run_child(
+        [sys.executable, "-c", "import os, sys; print(os.environ['PLANTED_CHILD_VAR']); sys.exit(5)"],
+        env, 30, out, usage=usage)
+    timed_usage = {}
+    timed, _timed_text = harness_tests._attempt._run_child(
+        [sys.executable, "-c", "import time; time.sleep(60)"], env, 1, out, usage=timed_usage)
+    if os.name == "nt":
+        counted = (isinstance(usage.get("processes"), int) and usage["processes"] >= 1
+                   and isinstance(usage.get("cpu_s"), float)
+                   and isinstance(timed_usage.get("processes"), int) and timed_usage["processes"] >= 1)
+    else:
+        counted = (usage == {"processes": None, "cpu_s": None}
+                   and timed_usage == {"processes": None, "cpu_s": None})
+    ok = text.strip() == "kept" and code == 5 and timed is None and counted
+    print("%-4s a measured attempt keeps the child's environment, exit code and timeout" % ("ok" if ok else "FAIL"))
+    if not ok:
+        failures.append("measured attempt: code=%r text=%r timed=%r usage=%r timed_usage=%r"
+                        % (code, text.strip(), timed, usage, timed_usage))
+
+
+def case_usage_sums_a_proofs_commands_and_shards(failures):
+    """The counts on an attempt's answer are summed over every command the proof runs and every shard."""
+    tmp = tempfile.mkdtemp(prefix="ht_usage_sum_")
+    hybrid = _attempt_proof(tmp, "test_hybrid_usage.py",
+                            "import subprocess, sys\n"
+                            "def test_x():\n    assert True\n"
+                            "def main():\n"
+                            "    subprocess.run([sys.executable, '-c', 'pass'])\n"
+                            "    return 0\n"
+                            "if __name__ == '__main__':\n    sys.exit(main())\n")
+    simple = _attempt_proof(tmp, "test_shard_usage.py", "import sys\nsys.exit(0)\n")
+    hybrid_usage, shard_usage = {}, {}
+    hybrid_answer = harness_tests._attempt.run_proof(hybrid, timeout=120, typed=True, usage=hybrid_usage)
+    shard_answer = harness_tests._attempt.run_proof(simple, timeout=60, typed=True, usage=shard_usage, shards=2)
+    if os.name == "nt":
+        ok = (hybrid_answer.status == "pass" and shard_answer.status == "pass"
+              and hybrid_usage.get("processes", 0) >= 3
+              and shard_usage.get("processes", 0) >= 2
+              and hybrid_usage == {"processes": hybrid_answer.processes, "cpu_s": hybrid_answer.cpu_s}
+              and shard_usage == {"processes": shard_answer.processes, "cpu_s": shard_answer.cpu_s})
+    else:
+        ok = (hybrid_answer.status == "pass" and shard_answer.status == "pass"
+              and hybrid_usage == {"processes": None, "cpu_s": None}
+              and shard_usage == {"processes": None, "cpu_s": None})
+    print("%-4s the attempt's usage sums a proof's commands and shards" % ("ok" if ok else "FAIL"))
+    if not ok:
+        failures.append("usage sum: hybrid=%r %r shard=%r %r" % (
+            hybrid_answer, hybrid_usage, shard_answer, shard_usage))
 
 
 HEAVY_CASES = (
@@ -1076,6 +1145,8 @@ CASES = (
     case_a_timeout_keeps_the_recorded_duration,
     case_an_attempts_status_follows_its_argv_and_exit,
     case_the_timeout_is_a_field_not_a_text_match,
+    case_a_measured_attempt_keeps_the_childs_environment_exit_and_timeout,
+    case_usage_sums_a_proofs_commands_and_shards,
 )
 
 

@@ -6,7 +6,7 @@ LIB="$HERE/../scripts/lib/sidecar_common.sh"
 [ -f "$LIB" ] || { echo "CANNOT RUN: $LIB missing"; exit 2; }
 ROOT="$(mktemp -d)"
 trap 'rm -rf "$ROOT"' EXIT
-mkdir -p "$ROOT/tools"
+mkdir -p "$ROOT/tools" "$ROOT/payloads"
 # The runner is the boundary this proof plants; the reduction from a reading to the gate's fields
 # is the real tool's, so a schema change cannot pass here by being copied into the fake.
 export REAL_TOOLS="$HERE/../tools"
@@ -39,8 +39,10 @@ PASS=0; FAIL=0
 ok() { echo "OK   $1"; PASS=$((PASS+1)); }
 bad() { echo "FAIL $1: $2"; FAIL=$((FAIL+1)); }
 
-result() { # <status> <dispatchBand> <sourceKind>
-  python3 - "$1" "$2" "$3" <<'PY'
+result() { # <status> <dispatchBand> <sourceKind>: one Python read per distinct reading
+  local f="$ROOT/payloads/$1__${2// /_}__$3.json"
+  if [ ! -f "$f" ]; then
+    python3 - "$1" "$2" "$3" > "$f" <<'PY'
 import json,sys
 status,band,source=sys.argv[1:]
 quota=None
@@ -53,13 +55,15 @@ if status in ("auth-error","network-error","malformed","rate-limited","unknown")
  error={"kind":{"auth-error":"auth","network-error":"network","malformed":"malformed","rate-limited":"rate-limit","unknown":"unknown"}[status],"message":status}
 print(json.dumps({"schemaVersion":1,"transport":"fake","costModel":"plan-quota","sourceKind":source,"observedAt":"2027-01-15T08:00:00Z","status":status,"error":error,"liveFailure":None,"quota":quota,"balance":balance}))
 PY
+  fi
+  printf '%s' "$(<"$f")"
 }
 
 gate() { # <status> <band> <source> <cost> <floorBalance> [authorized] [mode]
   local status="$1" band="$2" source="$3" cost="$4" floor="$5" authorized="${6:-0}" mode="${7:-available}"
-  local payload dir err rc
+  local payload err rc
   payload="$(result "$status" "$band" "$source")"
-  dir="$(mktemp -d)"; err="$dir/err"
+  err="$ROOT/.err"
   ( set +u
     . "$LIB" >/dev/null 2>&1
     set -u
@@ -67,18 +71,18 @@ gate() { # <status> <band> <source> <cost> <floorBalance> [authorized] [mode]
     SC_COST_MODEL="$cost"; SC_MIN_BAND=Surplus
     SC_MIN_BALANCE="$floor"; SC_AUTHORIZED="$authorized"; SC_CREDENTIAL=""
     CAP_JSON="$payload" CAP_MODE="$mode" sc_gate_capacity
-  ) >"$dir/out" 2>"$err"
+  ) >/dev/null 2>"$err"
   rc=$?
-  printf '%s|%s' "$rc" "$(cat "$err")"
+  printf '%s|%s' "$rc" "$(<"$err")"
 }
 
 expect_rc() { local label="$1" want="$2"; shift 2; local got; got="$(gate "$@")"; [ "${got%%|*}" = "$want" ] && ok "$label" || bad "$label" "$got"; }
 
 host_gate() { # <status> <band> <floor> [authorized] [mode]
   local status="$1" band="$2" floor="$3" authorized="${4:-0}" mode="${5:-available}"
-  local payload dir err rc
+  local payload err rc
   payload="$(result "$status" "$band" live)"
-  dir="$(mktemp -d)"; err="$dir/err"
+  err="$ROOT/.err"
   ( set +u
     . "$LIB" >/dev/null 2>&1
     set -u
@@ -86,9 +90,9 @@ host_gate() { # <status> <band> <floor> [authorized] [mode]
     SC_COST_MODEL=marginal-usd; SC_MIN_BAND="$floor"
     SC_MIN_BALANCE=0; SC_AUTHORIZED="$authorized"; SC_CREDENTIAL=""; SC_SEAT_PLAN="${HOST_SEAT-fake}"
     CLAUDE_CODE_TRANSPORT=fake CAP_JSON="$payload" CAP_MODE="$mode" sc_gate_band
-  ) >"$dir/out" 2>"$err"
+  ) >/dev/null 2>"$err"
   rc=$?
-  printf '%s|%s' "$rc" "$(cat "$err")"
+  printf '%s|%s' "$rc" "$(<"$err")"
 }
 
 expect_host_rc() { local label="$1" want="$2"; shift 2; local got; got="$(host_gate "$@")"; [ "${got%%|*}" = "$want" ] && ok "$label" || bad "$label" "$got"; }
@@ -147,9 +151,9 @@ case "$stray" in *"not-json: command not found"*|*"not-json: not found"*) execut
 # dir is pointed at an empty one so a live marker on this machine cannot decide the case.
 check_gates() { # <status> <band> [authorized]
   local status="$1" band="$2" authorized="${3:-0}"
-  local payload dir err rc
+  local payload err rc
   payload="$(result "$status" "$band" live)"
-  dir="$(mktemp -d)"; err="$dir/err"
+  err="$ROOT/.err"
   ( set +u
     . "$LIB" >/dev/null 2>&1
     set -u
@@ -157,11 +161,11 @@ check_gates() { # <status> <band> [authorized]
     # REAL registry row through sc_resolve_model.
     SC_ROOT="$ROOT"; SC_TRANSPORT=codex; SC_MODEL=sol
     SC_AUTHORIZED="$authorized"; SC_CREDENTIAL=""
-    SC_UNSUSPEND=0; SIDECAR_EXHAUSTED_DIR="$dir/no-marker"; CLAUDE_CODE_TRANSPORT=anthropic
+    SC_UNSUSPEND=0; SIDECAR_EXHAUSTED_DIR="$ROOT/no-marker"; CLAUDE_CODE_TRANSPORT=anthropic
     CAP_JSON="$payload" CAP_MODE=available sc_check_gates
-  ) >"$dir/out" 2>"$err"
+  ) >/dev/null 2>"$err"
   rc=$?
-  printf '%s|%s' "$rc" "$(cat "$err")"
+  printf '%s|%s' "$rc" "$(<"$err")"
 }
 expect_check_rc() { local label="$1" want="$2"; shift 2; local got; got="$(check_gates "$@")"; [ "${got%%|*}" = "$want" ] && ok "$label" || bad "$label" "$got"; }
 

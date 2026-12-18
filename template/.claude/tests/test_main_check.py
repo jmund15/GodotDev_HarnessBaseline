@@ -395,7 +395,7 @@ class MainCheckCase(RepoCase):
             'liveUntil': began + JOB_MINUTES * 60})
         return tip
 
-    def plant_close(self, run_id='r1', record='green', code=0, lines=(), quarantine=None):
+    def plant_close(self, run_id='r1', record='green', code=0, lines=(), quarantine=None, load=None):
         """The `close` record of a pytest pass that ended `code` and printed `lines`, from the junit file `record`
         describes (None: the pass left no junit file) through the close stage's own `close_doc`."""
         repo, start = str(self.repo), main_check.record(str(self.repo), run_id, 'start')
@@ -405,6 +405,8 @@ class MainCheckCase(RepoCase):
         began = time.time()
         doc = main_check.close_doc(code, ''.join(line + '\n' for line in lines), [str(junit)], start['tip'],
                                    start['rangeStart'], quarantine or {}, began, began + 1)
+        if load is not None:
+            doc['load'] = load
         main_check.put_record(repo, run_id, 'close', doc)
 
 
@@ -501,6 +503,13 @@ class Verdict(StageCase):
         self.run_planted('r2', self.red_record(self.red('test_other.py')))
         rows = [r for r in self.state['rows'] if r['name'] == 'test_other.py']
         self.assertEqual([(r['commit'], r['session']) for r in rows], [(None, None)])
+        # A commit with no trailer (a cherry-picked delegate commit) claims no session, so it never hides the red from the
+        # one session that landed the rest of the range.
+        self.land('fifth', session='sess-d', **{'.claude__notes.md': 'e\n'})
+        self.land('sixth', **{'.claude__notes.md': 'f\n'})
+        self.run_planted('r3', self.red_record(self.red('test_third.py')))
+        rows = [r for r in self.state['rows'] if r['name'] == 'test_third.py']
+        self.assertEqual([(r['commit'], r['session']) for r in rows], [(None, 'sess-d')])
 
     def test_a_case_that_outran_its_bound_gets_the_timeout_cause_and_a_crashed_worker_the_crash_cause(self):
         self.land('first', **{'.claude__tests__test_slow_unit.py': 'print("ok")\n',
@@ -515,6 +524,18 @@ class Verdict(StageCase):
                          {'test_slow_unit.py': ('timeout', None), 'test_dead_unit.py': ('crash', None),
                           'test_unit.py': (None, None)}, out)
         self.assertEqual(self.state['checkedTo'], self.tips[-1], out)
+
+    def test_a_timeout_row_carries_the_load_of_the_pass_that_ran_it(self):
+        # A timeout can be the machine's: its row keeps the pass's load, so its reader judges it from the row.
+        self.land('first', **{'.claude__tests__test_slow_unit.py': 'print("ok")\n',
+                              '.claude__tests__test_unit.py': 'print("ok")\n'})
+        load = {'cores': 24, 'wall_s': 10.0, 'machine_busy': 0.95, 'pass_cores': 2.4, 'outside_cores': 20.4}
+        rc, out = self.run_planted('r1', self.red_record(
+            self.red('test_slow_unit.py', 'test_slow_unit.py: fail\nTIMEOUT after 120s\n'), self.red('test_unit.py')),
+            load={'parallel': load})
+        rows = {r['name']: r for r in self.open_rows()}
+        self.assertEqual(rows['test_slow_unit.py'].get('load'), main_check.load_line(load), out)
+        self.assertIsNone(rows['test_unit.py'].get('load'), out)
 
     def test_a_close_with_no_record_is_no_verdict_and_leaves_checked_to(self):
         # Each way a close ends without a record: a pytest that crashed (its cause line), one the cap killed, and a
@@ -793,6 +814,22 @@ class Rows(StageCase):
         rc, out = self.call(main_check.print_rows, str(self.repo), 's2')
         self.assertEqual(rc, 0, out)
         self.assertNotIn('--proofs-for', out)
+
+    def test_rows_gives_a_linux_row_the_lane_step_off_linux_and_the_rerun_on_linux(self):
+        self.seed_state(self.base, rows=[self.row('test_lane.py', platform='linux')])
+        self.publish_state()
+        real = main_check.platform_name
+        try:
+            main_check.platform_name = lambda: 'windows'
+            _rc, off_linux = self.call(main_check.print_rows, str(self.repo), None)
+            main_check.platform_name = lambda: 'linux'
+            _rc, on_linux = self.call(main_check.print_rows, str(self.repo), None)
+        finally:
+            main_check.platform_name = real
+        self.assertIn(main_check.LINUX_NEXT, off_linux)
+        self.assertNotIn(main_check.RED_NEXT, off_linux)
+        self.assertIn(main_check.RED_NEXT, on_linux)
+        self.assertNotIn(main_check.LINUX_NEXT, on_linux)
 
     def test_rows_with_no_state_ref_fails_without_printing_a_row(self):
         rc, out = self.call(main_check.print_rows, str(self.repo), None)
@@ -2426,6 +2463,220 @@ class RangeClose(CatalogCase):
         self.assertEqual([o[0] for o in outs], [0, 0, 0], out)
         self.assertEqual(self.__dict__.get('close_cmds', []), [], out)
         self.assertEqual(self.remote_ref('main-check-state'), before, out)
+
+
+class BaseCopyMixin:
+    """Plants the baseline lock and the `proof_skip_base_copies` adaptation key the skip selection reads, then pushes
+    them to the remote so a close's tip carries them."""
+
+    ALL_TRACKED = {
+        '.claude/tests/test_alpha.py': 'tracked',
+        '.claude/tools/alpha.py': 'tracked',
+        '.claude/tools/shared.py': 'tracked',
+        '.claude/tests/test_beta.py': 'tracked',
+        '.claude/tools/beta.py': 'tracked',
+        '.claude/tests/test_gamma.py': 'tracked',
+        '.claude/tests/test_main_check_planted.py': 'tracked',
+    }
+
+    def plant_base(self, files=None, on=True, never_ship=()):
+        """Commit the adaptation key and the baseline lock at the tip, then push both."""
+        files = self.ALL_TRACKED if files is None else files
+        path = self.repo / ADAPTATION
+        doc = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+        doc['proof_skip_base_copies'] = on
+        self.write(ADAPTATION, json.dumps(doc))
+        self.write('.claude/baseline.lock.json', json.dumps({
+            'baseline_repo': 'https://example.test/harness.git', 'synced_commit': self.base,
+            'never_ship': list(never_ship),
+            'files': {rel: ({'status': status} if status else {}) for rel, status in files.items()}}))
+        self.commit('plant the baseline lock and the skip key')
+        self.push()
+
+    def ran(self):
+        """The targets of the close's parallel pass: its targets file's lines, or the folder it names."""
+        *_, option, folder = self.close_cmds[0]
+        flag, _, listing = option.partition('=')
+        return Path(listing).read_text(encoding='utf-8').splitlines() if flag == '--harness-targets' else [folder]
+
+
+class BaseCopySelection(BaseCopyMixin, StageCase, CatalogCase):
+    """`harness_tests.range_selection(..., skip_base_copies=True)` and `main_check.land_selection`'s adaptation key:
+    a tracked recordable proof whose recorded reads are present and all resolve at the tip to `tracked` lock rows
+    skips; a non-tracked status, an unlisted path, a deleted path's drop, an unrecorded kind, no recorded reads and an
+    empty store each keep their proof in the pass."""
+
+    def select(self, on=True, *also):
+        return harness_tests.range_selection(str(self.repo), self.base, self.head(), also=also,
+                                             skip_base_copies=on)
+
+    def test_a_tracked_recordable_proof_whose_reads_are_all_tracked_skips(self):
+        self.plant_reads()
+        self.plant_base()
+        self.land('alpha', **ALPHA_EDIT)
+        sel = self.select()
+        self.assertEqual((sel['pass'], sel['proofs'], self.names(sel['skipped'])),
+                         ('range', [], ['test_alpha.py']), sel)
+
+    def test_a_read_whose_lock_status_is_not_tracked_keeps_its_proof(self):
+        self.plant_reads()
+        files = dict(self.ALL_TRACKED, **{'.claude/tools/shared.py': 'local'})
+        self.plant_base(files)
+        self.land('alpha', **ALPHA_EDIT)
+        sel = self.select()
+        self.assertEqual((sel['pass'], self.names(sel['proofs']), sel['skipped']),
+                         ('range', ['test_alpha.py'], []), sel)
+
+    def test_a_case_variant_read_path_resolves_to_its_lock_row(self):
+        reads = dict(CATALOG_READS)
+        reads['.claude/tests/test_alpha.py'] = ['.claude/tests/test_alpha.py', '.claude/tools/alpha.py',
+                                                '.claude/tools/SHARED.py']
+        self.plant_reads(reads)
+        files = dict(self.ALL_TRACKED, **{'.claude/tools/shared.py': 'local'})
+        self.plant_base(files)
+        self.land('alpha', **ALPHA_EDIT)
+        sel = self.select()
+        self.assertEqual(self.names(sel['proofs']), ['test_alpha.py'], sel)
+        self.assertEqual(sel['skipped'], [], sel)
+        files['.claude/tools/shared.py'] = 'tracked'
+        self.plant_base(files)
+        sel = self.select()
+        self.assertEqual((sel['proofs'], self.names(sel['skipped'])), ([], ['test_alpha.py']), sel)
+
+    def test_a_recorded_read_path_absent_from_the_tip_tree_is_dropped(self):
+        reads = dict(CATALOG_READS)
+        reads['.claude/tests/test_alpha.py'] = CATALOG_READS['.claude/tests/test_alpha.py'] + ['.claude/tools/gone.py']
+        self.plant_reads(reads)
+        files = dict(self.ALL_TRACKED, **{'.claude/tools/gone.py': 'local'})
+        self.plant_base(files)
+        self.land('alpha', **ALPHA_EDIT)
+        sel = self.select()
+        self.assertEqual((sel['proofs'], self.names(sel['skipped'])), ([], ['test_alpha.py']), sel)
+
+    def test_an_unlisted_recorded_read_path_counts_as_not_tracked(self):
+        reads = dict(CATALOG_READS)
+        reads['.claude/tests/test_alpha.py'] = CATALOG_READS['.claude/tests/test_alpha.py'] + ['.claude/data/alpha.json']
+        self.plant_reads(reads)
+        self.plant_base()
+        self.land('alpha', **ALPHA_EDIT)
+        sel = self.select()
+        self.assertEqual((self.names(sel['proofs']), sel['skipped']), (['test_alpha.py'], []), sel)
+
+    def test_an_unrecorded_kind_runs_even_when_tracked_and_its_reads_are_tracked(self):
+        reads = dict(CATALOG_READS, **{
+            '.claude/tests/test_shell.sh': ['.claude/tests/test_shell.sh'],
+            '.claude/tests/test_shell.ps1': ['.claude/tests/test_shell.ps1']})
+        self.plant_reads(reads)
+        files = dict(self.ALL_TRACKED, **{'.claude/tests/test_shell.sh': 'tracked',
+                                          '.claude/tests/test_shell.ps1': 'tracked'})
+        self.plant_base(files)
+        self.land('shell and alpha', **{'.claude__tests__test_shell.sh': '#!/bin/sh\n',
+                                        '.claude__tests__test_shell.ps1': 'Write-Output "x"\n', **ALPHA_EDIT})
+        sel = self.select()
+        self.assertEqual((self.names(sel['proofs']), self.names(sel['skipped'])),
+                         (['test_shell.ps1', 'test_shell.sh'], ['test_alpha.py']), sel)
+
+    def test_a_proof_with_no_recorded_reads_runs(self):
+        reads = {rel: files for rel, files in CATALOG_READS.items() if rel != '.claude/tests/test_gamma.py'}
+        self.plant_reads(reads)
+        self.plant_base()
+        self.land('gamma', **{'.claude__tests__test_gamma.py': 'print("gamma again")\n'})
+        sel = self.select()
+        self.assertEqual((self.names(sel['proofs']), sel['skipped']), (['test_gamma.py'], []), sel)
+
+    def test_an_empty_pass_store_runs_every_proof(self):
+        self.plant_base()
+        self.land('alpha', **ALPHA_EDIT)
+        sel = self.select()
+        self.assertEqual((sel['pass'], sorted(self.names(sel['proofs'])), sel['skipped']),
+                         ('full', ['test_alpha.py', 'test_beta.py', 'test_gamma.py',
+                                   'test_main_check_planted.py'], []), sel)
+
+    def test_land_selection_passes_the_adaptation_key_to_the_range_selection(self):
+        self.plant_reads()
+        self.plant_base(on=True)
+        self.land('alpha', **ALPHA_EDIT)
+        sel = main_check.land_selection(str(self.repo), self.base, self.head(), [], False)
+        self.assertEqual((sel['proofs'], self.names(sel['skipped'])), ([], ['test_alpha.py']), sel)
+
+    def test_with_the_key_off_the_selection_is_unchanged(self):
+        self.plant_reads()
+        self.plant_base(on=False)
+        self.land('alpha', **ALPHA_EDIT)
+        sel = main_check.land_selection(str(self.repo), self.base, self.head(), [], False)
+        self.assertEqual(self.names(sel['proofs']), ['test_alpha.py'], sel)
+        self.assertNotIn('skipped', sel)
+        direct = self.select(False)
+        self.assertEqual(self.names(direct['proofs']), ['test_alpha.py'], direct)
+        self.assertNotIn('skipped', direct)
+
+
+class BaseCopyClose(BaseCopyMixin, CatalogCase):
+    """`run_close` with the skip key at the tip: a dispatched run, a failed selection and the nightly still prove the
+    whole tree; a full land pass the skip narrowed runs its narrowed list labelled `close full, skipped N`; with the
+    key off the pass and its label stay as before."""
+
+    def close_stage(self, run_id='r1', *extra):
+        code, out = self.stage('close', run_id, *extra)
+        self.last_out = out
+        return code, out
+
+    def test_a_full_land_pass_the_skip_narrows_runs_its_narrowed_list_labelled_close_full_skipped(self):
+        self.plant_reads()
+        files = dict(self.ALL_TRACKED, **{'.claude/tools/beta.py': 'local'})
+        self.plant_base(files, on=True)
+        self.land('shared', **{'.claude__tools__shared.py': 'def s():\n    return 30\n'})
+        self.plan_close('green')
+        code, out = self.close_stage()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.ran(), ['.claude/tests/test_beta.py'], out)
+        self.assertIn('close full, skipped 3', out)
+        close = self.record('r1', 'close')
+        self.assertEqual((close['pass'], close['selection']['proofs']), ('full', 1), close['selection'])
+
+    def test_a_dispatched_run_runs_everything_even_with_the_skip_enabled(self):
+        self.plant_reads()
+        self.plant_base(on=True)
+        self.land('alpha', **ALPHA_EDIT)
+        self.plan_close('green')
+        code, out = self.close_stage('r1', '--dispatched')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.ran(), [main_check.CLOSE_TESTS], out)
+        self.assertIn('close full', out)
+
+    def test_a_failed_selection_runs_everything_even_with_the_skip_enabled(self):
+        self.plant_reads()
+        self.plant_base(on=True)
+        self.land('alpha', **ALPHA_EDIT)
+        self.plan_close('green')
+        with patch.object(harness_tests, 'range_selection', side_effect=RuntimeError('planted selection fault')):
+            code, out = self.close_stage()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.ran(), [main_check.CLOSE_TESTS], out)
+        close = self.record('r1', 'close')
+        self.assertEqual((close['pass'], close['selection']['proofs']), ('full', None), close['selection'])
+        self.assertTrue(any('the range selection failed' in why for why in close['selection']['why']), out)
+
+    def test_the_nightly_runs_everything_even_with_the_skip_enabled(self):
+        self.plant_reads()
+        self.plant_base(on=True)
+        self.land('alpha', **ALPHA_EDIT)
+        self.plan_close('green')
+        code, out = self.close_stage('n1', '--full')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.ran(), [main_check.CLOSE_TESTS], out)
+        self.assertIn('close full', out)
+
+    def test_with_the_key_off_the_full_pass_runs_the_whole_tree_and_keeps_its_label(self):
+        self.plant_reads()
+        self.plant_base(on=False)
+        self.land('shared', **{'.claude__tools__shared.py': 'def s():\n    return 30\n'})
+        self.plan_close('green')
+        code, out = self.close_stage()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.ran(), [main_check.CLOSE_TESTS], out)
+        self.assertIn('close full', out)
+        self.assertNotIn('skipped', out)
 
 
 class FullStatus(StageCase):

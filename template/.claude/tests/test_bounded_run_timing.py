@@ -15,6 +15,9 @@ from pathlib import Path
 
 from test_bounded_run import _alive, _bounded_run, _reap
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from _proof_runner import attempt as _attempt  # noqa: E402
+
 
 def _holder(ended):
     """A child that starts a grandchild, prints its pid and holds. The grandchild writes `ended` only if it
@@ -34,6 +37,19 @@ def _wait_dead(pid):
 
 
 class BoundedRunTimingTests(unittest.TestCase):
+    def test_a_timed_out_command_still_reports_its_usage_and_times_out(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            out = os.path.join(tmp, "out.txt")
+            usage = {}
+            returncode, _text = _attempt._run_child(
+                [sys.executable, "-c", "import time; time.sleep(60)"], dict(os.environ), 1, out, usage=usage)
+        self.assertIsNone(returncode, "a child past its deadline must still return None")
+        if os.name == "nt":
+            self.assertGreaterEqual(usage.get("processes") or 0, 1, usage)
+            self.assertIsNotNone(usage.get("cpu_s"), usage)
+        else:
+            self.assertEqual({"processes": None, "cpu_s": None}, usage)
+
     def test_deadline_holds_when_a_grandchild_holds_the_output(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             ended = Path(tmp) / "grandchild.ended"

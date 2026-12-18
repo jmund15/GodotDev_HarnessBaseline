@@ -115,6 +115,45 @@ def arm_slice(env, session, tiers):
         assert _hook_state.mark_ladder_slice(session, tiers)
 
 
+_FAKE_MARKERS = {}
+
+
+def fake_check(args, *rest, **kwargs):
+    """The fixture launchers' `--check` answers, returned here instead of starting bash. These fake launchers
+    are proof fixtures; the hook's decision (its exit-code map and refusal text) is what each case asserts."""
+    script = os.path.basename(str(args[1])) if len(args) > 1 else ""
+    rest = [str(a) for a in args[2:]]
+
+    def answer(rc, out="", err=""):
+        return types.SimpleNamespace(returncode=rc, stdout=out, stderr=err)
+
+    if script == "ok_sidecar.sh":
+        return answer(0, "OK\n")
+    if script == "hot_sidecar.sh":
+        if "-A" in rest:
+            return answer(0, "OK (-A)\n")
+        return answer(8, "", "[sidecar] REFUSING fake (fake-model): band Hot, above the Ahead ceiling.\n")
+    if script == "suspended_sidecar.sh":
+        if "-U" in rest:
+            return answer(0, "OK (-U)\n")
+        return answer(7, "", "suspended\n")
+    if script == "spent_sidecar.sh":
+        return answer(10, "", "[sidecar] REFUSING codex: provider usage limit reached.\n")
+    if script == "capacity_sidecar.sh":
+        return answer(8, "", "[sidecar] REFUSING fake: provider capacity runner failed (exit 1).\n")
+    if script == "peak_sidecar.sh":
+        if "-W" in rest:
+            return answer(0, "OK (-W)\n")
+        return answer(11, "", "[sidecar] REFUSING fake: peak pricing window until 04:00 UTC.\n")
+    if script == "reexec_sidecar.sh":
+        marker = _FAKE_MARKERS.get("reexec")
+        if marker:
+            with open(marker, "w", encoding="utf-8") as fh:
+                fh.write("x")
+        return answer(0, "OK\n")
+    raise AssertionError("unplanted fake launcher check: %r" % (args,))
+
+
 def hook_in_process(payload, env, cwd):
     """The hook's `main()` called here with the payload on stdin and `env` as the whole environment;
     a fresh interpreter per call costs the same imports again and tests no more logic."""
@@ -124,10 +163,10 @@ def hook_in_process(payload, env, cwd):
     real_bounded = sidecar.run_bounded
 
     def bounded(args, *rest, **kwargs):
-        # ok_sidecar.sh's `--check` is `echo OK; exit 0`: answering it here skips a bash start that
-        # proves nothing. The refusing launchers and `real=True` calls still run the real shell.
-        if os.path.basename(str(args[1])) == "ok_sidecar.sh" and args[2:3] == ["--check"]:
-            return types.SimpleNamespace(returncode=0, stdout="OK\n", stderr="")
+        # The fixture launchers' `--check` answers are planted here: a bash start of a fake whose only job is
+        # to return an exit code proves nothing `fake_check` does not.
+        if len(args) > 1 and "--check" in args:
+            return fake_check(args, *rest, **kwargs)
         return real_bounded(args, *rest, **kwargs)
 
     try:
@@ -993,7 +1032,7 @@ def checked_fanout(tmp_path, monkeypatch):
         _hook_state.clear_compaction_keys("fold0001")
 
     def launch(label="review-fold-1", plan="anthropic", attempt=1, alias="alpha-worker", directory=None,
-               effort="medium"):
+               effort="medium", spawned=False):
         # Launcher/alias/prompt prefixes cut from plan_check_60e59a75/run/fanout-driver.log [dispatch].
         directory = directory or out
         name = label + ("" if attempt == 1 else f".attempt{attempt}") + ".record.json"
@@ -1005,13 +1044,34 @@ def checked_fanout(tmp_path, monkeypatch):
             loaded, _shared, _spill = sidecar.sidecar_fanout.load_jobs(path)
             argv += loaded[0].get("extraArgs") or []
         launcher = model_registry.transport_meta(plan, data)["launcher"]
-        result = checked_run([sys.executable, HOOK, "--launcher", launcher, *argv],
-                             capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                             env=dict(os.environ), timeout=30, cwd=str(tmp_path))
-        sys.stderr.write(result.stderr)
-        return result.returncode
+        if spawned:
+            result = checked_run([sys.executable, HOOK, "--launcher", launcher, *argv],
+                                 capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                 env=dict(os.environ), timeout=30, cwd=str(tmp_path))
+            sys.stderr.write(result.stderr)
+            return result.returncode
+        previous = os.getcwd()
+        try:
+            os.chdir(tmp_path)
+            try:
+                return sidecar.launcher_launch(launcher, list(argv))
+            except Exception as exc:
+                print("[sidecar] launch checks/tracking failed: %s: %s; nothing started." %
+                      (type(exc).__name__, exc), file=sys.stderr)
+                return 2
+        finally:
+            os.chdir(previous)
 
     return check, compact, launch, path, out
+
+
+def test_the_launcher_entrypoint_cli_runs_as_a_process(checked_fanout, capsys):
+    """One spawned `--launcher` case proves the hook CLI imports and exits 0; the other cases call
+    `launcher_launch` in process for the same decisions."""
+    check, compact, launch, _path, _out = checked_fanout
+    assert check() is None
+    compact()
+    assert launch(spawned=True) == 0, capsys.readouterr().err
 
 
 @pytest.mark.parametrize("label,plan,attempt", [
@@ -1332,16 +1392,17 @@ def group_launch_helpers(fx):
         cases.append(("the preflight runs once, bounded, and the tier check reads no capacity", True))
     except Exception as exc:
         cases.append(("preflight timeout: " + repr(exc), False))
-    for label, source in (
-        ("the proof helper rejects an abnormal exit", "raise SystemExit(7)"),
+    for label, result in (
+        ("the proof helper rejects an abnormal exit", types.SimpleNamespace(returncode=7, stdout="", stderr="")),
         ("the proof helper rejects a traceback even with exit zero",
-         "print('Traceback (most recent call last):')"),
+         types.SimpleNamespace(returncode=0, stdout="Traceback (most recent call last):\n", stderr="")),
     ):
-        try:
-            checked_run([sys.executable, "-c", source], capture_output=True, text=True, timeout=60)
-            rejected = False
-        except RuntimeError:
-            rejected = True
+        with patch.object(subprocess, "run", return_value=result):
+            try:
+                checked_run(["unused"], capture_output=True, text=True)
+                rejected = False
+            except RuntimeError:
+                rejected = True
         cases.append((label, rejected))
     return cases
 
@@ -1486,15 +1547,16 @@ def group_approval(fx):
     cases.append(("a launch with a signed +Bash delta gets no decision: Bash is no consent, and no ask rule or hook ask remains",
                   run("bash .claude/scripts/ok_sidecar.sh -m fake -G reviewer -t +Bash", env,
                       session="sdc01090").get("permissionDecision") is None))
-    preflight_state, preflight_refusal = sidecar.run_preflight(approved_launch, project)
-    cases.append(("run_preflight reports passed only after the fake check succeeds",
-                  preflight_state == "passed" and preflight_refusal is None))
-    with patch.dict(os.environ, HARNESS_SIDECAR_PREFLIGHT="0"):
-        skipped_state, skipped_refusal = sidecar.run_preflight(approved_launch, project)
-    cases.append(("run_preflight reports skipped when preflight is disabled",
-                  skipped_state == "skipped" and skipped_refusal is None))
-    refusing_state, refusing_text = sidecar.run_preflight(
-        "bash .claude/scripts/hot_sidecar.sh -m fake -f brief.md -P run.jsonl", project)
+    with patch.object(sidecar, "run_bounded", side_effect=fake_check):
+        preflight_state, preflight_refusal = sidecar.run_preflight(approved_launch, project)
+        cases.append(("run_preflight reports passed only after the fake check succeeds",
+                      preflight_state == "passed" and preflight_refusal is None))
+        with patch.dict(os.environ, HARNESS_SIDECAR_PREFLIGHT="0"):
+            skipped_state, skipped_refusal = sidecar.run_preflight(approved_launch, project)
+        cases.append(("run_preflight reports skipped when preflight is disabled",
+                      skipped_state == "skipped" and skipped_refusal is None))
+        refusing_state, refusing_text = sidecar.run_preflight(
+            "bash .claude/scripts/hot_sidecar.sh -m fake -f brief.md -P run.jsonl", project)
     cases.append(("run_preflight reports refused with the launcher refusal",
                   refusing_state == "refused" and "REFUSING fake" in (refusing_text or "")))
     for label, command in (
@@ -1975,6 +2037,7 @@ def group_background(fx):
     # --- background: a backgrounded lib launcher is never denied, and the hook adds no pointer, wake route or
     # background advisory to the admitted call (sidecar_dispatch.md steps 5 and 6 carry those facts).
     reexec_marker = os.path.join(tmp, "reexec-check-ran").replace("\\", "/")
+    _FAKE_MARKERS["reexec"] = reexec_marker
     reexec = fdir + "/reexec_sidecar.sh"
     with open(reexec, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(reexec_launcher(reexec_marker))
@@ -2083,13 +2146,14 @@ def group_real_channel(fx):
     # is stubbed off; this proves the variable deny is delivered on the hook channel before launch.
     def real_channel(command, session):
         arm_ladder(real_env, session); arm_skill(real_env, session)
-        result = subprocess.run(
-            [sys.executable, PRE_BASH_DISPATCH],
-            input=json.dumps({"tool_name": "Bash", "session_id": session,
-                              "tool_input": {"command": command}}),
-            capture_output=True, text=True, timeout=90, env=real_env, cwd=real_root)
-        output = (result.stdout or "").strip()
-        return json.loads(output).get("hookSpecificOutput", {}) if output else {}
+        code, stdout, stderr, hso = _hook_call.call(
+            PRE_BASH_DISPATCH,
+            {"tool_name": "Bash", "session_id": session, "tool_input": {"command": command}},
+            env=real_env, cwd=real_root)
+        combined = (stdout or "") + "\n" + (stderr or "")
+        if code not in (0, 2) or "Traceback (most recent call last)" in combined:
+            raise RuntimeError("dispatcher helper failed (exit %d): %s" % (code, combined[-1000:]))
+        return hso
 
     tracked_record = os.path.join(tmp, "literal.record.json").replace("\\\\", "/")
     clean_cmd = "bash .claude/scripts/%s -R %s -l literal -m sonnet" % (real_launcher, tracked_record)

@@ -13,9 +13,11 @@ A caller with its own scenario for the `project_subsystems` pair writes over
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -243,3 +245,128 @@ def seed_worktree_root(path: Path, remote_path: Path, baseline_commit: str) -> P
     write_json(root / ".claude" / "baseline.lock.json", data)
     commit_all(root, "consumer root")
     return root
+
+
+# ---------------------------------------------------------------------------
+# Planted engine reads: the git and process seams a decision case replaces
+# ---------------------------------------------------------------------------
+
+_UNSET = object()
+
+
+class _RootBatch:
+    """The object-store reads `_head_shipped` makes: one manifest blob at the head."""
+
+    def __init__(self, blobs: dict[str, bytes | None]):
+        self.blobs = blobs
+
+    def blob(self, spec: str) -> bytes | None:
+        return self.blobs.get(spec.partition(":")[2])
+
+    def read(self, relpath: str, commit: str | None = None) -> bytes | None:
+        return self.blobs.get("template/" + relpath)
+
+    def close(self) -> None:
+        pass
+
+
+@contextlib.contextmanager
+def planted_reads(engine, *, committed=None, objects=None, logs=None, deletions=None,
+                  source=_UNSET, source_error="planted baseline unavailable",
+                  clean=True, home_user=None, catalog_gitless=True,
+                  baseline_ci=False, tracked_files=None, ls_files_fails=False,
+                  head_sha=None, head_manifest=_UNSET,
+                  git_replies=None, present=()):
+    """Answer the engine's git, baseline and profile reads from planted facts, in process.
+
+    `committed` maps a relpath to its index/HEAD bytes (`_git_contents`); `objects` maps a
+    `<rev>:<path>` spec to its blob bytes (`_cat_file_many`); `logs` maps a relpath to the commit
+    shas a `git log --format=%H -- relpath` walk returns (newest first); `deletions` maps a relpath
+    (or `(relpath, rev)`) to the commit that deleted it; `tracked_files` is the `git ls-files --
+    .claude` listing the candidates command reads (an `ls-files` call with no listing planted is
+    unexpected, like any other unplanted read). `source` is the planted `BaselineSource` (or
+    `None` with `source_error`). `head_sha`/`head_manifest` plant the baseline head `forget` reads.
+    Every other git call raises, so a planted case never starts a process silently."""
+    from unittest import mock
+    committed = dict(committed or {})
+    objects = dict(objects or {})
+    logs = dict(logs or {})
+    deletions = dict(deletions or {})
+    present = set(present or ())
+    git_replies = dict(git_replies or {})
+    saved = []
+
+    def patch(owner, name, value):
+        saved.append((owner, name, getattr(owner, name)))
+        setattr(owner, name, value)
+
+    def done(args, code=0, out=b""):
+        return subprocess.CompletedProcess(args, code, out, b"")
+
+    def fake_git(repo, args, check=True):
+        args = list(args)
+        reply = git_replies.get(tuple(args))
+        if reply is not None:
+            code, out = reply
+            return done(args, code, out if isinstance(out, bytes) else out.encode("utf-8"))
+        if args and args[0] == "log":
+            rel = args[-1]
+            if "--diff-filter=D" in args:
+                rev = args[args.index("--") - 1] if "--" in args and args.index("--") >= 1 else None
+                found = deletions.get((rel, rev), deletions.get(rel))
+                return done(args, 0, (found + "\n").encode() if found else b"")
+            if "--format=%H" in args:
+                return done(args, 0, "".join(sha + "\n" for sha in logs.get(rel, [])).encode())
+        if args and args[0] == "cat-file" and "-e" in args:
+            spec = args[-1]
+            if spec in present or (baseline_ci and spec.endswith(":.github/workflows/baseline.yml")):
+                return done(args, 0)
+            if spec.partition(":")[2] in present:
+                return done(args, 0)
+            return done(args, 1)
+        if args and args[0] == "ls-files":
+            if ls_files_fails:
+                return done(args, 128, b"fatal: not a git repository\n")
+            if tracked_files is None:
+                raise AssertionError("planted_reads: unexpected git call: %r" % (args,))
+            return done(args, 0, "".join(path + "\n" for path in tracked_files).encode())
+        raise AssertionError("planted_reads: unexpected git call: %r" % (args,))
+
+    stack = contextlib.ExitStack()
+    try:
+        patch(engine, "_git", fake_git)
+        patch(engine, "_git_contents",
+              lambda root, relpaths: {r: committed[r] for r in relpaths if r in committed})
+        patch(engine, "_cat_file_many", lambda repo, specs: [objects.get(spec) for spec in specs])
+        src = None if source is _UNSET else source
+        err = None if src is not None else source_error
+        patch(engine, "_try_source", lambda root, baseline_dir: (src, err))
+        patch(engine, "_git_clean_path", lambda root, relpath: clean)
+        real_build = engine.baseline_identity.build_profile_for_repo
+
+        def planted_profile(root, **kw):
+            kw.pop("baseline_dir", None)
+            kw.pop("source", None)
+            return real_build(root, template_tokens=set(), **kw)
+
+        patch(engine.baseline_identity, "build_profile_for_repo", planted_profile)
+        if catalog_gitless:
+            scripts = str(Path(engine.__file__).resolve().parent.parent / "scripts")
+            if scripts not in sys.path:
+                sys.path.insert(0, scripts)
+            from _proof_runner import catalog
+            patch(catalog.View, "_git", lambda self, args, required=False: "")
+        if head_sha is None:
+            patch(engine, "_adopted_head", lambda path, baseline_dir: None)
+        else:
+            patch(engine, "_adopted_head", lambda path, baseline_dir: head_sha)
+            manifest = None if head_manifest is _UNSET else head_manifest
+            patch(engine, "_BatchReader",
+                  lambda path, sha: _RootBatch({"baseline.manifest.json": manifest}))
+        home = "C:/Users/" + (home_user or "plantedhomeuser")
+        stack.enter_context(mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}))
+        yield
+    finally:
+        stack.close()
+        for owner, name, value in reversed(saved):
+            setattr(owner, name, value)

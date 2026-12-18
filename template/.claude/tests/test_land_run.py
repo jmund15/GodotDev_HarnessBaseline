@@ -19,6 +19,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from _case_pool import run_cases  # noqa: E402
+import _git_fixture  # noqa: E402
 
 SCRIPT = os.path.join(HERE, "..", "scripts", "land_run.ps1")
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -52,11 +53,20 @@ def write(path, text):
         fh.write(text)
 
 
-def make(tmp, changed="notes.md", base_files=None, text="change\n"):
-    origin = os.path.join(tmp, "origin.git")
-    work = os.path.join(tmp, "work")
+def _posix(path):
+    return os.path.abspath(path).replace("\\", "/")
+
+
+def _build_template(folder, base_files=None):
+    """The bare origin and its clone at the base commit, with the tripwires and `land_run.ps1` committed and pushed:
+    built once per proof (`_git_fixture.built`) and copied per case. A case then plants its change commit and its
+    `land/t1` ref in place, so the fixture pays no git process and only the live land script spawns."""
+    origin = os.path.join(str(folder), "origin.git")
+    work = os.path.join(str(folder), "work")
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", origin], check=True)
-    subprocess.run(["git", "clone", "-q", origin, work], check=True, capture_output=True)
+    subprocess.run(["git", "clone", "-q", _posix(origin), work], check=True, capture_output=True)
+    git("config", "user.name", "t", cwd=work)
+    git("config", "user.email", "t@t", cwd=work)
     os.makedirs(os.path.join(work, ".claude", "scripts"))
     shutil.copy(SCRIPT, os.path.join(work, ".claude", "scripts", "land_run.ps1"))
     with open(os.path.join(work, ".claude", "scripts", "harness_tests.py"), "w", newline="\n") as fh:
@@ -68,12 +78,52 @@ def make(tmp, changed="notes.md", base_files=None, text="change\n"):
     git("add", "-A", cwd=work)
     git("commit", "-q", "-m", "base", cwd=work)
     git("push", "-q", "origin", "HEAD:main", cwd=work)
+
+
+def _template(base_files=None):
+    if base_files:
+        return _git_fixture.built("land_run.lock_template", lambda folder: _build_template(folder, base_files))
+    return _git_fixture.built("land_run.template", lambda folder: _build_template(folder))
+
+
+def _repoint(source, tmp):
+    config = os.path.join(tmp, "work", ".git", "config")
+    with open(config, encoding="utf-8") as fh:
+        text = fh.read()
+    for old, new in ((_posix(source), _posix(tmp)), (str(source), str(tmp)),
+                     (str(source).replace("\\", "\\\\"), str(tmp).replace("\\", "\\\\"))):
+        text = text.replace(old, new)
+    with open(config, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+
+
+def _publish_objects(work, origin):
+    """Copy the loose objects `commit_all` wrote in `work` into the bare origin, skipping the objects the clone
+    already holds (they are read-only hard links of the template's)."""
+    for folder, _dirs, files in os.walk(os.path.join(work, ".git", "objects")):
+        rel = os.path.relpath(folder, os.path.join(work, ".git", "objects"))
+        target = os.path.join(origin, "objects", rel)
+        os.makedirs(target, exist_ok=True)
+        for name in files:
+            dest = os.path.join(target, name)
+            if not os.path.exists(dest):
+                shutil.copyfile(os.path.join(folder, name), dest)
+
+
+def make(tmp, changed="notes.md", base_files=None, text="change\n"):
+    source = _template(base_files)
+    shutil.copytree(source, tmp, dirs_exist_ok=True, symlinks=True)
+    _repoint(source, tmp)
+    origin = os.path.join(tmp, "origin.git")
+    work = os.path.join(tmp, "work")
     with open(os.path.join(work, changed), "a", newline="\n") as fh:
         fh.write(text)
-    git("add", "-A", cwd=work)
-    git("commit", "-q", "-m", "change", cwd=work)
-    sha = git("rev-parse", "HEAD", cwd=work)
-    git("push", "-q", "origin", "HEAD:refs/heads/land/t1", cwd=work)
+    sha = _git_fixture.commit_all(work, "change")
+    _publish_objects(work, origin)
+    land_ref = os.path.join(origin, "refs", "heads", "land")
+    os.makedirs(land_ref, exist_ok=True)
+    with open(os.path.join(land_ref, "t1"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(sha + "\n")
     return origin, work, sha
 
 
@@ -380,8 +430,9 @@ CASES = [case_land_runs_no_close_or_gate, case_args_refused, case_commit_main_ho
          case_push_losing_twice_lands_on_the_next_round, case_push_refused_with_main_unmoved_is_red]
 
 def main():
-    """Every case, or this shard's share when the pool selected one: each case builds its own repos, so the cases
-    run in processes beside each other."""
+    """Every case, or this shard's share when the pool selected one. The base repository is built once here and
+    copied per case; each case plants its own change and ref, and the live script is its own subject."""
+    _template()  # build once for the case pool's children, which share the folder through the environment
     return run_cases(CASES)
 
 

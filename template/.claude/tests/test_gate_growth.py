@@ -226,6 +226,13 @@ check("lasting: two runs just above a range top, inside its width, are not growt
       gate_growth.grown(run(5, dict(BASE, **{"a.py": 11.5})), edge_twice, lasting=True))
 check("without lasting, one slow run is still grown", [g["proof"] for g in gate_growth.grown(grew, steady)] == ["a.py"])
 
+# A proof whose raw time is at or under its earliest fastest whole pass is no growth, however slow the other proofs ran.
+pace = [run(1, {"a.py": 20, "b.py": 40, "c.py": 60}), run(2, {"a.py": 20, "b.py": 40, "c.py": 60}),
+        run(3, {"a.py": 20, "b.py": 40, "c.py": 60}), run(4, {"a.py": 15, "b.py": 20, "c.py": 30})]
+faster = run(5, {"a.py": 15, "b.py": 20, "c.py": 30})
+check("a faster raw proof cannot be lasting growth because of the other proofs' pace",
+      gate_growth.grown(faster, pace, lasting=True) == [], gate_growth.grown(faster, pace, lasting=True))
+
 lroot = tempfile.mkdtemp(prefix="gate_growth_lasting_")
 try:
     ltests = os.path.join(lroot, "tests")

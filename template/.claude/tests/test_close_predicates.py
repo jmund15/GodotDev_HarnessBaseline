@@ -1,6 +1,7 @@
 """Cases for tools/close_predicates.py: one planted true, one planted false and one null input per
 predicate; an unknown stem exits 2; a predicate that raises records null and exits 0; a planted
 mutant that turns null into false fails the null cases."""
+import datetime
 import importlib.util
 import itertools
 import json
@@ -36,7 +37,7 @@ REGISTRY = (
 def write(path, text):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_text(text, encoding="utf-8", newline="\n")
 
 
 def digest(repo, **fields):
@@ -58,8 +59,15 @@ def run(stem, repo, transcript_path=None, session=SID, live=False):
     return cp.evaluate([stem], ctx)[stem]
 
 
-WINDOW = ("2026-01-02T09:00:00.000Z", "2026-01-02T11:00:00.000Z")
-INSIDE = "2026-01-02T10:00:00+00:00"
+_NOW = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+
+
+def _iso(dt):
+    return dt.strftime("%Y-%m-%dT%H:%M:%S+00:00")
+
+
+WINDOW = (_iso(_NOW - datetime.timedelta(hours=1)), _iso(_NOW + datetime.timedelta(hours=6)))
+INSIDE = _iso(_NOW)
 OUTSIDE = "2025-12-01T10:00:00+00:00"
 
 
@@ -77,6 +85,12 @@ def git_out(repo, *args, date=INSIDE):
 def commit(repo, relpath, date=INSIDE):
     """A commit no transcript records, as a peer session's inside the same window is."""
     write(Path(repo) / relpath, relpath)
+    if date == INSIDE:
+        try:
+            _git_fixture.commit_all(repo, relpath)
+            return
+        except subprocess.CalledProcessError:
+            pass
     git(repo, "add", "--", relpath, date=date)
     git(repo, "commit", "-q", "-m", relpath, date=date)
 
@@ -129,7 +143,7 @@ def cut_commit(repo, transcript, relpath, date=INSIDE, trailer=None):
     printed = git_out(repo, "commit", "-m", message, date=date)
     append_shell_result(transcript, printed.strip().splitlines()[-1] + "\n",
                         command=f'git commit -m "{relpath}" | tail -1')
-    return git_out(repo, "rev-parse", "HEAD").strip()
+    return _git_fixture.branch_sha(repo)
 
 
 def _seed_session(repo):

@@ -143,6 +143,11 @@ def main(argv):
         merged = merge(load(base_path), load(ours_path), load(theirs_path))
     except LockConflict as exc:
         print("lock_merge: conflict: %s" % exc, file=sys.stderr)
+        if str(exc) == "key 'synced_commit'":
+            print("lock_merge: both sides moved the baseline pin. Resolve with the lock of the side whose pin is newer, "
+                  "then redo the other side's own row changes on it (its classify, forget, ignore, track or judge calls). "
+                  "Never merge the older side's rows: its pin move wrote `base: <older pin>` on rows the newer side "
+                  "already reconciled past.", file=sys.stderr)
         return 1
     except (OSError, ValueError) as exc:
         print("lock_merge: could not read a version: %s" % exc, file=sys.stderr)

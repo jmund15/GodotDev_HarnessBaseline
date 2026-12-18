@@ -80,9 +80,11 @@ and include the **negative** cases — the read-only mention, the adjacent tool,
 cases call the unit in process: a hook's `main()` through `tests/_hook_call.py` with a real PreToolUse payload, a
 tool's function directly. Each hook or CLI keeps one spawned case proving it imports, runs from its registered
 command and exits 0 or 2 (the CRASH class below). A case spawns a process only when the process is what it decides:
-a launcher script, a console or detach shape, a signal, a lock between processes, OS behavior under test; a proof
-that fights the OS to stage its fixture is measuring the OS. A proof that needs a git repository builds it once and
-resets it per case by copying the built tree, `.git` included, with `_hook_call.copy_repo`, so no commit, ref, stash
+a launcher's own boundary (its exit codes, its process tree and its watchdog), a console or detach shape, a signal,
+a lock between processes, OS behavior under test; a proof that fights the OS to stage its fixture is measuring the
+OS. A decision a launcher's helper computes (a seat, a plan, a profile, a band) is that helper's case, called in
+process, because a launch per case pays hundreds of processes for one function call's answer. A proof that needs a
+git repository builds it once and resets it per case by copying the built tree, `.git` included, with `_hook_call.copy_repo`, so no commit, ref, stash
 or merge state crosses cases; a case whose subject is creation itself (a fresh worktree, a mid-merge worktree, a
 fresh clone, as `tests/_must_allow_cases.py` builds them) builds its own. A proof
 classifies an exit code outside {0, 2}, or a traceback, as CRASH — never as allow: a hook that cannot

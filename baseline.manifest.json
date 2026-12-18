@@ -1257,6 +1257,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/commands/reference/pr_pipeline_reports.md",
+      "layer": "coding",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/commands/reference/pr_ready_boot_correlation.md",
       "layer": "godot",
       "sync": "auto"
@@ -4762,6 +4767,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/lib/tick.sh",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/linux_preview_green.fixture.log",
       "layer": "pure",
       "sync": "auto"
@@ -5703,6 +5713,11 @@
     },
     {
       "path": ".claude/tests/test_godot_bin_contract.py",
+      "layer": "godot",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_godot_commit_guard_commit_detection.py",
       "layer": "godot",
       "sync": "auto"
     },
@@ -6679,11 +6694,6 @@
     {
       "path": ".claude/tests/test_prose_adaptation_seams.py",
       "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/test_prototype_containment_guard_both_checks.py",
-      "layer": "godot",
       "sync": "auto"
     },
     {
@@ -7777,6 +7787,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_tick.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_tier_table.py",
       "layer": "pure",
       "sync": "auto"
@@ -7862,17 +7877,7 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_tres_nullstrip_guard_commit_detection.py",
-      "layer": "godot",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tests/test_tres_nullstrip_guard_output.py",
-      "layer": "godot",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/test_tres_script_strip_guard_commit_detection.py",
       "layer": "godot",
       "sync": "auto"
     },
@@ -8308,6 +8313,11 @@
     },
     {
       "path": ".claude/tools/baseline_publish.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tools/baseline_rows.py",
       "layer": "pure",
       "sync": "auto"
     },

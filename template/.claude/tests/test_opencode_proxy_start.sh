@@ -17,7 +17,7 @@ winpath() { (cd "$1" && { pwd -W 2>/dev/null || pwd; }); }
 export REAL_PROBE="$(winpath "$R/scripts/lib")/oc_proxy_probe.py" PROBE_LOG="$(winpath "$D")/probe.log"
 cat > "$D/probe_shim.py" <<'PY'
 import os, runpy, sys, time
-with open(os.environ["PROBE_LOG"], "a", encoding="utf-8") as fh:
+with open(os.environ["PROBE_LOG"], "a", encoding="utf-8", newline="\n") as fh:
     fh.write("%d %s\n" % (int(time.time()), " ".join(sys.argv[1:])))
 sys.argv = [os.environ["REAL_PROBE"]] + sys.argv[1:]
 runpy.run_path(os.environ["REAL_PROBE"], run_name="__main__")
@@ -59,7 +59,10 @@ else
   echo "FAIL dead proxy: rc=$rc out=${out: -300}"; fail=1
 fi
 # The loop re-checks the proxy between probe chunks, so the chunk it asks for is how long a dead proxy can go unseen.
-chunks="$(awk '$2 == "wait" {print $4}' "$D/probe.log" | sort -u | tr '\n' ' ')"
+chunks=""; seen=" "
+while read -r _ts _kind _arg _chunk _rest; do
+  if [ "$_kind" = wait ] && [[ "$seen" != *" $_chunk "* ]]; then chunks+="$_chunk "; seen+="$_chunk "; fi
+done < "$D/probe.log"
 if [ -z "$chunks" ] || [ "$chunks" = "2 " ]; then
   echo "OK   a dead proxy is re-checked after each 2 s probe chunk, not a 10 s one"
 else
@@ -90,10 +93,12 @@ out="$( (oc_proxy_start; r=$?; kill "$OC_PID" 2>/dev/null; exit "$r") 2>&1 )"; r
 # The message's count is read after the last probe chunk began, so a wall count is at least the span from the proxy's
 # start to that chunk's start; a nominal 2 s per chunk falls short of it when chunks run long. Both ends are read
 # before the message is taken, so the load on the message's own printing does not enter the comparison.
-loop_start="$(cat "$HANG_STAMP" 2>/dev/null)"
-last_chunk="$(awk '$2 == "wait" {t = $1} END {print t}' "$D/probe.log")"
+loop_start=""; [ -f "$HANG_STAMP" ] && loop_start="$(<"$HANG_STAMP")"
+last_chunk=""
+while read -r _ts _kind _rest; do [ "$_kind" = wait ] && last_chunk="$_ts"; done < "$D/probe.log"
 secs=$(( ${last_chunk:-0} - ${loop_start:-0} ))
-reported="$(printf '%s' "$out" | sed -n 's/.*not healthy on :[0-9]* after \([0-9]*\)s.*/\1/p' | head -n 1)"
+reported=""
+if [[ "$out" =~ not\ healthy\ on\ :[0-9]+\ after\ ([0-9]+)s ]]; then reported="${BASH_REMATCH[1]}"; fi
 if [ "$rc" = 4 ] && [ -n "$reported" ] && [ -n "$last_chunk" ] && [ "$reported" -ge $((secs - 1)) ]; then
   echo "OK   the wait cap and its message count wall time, not a nominal 2 s per probe chunk (${reported}s, last chunk at ${secs}s)"
 else
@@ -113,11 +118,12 @@ flag="use_chat_completions_url_for_anthropic_messages: true"
 for mode in chat responses; do
   export CFG_COPY="$D/cfg-$mode"
   (SC_API_MODE="$mode"; oc_proxy_start) >/dev/null 2>&1
+  cfg_text=""; [ -f "$CFG_COPY" ] && cfg_text="$(<"$CFG_COPY")"
   if [ ! -f "$CFG_COPY" ]; then
     echo "FAIL $mode: the stub never received a --config"; fail=1
-  elif [ "$mode" = chat ] && ! grep -qF "$flag" "$CFG_COPY"; then
+  elif [ "$mode" = chat ] && [[ "$cfg_text" != *"$flag"* ]]; then
     echo "FAIL chat: config lets litellm bridge /v1/messages to /responses, which a chat-only Zen model rejects"; fail=1
-  elif [ "$mode" = responses ] && grep -qF "$flag" "$CFG_COPY"; then
+  elif [ "$mode" = responses ] && [[ "$cfg_text" == *"$flag"* ]]; then
     echo "FAIL responses: config forces chat/completions on a responses-only model"; fail=1
   else
     echo "OK   $mode: the proxy config routes /v1/messages to the registry's surface"
@@ -130,7 +136,12 @@ keys=""
 for n in 1 2; do
   export CFG_COPY="$D/cfg-key-$n"
   key="$( (SC_API_MODE=chat; oc_proxy_start >/dev/null 2>&1; printf '%s' "${OC_PROXY_KEY:-}") )"
-  in_cfg="$(sed -n 's/^  master_key: *//p' "$CFG_COPY" 2>/dev/null)"
+  in_cfg=""
+  if [ -f "$CFG_COPY" ]; then
+    while IFS= read -r _line; do
+      [[ "$_line" == '  master_key: '* ]] && { in_cfg="${_line#  master_key: }"; in_cfg="${in_cfg# }"; break; }
+    done < "$CFG_COPY"
+  fi
   if [ -z "$key" ] || [ "$key" != "$in_cfg" ] || [[ "$key" != sk-* ]]; then
     echo "FAIL launch $n: the proxy key the child gets ('$key') is not the config's master_key ('$in_cfg')"; fail=1
   fi

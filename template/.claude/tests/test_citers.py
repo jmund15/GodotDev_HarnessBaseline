@@ -21,6 +21,7 @@ CITERS = ROOT / ".claude" / "tools" / "citers.py"
 TMP = Path(tempfile.mkdtemp(prefix="citers_proof_"))
 FAILURES = []
 import _hook_call  # noqa: E402
+import _git_fixture  # noqa: E402
 
 
 def check(label, ok, detail=""):
@@ -41,15 +42,13 @@ def plant(name, tracked, ignored=None, ignore_tests=True):
     """A git repo holding `tracked` ({path: text}) at HEAD and the untracked `ignored` files, which `.gitignore`
     ignores when `ignore_tests` is set."""
     repo = TMP / name
-    repo.mkdir()
-    git(repo, "init", "-q")
+    _git_fixture.init_repo(repo)
     (repo / ".gitignore").write_text(".claude/tests/\n" if ignore_tests else "", encoding="utf-8")
     for rel, text in {**tracked}.items():
         path = repo / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8", newline="\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-q", "-m", "plant")
+    _git_fixture.commit_all(repo, "plant")
     for rel, text in (ignored or {}).items():
         path = repo / rel
         path.parent.mkdir(parents=True, exist_ok=True)

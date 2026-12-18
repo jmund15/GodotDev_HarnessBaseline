@@ -8,6 +8,8 @@ boundary, the plan a launcher path selects, the band a seat reads, the child a p
 (and its disclosure/settings/ledger), the detach snapshot and a Console plan's key. No model turn runs
 and no plan is charged.
 """
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -16,11 +18,13 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from _sidecar_launch import bash_exe, launch_env, plan_of, write_cache, write_stub  # noqa: E402
+from _sidecar_launch import bash_exe, launch_env, write_cache, write_stub  # noqa: E402
 import model_registry  # noqa: E402
+import provider_capacity  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = ".claude/scripts/anthropic_sidecar.sh"
@@ -70,6 +74,14 @@ def cache_reading(plan, band):
             "quota": {"windows": [window], "dispatchBand": "Exhausted" if status == "exhausted" else named,
                       "routingBand": named, "routingWindow": "seven_day", "bindingWindow": "seven_day",
                       "credits": None, "scopes": []}}
+
+
+def plan_for_launcher(env, launcher):
+    """`model_registry.py plan-for-launcher` in process over the proof's environment; (exit, fields)."""
+    out = io.StringIO()
+    with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out):
+        rc = model_registry.main(["plan-for-launcher", launcher])
+    return rc, (out.getvalue().rstrip("\n").split("\t") if rc == 0 else [])
 
 
 def read_published(path, deadline):
@@ -152,11 +164,12 @@ class PlanPlacement(PlanFixture):
         }
         for launcher, (plan, config_dir, cred_var, cred_file) in expected.items():
             with self.subTest(launcher=launcher):
-                got = plan_of(ROOT, launcher, self.env)
+                rc, got = plan_for_launcher(self.env, launcher)
+                self.assertEqual(rc, 0, (launcher, got))
                 self.assertEqual((got[0], got[3], got[4], got[2]),
                                  (plan, cred_var, cred_file, "1" if plan == "anthropic" else "0"), got)
-        with self.assertRaises(AssertionError):
-            plan_of(ROOT, ".claude/scripts/no_such_sidecar.sh", self.env)
+        rc, got = plan_for_launcher(self.env, ".claude/scripts/no_such_sidecar.sh")
+        self.assertEqual((rc, got), (1, []), "no single plan owns a path outside the table")
 
     def test_a_hostile_environment_cannot_move_the_plan(self):
         """CLAUDE_CONFIG_DIR, SC_PLAN and SC_INVOKED_LAUNCHER are inputs a launcher ignores: its own path pays."""
@@ -169,6 +182,14 @@ class PlanPlacement(PlanFixture):
         wrap = self.run_launcher(WRAP, ["--check"], env=dict(hostile, SC_PLAN="anthropic"))
         self.assertEqual(wrap.returncode, 0, wrap.stdout + wrap.stderr)
         self.assertEqual(self.credential_dir(wrap.stdout), self.work / "secondary")
+
+    def test_the_band_table(self):
+        """`provider_capacity.host_band_fields`: the band and floor comparison `sc_gate_band` reduces."""
+        for band, floor, want_band, want_satisfies in (
+                ("Surplus", "Surplus", "Surplus", 0), ("Hot", "Hot", "Hot", 0), ("Surplus", "Hot", "Surplus", 1)):
+            with self.subTest(band=band, floor=floor):
+                row = provider_capacity.host_band_fields(cache_reading("anthropic-secondary", band), floor)
+                self.assertEqual((row["band"], row["satisfies"]), (want_band, want_satisfies), row)
 
     def test_the_band_gate_reads_the_calling_session_plan(self):
         """`sc_gate_band` gates a secondary seat on the secondary login's band; a sourced SC_SEAT_PLAN never
@@ -183,15 +204,10 @@ class PlanPlacement(PlanFixture):
 
         self.plant_cache("exhausted", "Surplus")
         self.assertEqual(gate("Surplus").returncode, 0, "a secondary seat passes with the primary exhausted")
-        self.plant_cache("Surplus", "Hot")
-        self.assertEqual(gate("Hot").returncode, 0, "a Hot seat passes a Hot floor")
         self.plant_cache("Hot", "Surplus")
-        refused = gate("Hot")
-        self.assertEqual(refused.returncode, 5)
+        refused = gate("Hot", {"SC_SEAT_PLAN": "anthropic"})
+        self.assertEqual(refused.returncode, 5, "a cold seat refuses a Hot floor; an inherited SC_SEAT_PLAN is reset")
         self.assertIn("anthropic-secondary", refused.stderr)
-        inherited = gate("Hot", {"SC_SEAT_PLAN": "anthropic"})
-        self.assertEqual(inherited.returncode, 5, "an inherited SC_SEAT_PLAN is reset at source time")
-        self.assertIn("anthropic-secondary", inherited.stderr)
 
 
 class PlanWindow(PlanFixture):
@@ -232,7 +248,8 @@ class PlanWindow(PlanFixture):
             capped = model_registry.anthropic_window(rows["claude-window-test"])
             self.assertEqual((capped["autoCompactWindow"], capped["contextWindow"]), (150000, 150000))
             override = model_registry.anthropic_window(rows["claude-window-test"], compact_override=967000)
-            self.assertEqual((override["autoCompactWindow"], override["contextWindow"]), (1000000, 1000000))
+            self.assertEqual((override["autoCompactWindow"], override["contextWindow"]), (1000000, 1000000),
+                             "the override's window is the compact point plus the reserve")
         finally:
             if previous is None:
                 os.environ.pop("CLAUDE_CONFIG_DIR", None)
@@ -243,8 +260,9 @@ class PlanWindow(PlanFixture):
 
 class PlanLaunch(PlanFixture):
     def test_a_wrapper_launch_runs_its_child_on_the_secondary_login(self):
-        """One wrapper launch: the child's login and plan, the record and ledger row, the config sync, and the
-        MCP servers resolved from the default login."""
+        """One wrapper launch: the child's login and plan, the record and ledger row, the config sync, the
+        MCP servers resolved from the default login, and `-K`'s compact override reaching the child's env and
+        the record."""
         (self.work / "home" / ".claude.json").write_text(
             '{"mcpServers": {"planted-srv": {"command": "planted"}}}', encoding="utf-8")
         (self.work / "home" / ".claude" / "ai_worker_model_guide.md").parent.mkdir(parents=True, exist_ok=True)
@@ -254,6 +272,7 @@ class PlanLaunch(PlanFixture):
         stub = write_stub(self.work / "bin" / "claude",
                           'echo "CFG=${CLAUDE_CONFIG_DIR:-<unset>}" > "$STUB_ENV_OUT"\n'
                           'echo "TR=${CLAUDE_CODE_TRANSPORT:-}" >> "$STUB_ENV_OUT"\n'
+                          'echo "AUTO=${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-<unset>}" >> "$STUB_ENV_OUT"\n'
                           'echo "MCP=$*" >> "$STUB_ENV_OUT"\n'
                           'cat >/dev/null\n'
                           'echo \'{"type":"result","subtype":"success","is_error":false,"result":"OK",'
@@ -264,15 +283,18 @@ class PlanLaunch(PlanFixture):
         record = self.work / "secondary.record.json"
         ledger = self.work / "ledger.jsonl"
         env = dict(self.env, STUB_ENV_OUT=str(child_env), SIDECAR_LEDGER_PATH=str(ledger))
-        result = self.launch(WRAP, record, env=env, extra=("-t", READ_ONLY + ",+mcp:planted-srv"))
+        result = self.launch(WRAP, record, env=env, extra=("-t", READ_ONLY + ",+mcp:planted-srv", "-K", "967000"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         child = child_env.read_text(encoding="utf-8")
         cfg = next(line[len("CFG="):] for line in child.splitlines() if line.startswith("CFG="))
         self.assertEqual(os.path.normcase(cfg), os.path.normcase(str(self.work / "secondary")))
         self.assertIn("TR=anthropic-secondary", child)
+        self.assertIn("AUTO=1000000", child.splitlines(), "the override's window reaches the child's env")
         self.assertIn("planted-srv", child, "the child gets the default login's MCP server")
         row = json.loads(record.read_text(encoding="utf-8"))
         self.assertEqual(row["transport"], "anthropic-secondary")
+        self.assertEqual((row["contextWindow"], row["contextOverride"]), (1000000, 1000000),
+                         "the override's window is the compact point plus the reserve")
         rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
         self.assertEqual(rows[-1]["transport"], "anthropic-secondary")
         self.assertEqual((self.work / "secondary" / "ai_worker_model_guide.md").read_text(encoding="utf-8").strip(),
@@ -345,31 +367,6 @@ class PlanLaunch(PlanFixture):
         row = json.loads(record.read_text(encoding="utf-8"))
         self.assertEqual((row["contextWindow"], row["contextWindowSource"]), (None, "unknown"))
         self.assertRegex(result.stderr, r"turn-1 context \d+ tokens \(window unknown\)")
-
-    def test_a_compact_override_reaches_the_child_and_the_record(self):
-        """`-K` (and the env input the registry's window CLI reads) replaces the compact point: the child's
-        window and the record's contextOverride say so."""
-        child_env = self.work / "override.env"
-        stub = write_stub(self.work / "bin" / "claude", """python3 - "$@" <<PY
-import json, os, sys
-json.dump({"argv": sys.argv[1:], "auto": os.getenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW")},
-          open(os.environ["STUB_ENV_OUT"], "w"))
-PY
-cat >/dev/null
-echo '{"type":"result","subtype":"success","is_error":false,"result":"OK","session_id":"stub-sid","usage":{"input_tokens":1,"output_tokens":1},"modelUsage":{"__MODEL__":{"inputTokens":1,"outputTokens":1}}}'
-""")
-        stub.write_text(stub.read_text(encoding="utf-8").replace("__MODEL__", self.model), encoding="utf-8")
-        record = self.work / "override.record.json"
-        result = self.launch(WRAP, record, env=dict(self.env, STUB_ENV_OUT=str(child_env)), extra=("-K", "967000"))
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        child = json.loads(child_env.read_text(encoding="utf-8"))
-        row = json.loads(record.read_text(encoding="utf-8"))
-        self.assertEqual((child["auto"], row["contextWindow"], row["contextOverride"]),
-                         ("1000000", 1000000, 1000000), "the override's window is the compact point plus the reserve")
-        override = model_registry.anthropic_window(
-            dict(model_registry.resolve(self.model, data=model_registry.load(self.registry)), longContextTier=None),
-            compact_override=967000)
-        self.assertEqual((override["autoCompactWindow"], override["contextWindow"]), (1000000, 1000000))
 
     def test_a_detached_wrapper_launch_keeps_its_plan_through_the_snapshot(self):
         child_env = self.work / "det.env"

@@ -152,25 +152,59 @@ def case_the_relative_form_and_the_vault_root_come_from_the_same_key():
 
 def case_the_vault_verb_prints_the_absolute_and_the_relative_form():
     import subprocess
-    tool = os.path.join(os.path.dirname(os.path.abspath(adaptation.__file__)), "adaptation.py")
-    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(adaptation.__file__))))
-    adaptation._CACHE.clear()
-    got = {}
-    for form in ("dir", "relative"):
-        run = subprocess.run([sys.executable, "-B", tool, "vault", form], capture_output=True, text=True, timeout=60)
-        assert run.returncode == 0, (form, run.returncode, run.stderr)
-        got[form] = run.stdout.strip()
-    assert got["dir"] == adaptation.vault_project_dir(root).as_posix(), got
-    assert got["relative"] == adaptation.vault_project_rel(root).as_posix(), got
-    assert got["dir"].endswith(got["relative"]), got
-    bad = subprocess.run([sys.executable, "-B", tool, "vault", "nowhere"], capture_output=True, text=True, timeout=60)
-    assert bad.returncode == 2, (bad.returncode, bad.stderr)
+    # The verb reads the lock of the checkout the tool sits in, so the case runs a copy inside a planted checkout:
+    # the template and a fresh consumer have no lock, and this checkout's lock is not the proof's input.
+    root = tempfile.mkdtemp(prefix="adaptation_vault_verb_")
+    try:
+        token = "{" + "{%s}" + "}"
+        os.makedirs(os.path.join(root, ".claude", "tools"))
+        tool = os.path.join(root, ".claude", "tools", "adaptation.py")
+        shutil.copyfile(os.path.abspath(adaptation.__file__), tool)
+        with open(os.path.join(root, ".claude", "baseline.lock.json"), "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({"substitutions": {token % "VAULT_ROOT": "/vault", token % "PROJECT_NAME": "Sample"}}, fh)
+        adaptation._CACHE.clear()
+        got = {}
+        for form in ("dir", "relative"):
+            run = subprocess.run([sys.executable, "-B", tool, "vault", form], capture_output=True, text=True,
+                                 timeout=60)
+            assert run.returncode == 0, (form, run.returncode, run.stderr)
+            got[form] = run.stdout.strip()
+        assert got == {"dir": "/vault/DevProjects/Sample/Claude", "relative": "DevProjects/Sample/Claude"}, got
+        bad = subprocess.run([sys.executable, "-B", tool, "vault", "nowhere"], capture_output=True, text=True,
+                             timeout=60)
+        assert bad.returncode == 2, (bad.returncode, bad.stderr)
+        os.remove(os.path.join(root, ".claude", "baseline.lock.json"))
+        unknown = subprocess.run([sys.executable, "-B", tool, "vault", "dir"], capture_output=True, text=True,
+                                 timeout=60)
+        assert unknown.returncode == 1 and "baseline.lock.json" in unknown.stderr, (unknown.returncode, unknown.stderr)
+    finally:
+        adaptation._CACHE.clear()
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def case_the_retired_free_seat_key_is_named_and_no_longer_a_key():
     got = adaptation.retired_keys({"seat_forbidden_trees": ["TreeA"]})
     assert len(got) == 1 and got[0].startswith("seat_forbidden_trees"), got
     assert "seat_forbidden_trees" not in adaptation.DEFAULTS and "seat_forbidden_trees" not in adaptation._TYPES, "still a key"
+
+
+def case_proof_skip_base_copies_defaults_off_and_rejects_a_wrong_type():
+    tmp = tempfile.mkdtemp(prefix="adaptation_skip_base_copies_")
+    try:
+        assert adaptation._TYPES.get("proof_skip_base_copies") is bool, adaptation._TYPES.get("proof_skip_base_copies")
+        claude_dir = _claude_dir_with(tmp, None)
+        assert adaptation.DEFAULTS.get("proof_skip_base_copies") is False, \
+            adaptation.DEFAULTS.get("proof_skip_base_copies")
+        assert adaptation.get(claude_dir, "proof_skip_base_copies") is False
+        claude_dir = _claude_dir_with(tmp, json.dumps({"proof_skip_base_copies": True}))
+        result, err = _capture_stderr(lambda: adaptation.load(claude_dir))
+        assert result.get("proof_skip_base_copies") is True and err == "", (result.get("proof_skip_base_copies"), err)
+        claude_dir = _claude_dir_with(tmp, json.dumps({"proof_skip_base_copies": "yes"}))
+        result, err = _capture_stderr(lambda: adaptation.load(claude_dir))
+        assert result.get("proof_skip_base_copies") is False, result.get("proof_skip_base_copies")
+        assert "proof_skip_base_copies" in err and len(err.strip().splitlines()) == 1, err
+    finally:
+        _rm(tmp)
 
 
 def main():
@@ -188,6 +222,7 @@ def main():
                  case_a_table_row_is_one_path_and_walks_nested_lists,
                  case_a_path_ending_in_a_list_names_each_row_and_never_crashes,
                  case_the_retired_free_seat_key_is_named_and_no_longer_a_key,
+                 case_proof_skip_base_copies_defaults_off_and_rejects_a_wrong_type,
                  case_the_shipped_table_is_well_formed_and_no_shipped_adaptation_file_holds_a_retired_key):
         try:
             case()
@@ -444,16 +479,16 @@ def main():
 
         # --- pr_pipeline: the project steps of the shared batch PR loop (commands/pr_pipeline.md) ---------
         pipe = os.path.join(tmp, "pr_pipeline")  # its own dir: the shared one holds earlier cases' defaults files
-        points = ("discover", "sync", "pre_review", "gate", "checklist", "post_merge")
+        points = ("discover", "sync", "pre_review", "waive", "post_review", "gate", "checklist", "pre_merge", "post_merge")
         empty_points = {point: [] for point in points}
         claude_dir = _claude_dir_with(pipe, None)
-        cases.append(("pr_pipeline defaults to six empty hook points",
+        cases.append(("pr_pipeline defaults to empty hook points",
                       adaptation.DEFAULTS.get("pr_pipeline") == empty_points
                       and adaptation.get(claude_dir, "pr_pipeline") == empty_points))
         rows = {"gate": ["python3 tools/gate.py --full"], "post_merge": ["/update_roadmap"]}
         claude_dir = _claude_dir_with(pipe, json.dumps({"pr_pipeline": rows}))
         result, err = _capture_stderr(lambda: adaptation.load(claude_dir))
-        cases.append(("a pr_pipeline naming two points loads and leaves the other four empty",
+        cases.append(("a pr_pipeline naming two points loads and leaves the others empty",
                       result.get("pr_pipeline") == dict(empty_points, **rows) and err == ""))
         cases.append(("a dotted name reads one hook point; an unset point reads empty",
                       adaptation.get(claude_dir, "pr_pipeline.gate") == rows["gate"]
@@ -626,7 +661,7 @@ def main():
         code, out, _ = cli("get", "pr_pipeline.sync")
         cases.append(("get of an unset hook point prints nothing and exits 0", code == 0 and out == ""))
         code, out, _ = cli("get", "pr_pipeline")
-        cases.append(("get pr_pipeline prints the six points as one JSON line",
+        cases.append(("get pr_pipeline prints the nine points as one JSON line",
                       code == 0 and len(out.splitlines()) == 1 and json.loads(out) == dict(empty_points, gate=["a b", "/c"])))
         with open(os.path.join(sdir, "adaptation.json"), "w", encoding="utf-8", newline="\n") as fh:
             json.dump({"post_pull": ["a {pre_pull}", "b"]}, fh)

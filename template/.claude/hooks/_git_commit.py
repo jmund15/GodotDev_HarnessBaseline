@@ -36,6 +36,7 @@ import os
 import re
 import sys
 import shlex
+import subprocess
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
@@ -61,6 +62,7 @@ else:
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _git_options import GIT_OPTIONS, NO_OPTIONS, leading  # noqa: E402
+import _git_run  # noqa: E402
 from _git_run import git_environ, soft_text  # noqa: E402,F401  git_environ: v1 importers until cutover
 from _shell_walk import (_EXPORTS, _UNPROVABLE, _export_pair, _git_env_at, _head,  # noqa: E402
                          arguments, body_meaning, command_environment, expand_literal, git_environment_name,
@@ -650,23 +652,49 @@ def _location_answer(flags, cwd, env):
     return None if found is None else "".join(found[flag] + "\n" for flag in flags)
 
 
+def _read_key(args, cwd, env, stdin):
+    """The memo key of one read: its argv, cwd, git environment and stdin. Every reader keys its reads this way, so
+    one decision's equal reads share one answer whichever module asked."""
+    return ("read", tuple(args), os.path.normcase(os.path.realpath(cwd or ".")), stdin,
+            tuple(sorted((env or {}).items())))
+
+
+def git_result(args, cwd, env=None, *, stdin=None, **run_kwargs):
+    """`_git_run.run` of one read-only git call, answered once per memo block for the same argv, cwd, env and stdin.
+    A launch failure or timeout is answered the same way and raised again, as `run` raises it. `stdin` is text or
+    bytes; `run_kwargs` pass through to `run` (`timeout`, `optional_locks`)."""
+    data = stdin.encode() if isinstance(stdin, str) else stdin
+
+    def compute():
+        try:
+            return _git_run.run(args, cwd=cwd, env=env, input=data, **run_kwargs)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return exc
+    got = cached(_read_key(args, cwd, env, data), compute)
+    if isinstance(got, BaseException):
+        raise got
+    return got
+
+
+def git_read(args, cwd, env=None, *, stdin=None, **run_kwargs):
+    """stdout of `git_result`, or None on any failure (non-zero exit, missing binary, timeout), as `soft_text`."""
+    try:
+        res = git_result(args, cwd, env, stdin=stdin, **run_kwargs)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return res.text if res.returncode == 0 else None
+
+
 def run_git(args, cwd, env=None):
     """git stdout, or None on any failure (non-zero exit, missing binary, timeout). `env` is the
     invocation's `git_env`."""
-    key = None
     if _memo is not None and _subcommand(args) in _READ_ONLY:
         flags = _location_flags(args)
         located = _location_answer(flags, cwd, env) if flags else None
         if located is not None:
             return located
-        key = (_generation, tuple(args), os.path.normcase(os.path.realpath(cwd or ".")),
-               tuple(sorted((env or {}).items())))
-        if key in _memo:
-            return _memo[key]
-    out = soft_text(args, cwd=cwd, env=env)
-    if key is not None:
-        _memo[key] = out
-    return out
+        return git_read(args, cwd, env)
+    return soft_text(args, cwd=cwd, env=env)
 
 
 def _lines(out):

@@ -3,14 +3,19 @@
 Bare, `tres_script_strip_guard.py` checks only a commit range (`standalone`), so a stripped script binding in the
 working tree goes unseen. The harness v2 cutover registered both guards bare (cb08c9e55); v1 carries the arguments in
 the composed `settings.json`. Each guard must run at SessionStart and before each MCP tool that runs the project's
-game (`mcp__godot__run_project`, `mcp__godot__render_movie`) with its working-tree arguments.
+game (`mcp__godot__run_project`, `mcp__godot__render_movie`) with its working-tree arguments. The settings read are
+the composed file, or in the template (which ships only the inputs) their composition.
 """
 import json
+import sys
 from pathlib import Path
 
 import pytest
 
-SETTINGS = Path(__file__).resolve().parents[1] / "settings.json"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _settings_probe  # noqa: E402
+
+SETTINGS = Path(_settings_probe.settings_path(Path(__file__).resolve().parents[1]))
 REQUIRED = {
     "tres_script_strip_guard.py": ("--worktree", "--editor-check", "--repair-inplace"),
     "tres_nullstrip_guard.py": ("--worktree",),

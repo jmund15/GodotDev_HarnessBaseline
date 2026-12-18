@@ -18,6 +18,8 @@ import unittest
 from _hook_call import call
 
 HOOKS = Path(__file__).resolve().parents[1] / "hooks"
+sys.path.insert(0, str(HOOKS))
+import _compaction_rail as cr  # noqa: E402
 HOOK = HOOKS / "subagent_compaction_rail.py"
 SID = "00000000-0000-4000-8000-000000000378"
 
@@ -68,14 +70,13 @@ class SubagentRailTest(unittest.TestCase):
     def test_subagent_precompact_prints_task_rail(self):
         r = run(PRE)
         self.ok(r)
-        self.assertIn('"Task" section', r.stdout)
-        self.assertIn("Recent results", r.stdout)
-        self.assertNotIn("re-injected verbatim", r.stdout)
+        self.assertIn(cr._SUBAGENT_TASK, r.stdout)
+        self.assertNotIn(cr._SIDECAR_FIRST, r.stdout)
 
     def test_agent_id_marks_subagent(self):
         r = run(dict(PRE, trigger="manual", agent_id="abc"), live_subagent=False)
         self.ok(r)
-        self.assertIn('"Task" section', r.stdout)
+        self.assertIn(cr._SUBAGENT_TASK, r.stdout)
 
     def test_parent_manual_precompact_silent(self):
         r = run(dict(PRE, trigger="manual"))
@@ -261,12 +262,11 @@ class SubagentPrecompactMarkTest(unittest.TestCase):
 
 class RailModuleTest(unittest.TestCase):
     def test_routes(self):
-        sys.path.insert(0, str(HOOKS))
-        import _compaction_rail as cr
-        self.assertIn("re-injected verbatim", cr.rail_text(4, "sidecar"))
-        sub = cr.rail_text(3, "subagent")
-        self.assertIn('"Task" section', sub)
-        self.assertNotIn("re-injected verbatim", sub)
+        for rail in cr.RAILS:
+            self.assertIn(cr._SIDECAR_FIRST, cr.rail_text(rail, "sidecar"))
+            sub = cr.rail_text(rail, "subagent")
+            self.assertIn(cr._SUBAGENT_TASK, sub)
+            self.assertNotIn(cr._SIDECAR_FIRST, sub)
         self.assertEqual(cr.DEFAULT_RAIL, 4)
         self.assertEqual(set(cr.RAILS), {3, 4})
 

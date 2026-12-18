@@ -145,13 +145,23 @@ def test_a_clean_artifact_draws_no_unit_and_a_repeat_draws_none_again():
     assert "UNIT-ARTIFACT-PLAN" not in _context(_write(plant, written, sid="once")), "the window holds its delivery record"
 
 
-def test_a_tool_written_jobs_file_carries_neither_the_brief_nor_the_writer_kind_field_of_what_it_names():
-    """What a brief holds and what a writing job's brief asks for are decided in the brief, when it is written: a jobs
-    file that names a brief or lists a writing kind carries neither field."""
+def test_a_jobs_file_carries_the_brief_field_only_for_a_work_job_whose_brief_its_own_write_could_not_mark():
+    """A fenced brief carried `brief` at its own write, and a writing job's `writeSet` is its brief's, so a jobs file
+    naming one carries neither field. A brief with no `task` fence carried nothing at its write, so the jobs write that
+    names it for a work job is the last moment before launch; a review seat's brief is its panel's."""
     plant = _planted_tree()
-    text = jobs({"promptFile": SCRATCH + "b.md", "kind": "author"})
-    assert _fields(plant, SCRATCH + "jobs.json", text) == set()
-    assert "UNIT-ARTIFACT" not in _context(_write(plant, _put(plant, SCRATCH + "jobs.json", text)))
+    _put(plant, SCRATCH + "fenced.md", TASK_BRIEF % "")
+    _put(plant, SCRATCH + "bare.md", "# Brief\n\nNo fence here.\n")
+    fenced = jobs({"promptFile": SCRATCH + "fenced.md", "kind": "author"})
+    assert _fields(plant, SCRATCH + "jobs.json", fenced) == set()
+    assert "UNIT-ARTIFACT" not in _context(_write(plant, _put(plant, SCRATCH + "jobs.json", fenced)))
+    bare = jobs({"promptFile": SCRATCH + "bare.md", "kind": "author"})
+    assert _fields(plant, SCRATCH + "bare_jobs.json", bare) == {"brief"}
+    assert "UNIT-ARTIFACT-BRIEF" in _context(_write(plant, _put(plant, SCRATCH + "bare_jobs.json", bare), sid="bare"))
+    seat = jobs({"promptFile": SCRATCH + "bare.md", "kind": "reviewer"})
+    assert "brief" not in _fields(plant, SCRATCH + "seat_jobs.json", seat), "a review seat's brief is its panel's"
+    absent = jobs({"promptFile": SCRATCH + "absent.md", "kind": "author"})
+    assert _fields(plant, SCRATCH + "absent_jobs.json", absent) == set(), "a brief not on disk carries nothing to judge"
 
 
 def test_the_lean_unit_rides_a_rows_write_only_while_the_owners_lean_condition_holds():

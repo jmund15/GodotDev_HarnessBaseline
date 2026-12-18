@@ -3,9 +3,7 @@ description: Fix a failure in how agents decide at its root, or land a procedure
 disable-model-invocation: false
 ---
 
-Take ONE cause, with every correction and incident it produced, or ONE procedure you keep running by hand. Fix the cause by removing or redesigning the harness piece that produced it; land text, where it will be in context when the decision recurs, only where no such piece exists, because a pass taken one correction at a time adds a patch at each decision point while the piece that produced them keeps running. Every fix to a failure in how agents decide or behave (a rule ignored, missing or misleading) runs `/codify`, asked or not (`instruction_quality` H3), because a fix written outside it layers a patch where the root belongs. Harness code that broke its own design is fixed like any code (`rules/harness_tooling.md`); a design that failed (such as what it makes an agent remember, match or choose) runs `/codify`. A user-invoked workflow whose loaded contract names `/codify` runs `/codify`. Placement rules are owned by `instruction_quality` §3 and §5; this command orders them into one procedure and adds the duplicate check (Step 0) and the firing proof (Step 7).
-
-`/autolearn` detects signals across a whole session and owns the quality gates; this command fixes one cause you already have.
+Take ONE cause, with every correction and incident it produced, or ONE procedure you keep running by hand. Fix the cause by removing or redesigning the harness piece that produced it; land text, where it will be in context when the decision recurs, only where no such piece exists, because a pass taken one correction at a time adds a patch at each decision point while the piece that produced them keeps running.
 
 ## Arguments
 

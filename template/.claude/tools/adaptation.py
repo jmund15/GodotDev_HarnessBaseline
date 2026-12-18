@@ -104,9 +104,10 @@ logins its `login_dirs()` returns to the core logins, which always come first; e
 `declared_logins` only).
 
 `pr_pipeline` holds the project steps of the shared batch PR loop (`commands/pr_pipeline.md`): one list per hook point
-(`discover`, `sync`, `pre_review`, `gate`, `checklist`, `post_merge`), each entry a command line or a `/command` name; the
-command reads a point with `get pr_pipeline.<point>`. A point holding a blank or non-string entry, and an unknown
-point, is dropped with one stderr line, and every point is present after `load()`, empty by default.
+(`discover`, `sync`, `pre_review`, `waive`, `post_review`, `gate`, `checklist`, `pre_merge`, `post_merge`), each entry a
+command line or a `/command` name; the command reads a point with `get pr_pipeline.<point>`. A point holding a blank or
+non-string entry, and an unknown point, is dropped with one stderr line, and every point is present after `load()`,
+empty by default.
 
 `post_pull` lists the project steps `/clean_pull` runs after its pull, the same entry form as a hook point (a shell
 command line or a `/command` name); `{pre_pull}` stands for the HEAD SHA the command recorded before pulling. The
@@ -157,6 +158,7 @@ DEFAULTS: dict = {
     "proof_timeouts": {},
     "proof_shards": {},
     "proof_quarantine": {},
+    "proof_skip_base_copies": False,
     "proof_corpus": {},
     "proof_bindings": {},
     "review_mandates": {},
@@ -186,7 +188,8 @@ DEFAULTS: dict = {
     "floor_replay_plant": "",
     "declared_logins": [],
     "login_provider": "",
-    "pr_pipeline": {"discover": [], "sync": [], "pre_review": [], "gate": [], "checklist": [], "post_merge": []},
+    "pr_pipeline": {"discover": [], "sync": [], "pre_review": [], "waive": [], "post_review": [],
+                    "gate": [], "checklist": [], "pre_merge": [], "post_merge": []},
     "post_pull": [],
     "pr_ready": [],
     "rigor_defaults": {
@@ -220,6 +223,7 @@ _TYPES: dict = {
     "proof_timeouts": dict,
     "proof_shards": dict,
     "proof_quarantine": dict,
+    "proof_skip_base_copies": bool,
     "proof_corpus": dict,
     "proof_bindings": dict,
     "review_mandates": dict,
@@ -426,7 +430,7 @@ def parse_values(label, text, problems=None) -> dict:
         if key not in raw:
             continue
         value = raw[key]
-        if isinstance(value, bool) or not isinstance(value, expected):
+        if (isinstance(value, bool) != (expected is bool)) or not isinstance(value, expected):
             _note(
                 f"adaptation: {label} key '{key}' is wrong-typed (want {expected.__name__}) "
                 "-- using default",

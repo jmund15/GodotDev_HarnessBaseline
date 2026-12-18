@@ -81,6 +81,7 @@ from _push_range import _default_ref, _is_empty_base, _outgoing  # noqa: E402  (
 
 sys.path.insert(0, os.path.join(_CLAUDE_DIR, "tools"))
 import adaptation  # noqa: E402
+import baseline_rows  # noqa: E402
 import machine_slots as _slot_pool  # noqa: E402
 from _proof_runner import attempt as _attempt, authority as _authority, catalog as _catalog, \
     deadline as _proof_deadline, evidence as _evidence, excerpt as _excerpt  # noqa: E402
@@ -303,20 +304,21 @@ _chmod_and_retry = _attempt._chmod_and_retry
 
 
 def run_proof(path, timeout=None, root=None, *, reads_sink=None, reuse_cases=None, stretch=None, typed=False,
-              shard=None, shards=None):
+              shard=None, shards=None, usage=None):
     """(status, seconds, detail), or the typed `AttemptResult` with `typed=True`. The timeout policy lives with
-    the runner's proof tables, so it resolves here; everything else is `_proof_runner.attempt.run_proof`."""
+    the runner's proof tables, so it resolves here; everything else is `_proof_runner.attempt.run_proof`.
+    `usage`, when a dict, asks the attempt to fill it with the proof's counted processes and CPU."""
     if timeout is None:
         timeout = _timeout_for(path, _known_durations())
     return _attempt.run_proof(path, timeout, root, reads_sink=reads_sink, reuse_cases=reuse_cases, stretch=stretch,
-                              typed=typed, shard=shard, shards=shards)
+                              typed=typed, shard=shard, shards=shards, usage=usage)
 
 
 def _default_launch(job):
     """The context's launch function, looked up here so a proof that stubs `run_proof` at module level still
     intercepts the scheduler's calls."""
     return run_proof(job.proof, job.timeout, job.root, reads_sink=job.reads_sink, reuse_cases=job.reuse_cases,
-                     stretch=job.stretch, typed=True, shards=job.shards)
+                     stretch=job.stretch, typed=True, shards=job.shards, usage=job.usage)
 
 
 def _run_context(options=None, *, root=None, stop=None, pace=None):
@@ -520,7 +522,48 @@ def _runner_path(rel, hub_paths):
     return any(rel == entry or (entry.endswith("/") and rel.startswith(entry)) for entry in hub_paths)
 
 
-def range_selection(repo_root, start, end, also=()):
+def _baseline_lock(repo_root, rev):
+    """`(lock, tree)` at `rev`: the baseline lock document and the casefolded paths the revision's tree holds, or
+    `({}, set())` when no lock document parses there, so nothing skips."""
+    try:
+        lock = json.loads(_git(repo_root, ["show", "%s:./.claude/baseline.lock.json" % rev]))
+    except (RuntimeError, ValueError):
+        return {}, set()
+    if not isinstance(lock, dict):
+        return {}, set()
+    tree = _git(repo_root, ["ls-tree", "-rz", "--name-only", rev])
+    return lock, {p.casefold() for p in tree.split("\0") if p}
+
+
+def _base_copy(proof, reads, lock, tree):
+    """Whether `proof` is a base-shipped copy at the tip: a recordable kind whose lock row is `tracked`, whose
+    recorded read set is present, and whose reads present in the tip's tree all have a `tracked` lock row (a read
+    path absent from the tree is dropped; a path with no row is not tracked)."""
+    if not proof.endswith(_attempt.RECORDABLE) or not reads:
+        return False
+    if baseline_rows.row_status(lock, proof) != "tracked":
+        return False
+    for read in reads:
+        path = str(read).replace("\\", "/")
+        if path.casefold() not in tree:
+            continue
+        if baseline_rows.row_status(lock, path) != "tracked":
+            return False
+    return True
+
+
+def _skip_base_copies(result, repo_root, rev, observed, enabled):
+    """`result` with its base-shipped copies moved from `proofs` to `skipped` when `enabled`, else `result` whole."""
+    if not enabled:
+        return result
+    lock, tree = _baseline_lock(repo_root, rev)
+    kept, skipped = [], []
+    for proof in result["proofs"]:
+        (skipped if _base_copy(proof, observed.get(proof), lock, tree) else kept).append(proof)
+    return dict(result, proofs=kept, skipped=skipped)
+
+
+def range_selection(repo_root, start, end, also=(), skip_base_copies=False):
     """The main check's land pass over the commits `start..end`, decided on the checkout of `end` at `repo_root`:
     `{pass, proofs, battery, changed, why}`. `battery` counts the proofs a whole-tree pass runs (excluded and heavy
     ones skip there too). `pass` is `full` (every battery proof, `why` naming each reason) when the pass store holds
@@ -530,13 +573,15 @@ def range_selection(repo_root, start, end, also=()):
     Otherwise `pass` is `range` and `proofs` is the selection `--proofs-for` makes for the changed paths, plus every
     proof with no recorded read when a code module changed (the observed binding cannot see what such a proof runs),
     plus the proofs `also` names by file name that the battery holds (the main check's open rows). A changed path
-    outside the harness (`.claude/` and the setup surfaces) binds nothing and widens nothing: the gate owns it."""
+    outside the harness (`.claude/` and the setup surfaces) binds nothing and widens nothing: the gate owns it.
+    With `skip_base_copies`, the proofs that are base-shipped copies of `end` move from `proofs` to the returned
+    `skipped` list: a recordable kind whose own lock row and every present recorded read resolve to `tracked` rows."""
     with _policy_from(os.path.join(repo_root, ".claude")):
         changed = [p for p in _git(repo_root, ["diff", "--name-only", "--no-renames", "--relative", "-z", start, end])
                    .split("\0") if p]
         catalog = _open_catalog(repo_root)
-        skipped = set(EXCLUDED) | set(HEAVY)
-        battery = [p for p in catalog.proofs + catalog.floor if p.rsplit("/", 1)[-1] not in skipped]
+        excluded = set(EXCLUDED) | set(HEAVY)
+        battery = [p for p in catalog.proofs + catalog.floor if p.rsplit("/", 1)[-1] not in excluded]
         result = {"pass": "range", "proofs": [], "battery": len(battery), "changed": len(changed), "why": []}
         observed = catalog.observed
         selection = catalog.select(changed) if changed else None
@@ -559,14 +604,15 @@ def range_selection(repo_root, start, end, also=()):
             elif module and not reach and (rel.startswith(".claude/") or rel in SURFACES):
                 why.append("%s binds no proof" % rel)
         if why:
-            return dict(result, **{"pass": "full", "proofs": battery, "why": why})
+            result = dict(result, **{"pass": "full", "proofs": battery, "why": why})
+            return _skip_base_copies(result, repo_root, end, observed, skip_base_copies)
         chosen = set(selection.proofs) if selection else set()
         if code_changed:
             chosen.update(p for p in battery if p not in observed)
         names = set(also)
         chosen.update(p for p in battery if p.rsplit("/", 1)[-1] in names)
         result["proofs"] = [p for p in battery if p in chosen]
-        return result
+        return _skip_base_copies(result, repo_root, end, observed, skip_base_copies)
 
 
 def _recorded_passes(repo_root, bound, cache):
@@ -736,11 +782,13 @@ def _crowded(result):
 
 
 def _contended(first, again):
-    """The final answer for a proof that failed in the pool and again alone, both while crowded: no verdict."""
+    """The final answer for a proof that failed in the pool and again alone, both while crowded: no verdict.
+    Each attempt line reports how it ended (`_red_line`): a hang, a load-slowed run and a red the load did not cause
+    look alike here, and the reader decides which this was."""
     def line(result):
-        return "%s (machine %d%% busy)" % (_last_line(result.detail) or result.status, round(100 * result.busy))
-    detail = ("CONTENDED: failed in the pool and again alone while the machine had no room, so this says nothing "
-              "about the proof; rerun it when the machine is quiet.\n  pool: %s\n  alone: %s"
+        last = _red_line(result.detail) or result.status
+        return "%s (machine %d%% busy)" % (last, round(100 * result.busy))
+    detail = ("CONTENDED: failed in the pool and again alone while the machine had no room.\n  pool: %s\n  alone: %s"
               % (line(first), line(again)))
     return again._replace(status="contended", detail=detail)
 
@@ -2930,7 +2978,7 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
             return
         _progress("%s retry %d of %d: %s; first failure: %s"
                   % ("timeout" if timed_out else "alone", index, len(retrying), os.path.basename(path),
-                     _last_line(results[path][2])))
+                     _red_line(results[path][2])))
         if crowded:
             wait_for_room(path, first)
         again = attempt(path, _retry_timeout(path, known, timed_out))
@@ -3068,7 +3116,7 @@ def _print_incomplete(paths, statuses, tail):
     """The proofs a run could not judge, grouped by why: `contended` failed twice with no room on the machine,
     `skipped` was cut off by `HARNESS_DEADLINE`, `cannot-run` could not bind its target (so is a proof with no
     recorded status). None is a pass or a failure."""
-    for status, why in (("contended", "the machine had no room; rerun when it is quiet"),
+    for status, why in (("contended", "failed in the pool and again alone while the machine had no room"),
                         ("skipped", "HARNESS_DEADLINE passed first; rerun to finish it"),
                         ("cannot-run", "the proof could not bind its target")):
         named = [p for p in paths if statuses.get(p, "cannot-run") == status]
@@ -3080,6 +3128,18 @@ def _print_incomplete(paths, statuses, tail):
 
 def _last_line(detail):
     return ((detail or "").strip().splitlines()[-1:] or [""])[0]
+
+
+def _red_line(detail):
+    """The one line a reader judges a red by: the runner's own timeout line with the proof's last output (a raised
+    timeout already ends its traceback), else the last line that names a failure (a raised exception, a FAIL line),
+    else the last line; never a tally a proof prints after its failure (unittest's `FAILED (errors=1)`)."""
+    lines = (detail or "").strip().splitlines()
+    tail = lines[-1] if lines else ""
+    if lines and lines[0].startswith("TIMEOUT"):
+        return lines[0] if tail == lines[0] else "%s, last output: %s" % (lines[0], tail)
+    marked = [line.strip() for line in lines if FAILURE_LINE.search(line)]
+    return marked[-1] if marked else tail
 
 
 _FAILURE_MARK_RE = re.compile(r"FAIL|ERROR|AssertionError|not ok")
@@ -3903,13 +3963,13 @@ def run_scoped(repo_root, touched, verbose=False, mode="for", base=None):
                     print("harness_tests: %s is red at %s %s too, but fails differently or shows no failure "
                           "line; it keeps blocking"
                           "\n    worktree: %s\n    %s: %s"
-                          % (os.path.basename(path), label, compare[:8], tail_worktree, label,
-                             _last_line(verdict.detail)))
+                          % (os.path.basename(path), label, compare[:8], _red_line(details.get(path)), label,
+                             _red_line(verdict.detail)))
                 elif verdict.kind == "pre_existing":
                     print("harness_tests: pre-existing red at %s %s: %s%s\n    worktree: %s\n    %s: %s"
                           % (label, compare[:8], os.path.basename(path),
-                             _known_red_note(os.path.basename(path)), tail_worktree, label,
-                             _last_line(verdict.detail)))
+                             _known_red_note(os.path.basename(path)), _red_line(details.get(path)), label,
+                             _red_line(verdict.detail)))
                     _record_known_red(os.path.basename(path), compare, tail_worktree, _last_line(verdict.detail))
                     statuses[path] = "pre-existing-red"
                     failed -= 1

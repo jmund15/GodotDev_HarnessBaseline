@@ -87,10 +87,7 @@ def _git(args: list[str], cwd: Path, stdin: str | None = None, env: dict | None 
     `GIT_CEILING_DIRECTORIES` stops git climbing into an enclosing repository when the target's `.git` is gone.
     `GIT_NO_LAZY_FETCH` keeps a read of a partial clone's store local: a missing object is missing, never fetched."""
     env = dict(env or {}, GIT_CEILING_DIRECTORIES=str(cwd.parent), GIT_NO_LAZY_FETCH="1")
-    key = ("delete_rule", tuple(args), os.path.normcase(str(cwd)), stdin, tuple(sorted(env.items())))
-    return _git_commit.cached(key, lambda: _git_run.soft_text(
-        args, cwd=str(cwd), env=env, optional_locks=False, timeout=timeout,
-        input=stdin.encode() if isinstance(stdin, str) else stdin))
+    return _git_commit.git_read(args, str(cwd), env, stdin=stdin, optional_locks=False, timeout=timeout)
 
 
 def _same_path(a: Path, b: Path) -> bool:

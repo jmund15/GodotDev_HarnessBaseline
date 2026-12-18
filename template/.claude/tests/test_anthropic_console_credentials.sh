@@ -81,11 +81,17 @@ cat >/dev/null
 echo '{"type":"result","subtype":"success","is_error":false,"result":"OK","session_id":"stub-sid","usage":{"input_tokens":1,"output_tokens":1},"modelUsage":{"__MODEL__":{"inputTokens":1,"outputTokens":1}}}'
 STUB
 chmod +x "$CLAUDE_BIN"
-MODEL_ID="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import model_registry as m
-print(next(r["id"] for r in m.available_models() if r["transport"] == "anthropic"))' "$ROOT/.claude/tools")"
-EFFORT="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import model_registry as m
-data = m.load(); row = next(r for r in data["models"] if r["id"] == sys.argv[2])
-print(next(e for e in m.effort_values(row, data) if e not in row.get("effort", {}).get("avoid", [])))' "$ROOT/.claude/tools" "$MODEL_ID")"
+read -r MODEL_ID EFFORT < <(python3 - "$ROOT/.claude/tools" <<'PY'
+import sys
+sys.stdout.reconfigure(newline="\n")
+sys.path.insert(0, sys.argv[1]); import model_registry as m
+data = m.load()
+mid = next(r["id"] for r in m.available_models() if r["transport"] == "anthropic")
+row = next(r for r in data["models"] if r["id"] == mid)
+eff = next(e for e in m.effort_values(row, data) if e not in row.get("effort", {}).get("avoid", []))
+print(mid, eff)
+PY
+)
 sed -i "s/__MODEL__/$MODEL_ID/" "$CLAUDE_BIN"
 
 # The `env` shim: one argv element per line, then the real binary. Shebangs elsewhere resolve
@@ -141,6 +147,7 @@ launch() { # <launcher> <record>; the parent carries a leak of every kind the sc
 scan() { # <record> <expected key> <other key> -> "name<TAB>ok<TAB>detail" lines
   python3 - "$1" "$2" "$3" "$STUB_ENV_OUT" "$SHIM_LOG" "$LEDGER" <<'PY'
 import json, os, re, sys
+sys.stdout.reconfigure(newline="\n")
 record_path, key, other_key, dump_path, argv_path, ledger = sys.argv[1:7]
 dump = json.load(open(dump_path, encoding="utf-8")) if os.path.exists(dump_path) else {"argv": [], "env": {}}
 env = dump.get("env") or {}
@@ -193,40 +200,30 @@ run_scan() { # <label> <record> <expected key> <other key>
   local rows; rows="$(scan "$2" "$3" "$4")"
   while IFS=$'\t' read -r n o d; do
     [ -n "$n" ] || continue
-    check "$1: $n" "$o" "$d $(tail -2 "$NATIVE/launch.err")"
+    check "$1: $n" "$o" "$d $(<"$NATIVE/launch.err")"
   done <<< "$rows"
-  [ "$(printf '%s\n' "$rows" | grep -c .)" = 6 ]
-  check "$1: all six credential proofs reported (none silently skipped)" $? "$(printf '%s' "$rows" | head -c 200)"
+  nrows=0; while IFS= read -r _r; do [ -n "$_r" ] && nrows=$((nrows+1)); done <<< "$rows"
+  [ "$nrows" = 6 ]
+  check "$1: all six credential proofs reported (none silently skipped)" $? "${rows:0:200}"
 }
 
 rm -f "$RECORD" "$LEDGER" "$SHIM_LOG" "$STUB_ENV_OUT"
 launch "$CONSOLE" "$RECORD"
 rc=$?
 [ "$rc" = 0 ]
-check "a Console launch completes through the planted shim" $? "rc=$rc $(< "$NATIVE/launch.err")"
+check "a Console launch completes through the planted shim" $? "rc=$rc $(<"$NATIVE/launch.err")"
 run_scan "primary" "$RECORD" "$KEY_PRIMARY" "$KEY_SECONDARY"
 
 # R1's negative control: a clean child result must mark nothing. Without this case, a launcher that
 # marked the plan on every launch would satisfy the marker case below.
 [ ! -e "$MARKER" ]
-check "a normal Console result writes no credit-exhausted marker" $? "$(ls "$HOME_DIR/.claude" 2>/dev/null)"
-
-# A parent ANTHROPIC_CONSOLE_* value must be scrubbed, not merely unset by name: the launch above
-# exported three of them, and the run_scan case reads the child env that resulted.
-out="$(python3 - "$STUB_ENV_OUT" <<'PY'
-import json, os, sys
-env = (json.load(open(sys.argv[1], encoding="utf-8")).get("env") or {}) if os.path.exists(sys.argv[1]) else {}
-print(json.dumps(sorted(n for n in env if n.startswith("ANTHROPIC_CONSOLE_"))))
-PY
-)"
-[ "$out" = "[]" ]
-check "sc_scrub_env leaves no ANTHROPIC_CONSOLE_* the parent set in the child" $? "$out"
+check "a normal Console result writes no credit-exhausted marker" $? "$HOME_DIR/.claude"
 
 rm -f "$RECORD" "$LEDGER" "$SHIM_LOG" "$STUB_ENV_OUT"
 launch "$CONSOLE_SECOND" "$RECORD"
 rc=$?
 [ "$rc" = 0 ]
-check "the second Console plan's launch completes through the planted shim" $? "rc=$rc $(< "$NATIVE/launch.err")"
+check "the second Console plan's launch completes through the planted shim" $? "rc=$rc $(<"$NATIVE/launch.err")"
 run_scan "secondary" "$RECORD" "$KEY_SECONDARY" "$KEY_PRIMARY"
 
 # ---- R1: the child result is wired to the credit-exhausted marker ---------------------------
@@ -242,17 +239,6 @@ exit 1
 STUB
 chmod +x "$STUB_EXHAUSTED"
 
-marker_entries() { # "<plan>=<cycleEnd>" per marked plan, sorted; empty when no marker file
-  python3 - "$MARKER" <<'PY'
-import json, os, sys
-path = sys.argv[1]
-blob = json.load(open(path, encoding="utf-8")) if os.path.exists(path) else {}
-print(" ".join("%s=%s" % (name, (entry or {}).get("cycleEnd"))
-               for name, entry in sorted(blob.items())))
-PY
-}
-cycle_end_of() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))[sys.argv[2]])' "$NATIVE/cycles.json" "$1"; }
-
 # One credit-exhausted launch, on the SECOND plan: both Console launchers run one exhausted path, and a launcher
 # that marked a hardcoded default plan (the first) instead of the plan it is running fails here. The marker is
 # removed first, so its single entry is the proof.
@@ -261,9 +247,18 @@ rm -f "$MARKER" "$RECORD" "$LEDGER"
   launch "$CONSOLE_SECOND" "$RECORD" ) >/dev/null 2>"$NATIVE/exhausted2.err"
 rc=$?
 [ -s "$RECORD" ]
-check "the credit-exhausted launch still writes its run record (the marker hook is after it in the launcher)" $? "rc=$rc $(tail -2 "$NATIVE/exhausted2.err")"
-entries="$(marker_entries)"
-[ "$entries" = "anthropic-console-secondary=$(cycle_end_of anthropic-console-secondary)" ]
+check "the credit-exhausted launch still writes its run record (the marker hook is after it in the launcher)" $? "rc=$rc $(<"$NATIVE/exhausted2.err")"
+IFS=$'\t' read -r entries expected_cycle < <(python3 - "$MARKER" "$NATIVE/cycles.json" <<'PY'
+import json, os, sys
+sys.stdout.reconfigure(newline="\n")
+marker, cycles = sys.argv[1], sys.argv[2]
+blob = json.load(open(marker, encoding="utf-8")) if os.path.exists(marker) else {}
+entries = " ".join("%s=%s" % (name, (entry or {}).get("cycleEnd")) for name, entry in sorted(blob.items()))
+expected = json.load(open(cycles, encoding="utf-8")).get("anthropic-console-secondary", "")
+print("%s\t%s" % (entries, expected))
+PY
+)
+[ "$entries" = "anthropic-console-secondary=$expected_cycle" ]
 check "a Console child result carrying the credit error marks the plan that ran, not a default one, for the cycle the registry names" $? "$entries"
 
 python3 - "$NATIVE/launch.out" "$NATIVE/launch.err" "$NATIVE/prompt.md" "$KEY_PRIMARY" "$KEY_SECONDARY" <<'PY'

@@ -33,9 +33,7 @@ _SUBSTITUTABLE = re.compile(r"^[^'\"\\]*$")
 def _git(args: list[str], cwd: Path) -> str | None:
     """stdout of a read-only `git <args>` in `cwd`, or None (fail closed); one answer per floor decision."""
     env = {"GIT_CEILING_DIRECTORIES": str(cwd.parent)}
-    return _git_commit.cached(("own", tuple(args), os.path.normcase(str(cwd))),
-                              lambda: _git_run.soft_text(args, cwd=str(cwd), env=env, optional_locks=False,
-                                                         timeout=10))
+    return _git_commit.git_read(args, str(cwd), env, optional_locks=False, timeout=10)
 
 
 def _same_path(a: Path, b: Path) -> bool:

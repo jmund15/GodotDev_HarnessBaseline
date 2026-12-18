@@ -2,12 +2,15 @@
 
 Every path a proof writes lives under its own temp root; no call reaches the network or a paid provider.
 """
+import contextlib
+import io
 import json
 import os
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 GIT_BASH = (r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files\Git\usr\bin\bash.exe")
 
@@ -85,13 +88,18 @@ def write_cache(path, transport, reading):
 
 
 def plan_of(root, launcher, env):
-    """The registry's plan for `launcher`: plan, configDir, default-login flag, credentialVar, credentialFile."""
-    r = subprocess.run([sys.executable, str(Path(root) / ".claude" / "tools" / "model_registry.py"),
-                        "plan-for-launcher", launcher], cwd=str(root), env=env, capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", timeout=120)
-    if r.returncode != 0:
-        raise AssertionError(f"plan-for-launcher {launcher} exit {r.returncode}: {r.stderr[-300:]}")
-    return r.stdout.rstrip("\n").split("\t")
+    """The registry's plan for `launcher`: plan, configDir, default-login flag, credentialVar, credentialFile,
+    through `model_registry.plan-for-launcher` in process over the launcher's environment."""
+    tools = str(Path(root) / ".claude" / "tools")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    import model_registry
+    out = io.StringIO()
+    with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out):
+        rc = model_registry.main(["plan-for-launcher", launcher])
+    if rc != 0:
+        raise AssertionError(f"plan-for-launcher {launcher} exit {rc}")
+    return out.getvalue().rstrip("\n").split("\t")
 
 
 def transport_cost_model(root, plan):

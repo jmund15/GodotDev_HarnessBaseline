@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import re
 import ast
 import atexit
 import contextlib
@@ -33,8 +34,9 @@ from _baseline_fixture import (  # noqa: E402
     RESET_STDERR as _RESET_STDERR, adaptation_contract_scenarios as _adaptation_contract_scenarios,
     adaptation_json_path as _adaptation_json_path, baseline_one as _baseline_one,
     baseline_two as _baseline_two, clone as _clone, consumer as _consumer, env as _env, lock as _lock,
-    seed_project_subsystems as _seed_project_subsystems, sha as _sha, skill_md_path as _skill_md_path,
-    write as _write, write_baseline_stubs as _write_baseline_stubs, write_json as _write_json,
+    planted_reads as _planted_reads, seed_project_subsystems as _seed_project_subsystems, sha as _sha,
+    skill_md_path as _skill_md_path, write as _write, write_baseline_stubs as _write_baseline_stubs,
+    write_json as _write_json,
 )
 from _case_pool import run_cases  # noqa: E402
 from _git_fixture import (  # noqa: E402
@@ -43,6 +45,11 @@ from _git_fixture import (  # noqa: E402
 )
 import _git_fixture  # noqa: E402
 
+
+
+def _names(token, text):
+    """True when `text` names `token` as a whole word or path, so `pull` never matches inside `pulled`."""
+    return re.search(r"(?<![\w-])" + re.escape(token) + r"(?![\w-])", text) is not None
 
 def _run(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
     return _run_env(root, _env(root), *args)
@@ -111,6 +118,18 @@ def _load_publish():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_row_status_matches_a_files_key_case_insensitively() -> None:
+    engine = _load_engine()
+    lock = {"files": {".claude/tools/Alpha.py": {"status": "local"},
+                      ".claude/tools/plain.py": {"status": "tracked"},
+                      ".claude/tools/default.py": {}}}
+    assert engine.row_status(lock, ".claude/tools/plain.py") == "tracked"
+    assert engine.row_status(lock, ".claude/tools/default.py") == "tracked"
+    assert engine.row_status(lock, ".claude/tools/alpha.py") == "local"
+    assert engine.row_status(lock, ".claude/tools/unlisted.py") is None
+    assert engine.row_status({"files": {}, "never_ship": [".claude/work/"]}, ".claude/work/x.py") == "local"
 
 
 def test_object_store_read_ignores_worktree_deletion() -> None:
@@ -1149,6 +1168,1578 @@ def test_pull_source_reads_the_published_line_and_ancestry() -> None:
             source.close()
 
 
+
+# ---------------------------------------------------------------------------
+# Planted-fact tables: classify, judge, triage, forget, candidates, author start
+# ---------------------------------------------------------------------------
+
+def _planted_root(path: Path, *, files=None, lock=None, contract: bool = True) -> Path:
+    """A consumer root holding the adaptation contract, planted working files and a planted lock."""
+    root = path / "consumer"
+    root.mkdir(parents=True, exist_ok=True)
+    if contract:
+        _seed_project_subsystems(root)
+    for rel, data in (files or {}).items():
+        if data is not None:
+            _write(root / rel, data)
+    if lock is not None:
+        _write_json(root / ".claude" / "baseline.lock.json", lock)
+    return root
+
+
+def _table_source(engine, pin: str, case: dict):
+    """The planted BaselineSource a table row states: rows at the pin, older commits, manifest."""
+    rows = case.get("rows", {})
+    if "manifest" in case:
+        manifest = case["manifest"]
+    elif rows and case.get("rows_in_manifest", True):
+        manifest = {path: {"layer": "pure"} for path in rows}
+    else:
+        manifest = {}
+    root_rows = {}
+    if manifest is not None:
+        root_rows["baseline.manifest.json"] = _facts_manifest(manifest)
+    root_rows.update(case.get("root_rows", {}))
+    return _facts(engine, rows, sha=pin, at=case.get("at"), root_rows=root_rows,
+                  touches=case.get("touches"), ancestors=case.get("ancestors"),
+                  exec_paths=case.get("exec_paths", ()))
+
+
+def _table_lock(case: dict, pin: str) -> dict:
+    lock = _planted_lock(
+        case.get("lock_pin", pin),
+        {path: {key: (pin if value == "@pin" else value) for key, value in entry.items()}
+         for path, entry in case.get("lock", {}).items()},
+        substitutions=case.get("substitutions"), identity=case.get("identity"),
+        schema=case.get("schema", 2))
+    if "never_ship" in case:
+        lock["never_ship"] = case["never_ship"]
+    return lock
+
+
+def _read_table_lock(root: Path) -> dict:
+    return json.loads((root / ".claude" / "baseline.lock.json").read_text(encoding="utf-8"))
+
+
+def _table_unset():
+    import _baseline_fixture
+    return _baseline_fixture._UNSET
+
+
+def _call_planted(engine, root: Path, fn, *, case: dict, committed: dict, source,
+                  **planted):
+    """Call one engine decision with planted reads; return `(code, exc, out)`."""
+    out = io.StringIO()
+    code = exc = None
+    kwargs = dict(committed=committed, source=source,
+                  source_error=case.get("source_error", "planted baseline unavailable"),
+                  home_user=case.get("home_user"), baseline_ci=case.get("baseline_ci", False),
+                  logs=case.get("logs"), objects=case.get("objects"),
+                  deletions=case.get("deletions"), tracked_files=case.get("tracked_files"),
+                  ls_files_fails=case.get("ls_files_fails", False),
+                  head_sha=case.get("head_sha", None),
+                  head_manifest=case.get("head_manifest", _table_unset()),
+                  present=case.get("present", ()))
+    kwargs.update(planted)
+    with _planted_reads(engine, **kwargs):
+        try:
+            with contextlib.redirect_stdout(out):
+                code = fn()
+        except (engine.BaselineError, engine.UsageError) as caught:
+            exc = caught
+    return code, exc, out.getvalue()
+
+
+def test_classify_actions_are_a_table() -> None:
+    """Every classification decision from planted facts: the row's committed bytes, local bytes, lock row
+    and the baseline at its pin. Cases whose subject is the CLI's argument parsing, the lock between
+    processes, or a write into git stay live."""
+    engine = _load_engine()
+    rel = ".claude/tools/row.py"
+    old = "b" * 40
+    subsystem_id = "brew" + "Cauldron"
+    skill = ".claude/skills/project_subsystems/SKILL.md"
+    skill_text = ("# project_subsystems\n\n```yaml\nsubsystems:\n  - id: " + subsystem_id + "\n    paths: []\n```\n").encode()
+    cases = [
+        dict(label="a forced local status changes a tracked row",
+             committed={rel: b"v = 1\n"}, rows={rel: b"v = 1\n"},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(status="local", force=True), changed=[rel],
+             after={rel: {"status": "local", "layer": "pure", "judged": {"sha": _sha(b"v = 1\n")}}},
+             out=["classified: " + rel]),
+        dict(label="a different status without --force refuses",
+             committed={rel: b"v = 1\n"}, rows={rel: b"v = 1\n"},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(status="local"),
+             error=("BaselineError", "row has status tracked; use --force: " + rel)),
+        dict(label="the matching status and layer is no change",
+             committed={rel: b"v = 1\n"}, rows={rel: b"v = 1\n"},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(status="tracked"), no_change=True, out=["no change"]),
+        dict(label="a new tracked row records its explicit layer and judged sha",
+             committed={rel: b"v = 1\n"}, rows={rel: b"v = 1\n"}, lock={},
+             args=dict(status="tracked", layer_override="coding"),
+             changed=[rel], after={rel: {"status": "tracked", "layer": "coding"}}),
+        dict(label="a tracked scan refuses a compound topology token",
+             files={skill: skill_text}, committed={rel: ("The " + subsystem_id + " owns this.\n").encode()},
+             rows={}, lock={}, args=dict(status="tracked"),
+             error=("BaselineError", "identity scan hit in " + rel + ":1")),
+        dict(label="a tracked scan refuses a planted home path",
+             home_user="claudeuser", committed={rel: b"See C:/Users/claudeuser/work for it.\n"},
+             files={rel: b"See C:/Users/claudeuser/work for it.\n"}, rows={}, lock={},
+             args=dict(status="tracked"),
+             error=("BaselineError", "identity scan hit in " + rel + ":1")),
+        dict(label="a tracked scan reads the reverse-substituted text",
+             committed={rel: b"The Zorblaxian harness runs this.\n"},
+             files={rel: b"The Zorblaxian harness runs this.\n"},
+             substitutions={PROJECT_PLACEHOLDER: "Zorblaxian"}, rows={}, lock={},
+             args=dict(status="tracked", layer_override="pure"), changed=[rel],
+             after={rel: {"status": "tracked", "layer": "pure"}}),
+        dict(label="an explicit layer on an existing row needs --relayer even with --force",
+             committed={rel: b"v = 1\n"}, rows={rel: b"v = 1\n"},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(status="local", force=True, layer_override="coding"),
+             error=("BaselineError", "row has layer pure; --layer coding moves it: pass --relayer to confirm: " + rel)),
+        dict(label="an explicit layer with --relayer moves the row",
+             committed={rel: b"v = 1\n"}, rows={rel: b"v = 1\n"},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(status="local", force=True, layer_override="coding", relayer=True),
+             changed=[rel],
+             after={rel: {"status": "local", "layer": "coding",
+                          "judged": {"sha": _sha(b"v = 1\n")}}}),
+        dict(label="--from takes the source row's layer",
+             committed={rel: b"v = 1\n"}, rows={rel: b"v = 1\n"},
+             files={".claude/tools/src.py": b"s = 1\n"},
+             lock={".claude/tools/src.py": {"status": "tracked", "layer": "godot"}},
+             args=dict(status="local", source_relpath=".claude/tools/src.py"),
+             changed=[rel], after={rel: {"status": "local", "layer": "godot",
+                                         "judged": {"sha": _sha(b"v = 1\n")}}}),
+        dict(label="--layer wins over --from",
+             committed={rel: b"v = 1\n"}, rows={rel: b"v = 1\n"},
+             files={".claude/tools/src.py": b"s = 1\n"},
+             lock={".claude/tools/src.py": {"status": "tracked", "layer": "godot"}},
+             args=dict(status="local", source_relpath=".claude/tools/src.py", layer_override="pure"),
+             changed=[rel], after={rel: {"status": "local", "layer": "pure",
+                                         "judged": {"sha": _sha(b"v = 1\n")}}}),
+        dict(label="--from an existing row is overridden by the source's layer",
+             committed={rel: b"v = 1\n"}, rows={rel: b"v = 1\n"},
+             files={rel: b"v = 1\n", ".claude/tools/src.py": b"s = 1\n"},
+             lock={rel: {"status": "tracked", "layer": "coding"},
+                   ".claude/tools/src.py": {"status": "tracked", "layer": "godot"}},
+             args=dict(status="local", source_relpath=".claude/tools/src.py", force=True),
+             changed=[rel], after={rel: {"status": "local", "layer": "godot",
+                                         "judged": {"sha": _sha(b"v = 1\n")}}}),
+        dict(label="--from a path that is not a lock row refuses",
+             committed={rel: b"v = 1\n"}, rows={rel: b"v = 1\n"}, lock={},
+             args=dict(status="local", source_relpath=".claude/tools/nope.py"),
+             error=("BaselineError", "--from is not a lock row: .claude/tools/nope.py")),
+        dict(label="relayering a fork keeps its base",
+             committed={rel: b"v = 1\n"}, rows={rel: b"v = 1\n"},
+             lock={rel: {"status": "forked", "layer": "pure", "base": old}},
+             args=dict(status="forked", layer_override="coding", relayer=True),
+             changed=[rel], after={rel: {"status": "forked", "layer": "coding", "base": old,
+                                         "judged": {"sha": _sha(b"v = 1\n")}}}),
+        dict(label="a new fork records a null base",
+             committed={rel: b"v = 1\n"}, rows={rel: b"v = 1\n"},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(status="forked", force=True),
+             changed=[rel], after={rel: {"status": "forked", "layer": "pure", "base": None,
+                                         "judged": {"sha": _sha(b"v = 1\n")}}}),
+        dict(label="a composed row records its inputs",
+             committed={rel: b"v = 1\n"}, rows={rel: b"v = 1\n"},
+             lock={rel: {"status": "local", "layer": "pure"}},
+             args=dict(status="composed", force=True, inputs=[".claude/tools/a.py", ".claude/tools/b.py"]),
+             changed=[rel], after={rel: {"status": "composed", "layer": "pure",
+                                         "inputs": [".claude/tools/a.py", ".claude/tools/b.py"]}}),
+        dict(label="a local row drops composed inputs",
+             rel=".claude/commands/row.md", committed={".claude/commands/row.md": b"c\n"},
+             rows={".claude/commands/row.md": b"c\n"},
+             lock={".claude/commands/row.md": {"status": "composed", "layer": "pure", "inputs": [".claude/tools/a.py"]}},
+             args=dict(relpaths=[".claude/commands/row.md"], status="local", force=True),
+             changed=[".claude/commands/row.md"],
+             after={".claude/commands/row.md": {"status": "local", "layer": "pure",
+                                                "judged": {"sha": _sha(b"c\n")}}}),
+        dict(label="composed without --inputs refuses",
+             committed={rel: b"v = 1\n"}, rows={}, lock={},
+             args=dict(status="composed"),
+             error=("UsageError", "--inputs is required with --status composed")),
+        dict(label="--inputs without composed refuses",
+             committed={rel: b"v = 1\n"}, rows={}, lock={},
+             args=dict(status="local", inputs=[".claude/tools/a.py"]),
+             error=("UsageError", "--inputs is only valid with --status composed")),
+        dict(label="an unknown status refuses",
+             committed={rel: b"v = 1\n"}, rows={}, lock={}, args=dict(status="bogus"),
+             error=("UsageError", "--status must be tracked, local, forked or composed")),
+        dict(label="a missing committed path with no upstream refuses",
+             committed={}, rows={}, lock={}, args=dict(status="tracked"),
+             error=("BaselineError", "classify requires an index or HEAD path, or a local row for a path upstream carries: " + rel)),
+        dict(label="a local status declines an upstream-only path",
+             rel=".claude/commands/declined.md", committed={},
+             rows={".claude/commands/declined.md": b"upstream body\n"}, lock={},
+             args=dict(relpaths=[".claude/commands/declined.md"], status="local"),
+             changed=[".claude/commands/declined.md"],
+             after={".claude/commands/declined.md": {
+                 "status": "local", "layer": None, "absent": True,
+                 "judged": {"sha": _sha(b"upstream body\n")}}}),
+        dict(label="a local status declines a gone tracked row without --force",
+             rel=".claude/commands/declined.md", committed={},
+             rows={".claude/commands/declined.md": b"upstream body\n"},
+             lock={".claude/commands/declined.md": {"status": "tracked", "layer": "pure", "base": old}},
+             args=dict(relpaths=[".claude/commands/declined.md"], status="local"),
+             changed=[".claude/commands/declined.md"],
+             after={".claude/commands/declined.md": {
+                 "status": "local", "layer": "pure", "absent": True,
+                 "judged": {"sha": _sha(b"upstream body\n")}}}),
+        dict(label="a missing path upstream lacks refuses",
+             committed={}, rows={}, lock={}, args=dict(status="local"),
+             error=("BaselineError", "classify requires an index or HEAD path, or a local row for a path upstream carries: " + rel)),
+        dict(label="a missing path with no readable baseline fails with its reason",
+             committed={}, rows={}, lock={}, args=dict(status="local"), no_source=True,
+             source_error="planted baseline unavailable",
+             error=("BaselineError", "planted baseline unavailable")),
+        dict(label="a matching judged local row is no change",
+             committed={rel: b"v = 1\n"}, rows={rel: b"v = 1\n"},
+             lock={rel: {"status": "local", "layer": "pure",
+                         "judged": {"sha": _sha(b"v = 1\n")}}},
+             args=dict(status="local"), no_change=True, out=["no change"]),
+        dict(label="a changed judged local row updates its judged sha",
+             committed={rel: b"v = 2\n"}, rows={rel: b"v = 2\n"},
+             files={rel: b"v = 2\n"},
+             lock={rel: {"status": "local", "layer": "pure",
+                         "judged": {"sha": _sha(b"v = 1\n")}}},
+             args=dict(status="local"), changed=[rel],
+             after={rel: {"status": "local", "layer": "pure",
+                          "judged": {"sha": _sha(b"v = 2\n")}}}),
+        dict(label="a non-retriage local row drops its judged block",
+             rel=".claude/auto-memory/note.md", committed={".claude/auto-memory/note.md": b"note\n"},
+             rows={".claude/auto-memory/note.md": b"note\n"},
+             lock={".claude/auto-memory/note.md": {"status": "tracked", "layer": "pure"}},
+             args=dict(relpaths=[".claude/auto-memory/note.md"], status="local", force=True),
+             changed=[".claude/auto-memory/note.md"],
+             after={".claude/auto-memory/note.md": {"status": "local", "layer": "pure"}}),
+        dict(label="a v1 lock refuses a write",
+             committed={rel: b"v = 1\n"}, rows={rel: b"v = 1\n"}, schema=1,
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(status="local", force=True),
+             error=("BaselineError", "v1 lock is read-only; run migrate first")),
+        dict(label="a closure check with no readable baseline says not checked",
+             committed={rel: b"v = 1\n"}, rows={}, no_source=True,
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(status="local", force=True), changed=[rel],
+             out=["layer-closure: not checked (planted baseline unavailable)"]),
+        dict(label="a repeated declined row is no change",
+             rel=".claude/commands/declined.md", committed={},
+             rows={".claude/commands/declined.md": b"upstream body\n"},
+             lock={".claude/commands/declined.md": {
+                 "status": "local", "layer": None, "absent": True,
+                 "judged": {"sha": _sha(b"upstream body\n")}}},
+             args=dict(relpaths=[".claude/commands/declined.md"], status="local"),
+             no_change=True, out=["no change"]),
+        dict(label="a repeated composed row with the same inputs is no change",
+             committed={rel: b"v = 1\n"}, rows={rel: b"v = 1\n"},
+             lock={rel: {"status": "composed", "layer": "pure", "inputs": [".claude/tools/a.py"]}},
+             args=dict(status="composed", force=True, inputs=[".claude/tools/a.py"]),
+             no_change=True, out=["no change"]),
+        dict(label="an explicit layer on a layerless existing row needs no relayer",
+             committed={rel: b"v = 1\n"}, rows={rel: b"v = 1\n"},
+             lock={rel: {"status": "tracked", "layer": None}},
+             args=dict(status="local", force=True, layer_override="coding"),
+             changed=[rel], after={rel: {"status": "local", "layer": "coding",
+                                         "judged": {"sha": _sha(b"v = 1\n")}}}),
+    ]
+    base_rel = ".claude/tools/row.py"
+    for index, case in enumerate(cases):
+        pin = "%040x" % (index + 1)
+        rel = case.get("rel", base_rel)
+        committed = case.get("committed", {})
+        files = case.get("files", {path: data for path, data in committed.items()})
+        lock = _table_lock(case, pin)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _planted_root(Path(tmp), files=files, lock=lock)
+            before = (root / ".claude" / "baseline.lock.json").read_bytes()
+            source = None if case.get("no_source") else _table_source(engine, pin, case)
+            args = dict(relpaths=[rel], status="local", source_relpath=None, inputs=None,
+                        force=False, layer_override=None, relayer=False)
+            args.update(case.get("args", {}))
+            code, exc, out = _call_planted(engine, root, lambda: engine.v2_classify(root, **args),
+                                           case=case, committed=committed, source=source)
+            if "error" in case:
+                kind, needle = case["error"]
+                assert exc is not None, (case["label"], code, out)
+                assert type(exc).__name__ == kind and needle in str(exc), (case["label"], type(exc).__name__, str(exc))
+                assert (root / ".claude" / "baseline.lock.json").read_bytes() == before, case["label"]
+                continue
+            assert exc is None, (case["label"], type(exc).__name__, str(exc))
+            assert code == 0, (case["label"], code)
+            for token in case.get("out", []):
+                assert token in out, (case["label"], token, out)
+            if case.get("no_change"):
+                expected_files = _table_lock(case, pin)["files"]
+                got_files = _read_table_lock(root)["files"]
+                assert got_files == expected_files, (case["label"], got_files, expected_files)
+                continue
+            after = _read_table_lock(root)["files"]
+            for path, expected in case.get("after", {}).items():
+                expected = {key: (pin if value == "@pin" else value) for key, value in expected.items()}
+                assert after.get(path) == expected, (case["label"], path, after.get(path))
+            if "changed" in case:
+                assert set(case["changed"]) <= set(after), (case["label"], after)
+
+
+
+def test_judge_actions_are_a_table() -> None:
+    """Every verdict `judge` records or refuses from planted facts: the row's bytes, its lock row and the
+    baseline at its pin. Argument parsing and the shipped-set proof run keep their live cases."""
+    engine = _load_engine()
+    rel = ".claude/tools/row.py"
+    old, current = "b" * 40, b"v = 2\n"
+    subsystem_id = "brew" + "Cauldron"
+    skill = ".claude/skills/project_subsystems/SKILL.md"
+    skill_text = ("# project_subsystems\n\n```yaml\nsubsystems:\n  - id: " + subsystem_id + "\n    paths: []\n```\n").encode()
+    proof = ".claude/tests/test_row.py"
+    cases = [
+        dict(label="an unknown verdict refuses",
+             committed={rel: current}, rows={}, lock={},
+             args=dict(verdict="nope"), error=("UsageError", "--verdict must be push, keep-local or fork")),
+        dict(label="--borderline and --confirm are exclusive",
+             committed={rel: current}, rows={}, lock={},
+             args=dict(verdict="keep-local", borderline=True, confirm=True),
+             error=("UsageError", "--borderline and --confirm are mutually exclusive")),
+        dict(label="a malformed relpath refuses",
+             committed={rel: current}, rows={}, lock={},
+             args=dict(relpaths=["bad"], verdict="keep-local"),
+             error=("UsageError", "invalid relpath: 'bad'")),
+        dict(label="a path with no row refuses",
+             committed={rel: current}, rows={}, lock={},
+             error=("BaselineError", "not a row: " + rel)),
+        dict(label="missing content refuses",
+             committed={}, rows={}, lock={rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(verdict="keep-local"),
+             error=("BaselineError", "could not read content for " + rel)),
+        dict(label="missing content on a push refuses without a committed deletion",
+             committed={}, rows={rel: b"v = 0\n"}, lock={rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(verdict="push"),
+             error=("BaselineError", "could not read content for " + rel)),
+        dict(label="keep-local records the verdict on a tracked row",
+             committed={rel: current}, rows={rel: b"v = 0\n"},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(verdict="keep-local"), changed=[rel],
+             after={rel: {"status": "tracked", "layer": "pure",
+                          "judged": {"sha": _sha(current), "verdict": "keep-local"}}}),
+        dict(label="the same keep-local content is no change",
+             committed={rel: current}, rows={rel: b"v = 0\n"},
+             lock={rel: {"status": "tracked", "layer": "pure",
+                         "judged": {"sha": _sha(current), "verdict": "keep-local"}}},
+             args=dict(verdict="keep-local"), no_change=True, out=["no change"]),
+        dict(label="a different verdict on the same content refuses without --force",
+             committed={rel: current}, rows={rel: b"v = 0\n"},
+             lock={rel: {"status": "tracked", "layer": "pure",
+                         "judged": {"sha": _sha(current), "verdict": "keep-local"}}},
+             args=dict(verdict="push"),
+             error=("BaselineError", "different verdict for the same content; use --force: " + rel)),
+        dict(label="a different verdict with --force replaces it",
+             committed={rel: current}, rows={rel: b"v = 0\n"},
+             lock={rel: {"status": "tracked", "layer": "pure",
+                         "judged": {"sha": _sha(current), "verdict": "keep-local"}}},
+             args=dict(verdict="fork", force=True), changed=[rel],
+             after={rel: {"status": "tracked", "layer": "pure",
+                          "judged": {"sha": _sha(current), "verdict": "fork"}}}),
+        dict(label="keep-local on an unshipped tracked row makes it local",
+             committed={rel: current}, rows={}, lock={rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(verdict="keep-local"), changed=[rel],
+             after={rel: {"status": "local", "layer": "pure", "judged": {"sha": _sha(current)}}}),
+        dict(label="keep-local on an unshipped row once local is no change",
+             committed={rel: current}, rows={},
+             lock={rel: {"status": "local", "layer": "pure", "judged": {"sha": _sha(current)}}},
+             args=dict(verdict="keep-local"), no_change=True, out=["no change"]),
+        dict(label="keep-local on an unknown-base tracked row clears the null base",
+             committed={rel: current}, rows={rel: b"v = 0\n"},
+             lock={rel: {"status": "tracked", "layer": "pure", "base": None}},
+             args=dict(verdict="keep-local"), changed=[rel],
+             after={rel: {"status": "tracked", "layer": "pure",
+                          "judged": {"sha": _sha(current), "verdict": "keep-local"}}}),
+        dict(label="keep-local on a local non-proof row prunes its empty judged block",
+             rel=".claude/auto-memory/note.md", committed={".claude/auto-memory/note.md": current},
+             rows={}, lock={".claude/auto-memory/note.md": {"status": "local", "layer": "pure"}},
+             args=dict(relpaths=[".claude/auto-memory/note.md"], verdict="keep-local"),
+             changed=[".claude/auto-memory/note.md"],
+             after={".claude/auto-memory/note.md": {"status": "local", "layer": "pure"}}),
+        dict(label="keep-local on a local proof keeps the verdict",
+             rel=proof, committed={proof: b"pass\n"}, rows={},
+             lock={proof: {"status": "local", "layer": "pure"}},
+             args=dict(relpaths=[proof], verdict="keep-local"), changed=[proof],
+             after={proof: {"status": "local", "layer": "pure",
+                            "judged": {"sha": _sha(b"pass\n"), "verdict": "keep-local"}}}),
+        dict(label="keep-local on a forked row records the verdict beside its status",
+             committed={rel: current}, rows={rel: b"v = 0\n"},
+             lock={rel: {"status": "forked", "layer": "pure", "base": old}},
+             args=dict(verdict="keep-local"), changed=[rel],
+             after={rel: {"status": "forked", "layer": "pure", "base": old,
+                          "judged": {"sha": _sha(current), "verdict": "keep-local"}}}),
+        dict(label="--borderline records the flag",
+             committed={rel: current}, rows={rel: b"v = 0\n"},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(verdict="keep-local", borderline=True), changed=[rel],
+             after={rel: {"status": "tracked", "layer": "pure",
+                          "judged": {"sha": _sha(current), "verdict": "keep-local",
+                                     "borderline": True}}}),
+        dict(label="--confirm clears an old borderline on the same verdict",
+             committed={rel: current}, rows={rel: b"v = 0\n"},
+             lock={rel: {"status": "tracked", "layer": "pure",
+                         "judged": {"sha": _sha(current), "verdict": "keep-local", "borderline": True}}},
+             args=dict(verdict="keep-local", confirm=True), changed=[rel],
+             after={rel: {"status": "tracked", "layer": "pure",
+                          "judged": {"sha": _sha(current), "verdict": "keep-local"}}}),
+        dict(label="--confirm without an old borderline is no change",
+             committed={rel: current}, rows={rel: b"v = 0\n"},
+             lock={rel: {"status": "tracked", "layer": "pure",
+                         "judged": {"sha": _sha(current), "verdict": "keep-local"}}},
+             args=dict(verdict="keep-local", confirm=True), no_change=True, out=["no change"]),
+        dict(label="a fork verdict records fork on a tracked row",
+             committed={rel: current}, rows={rel: b"v = 0\n"},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(verdict="fork"), changed=[rel],
+             after={rel: {"status": "tracked", "layer": "pure",
+                          "judged": {"sha": _sha(current), "verdict": "fork"}}}),
+        dict(label="a push records the verdict on a local-modified row",
+             committed={rel: current}, rows={rel: b"v = 0\n"}, at={old: {rel: b"v = 0\n"}},
+             lock={rel: {"status": "tracked", "layer": "pure", "base": old}},
+             args=dict(verdict="push"), changed=[rel],
+             after={rel: {"status": "tracked", "layer": "pure", "base": old,
+                          "judged": {"sha": _sha(current), "verdict": "push"}}}),
+        dict(label="a push over a diverged upstream refuses",
+             committed={rel: current}, rows={rel: b"v = 9\n"}, at={old: {rel: b"v = 0\n"}},
+             lock={rel: {"status": "tracked", "layer": "pure", "base": old}},
+             args=dict(verdict="push"),
+             error=("BaselineError", "upstream changed it since this row's base (diverged)"),
+             error_tokens=[rel, "pull"]),
+        dict(label="a push over an upstream-updated row refuses",
+             committed={rel: b"v = 1\n"}, rows={rel: current}, at={old: {rel: b"v = 1\n"}},
+             lock={rel: {"status": "tracked", "layer": "pure", "base": old}},
+             args=dict(verdict="push"),
+             error=("BaselineError", "upstream changed it since this row's base (upstream-updated)"),
+             error_tokens=[rel, "pull"]),
+        dict(label="a forked row stays out of the upstream-moved refusal",
+             committed={rel: current}, rows={rel: b"v = 9\n"}, at={old: {rel: b"v = 0\n"}},
+             lock={rel: {"status": "forked", "layer": "pure", "base": old}},
+             args=dict(verdict="push"), changed=[rel],
+             after={rel: {"status": "forked", "layer": "pure", "base": old,
+                          "judged": {"sha": _sha(current), "verdict": "push"}}}),
+        dict(label="a literal placeholder in a substitution refuses a push",
+             committed={rel: ("name = '%s'\n" % PROJECT_PLACEHOLDER).encode()}, files={rel: ("name = '%s'\n" % PROJECT_PLACEHOLDER).encode()},
+             substitutions={PROJECT_PLACEHOLDER: "Zorblaxian"}, rows={},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(verdict="push"),
+             error=("BaselineError", "holds %s literally" % PROJECT_PLACEHOLDER)),
+        dict(label="a placeholder-ok row may hold the token literally",
+             rel=".claude/commands/sync_baseline.md",
+             committed={".claude/commands/sync_baseline.md": ("name = '%s'\n" % PROJECT_PLACEHOLDER).encode()},
+             files={".claude/commands/sync_baseline.md": ("name = '%s'\n" % PROJECT_PLACEHOLDER).encode()},
+             substitutions={PROJECT_PLACEHOLDER: "Zorblaxian"},
+             rows={".claude/commands/sync_baseline.md": b"clean\n"},
+             manifest={}, lock={".claude/commands/sync_baseline.md": {"status": "tracked", "layer": "pure"}},
+             args=dict(relpaths=[".claude/commands/sync_baseline.md"], verdict="push"),
+             changed=[".claude/commands/sync_baseline.md"]),
+        dict(label="a push identity hit refuses and names --accept-hit",
+             files={skill: skill_text}, committed={rel: ("The " + subsystem_id + " owns this.\n").encode()},
+             rows={}, lock={rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(verdict="push"),
+             error=("BaselineError", "identity scan hit in " + rel + ":1")),
+        dict(label="a push of a layerless row upstream carries is allowed",
+             committed={rel: current}, rows={rel: current},
+             lock={rel: {"status": "tracked"}},
+             args=dict(verdict="push"), changed=[rel],
+             after={rel: {"status": "tracked", "judged": {"sha": _sha(current), "verdict": "push"}}}),
+        dict(label="a push of a layerless new row refuses",
+             committed={rel: current}, rows={}, lock={rel: {"status": "tracked"}},
+             args=dict(verdict="push"),
+             error=("BaselineError", "new row has no layer and publish refuses it; record one first: classify " + rel)),
+        dict(label="a layerless row with no readable baseline refuses",
+             committed={rel: current}, rows={}, no_source=True, lock={rel: {"status": "tracked"}},
+             args=dict(verdict="push"),
+             error=("BaselineError", "row has no layer and the baseline cannot be read to see whether it ships")),
+        dict(label="a new tool with no bound proof refuses",
+             committed={rel: current}, rows={}, lock={rel: {"status": "local", "layer": "pure"}},
+             args=dict(verdict="push"),
+             error=("BaselineError", "new tool has no shipped proof: " + rel)),
+        dict(label="a new tool whose bound proof is local refuses",
+             committed={rel: current, proof: b"pass\n"}, rows={},
+             lock={rel: {"status": "local", "layer": "pure"}, proof: {"status": "local", "layer": "pure"}},
+             args=dict(verdict="push"),
+             error=("BaselineError", "new tool has no shipped proof: " + rel)),
+        dict(label="a new tool with a shipped proof publishes",
+             committed={rel: current, proof: b"pass\n"}, rows={},
+             lock={rel: {"status": "local", "layer": "pure"}, proof: {"status": "tracked", "layer": "pure"}},
+             args=dict(verdict="push"), changed=[rel],
+             after={rel: {"status": "local", "layer": "pure",
+                          "judged": {"sha": _sha(current), "verdict": "push"}}}),
+        dict(label="a new tool and its new proof judged push together publish",
+             committed={rel: current, proof: b"pass\n"}, rows={}, baseline_ci=True,
+             lock={rel: {"status": "local", "layer": "pure"}, proof: {"status": "local", "layer": "pure"}},
+             args=dict(relpaths=[rel, proof], verdict="push"), changed=[rel, proof],
+             after={rel: {"status": "local", "layer": "pure",
+                          "judged": {"sha": _sha(current), "verdict": "push"}},
+                    proof: {"status": "local", "layer": "pure",
+                            "judged": {"sha": _sha(b"pass\n"), "verdict": "push"}}}),
+        dict(label="a new tool whose proof was judged push at its current sha publishes",
+             committed={rel: current, proof: b"pass\n"}, rows={},
+             lock={rel: {"status": "local", "layer": "pure"},
+                   proof: {"status": "local", "layer": "pure",
+                           "judged": {"sha": _sha(b"pass\n"), "verdict": "push"}}},
+             args=dict(verdict="push"), changed=[rel],
+             after={rel: {"status": "local", "layer": "pure",
+                          "judged": {"sha": _sha(current), "verdict": "push"}}}),
+        dict(label="a new tool whose proof was judged push at a stale sha refuses",
+             committed={rel: current, proof: b"pass  # edited\n"}, rows={},
+             lock={rel: {"status": "local", "layer": "pure"},
+                   proof: {"status": "local", "layer": "pure",
+                           "judged": {"sha": _sha(b"pass\n"), "verdict": "push"}}},
+             args=dict(verdict="push"),
+             error=("BaselineError", "new tool has no shipped proof: " + rel)),
+        dict(label="a push records a committed deletion",
+             committed={}, rows={rel: b"v = 0\n"}, deletions={rel: "d" * 40},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(verdict="push"), changed=[rel],
+             after={rel: {"status": "tracked", "layer": "pure",
+                          "judged": {"verdict": "push", "deleted": "d" * 40}}}),
+        dict(label="a repeated committed deletion is no change",
+             committed={}, rows={rel: b"v = 0\n"}, deletions={rel: "d" * 40},
+             lock={rel: {"status": "tracked", "layer": "pure",
+                         "judged": {"verdict": "push", "deleted": "d" * 40}}},
+             args=dict(verdict="push"), no_change=True, out=["no change"]),
+        dict(label="a deletion of a file upstream lacks refuses",
+             committed={}, rows={}, deletions={rel: "d" * 40},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(verdict="push"),
+             error=("BaselineError", "could not read content for " + rel)),
+        dict(label="keep-local on a composed row prunes its judged block",
+             committed={rel: current}, rows={rel: b"v = 0\n"},
+             lock={rel: {"status": "composed", "layer": "pure", "inputs": []}},
+             args=dict(verdict="keep-local"), changed=[rel],
+             after={rel: {"status": "composed", "layer": "pure", "inputs": []}}),
+    ]
+    base_rel = ".claude/tools/row.py"
+    for index, case in enumerate(cases):
+        pin = "%040x" % (index + 1)
+        row_rel = case.get("rel", base_rel)
+        committed = case.get("committed", {})
+        files = case.get("files", {path: data for path, data in committed.items()})
+        lock = _table_lock(case, pin)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _planted_root(Path(tmp), files=files, lock=lock)
+            before = (root / ".claude" / "baseline.lock.json").read_bytes()
+            source = None if case.get("no_source") else _table_source(engine, pin, case)
+            args = dict(relpaths=[row_rel], verdict="keep-local", borderline=False, confirm=False,
+                        force=False, commit=None, accept_hits=None, run_proofs=False)
+            args.update(case.get("args", {}))
+            code, exc, out = _call_planted(engine, root, lambda: engine.v2_judge(root, **args),
+                                           case=case, committed=committed, source=source)
+            if "error" in case:
+                kind, needle = case["error"]
+                assert exc is not None, (case["label"], code, out)
+                assert type(exc).__name__ == kind and needle in str(exc), (case["label"], type(exc).__name__, str(exc))
+                for token in case.get("error_tokens", []):
+                    assert _names(token, str(exc)), (case["label"], token, str(exc))
+                assert (root / ".claude" / "baseline.lock.json").read_bytes() == before, case["label"]
+                continue
+            assert exc is None, (case["label"], type(exc).__name__, str(exc))
+            assert code == 0, (case["label"], code)
+            for token in case.get("out", []):
+                assert token in out, (case["label"], token, out)
+            if case.get("no_change"):
+                assert _read_table_lock(root)["files"] == _table_lock(case, pin)["files"], case["label"]
+                continue
+            after = _read_table_lock(root)["files"]
+            for path, expected in case.get("after", {}).items():
+                expected = {key: (pin if value == "@pin" else value) for key, value in expected.items()}
+                assert after.get(path) == expected, (case["label"], path, after.get(path))
+            if "changed" in case:
+                assert set(case["changed"]) <= set(after), (case["label"], after)
+
+
+def test_judge_push_identity_hit_accepts_the_named_hit_and_names_every_refused_row() -> None:
+    """Planted identity hits: one row's hit id is accepted and recorded, a later line refuses; a multi-row
+    push names every refused row and hit in one call and writes no verdict."""
+    engine = _load_engine()
+    rel = ".claude/commands/leaky.md"
+    subsystem_id = "brew" + "Cauldron"
+    skill = ".claude/skills/project_subsystems/SKILL.md"
+    skill_text = ("# project_subsystems\n\n```yaml\nsubsystems:\n  - id: " + subsystem_id + "\n    paths: []\n```\n").encode()
+    pin = "a" * 40
+    lock = _planted_lock(pin, {rel: {"status": "tracked", "layer": "pure"}})
+    one = ("The " + subsystem_id + " owns this.\n").encode()
+    two = ("The " + subsystem_id + " owns this.\nSo does " + subsystem_id + ".\n").encode()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _planted_root(Path(tmp), files={skill: skill_text, rel: one}, lock=lock)
+        source = _facts(engine, {rel: b"clean\n"}, sha=pin)
+        code, exc, _out = _call_planted(engine, root, lambda: engine.v2_judge(root, [rel], "push", False, False, False),
+                                        case={}, committed={rel: one}, source=source)
+        assert code is None and exc is not None and "identity scan hit in " + rel + ":1" in str(exc), exc
+        hit_id = str(exc).split("--accept-hit ", 1)[1].split()[0]
+        code, exc, out = _call_planted(
+            engine, root,
+            lambda: engine.v2_judge(root, [rel], "push", False, False, False, accept_hits=[hit_id]),
+            case={}, committed={rel: one}, source=source)
+        assert exc is None and code == 0, (type(exc).__name__, str(exc))
+        row = _read_table_lock(root)["files"][rel]
+        assert row["judged"]["verdict"] == "push" and row["judged"]["accepted_hits"] == [hit_id], row
+        _write(root / rel, two)
+        code, exc, _out = _call_planted(
+            engine, root,
+            lambda: engine.v2_judge(root, [rel], "push", False, False, False, accept_hits=[hit_id]),
+            case={}, committed={rel: two}, source=source)
+        assert code is None and exc is not None and ":2:" in str(exc), exc
+        code, exc, _out = _call_planted(
+            engine, root,
+            lambda: engine.v2_judge(root, [rel], "keep-local", False, False, True),
+            case={}, committed={rel: two}, source=source)
+        assert exc is None and code == 0, (type(exc).__name__, str(exc))
+        assert _read_table_lock(root)["files"][rel]["judged"]["verdict"] == "keep-local"
+
+    first, second = ".claude/commands/one.md", ".claude/commands/two.md"
+    lock = _planted_lock(pin, {first: {"status": "tracked", "layer": "pure"},
+                               second: {"status": "tracked", "layer": "pure"}})
+    texts = {first: ("The " + subsystem_id + " owns this.\nSo does " + subsystem_id + ".\n").encode(),
+             second: ("The " + subsystem_id + " owns that.\n").encode()}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _planted_root(Path(tmp), files={skill: skill_text, **texts}, lock=lock)
+        source = _facts(engine, {first: b"clean\n", second: b"clean\n"}, sha=pin)
+        code, exc, _out = _call_planted(
+            engine, root,
+            lambda: engine.v2_judge(root, [first, second], "push", False, False, False),
+            case={}, committed=texts, source=source)
+        assert code is None and exc is not None, (code, exc)
+        message = str(exc)
+        for where in (first + ":1:", first + ":2:", second + ":1:"):
+            assert message.count("--accept-hit " + where) == 1, (where, message)
+        files = _read_table_lock(root)["files"]
+        assert "judged" not in files[first] and "judged" not in files[second], files
+
+
+def test_judge_push_dependency_decisions_are_a_table() -> None:
+    """The push dependency check from planted rows: a dependency consumers would not receive refuses,
+    a shipped, forked, same-call or already-judged copy allows."""
+    engine = _load_engine()
+    citer, helper = _DEP_CITER, _DEP_HELPER
+    layers = ["pure", "coding", "godot"]
+    base_files = {citer: _DEP_CITES, helper: _DEP_NEW}
+    base_lock = {citer: {"status": "local", "layer": "pure"}}
+    judged_new = {"sha": _sha(_DEP_NEW), "verdict": "push", "at": "t"}
+    cases = [
+        dict(label="a local dependency refuses", lock={**base_lock, helper: {"status": "local", "layer": "pure"}},
+             rows={}, manifest={}, files=base_files,
+             error=("BaselineError", "local; it never ships")),
+        dict(label="a local-modified dependency refuses",
+             lock={**base_lock, helper: {"status": "tracked", "layer": "pure"}},
+             rows={helper: _DEP_OLD}, manifest={helper: {"layer": "pure"}}, files=base_files,
+             error=("BaselineError", "differs from the baseline copy")),
+        dict(label="a local-modified dependency the baseline copy already cites allows",
+             lock={citer: {"status": "tracked", "layer": "pure"}, helper: {"status": "tracked", "layer": "pure"}},
+             rows={helper: _DEP_OLD, citer: _DEP_CITES + b"More.\n"},
+             manifest={helper: {"layer": "pure"}, citer: {"layer": "pure"}},
+             files={citer: _DEP_CITES + b"More.\n", helper: _DEP_NEW},
+             changed=[citer]),
+        dict(label="a citation this change adds to a local-modified dependency refuses",
+             lock={citer: {"status": "tracked", "layer": "pure"}, helper: {"status": "tracked", "layer": "pure"}},
+             rows={helper: _DEP_OLD, citer: b"Run nothing.\n"},
+             manifest={helper: {"layer": "pure"}, citer: {"layer": "pure"}},
+             files={citer: _DEP_CITES, helper: _DEP_NEW},
+             error=("BaselineError", "adds the citation")),
+        dict(label="a local dependency refuses even when the baseline copy cites it",
+             lock={citer: {"status": "tracked", "layer": "pure"}, helper: {"status": "local", "layer": "pure"}},
+             rows={citer: _DEP_CITES}, manifest={citer: {"layer": "pure"}},
+             files={citer: _DEP_CITES + b"More.\n", helper: _DEP_NEW},
+             error=("BaselineError", helper)),
+        dict(label="an in-sync dependency allows",
+             lock={**base_lock, helper: {"status": "tracked", "layer": "pure"}},
+             rows={helper: _DEP_OLD}, manifest={helper: {"layer": "pure"}},
+             files={citer: _DEP_CITES, helper: _DEP_OLD}, changed=[citer]),
+        dict(label="a forked dependency allows",
+             lock={**base_lock, helper: {"status": "forked", "layer": "pure", "base": "@pin"}},
+             rows={helper: _DEP_OLD}, manifest={helper: {"layer": "pure"}}, files=base_files, changed=[citer]),
+        dict(label="a local dependency the baseline ships allows",
+             lock={**base_lock, helper: {"status": "local", "layer": "pure"}},
+             rows={helper: _DEP_OLD}, manifest={helper: {"layer": "pure"}}, files=base_files, changed=[citer]),
+        dict(label="a dependency judged push at its current sha allows",
+             lock={**base_lock, helper: {"status": "tracked", "layer": "pure", "judged": judged_new}},
+             rows={helper: _DEP_OLD}, manifest={helper: {"layer": "pure"}}, files=base_files, changed=[citer]),
+        dict(label="a dependency judged push at its current sha while unpublished allows",
+             lock={**base_lock, helper: {"status": "tracked", "layer": "pure", "judged": judged_new}},
+             rows={}, manifest={}, files=base_files, changed=[citer]),
+        dict(label="an unpublished dependency refuses",
+             lock={**base_lock, helper: {"status": "tracked", "layer": "pure"}},
+             rows={}, manifest={}, files=base_files,
+             error=("BaselineError", "the baseline lacks it")),
+        dict(label="a watch dependency refuses",
+             lock={**base_lock, helper: {"status": "watch", "layer": "pure"}},
+             rows={}, manifest={}, files=base_files,
+             error=("BaselineError", "never ships")),
+        dict(label="a dependency with no row refuses",
+             lock=base_lock, rows={}, manifest={}, files=base_files,
+             error=("BaselineError", "no lock row")),
+        dict(label="a new citer with a local-modified dependency refuses",
+             lock={**base_lock, helper: {"status": "tracked", "layer": "pure"}},
+             rows={helper: _DEP_OLD}, manifest={helper: {"layer": "pure"}}, files=base_files,
+             error=("BaselineError", "differs from the baseline copy")),
+    ]
+    for index, case in enumerate(cases):
+        pin = "%040x" % (index + 1)
+        lock = _planted_lock(pin, {path: {key: (pin if value == "@pin" else value) for key, value in entry.items()}
+                                   for path, entry in case["lock"].items()})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _planted_root(Path(tmp), files=case["files"], lock=lock)
+            before = (root / ".claude" / "baseline.lock.json").read_bytes()
+            case_data = {"rows": case.get("rows", {}), "manifest": case.get("manifest", {})}
+            source = _table_source(engine, pin, case_data)
+            committed = {path: data for path, data in case["files"].items()}
+            code, exc, out = _call_planted(
+                engine, root, lambda: engine.v2_judge(root, [citer], "push", False, False, False),
+                case={}, committed=committed, source=source)
+            if "error" in case:
+                kind, needle = case["error"]
+                assert exc is not None, (case["label"], code, out)
+                assert type(exc).__name__ == kind and needle in str(exc), (case["label"], str(exc))
+                assert helper in str(exc), (case["label"], helper, str(exc))
+                assert f"judge {helper} --verdict push" in str(exc), (case["label"], str(exc))
+                assert (root / ".claude" / "baseline.lock.json").read_bytes() == before, case["label"]
+                continue
+            assert exc is None, (case["label"], type(exc).__name__, str(exc))
+            assert code == 0, (case["label"], code)
+            after = _read_table_lock(root)["files"]
+            assert after[citer]["judged"]["verdict"] == "push", (case["label"], after[citer])
+
+    # One judge call pushing a citer and its local dependency together publishes both.
+    pin = "f" * 40
+    proof = ".claude/tests/test_dep_helper.py"
+    lock = _planted_lock(pin, {citer: {"status": "local", "layer": "pure"},
+                               helper: {"status": "local", "layer": "pure"},
+                               proof: {"status": "local", "layer": "pure"}})
+    files = {citer: _DEP_CITES, helper: _DEP_NEW, proof: b"pass\n"}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _planted_root(Path(tmp), files=files, lock=lock)
+        source = _table_source(engine, pin, {"rows": {}, "manifest": {}})
+        code, exc, out = _call_planted(
+            engine, root, lambda: engine.v2_judge(root, [citer, helper, proof], "push", False, False, False),
+            case={"baseline_ci": True}, committed=files, source=source)
+        assert exc is None and code == 0, (type(exc).__name__, str(exc))
+        files_after = _read_table_lock(root)["files"]
+        assert all(files_after[path]["judged"]["verdict"] == "push" for path in (citer, helper, proof))
+
+
+def test_judge_push_dependent_notes_are_a_table() -> None:
+    """The advisory dependent notes one planted push prints: the removed or reshaped names and the shipped
+    rows that cite them, including a row only the baseline holds."""
+    engine = _load_engine()
+    helper, user, other = _REV_HELPER, _REV_USER, _REV_OTHER
+    v1 = _REV_V1
+    rows_base = {
+        helper: v1,
+        user: b"import rev_helper\nrev_helper.gone()\n",
+        other: b"from rev_helper import keep\nkeep(1)\n",
+    }
+    newcomer = ".claude/tools/rev_newcomer.py"
+    cases = [
+        dict(label="a removed name cites the row that calls it",
+             local=b"def keep(a):\n    return a\n", expect=("gone", user), absent=(other,)),
+        dict(label="a changed signature cites the row that passes it",
+             local=b"def keep(a, b):\n    return a\n\n\ndef gone():\n    return 1\n",
+             expect=("keep", other), absent=(user,)),
+        dict(label="a citer only the baseline holds is named",
+             local=b"def keep(a):\n    return a\n",
+             extra_rows={newcomer: b"import rev_helper\nrev_helper.gone()\n"},
+             expect=("gone", newcomer), absent=(other,)),
+        dict(label="a deletion names every row that depends on the file",
+             local=None, expect=("deleted", user, other), absent=()),
+        dict(label="a change that only adds names no dependents",
+             local=v1 + b"\n\ndef extra():\n    return 2\n", expect=(), absent=(user, other)),
+    ]
+    for index, case in enumerate(cases):
+        pin = "%040x" % (index + 1)
+        rows = dict(rows_base)
+        manifest = {path: {"layer": "pure"} for path in rows_base}
+        if case.get("extra_rows"):
+            rows.update(case["extra_rows"])
+            manifest.update({path: {"layer": "pure"} for path in case["extra_rows"]})
+        lock = _planted_lock(pin, {path: {"status": "tracked", "layer": "pure"}
+                                   for path in (helper, user, other)})
+        committed = {} if case["local"] is None else {helper: case["local"]}
+        files = committed
+        case_data = {"rows": rows, "manifest": manifest}
+        if case["local"] is None:
+            case_data["deletions"] = {helper: "d" * 40}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _planted_root(Path(tmp), files=files, lock=lock)
+            source = _table_source(engine, pin, case_data)
+            code, exc, out = _call_planted(
+                engine, root, lambda: engine.v2_judge(root, [helper], "push", False, False, False),
+                case=case_data, committed=committed, source=source)
+            assert exc is None and code == 0, (case["label"], type(exc).__name__, str(exc))
+            lines = [line for line in out.splitlines() if line.startswith("dependents:")]
+            if not case["expect"]:
+                assert lines == [], (case["label"], lines)
+                continue
+            assert lines, (case["label"], out)
+            assert all(token in lines[0] for token in case["expect"]), (case["label"], lines[0])
+            for token in case["absent"]:
+                assert token not in lines[0], (case["label"], token, lines[0])
+
+
+
+def test_triage_decisions_are_a_table() -> None:
+    """Which rows `triage` lists and the fields each carries, decided from planted facts: the row's bytes,
+    its verdict history, the baseline and the proofs bound to it."""
+    engine = _load_engine()
+    rel = ".claude/tools/row.py"
+    other_rel = ".claude/tools/other.py"
+    subsystem_id = "brew" + "Cauldron"
+    skill = ".claude/skills/project_subsystems/SKILL.md"
+    skill_text = ("# project_subsystems\n\n```yaml\nsubsystems:\n  - id: " + subsystem_id + "\n    paths: []\n```\n").encode()
+    big_up = ("\n".join("upstream %03d" % i for i in range(180)) + "\n").encode()
+    big_local = ("\n".join("local %03d" % i for i in range(180)) + "\n").encode()
+    cases = [
+        dict(label="a tracked row's JSON fields, diff and truncation",
+             committed={rel: big_local}, rows={rel: big_up},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             expect_listed=[rel],
+             check={"status": "tracked", "layer": "pure", "sha": _sha(big_local),
+                    "prior_verdict": None, "since_verdict": None,
+                    "since_verdict_reason": "no-prior-verdict", "identity": [], "subjects": []},
+             diff_suffix="... truncated "),
+        dict(label="a batch lists only the sorted first row",
+             committed={rel: b"local\n", other_rel: b"local\n"},
+             rows={rel: b"up\n", other_rel: b"up\n"},
+             lock={rel: {"status": "tracked", "layer": "pure"},
+                   other_rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(batch=1), expect_listed=[other_rel]),
+        dict(label="text output names the row, its diff and an unknown since-verdict",
+             committed={rel: b"local\n"}, rows={rel: b"up\n"},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(as_json=False),
+             text=["%s status=tracked layer=pure sha=%s" % (rel, _sha(b"local\n")),
+                   "since verdict: unknown (no-prior-verdict)", "+local"]),
+        dict(label="an empty selection prints no change",
+             committed={rel: b"same\n"}, rows={rel: b"same\n"},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             args=dict(as_json=False), expect_listed=[], text=["no change"]),
+        dict(label="only an edited local row under a retriage prefix lists",
+             committed={".claude/tools/edited.py": b"value = 2\n",
+                        ".claude/tools/unchanged.py": b"value = 1\n",
+                        ".claude/auto-memory/note.md": b"note 2\n",
+                        ".claude/tools/runs.jsonl": b"log 2\n",
+                        ".claude/commands/absent.md": b"gone\n"},
+             rows={},
+             lock={".claude/tools/edited.py": {"status": "local", "layer": "pure",
+                                               "judged": _verdict(b"value = 1\n", "keep-local")},
+                   ".claude/tools/unchanged.py": {"status": "local", "layer": "pure",
+                                                  "judged": _verdict(b"value = 1\n", "keep-local")},
+                   ".claude/auto-memory/note.md": {"status": "local", "layer": "pure",
+                                                   "judged": _verdict(b"note 1\n", "keep-local")},
+                   ".claude/tools/runs.jsonl": {"status": "local", "layer": "pure",
+                                                "judged": _verdict(b"log 1\n", "keep-local")},
+                   ".claude/commands/absent.md": {"status": "local", "layer": "pure", "absent": True,
+                                                  "judged": _verdict(b"gone 1\n", "keep-local")}},
+             expect_listed=[".claude/tools/edited.py"]),
+        dict(label="a local seed row stays project-owned",
+             committed={".claude/reference/seeded.md": b"seed 2\n"}, rows={},
+             manifest={".claude/reference/seeded.md": {"layer": "pure", "sync": "seed"}},
+             lock={".claude/reference/seeded.md": {"status": "local", "layer": "pure",
+                                                   "judged": _verdict(b"seed 1\n", "keep-local")}},
+             expect_listed=[]),
+        dict(label="a fork lists without a verdict and after an edit, not unchanged",
+             committed={".claude/commands/none.md": b"fork = 1\n",
+                        ".claude/commands/same.md": b"fork = 1\n",
+                        ".claude/commands/edited.md": b"fork = 2\n"},
+             rows={},
+             lock={".claude/commands/none.md": {"status": "forked", "layer": "pure"},
+                   ".claude/commands/same.md": {"status": "forked", "layer": "pure",
+                                                "judged": _verdict(b"fork = 1\n", "fork")},
+                   ".claude/commands/edited.md": {"status": "forked", "layer": "pure",
+                                                  "judged": _verdict(b"fork = 1\n", "fork")}},
+             expect_listed=[".claude/commands/edited.md", ".claude/commands/none.md"]),
+        dict(label="watch and composed rows are never listed",
+             committed={".claude/tools/watch.py": b"mine\n", ".claude/tools/comp.py": b"mine\n"},
+             rows={},
+             lock={".claude/tools/watch.py": {"status": "watch", "layer": "pure"},
+                   ".claude/tools/comp.py": {"status": "composed", "layer": "pure", "inputs": []}},
+             expect_listed=[]),
+        dict(label="a tracked row equal to the pin is not listed",
+             committed={rel: b"same\n"}, rows={rel: b"same\n"},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             expect_listed=[]),
+        dict(label="a tracked row equal to its base is not listed",
+             committed={rel: b"old\n"}, rows={rel: b"new\n"}, at={"b" * 40: {rel: b"old\n"}},
+             lock={rel: {"status": "tracked", "layer": "pure", "base": "b" * 40}},
+             expect_listed=[]),
+        dict(label="a tracked row equal to neither base nor pin is listed",
+             committed={rel: b"mine\n"}, rows={rel: b"new\n"}, at={"b" * 40: {rel: b"old\n"}},
+             lock={rel: {"status": "tracked", "layer": "pure", "base": "b" * 40}},
+             expect_listed=[rel]),
+        dict(label="a tracked row at its judged content is not listed",
+             committed={rel: b"mine\n"}, rows={rel: b"new\n"},
+             lock={rel: {"status": "tracked", "layer": "pure",
+                         "judged": {"sha": _sha(b"mine\n"), "verdict": "keep-local"}}},
+             expect_listed=[]),
+        dict(label="a tracked row deleted here that the baseline ships is listed with no sha",
+             committed={}, rows={rel: b"up\n"},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             expect_listed=[rel],
+             check={"sha": None, "diff_has": ["-up"], "identity": []}),
+        dict(label="a deleted row judged push as a deletion is not listed",
+             committed={}, rows={rel: b"up\n"},
+             lock={rel: {"status": "tracked", "layer": "pure", "judged": {"verdict": "push", "deleted": "d" * 40}}},
+             expect_listed=[]),
+        dict(label="a deleted row the baseline no longer ships is not listed",
+             committed={}, rows={},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             expect_listed=[]),
+        dict(label="a tracked row with an unknown base is listed",
+             committed={rel: b"mine\n"}, rows={rel: b"new\n"},
+             lock={rel: {"status": "tracked", "layer": "pure", "base": None}},
+             expect_listed=[rel]),
+        dict(label="identity hits are listed on each selected row",
+             files={skill: skill_text}, committed={rel: ("clean\n" + "The " + subsystem_id + " owns this.\n"
+                                                         "Again " + subsystem_id + ".\n").encode()},
+             rows={rel: b"clean\n"},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             expect_listed=[rel],
+             check={"identity_lines": [2, 3]}),
+        dict(label="since_verdict shows the change after the judged content",
+             rel=".claude/commands/forked_since.md",
+             committed={".claude/commands/forked_since.md": b"shared 1\nshared 2\nproject fork line\nuniversal fix\n"},
+             rows={".claude/commands/forked_since.md": b"shared 1\nshared 2\n"},
+             lock={".claude/commands/forked_since.md": {
+                 "status": "forked", "layer": "pure",
+                 "judged": _verdict(b"shared 1\nshared 2\nproject fork line\n", "fork")}},
+             logs={".claude/commands/forked_since.md": ["c" * 40]},
+             objects={"c" * 40 + ":.claude/commands/forked_since.md":
+                      b"shared 1\nshared 2\nproject fork line\n"},
+             expect_listed=[".claude/commands/forked_since.md"],
+             check={"since_has": ["+universal fix"], "since_reason": None,
+                    "diff_has": ["+project fork line", "+universal fix"]}),
+        dict(label="since_verdict covers a tracked and a local row",
+             committed={".claude/tools/t_since.py": b"a = 1\nb = 2\n",
+                        ".claude/tools/l_since.py": b"a = 1\nb = 2\n"},
+             rows={},
+             lock={".claude/tools/t_since.py": {"status": "tracked", "layer": "pure",
+                                                "judged": _verdict(b"a = 1\n", "keep-local")},
+                   ".claude/tools/l_since.py": {"status": "local", "layer": "pure",
+                                                "judged": _verdict(b"a = 1\n", "keep-local")}},
+             logs={".claude/tools/t_since.py": ["c" * 40], ".claude/tools/l_since.py": ["c" * 40]},
+             objects={"c" * 40 + ":.claude/tools/t_since.py": b"a = 1\n",
+                      "c" * 40 + ":.claude/tools/l_since.py": b"a = 1\n"},
+             expect_listed=[".claude/tools/l_since.py", ".claude/tools/t_since.py"],
+             check_rows={".claude/tools/t_since.py": {"since_has": ["+b = 2"]},
+                         ".claude/tools/l_since.py": {"since_has": ["+b = 2"]}}),
+        dict(label="since_verdict truncates a long change",
+             rel=".claude/commands/forked_long.md",
+             committed={".claude/commands/forked_long.md": big_local},
+             rows={},
+             lock={".claude/commands/forked_long.md": {
+                 "status": "forked", "layer": "pure",
+                 "judged": _verdict(big_up, "fork")}},
+             logs={".claude/commands/forked_long.md": ["c" * 40]},
+             objects={"c" * 40 + ":.claude/commands/forked_long.md": big_up},
+             expect_listed=[".claude/commands/forked_long.md"],
+             check={"since_has": ["... truncated "]},
+             since_truncated=True),
+        dict(label="since_verdict is null with a reason when it cannot be read",
+             committed={".claude/commands/no_verdict.md": b"fork = 1\n",
+                        ".claude/commands/lost.md": b"fork = 2\n"},
+             rows={},
+             lock={".claude/commands/no_verdict.md": {"status": "forked", "layer": "pure"},
+                   ".claude/commands/lost.md": {"status": "forked", "layer": "pure",
+                                                "judged": _verdict(b"never committed\n", "fork")}},
+             expect_listed=[".claude/commands/lost.md", ".claude/commands/no_verdict.md"],
+             check_rows={".claude/commands/no_verdict.md": {"since_verdict": None,
+                                                            "since_verdict_reason": "no-prior-verdict"},
+                         ".claude/commands/lost.md": {"since_verdict": None,
+                                                      "since_verdict_reason": "judged-content-unrecoverable"}}),
+        dict(label="a held proof lists with its shipped subjects",
+             committed={".claude/tools/alpha.py": b"x = 1\n", ".claude/tests/test_alpha.py": b"pass\n"},
+             rows={".claude/tools/alpha.py": b"x = 1\n"},
+             lock={".claude/tools/alpha.py": {"status": "tracked", "layer": "pure"},
+                   ".claude/tests/test_alpha.py": {"status": "local", "layer": "pure",
+                                                   "judged": {"sha": _sha(b"pass\n")}}},
+             expect_listed=[".claude/tests/test_alpha.py"],
+             check={"subjects": [{"tool": ".claude/tools/alpha.py", "status": "tracked"}]}),
+        dict(label="a held proof kept-local on its current content is not listed",
+             committed={".claude/tools/alpha.py": b"x = 1\n", ".claude/tests/test_alpha.py": b"pass\n"},
+             rows={".claude/tools/alpha.py": b"x = 1\n"},
+             lock={".claude/tools/alpha.py": {"status": "tracked", "layer": "pure"},
+                   ".claude/tests/test_alpha.py": {"status": "local", "layer": "pure",
+                                                   "judged": _verdict(b"pass\n", "keep-local")}},
+             expect_listed=[]),
+        dict(label="text output prints the since-verdict change",
+             rel=".claude/commands/forked_text.md",
+             committed={".claude/commands/forked_text.md": b"base\nchanged\n"},
+             rows={},
+             lock={".claude/commands/forked_text.md": {
+                 "status": "forked", "layer": "pure",
+                 "judged": _verdict(b"base\n", "fork")}},
+             logs={".claude/commands/forked_text.md": ["c" * 40]},
+             objects={"c" * 40 + ":.claude/commands/forked_text.md": b"base\n"},
+             args=dict(as_json=False),
+             expect_listed=[".claude/commands/forked_text.md"],
+             text=["since verdict:", "+changed"]),
+    ]
+    base_rel = ".claude/tools/row.py"
+    for index, case in enumerate(cases):
+        pin = "%040x" % (index + 1)
+        row_rel = case.get("rel", base_rel)
+        committed = case.get("committed", {})
+        files = case.get("files", {path: data for path, data in committed.items()})
+        lock = _table_lock(case, pin)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _planted_root(Path(tmp), files=files, lock=lock)
+            source = _table_source(engine, pin, case)
+            args = dict(batch=20, as_json=True)
+            args.update(case.get("args", {}))
+            kwargs = dict(case={}, committed=committed, source=source)
+            out = io.StringIO()
+            with _planted_reads(engine, committed=committed, source=source,
+                                home_user=case.get("home_user"), logs=case.get("logs"),
+                                objects=case.get("objects")):
+                with contextlib.redirect_stdout(out):
+                    code = engine.v2_triage(root, lock, source, args["batch"], args["as_json"], None)
+            assert code == 0, case["label"]
+            output = out.getvalue()
+            if args["as_json"]:
+                rows = json.loads(output)
+                listed = [row["relpath"] for row in rows]
+                assert listed == case.get("expect_listed", []), (case["label"], listed, output)
+                by_rel = {row["relpath"]: row for row in rows}
+            else:
+                listed = [path for path in case.get("expect_listed", [])]
+                for path in listed:
+                    assert path in output, (case["label"], path, output)
+                for token in case.get("text", []):
+                    assert token in output, (case["label"], token, output)
+                rows = []
+            check_one = case.get("check")
+            if check_one is not None and rows:
+                row = rows[0]
+                assert set(row) == {"relpath", "status", "layer", "sha", "prior_verdict", "diff",
+                                    "since_verdict", "since_verdict_reason", "identity", "subjects"}, row
+                for key, expected in check_one.items():
+                    if key == "identity_lines":
+                        assert [hit["line"] for hit in row["identity"]] == expected, (case["label"], row["identity"])
+                        assert all(set(hit) == {"id", "line", "kind", "excerpt"} for hit in row["identity"])
+                    elif key == "since_has":
+                        assert all(token in row["since_verdict"] for token in expected), (case["label"], row["since_verdict"])
+                    elif key == "diff_has":
+                        assert all(token in row["diff"] for token in expected), (case["label"], row["diff"])
+                    elif key == "since_reason":
+                        assert row["since_verdict_reason"] is expected, (case["label"], row["since_verdict_reason"])
+                    else:
+                        assert row[key] == expected, (case["label"], key, row.get(key), expected)
+                if case.get("diff_suffix"):
+                    assert row["diff"].splitlines()[-1].startswith(case["diff_suffix"]), row["diff"].splitlines()[-1]
+                if case.get("since_truncated"):
+                    assert row["since_verdict"].splitlines()[-1].startswith("... truncated "), row["since_verdict"]
+            for path, expected in case.get("check_rows", {}).items():
+                row = by_rel[path]
+                for key, value in expected.items():
+                    if key == "since_has":
+                        assert all(token in row["since_verdict"] for token in value), (case["label"], path, row["since_verdict"])
+                    else:
+                        assert row[key] == value, (case["label"], path, key, row.get(key))
+
+
+def test_since_verdict_empty_and_no_current_are_planted() -> None:
+    """`_since_verdict`'s early outcomes that need no history: unchanged at the judged sha, no prior verdict,
+    no current content."""
+    engine = _load_engine()
+    rel = ".claude/commands/forked_same.md"
+    content = b"fork = 1\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "consumer"
+        root.mkdir()
+        _write(root / rel, content)
+        with _planted_reads(engine):
+            assert engine._since_verdict(root, rel, _sha(content), content) == ("", None)
+            assert engine._since_verdict(root, rel, None, content) == (None, "no-prior-verdict")
+            assert engine._since_verdict(root, rel, "a" * 40, None) == (None, "no-current-content")
+
+
+
+def test_forget_decisions_are_a_table() -> None:
+    """Whether `forget` drops a row or refuses it, from planted row bytes, the lock and the baseline head's
+    manifest the next pull would adopt."""
+    engine = _load_engine()
+    rel = ".claude/tools/row.py"
+    cases = [
+        dict(label="a row file that exists refuses without --force",
+             committed={rel: b"row\n"}, lock={rel: {"status": "tracked", "layer": "pure"}},
+             head_rows={}, error=("BaselineError", "row file exists; use --force: " + rel)),
+        dict(label="a row file that exists drops with --force",
+             committed={rel: b"row\n"}, lock={rel: {"status": "tracked", "layer": "pure"}},
+             head_rows={}, force=True, changed=[rel], gone=[rel], out=["forgot: " + rel]),
+        dict(label="a missing row file drops",
+             committed={}, lock={rel: {"status": "tracked", "layer": "pure"}},
+             head_rows={}, changed=[rel], gone=[rel], out=["forgot: " + rel]),
+        dict(label="an unknown path is no change",
+             committed={}, lock={rel: {"status": "tracked", "layer": "pure"}},
+             head_rows={}, relpaths=[".claude/tools/other.py"],
+             out=["no change (not a row)", "not a row: .claude/tools/other.py"], gone=[]),
+        dict(label="a mixed call drops the row and names the unknown path",
+             committed={}, lock={rel: {"status": "tracked", "layer": "pure"}},
+             head_rows={}, relpaths=[rel, ".claude/tools/other.py"],
+             changed=[rel], gone=[rel],
+             out=["forgot: " + rel, "not a row: .claude/tools/other.py"]),
+        dict(label="a row the head still ships refuses even with --force",
+             committed={}, lock={rel: {"status": "tracked", "layer": "pure"}},
+             head_rows={rel: {"layer": "pure"}}, force=True,
+             error=("BaselineError", rel),
+             error_tokens=[f"judge {rel} --verdict push", f"classify {rel} --status local"]),
+        dict(label="a held row refuses the whole call",
+             committed={}, lock={rel: {"status": "tracked", "layer": "pure"},
+                                 ".claude/tools/other.py": {"status": "tracked", "layer": "pure"}},
+             head_rows={rel: {"layer": "pure"}}, relpaths=[rel, ".claude/tools/other.py"],
+             error=("BaselineError", "the baseline head still ships " + rel)),
+        dict(label="an offer row is not written back and may be forgotten",
+             committed={}, lock={rel: {"status": "tracked", "layer": "pure"}},
+             head_rows={rel: {"layer": "pure", "sync": "offer"}}, changed=[rel], gone=[rel]),
+        dict(label="a row outside the profile layers is not written back",
+             committed={}, lock={rel: {"status": "tracked", "layer": "godot"}},
+             head_rows={rel: {"layer": "godot"}}, layers=["pure"], changed=[rel], gone=[rel]),
+        dict(label="a seed row the head ships refuses",
+             committed={}, lock={rel: {"status": "tracked", "layer": "pure"}},
+             head_rows={rel: {"layer": "pure", "sync": "seed"}},
+             error=("BaselineError", "the baseline head still ships " + rel)),
+        dict(label="an offer under never_ship is hidden",
+             committed={}, lock={rel: {"status": "tracked", "layer": "pure"}},
+             never_ship=[".claude/tools/"],
+             head_rows={rel: {"layer": "pure", "sync": "offer"}}, changed=[rel], gone=[rel]),
+        dict(label="an auto row under never_ship is still refused",
+             committed={}, lock={rel: {"status": "tracked", "layer": "pure"}},
+             never_ship=[".claude/tools/"],
+             head_rows={rel: {"layer": "pure", "sync": "auto"}},
+             error=("BaselineError", "the baseline head still ships " + rel)),
+        dict(label="a row the adopted head omits may be forgotten",
+             committed={}, lock={rel: {"status": "tracked", "layer": "pure"}},
+             head_rows={".claude/tools/added.py": {"layer": "pure"}}, changed=[rel], gone=[rel]),
+        dict(label="a row the adopted head added, not the pin, refuses",
+             committed={}, lock={rel: {"status": "tracked", "layer": "pure"}},
+             head_rows={rel: {"layer": "pure"}},
+             error=("BaselineError", "the baseline head still ships " + rel)),
+        dict(label="a head with no manifest fails closed",
+             committed={}, lock={rel: {"status": "tracked", "layer": "pure"}},
+             head_manifest=None,
+             error=("BaselineError", "has no baseline.manifest.json")),
+        dict(label="an unreadable head fails closed",
+             committed={}, lock={rel: {"status": "tracked", "layer": "pure"}},
+             head_unreadable=True,
+             error=("BaselineError", "cannot read the baseline head")),
+        dict(label="a profile with no layers resolves from the lock",
+             committed={}, lock={rel: {"status": "tracked", "layer": "godot"}},
+             lock_profile="pure", head_rows={rel: {"layer": "godot"}}, layers=None,
+             changed=[rel], gone=[rel]),
+    ]
+    base_rel = ".claude/tools/row.py"
+    for index, case in enumerate(cases):
+        pin = "%040x" % (index + 1)
+        row_rel = case.get("rel", base_rel)
+        lock_data = _table_lock(case, pin)
+        if case.get("lock_profile"):
+            lock_data["profile"] = case["lock_profile"]
+        committed = case.get("committed", {})
+        files = case.get("files", {path: data for path, data in committed.items()})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _planted_root(Path(tmp), files=files, lock=lock_data, contract=False)
+            before = (root / ".claude" / "baseline.lock.json").read_bytes()
+            relpaths = case.get("relpaths", [row_rel])
+            layers = case.get("layers", ["pure", "coding", "godot"])
+            head_sha = None if case.get("head_unreadable") else pin
+            if "head_manifest" in case:
+                head_manifest = case["head_manifest"]
+            else:
+                head_manifest = _facts_manifest(case.get("head_rows", {}))
+            planted = {"head_sha": head_sha, "head_manifest": head_manifest}
+            args_ok = True
+            out = io.StringIO()
+            exc = None
+            try:
+                with _planted_reads(engine, committed=committed, source=None, **planted):
+                    with contextlib.redirect_stdout(out):
+                        code = engine.v2_forget(root, relpaths, case.get("force", False), None, layers)
+            except engine.BaselineError as caught:
+                exc = caught
+            if "error" in case:
+                kind, needle = case["error"]
+                assert exc is not None, (case["label"], out.getvalue())
+                assert type(exc).__name__ == kind and needle in str(exc), (case["label"], str(exc))
+                for token in case.get("error_tokens", []):
+                    assert _names(token, str(exc)), (case["label"], token, str(exc))
+                assert (root / ".claude" / "baseline.lock.json").read_bytes() == before, case["label"]
+                continue
+            assert exc is None, (case["label"], type(exc).__name__, str(exc))
+            assert code == 0, (case["label"], code)
+            for token in case.get("out", []):
+                assert token in out.getvalue(), (case["label"], token, out.getvalue())
+            files_after = _read_table_lock(root)["files"]
+            for path in case.get("gone", []):
+                assert path not in files_after, (case["label"], path, files_after)
+            for path in case.get("changed", []):
+                assert path not in files_after, (case["label"], path, files_after)
+
+
+def test_candidate_paths_are_a_table() -> None:
+    """Which committed `.claude/` paths `candidates` lists, from planted files, lock rows and proof bindings."""
+    engine = _load_engine()
+    pin = "a" * 40
+    shipped = ".claude/tools/shipped_tool.py"
+    local_tool = ".claude/tools/local_tool.py"
+    cases = [
+        dict(label="an unjudged non-proof path lists", files={".claude/tools/new_tool.py": b"x = 1\n"},
+             lock={}, listed=[".claude/tools/new_tool.py"]),
+        dict(label="a path with a lock row is skipped", files={".claude/tools/known.py": b"x = 1\n"},
+             lock={".claude/tools/known.py": {"status": "tracked", "layer": "pure"}}, listed=[]),
+        dict(label="a case-variant lock row skips its path",
+             files={".claude/tools/known.py": b"x = 1\n"},
+             lock={".claude/tools/Known.py": {"status": "tracked", "layer": "pure"}}, listed=[]),
+        dict(label="an unrowed path under never_ship is skipped",
+             files={".claude/auto-memory/note.md": b"note\n"}, lock={}, never_ship=[".claude/auto-memory/"],
+             listed=[]),
+        dict(label="the lock file is skipped", files={}, lock={},
+             relpaths=[".claude/baseline.lock.json"], listed=[]),
+        dict(label="excluded prefixes and names are skipped",
+             files={path: b"x\n" for path in (
+                 ".claude/.cache/x.py", ".claude/logs/x.py", ".claude/scratch/x.py",
+                 ".claude/tools/x.pyc", ".claude/tools/x.bak", ".claude/tools/.gitkeep",
+                 ".claude/tools/self_evaluate_archive_old.md", ".claude/tools/worklog-pending-1.md",
+                 ".claude/settings.local.json", ".claude/tool_resource_classes.txt")},
+             lock={}, listed=[]),
+        dict(label="an orphan proof is skipped",
+             files={".claude/tests/test_orphan.py": b"pass\n"}, lock={}, listed=[]),
+        dict(label="a proof named for a shipped tool lists",
+             files={shipped: b"x = 1\n", ".claude/tests/test_shipped_tool.py": b"import shipped_tool\n"},
+             lock={shipped: {"status": "tracked", "layer": "pure"}},
+             listed=[".claude/tests/test_shipped_tool.py"]),
+        dict(label="a proof named for a forked tool lists",
+             files={shipped: b"x = 1\n", ".claude/tests/test_shipped_tool.py": b"import shipped_tool\n"},
+             lock={shipped: {"status": "forked", "layer": "pure"}},
+             listed=[".claude/tests/test_shipped_tool.py"]),
+        dict(label="a proof named for a local tool is skipped",
+             files={local_tool: b"y = 2\n", ".claude/tests/test_local_tool.py": b"import local_tool\n"},
+             lock={local_tool: {"status": "local", "layer": "pure"}}, listed=[]),
+        dict(label="a row-less proof with a lock row is skipped",
+             files={shipped: b"x = 1\n", ".claude/tests/test_shipped_tool.py": b"import shipped_tool\n"},
+             lock={shipped: {"status": "tracked", "layer": "pure"},
+                   ".claude/tests/test_shipped_tool.py": {"status": "local", "layer": "pure"}}, listed=[]),
+        dict(label="behavior-named proofs reaching a shipped tool list; local-only and empty ones do not",
+             files={shipped: b"x = 1\n", local_tool: b"y = 2\n",
+                    ".claude/tests/test_behaviour_by_import.py": b"import shipped_tool\n",
+                    ".claude/tests/test_behaviour_by_load.py":
+                        b"import importlib.util\nspec = importlib.util.spec_from_file_location('m', '.claude/tools/shipped_tool.py')\n",
+                    ".claude/tests/test_behaviour_by_run.py":
+                        b"import subprocess\nsubprocess.run(['python3', '.claude/tools/shipped_tool.py'])\n",
+                    ".claude/tests/test_behaviour_only_local.py": b"import local_tool\n",
+                    ".claude/tests/test_behaviour_nothing.py": b"pass\n"},
+             lock={shipped: {"status": "tracked", "layer": "pure"},
+                   local_tool: {"status": "local", "layer": "pure"}},
+             listed=[".claude/tests/test_behaviour_by_import.py",
+                     ".claude/tests/test_behaviour_by_load.py",
+                     ".claude/tests/test_behaviour_by_run.py"]),
+        dict(label="a non-proof test helper path lists",
+             files={".claude/tests/helper.py": b"pass\n"}, lock={},
+             listed=[".claude/tests/helper.py"]),
+    ]
+    for index, case in enumerate(cases):
+        lock = _planted_lock(pin, case.get("lock", {}))
+        if "never_ship" in case:
+            lock["never_ship"] = case["never_ship"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _planted_root(Path(tmp), files=case["files"], lock=lock, contract=False)
+            for path in case["files"]:
+                _write(root / path, case["files"][path])
+            relpaths = case.get("relpaths", sorted(case["files"]))
+            with _planted_reads(engine, source=None):
+                got = engine.candidate_paths(root, lock, relpaths)
+            assert got == case["listed"], (case["label"], got)
+
+
+def test_candidates_command_prints_planted_candidates_and_profile_layers() -> None:
+    """`candidates` output from planted committed paths and manifest layers: candidates outside the profile
+    count only in the profile line, an empty listing says so, and a non-repository refuses."""
+    engine = _load_engine()
+    pin = "a" * 40
+    rel = ".claude/tools/new_tool.py"
+    cases = [
+        dict(label="a candidate in another layer counts outside the profile",
+             tracked=[rel], manifest={rel: {"layer": "godot"}}, layers=["pure"],
+             out=[], not_out=[rel],
+             line="profile: pure — 1 candidate(s) outside profile not shown"),
+        dict(label="a candidate in the profile prints",
+             tracked=[rel], manifest={rel: {"layer": "pure"}}, layers=["pure"],
+             out=[rel]),
+        dict(label="all layers print the candidate with no profile line",
+             tracked=[rel], manifest={rel: {"layer": "godot"}},
+             layers=["pure", "coding", "godot"], out=[rel], not_out=["profile:"]),
+        dict(label="no candidates says so",
+             tracked=[], manifest={}, layers=["pure"], out=[],
+             line="profile: pure — 0 candidate(s) outside profile not shown"),
+        dict(label="an unreadable repository refuses",
+             tracked=[], manifest={}, layers=["pure"], ls_files_fails=True,
+             error="candidates requires the project to be a git repository"),
+    ]
+    for index, case in enumerate(cases):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _planted_root(Path(tmp), files={rel: b"x = 1\n"}, lock=_planted_lock(pin, {}), contract=False)
+            baseline_dir = Path(tmp) / "baseline"
+            baseline_dir.mkdir()
+            _write_json(baseline_dir / "baseline.manifest.json",
+                        {"version": 2, "files": [{"path": path, **item}
+                                                 for path, item in case["manifest"].items()]})
+            out = io.StringIO()
+            exc = None
+            try:
+                with _planted_reads(engine, source=None, tracked_files=case["tracked"],
+                                    ls_files_fails=case.get("ls_files_fails", False)):
+                    with contextlib.redirect_stdout(out):
+                        engine.cmd_candidates(root, _planted_lock(pin, {}), case["layers"], str(baseline_dir))
+            except SystemExit as caught:
+                exc = caught
+            if "error" in case:
+                assert exc is not None and case["error"] in str(exc), (case["label"], repr(exc))
+                continue
+            text = out.getvalue()
+            assert exc is None, (case["label"], exc)
+            for token in case.get("out", []):
+                assert token in text, (case["label"], token, text)
+            for token in case.get("not_out", []):
+                assert token not in text, (case["label"], token, text)
+            if "line" in case:
+                assert case["line"] in text, (case["label"], text)
+            if not case["tracked"]:
+                assert "(no candidates — every committed .claude/ artifact is known to the lock)" in text, text
+
+
+def test_planted_reads_refuses_an_unplanted_ls_files_call() -> None:
+    """An `ls-files` read a case did not plant raises the helper's unexpected-call refusal, never a
+    TypeError from iterating its unset default."""
+    engine = _load_engine()
+    with tempfile.TemporaryDirectory() as tmp:
+        with _planted_reads(engine):
+            try:
+                engine._git(Path(tmp), ["ls-files", "--", ".claude"])
+            except AssertionError as exc:
+                assert "unexpected git call" in str(exc), str(exc)
+            else:
+                raise AssertionError("planted_reads answered an unplanted ls-files read")
+
+
+def test_author_start_decisions_are_planted() -> None:
+    """`author start`'s refusal, reuse and creation branches from a planted lock, worktree and owner file;
+    the live case keeps the real worktree creation and CLI transport."""
+    engine = _load_engine()
+    pin = "a" * 40
+    session = "s5plant1-full-session-id"
+    session8 = session[:8]
+    branch = "author/" + session8
+    cases = [
+        dict(label="no session refuses with exit 2", session=None, code=2,
+             stderr="unset or shorter than 8 characters"),
+        dict(label="a short session refuses with exit 2", session="abc", code=2,
+             stderr="unset or shorter than 8 characters"),
+        dict(label="a v1 lock refuses", session=session, schema=1,
+             error=("BaselineError", "v1 lock is read-only; run migrate first")),
+        dict(label="an existing worktree without an owner file refuses",
+             session=session, worktree_exists=True, code=1, stderr="worktree exists without an owner file"),
+        dict(label="an owner file naming another session refuses",
+             session=session, worktree_exists=True, owner="other-session", branch=branch,
+             code=1, stderr="owned by another session"),
+        dict(label="a worktree on another branch refuses",
+             session=session, worktree_exists=True, owner=session, branch="author/other",
+             code=1, stderr="owned by another session"),
+        dict(label="a matching owner and branch reuses the worktree",
+             session=session, worktree_exists=True, owner=session, branch=branch,
+             code=0, reused=True),
+        dict(label="a fresh call creates the worktree and writes the owner file",
+             session=session, code=0, create=True),
+        dict(label="a baseline failure propagates without an owner file",
+             session=session, ensure_fails=True,
+             error=("BaselineError", "planted baseline failure")),
+        dict(label="a worktree failure propagates without an owner file",
+             session=session, add_fails=True,
+             error=("BaselineError", "planted add failure")),
+    ]
+    for case in cases:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _planted_root(Path(tmp), lock=_table_lock(
+                {"schema": case.get("schema", 2),
+                 "lock": {".claude/tools/x.py": {"status": "tracked", "layer": "pure"}}}, pin), contract=False)
+            worktrees = root / ".claude" / ".cache" / "baseline-worktrees"
+            worktree = worktrees / session8
+            owner_file = worktrees / (session8 + ".owner")
+            if case.get("worktree_exists"):
+                worktree.mkdir(parents=True)
+                if "owner" in case:
+                    _write(owner_file, (case["owner"] + "\n").encode())
+            calls = []
+            created = []
+
+            def fake_ensure(lock, root_arg, baseline_dir):
+                if case.get("ensure_fails"):
+                    raise engine.BaselineError("planted baseline failure")
+                class _Source:
+                    sha = pin
+                    def close(self): pass
+                return _Source()
+
+            def fake_add(cache, args):
+                calls.append((cache, list(args)))
+                if case.get("add_fails"):
+                    raise engine.BaselineError("planted add failure")
+                created.append(Path(args[2]))
+                Path(args[2]).mkdir(parents=True, exist_ok=True)
+
+            out, err = io.StringIO(), io.StringIO()
+            exc = None
+            saved_session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+            try:
+                if case["session"] is None:
+                    os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+                else:
+                    os.environ["CLAUDE_CODE_SESSION_ID"] = case["session"]
+                with mock.patch.object(engine, "ensure_baseline", fake_ensure), \
+                        mock.patch.object(engine, "add_worktree", fake_add), \
+                        mock.patch.object(engine, "_git_text", lambda repo, args: case.get("branch", "")), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = engine.cmd_author_start(root)
+            except engine.BaselineError as caught:
+                exc = caught
+            finally:
+                if saved_session is None:
+                    os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+                else:
+                    os.environ["CLAUDE_CODE_SESSION_ID"] = saved_session
+            if "error" in case:
+                kind, needle = case["error"]
+                assert exc is not None, (case["label"], out.getvalue(), err.getvalue())
+                assert type(exc).__name__ == kind and needle in str(exc), (case["label"], str(exc))
+                assert not owner_file.exists(), (case["label"], "owner file written")
+                continue
+            assert exc is None, (case["label"], type(exc).__name__, str(exc))
+            assert code == case["code"], (case["label"], code, err.getvalue())
+            if "stderr" in case:
+                assert case["stderr"] in err.getvalue(), (case["label"], err.getvalue())
+            if case.get("reused"):
+                assert out.getvalue().strip() == str(worktree), out.getvalue()
+                assert calls == [], calls
+            if case.get("create"):
+                cache = (root / engine.CACHE_CLONE).resolve()
+                assert calls == [(cache, ["-b", branch, str(worktree), pin])], calls
+                assert owner_file.read_text(encoding="utf-8") == case["session"] + "\n"
+                assert out.getvalue().strip() == str(worktree), out.getvalue()
+
+
+
+def test_classify_closure_delta_and_held_proof_output_are_planted() -> None:
+    """The layer-closure delta a classification prints and the held-proof line a local proof lands with,
+    both from planted facts."""
+    engine = _load_engine()
+    pin = "a" * 40
+    skill = ".claude/skills/demo/SKILL.md"
+    detail = ".claude/skills/demo/reference/detail.md"
+    skill_text = b"Read [detail](reference/detail.md) first.\n"
+    lock = _planted_lock(pin, {skill: {"status": "tracked", "layer": "pure"},
+                               detail: {"status": "tracked", "layer": "pure"}})
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _planted_root(Path(tmp), files={skill: skill_text, detail: b"detail\n"}, lock=lock)
+        source = _table_source(engine, pin, {
+            "rows": {skill: skill_text, detail: b"detail\n"},
+            "manifest": {skill: {"layer": "pure"}}})
+        code, exc, out = _call_planted(
+            engine, root,
+            lambda: engine.v2_classify(root, [detail], "local", None, None, True, None),
+            case={}, committed={skill: skill_text, detail: b"detail\n"}, source=source)
+        assert exc is None and code == 0, (type(exc).__name__, str(exc))
+        assert "layer-closure: this write adds 1 finding(s)" in out, out
+        assert skill + ": local-only " + detail in out, out
+        code, exc, out = _call_planted(
+            engine, root,
+            lambda: engine.v2_classify(root, [skill], "local", None, None, True, None),
+            case={}, committed={skill: skill_text, detail: b"detail\n"}, source=source)
+        assert exc is None and code == 0, (type(exc).__name__, str(exc))
+        assert skill + ": local-only" not in out, out
+
+    tool = ".claude/tools/alpha.py"
+    proof = ".claude/tests/test_alpha.py"
+    content = {tool: b"x = 1\n", proof: b"pass\n"}
+    lock = _planted_lock(pin, {tool: {"status": "tracked", "layer": "pure"}})
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _planted_root(Path(tmp), files=content, lock=lock)
+        source = _table_source(engine, pin, {"rows": {tool: b"x = 1\n", proof: b"pass\n"}, "manifest": {}})
+        code, exc, out = _call_planted(
+            engine, root,
+            lambda: engine.v2_classify(root, [proof], "local", None, None, False, None),
+            case={}, committed=content, source=source)
+        assert exc is None and code == 0, (type(exc).__name__, str(exc))
+        assert "held-proof: " + proof + " (subjects: " + tool + " tracked)" in out, out
+
+    lock = _planted_lock(pin, {tool: {"status": "local", "layer": "pure"}})
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _planted_root(Path(tmp), files={**content, tool: b"x = 2\n"}, lock=lock)
+        source = _table_source(engine, pin, {"rows": {}, "manifest": {}})
+        code, exc, out = _call_planted(
+            engine, root,
+            lambda: engine.v2_classify(root, [proof], "local", None, None, False, None),
+            case={}, committed=content, source=source)
+        assert exc is None and code == 0, (type(exc).__name__, str(exc))
+        assert "held-proof:" not in out, out
+
+
+def test_judge_notes_error_and_ci_rule_are_planted() -> None:
+    """The advisory dependents scan that fails says so on planted facts; the CI hand-off decision follows a
+    planted baseline workflow and `--run-proofs`."""
+    engine = _load_engine()
+    helper, user = _REV_HELPER, _REV_USER
+    pin = "a" * 40
+    local = b"def keep(a):\n    return a\n"
+    rows = {helper: _REV_V1, user: b"import rev_helper\nrev_helper.goes()\n"}
+    lock = _planted_lock(pin, {helper: {"status": "tracked", "layer": "pure"},
+                               user: {"status": "tracked", "layer": "pure"}})
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _planted_root(Path(tmp), files={helper: local}, lock=lock)
+        source = _table_source(engine, pin, {"rows": rows,
+                                             "manifest": {path: {"layer": "pure"} for path in rows}})
+        real = engine.layer_closure.dependents
+
+        def broken(*_a, **_k):
+            raise OSError("planted scan failure")
+
+        engine.layer_closure.dependents = broken
+        try:
+            code, exc, out = _call_planted(
+                engine, root,
+                lambda: engine.v2_judge(root, [helper], "push", False, False, False),
+                case={}, committed={helper: local}, source=source)
+        finally:
+            engine.layer_closure.dependents = real
+        assert exc is None and code == 0, (type(exc).__name__, str(exc))
+        assert "dependents: not checked" in out, out
+        assert _read_table_lock(root)["files"][helper]["judged"]["verdict"] == "push"
+
+    source = _facts(engine, {}, sha=pin)
+    lock = {"files": {}}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _planted_root(Path(tmp), files={}, lock=_planted_lock(pin, {}))
+        with _planted_reads(engine, committed={}, source=source, baseline_ci=True):
+            engine._PROOF_RUN.update(here=False, noted=False)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                first = engine._proofs_left_to_ci(lock, source)
+                second = engine._proofs_left_to_ci(lock, source)
+            assert first is True and second is True, (first, second)
+            assert err.getvalue().count("publish PR's CI") == 1, err.getvalue()
+            engine._PROOF_RUN.update(here=True, noted=False)
+            assert engine._proofs_left_to_ci(lock, source) is False
+        with _planted_reads(engine, committed={}, source=source, baseline_ci=False):
+            engine._PROOF_RUN.update(here=False, noted=False)
+            assert engine._proofs_left_to_ci(lock, source) is False
+        assert engine._proofs_left_to_ci(lock, None) is False
+
+
 def test_v2_classify_success_refusal_and_repeat() -> None:
     rel = ".claude/tools/classify.py"
     with _fixture() as path:
@@ -1210,133 +2801,86 @@ def test_relpaths_after_an_option_parse_on_every_python() -> None:
 
 
 def test_v2_classify_layer_sets_overrides_from_and_refuses_unknown() -> None:
-    # A row new to the baseline has no manifest layer; publish needs one, and --layer records it.
+    """The CLI grammar for classify's layer and input flags: each invalid use exits 2 before any write."""
     rel = ".claude/tools/layered.py"
-    source = ".claude/tools/layer_source.py"
     with _fixture() as path:
-        root, _baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {rel: {"upstream": b"value = 1\n"}, source: {"upstream": b"value = 2\n"}}
-        )
-        first = _run(root, "classify", rel, "--status", "local", "--layer", "coding", "--force", "--relayer")
-        assert first.returncode == 0, first.stderr.decode(errors="replace")
-        assert _load_lock(root)["files"][rel]["layer"] == "coding"
-        _assert_no_change(_run(root, "classify", rel, "--status", "local", "--layer", "coding"))
-        unknown = _run(root, "classify", rel, "--status", "local", "--layer", "universal", "--force")
-        assert unknown.returncode == 2, unknown.stdout.decode(errors="replace")
-        assert _load_lock(root)["files"][rel]["layer"] == "coding"
-        wrong_op = _run(root, "judge", rel, "--verdict", "keep-local", "--layer", "pure")
-        assert wrong_op.returncode == 2, wrong_op.stdout.decode(errors="replace")
-        seeded = _run(root, "classify", source, "--status", "local", "--layer", "godot", "--force", "--relayer")
-        assert seeded.returncode == 0, seeded.stderr.decode(errors="replace")
-        copied = _run(root, "classify", rel, "--status", "local", "--from", source)
-        assert copied.returncode == 0, copied.stderr.decode(errors="replace")
-        assert _load_lock(root)["files"][rel]["layer"] == "godot"
-        overridden = _run(root, "classify", rel, "--status", "local", "--from", source, "--layer", "pure", "--relayer")
-        assert overridden.returncode == 0, overridden.stderr.decode(errors="replace")
-        assert _load_lock(root)["files"][rel]["layer"] == "pure"
+        root = path / "consumer"
+        root.mkdir(parents=True)
+        for args, token in (
+            (["classify", rel, "--status", "local", "--layer", "universal"], b"--layer"),
+            (["judge", rel, "--verdict", "keep-local", "--layer", "pure"], b"--layer"),
+            (["classify", rel, "--status", "local", "--relayer"], b"--relayer"),
+            (["classify", rel, "--status", "local", "--inputs", ".claude/tools/a.py"], b"--inputs"),
+            (["classify", rel, "--status", "composed"], b"--inputs"),
+            (["classify", rel, "--status", "nope"], b"--status"),
+        ):
+            result = _run(root, *args)
+            assert result.returncode == 2, (args, _out(result))
+            assert token in result.stderr, (args, result.stderr)
 
 
-def test_v2_classify_tracked_refuses_planted_home_path() -> None:
-    """S4 F8: `classify --status tracked` runs `baseline_identity.scan_changed` over the
-    whole file as added lines -- a real profile-aware scan, not the retired substring check
-    against lock substitutions/abbreviations alone. Every planted fragment is assembled at
-    runtime so no committed line here matches the scanner it exercises."""
-    rel = ".claude/commands/leaky_home.md"
-    planted_user = "cla" + "udeuser"  # >= MIN_HOME_USER_LEN=5, never a literal token here
-    with _fixture() as path:
-        root, _baseline, _remote_path, _commit_sha = _v2_fixture(path, {})
-        leak = "See " + "C:" + "/Users/" + planted_user + "/work for the fixture.\n"
-        _write(root / rel, leak.encode())
-        _git(root, "add", "-A")
-        env = _env(root)
-        env["USERPROFILE"] = "C:\\Users\\" + planted_user
-        env.pop("HOME", None)
-        result = _run_env(root, env, "classify", rel, "--status", "tracked")
-        output = result.stdout + result.stderr
-        assert result.returncode == 1, output.decode("utf-8", errors="replace")
-        assert b"identity scan hit" in output, output
-        assert "files" not in _load_lock(root) or rel not in _load_lock(root)["files"]
+def test_classify_cli_wires_layer_relayer_force_and_from_through_main() -> None:
+    """Valid `--layer`/`--relayer`, `--force` and `--from` reach `v2_classify`'s positional parameters
+    through `main`'s parser: each moves the row layer or status it names, on planted reads."""
+    engine = _load_engine()
+    rel = ".claude/tools/row.py"
+    src = ".claude/tools/layer_source.py"
+    content = b"v = 1\n"
+    cases = [
+        dict(label="--layer with --relayer moves an existing row's layer",
+             committed={rel: content}, rows={rel: content}, files={rel: content},
+             lock={rel: {"status": "local", "layer": "pure"}},
+             argv=["classify", rel, "--status", "local", "--layer", "coding", "--relayer"],
+             after={rel: {"status": "local", "layer": "coding",
+                          "judged": {"sha": _sha(content)}}}),
+        dict(label="--force changes an existing row's status",
+             committed={rel: content}, rows={rel: content}, files={rel: content},
+             lock={rel: {"status": "tracked", "layer": "pure"}},
+             argv=["classify", rel, "--status", "local", "--force"],
+             after={rel: {"status": "local", "layer": "pure",
+                          "judged": {"sha": _sha(content)}}}),
+        dict(label="--from takes the source row's layer",
+             committed={rel: content}, rows={rel: content}, files={rel: content, src: b"s = 1\n"},
+             lock={src: {"status": "tracked", "layer": "godot"}},
+             argv=["classify", rel, "--status", "local", "--from", src],
+             after={rel: {"status": "local", "layer": "godot",
+                          "judged": {"sha": _sha(content)}}}),
+    ]
+    for index, case in enumerate(cases):
+        pin = "%040x" % (index + 1)
+        lock = _table_lock(case, pin)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _planted_root(Path(tmp), files=case["files"], lock=lock)
+            source = _table_source(engine, pin, case)
+            with mock.patch.object(engine, "project_root", return_value=root):
+                code, exc, out = _call_planted(
+                    engine, root, lambda: engine.main(case["argv"]),
+                    case=case, committed=case["committed"], source=source)
+            assert exc is None and code == 0, (case["label"], code, type(exc).__name__, str(exc), out)
+            got = _read_table_lock(root)["files"]
+            for path, expected in case["after"].items():
+                assert got.get(path) == expected, (case["label"], path, got.get(path))
 
 
-def test_v2_classify_tracked_refuses_planted_topology_token() -> None:
-    """S4 F8, second profile kind: a compound subsystem id declared in
-    `project_subsystems/SKILL.md` is a topology token (Design §3) once it is a compound of
-    2+ camel/snake/kebab words -- the retired substring check never looked at this kind at
-    all. Built from fragments at runtime, same rationale as the home-path case above."""
-    rel = ".claude/commands/leaky_topology.md"
-    subsystem_id = "brew" + "Cauldron"  # a compound (2-word) topology candidate
-    with _fixture() as path:
-        root, _baseline, _remote_path, _commit_sha = _v2_fixture(path, {})
-        skill_md = (
-            "# project_subsystems\n\n```yaml\nsubsystems:\n"
-            "  - id: " + subsystem_id + "\n"
-            "    paths: []\n"
-            "```\n"
-        )
-        _write(root / ".claude" / "skills" / "project_subsystems" / "SKILL.md", skill_md.encode())
-        leak = "The " + subsystem_id + " owns this file.\n"
-        _write(root / rel, leak.encode())
-        _git(root, "add", "-A")
-        result = _run(root, "classify", rel, "--status", "tracked")
-        output = result.stdout + result.stderr
-        assert result.returncode == 1, output.decode("utf-8", errors="replace")
-        assert b"identity scan hit" in output, output
-        assert "files" not in _load_lock(root) or rel not in _load_lock(root)["files"]
 
 
-def test_v2_classify_tracked_scans_the_reverse_substituted_text() -> None:
-    """`publish` reverse-substitutes a row before its scrub scan, so a lock substitution value
-    in a consumer file publishes as its placeholder. `classify --status tracked` scans that same
-    text: the value alone is not a hit. The value is assembled at runtime from fragments."""
-    rel = ".claude/commands/substituted.md"
-    value = "Zorb" + "laxian"
-    with _fixture() as path:
-        root, _baseline, _remote_path, _commit_sha = _v2_fixture(path, {})
-        lock = _load_lock(root)
-        lock["substitutions"] = {"{{" + "PROJECT_NAME" + "}}": value}
-        _write_json(root / ".claude" / "baseline.lock.json", lock)
-        _write(root / rel, ("The " + value + " harness runs this.\n").encode())
-        _git(root, "add", "-A")
-        result = _run(root, "classify", rel, "--status", "tracked")
-        output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
-        assert result.returncode == 0, output
-        assert _load_lock(root)["files"][rel]["status"] == "tracked"
 
 
-def test_push_refuses_a_literal_placeholder_a_pull_would_render() -> None:
-    rel = ".claude/tests/literal_placeholder.py"
-    token = "{{" + "PROJECT_NAME" + "}}"
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {rel: {"upstream": b"x = 1\n"}})
-        lock = _load_lock(root)
-        lock["substitutions"] = {token: "Zorb" + "laxian"}
-        _write_json(root / ".claude" / "baseline.lock.json", lock)
-        _write(root / rel, ("name = '" + token + "'\n").encode())
-        _git(root, "add", "-A")
-        refused = _run_baseline(root, baseline, "judge", rel, "--verdict", "push")
-        assert refused.returncode == 1 and token in _out(refused), _out(refused)
-        _write(root / rel, b"name = '{{' + 'PROJECT_NAME' + '}}'\n")
-        _git(root, "add", "-A")
-        built = _run_baseline(root, baseline, "judge", rel, "--verdict", "push")
-        assert built.returncode == 0, _out(built)
+
+
 
 
 def test_v2_judge_success_refusal_and_repeat() -> None:
+    """The judge CLI's own wiring: one verdict over a real fixture, its help and usage refusals; the verdict
+    decisions themselves are the planted judge table."""
     rel = ".claude/tools/judge.py"
     with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(
+        root, _baseline, _remote_path, _commit_sha = _v2_fixture(
             path, {rel: {"upstream": b"value = 1\n"}}
         )
         first = _run(root, "judge", rel, "--verdict", "keep-local")
         assert first.returncode == 0, first.stderr.decode(errors="replace")
-        judged = _load_lock(root)["files"][rel]["judged"]
-        assert judged["verdict"] == "keep-local"
-        repeat = _run(root, "judge", rel, "--verdict", "keep-local")
-        _assert_no_change(repeat)
-        refusal = _run(root, "judge", rel, "--verdict", "push")
-        assert refusal.returncode == 1, refusal.stdout.decode(errors="replace")
-        bad = _run_baseline(root, baseline, "judge", rel, "--verdict", "fork", "--confirm")
-        assert bad.returncode == 1
+        assert _load_lock(root)["files"][rel]["judged"]["verdict"] == "keep-local"
         invalid = _run(root, "judge", rel, "--verdict", "nope")
         assert invalid.returncode == 2, invalid.stderr.decode(errors="replace")
         assert b"accepts:" in invalid.stderr and b"example:" in invalid.stderr, \
@@ -1398,63 +2942,16 @@ _REV_HELPER, _REV_USER, _REV_OTHER = ".claude/tools/rev_helper.py", ".claude/too
 _REV_V1 = b"def keep(a):\n    return a\n\n\ndef gone():\n    return 1\n"
 
 
-def _rev_judge(local: bytes | None, extra: dict | None = None):
-    """Judge-push `_REV_HELPER` (baseline copy `_REV_V1`, local copy `local`) beside two baseline rows that cite it:
-    one through `gone`, one through `keep`. Returns (result, lock row of the helper)."""
-    rows = {
-        _REV_HELPER: {"upstream": _REV_V1, "local": _REV_V1 if local is None else local},
-        _REV_USER: {"upstream": b"import rev_helper\nrev_helper.gone()\n"},
-        _REV_OTHER: {"upstream": b"from rev_helper import keep\nkeep(1)\n"},
-        **(extra or {}),
-    }
-    with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, rows)
-        if local is None:
-            _git(root, "rm", "-q", "--", _REV_HELPER)
-            _commit(root, "retire the helper")
-        result = _run_baseline(root, baseline, "judge", _REV_HELPER, "--verdict", "push")
-        return result, _load_lock(root)["files"][_REV_HELPER]
 
 
-def test_judge_push_names_the_shipped_rows_that_cite_a_name_the_push_removes() -> None:
-    """The reverse edge: a push that drops `gone` names the baseline row that calls it, never the one that only
-    uses `keep`, and stays advisory (the verdict is recorded)."""
-    result, row = _rev_judge(b"def keep(a):\n    return a\n")
-    out = _out(result)
-    assert result.returncode == 0 and row["judged"]["verdict"] == "push", out
-    assert "gone" in out and _REV_USER in out and "cite" in out, out
-    assert _REV_OTHER not in out, out
 
 
-def test_judge_push_names_the_citers_of_a_function_whose_signature_changes() -> None:
-    result, _row = _rev_judge(b"def keep(a, b):\n    return a\n\n\ndef gone():\n    return 1\n")
-    out = _out(result)
-    assert result.returncode == 0, out
-    assert "keep" in out and _REV_OTHER in out, out
-    assert _REV_USER not in out, out
 
 
-def test_judge_push_names_a_citer_only_the_baseline_holds() -> None:
-    """An upstream row this project never pulled still asserts the API: the scan reads the baseline's tree."""
-    newcomer = ".claude/tools/rev_newcomer.py"
-    result, _row = _rev_judge(b"def keep(a):\n    return a\n",
-                              {newcomer: {"upstream": b"import rev_helper\nrev_helper.gone()\n",
-                                          "row": False, "local": None}})
-    out = _out(result)
-    assert result.returncode == 0 and newcomer in out and _REV_USER in out, out
 
 
-def test_judge_push_of_a_deletion_names_every_row_that_depends_on_the_file() -> None:
-    result, row = _rev_judge(None)
-    out = _out(result)
-    assert result.returncode == 0 and row["judged"]["verdict"] == "push", out
-    assert _REV_USER in out and _REV_OTHER in out and "deleted" in out, out
 
 
-def test_judge_push_that_only_adds_names_no_dependents() -> None:
-    result, _row = _rev_judge(_REV_V1 + b"\n\ndef extra():\n    return 2\n")
-    out = _out(result)
-    assert result.returncode == 0 and _REV_USER not in out and _REV_OTHER not in out, out
 
 
 def test_candidates_lists_an_unjudged_path_and_skips_a_never_ship_path() -> None:
@@ -1478,60 +2975,8 @@ def test_candidates_lists_an_unjudged_path_and_skips_a_never_ship_path() -> None
         assert policy not in out, out
 
 
-def test_candidates_lists_a_row_less_test_only_when_its_subject_ships() -> None:
-    """X2 D1: a `tests/test_*` path with no row is listed only when a shipped tool it binds exists.
-    A new local test with no shipped subject is no judging work."""
-    shipped = ".claude/tools/shipped_tool.py"
-    bound = ".claude/tests/test_shipped_tool.py"
-    unshipped_tool = ".claude/tools/new_tool.py"
-    unshipped_test = ".claude/tests/test_new_tool.py"
-    orphan = ".claude/tests/test_orphan_thing.py"
-    with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, {shipped: {"upstream": b"x = 1\n"}})
-        _write(root / bound, b"import shipped_tool\n")
-        _write(root / unshipped_tool, b"y = 2\n")
-        _write(root / unshipped_test, b"import new_tool\n")
-        _write(root / orphan, b"pass\n")
-        _commit(root, "row-less tests")
-        result = _run_baseline(root, baseline, "candidates")
-        out = result.stdout.decode("utf-8", errors="replace")
-        assert result.returncode == 0, out + result.stderr.decode("utf-8", errors="replace")
-        lines = out.splitlines()
-        assert bound in lines, out
-        assert unshipped_tool in lines, out
-        assert unshipped_test not in lines, out
-        assert orphan not in lines, out
 
 
-def test_candidates_lists_a_row_less_proof_named_for_a_behavior_when_it_reaches_a_shipped_tool() -> None:
-    """A proof is judged by the tools it imports, loads or runs, never by its file name: a behavior-named proof
-    that reaches a shipped tool is listed; one that reaches only a local tool, or none, is not."""
-    shipped = ".claude/tools/shipped_tool.py"
-    local_tool = ".claude/tools/local_tool.py"
-    by_import = ".claude/tests/test_behaviour_by_import.py"
-    by_load = ".claude/tests/test_behaviour_by_load.py"
-    by_run = ".claude/tests/test_behaviour_by_run.py"
-    only_local = ".claude/tests/test_behaviour_only_local.py"
-    nothing = ".claude/tests/test_behaviour_nothing.py"
-    with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, {
-            shipped: {"upstream": b"x = 1\n"},
-            local_tool: {"status": "local", "manifest": False, "local": b"y = 2\n"}})
-        _write(root / by_import, b"import shipped_tool\n")
-        _write(root / by_load, b"import importlib.util\n"
-                               b"spec = importlib.util.spec_from_file_location('m', '.claude/tools/shipped_tool.py')\n")
-        _write(root / by_run, b"import subprocess\nsubprocess.run(['python3', '.claude/tools/shipped_tool.py'])\n")
-        _write(root / only_local, b"import local_tool\n")
-        _write(root / nothing, b"pass\n")
-        _commit(root, "behavior-named proofs")
-        result = _run_baseline(root, baseline, "candidates")
-        out = result.stdout.decode("utf-8", errors="replace")
-        assert result.returncode == 0, out + result.stderr.decode("utf-8", errors="replace")
-        lines = out.splitlines()
-        for listed in (by_import, by_load, by_run):
-            assert listed in lines, out
-        for skipped in (only_local, nothing):
-            assert skipped not in lines, out
 
 
 def test_a_never_ship_prefix_hides_an_upstream_offer_but_never_an_upstream_row_a_pull_delivers() -> None:
@@ -1570,51 +3015,14 @@ def _proof_rows(*specs: tuple[str, str, bytes]) -> dict[str, dict]:
 
 
 
-def _new_tool_fixture(path: Path, proof_status: str):
-    tool, proof = ".claude/tools/fresh.py", ".claude/tests/test_fresh.py"
-    rows = _proof_rows((tool, "local", b"x = 1\n"), (proof, proof_status, b"pass\n"))
-    root, baseline, _remote_path, _commit_sha = _v2_fixture(path, rows)
-    return root, tool, proof
 
 
-def test_judge_push_refuses_a_new_tool_whose_proof_is_local() -> None:
-    with _fixture() as path:
-        root, tool, _proof = _new_tool_fixture(path, "local")
-        result = _run(root, "judge", tool, "--verdict", "push")
-        assert result.returncode == 1, _out(result)
-        assert "shipped proof" in _out(result), _out(result)
-        assert "judged" not in _load_lock(root)["files"][tool]
-        none = _run(root, "judge", tool, "--verdict", "keep-local")
-        assert none.returncode == 0, _out(none)
 
 
-def test_judge_push_allows_a_new_tool_with_a_shipped_proof() -> None:
-    with _fixture() as path:
-        root, tool, _proof = _new_tool_fixture(path, "tracked")
-        result = _run(root, "judge", tool, "--verdict", "push")
-        assert result.returncode == 0, _out(result)
-        assert _load_lock(root)["files"][tool]["judged"]["verdict"] == "push"
 
 
-def test_judge_push_allows_a_new_tool_and_its_new_proof_in_one_range() -> None:
-    with _fixture() as path:
-        root, tool, proof = _new_tool_fixture(path, "local")
-        together = _run(root, "judge", tool, proof, "--verdict", "push")
-        assert together.returncode == 0, _out(together)
-        files = _load_lock(root)["files"]
-        assert files[tool]["judged"]["verdict"] == files[proof]["judged"]["verdict"] == "push"
 
 
-def test_judge_push_counts_a_proof_judged_push_at_its_current_sha() -> None:
-    with _fixture() as path:
-        root, tool, proof = _new_tool_fixture(path, "local")
-        assert _run(root, "judge", proof, "--verdict", "push").returncode == 0
-        assert _run(root, "judge", tool, "--verdict", "push").returncode == 0
-        _write(root / proof, b"pass  # edited\n")
-        _write(root / tool, b"x = 2\n")
-        _commit(root, "edit")
-        stale = _run(root, "judge", tool, "--verdict", "push")
-        assert stale.returncode == 1 and "shipped proof" in _out(stale), _out(stale)
 
 
 def test_v2_triage_json_fields_and_truncation() -> None:
@@ -1647,118 +3055,19 @@ def _verdict(content: bytes, verdict: str) -> dict:
             "borderline": False, "confirmed_at": None}
 
 
-def test_triage_relists_a_local_row_edited_since_its_keep_local_verdict() -> None:
-    old, new = b"value = 1\n", b"value = 2\n"
-    edited = ".claude/tools/edited.py"
-    unchanged = ".claude/tools/unchanged.py"
-    memory = ".claude/auto-memory/note.md"
-    log = ".claude/tools/runs.jsonl"
-    fixture = ".claude/tests/fixtures/edited.json"
-    seed = ".claude/reference/seeded.md"
-    with _fixture() as path:
-        rows = {
-            edited: {"status": "local", "manifest": False, "local": new, "judged": _verdict(old, "keep-local")},
-            unchanged: {"status": "local", "manifest": False, "local": old, "judged": _verdict(old, "keep-local")},
-            memory: {"status": "local", "manifest": False, "local": new, "judged": _verdict(old, "keep-local")},
-            log: {"status": "local", "manifest": False, "local": new, "judged": _verdict(old, "keep-local")},
-            fixture: {"status": "local", "manifest": False, "local": new, "judged": _verdict(old, "keep-local")},
-            seed: {"status": "local", "sync": "seed", "local": new, "judged": _verdict(old, "keep-local")},
-        }
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, rows)
-        result = _run_baseline(root, baseline, "triage", "--batch", "50", "--json")
-        assert result.returncode == 0, result.stderr.decode(errors="replace")
-        listed = {row["relpath"]: row for row in _json_output(result)}
-        assert set(listed) == {edited, fixture}, listed
-        assert listed[edited]["status"] == "local" and listed[edited]["prior_verdict"] == "keep-local"
-
-
-def test_triage_relists_a_fork_edited_since_its_verdict() -> None:
-    old, new = b"fork = 1\n", b"fork = 2\n"
-    edited = ".claude/commands/edited.md"
-    unchanged = ".claude/commands/unchanged.md"
-    with _fixture() as path:
-        rows = {
-            edited: {"status": "forked", "local": new, "judged": _verdict(old, "fork")},
-            unchanged: {"status": "forked", "local": old, "judged": _verdict(old, "fork")},
-        }
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, rows)
-        result = _run_baseline(root, baseline, "triage", "--batch", "50", "--json")
-        assert result.returncode == 0, result.stderr.decode(errors="replace")
-        assert [row["relpath"] for row in _json_output(result)] == [edited]
 
 
 
-def _edit_and_commit(root: Path, relpath: str, data: bytes) -> None:
-    _write(root / relpath, data)
-    _commit(root, "edit " + relpath)
 
 
-def test_triage_since_verdict_is_the_change_after_the_judged_content() -> None:
-    rel = ".claude/commands/forked_since.md"
-    upstream = b"shared 1\nshared 2\n"
-    judged = b"shared 1\nshared 2\nproject fork line\n"
-    current = b"shared 1\nshared 2\nproject fork line\nuniversal fix\n"
-    with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {rel: {"status": "forked", "upstream": upstream, "local": judged,
-                         "judged": _verdict(judged, "fork")}})
-        _edit_and_commit(root, rel, current)
-        row = _json_output(_run_baseline(root, baseline, "triage", "--batch", "50", "--json"))[0]
-        added = [l for l in row["since_verdict"].splitlines() if l.startswith("+") and not l.startswith("+++")]
-        removed = [l for l in row["since_verdict"].splitlines() if l.startswith("-") and not l.startswith("---")]
-        assert added == ["+universal fix"] and removed == []
-        assert row["since_verdict_reason"] is None
-        assert "+project fork line" in row["diff"] and "+universal fix" in row["diff"]
-        text = _run_baseline(root, baseline, "triage", "--batch", "50")
-        assert text.returncode == 0 and "universal fix" in text.stdout.decode()
 
 
-def test_triage_since_verdict_covers_a_tracked_and_a_local_row() -> None:
-    tracked, local_rel = ".claude/tools/t_since.py", ".claude/tools/l_since.py"
-    old, new = b"a = 1\n", b"a = 1\nb = 2\n"
-    with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, {
-            tracked: {"upstream": b"a = 0\n", "local": old, "judged": _verdict(old, "keep-local")},
-            local_rel: {"status": "local", "manifest": False, "local": old, "judged": _verdict(old, "keep-local")},
-        })
-        _edit_and_commit(root, tracked, new)
-        _edit_and_commit(root, local_rel, new)
-        rows = {r["relpath"]: r for r in _json_output(_run_baseline(root, baseline, "triage", "--batch", "50", "--json"))}
-        for rel in (tracked, local_rel):
-            assert "+b = 2" in rows[rel]["since_verdict"], rows[rel]
-            assert rows[rel]["since_verdict_reason"] is None
 
 
-def test_triage_since_verdict_is_empty_when_the_content_is_the_judged_one() -> None:
-    # Triage never lists a row at its judged sha, so the unchanged outcome is read at the fact's own function.
-    rel = ".claude/commands/forked_same.md"
-    content = b"fork = 1\n"
-    probe = ("import sys, json; sys.path.insert(0, sys.argv[1]); import baseline_sync as b; from pathlib import Path; "
-             "root = Path(sys.argv[2]); data = b._content_bytes(root, sys.argv[3]); "
-             "print(json.dumps(b._since_verdict(root, sys.argv[3], b.sha(data), data)))")
-    with _fixture() as path:
-        root, _baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {rel: {"status": "forked", "upstream": b"up\n", "local": content}})
-        result = subprocess.run([sys.executable, "-c", probe, str(ENGINE.parent), str(root), rel],
-                                capture_output=True, check=False)
-        assert result.returncode == 0, result.stderr.decode(errors="replace")
-        assert json.loads(result.stdout) == ["", None]
 
 
-def test_triage_since_verdict_is_null_with_a_reason_when_it_cannot_be_read() -> None:
-    no_verdict = ".claude/commands/forked_none.md"
-    lost = ".claude/commands/forked_lost.md"
-    with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, {
-            no_verdict: {"status": "forked", "local": b"fork = 1\n"},
-            lost: {"status": "forked", "local": b"fork = 2\n",
-                   "judged": _verdict(b"never committed\n", "fork")},
-        })
-        rows = {r["relpath"]: r for r in _json_output(_run_baseline(root, baseline, "triage", "--batch", "50", "--json"))}
-        for rel in (no_verdict, lost):
-            assert rows[rel]["since_verdict"] is None
-        assert rows[no_verdict]["since_verdict_reason"] == "no-prior-verdict"
-        assert rows[lost]["since_verdict_reason"] == "judged-content-unrecoverable"
+
+
 
 
 def test_v2_forget_success_refusal_and_repeat() -> None:
@@ -1777,51 +3086,8 @@ def test_v2_forget_success_refusal_and_repeat() -> None:
         assert "no change" in (repeat.stdout + repeat.stderr).decode().lower()
 
 
-def test_v2_forget_refuses_a_row_the_pinned_base_still_ships() -> None:
-    """Forgetting a shipped row makes the next bare `pull` write the file back as `new-upstream`:
-    the project either publishes the deletion or declines the file. `--force` waives only the
-    row-file-exists check, so it never bypasses this refusal."""
-    shipped = ".claude/tools/shipped_gone.py"
-    unshipped = ".claude/tools/unshipped_gone.py"
-    with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {shipped: {"local": None}, unshipped: {"local": None, "manifest": False}}
-        )
-        for extra in ((), ("--force",)):
-            refusal = _run_baseline(root, baseline, "forget", shipped, *extra)
-            text = (refusal.stdout + refusal.stderr).decode(errors="replace")
-            assert refusal.returncode == 1, text
-            assert f"judge {shipped} --verdict push" in text, text
-            assert f"classify {shipped} --status local" in text, text
-            assert shipped in _load_lock(root)["files"]
-        mixed = _run_baseline(root, baseline, "forget", unshipped, shipped)
-        assert mixed.returncode == 1
-        assert unshipped in _load_lock(root)["files"]
-        ok = _run_baseline(root, baseline, "forget", unshipped)
-        assert ok.returncode == 0, ok.stderr.decode(errors="replace")
-        assert unshipped not in _load_lock(root)["files"]
-        assert shipped in _load_lock(root)["files"]
 
 
-def test_v2_forget_refuses_only_a_row_the_next_pull_would_write_back() -> None:
-    """A pull lists an `offer` row and skips a path outside the profile's layers, so forgetting either
-    leaves nothing to write back; an `auto` row of the profile is refused."""
-    offered = ".claude/tools/offered_gone.py"
-    other_layer = ".claude/tools/other_layer_gone.py"
-    adopted = ".claude/tools/adopted_gone.py"
-    with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {offered: {"local": None, "sync": "offer"},
-                   other_layer: {"local": None, "layer": "godot"},
-                   adopted: {"local": None}}
-        )
-        refused = _run_baseline(root, baseline, "forget", adopted, "--layers", "pure")
-        assert refused.returncode == 1, (refused.stdout + refused.stderr).decode(errors="replace")
-        for relpath in (offered, other_layer):
-            ok = _run_baseline(root, baseline, "forget", relpath, "--layers", "pure")
-            assert ok.returncode == 0, (relpath, (ok.stdout + ok.stderr).decode(errors="replace"))
-            assert relpath not in _load_lock(root)["files"]
-        assert adopted in _load_lock(root)["files"]
 
 
 def _republish_manifest(baseline: Path, paths: list[str]) -> None:
@@ -1831,35 +3097,8 @@ def _republish_manifest(baseline: Path, paths: list[str]) -> None:
     _commit(baseline, "head after the pin")
 
 
-def test_v2_forget_decides_from_the_head_the_next_pull_adopts() -> None:
-    """The pull adopts the fetched head, so a row upstream removed after the pin is forgotten, and a
-    row the head ships (even one the pin did not) is refused."""
-    removed = ".claude/tools/removed_after_pin.py"
-    added = ".claude/tools/added_after_pin.py"
-    with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {removed: {"local": None}, added: {"local": None, "manifest": False}}
-        )
-        _republish_manifest(baseline, [added])
-        refused = _run_baseline(root, baseline, "forget", added)
-        assert refused.returncode == 1, (refused.stdout + refused.stderr).decode(errors="replace")
-        assert added in _load_lock(root)["files"]
-        ok = _run_baseline(root, baseline, "forget", removed)
-        assert ok.returncode == 0, (ok.stdout + ok.stderr).decode(errors="replace")
-        assert removed not in _load_lock(root)["files"]
 
 
-def test_v2_forget_fails_closed_when_the_pinned_base_cannot_be_read() -> None:
-    rel = ".claude/tools/unreadable_gone.py"
-    with _fixture() as path:
-        root, _baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {rel: {"local": None, "manifest": False}}
-        )
-        result = _run(root, "forget", rel)
-        text = (result.stdout + result.stderr).decode(errors="replace")
-        assert result.returncode == 1, text
-        assert "--baseline-dir" in text, text
-        assert rel in _load_lock(root)["files"]
 
 
 def test_v2_gc_success_refusal_and_repeat() -> None:
@@ -1936,36 +3175,6 @@ def test_v2_classify_local_declines_an_upstream_only_path() -> None:
         assert "absent" not in _load_lock(root)["files"][declined]
 
 
-def test_v2_classify_local_declines_a_pulled_path_once_its_file_is_gone() -> None:
-    """A bare pull takes every new-upstream row, so a decline usually follows the pull: once the
-    consumer removes the pulled file, `classify --status local` records the decline without
-    `--force`, since no local content remains to protect. A tracked row whose file is still
-    present keeps the refusal."""
-    declined = ".claude/commands/declined.md"
-    kept = ".claude/commands/kept.md"
-    with _fixture() as path:
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {declined: {"upstream": b"upstream body\n", "local": None},
-                   kept: {"upstream": b"kept body\n", "local": b"kept body\n"}}
-        )
-        lock = _load_lock(root)
-        del lock["files"][declined]
-        _write_json(root / ".claude" / "baseline.lock.json", lock)
-        _commit(root, "no row")
-        pulled = _run_baseline(root, baseline, "pull", declined)
-        assert pulled.returncode == 0, (pulled.stdout + pulled.stderr).decode(errors="replace")
-        assert _load_lock(root)["files"][declined]["status"] == "tracked"
-        _commit(root, "pulled")
-        (root / declined).unlink()
-        _commit(root, "declined after the pull")
-
-        gone = _run_baseline(root, baseline, "classify", declined, "--status", "local")
-        assert gone.returncode == 0, (gone.stdout + gone.stderr).decode(errors="replace")
-        row = _load_lock(root)["files"][declined]
-        assert row["status"] == "local" and row["absent"] is True
-
-        present = _run_baseline(root, baseline, "classify", kept, "--status", "local")
-        assert present.returncode == 1 and b"use --force" in present.stderr, present.stderr
 
 
 def test_pull_and_update_lock_with_layers_keep_the_lock_profile() -> None:
@@ -2310,22 +3519,25 @@ def test_v2_concurrent_classify_keeps_both_rows() -> None:
 
 
 def test_v2_classify_refuses_malformed_adaptation_contract() -> None:
-    """Design §8: `classify` exits 1, naming the file (or the file and key), for each way the
-    `project_subsystems` adaptation contract can be missing or malformed, and never writes the
-    lock for any of them."""
+    """Design §8: `classify` refuses naming the file (or the file and key) for each way the
+    `project_subsystems` adaptation contract can be missing or malformed, and never writes the lock."""
+    engine = _load_engine()
     rel = ".claude/tools/contract_classify.py"
-    with _fixture() as path:
-        root, _baseline, _remote_path, _commit_sha = _v2_fixture(
-            path, {rel: {"upstream": b"value = 1\n"}}
-        )
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _planted_root(Path(tmp), files={rel: b"value = 1\n"},
+                             lock=_planted_lock("a" * 40, {rel: {"status": "tracked", "layer": "pure"}}))
         before_lock = (root / ".claude" / "baseline.lock.json").read_bytes()
         for label, corrupt, needle in _adaptation_contract_scenarios(root):
-            _seed_project_subsystems(root)  # reset to a valid pair before each scenario
+            _seed_project_subsystems(root)
             corrupt()
-            result = _run(root, "classify", rel, "--status", "local", "--force")
-            output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
-            assert result.returncode == 1, f"{label}: {output}"
-            assert needle in output, f"{label}: {output}"
+            exc = None
+            with _planted_reads(engine, committed={rel: b"value = 1\n"}, source=None):
+                try:
+                    engine.v2_classify(root, [rel], "local", None, None, True, None)
+                except engine.BaselineError as caught:
+                    exc = caught
+            assert exc is not None, label
+            assert needle in str(exc), (label, str(exc))
             assert (root / ".claude" / "baseline.lock.json").read_bytes() == before_lock, label
 
 
@@ -3537,67 +4749,10 @@ def _drop_layer(root: Path, rel: str) -> None:
     _commit(root, "drop layer")
 
 
-def test_j3_push_judge_refuses_an_identity_hit_and_accept_hit_allows_it() -> None:
-    rel = ".claude/commands/leaky_judged.md"
-    subsystem_id = "brew" + "Cauldron"
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {rel: {"upstream": b"clean\n"}})
-        skill_md = "# project_subsystems\n\n```yaml\nsubsystems:\n  - id: " + subsystem_id + "\n    paths: []\n```\n"
-        _write(root / ".claude" / "skills" / "project_subsystems" / "SKILL.md", skill_md.encode())
-        _write(root / rel, ("The " + subsystem_id + " owns this file.\n").encode())
-        _git(root, "add", "-A")
-        refused = _run_baseline(root, baseline, "judge", rel, "--verdict", "push")
-        out = _out(refused)
-        assert refused.returncode == 1 and "identity scan hit" in out, out
-        assert "judged" not in _load_lock(root)["files"][rel], out
-        hit_id = out.split("--accept-hit ", 1)[1].split()[0]
-        accepted = _run_baseline(root, baseline, "judge", rel, "--verdict", "push", "--accept-hit", hit_id)
-        assert accepted.returncode == 0, _out(accepted)
-        assert _load_lock(root)["files"][rel]["judged"]["verdict"] == "push"
-        assert _load_lock(root)["files"][rel]["judged"]["accepted_hits"] == [hit_id]
-        _write(root / rel, ("The " + subsystem_id + " owns this file.\nSo does " + subsystem_id + ".\n").encode())
-        _git(root, "add", "-A")
-        second = _run_baseline(root, baseline, "judge", rel, "--verdict", "push", "--accept-hit", hit_id)
-        assert second.returncode == 1 and ":2:" in _out(second), _out(second)
-        kept = _run_baseline(root, baseline, "judge", rel, "--verdict", "keep-local", "--force")
-        assert kept.returncode == 0, _out(kept)
 
 
-def test_push_judge_names_every_refused_row_and_hit_in_one_call() -> None:
-    first, second = ".claude/commands/leaky_one.md", ".claude/commands/leaky_two.md"
-    subsystem_id = "brew" + "Cauldron"
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {first: {"upstream": b"clean\n"}, second: {"upstream": b"clean\n"}})
-        skill_md = "# project_subsystems\n\n```yaml\nsubsystems:\n  - id: " + subsystem_id + "\n    paths: []\n```\n"
-        _write(root / ".claude" / "skills" / "project_subsystems" / "SKILL.md", skill_md.encode())
-        _write(root / first, ("The " + subsystem_id + " owns this.\nSo does " + subsystem_id + ".\n").encode())
-        _write(root / second, ("The " + subsystem_id + " owns that.\n").encode())
-        _git(root, "add", "-A")
-        refused = _run_baseline(root, baseline, "judge", first, second, "--verdict", "push")
-        out = _out(refused)
-        assert refused.returncode == 1, out
-        for where in (first + ":1:", first + ":2:", second + ":1:"):
-            assert out.count("--accept-hit " + where) == 1, (where, out)
-        files = _load_lock(root)["files"]
-        assert "judged" not in files[first] and "judged" not in files[second], out
 
 
-def test_triage_lists_every_identity_hit_the_push_scan_would_refuse() -> None:
-    rel = ".claude/commands/leaky_triaged.md"
-    subsystem_id = "brew" + "Cauldron"
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {rel: {"upstream": b"clean\n"}})
-        skill_md = "# project_subsystems\n\n```yaml\nsubsystems:\n  - id: " + subsystem_id + "\n    paths: []\n```\n"
-        _write(root / ".claude" / "skills" / "project_subsystems" / "SKILL.md", skill_md.encode())
-        _write(root / rel, ("clean\nThe " + subsystem_id + " owns this.\nAgain " + subsystem_id + ".\n").encode())
-        _git(root, "add", "-A")
-        result = _run_baseline(root, baseline, "triage", "--json")
-        assert result.returncode == 0, _out(result)
-        row = next(r for r in _json_output(result) if r["relpath"] == rel)
-        assert [h["line"] for h in row["identity"]] == [2, 3], row["identity"]
-        assert all(set(h) == {"id", "line", "kind", "excerpt"} for h in row["identity"]), row["identity"]
-        refused = _run_baseline(root, baseline, "judge", rel, "--verdict", "push")
-        assert row["identity"][0]["id"] in _out(refused), _out(refused)
 
 
 def test_a_row_equal_to_upstream_is_in_sync_whatever_its_pin() -> None:
@@ -3611,39 +4766,8 @@ def test_a_row_equal_to_upstream_is_in_sync_whatever_its_pin() -> None:
         assert (root / rel).read_bytes() == data
 
 
-def test_j3_push_judge_refuses_an_unlayered_row_upstream_lacks() -> None:
-    new_rel = ".claude/tools/brand_new.py"
-    shipped = ".claude/tools/shipped.py"
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {
-            new_rel: {"manifest": False, "local": b"v = 1\n", "hash": None},
-            shipped: {"upstream": b"v = 2\n", "local": b"v = 3\n"},
-        })
-        _drop_layer(root, new_rel)
-        _drop_layer(root, shipped)
-        refused = _run_baseline(root, baseline, "judge", new_rel, "--verdict", "push")
-        out = _out(refused)
-        assert refused.returncode == 1, out
-        assert "classify " + new_rel in out and "--layer pure|coding|godot" in out, out
-        assert "judged" not in _load_lock(root)["files"][new_rel]
-        ok = _run_baseline(root, baseline, "judge", shipped, "--verdict", "push")
-        assert ok.returncode == 0, _out(ok)
 
 
-def test_j3_write_prints_the_layer_closure_it_adds() -> None:
-    skill = ".claude/skills/demo/SKILL.md"
-    detail = ".claude/skills/demo/reference/detail.md"
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {
-            skill: {"upstream": b"Read [detail](reference/detail.md) first.\n"},
-            detail: {"manifest": False, "local": b"detail\n", "hash": None},
-        })
-        result = _run_baseline(root, baseline, "ignore", detail, "--force")
-        out = _out(result)
-        assert result.returncode == 0, out
-        assert "layer-closure" in out and skill + ": local-only" in out, out
-        again = _run_baseline(root, baseline, "ignore", skill, "--force")
-        assert skill + ": local-only" not in _out(again), _out(again)
 
 
 def test_closure_delta_matches_the_full_scan_for_a_relayered_and_an_unshipped_row() -> None:
@@ -3670,21 +4794,6 @@ def test_closure_delta_matches_the_full_scan_for_a_relayered_and_an_unshipped_ro
         assert skill + ": needs-godot " + detail in layer_closure.added_findings(path, before, relayered, None)
 
 
-def test_j3_keep_local_on_an_unshipped_tracked_row_sets_local() -> None:
-    rel = ".claude/tools/never_shipped.py"
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {
-            rel: {"manifest": False, "local": b"v = 1\n", "hash": None},
-        })
-        before = _json_output(_run_baseline(root, baseline, "check", "--json"))
-        assert before["results"][rel] == "unpublished", before
-        judged = _run_baseline(root, baseline, "judge", rel, "--verdict", "keep-local")
-        assert judged.returncode == 0, _out(judged)
-        row = _load_lock(root)["files"][rel]
-        assert row["status"] == "local" and "hash" not in row, row
-        assert "verdict" not in row["judged"] and row["judged"]["sha"], row
-        strict = _run_baseline(root, baseline, "check", "--strict")
-        assert strict.returncode == 0 and "unpublished" not in _out(strict), _out(strict)
 
 
 def test_j3_relpath_with_control_or_edge_whitespace_refuses() -> None:
@@ -3697,30 +4806,8 @@ def test_j3_relpath_with_control_or_edge_whitespace_refuses() -> None:
         assert "judged" not in _load_lock(root)["files"][rel]
 
 
-def test_j3_layer_on_an_existing_row_needs_relayer() -> None:
-    rel = ".claude/tools/relayer.py"
-    with _fixture() as path:
-        root, _baseline, _r, _c = _v2_fixture(path, {rel: {"upstream": b"v = 1\n"}})
-        refused = _run(root, "classify", rel, "--status", "local", "--layer", "coding", "--force")
-        assert refused.returncode == 1 and "--relayer" in _out(refused), _out(refused)
-        assert _load_lock(root)["files"][rel]["layer"] == "pure"
-        allowed = _run(root, "classify", rel, "--status", "local", "--layer", "coding", "--force", "--relayer")
-        assert allowed.returncode == 0, _out(allowed)
-        assert _load_lock(root)["files"][rel]["layer"] == "coding"
-        no_layer = _run(root, "classify", rel, "--status", "local", "--relayer")
-        assert no_layer.returncode == 2, _out(no_layer)
 
 
-def test_j3_relayer_of_a_fork_keeps_its_base() -> None:
-    rel = ".claude/tools/relayer_fork.py"
-    with _fixture() as path:
-        root, baseline, _r, commit_sha = _v2_fixture(path, {rel: {"upstream": b"v = 1\n"}})
-        forked = _run_baseline(root, baseline, "fork", rel)
-        assert forked.returncode == 0, _out(forked)
-        moved = _run(root, "classify", rel, "--status", "forked", "--layer", "coding", "--relayer")
-        assert moved.returncode == 0, _out(moved)
-        entry = _load_lock(root)["files"][rel]
-        assert entry["layer"] == "coding" and entry["base"] == commit_sha, entry
 
 
 def _delete_upstream(baseline: Path, relpath: str) -> None:
@@ -3775,10 +4862,15 @@ def _upstream_edit(baseline: Path, rel: str, content: bytes) -> None:
 
 
 def test_bare_pull_merges_a_diverged_row_and_a_named_pull_still_refuses_it() -> None:
+    """A push over a diverged row refuses naming `pull`; the bare pull merges both sides and the next push is
+    recorded, while a named pull still refuses the diverged row."""
     rel = ".claude/rules/merged.md"
     with _fixture() as path:
         root, baseline, _r, _c = _v2_fixture(path, {rel: {"upstream": b"one\ntwo\nthree\n"}})
         _diverge(root, baseline, rel, b"ONE\ntwo\nthree\n", b"one\ntwo\nTHREE\n")
+        refused_push = _run_baseline(root, baseline, "judge", rel, "--verdict", "push")
+        assert refused_push.returncode == 1 and "pull" in _out(refused_push), _out(refused_push)
+        assert "judged" not in _load_lock(root)["files"][rel], _load_lock(root)["files"][rel]
         refused = _run_baseline(root, baseline, "pull", rel)
         assert refused.returncode != 0 and "diverged" in _out(refused), _out(refused)
         assert (root / rel).read_bytes() == b"ONE\ntwo\nthree\n"
@@ -3789,6 +4881,9 @@ def test_bare_pull_merges_a_diverged_row_and_a_named_pull_still_refuses_it() -> 
         assert "hash" not in row and "base" not in row, row
         assert _json_output(_run_baseline(root, baseline, "check", "--json"))["results"][rel] == "local-modified"
         assert f"merged: {rel}" in _out(pull), _out(pull)
+        pushed = _run_baseline(root, baseline, "judge", rel, "--verdict", "push")
+        assert pushed.returncode == 0, _out(pushed)
+        assert _load_lock(root)["files"][rel]["judged"]["verdict"] == "push", _load_lock(root)["files"][rel]
 
 
 def test_bare_pull_with_only_clean_merges_lands_every_row_in_one_run() -> None:
@@ -4438,74 +5533,14 @@ def _dep_fixture(path: Path, helper: dict):
     return root, baseline
 
 
-def test_judge_push_refuses_a_citer_whose_dependency_does_not_ship() -> None:
-    meaning = {"local": "never ships", "local-modified": "differs from the baseline copy"}
-    for state, words in meaning.items():
-        with _fixture() as path:
-            root, baseline = _dep_fixture(path, _dep_helpers()[state])
-            result = _run_baseline(root, baseline, "judge", _DEP_CITER, "--verdict", "push")
-            out = _out(result)
-            assert result.returncode == 1, (state, out)
-            assert _DEP_HELPER in out and state in out and words in out, (state, out)
-            assert f"judge {_DEP_HELPER} --verdict push" in out, (state, out)
-            assert "judged" not in _load_lock(root)["files"][_DEP_CITER], state
 
 
-def test_judge_push_refuses_a_citer_whose_dependency_has_no_row() -> None:
-    """Only rows ship, so a dependency with no lock row (a new fixture, a never_ship path) reaches no consumer."""
-    with _fixture() as path:
-        root, baseline = _dep_fixture(path, _dep_helpers()["local"])
-        lock = _load_lock(root)
-        del lock["files"][_DEP_HELPER]
-        _write_json(root / ".claude" / "baseline.lock.json", lock)
-        _commit(root, "the helper loses its row")
-        result = _run_baseline(root, baseline, "judge", _DEP_CITER, "--verdict", "push")
-        out = _out(result)
-        assert result.returncode == 1, out
-        assert _DEP_HELPER in out and "no lock row" in out, out
-        assert "judged" not in _load_lock(root)["files"][_DEP_CITER], out
 
 
-def test_judge_push_allows_a_citer_whose_dependency_ships_or_is_judged_push() -> None:
-    # A forked row, or a local row the baseline ships (a seed), reaches every consumer as the baseline's
-    # copy; refusing it would block the citer for as long as the fork or seed stands.
-    for state in ("in-sync", "judged-local-modified", "judged-unpublished", "forked", "local-shipped"):
-        with _fixture() as path:
-            root, baseline = _dep_fixture(path, _dep_helpers()[state])
-            result = _run_baseline(root, baseline, "judge", _DEP_CITER, "--verdict", "push")
-            assert result.returncode == 0, (state, _out(result))
-            assert _load_lock(root)["files"][_DEP_CITER]["judged"]["verdict"] == "push", state
 
 
-def test_judge_push_refuses_a_row_whose_upstream_copy_changed_since_its_base() -> None:
-    """A push over a newer upstream copy silently overwrites it: refuse, name `pull`; a bare pull clears it."""
-    rel = ".claude/tools/over_newer.py"
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {rel: {"upstream": b"one\ntwo\nthree\n"}})
-        _write(root / rel, b"ONE\ntwo\nthree\n")
-        _commit(root, "local edit")
-        _write(baseline / "template" / rel, b"one\ntwo\nTHREE\n")
-        _commit(baseline, "upstream edit")
-        result = _run_baseline(root, baseline, "judge", rel, "--verdict", "push")
-        out = _out(result)
-        assert result.returncode == 1, out
-        assert rel in out and "upstream changed" in out and "`pull`" in out, out
-        assert "judged" not in _load_lock(root)["files"][rel], out
-        merged = _run_baseline(root, baseline, "pull")
-        assert merged.returncode == 0, _out(merged)
-        again = _run_baseline(root, baseline, "judge", rel, "--verdict", "push")
-        assert again.returncode == 0, _out(again)
-        assert _load_lock(root)["files"][rel]["judged"]["verdict"] == "push"
 
 
-def test_judge_push_allows_a_row_upstream_left_alone_since_its_base() -> None:
-    rel = ".claude/tools/upstream_quiet.py"
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, {rel: {"upstream": b"one\n"}})
-        _write(root / rel, b"two\n")
-        _commit(root, "local edit")
-        result = _run_baseline(root, baseline, "judge", rel, "--verdict", "push")
-        assert result.returncode == 0, _out(result)
 
 
 _RUN_PROOF = ".claude/tests/test_runtime_read.py"
@@ -4932,54 +5967,14 @@ def _shipped_citer_rows(helper: dict, *, baseline_cites: bool) -> dict[str, dict
     }
 
 
-def test_judge_push_passes_when_the_baseline_copy_already_cites_the_modified_dependency() -> None:
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, _shipped_citer_rows(_dep_helpers()["local-modified"],
-                                                                      baseline_cites=True))
-        result = _run_baseline(root, baseline, "judge", _DEP_CITER, "--verdict", "push")
-        assert result.returncode == 0, _out(result)
-        assert _load_lock(root)["files"][_DEP_CITER]["judged"]["verdict"] == "push"
 
 
-def test_judge_push_refuses_a_citation_the_change_adds_to_a_modified_dependency() -> None:
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, _shipped_citer_rows(_dep_helpers()["local-modified"],
-                                                                      baseline_cites=False))
-        # the local copy must cite the helper: replace the one-line addition with the citation
-        _write(root / _DEP_CITER, _DEP_CITES)
-        result = _run_baseline(root, baseline, "judge", _DEP_CITER, "--verdict", "push")
-        out = _out(result)
-        assert result.returncode == 1, out
-        assert _DEP_HELPER in out and "adds the citation" in out, out
 
 
-def test_judge_push_refuses_a_local_dependency_even_when_the_baseline_copy_cites_it() -> None:
-    with _fixture() as path:
-        root, baseline, _r, _c = _v2_fixture(path, _shipped_citer_rows(_dep_helpers()["local"],
-                                                                      baseline_cites=True))
-        result = _run_baseline(root, baseline, "judge", _DEP_CITER, "--verdict", "push")
-        out = _out(result)
-        assert result.returncode == 1, out
-        assert _DEP_HELPER in out, out
 
 
-def test_judge_push_keeps_the_rule_for_a_citer_new_to_the_baseline() -> None:
-    with _fixture() as path:
-        root, baseline = _dep_fixture(path, _dep_helpers()["local-modified"])
-        result = _run_baseline(root, baseline, "judge", _DEP_CITER, "--verdict", "push")
-        out = _out(result)
-        assert result.returncode == 1, out
-        assert _DEP_HELPER in out, out
 
 
-def test_judge_push_allows_a_citer_and_its_local_dependency_in_one_call() -> None:
-    with _fixture() as path:
-        proof = ".claude/tests/test_dep_helper.py"
-        rows = _dep_rows(_dep_helpers()["local"])
-        rows[proof] = {"status": "local", "manifest": False, "local": b"pass\n"}
-        root, baseline, _r, _c = _v2_fixture(path, rows)
-        result = _run_baseline(root, baseline, "judge", _DEP_CITER, _DEP_HELPER, proof, "--verdict", "push")
-        assert result.returncode == 0, _out(result)
 
 
 _CLOSURE_B = ".claude/tools/dep_b.py"
@@ -5182,64 +6177,116 @@ def _held_proof_rows(proofs: dict[str, tuple[str, dict]], tools: dict[str, str])
 def test_a_local_proof_whose_subjects_all_ship_is_listed_until_a_verdict_settles_it() -> None:
     """A proof held local while its subjects ship surfaces in `triage` and `check --strict` as facts (the proof,
     its subjects and their status); a keep-local verdict on its current content, a local subject, or a proof
-    that ships settles it. The tool never decides ship or keep."""
+    that ships settles it. The tool never decides ship or keep, all from planted facts."""
+    engine = _load_engine()
     T, P = ".claude/tools/", ".claude/tests/"
     body = b"pass\n"
     held, kept, local_subject, mixed = (P + "test_alpha_held.py", P + "test_beta_kept.py",
                                         P + "test_gamma_local.py", P + "test_delta_mixed.py")
+    alpha, beta, gamma, delta, delta_mixed = (T + "alpha.py", T + "beta.py", T + "gamma.py",
+                                              T + "delta.py", T + "delta_mixed.py")
     judged = {"sha": _sha(body)}
-    with _fixture() as path:
-        rows = _held_proof_rows(
-            {held: (body, dict(judged)), kept: (body, {**judged, "verdict": "keep-local"}),
-             local_subject: (body, dict(judged)), mixed: (body, dict(judged))},
-            {T + "alpha.py": "tracked", T + "beta.py": "tracked", T + "gamma.py": "local",
-             T + "delta.py": "tracked", T + "delta_mixed.py": "local"})
-        rows[P + "test_alpha_shipped.py"] = {"status": "tracked", "local": body, "upstream": body}
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, rows)
-        triage = _run_baseline(root, baseline, "triage", "--batch", "50", "--json")
-        assert triage.returncode == 0, triage.stderr.decode(errors="replace")
-        listed = {row["relpath"]: row for row in _json_output(triage)}
-        assert set(listed) == {held}, set(listed)
-        assert listed[held]["subjects"] == [{"tool": T + "alpha.py", "status": "tracked"}], listed[held]
-        strict = _run_baseline(root, baseline, "check", "--strict")
-        assert strict.returncode == 1 and ("held-proof: " + held + " (subjects: " + T + "alpha.py tracked)") in strict.stdout.decode(), strict.stdout.decode()
-        for quiet in (kept, local_subject, mixed):
-            assert ("needs-judgment: " + quiet) not in strict.stdout.decode(), quiet
+    files = {alpha: b"x = 1\n", beta: b"x = 1\n", gamma: b"x = 1\n", delta: b"x = 1\n",
+             delta_mixed: b"x = 1\n", held: body, kept: body, local_subject: body, mixed: body,
+             P + "test_alpha_shipped.py": body}
+    lock_files = {
+        alpha: {"status": "tracked", "layer": "pure"},
+        beta: {"status": "tracked", "layer": "pure"},
+        gamma: {"status": "local", "layer": "pure", "judged": {"sha": _sha(b"x = 1\n")}},
+        delta: {"status": "tracked", "layer": "pure"},
+        delta_mixed: {"status": "local", "layer": "pure", "judged": {"sha": _sha(b"x = 1\n")}},
+        held: {"status": "local", "layer": "pure", "judged": dict(judged)},
+        kept: {"status": "local", "layer": "pure", "judged": {**judged, "verdict": "keep-local"}},
+        local_subject: {"status": "local", "layer": "pure", "judged": dict(judged)},
+        mixed: {"status": "local", "layer": "pure", "judged": dict(judged)},
+        P + "test_alpha_shipped.py": {"status": "tracked", "layer": "pure"},
+    }
+    pin = "a" * 40
+    manifest_paths = [alpha, beta, delta, P + "test_alpha_shipped.py"]
+    source_rows = {alpha: b"x = 1\n", beta: b"x = 1\n", delta: b"x = 1\n", P + "test_alpha_shipped.py": body}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _planted_root(Path(tmp), files=files, lock=_planted_lock(pin, lock_files))
+        source = _table_source(engine, pin, {
+            "rows": source_rows, "manifest": {path: {"layer": "pure"} for path in manifest_paths}})
+        lock = _read_table_lock(root)
+        with _planted_reads(engine, committed=files, source=source):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = engine.v2_triage(root, lock, source, 50, True, None)
+            assert code == 0, out.getvalue()
+            listed = {row["relpath"]: row for row in json.loads(out.getvalue())}
+            assert set(listed) == {held}, set(listed)
+            assert listed[held]["subjects"] == [{"tool": alpha, "status": "tracked"}], listed[held]
+            strict_out = io.StringIO()
+            with contextlib.redirect_stdout(strict_out):
+                strict = engine.v2_check(root, lock, source, False, ["pure", "coding", "godot"], strict=True)
+            text = strict_out.getvalue()
+            assert strict == 1 and ("held-proof: " + held + " (subjects: " + alpha + " tracked)") in text, text
+            for quiet in (kept, local_subject, mixed):
+                assert ("needs-judgment: " + quiet) not in text, quiet
 
 
 def test_judging_a_held_proof_keep_local_settles_it_and_shipping_it_removes_it() -> None:
-    """`ignore` prints the facts as the row lands local; `judge --verdict keep-local` records the decision the
-    row's status alone cannot say, so the row never lists again until its content moves; `classify --status
-    tracked` ships it instead."""
+    """`classify --status local` prints the facts as the row lands local; `judge --verdict keep-local` records
+    the decision the row's status alone cannot say, so the row never lists again until its content moves;
+    `classify --status tracked` ships it instead, all from planted facts."""
+    engine = _load_engine()
     T, P = ".claude/tools/", ".claude/tests/"
     body, edited = b"pass\n", b"pass  # edited\n"
+    alpha = T + "alpha.py"
     kept, shipped = P + "test_alpha_kept.py", P + "test_alpha_shipped.py"
-    with _fixture() as path:
-        rows = _held_proof_rows({}, {T + "alpha.py": "tracked"})
+    pin = "a" * 40
+    files = {alpha: b"x = 1\n", kept: body, shipped: body}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _planted_root(Path(tmp), files=files,
+                             lock=_planted_lock(pin, {alpha: {"status": "tracked", "layer": "pure"}}))
+        source = _table_source(engine, pin, {
+            "rows": {alpha: b"x = 1\n"}, "manifest": {alpha: {"layer": "pure"}}})
+
+        def call(fn, committed=None):
+            return _call_planted(engine, root, fn, case={},
+                                 committed=committed if committed is not None else files, source=source)
+
+        code, exc, out = call(lambda: engine.v2_classify(root, [kept, shipped], "local", None, None, False, None))
+        assert exc is None and code == 0, (type(exc).__name__, str(exc))
         for rel in (kept, shipped):
-            rows[rel] = {"status": "tracked", "row": False, "manifest": False, "local": body}
-        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, rows)
-        ignored = _run_baseline(root, baseline, "ignore", kept, shipped)
-        text = ignored.stdout.decode()
-        assert ignored.returncode == 0, ignored.stderr.decode(errors="replace")
-        for rel in (kept, shipped):
-            assert f"held-proof: {rel} (subjects: {T}alpha.py tracked)" in text, text
-        listed = {row["relpath"] for row in _json_output(_run_baseline(root, baseline, "triage", "--json"))}
-        assert listed == {kept, shipped}, listed
-        judged = _run_baseline(root, baseline, "judge", kept, "--verdict", "keep-local")
-        assert judged.returncode == 0 and "no change" not in judged.stdout.decode().lower(), judged.stdout.decode()
-        row = _load_lock(root)["files"][kept]
+            assert f"held-proof: {rel} (subjects: {alpha} tracked)" in out, out
+        lock = _read_table_lock(root)
+        out = io.StringIO()
+        with _planted_reads(engine, committed=files, source=source):
+            with contextlib.redirect_stdout(out):
+                code = engine.v2_triage(root, lock, source, 20, True, None)
+        listed = {row["relpath"] for row in json.loads(out.getvalue())}
+        assert code == 0 and listed == {kept, shipped}, listed
+
+        code, exc, out = call(lambda: engine.v2_judge(root, [kept], "keep-local", False, False, False))
+        assert exc is None and code == 0 and "no change" not in out.lower(), (type(exc).__name__, str(exc), out)
+        row = _read_table_lock(root)["files"][kept]
         assert row["status"] == "local" and row["judged"] == {"sha": _sha(body), "verdict": "keep-local"}, row
-        shipping = _run_baseline(root, baseline, "classify", shipped, "--status", "tracked", "--force")
-        assert shipping.returncode == 0, shipping.stderr.decode(errors="replace")
-        after = {row["relpath"]: row for row in _json_output(_run_baseline(root, baseline, "triage", "--json"))}
-        # The shipped proof is an ordinary unpublished tracked row now: its subjects are no longer a question.
-        assert set(after) == {shipped} and after[shipped]["status"] == "tracked" and after[shipped]["subjects"] == [], after
-        assert _run_baseline(root, baseline, "judge", kept, "--verdict", "keep-local").stdout.decode().lower().count("no change")
+
+        code, exc, out = call(lambda: engine.v2_classify(root, [shipped], "tracked", None, None, True, None))
+        assert exc is None and code == 0, (type(exc).__name__, str(exc))
+        lock = _read_table_lock(root)
+        out = io.StringIO()
+        with _planted_reads(engine, committed=files, source=source):
+            with contextlib.redirect_stdout(out):
+                code = engine.v2_triage(root, lock, source, 20, True, None)
+        after = {row["relpath"]: row for row in json.loads(out.getvalue())}
+        assert code == 0 and set(after) == {shipped} and after[shipped]["status"] == "tracked" \
+            and after[shipped]["subjects"] == [], after
+
+        code, exc, out = call(lambda: engine.v2_judge(root, [kept], "keep-local", False, False, False))
+        assert exc is None and code == 0 and out.lower().count("no change") == 1, out
+
         _write(root / kept, edited)
-        _commit(root, "edit the kept proof")
-        again = {row["relpath"]: row for row in _json_output(_run_baseline(root, baseline, "triage", "--json"))}
-        assert set(again) == {kept, shipped} and again[kept]["subjects"], again
+        edited_files = {**files, kept: edited}
+        lock = _read_table_lock(root)
+        out = io.StringIO()
+        with _planted_reads(engine, committed=edited_files, source=source):
+            with contextlib.redirect_stdout(out):
+                code = engine.v2_triage(root, lock, source, 20, True, None)
+        again = {row["relpath"]: row for row in json.loads(out.getvalue())}
+        assert code == 0 and set(again) == {kept, shipped} and again[kept]["subjects"], again
 
 
 def test_new_tool_with_a_row_less_proof_judged_push_in_this_call_publishes() -> None:
@@ -5248,14 +6295,15 @@ def test_new_tool_with_a_row_less_proof_judged_push_in_this_call_publishes() -> 
         _write(path / ".claude" / "tools" / "gamma.py", b"x = 1\n")
         _write(path / ".claude" / "tests" / "test_gamma.py", b"pass\n")
         proof = ".claude/tests/test_gamma.py"
-        engine._refuse_unproven_new_tool(path, {}, ".claude/tools/gamma.py", {proof: "sha"},
-                                         {proof: "push"}, None)
-        try:
-            engine._refuse_unproven_new_tool(path, {}, ".claude/tools/gamma.py", {proof: "sha"}, {}, None)
-        except engine.BaselineError:
-            pass
-        else:
-            raise AssertionError("an unjudged row-less proof must not prove a new tool")
+        with _planted_reads(engine, source=None):
+            engine._refuse_unproven_new_tool(path, {}, ".claude/tools/gamma.py", {proof: "sha"},
+                                             {proof: "push"}, None)
+            try:
+                engine._refuse_unproven_new_tool(path, {}, ".claude/tools/gamma.py", {proof: "sha"}, {}, None)
+            except engine.BaselineError:
+                pass
+            else:
+                raise AssertionError("an unjudged row-less proof must not prove a new tool")
 
 
 def _stub_runs(outcomes, batch_stdout=b"deadbeef commit\n"):
@@ -6127,41 +7175,43 @@ def main() -> int:
         test_unproven_tools_never_reads_a_frozen_fixture_copy_as_a_tool,
         test_unproven_tools_never_reads_a_deleted_tool_awaiting_its_delete_publish,
         test_new_tool_with_a_row_less_proof_judged_push_in_this_call_publishes,
-        test_candidates_lists_a_row_less_test_only_when_its_subject_ships,
-        test_candidates_lists_a_row_less_proof_named_for_a_behavior_when_it_reaches_a_shipped_tool,
         test_carry_refuses_a_new_tool_whose_proof_is_local,
         test_carry_refuses_a_citer_whose_named_dependency_is_not_carried,
         test_dependency_check_failure_refuses_the_push,
         test_pull_chmods_a_100755_entry_and_leaves_a_100644_entry,
         test_pull_keeps_the_posix_exec_bit_of_a_100755_entry,
         test_pull_prints_each_written_row_the_gitignore_matches,
-        test_j3_push_judge_refuses_an_identity_hit_and_accept_hit_allows_it,
-        test_push_judge_names_every_refused_row_and_hit_in_one_call,
-        test_triage_lists_every_identity_hit_the_push_scan_would_refuse,
         test_a_row_equal_to_upstream_is_in_sync_whatever_its_pin,
         test_paths_unshipped_lists_every_push_row_the_baseline_lacks_whenever_judged,
         test_paths_unshipped_lists_only_push_rows_and_refuses_another_verdict,
         test_paths_unshipped_names_a_push_row_edited_after_its_verdict,
-        test_push_refuses_a_literal_placeholder_a_pull_would_render,
-        test_j3_push_judge_refuses_an_unlayered_row_upstream_lacks,
-        test_j3_write_prints_the_layer_closure_it_adds,
         test_closure_delta_matches_the_full_scan_for_a_relayered_and_an_unshipped_row,
-        test_j3_keep_local_on_an_unshipped_tracked_row_sets_local,
         test_j3_relpath_with_control_or_edge_whitespace_refuses,
-        test_j3_layer_on_an_existing_row_needs_relayer,
-        test_j3_relayer_of_a_fork_keeps_its_base,
         test_bare_pull_with_a_dirty_diverged_row_writes_nothing,
         test_a_conflict_resolved_in_its_copy_lands_with_every_other_row_on_the_next_pull,
         test_a_resolved_copy_made_against_older_text_is_not_installed,
         test_a_never_ship_prefix_hides_an_upstream_offer_but_never_an_upstream_row_a_pull_delivers,
         test_candidates_lists_an_unjudged_path_and_skips_a_never_ship_path,
-        test_v2_classify_local_declines_a_pulled_path_once_its_file_is_gone,
         test_never_ship_command_sets_the_policy_and_drops_local_rows_under_it,
         test_migrate_lock_drops_local_rows_under_never_ship_on_load,
         test_bare_pull_merges_a_diverged_row_and_a_named_pull_still_refuses_it,
         test_bare_pull_with_a_conflict_writes_no_live_file_and_names_it,
         test_a_conflict_in_a_row_whose_base_lacks_the_file_resolves_through_the_next_pull,
         test_check_state_vocabulary_is_a_table,
+        test_classify_actions_are_a_table,
+        test_judge_actions_are_a_table,
+        test_judge_push_identity_hit_accepts_the_named_hit_and_names_every_refused_row,
+        test_judge_push_dependency_decisions_are_a_table,
+        test_judge_push_dependent_notes_are_a_table,
+        test_triage_decisions_are_a_table,
+        test_since_verdict_empty_and_no_current_are_planted,
+        test_forget_decisions_are_a_table,
+        test_candidate_paths_are_a_table,
+        test_candidates_command_prints_planted_candidates_and_profile_layers,
+        test_planted_reads_refuses_an_unplanted_ls_files_call,
+        test_author_start_decisions_are_planted,
+        test_classify_closure_delta_and_held_proof_output_are_planted,
+        test_judge_notes_error_and_ci_rule_are_planted,
         test_check_unproven_and_closure_findings_are_a_table,
         test_bare_pull_skips_unrowed_offer_and_counts_it,
         test_check_reports_offered_and_strict_passes,
@@ -6184,24 +7234,13 @@ def main() -> int:
         test_cli_root_is_never_a_stray_claude_directory_below_the_root,
         test_v2_classify_success_refusal_and_repeat,
         test_v2_classify_layer_sets_overrides_from_and_refuses_unknown,
-        test_v2_classify_tracked_refuses_planted_home_path,
-        test_v2_classify_tracked_refuses_planted_topology_token,
-        test_v2_classify_tracked_scans_the_reverse_substituted_text,
+        test_classify_cli_wires_layer_relayer_force_and_from_through_main,
         test_v2_judge_success_refusal_and_repeat,
         test_v2_judge_commit_reads_that_commit_not_the_shared_index,
         test_judge_push_records_a_committed_deletion_of_a_file_upstream_carries,
-        test_judge_push_names_the_shipped_rows_that_cite_a_name_the_push_removes,
-        test_judge_push_names_the_citers_of_a_function_whose_signature_changes,
-        test_judge_push_names_a_citer_only_the_baseline_holds,
-        test_judge_push_of_a_deletion_names_every_row_that_depends_on_the_file,
-        test_judge_push_that_only_adds_names_no_dependents,
         test_carry_names_the_shipped_rows_that_cite_a_name_the_range_removes,
         test_v2_triage_json_fields_and_truncation,
         test_v2_forget_success_refusal_and_repeat,
-        test_v2_forget_refuses_a_row_the_pinned_base_still_ships,
-        test_v2_forget_decides_from_the_head_the_next_pull_adopts,
-        test_v2_forget_refuses_only_a_row_the_next_pull_would_write_back,
-        test_v2_forget_fails_closed_when_the_pinned_base_cannot_be_read,
         test_v2_gc_success_refusal_and_repeat,
         test_v2_classify_local_declines_an_upstream_only_path,
         test_v2_fork_success_and_repeat,
@@ -6268,14 +7307,6 @@ def main() -> int:
         test_carry_names_a_broken_chain,
         test_carry_refuses_an_identity_hit_and_a_layerless_new_row,
         test_carry_usage_errors_exit_two_naming_the_flag,
-        test_judge_push_refuses_a_new_tool_whose_proof_is_local,
-        test_judge_push_allows_a_new_tool_with_a_shipped_proof,
-        test_judge_push_allows_a_new_tool_and_its_new_proof_in_one_range,
-        test_judge_push_counts_a_proof_judged_push_at_its_current_sha,
-        test_judge_push_refuses_a_citer_whose_dependency_does_not_ship,
-        test_judge_push_refuses_a_citer_whose_dependency_has_no_row,
-        test_judge_push_refuses_a_row_whose_upstream_copy_changed_since_its_base,
-        test_judge_push_allows_a_row_upstream_left_alone_since_its_base,
         test_judge_push_refuses_a_proof_that_is_red_in_the_shipped_set,
         test_judge_push_leaves_a_proof_row_to_the_publish_ci_when_the_baseline_has_one,
         test_the_shipped_set_run_takes_its_timeout_from_the_runners_rule,
@@ -6290,12 +7321,6 @@ def main() -> int:
         test_the_shipped_set_is_a_committed_checkout_like_a_consumers,
         test_the_shipped_set_is_built_outside_the_system_temp_folder,
         test_a_shipped_set_proof_that_outlives_its_timeout_ends_with_every_process_it_started,
-        test_judge_push_allows_a_citer_whose_dependency_ships_or_is_judged_push,
-        test_judge_push_allows_a_citer_and_its_local_dependency_in_one_call,
-        test_judge_push_passes_when_the_baseline_copy_already_cites_the_modified_dependency,
-        test_judge_push_refuses_a_citation_the_change_adds_to_a_modified_dependency,
-        test_judge_push_refuses_a_local_dependency_even_when_the_baseline_copy_cites_it,
-        test_judge_push_keeps_the_rule_for_a_citer_new_to_the_baseline,
         test_closure_names_the_whole_chain_the_backlog_and_a_peer_commit_in_one_report,
         test_closure_prints_a_project_layer_dependency_and_does_not_walk_it,
         test_closure_prints_no_dependency_or_peer_line_for_a_clean_row,
@@ -6316,12 +7341,6 @@ def main() -> int:
         test_relpaths_after_an_option_parse_on_every_python,
         test_carry_leaves_a_row_judged_keep_local_alone,
         test_carry_starts_from_a_pulled_row_whose_judged_sha_is_older,
-        test_triage_relists_a_local_row_edited_since_its_keep_local_verdict,
-        test_triage_relists_a_fork_edited_since_its_verdict,
-        test_triage_since_verdict_is_the_change_after_the_judged_content,
-        test_triage_since_verdict_covers_a_tracked_and_a_local_row,
-        test_triage_since_verdict_is_empty_when_the_content_is_the_judged_one,
-        test_triage_since_verdict_is_null_with_a_reason_when_it_cannot_be_read,
         test_historic_817_lock_reads_its_twelve_upstream_updated_rows,
         test_historic_240_lock_reads_its_stale_rows_in_sync,
         test_v2_state_old_and_new_agree_over_the_sampled_lock_versions,

@@ -153,6 +153,60 @@ class RecordTierProof(unittest.TestCase):
         self.assertEqual(profile_tier("scout", "validation"), "fanout")
 
 
+class ShapeMergeProof(unittest.TestCase):
+    """The shape merge decisions the launcher's `sc_settings_with_bench_guard` wrapper returns, in process:
+    no plugin switch for any shape, only the loss floor, no arm hook, and the compaction hook survives."""
+
+    PLUGIN_KEY = "semantic-search@dreb"
+
+    def test_shape_merge_decisions_in_process(self):
+        sys.path.insert(0, str(CLAUDE / "scripts/lib"))
+        import launch_settings
+        tmp = tempfile.mkdtemp(prefix="shape_merge_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+
+        def merged(shape, base=""):
+            text, _warnings = launch_settings.merge(base, CLAUDE, shape=shape, workdir=tmp)
+            return json.loads(text) if text else {}
+
+        def without_floor(d):
+            out = json.loads(json.dumps(d))
+            hooks = out.get("hooks") or {}
+            rows = [g for g in hooks.get("PreToolUse") or []
+                    if not any("hooks/pre_bash.py" in h.get("command", "") for h in g.get("hooks", []))]
+            if rows:
+                hooks["PreToolUse"] = rows
+            else:
+                hooks.pop("PreToolUse", None)
+            if hooks:
+                out["hooks"] = hooks
+            else:
+                out.pop("hooks", None)
+            return out
+
+        def plugin_key(d):
+            v = (d.get("enabledPlugins") or {}).get(self.PLUGIN_KEY, "absent")
+            return str(v).lower() if v != "absent" else "absent"
+
+        def session_hook(d):
+            m = next((h.get("matcher") for h in (d.get("hooks") or {}).get("SessionStart") or []), None)
+            return m or "absent"
+
+        def floor_count(d):
+            return sum(any("hooks/pre_bash.py" in h.get("command", "") for h in g.get("hooks", []))
+                       for g in (d.get("hooks") or {}).get("PreToolUse") or [])
+
+        for shape in ("survey", "review", "any", "author", ""):
+            self.assertEqual(plugin_key(merged(shape)), "absent", shape)
+        review = merged("review")
+        self.assertEqual(without_floor(review), {})
+        self.assertEqual(without_floor(merged("author")), {})
+        self.assertEqual(without_floor(merged("any")), {})
+        self.assertEqual(floor_count(review), 1)
+        base = {"hooks": {"SessionStart": [{"matcher": "compact", "hooks": [{"type": "command", "command": "x", "timeout": 15}]}]}}
+        self.assertEqual(session_hook(merged("review", json.dumps(base))), "compact")
+
+
 class AmendLineProof(unittest.TestCase):
     def test_author_prompt_carries_the_amendment_key_the_hook_parses(self):
         """hooks/amend_delivery.py delivers the file this line names; the line orders no poll."""

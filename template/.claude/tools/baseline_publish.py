@@ -1170,7 +1170,9 @@ def _publish(worktree: Path, journal: dict, journal_path: Path, root: Path,
     _git(worktree, ["fetch", "origin", "main"])
     current_main = _git_text(worktree, ["rev-parse", "origin/main"])
     if current_main != journal["baseline_sha_before"]:
-        raise PublishError("baseline moved")
+        raise PublishError(f"baseline moved: its main is {current_main[:12]}, this publication was rendered over "
+                           f"{journal['baseline_sha_before'][:12]}; publish the same rows again from their source, "
+                           f"which renders them over the new main and supersedes {journal['id']}")
 
     merged = _gh(worktree, ["pr", "merge", pr_url, "--merge", "--match-head-commit", head])
     if merged.returncode != 0:
@@ -1627,17 +1629,36 @@ def _release_worktree(root: Path, worktree: Path, branch: str | None) -> None:
             _git(cache, ["branch", "-D", branch], check=False)
 
 
-def abandon(root: Path, journal_id: str) -> None:
-    """End a publication that will not be resumed: record `abandoned_at` and release its worktree."""
+def abandon(root: Path, journal_id: str) -> str | None:
+    """End a publication that will not be resumed: record `abandoned_at`, close its PR while open (it would read as live
+    work to the next session) and release its worktree. Returns a line naming what happened to the PR, or None."""
     path = _journal_path(Path(root).resolve(), journal_id)
     journal = _load_journal_file(path)
     if journal is None:
         raise PublishError(f"unreadable publication journal {journal_id}")
     journal["abandoned_at"] = journal.get("abandoned_at") or _now()
     _write_json_atomic(path, journal)
+    note = _close_abandoned_pr(Path(root).resolve(), journal_id, journal.get("pr_url"))
     kept = journal.get("worktree") or {}
     _release_worktree(Path(root).resolve(), Path(kept.get("path") or _journal_dir(Path(root).resolve()) / (journal_id + "-worktree")),
                       kept.get("branch"))
+    return note
+
+
+def _close_abandoned_pr(root: Path, journal_id: str, pr_url: str | None) -> str | None:
+    """Close an abandoned publication's PR while it is open; a gh failure is reported, never raised, because the
+    abandon itself already stands."""
+    if not pr_url:
+        return None
+    state = _gh(root, ["pr", "view", pr_url, "--json", "state", "-q", ".state"])
+    current = state.stdout.decode("utf-8", errors="replace").strip() if state.returncode == 0 else ""
+    if current and current != "OPEN":
+        return f"PR {pr_url} left {current.lower()}"
+    closed = _gh(root, ["pr", "close", pr_url, "--comment", f"Publication {journal_id} was abandoned; it will not be resumed."])
+    if closed.returncode != 0:
+        detail = (closed.stderr or b"").decode("utf-8", errors="replace").strip().splitlines()
+        return f"PR {pr_url} not closed: {detail[-1] if detail else 'gh exit %d' % closed.returncode}"
+    return f"closed PR {pr_url}"
 
 
 def sweep_worktrees(root: Path) -> list[str]:
@@ -1787,7 +1808,9 @@ def run(root, source: dict | None, rows: list[str] | None, accept_hits: list[str
             )
         journal["supersedes"] = existing["id"]
         _write_json_atomic(journal_path, journal)
-        abandon(root, existing["id"])
+        note = abandon(root, existing["id"])
+        if note:
+            print(f"superseded {existing['id']}: {note}")
 
     _step(journal, journal_path, 1, lambda: _classify(source, lock))
 
@@ -1829,8 +1852,8 @@ def main(argv=None) -> int:
             parser.error("--sweep and --abandon take no source, rows or --resume, and not together")
         try:
             if args.abandon:
-                abandon(root, args.abandon)
-                print("abandoned " + args.abandon)
+                note = abandon(root, args.abandon)
+                print("abandoned " + args.abandon + (f"; {note}" if note else ""))
             else:
                 print("swept %d worktree(s)" % len(sweep_worktrees(root)))
         except PublishError as exc:
