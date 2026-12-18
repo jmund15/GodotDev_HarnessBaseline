@@ -469,7 +469,7 @@ def _queue_take(exclusive, count, folder, width, deadline, notice, split, note, 
         os.makedirs(queue, exist_ok=True)
         with _TICKET_LOCK:
             name = _ticket_name(queue, whole, key=spot.key if spot else None, wide=not whole and count > 1)
-            ticket = _file_lock.acquire(os.path.join(queue, name), 0)
+            ticket = _file_lock.acquire(os.path.join(queue, name), 0, _ticket_note())
         if spot:
             spot.key = int(name.split('-')[0])
         if ticket is None:
@@ -737,6 +737,44 @@ def _ticket_name(queue, exclusive, pid=None, key=None, wide=False):
             key = max(floors)
     kind = _EVERY_TICKET if exclusive == EVERY else _EXCLUSIVE if exclusive else _WIDE if wide else ''
     return '%020d-%d-%d-q%s.lock' % (key, pid, next(_TICKETS), kind)
+
+
+# A caller that wants to know whether a process under it waits in the queue names a tag in this variable; each
+# ticket made under it records the tag (`_ticket_note`), and `waiting_tags` reads the tags of the live tickets.
+WAIT_TAG_ENV = 'HARNESS_SLOT_WAIT_TAG'
+
+
+def _ticket_note():
+    """The text of this take's queue ticket: the caller's wait tag when it named one (`WAIT_TAG_ENV`), else None,
+    which leaves the lock file naming the pid."""
+    tag = os.environ.get(WAIT_TAG_ENV)
+    return json.dumps({'pid': os.getpid(), 'wait_tag': tag}) if tag else None
+
+
+def waiting_tags(folder=None):
+    """The wait tags (`WAIT_TAG_ENV`) of the live queue tickets in `folder` (default `slot_dir`): a take holds its
+    ticket from joining the queue until it is served or gives up, so a tag listed here is a process waiting for lanes
+    now. A ticket whose owner left is reclaimed by the probe and not listed. An unreadable queue lists none."""
+    queue = os.path.join(folder or slot_dir(), 'queue')
+    tags = set()
+    try:
+        names = _queued(queue)
+    except OSError:
+        return tags
+    for name in names:
+        path = os.path.join(queue, name)
+        probe = _file_lock.acquire(path, 0)
+        if probe:
+            _file_lock.release(probe)
+            continue
+        try:
+            with open(path, encoding='utf-8', errors='replace') as fh:
+                note = json.loads(fh.read())
+        except (OSError, ValueError):
+            continue
+        if isinstance(note, dict) and isinstance(note.get('wait_tag'), str):
+            tags.add(note['wait_tag'])
+    return tags
 
 
 def _live_ticket_before(queue, name):

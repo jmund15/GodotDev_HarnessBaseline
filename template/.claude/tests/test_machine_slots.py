@@ -327,6 +327,37 @@ class MachineSlots(unittest.TestCase):
         self.assertEqual(len(result['held']), 3)
         slots.release_all(result['held'])
 
+    def test_a_queued_take_lists_its_wait_tag_until_it_is_served_and_an_untagged_one_lists_none(self):
+        os.environ['HARNESS_MACHINE_SLOTS'] = '1'  # one lane holds no reserve, so this hold fills the pool
+        held = slots.take(True)
+        out = {}
+        worker = None
+
+        def queued():
+            out['held'] = slots.take(deadline=time.time() + 30)
+        try:
+            with patch.dict(os.environ, {slots.WAIT_TAG_ENV: 'tag-a'}):
+                worker = threading.Thread(target=queued)
+                worker.start()
+                self._wait_for_tickets(1)
+            self.assertEqual(slots.waiting_tags(), {'tag-a'})
+            slots.release_all(held)
+            worker.join(30)
+            self.assertIsNotNone(out.get('held'), 'the queued take was served')
+            self.assertEqual(slots.waiting_tags(), set(), 'a served take no longer waits')
+            slots.release_all(out['held'])
+            out.clear()
+            held = slots.take(True)
+            worker = threading.Thread(target=queued)
+            worker.start()
+            self._wait_for_tickets(1)
+            self.assertEqual(slots.waiting_tags(), set(), 'a ticket with no tag names nobody')
+        finally:
+            slots.release_all(held)
+            if worker:
+                worker.join(30)
+            slots.release_all(out.get('held') or [])
+
     def test_run_still_queues_a_proof_that_names_the_runner_as_an_argument(self):
         os.environ['HARNESS_MACHINE_SLOTS'] = '1'  # one lane holds no reserve, so this hold fills the pool
         held = slots.take(True)

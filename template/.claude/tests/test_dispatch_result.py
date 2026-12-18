@@ -429,6 +429,51 @@ time.sleep(5)
 case("a check whose grandchild outlives the deadline leaves no process that writes after it",
      lambda: _grand[0] == 1 and "TIMEOUT" in _grand[1] and not os.path.exists(GRAND_MARK))
 
+# The cap judges the check's own run: seconds it spends queued for a machine slot do not count, a hang after admission does.
+_TOOLS = os.path.join(HERE, "..", "tools")
+sys.path.insert(0, _TOOLS)
+import machine_slots  # noqa: E402
+POOL = os.path.join(TMP, "slot_pool")
+_pool_env = {"HARNESS_SLOT_DIR": POOL, "HARNESS_MACHINE_SLOTS": "1"}
+_slot_script = lambda name, after: script(name, "import sys\nsys.path.insert(0, %r)\nimport machine_slots as s\n"
+                                          "held = s.take()\n%s" % (_TOOLS, after))
+
+
+def _consume_while_pool_held(check, cap, hold_after_ticket):
+    """Consume `check` (a script path) with the planted pool held whole; the lanes are let go `hold_after_ticket` seconds
+    after the check's ticket enters the queue, so the check queues longer than its cap."""
+    import threading
+    saved = {k: os.environ.get(k) for k in (*_pool_env, "HARNESS_SLOT_BUDGET")}
+    os.environ.update(_pool_env)
+    os.environ.pop("HARNESS_SLOT_BUDGET", None)
+    lanes = machine_slots.take(exclusive=True)
+
+    def let_go():
+        queue = os.path.join(POOL, "queue")
+        until = time.monotonic() + 60
+        while time.monotonic() < until and not (os.path.isdir(queue) and machine_slots._queued(queue)):
+            time.sleep(.05)
+        time.sleep(hold_after_ticket)
+        machine_slots.release_all(lanes)
+    holder = threading.Thread(target=let_go)
+    holder.start()
+    try:
+        return consume(plant_consume("queued_%s" % os.path.basename(check), "done\n", {"check": ["python3 " + check]})[0],
+                       "w1", timeout=str(cap))
+    finally:
+        holder.join(70)
+        machine_slots.release_all(lanes)
+        for key, value in saved.items():
+            os.environ.pop(key, None) if value is None else os.environ.__setitem__(key, value)
+
+
+_queued_pass = _consume_while_pool_held(_slot_script("queued_short.py", "print('ran')\ns.release_all(held)\n"), 2, 4)
+case("a check that queues for a machine slot longer than the cap and then runs briefly passes",
+     lambda: _queued_pass[0] == 0 and "CHECK 1 PASS" in _queued_pass[1])
+_queued_hang = _consume_while_pool_held(_slot_script("queued_hang.py", "import time\ntime.sleep(60)\n"), 3, 1)
+case("a check that hangs after it is admitted is stopped at the cap",
+     lambda: _queued_hang[0] == 1 and "TIMEOUT" in _queued_hang[1])
+
 HELD_MARK = os.path.join(TMP, "held.marker")
 _held_mark = script("held_mark.py", "open(%r, 'w').write('x')\n" % HELD_MARK)
 _held = consume(plant_consume("held", "done\n", {"check": ["python3 " + _held_mark]}, brief_age=120)[0], "w1")

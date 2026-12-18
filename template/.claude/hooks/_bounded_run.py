@@ -7,8 +7,10 @@ so a launcher script whose probes start other programs overruns its timeout by a
 Here output goes to files, never pipes, and when the call returns (in time or not) every process
 the command started ends with it (a Windows Job Object with kill-on-close; a POSIX process group).
 
-  run_bounded(cmd, timeout, cwd=None, env=None)
-      -> SimpleNamespace(returncode, stdout, stderr); returncode None when the deadline passed.
+  run_bounded(cmd, timeout, cwd=None, env=None, waiting=None)
+      -> SimpleNamespace(returncode, stdout, stderr); returncode None when the deadline passed. `waiting`, a
+         callable, says whether the command is blocked on something outside it (a queue it joined); the seconds it
+         answers true for do not count toward `timeout`.
   ProcessTree(proc).end()   ends a Popen and every process it started, and returns only once each is gone: on
                             Windows a terminated process still holds its cwd and handles until its teardown
                             finishes, so a caller that removes the command's directory right after must wait for
@@ -22,6 +24,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -177,16 +180,40 @@ def _read(fh):
     return fh.read().decode("utf-8", "replace")
 
 
-def run_bounded(cmd, timeout, cwd=None, env=None):
-    """Run `cmd` for at most `timeout` seconds, plus a cleanup bounded by CLEANUP_SECONDS per step; its whole
-    process tree ends by then. Raises what Popen
+WAIT_POLL_SECONDS = 0.5
+
+
+def _wait_counting_runs(proc, timeout, waiting):
+    """`proc`'s return code, or None once it has run `timeout` seconds not counting those `waiting()` answered true for.
+    A `waiting` that raises answers false: an unreadable wait never stops the clock."""
+    spent, last = 0.0, time.monotonic()
+    while True:
+        try:
+            return proc.wait(timeout=WAIT_POLL_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+        now = time.monotonic()
+        try:
+            stopped = bool(waiting())
+        except Exception:
+            stopped = False
+        if not stopped:
+            spent += now - last
+        last = now
+        if spent >= timeout:
+            return None
+
+
+def run_bounded(cmd, timeout, cwd=None, env=None, waiting=None):
+    """Run `cmd` for at most `timeout` seconds (those `waiting` reports it blocked do not count), plus a cleanup
+    bounded by CLEANUP_SECONDS per step; its whole process tree ends by then. Raises what Popen
     raises when the command cannot start (FileNotFoundError, OSError)."""
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         proc = subprocess.Popen(cmd, stdout=out, stderr=err, stdin=subprocess.DEVNULL, cwd=cwd, env=env,
                                 start_new_session=(os.name != "nt"))
         tree = ProcessTree(proc)
         try:
-            returncode = proc.wait(timeout=timeout)
+            returncode = proc.wait(timeout=timeout) if waiting is None else _wait_counting_runs(proc, timeout, waiting)
         except subprocess.TimeoutExpired:
             returncode = None
         finally:
