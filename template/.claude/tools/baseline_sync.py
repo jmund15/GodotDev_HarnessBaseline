@@ -979,8 +979,7 @@ def check_adaptation_contract(root: Path, *, missing_ok: bool = False) -> None:
     for key, expected in adaptation._TYPES.items():
         if key not in raw:
             continue
-        value = raw[key]
-        if isinstance(value, bool) or not isinstance(value, expected):
+        if adaptation.wrong_type(raw[key], expected):
             raise BaselineError(
                 f"adaptation contract: {ADAPTATION_JSON_RELPATH} key '{key}' is wrong-typed "
                 f"(want {expected.__name__})"

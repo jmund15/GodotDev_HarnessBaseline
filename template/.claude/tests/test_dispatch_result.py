@@ -470,6 +470,12 @@ def _consume_while_pool_held(check, cap, hold_after_ticket):
 _queued_pass = _consume_while_pool_held(_slot_script("queued_short.py", "print('ran')\ns.release_all(held)\n"), 2, 4)
 case("a check that queues for a machine slot longer than the cap and then runs briefly passes",
      lambda: _queued_pass[0] == 0 and "CHECK 1 PASS" in _queued_pass[1])
+# The shape most checks take: the `run` command of machine_slots, a process between the check and the queue.
+_run_cli = script("queued_cli.py", "import subprocess, sys\nsys.exit(subprocess.run([sys.executable, %r, 'run', '--', sys.executable, '-c', \"print('ran')\"]).returncode)\n"
+                                       % os.path.join(_TOOLS, "machine_slots.py"))
+_queued_cli = _consume_while_pool_held(_run_cli, 2, 4)
+case("a check that queues through `machine_slots.py run` longer than the cap and then runs briefly passes",
+     lambda: _queued_cli[0] == 0 and "CHECK 1 PASS" in _queued_cli[1])
 _queued_hang = _consume_while_pool_held(_slot_script("queued_hang.py", "import time\ntime.sleep(60)\n"), 3, 1)
 case("a check that hangs after it is admitted is stopped at the cap",
      lambda: _queued_hang[0] == 1 and "TIMEOUT" in _queued_hang[1])
