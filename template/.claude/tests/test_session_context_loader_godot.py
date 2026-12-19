@@ -76,10 +76,53 @@ def main():
     def hung(*_args, **_kwargs):
         raise subprocess.TimeoutExpired("step", scg.STEP_TIMEOUT_S)
 
+    pool_dir = tempfile.mkdtemp(prefix="scg_pool_")
+    pool_env = {"HARNESS_SLOT_DIR": pool_dir, "HARNESS_MACHINE_SLOTS": "2"}
+
+    def planted_pool():
+        """A two-lane pool under the case's own temp root, with no inherited lane."""
+        env = patch.dict(os.environ, pool_env)
+        env.start()
+        os.environ.pop("HARNESS_SLOT_BUDGET", None)
+        return env
+
+    pool = planted_pool()
     with patch.object(scg.subprocess, "run", hung):
         out = scg.verify_build(root)
+    pool.stop()
     check("build timeout reads UNKNOWN and names the next step",
           out.startswith("UNKNOWN: build did not finish in %d s" % scg.STEP_TIMEOUT_S) and "background" in out, out)
+    # The build holds one machine lane while dotnet runs and frees it after; a pool held whole by another run
+    # (every lane, the reserve included) is not waited for: the build is skipped, says why, and is not stored.
+    seen = []
+
+    def lanes_while_building(*_args, **_kwargs):
+        seen.append(len(scg.machine_slots.lane_holders()))
+
+        class Built:
+            returncode, stdout, stderr = 0, "0 Warning(s)\n0 Error(s)\n", ""
+        return Built()
+
+    pool = planted_pool()
+    with patch.object(scg.subprocess, "run", lanes_while_building):
+        out = scg.verify_build(root)
+    after = len(scg.machine_slots.lane_holders())
+    check("build takes one machine lane while dotnet runs and frees it", seen == [1] and after == 0 and out == "OK",
+          "%s %s %s" % (seen, after, out))
+    whole = scg.machine_slots.take(count=scg.machine_slots.EVERY, deadline=time.time() + 5)
+    spawned = []
+    try:
+        with patch.object(scg.subprocess, "run", lambda *a, **k: spawned.append(1)):
+            out = scg.verify_build(root)
+            cache_path.unlink(missing_ok=True)
+            status = scg.build_status(root, "startup", True)
+    finally:
+        scg.machine_slots.release_all(whole)
+    check("pool held whole: no dotnet spawn, SKIPPED names the slots", not spawned
+          and out.startswith("SKIPPED") and "machine slot" in out, "%s %s" % (spawned, out))
+    check("a skipped build is not stored as the last verify", status.startswith("SKIPPED")
+          and not cache_path.exists(), status)
+    pool.stop()
     empty_root = Path(tempfile.mkdtemp(prefix="scg_import_"))
     with patch.object(scg.subprocess, "run", hung), patch.object(scg, "get_godot_bin", lambda: "godot"), \
             patch("runpy.run_path", lambda *_a, **_k: {"isolation": lambda _r: {"USERDIR": "x"}}):
