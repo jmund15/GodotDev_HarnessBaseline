@@ -3541,6 +3541,27 @@ def test_v2_classify_refuses_malformed_adaptation_contract() -> None:
             assert (root / ".claude" / "baseline.lock.json").read_bytes() == before_lock, label
 
 
+def test_adaptation_contract_admits_a_bool_key_holding_a_bool() -> None:
+    """A key the adaptation table types bool passes the contract holding true or false; the same key
+    holding a string, or a str key holding a bool, is refused naming the key."""
+    engine = _load_engine()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _planted_root(Path(tmp), lock=_planted_lock("a" * 40, {}))
+        path = root / ".claude" / "skills" / "project_subsystems" / "adaptation.json"
+        for value in (True, False):
+            _write_json(path, {"proof_skip_base_copies": value})
+            engine.check_adaptation_contract(root)
+        for data, key in (({"proof_skip_base_copies": "yes"}, "proof_skip_base_copies"),
+                          ({"tests_root": True}, "tests_root")):
+            _write_json(path, data)
+            try:
+                engine.check_adaptation_contract(root)
+            except engine.BaselineError as exc:
+                assert key in str(exc), str(exc)
+            else:
+                raise AssertionError(f"{data} passed the contract")
+
+
 def test_v2_compose_refuses_malformed_adaptation_contract() -> None:
     """Design §8: `compose` exits 1 the same way, before writing any composed output --
     `.claude/settings.json` stays at its pre-run (uncomposed) bytes for every scenario."""
@@ -7269,6 +7290,7 @@ def main() -> int:
         test_v2_migrate_layer_for_rows_absent_from_manifest,
         test_v2_concurrent_classify_keeps_both_rows,
         test_v2_classify_refuses_malformed_adaptation_contract,
+        test_adaptation_contract_admits_a_bool_key_holding_a_bool,
         test_v2_compose_refuses_malformed_adaptation_contract,
         test_v2_compose_names_a_retired_adaptation_key_and_check_fails_on_it,
         test_v2_many_concurrent_classifies_lose_no_row,

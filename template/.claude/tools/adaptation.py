@@ -411,6 +411,11 @@ def _note(line, problems):
         problems.append(line)
 
 
+def wrong_type(value, expected) -> bool:
+    """True when `value` does not hold the type `_TYPES` names; a bool holds only `bool`, never `int`."""
+    return isinstance(value, bool) != (expected is bool) or not isinstance(value, expected)
+
+
 def parse_values(label, text, problems=None) -> dict:
     """The known keys of one adaptation file's `text` that have the right type; a wrong-typed key and an
     unparseable or non-object file are reported on stderr by `label` (None `text`: the file could not be read),
@@ -430,7 +435,7 @@ def parse_values(label, text, problems=None) -> dict:
         if key not in raw:
             continue
         value = raw[key]
-        if (isinstance(value, bool) != (expected is bool)) or not isinstance(value, expected):
+        if wrong_type(value, expected):
             _note(
                 f"adaptation: {label} key '{key}' is wrong-typed (want {expected.__name__}) "
                 "-- using default",
