@@ -24,11 +24,15 @@ import os
 import platform
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import _file_lock
 from _git_run import run as git_run
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import machine_slots  # noqa: E402
 
 
 def godot_project(root: Path) -> bool:
@@ -320,7 +324,8 @@ def stored_build_result(root: Path, source: str) -> str:
 def build_status(root: Path, source: str, submodule_ready: bool, verify=None) -> str:
     """Build verdict for this SessionStart: no build when the submodule is not ready or the
     source is a re-entry; a fresh same-HEAD OK verify is served from cache
-    (BUILD_VERIFY_TTL_SECONDS); otherwise dotnet runs and the result is stored."""
+    (BUILD_VERIFY_TTL_SECONDS); otherwise dotnet runs and the result is stored. A build skipped for want of
+    a machine lane is reported and not stored, so it never replaces the last verify."""
     if not submodule_ready:
         return "SKIPPED (submodule not ready)"
     if source in NO_BUILD_SOURCES:
@@ -329,12 +334,30 @@ def build_status(root: Path, source: str, submodule_ready: bool, verify=None) ->
     if cached:
         return f"PREVIOUS: {cached} [cached <{BUILD_VERIFY_TTL_SECONDS // 60}m; not a current build]"
     result = (verify or verify_build)(root)
-    store_build_result(root, result)
+    if not result.startswith("SKIPPED"):
+        store_build_result(root, result)
     return result
 
 
 def verify_build(root: Path) -> str:
-    """Run dotnet build and report success/failure."""
+    """Run dotnet build under one machine lane and report success/failure. The build never waits for a lane:
+    a session start queued behind a held pool would stall for as long as the hold, and a build run beside a
+    whole-machine hold loads the run that hold protects, so a pool with no free lane skips the build."""
+    try:
+        held = machine_slots.take(deadline=time.time())
+    except machine_slots.SlotStoreError as e:
+        return f"SKIPPED (machine slots unavailable: {e})"
+    if held is None:
+        holders = "; ".join(dict.fromkeys(f"pid {h['pid']} {h['label'] or h['command']}".rstrip()
+                                          for h in machine_slots.lane_holders()))
+        return "SKIPPED (no machine slot free" + (f", held by {holders}" if holders else "") + "; the build did not wait)"
+    try:
+        return _dotnet_build(root)
+    finally:
+        machine_slots.release_all(held)
+
+
+def _dotnet_build(root: Path) -> str:
     try:
         result = subprocess.run(
             ["dotnet", "build", "--nologo", "-v", "q"],
