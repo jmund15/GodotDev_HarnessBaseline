@@ -346,27 +346,34 @@ def starvation(path):
     return {"stalls": len(held), "seconds": round(sum(held), 2), "longest": max(held, default=0.0)}
 
 
-def load_summary(wall_s, before, after, pass_cpu_s, cores):
+def load_summary(wall_s, before, after, pass_cpu_s, cores, alive=None):
     """What the machine was doing around one pass, from the machine's cumulative `(busy, total)` CPU time before
     and after it (`machine_slots.cpu_read`) and the CPU the pass's own tree used: the machine's busy share, the
-    pass's cores, and the cores that ran outside it (Defender, an indexer, a peer's work). A reading the platform
-    does not give is None, never zero, so a slow close that could not be read says so."""
+    pass's cores, the cores that ran outside it (Defender, an indexer, a peer's work, a leftover process), and
+    `alive`, `machine_slots.running_across`'s images for that outside load, so a crowded pass names what crowded
+    it. A reading the platform does not give is None, never zero, so a slow close that could not be read says so."""
     busy = None
     if before and after and after[1] > before[1]:
         busy = (after[0] - before[0]) / (after[1] - before[1])
     pass_cores = None if pass_cpu_s is None or wall_s <= 0 else pass_cpu_s / wall_s
     outside = None if busy is None or pass_cores is None else max(0.0, busy * cores - pass_cores)
     rounded = lambda value, places: None if value is None else round(value, places)  # noqa: E731
-    return {"cores": cores, "wall_s": round(wall_s, 1), "machine_busy": rounded(busy, 3),
-            "pass_cores": rounded(pass_cores, 2), "outside_cores": rounded(outside, 2)}
+    summary = {"cores": cores, "wall_s": round(wall_s, 1), "machine_busy": rounded(busy, 3),
+               "pass_cores": rounded(pass_cores, 2), "outside_cores": rounded(outside, 2)}
+    if alive:
+        summary["outside_alive"] = alive
+    return summary
 
 
 def load_line(load):
     """`load_summary` as the pass's exit-line suffix."""
     if not load or load.get("machine_busy") is None or load.get("pass_cores") is None:
         return "load: unreadable"
-    return "load: machine %d%% busy, the pass %.1f cores, outside it %.1f of %d cores" % (
+    line = "load: machine %d%% busy, the pass %.1f cores, outside it %.1f of %d cores" % (
         round(load["machine_busy"] * 100), load["pass_cores"], load["outside_cores"], load["cores"])
+    if load.get("outside_alive"):
+        line += " (running across the pass: %s)" % machine_slots.running_text(load["outside_alive"])
+    return line
 
 
 def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds, load=None):
@@ -387,6 +394,7 @@ def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds, load=None):
         shown += end
 
     with open(log_path, "wb") as sink:
+        processes = machine_slots.process_cpu() if load is not None else None
         proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=sink, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                 start_new_session=(os.name != "nt"))
         tree = ProcessTree(proc)
@@ -403,8 +411,10 @@ def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds, load=None):
                         code = None
                         break
             if load is not None:
-                load.update(load_summary(time.monotonic() - began, machine, machine_slots.cpu_read(),
-                                         tree.cpu_seconds(), os.cpu_count() or 1))
+                wall = time.monotonic() - began
+                load.update(load_summary(wall, machine, machine_slots.cpu_read(), tree.cpu_seconds(),
+                                         os.cpu_count() or 1,
+                                         machine_slots.running_across(processes, machine_slots.process_cpu(), wall)))
         finally:
             tree.end()
     stream(final=True)

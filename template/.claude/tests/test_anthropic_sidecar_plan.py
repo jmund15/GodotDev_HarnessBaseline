@@ -3,10 +3,9 @@ caller's CLAUDE_CONFIG_DIR or SC_PLAN say, and `sc_gate_band` reads the calling 
 
 The plan placement is `model_registry.plan_for_launcher`'s table and the client window is
 `model_registry.anthropic_window`'s, both driven in process here. The live cases spawn the launcher
-with the registry, both login dirs, the capacity cache and the claude CLI planted: one per real
-boundary, the plan a launcher path selects, the band a seat reads, the child a plan's launch runs
-(and its disclosure/settings/ledger), the detach snapshot and a Console plan's key. No model turn runs
-and no plan is charged.
+with the registry, both login dirs, the capacity cache and the claude CLI planted: one launch per plan
+(the base login, the secondary login detached, a Console key), each under a hostile caller environment,
+and one `--check` per Console credential outcome. No model turn runs and no plan is charged.
 """
 import contextlib
 import io
@@ -143,17 +142,12 @@ class PlanFixture(unittest.TestCase):
         return self.run_launcher(launcher, ["-m", self.model, "-e", "medium", "-G", kind, "-t", READ_ONLY, *extra,
                                             "-f", str(self.prompt), "-R", str(record), "-d", str(ROOT)], env=env)
 
-    def credential_dir(self, out):
-        """The directory of the `cred=` path a `--check` line prints."""
-        for token in out.split():
-            if token.startswith("cred=") and token.endswith(".credentials.json"):
-                return Path(token[len("cred="):-len("/.credentials.json")].replace("\\", "/"))
-        return None
 
 
 class PlanPlacement(PlanFixture):
     def test_each_launcher_path_names_its_plan(self):
-        """The registry's table: a launcher path -> plan, config dir, default-login flag, key source."""
+        """The registry's table: a launcher path -> plan, config dir, default-login flag, key source, whatever
+        CLAUDE_CONFIG_DIR, SC_PLAN and SC_INVOKED_LAUNCHER the caller carries."""
         expected = {
             BASE: ("anthropic", "~/.claude", "", ""),
             WRAP: ("anthropic-secondary", str(self.work / "secondary"), "", ""),
@@ -162,26 +156,17 @@ class PlanPlacement(PlanFixture):
             CONSOLE_SECOND: ("anthropic-console-secondary", str(self.work / "anthropic-console-secondary"),
                              "ANTHROPIC_CONSOLE_KEY_SECONDARY", str(self.work / "env.ai-worker.cmd")),
         }
+        hostile = dict(self.env, CLAUDE_CONFIG_DIR=str(self.work / "secondary"), SC_PLAN="anthropic-secondary",
+                       SC_INVOKED_LAUNCHER=str(ROOT / WRAP))
         for launcher, (plan, config_dir, cred_var, cred_file) in expected.items():
-            with self.subTest(launcher=launcher):
-                rc, got = plan_for_launcher(self.env, launcher)
-                self.assertEqual(rc, 0, (launcher, got))
-                self.assertEqual((got[0], got[3], got[4], got[2]),
-                                 (plan, cred_var, cred_file, "1" if plan == "anthropic" else "0"), got)
+            for name, env in (("plain", self.env), ("hostile", hostile)):
+                with self.subTest(launcher=launcher, env=name):
+                    rc, got = plan_for_launcher(env, launcher)
+                    self.assertEqual(rc, 0, (launcher, got))
+                    self.assertEqual((got[0], got[3], got[4], got[2]),
+                                     (plan, cred_var, cred_file, "1" if plan == "anthropic" else "0"), got)
         rc, got = plan_for_launcher(self.env, ".claude/scripts/no_such_sidecar.sh")
         self.assertEqual((rc, got), (1, []), "no single plan owns a path outside the table")
-
-    def test_a_hostile_environment_cannot_move_the_plan(self):
-        """CLAUDE_CONFIG_DIR, SC_PLAN and SC_INVOKED_LAUNCHER are inputs a launcher ignores: its own path pays."""
-        hostile = dict(self.env, CLAUDE_CONFIG_DIR=str(self.work / "secondary"),
-                       SC_PLAN="anthropic-secondary", SC_INVOKED_LAUNCHER=str(ROOT / WRAP))
-        base = self.run_launcher(BASE, ["--check"], env=hostile)
-        self.assertEqual(base.returncode, 0, base.stdout + base.stderr)
-        self.assertEqual(Path(os.path.normcase(self.credential_dir(base.stdout))),
-                         Path(os.path.normcase(str(self.work / "home" / ".claude"))))
-        wrap = self.run_launcher(WRAP, ["--check"], env=dict(hostile, SC_PLAN="anthropic"))
-        self.assertEqual(wrap.returncode, 0, wrap.stdout + wrap.stderr)
-        self.assertEqual(self.credential_dir(wrap.stdout), self.work / "secondary")
 
     def test_the_band_table(self):
         """`provider_capacity.host_band_fields`: the band and floor comparison `sc_gate_band` reduces."""
@@ -247,6 +232,11 @@ class PlanWindow(PlanFixture):
         try:
             capped = model_registry.anthropic_window(rows["claude-window-test"])
             self.assertEqual((capped["autoCompactWindow"], capped["contextWindow"]), (150000, 150000))
+            # With no CLAUDE_CONFIG_DIR the login is the home's default one, which a base launch runs on.
+            with mock.patch.dict(os.environ, {"HOME": str(self.work / "home"), "USERPROFILE": str(self.work / "home")}):
+                os.environ.pop("CLAUDE_CONFIG_DIR", None)
+                default_login = model_registry.anthropic_window(rows["claude-window-test"])
+            self.assertEqual((default_login["autoCompactWindow"], default_login["contextWindow"]), (150000, 150000))
             override = model_registry.anthropic_window(rows["claude-window-test"], compact_override=967000)
             self.assertEqual((override["autoCompactWindow"], override["contextWindow"]), (1000000, 1000000),
                              "the override's window is the compact point plus the reserve")
@@ -259,32 +249,36 @@ class PlanWindow(PlanFixture):
 
 
 class PlanLaunch(PlanFixture):
-    def test_a_wrapper_launch_runs_its_child_on_the_secondary_login(self):
-        """One wrapper launch: the child's login and plan, the record and ledger row, the config sync, the
-        MCP servers resolved from the default login, and `-K`'s compact override reaching the child's env and
-        the record."""
-        (self.work / "home" / ".claude.json").write_text(
-            '{"mcpServers": {"planted-srv": {"command": "planted"}}}', encoding="utf-8")
-        (self.work / "home" / ".claude" / "ai_worker_model_guide.md").parent.mkdir(parents=True, exist_ok=True)
-        (self.work / "home" / ".claude" / "ai_worker_model_guide.md").write_text("planted primary instructions\n",
-                                                                                encoding="utf-8")
-        child_env = self.work / "child.env"
-        stub = write_stub(self.work / "bin" / "claude",
-                          'echo "CFG=${CLAUDE_CONFIG_DIR:-<unset>}" > "$STUB_ENV_OUT"\n'
-                          'echo "TR=${CLAUDE_CODE_TRANSPORT:-}" >> "$STUB_ENV_OUT"\n'
-                          'echo "AUTO=${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-<unset>}" >> "$STUB_ENV_OUT"\n'
-                          'echo "MCP=$*" >> "$STUB_ENV_OUT"\n'
-                          'cat >/dev/null\n'
+    def plant_child(self, prefix, model=None):
+        """The planted claude CLI: `prefix` shell, then one stream-json success line served by `model`."""
+        return write_stub(self.work / "bin" / "claude", prefix + 'cat >/dev/null\n'
                           'echo \'{"type":"result","subtype":"success","is_error":false,"result":"OK",'
                           '"session_id":"stub-sid","usage":{"input_tokens":1,"output_tokens":1},'
-                          '"modelUsage":{"__MODEL__":{"inputTokens":1,"outputTokens":1}}}\'\n')
-        text = stub.read_text(encoding="utf-8").replace("__MODEL__", self.model)
-        stub.write_text(text, encoding="utf-8", newline="\n")
+                          '"modelUsage":{"%s":{"inputTokens":1,"outputTokens":1}}}\'\n' % (model or self.model))
+
+    def test_a_detached_wrapper_launch_runs_its_child_on_the_secondary_login(self):
+        """One detached wrapper launch under a hostile caller environment (the base plan's login, SC_PLAN and
+        SC_INVOKED_LAUNCHER naming the base launcher): the child's login and plan through the snapshot, the
+        record and ledger row, the config sync, the MCP servers resolved from the default login, `-K`'s compact
+        override reaching the child's env and the record, and the turn-1 disclosure naming that window."""
+        (self.work / "home" / ".claude.json").write_text(
+            '{"mcpServers": {"planted-srv": {"command": "planted"}}}', encoding="utf-8")
+        child_env = self.work / "child.env"
+        self.plant_child('echo "CFG=${CLAUDE_CONFIG_DIR:-<unset>}" > "$STUB_ENV_OUT"\n'
+                         'echo "TR=${CLAUDE_CODE_TRANSPORT:-}" >> "$STUB_ENV_OUT"\n'
+                         'echo "AUTO=${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-<unset>}" >> "$STUB_ENV_OUT"\n'
+                         'echo "MCP=$*" >> "$STUB_ENV_OUT"\n')
         record = self.work / "secondary.record.json"
         ledger = self.work / "ledger.jsonl"
-        env = dict(self.env, STUB_ENV_OUT=str(child_env), SIDECAR_LEDGER_PATH=str(ledger))
-        result = self.launch(WRAP, record, env=env, extra=("-t", READ_ONLY + ",+mcp:planted-srv", "-K", "967000"))
+        env = dict(self.env, STUB_ENV_OUT=str(child_env), SIDECAR_LEDGER_PATH=str(ledger),
+                   CLAUDE_CONFIG_DIR=str(self.work / "home" / ".claude"), SC_PLAN="anthropic",
+                   SC_INVOKED_LAUNCHER=str(ROOT / BASE))
+        result = self.launch(WRAP, record, env=env, extra=("-t", READ_ONLY + ",+mcp:planted-srv", "-K", "967000", "-X"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        exit_file = Path(str(record) + ".exit")
+        code = read_published(exit_file, time.monotonic() + 120)
+        self.assertIsNotNone(code, "the detached launcher never published %s" % exit_file.name)
+        self.assertEqual(code, "0")
         child = child_env.read_text(encoding="utf-8")
         cfg = next(line[len("CFG="):] for line in child.splitlines() if line.startswith("CFG="))
         self.assertEqual(os.path.normcase(cfg), os.path.normcase(str(self.work / "secondary")))
@@ -293,61 +287,21 @@ class PlanLaunch(PlanFixture):
         self.assertIn("planted-srv", child, "the child gets the default login's MCP server")
         row = json.loads(record.read_text(encoding="utf-8"))
         self.assertEqual(row["transport"], "anthropic-secondary")
-        self.assertEqual((row["contextWindow"], row["contextOverride"]), (1000000, 1000000),
+        self.assertEqual((row["contextWindow"], row["contextOverride"], row["contextWindowSource"]),
+                         (1000000, 1000000, "anthropic-auto-compact"),
                          "the override's window is the compact point plus the reserve")
         rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
         self.assertEqual(rows[-1]["transport"], "anthropic-secondary")
         self.assertEqual((self.work / "secondary" / "ai_worker_model_guide.md").read_text(encoding="utf-8").strip(),
                          "planted primary instructions", "a wrapper launch syncs the secondary login's config first")
+        self.assertRegex(Path(str(record) + ".err").read_text(encoding="utf-8"),
+                         r"turn-1 context \d+ tokens \(\d+% of 1000000\)")
 
-    def test_a_base_launch_runs_with_no_config_dir_and_writes_its_window(self):
-        """A base launch: CLAUDE_CONFIG_DIR unset, TR=anthropic, and the client window the child gets on the
-        argv/env and the record stamps, with the caller's settings hooks preserved."""
-        child_env = self.work / "base.env"
-        stub = write_stub(self.work / "bin" / "claude",
-                          'python3 - "$@" <<PY\n'
-                          'import json, os, sys\n'
-                          'json.dump({"argv": sys.argv[1:], "cfg": os.getenv("CLAUDE_CONFIG_DIR", "<unset>"),'
-                          ' "tr": os.getenv("CLAUDE_CODE_TRANSPORT", ""),'
-                          ' "auto": os.getenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW"),'
-                          ' "max": os.getenv("CLAUDE_CODE_MAX_CONTEXT_TOKENS"),'
-                          ' "ttl": os.getenv("CLAUDE_CODE_PROMPT_CACHE_TTL")}, open(os.environ["STUB_ENV_OUT"], "w"))\n'
-                          'PY\n'
-                          'cat >/dev/null\n'
-                          'echo \'{"type":"result","subtype":"success","is_error":false,"result":"OK",'
-                          '"session_id":"stub-sid","usage":{"input_tokens":1,"output_tokens":1},'
-                          '"modelUsage":{"__MODEL__":{"inputTokens":1,"outputTokens":1}}}\'\n')
-        stub.write_text(stub.read_text(encoding="utf-8").replace("__MODEL__", self.model), encoding="utf-8",
-                        newline="\n")
-        (self.work / "home" / ".claude").mkdir(parents=True, exist_ok=True)
-        (self.work / "home" / ".claude" / "settings.json").write_text('{"autoCompactWindow":150000}', encoding="utf-8")
-        settings = '{"env":{"KEEP":"yes"},"hooks":{"SessionStart":[{"matcher":"startup","hooks":[{"type":"command",' \
-                   '"command":"keep-existing","timeout":5}]}]}}'
-        record = self.work / "base.record.json"
-        env = dict(self.env, STUB_ENV_OUT=str(child_env), SC_SETTINGS_JSON=settings, SIDECAR_FULL_WINDOW="1")
-        result = self.launch(BASE, record, env=env)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        child = json.loads(child_env.read_text(encoding="utf-8"))
-        self.assertEqual((child["cfg"], child["tr"]), ("<unset>", "anthropic"))
-        self.assertEqual((child["auto"], child["max"]), ("150000", None))
-        self.assertEqual(child["ttl"], "5m")
-        argv = child["argv"]
-        self.assertEqual(argv[argv.index("--model") + 1], self.model)
-        merged = json.loads(argv[argv.index("--settings") + 1])
-        self.assertEqual(merged["env"]["KEEP"], "yes")
-        self.assertTrue(any(h["matcher"] == "startup" for h in merged["hooks"]["SessionStart"]))
-        self.assertTrue(any("sidecar_recompact_reprompt.py" in h["hooks"][0]["command"]
-                            for h in merged["hooks"].get("PreCompact", [])))
-        row = json.loads(record.read_text(encoding="utf-8"))
-        self.assertEqual(row["contextWindow"], 150000)
-        self.assertEqual(row["compactionRail"], 4)
-        self.assertEqual(row["contextWindowSource"], "anthropic-auto-compact")
-        self.assertNotIn("contextOverride", row, "a default launch records no override")
-        self.assertRegex(result.stderr, r"turn-1 context \d+ tokens \(\d+% of 150000\)")
-
-    def test_a_launch_with_an_unknown_window_says_so(self):
-        """A row whose window the client cannot be told records no window, source unknown, and the launch's
-        turn-1 disclosure names the window as unknown instead of a share of it."""
+    def test_a_base_launch_runs_with_no_config_dir_and_an_unknown_window_says_so(self):
+        """A base launch under a hostile caller environment (the secondary login, SC_PLAN and SC_INVOKED_LAUNCHER
+        naming the wrapper): CLAUDE_CONFIG_DIR unset in the child, TR=anthropic, the model and merged settings
+        on the argv with the caller's hooks preserved. A row whose window the client cannot be told records no
+        window, source unknown, and the turn-1 disclosure names the window as unknown."""
         data = model_registry.load(self.registry)
         base = next(r for r in data["models"] if r["id"] == self.model)
         unknown = "claude-uncertain-test"
@@ -355,36 +309,38 @@ class PlanLaunch(PlanFixture):
                                    order=max(r["order"] for r in data["models"]) + 1,
                                    limits={"contextTokens": 500000}, longContextTier=None))
         Path(self.registry).write_text(json.dumps(data), encoding="utf-8")
-        write_stub(self.work / "bin" / "claude",
-                   'cat >/dev/null\n'
-                   'echo \'{"type":"result","subtype":"success","is_error":false,"result":"OK",'
-                   '"session_id":"stub-sid","usage":{"input_tokens":1,"output_tokens":1},'
-                   '"modelUsage":{"%s":{"inputTokens":1,"outputTokens":1}}}\'\n' % unknown)
-        record = self.work / "unknown.record.json"
+        child_env = self.work / "base.env"
+        self.plant_child('python3 - "$@" <<PY\n'
+                         'import json, os, sys\n'
+                         'json.dump({"argv": sys.argv[1:], "cfg": os.getenv("CLAUDE_CONFIG_DIR", "<unset>"),'
+                         ' "tr": os.getenv("CLAUDE_CODE_TRANSPORT", ""),'
+                         ' "ttl": os.getenv("CLAUDE_CODE_PROMPT_CACHE_TTL")}, open(os.environ["STUB_ENV_OUT"], "w"))\n'
+                         'PY\n', model=unknown)
+        settings = '{"env":{"KEEP":"yes"},"hooks":{"SessionStart":[{"matcher":"startup","hooks":[{"type":"command",' \
+                   '"command":"keep-existing","timeout":5}]}]}}'
+        record = self.work / "base.record.json"
+        env = dict(self.env, STUB_ENV_OUT=str(child_env), SC_SETTINGS_JSON=settings,
+                   CLAUDE_CONFIG_DIR=str(self.work / "secondary"), SC_PLAN="anthropic-secondary",
+                   SC_INVOKED_LAUNCHER=str(ROOT / WRAP))
         result = self.run_launcher(BASE, ["-m", unknown, "-e", "medium", "-G", "bench-review", "-t", READ_ONLY,
-                                          "-f", str(self.prompt), "-R", str(record), "-d", str(ROOT)])
+                                          "-f", str(self.prompt), "-R", str(record), "-d", str(ROOT)], env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        child = json.loads(child_env.read_text(encoding="utf-8"))
+        self.assertEqual((child["cfg"], child["tr"]), ("<unset>", "anthropic"))
+        self.assertEqual(child["ttl"], "5m")
+        argv = child["argv"]
+        self.assertEqual(argv[argv.index("--model") + 1], unknown)
+        merged = json.loads(argv[argv.index("--settings") + 1])
+        self.assertEqual(merged["env"]["KEEP"], "yes")
+        self.assertTrue(any(h["matcher"] == "startup" for h in merged["hooks"]["SessionStart"]))
+        self.assertTrue(any("sidecar_recompact_reprompt.py" in h["hooks"][0]["command"]
+                            for h in merged["hooks"].get("PreCompact", [])))
         row = json.loads(record.read_text(encoding="utf-8"))
-        self.assertEqual((row["contextWindow"], row["contextWindowSource"]), (None, "unknown"))
+        self.assertEqual((row["transport"], row["contextWindow"], row["contextWindowSource"]),
+                         ("anthropic", None, "unknown"))
+        self.assertEqual(row["compactionRail"], 4)
+        self.assertNotIn("contextOverride", row, "a default launch records no override")
         self.assertRegex(result.stderr, r"turn-1 context \d+ tokens \(window unknown\)")
-
-    def test_a_detached_wrapper_launch_keeps_its_plan_through_the_snapshot(self):
-        child_env = self.work / "det.env"
-        stub = write_stub(self.work / "bin" / "claude",
-                          'echo "TR=${CLAUDE_CODE_TRANSPORT:-}" > "$STUB_ENV_OUT"\ncat >/dev/null\n'
-                          'echo \'{"type":"result","subtype":"success","is_error":false,"result":"OK",'
-                          '"session_id":"stub-sid","usage":{"input_tokens":1,"output_tokens":1},'
-                          '"modelUsage":{"__MODEL__":{"inputTokens":1,"outputTokens":1}}}\'\n')
-        stub.write_text(stub.read_text(encoding="utf-8").replace("__MODEL__", self.model), encoding="utf-8",
-                        newline="\n")
-        record = str(self.work / "detached.record.json")
-        result = self.launch(WRAP, record, env=dict(self.env, STUB_ENV_OUT=str(child_env)), extra=("-X",))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        exit_file = Path(record + ".exit")
-        code = read_published(exit_file, time.monotonic() + 120)
-        self.assertIsNotNone(code, "the detached launcher never published %s" % exit_file.name)
-        self.assertEqual(code, "0")
-        self.assertEqual(child_env.read_text(encoding="utf-8").strip(), "TR=anthropic-secondary")
 
 
 class PlanConsole(PlanFixture):
@@ -394,6 +350,10 @@ class PlanConsole(PlanFixture):
             % (primary, secondary), encoding="utf-8", newline="")
 
     def test_a_key_plan_names_its_variable_and_never_its_value(self):
+        """A placeholder key and a missing key file each refuse naming the variable; a good key passes `--check
+        --deep`, which names the variable and never the value, creates no login credential, and records one
+        priced ledger row for its one spent turn. The second Console plan's own variable is the registry's
+        (`test_each_launcher_path_names_its_plan`)."""
         self.write_keys("<redacted>", FAKE_KEY_SECONDARY)
         placeholder = self.run_launcher(CONSOLE, ["--check"])
         self.assertEqual(placeholder.returncode, 3, placeholder.stdout + placeholder.stderr)
@@ -404,15 +364,20 @@ class PlanConsole(PlanFixture):
         self.assertEqual(missing.returncode, 3, missing.stdout + missing.stderr)
         self.assertIn("ANTHROPIC_CONSOLE_KEY_PRIMARY", missing.stdout)
         self.write_keys(FAKE_KEY_PRIMARY, FAKE_KEY_SECONDARY)
-        ok = self.run_launcher(CONSOLE, ["--check"])
+        ledger = self.work / "home" / ".claude" / "sidecar_ledger.jsonl"
+        before = len([line for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]) \
+            if ledger.exists() else 0
+        ok = self.run_launcher(CONSOLE, ["--check", "--deep"])
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         self.assertIn("ANTHROPIC_CONSOLE_KEY_PRIMARY", ok.stdout)
         self.assertNotIn(FAKE_KEY_PRIMARY, ok.stdout)
         self.assertFalse((self.work / "anthropic-console" / ".credentials.json").exists())
-        second = self.run_launcher(CONSOLE_SECOND, ["--check"])
-        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
-        self.assertIn("ANTHROPIC_CONSOLE_KEY_SECONDARY", second.stdout)
-        self.assertNotIn(FAKE_KEY_PRIMARY, second.stdout)
+        rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
+        new = rows[before:]
+        self.assertEqual(len(new), 1, rows)
+        self.assertEqual(new[0]["transport"], "anthropic-console")
+        self.assertGreater(new[0]["costUSD"], 0)
+        self.assertNotIn(FAKE_KEY_PRIMARY, ledger.read_text(encoding="utf-8"))
 
     def test_a_console_launch_hands_the_key_to_the_child_and_no_further(self):
         self.write_keys(FAKE_KEY_PRIMARY, FAKE_KEY_SECONDARY)
@@ -463,20 +428,6 @@ class PlanConsole(PlanFixture):
         self.assertFalse(carried, "no login credential is copied into the Console config dir")
         self.assertEqual((self.work / "anthropic-console" / "ai_worker_model_guide.md").read_text(encoding="utf-8").strip(),
                          "planted primary instructions")
-
-    def test_the_deep_probe_records_one_priced_ledger_row(self):
-        self.write_keys(FAKE_KEY_PRIMARY, FAKE_KEY_SECONDARY)
-        ledger = self.work / "home" / ".claude" / "sidecar_ledger.jsonl"
-        before = len([line for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]) \
-            if ledger.exists() else 0
-        result = self.run_launcher(CONSOLE, ["--check", "--deep"])
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
-        new = rows[before:]
-        self.assertEqual(len(new), 1, rows)
-        self.assertEqual(new[0]["transport"], "anthropic-console")
-        self.assertGreater(new[0]["costUSD"], 0)
-        self.assertNotIn(FAKE_KEY_PRIMARY, ledger.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

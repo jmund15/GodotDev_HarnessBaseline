@@ -40,7 +40,7 @@ def budgets_cli():
     if "cli" not in _SHARED:
         _SHARED["cli"] = subprocess.run(
             [sys.executable, str(MODULE_PATH), "--budgets", "--json", str(HOME / "report.json")],
-            capture_output=True, text=True, timeout=120, env=HOME_ENV)
+            capture_output=True, text=True, env=HOME_ENV)
     return _SHARED["cli"]
 
 

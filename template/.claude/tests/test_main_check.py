@@ -3,17 +3,18 @@ rows on the `main-check-state` branch (reference/rules/harness_land_and_close.md
 
 Two kinds of case, split at the boundary each one decides on:
 
-* Planted facts (`StageCase`): a verdict, a row, the gate's exit mapping, the gate-owed table and the health line are
-  decided from records and git facts the case plants, so a case runs the stage function in this process on a local
-  repository with no remote and no CLI. The state the stages push is held in memory (`update_state` is the seam), and
-  the child a stage starts (the project's pytest, the declared gate command) replays a planted plan through
-  `main_check.run_logged`.
+* Planted facts (`StageCase`): a verdict, a row, the gate's exit mapping, the gate-owed table, the health line and what
+  the close selects, runs, records and holds are decided from records and git facts the case plants, so a case runs
+  the stage in this process (gate and finalize as their functions, the close through the CLI) on a local repository
+  with no remote. The state the stages read and push is held in memory (`load_state` and `update_state` are the
+  seams), the child a stage starts (the project's pytest, the declared gate command) replays a planted plan through
+  `main_check.run_logged` unless the case names it `live`, and the starvation probe (a python process per pass) is
+  off: `StarvationProbe` runs it for real.
 * Live (`MainCheckCase`): one case per real transport, on a repository whose `origin` is a bare `file://` remote under a
-  temp root (nothing reaches the network or the real `origin`): the state fetch and the push with its lease, a lost
-  lease, the second clone that reads what was pushed, the submodule checkout, a real pytest child and its junit file,
-  the env a settings file gives a child, the CLI with its console encoding and a planted `pwsh` gate, and the whole
-  run's chain from one range to the next. Two live cases need no repository and are plain TestCases: a real child
-  ended at its cap (`RunLogged`) and a `gh` .cmd shim (`GhRead`).
+  temp root (nothing reaches the network or the real `origin`): the state fetch (a missing branch included) and the
+  push with its lease, a lost lease, the second clone that reads what was pushed, the CLI with its console encoding
+  and a planted `pwsh` gate, and the whole run's chain from one range to the next. Two live cases need no repository
+  and are plain TestCases: a real child ended at its cap (`RunLogged`) and a `gh` .cmd shim (`GhRead`).
 
 The repository and its remote (with a seeded state branch) are built once and copied per case. A case's git is the
 subject's own: the remote reads the case repository's objects, so a land is a ref write rather than a `git push`, and
@@ -51,6 +52,7 @@ import main_check  # noqa: E402
 from _git_run import GitResult  # noqa: E402
 from _proof_runner import attempt as proof_attempt, evidence  # noqa: E402
 
+REAL_PROFILE_PROGRAM = proof_attempt._profile_program
 REAL_RUN_LOGGED = main_check.run_logged
 REAL_PROCESS_TREE = main_check.ProcessTree
 REAL_REMOTE_GIT = main_check.remote_git
@@ -99,6 +101,22 @@ exit ([int] $step.exit)
 
 def fixture_lines(name):
     return [l for l in (FIXTURES / name).read_text(encoding='utf-8').splitlines() if not l.startswith('#')]
+
+
+@contextlib.contextmanager
+def no_probe(path, cap_seconds):
+    yield
+
+
+_PROGRAMS = {}
+
+
+def program_once(name):
+    """The profile's program version line (a process start per program), asked once per process: the cases that key a
+    pass on the launch profile decide on its other parts, and this process's programs do not change between them."""
+    if name not in _PROGRAMS:
+        _PROGRAMS[name] = REAL_PROFILE_PROGRAM(name)
+    return list(_PROGRAMS[name])
 
 
 def iso(seconds_ago=0):
@@ -164,7 +182,8 @@ class MainCheckCase(RepoCase):
         self.remote = self.repo.parent / 'origin.git'
         _git_fixture.init_repo(self.remote, bare=True)
         self.git('config', 'remote.origin.url', self.remote.as_uri())
-        self.git('push', '-q', 'origin', 'HEAD:refs/heads/main')
+        self.move_ref(self.remote, 'refs/heads/main', self.base)  # a case's remote reads its repository's objects (`setUp`)
+        self.git('update-ref', main_check.ORIGIN_MAIN, self.base)
         MainCheckCase.seed_state(self, self.base)  # shared by the planted subclass, whose own `seed_state` plants nothing remote
 
     def setUp(self):
@@ -179,11 +198,17 @@ class MainCheckCase(RepoCase):
         config = self.repo / '.git' / 'config'
         config.write_text(re.sub(r'(?m)^\turl = .*$', lambda _: '\turl = ' + self.remote.as_uri(),
                                  config.read_text(encoding='utf-8')), encoding='utf-8', newline='\n')
-        patch.dict(os.environ, SUB_ENV).start()
-        patch.object(main_check, 'run_logged', self.run_child).start()
+        self.plant_seams()
         patch.object(main_check, 'remote_git', self.remote_git).start()
         self.gate_runs, self.caps = [], []
         self.tips = [self.base]
+
+    def plant_seams(self):
+        """What no case here decides on: the git config a file:// submodule clone needs, the children a stage starts (a
+        planted plan answers) and the starvation probe, a python process per pass that `StarvationProbe` runs for real."""
+        patch.dict(os.environ, SUB_ENV).start()
+        patch.object(main_check, 'run_logged', self.run_child).start()
+        patch.object(main_check, 'starvation_probe', no_probe).start()
 
     def declare_gate(self, declared=True, **main):
         """Plant the project's `gate_cadence.main`: no keyword is the stub's own declaration, a None value drops that field,
@@ -387,6 +412,12 @@ class MainCheckCase(RepoCase):
         self.last_out = '\n'.join(o[1] for o in outs)
         return outs[-1][0], self.last_out
 
+    def ran(self):
+        """The targets of the close's parallel pass: its targets file's lines, or the folder it names."""
+        *_, option, folder = self.close_cmds[0]
+        flag, _, listing = option.partition('=')
+        return Path(listing).read_text(encoding='utf-8').splitlines() if flag == '--harness-targets' else [folder]
+
     def plant_start(self, run_id='r1', dispatched=False):
         """The `start` record the close stage leaves for a range from the state's `checkedTo` to HEAD."""
         began, tip = time.time(), self.head()
@@ -411,19 +442,26 @@ class MainCheckCase(RepoCase):
 
 
 class StageCase(MainCheckCase):
-    """A planted case: a local repository with no remote and no CLI. A stage runs as its function in this process; the
-    state it would push is `self.state`, and the commits `land` makes move `origin/main` locally."""
+    """A planted case: a local repository with no remote. The gate and finalize stages run as their functions in this
+    process and the close through the CLI in this process; the state a stage reads and would push is `self.state`, and
+    the commits `land` makes move `origin/main` locally."""
 
     def setUp(self):
         RepoCase.setUp(self)
         self.aux = tempfile.TemporaryDirectory(prefix='main_check_aux_')
         self.addCleanup(self.aux.cleanup)
-        patch.dict(os.environ, SUB_ENV).start()
-        patch.object(main_check, 'run_logged', self.run_child).start()
+        self.plant_seams()
+        patch.object(main_check, 'remote_git', self.remote_git).start()
+        patch.object(main_check, 'load_state', self.load_state).start()
         patch.object(main_check, 'update_state', self.update_state).start()
         self.gate_runs, self.caps = [], []
         self.tips = [self.base]
         self.state = self.state_doc(self.base)
+        self.origin_main = self.base
+
+    def load_state(self, repo, with_main=False):
+        """`main_check.load_state` over the planted state: (a state sha, a copy of the state, `origin/main`'s sha)."""
+        return 'planted-state', copy.deepcopy(self.state), self.origin_main if with_main else None
 
     def update_state(self, repo, mutate, held=None):
         self.state = mutate(copy.deepcopy(self.state))
@@ -436,7 +474,7 @@ class StageCase(MainCheckCase):
         return self.state
 
     def push(self):
-        sha = self.head()
+        sha = self.origin_main = self.head()
         self.move_ref(self.repo / '.git', main_check.ORIGIN_MAIN, sha)
         return sha
 
@@ -456,10 +494,12 @@ class StageCase(MainCheckCase):
             code = function(*args)
         return code, out.getvalue() + err.getvalue()
 
-    def stage(self, name, run_id='r1', cap=main_check.DEFAULT_CAP_MINUTES):
+    def stage(self, name, run_id='r1', *extra, cap=main_check.DEFAULT_CAP_MINUTES):
         repo = str(self.repo)
         if name == 'gate':
             return self.call(main_check.run_gate, repo, run_id, cap)
+        if name == 'close':
+            return self.mc('close', '--repo', repo, '--run-id', run_id, *extra)
         return self.call(main_check.run_finalize, repo, run_id)
 
     def run_planted(self, run_id='r1', record='green', stages=('gate', 'finalize'), dispatched=False, **close):
@@ -1417,18 +1457,41 @@ class RunLogged(unittest.TestCase):
         self.assertIsNone(unread['outside_cores'])
         self.assertEqual(main_check.load_line(unread), 'load: unreadable')
 
+    def test_a_crowded_pass_names_the_processes_that_ran_across_it(self):
+        # Runs 50333740904 and 50364913562 each ran 20 cores outside the pass; leftover spinning shells from an
+        # earlier day were the load, and the line named only a number.
+        alive = [['bash.exe', 9.0], ['MsMpEng.exe', 2.0]]
+        line = main_check.load_line(main_check.load_summary(10.0, (0, 0), (950, 1000), 10.0, 24, alive))
+        self.assertIn('bash.exe 9.0', line)
+        self.assertIn('MsMpEng.exe 2.0', line)
+        unread = main_check.load_line(main_check.load_summary(10.0, (0, 0), (950, 1000), 10.0, 24, None))
+        self.assertNotIn('bash.exe', unread, 'a platform with no process table names nothing')
+
     def test_a_real_pass_fills_its_load(self):
-        child = [sys.executable, '-c', 'import time; t = time.time()\nwhile time.time() - t < 2: pass']
-        load = {}
-        with tempfile.TemporaryDirectory(prefix='run_logged_', ignore_cleanup_errors=True) as tmp:
-            code, _ = REAL_RUN_LOGGED(child, cwd=tmp, env=dict(os.environ), log_path=os.path.join(tmp, 'log', 'x.log'),
+        child = [sys.executable, '-c',
+                 'import os, time; print(os.getpid(), flush=True); t = time.time()\nwhile time.time() - t < 2: pass']
+        load, readings = {}, []
+        real_read = main_check.machine_slots.process_cpu
+
+        def recorded_read():
+            readings.append(real_read())
+            return readings[-1]
+        with tempfile.TemporaryDirectory(prefix='run_logged_', ignore_cleanup_errors=True) as tmp, \
+                patch.object(main_check.machine_slots, 'process_cpu', recorded_read):
+            log_path = os.path.join(tmp, 'log', 'x.log')
+            code, _ = REAL_RUN_LOGGED(child, cwd=tmp, env=dict(os.environ), log_path=log_path,
                                       echo=main_check.CLOSE_ECHO, cap_seconds=30, load=load)
+            with open(log_path, encoding='utf-8') as fh:
+                child_pid = int(fh.read().split()[0])
         self.assertEqual(code, 0)
-        self.assertEqual(set(load), {'cores', 'wall_s', 'machine_busy', 'pass_cores', 'outside_cores'})
+        self.assertEqual(set(load) - {'outside_alive'}, {'cores', 'wall_s', 'machine_busy', 'pass_cores', 'outside_cores'})
         self.assertGreaterEqual(load['wall_s'], 2.0)
         if os.name == 'nt':
             self.assertGreater(load['pass_cores'], 0.5, 'the spinning child is the pass: its job counts its CPU')
             self.assertIsNotNone(load['machine_busy'])
+            self.assertEqual(len(readings), 2, readings and len(readings))
+            self.assertNotIn(child_pid, {pid for pid, _ in readings[0]},
+                             'the first reading precedes the pass, so its tree never counts as outside load')
 
 
 def priority_of(proc):
@@ -1539,8 +1602,8 @@ class StarvationProbe(unittest.TestCase):
             self.assertIn('start', Path(path).read_text(encoding='utf-8'))
 
 
-class CloseStage(MainCheckCase):
-    """The close stage over a real remote: the state fetch, the checkout and the child it starts."""
+class CloseStage(StageCase):
+    """The close stage over planted state: the checkout, the submodule update and the child it starts."""
 
     def test_a_live_pass_runs_at_the_priority_the_close_was_started_at(self):
         # Below-normal passes are starved whenever normal-priority work fills every core, so each proof that
@@ -1717,7 +1780,7 @@ class CloseStage(MainCheckCase):
         self.assertEqual(json.loads(seen.read_text()), {'MC_PROBE': 'project', 'MC_BOTH': 'project'})
         self.assertEqual(asked, [({'test_main_check_planted.py': 'alone', 'test_gone.py': 'a file no longer there'}, '5')])
 
-    def test_the_submodule_moves_to_the_tips_gitlink_and_an_unreachable_pin_is_no_verdict(self):
+    def test_the_submodule_moves_to_the_tips_gitlink_and_a_failed_update_is_no_verdict(self):
         sub = Path(self.aux.name) / 'sub'
         _git_fixture.init_repo(sub)
         s1, s2 = _git_fixture.history(sub, ({'f.txt': '1\n'}, 's1'), ({'f.txt': '2\n'}, 's2'))
@@ -1735,12 +1798,18 @@ class CloseStage(MainCheckCase):
         rc, out = self.stage('close', 'r1')
         self.assertEqual(self.git('-C', 'vendor/sub', 'rev-parse', 'HEAD'), s2, out)
         self.assertNotEqual(s1, s2)
-        self.git('update-index', '--cacheinfo', '160000,1234567890abcdef1234567890abcdef12345678,vendor/sub')
-        self.git('commit', '-q', '-m', 'pin a commit the submodule remote never got')
-        self.tips.append(self.push())
-        rc, out = self.stage('close', 'r2')
+        # A pin the submodule's remote never got makes git's own update exit nonzero (a shell script on Windows, seconds a
+        # run), so the second close is handed that exit: the close's decision is the exit, and the run above is the real update.
+        with patch.object(main_check, 'remote_git', lambda repo, *args, **kwargs: GitResult(1, b'', b'fatal: planted unreachable pin\n')):
+            rc, out = self.stage('close', 'r2')
         self.assertNotEqual(rc, 0, out)
         self.assertIn('submodule', self.record('r2', 'close')['error'], out)
+        self.assertEqual(self.record('r2', 'close').get('record'), None, 'no pass ran: ' + out)
+
+
+class StateBranch(MainCheckCase):
+    """The state over a real remote: the fetch (a missing branch), the push and its lease, the commit it makes, and the
+    clone that reads it."""
 
     def test_a_missing_state_branch_is_a_stage_failure_that_writes_nothing(self):
         self.git('push', '-q', 'origin', ':refs/heads/main-check-state')
@@ -1749,16 +1818,12 @@ class CloseStage(MainCheckCase):
         self.assertIn('main-check-state', out)
         self.assertIsNone(self.remote_ref('main-check-state'))
 
-
-class StateBranch(MainCheckCase):
-    """The state write over a real remote: the push and its lease, the commit it makes, and the clone that reads it."""
-
     def move_state_after_the_next_fetch(self):
         """A peer writes the remote state once, right after the next fetch reads it: the stage's push then loses its
         lease. Returns the mark file the wrapper leaves when it moved the state."""
         peer_row = self.row('Peer.Tests.Pending', kind='gate', session='peer')
         peer = self.state_commit(self.state_doc(self.base, rows=[peer_row]))
-        self.git('push', '-q', 'origin', peer + ':refs/heads/peer-state')
+        self.move_ref(self.remote, 'refs/heads/peer-state', peer)  # the remote reads this repository's objects
         wrapper = Path(self.aux.name) / 'move_state.sh'
         mark = Path(self.aux.name) / 'moved'
         wrapper.write_text('git-upload-pack "$@"\nrc=$?\nif [ ! -f "%s" ]; then touch "%s"; git --git-dir "%s" update-ref '
@@ -1876,6 +1941,7 @@ class CloseReuse(StageCase):
         self.store = tempfile.TemporaryDirectory(prefix='main_check_store_')
         self.addCleanup(self.store.cleanup)
         patch.object(harness_tests, 'PASSES_PATH', os.path.join(self.store.name, 'proof_passes.json')).start()
+        patch.object(proof_attempt, '_profile_program', program_once).start()
 
     def proof(self):
         return str(self.repo / '.claude' / 'tests' / 'test_reused.py')
@@ -2106,8 +2172,8 @@ class CloseReuse(StageCase):
         self.assertIn('3 missed (profile 2, files 1, no row 1)', line, line)
 
 
-class CheckoutReuse(MainCheckCase):
-    """The dirty-checkout decision over a real remote: the close turns reuse off, tells the bridge, and records why."""
+class CheckoutReuse(StageCase):
+    """The dirty-checkout decision: the close turns reuse off, tells the bridge, and records why."""
 
     def test_a_dirty_checkout_turns_reuse_off_and_the_record_says_why(self):
         self.assertEqual(main_check.checkout_reuse(str(self.repo)), None, 'a clean checkout reuses')
@@ -2155,9 +2221,15 @@ def _build_reuse_checkout(folder):
     repo = folder / 'repo'
     repo.mkdir(parents=True)
     _git_fixture.init_repo(repo)
-    for sub in ('scripts', 'hooks', 'tools'):
-        shutil.copytree(ROOT / '.claude' / sub, repo / '.claude' / sub,
-                        ignore=shutil.ignore_patterns('__pycache__'))
+    # The files git lists (tracked, or untracked and not ignored), never a machine-local tree beside them: the folders
+    # can hold a campaign's logs that grow with the machine's use.
+    listed = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
+                             *('.claude/' + sub for sub in ('scripts', 'hooks', 'tools'))],
+                            capture_output=True, check=True).stdout.decode('utf-8').split('\0')
+    for rel in filter(None, listed):
+        if (ROOT / rel).is_file():  # a tracked file a dirty checkout deleted is listed and absent
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / rel, repo / rel)
     (repo / '.claude' / 'tests').mkdir(parents=True)
     shutil.copyfile(ROOT / '.claude' / 'tests' / 'conftest.py', repo / '.claude' / 'tests' / 'conftest.py')
     (repo / '.claude' / 'skills' / 'project_subsystems').mkdir(parents=True)
@@ -2290,7 +2362,7 @@ class CatalogCase(MainCheckCase):
             self.write(rel, text)
         self.commit('planted catalog')
         self.base = self.head()
-        self.git('push', '-q', 'origin', 'HEAD:refs/heads/main')
+        self.move_ref(self.remote, 'refs/heads/main', self.base)
         self.git('update-ref', main_check.ORIGIN_MAIN, self.base)
         MainCheckCase.seed_state(self, self.base)
 
@@ -2376,18 +2448,12 @@ class RangeSelection(StageCase, CatalogCase):
         self.assertEqual(self.select()['pass'], 'full')
 
 
-class RangeClose(CatalogCase):
-    """The close over a real remote runs the land's selection, and its record, rows and `--rows` name the pass; the
-    nightly full pass (`close --full`) proves the whole tree and the pending range with its owed gate."""
-
-    def ran(self):
-        """The targets of the close's parallel pass: its targets file's lines, or the folder it names."""
-        *_, option, folder = self.close_cmds[0]
-        flag, _, listing = option.partition('=')
-        return Path(listing).read_text(encoding='utf-8').splitlines() if flag == '--harness-targets' else [folder]
+class RangeClose(StageCase, CatalogCase):
+    """The close runs the land's selection, and its record, rows and `--rows` name the pass; the nightly full pass
+    (`close --full`) proves the whole tree and the pending range with its owed gate."""
 
     def printed_rows(self):
-        self.git('fetch', '-q', 'origin', '+refs/heads/main-check-state:' + main_check.STATE_REF)
+        self.publish_state()
         return self.mc('--rows', '--repo', str(self.repo))[1]
 
     def test_a_range_pass_runs_its_selection_and_its_record_row_and_rows_line_say_range(self):
@@ -2457,17 +2523,17 @@ class RangeClose(CatalogCase):
     def test_a_nightly_pass_at_a_tip_already_proved_in_full_runs_nothing_and_writes_nothing(self):
         """Every stage the workflow runs (`main_check_full.yml`: close, then gate and finalize under `if: always()`),
         each ending 0: a failed gate step fails the job though finalize ends 0."""
-        before = self.remote_ref('main-check-state')
+        before = copy.deepcopy(self.state)
         outs = [self.stage(name, 'n1', *(('--full',) if name == 'close' else ())) for name in ('close', 'gate', 'finalize')]
         out = self.last_out = '\n'.join(o[1] for o in outs)
         self.assertEqual([o[0] for o in outs], [0, 0, 0], out)
         self.assertEqual(self.__dict__.get('close_cmds', []), [], out)
-        self.assertEqual(self.remote_ref('main-check-state'), before, out)
+        self.assertEqual(self.state, before, out)
 
 
 class BaseCopyMixin:
-    """Plants the baseline lock and the `proof_skip_base_copies` adaptation key the skip selection reads, then pushes
-    them to the remote so a close's tip carries them."""
+    """Plants the baseline lock and the `proof_skip_base_copies` adaptation key the skip selection reads, then lands
+    them as `origin/main` so a close's tip carries them."""
 
     ALL_TRACKED = {
         '.claude/tests/test_alpha.py': 'tracked',
@@ -2490,14 +2556,8 @@ class BaseCopyMixin:
             'baseline_repo': 'https://example.test/harness.git', 'synced_commit': self.base,
             'never_ship': list(never_ship),
             'files': {rel: ({'status': status} if status else {}) for rel, status in files.items()}}))
-        self.commit('plant the baseline lock and the skip key')
+        self.commit_as('plant the baseline lock and the skip key')
         self.push()
-
-    def ran(self):
-        """The targets of the close's parallel pass: its targets file's lines, or the folder it names."""
-        *_, option, folder = self.close_cmds[0]
-        flag, _, listing = option.partition('=')
-        return Path(listing).read_text(encoding='utf-8').splitlines() if flag == '--harness-targets' else [folder]
 
 
 class BaseCopySelection(BaseCopyMixin, StageCase, CatalogCase):
@@ -2611,7 +2671,7 @@ class BaseCopySelection(BaseCopyMixin, StageCase, CatalogCase):
         self.assertNotIn('skipped', direct)
 
 
-class BaseCopyClose(BaseCopyMixin, CatalogCase):
+class BaseCopyClose(BaseCopyMixin, StageCase, CatalogCase):
     """`run_close` with the skip key at the tip: a dispatched run, a failed selection and the nightly still prove the
     whole tree; a full land pass the skip narrowed runs its narrowed list labelled `close full, skipped N`; with the
     key off the pass and its label stay as before."""

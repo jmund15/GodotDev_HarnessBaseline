@@ -163,6 +163,53 @@ SATURATED = 0.90      # a CPU share at or above this leaves a proof no room: its
 MIN_WINDOW_S = 1.0    # a shorter window reads the counter's granularity, not the load
 
 
+def process_cpu():
+    """{(pid, created): (image, cumulative user + kernel CPU in 100 ns)} for every process this user can open, or
+    None where the platform gives no such table (not Windows) or the listing fails. The pair survives pid reuse,
+    so two readings join on it."""
+    if os.name != 'nt':
+        return None
+    try:
+        import _win_processes as procs
+        out = {}
+        for pid, _ppid, image in procs.listing():
+            handle = procs.open_process(pid)
+            if not handle:
+                continue
+            try:
+                read = procs.times(handle)
+            finally:
+                procs.close(handle)
+            if read:
+                created, kernel, user = read
+                out[(pid, created)] = (image, kernel + user)
+        return out
+    except OSError:
+        return None
+
+
+RUNNING_COUNT = 4
+
+
+def running_across(before, after, wall_s):
+    """The images whose processes ran from the `before` `process_cpu` reading to the `after` one, by the cores they
+    used over `wall_s`: [[image, cores]], heaviest first. A process started after `before` (the work measured, a
+    reused pid) never counts, so a crowded run names what crowded it. None when either reading is missing."""
+    if before is None or after is None or wall_s <= 0:
+        return None
+    used = {}
+    for key, (image, cpu) in after.items():
+        if key in before:
+            used[image] = used.get(image, 0.0) + (cpu - before[key][1]) / 1e7 / wall_s
+    ranked = sorted(used.items(), key=lambda item: -item[1])[:RUNNING_COUNT]
+    return [[image, round(cores, 1)] for image, cores in ranked if round(cores, 1) > 0]
+
+
+def running_text(rows):
+    """`running_across` rows as one line: `bash.exe 9.0, MsMpEng.exe 2.0`."""
+    return ", ".join("%s %.1f" % (image, cores) for image, cores in rows)
+
+
 def cpu_read():
     """The machine's cumulative `(busy, total)` CPU time, or None where the platform exposes no counter. Lane
     admission bounds only lane work; a pytest run, a model server or a peer's build takes cores no lane counts."""
@@ -184,14 +231,23 @@ def cpu_read():
 
 
 class Room:
-    """Whether the machine had room for the work that just ran: its CPU share between `mark()` and `busy(mark)`.
-    `read`, `clock` and `sleep` are planted by a proof; an unreadable machine answers None, never saturated."""
+    """Whether the machine had room for the work that just ran: its CPU share between `mark()` and `busy(mark)`, and
+    what else ran across it, between `watch()` and `running(watch)`. `read`, `clock`, `sleep` and `table` are planted
+    by a proof; an unreadable machine answers None, never saturated."""
 
-    def __init__(self, read=None, clock=time.monotonic, sleep=time.sleep):
-        self._read, self._clock, self._sleep = read or cpu_read, clock, sleep
+    def __init__(self, read=None, clock=time.monotonic, sleep=time.sleep, table=None):
+        self._read, self._clock, self._sleep, self._table = read or cpu_read, clock, sleep, table or process_cpu
 
     def mark(self):
         return self._clock(), self._read()
+
+    def watch(self):
+        return self._clock(), self._table()
+
+    def running(self, watch):
+        """`running_across` from `watch` to now: the processes that ran across the work started after it."""
+        began, before = watch
+        return running_across(before, self._table(), self._clock() - began)
 
     def busy(self, mark):
         """The CPU share of the whole machine since `mark`, or None (unreadable, or shorter than MIN_WINDOW_S)."""
