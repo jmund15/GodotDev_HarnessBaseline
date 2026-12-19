@@ -29,6 +29,9 @@ GOOD = {"slice": ["run the edited unit's proof file"],
         "main": {"command": ["pwsh", "-File", "g.ps1"], "retry_exits": [7, 8], "outputs": ["a.json"]}}
 
 
+OPERANDS = {"value_flags": ["--p"], "allow": "\\.t:\\d+$", "free_under": "^-g$"}
+
+
 def _wide(row):
     return dict(GOOD, wide=[row])
 
@@ -38,7 +41,11 @@ def _wide(row):
     GOOD,
     _wide(dict(GOOD["wide"][0], hint="name one scenario")),
     {"main": {"command": ["x"]}},
-], ids=["the empty default", "every key", "a wide-row hint", "a main gate with only a command"])
+    _wide({"runner": "x", "exempt": [], "narrow": {"requires": ["--p"], "operands": OPERANDS}}),
+    _wide({"runner": "x", "exempt": [], "narrow": {"operands": {"value_flags": ["--p"], "allow": "a"}}}),
+    _wide({"runner": "x", "exempt": [], "narrow": {"operands": {"value_flags": [], "allow": "a"}}}),
+], ids=["the empty default", "every key", "a wide-row hint", "a main gate with only a command",
+        "requires beside operands", "operands alone with no free flag", "operands with no value flags"])
 def test_a_valid_table_has_no_errors(value):
     assert gate_cadence.errors(value) == []
 
@@ -61,6 +68,15 @@ def test_a_valid_table_has_no_errors(value):
         "arg": "Filter", "glob": "**/*.cs", "decl": ["class \\w+"], "admit": []}}}), "wide[0].narrow.declared.decl[0]"),
     (_wide({"runner": "x", "exempt": [], "narrow": {"declared": {
         "arg": "Filter", "decl": ["class (\\w+)"], "admit": []}}}), "wide[0].narrow.declared.glob"),
+    (_wide({"runner": "x", "exempt": [], "narrow": {"declared": {"arg": "F", "glob": "g", "decl": ["(a)"], "admit": []},
+                                                    "operands": OPERANDS}}), "wide[0].narrow"),
+    (_wide({"runner": "x", "exempt": [], "narrow": {"operands": []}}), "wide[0].narrow.operands"),
+    (_wide({"runner": "x", "exempt": [], "narrow": {"operands": dict(OPERANDS, allow="[")}}), "wide[0].narrow.operands.allow"),
+    (_wide({"runner": "x", "exempt": [], "narrow": {"operands": dict(OPERANDS, free_under="(")}}), "wide[0].narrow.operands.free_under"),
+    (_wide({"runner": "x", "exempt": [], "narrow": {"operands": dict(OPERANDS, value_flags="--p")}}), "wide[0].narrow.operands.value_flags"),
+    (_wide({"runner": "x", "exempt": [], "narrow": {"operands": dict(OPERANDS, value_flags=["p"])}}), "wide[0].narrow.operands.value_flags[0]"),
+    (_wide({"runner": "x", "exempt": [], "narrow": {"operands": {"value_flags": ["--p"]}}}), "wide[0].narrow.operands.allow"),
+    (_wide({"runner": "x", "exempt": [], "narrow": {"operands": dict(OPERANDS, extra=1)}}), "wide[0].narrow.operands"),
     ({"reach": [{"name": "a", "paths": ["x/**"]}]}, "reach[0].cmd"),
     ({"reach": [{"name": "a", "paths": [], "cmd": "c"}]}, "reach[0].paths"),
     ({"reach": [], "reach_exempt": "docs/**"}, "reach_exempt"),

@@ -650,6 +650,36 @@ class Verdict(StageCase):
             self.assertTrue(rows[name]['clearedAt'] and rows[name]['clearedBy'] == self.tips[-1], out)
         self.assertIsNone(rows['test_x.py']['clearedAt'], 'a full gate PASS clears gate rows only: ' + out)
 
+    def test_a_green_gate_that_ran_a_subset_clears_only_the_rows_its_pass_list_names(self):
+        # A land's gate runs only the specs its range affects: its green says nothing about a row in a spec it never ran.
+        self.project_range()
+        self.seed_state(self.base, rows=[self.row('A.ran', kind='gate'), self.row('A.not_run', kind='gate'),
+                                          self.row('test_x.py', kind='proof')])
+        self.plan_gate(self.gate_step('PASS', passed=['typecheck', 'A.ran', 'A.unknown']))
+        rc, out = self.run_planted('r1')
+        rows = {r['name']: r for r in self.state['rows']}
+        self.assertTrue(rows['A.ran']['clearedAt'] and rows['A.ran']['clearedBy'] == self.tips[-1], out)
+        self.assertIsNone(rows['A.not_run']['clearedAt'], 'a test the green gate never ran stays open: ' + out)
+        self.assertNotIn('A.unknown', rows, 'a pass for a test with no row opens none: ' + out)
+        self.assertEqual((self.state['checkedTo'], self.state['run']['outcome']), (self.tips[-1], 'green'), out)
+
+    def test_a_whole_suite_green_clears_every_row_it_ran(self):
+        self.project_range()
+        names = ['A.One', 'A.Two', 'A.Three']
+        self.seed_state(self.base, rows=[self.row(n, kind='gate') for n in names])
+        self.plan_gate(self.gate_step('PASS', passed=['typecheck', 'vitest'] + names))
+        rc, out = self.run_planted('r1')
+        self.assertEqual({r['name'] for r in self.state['rows'] if r['clearedAt']}, set(names), out)
+
+    def test_gate_passed_ids_by_exit(self):
+        green = {'exit': 0, 'passedTests': ['A.one', 'A.two'], 'failedTests': []}
+        self.assertEqual(main_check.gate_passed_ids(green, []), {'A.one', 'A.two'})
+        self.assertEqual(main_check.gate_passed_ids(dict(green, passedTests=[]), []), set())
+        red = {'exit': 1, 'passedTests': ['A.one', 'A.two'], 'failedTests': ['A.two']}
+        self.assertEqual(main_check.gate_passed_ids(red, ['A.two']), {'A.one'})
+        self.assertEqual(main_check.gate_passed_ids(dict(red, exit=2), ['A.two']), set())
+        self.assertEqual(main_check.gate_passed_ids(dict(red, exit=None), ['A.two']), set())
+
     def test_a_red_gate_clears_the_open_gate_rows_its_own_pass_list_names_and_only_those(self):
         self.project_range()
         self.seed_state(self.base, rows=[self.row('A.passed', kind='gate'), self.row('A.failed', kind='gate'),

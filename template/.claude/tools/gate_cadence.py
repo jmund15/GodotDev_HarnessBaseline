@@ -5,7 +5,10 @@
 `.claude/**` entry reaches every consumer. Keys:
   - `slice`, `merge`, `close`: command forms a rails' `Your checks` line prints verbatim (`tools/guard_text.py`).
   - `wide`: one row per wide runner (`runner` invocation regex, `exempt` argument regexes, optional `narrow` rule:
-    `requires` regexes or a `declared` {arg, glob, decl, admit} rule, optional `hint` the deny prints as the narrow
+    `requires` regexes (each must match some argument), `operands` {value_flags, allow, free_under} (alone or beside
+    `requires`: every operand after the runner, the arguments that are not flags or a value flag's value, matches the
+    `allow` regex, unless an argument matches `free_under`, which narrows the whole run; with neither a matching operand
+    nor `free_under` the run is wide) or a `declared` {arg, glob, decl, admit} rule, optional `hint` the deny prints as the narrow
     form to write instead; `declared` reads the `dotnet test` filter grammar, `FullyQualifiedName~<term>` or a bare
     term, so a runner with another filter syntax narrows by `requires`), read through `hooks/_wide_runs.py` by `hooks/_dispatch_checks.py` and
     `hooks/wide_test_guard.py`.
@@ -14,7 +17,8 @@
   - `main` ({command: argv list, retry_exits: [int], outputs: [path]}): the gate `scripts/main_check.py` runs on the
     default branch after a land (absent: the project runs none). Exit 0 passes, exit 1 fails and names each failed
     test as a `FAILED_TEST=<id>` stdout line (and may list each test it saw pass as a `PASSED_TEST=<id>` line, which
-    clears that open row on a red run), an exit in `retry_exits` is rerun once, any other exit is no verdict,
+    clears that open row on exit 0 or 1; a gate that runs only some tests lists them, since a green gate that lists
+    none clears every open gate row), an exit in `retry_exits` is rerun once, any other exit is no verdict,
     and `outputs` are paths the gate writes, which owe no gate when a range changes only them and harness paths.
 
 `errors(value)` returns the shape errors of a merged table, [] when it is valid; an unknown key is one. `load()`
@@ -48,6 +52,26 @@ def _command_forms(value, key: str) -> list:
             for index, row in enumerate(rows) if not isinstance(row, str) or not row.strip()]
 
 
+def _operand_errors(operands, where: str) -> list:
+    if not isinstance(operands, dict):
+        return ["%s is not an object" % where]
+    errors = []
+    unknown = sorted(set(operands) - {"value_flags", "allow", "free_under"})
+    if unknown:
+        errors.append("%s has unknown keys %s" % (where, ", ".join(unknown)))
+    flags = operands.get("value_flags")
+    if not isinstance(flags, list):
+        errors.append("%s.value_flags is not a list" % where)
+    else:
+        for at, flag in enumerate(flags):
+            if not isinstance(flag, str) or not flag.startswith("-") or not flag.lstrip("-"):
+                errors.append("%s.value_flags[%d] is not a flag starting with -" % (where, at))
+    errors += _regex_error(operands.get("allow"), where + ".allow")
+    if "free_under" in operands:
+        errors += _regex_error(operands["free_under"], where + ".free_under")
+    return errors
+
+
 def _wide_row_errors(index: int, row) -> list:
     where = "wide[%d]" % index
     if not isinstance(row, dict):
@@ -70,14 +94,18 @@ def _wide_row_errors(index: int, row) -> list:
         return errors
     if not isinstance(narrow, dict):
         return errors + ["%s.narrow is not an object or null" % where]
-    if set(narrow) not in ({"requires"}, {"declared"}):
-        return errors + ["%s.narrow needs exactly one of requires|declared" % where]
+    if set(narrow) not in ({"requires"}, {"declared"}, {"operands"}, {"requires", "operands"}):
+        return errors + ["%s.narrow needs requires, operands, requires with operands, or declared alone" % where]
+    if "operands" in narrow:
+        errors += _operand_errors(narrow["operands"], where + ".narrow.operands")
     if "requires" in narrow:
         terms = narrow["requires"]
         if not isinstance(terms, list) or not terms:
             return errors + ["%s.narrow.requires is not a non-empty list" % where]
         for at, pattern in enumerate(terms):
             errors += _regex_error(pattern, "%s.narrow.requires[%d]" % (where, at))
+        return errors
+    if "operands" in narrow:
         return errors
     declared = narrow["declared"]
     if not isinstance(declared, dict):
