@@ -53,7 +53,7 @@ N batched taste-forks are a SUCCESS state, not a halt ([`appetite_invariant.md`]
 
 ## Size at entry
 
-This command runs only for size = parts (`execution_depth.md` §Entry routing). State the sizing (`drive_spine.md` §Sizing) as the first output, before the `/explore` floor, which stays because drive depth never narrows `/explore`'s coverage; once the dossier returns, read size against the Size litmus before any design work, and state it in the design-lock report. A size below parts stops here and hands the dossier to `/feature_drive`, which reuses it.
+This command runs only for size = parts (`execution_depth.md` §Entry routing). State the sizing (`drive_spine.md` §Sizing) as the first output, before the `/explore` floor, which stays because drive depth never narrows `/explore`'s coverage. The shape (`drive_spine.md` §Sizing *Shape*) is provisional there, read from the topic. Once the dossier returns, read size against the Size litmus and the shape against the checked claims before any design work, and state both in the design-lock report. The shape informs §Stance's choices of comparative read, fan-out and competing drafts. Each Part's plan check reads that Part's own shape (`/plan_check` collects the subsystems and contracts the plan touches), so the drive's reading never stands for a Part that differs. A size below parts stops here and hands the dossier to `/feature_drive`, which reuses it.
 
 ## After design-lock approval
 

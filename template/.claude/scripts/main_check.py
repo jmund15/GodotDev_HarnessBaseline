@@ -42,9 +42,10 @@ gate      Runs the project's `gate_cadence.main` command (`tools/adaptation.py`;
           range owes it (`gate_owed`) or the run was dispatched. Exit 0 passes; exit 1 fails and names each failed
           test as a `FAILED_TEST=<id>` stdout line, and a fail naming none is no verdict; an exit in `retry_exits`
           is rerun once before it is recorded; any other exit is no verdict. A fail is never rerun. A gate may also print
-          a `PASSED_TEST=<id>` stdout line for each test it saw pass (not echoed to the job log): on a fail naming its failed
-          tests, finalize clears each open gate row whose id such a line names and no `FAILED_TEST=` line does. A test the run
-          did not reach prints no line, so its row stays open; a gate that prints none clears rows only on exit 0.
+          a `PASSED_TEST=<id>` stdout line for each test it saw pass (not echoed to the job log): on exit 0, or on a fail naming
+          its failed tests, finalize clears each open gate row whose id such a line names and no `FAILED_TEST=` line does. A test
+          the run did not run or reach prints no line, so its row stays open, even on exit 0 (a land's gate may run only the
+          specs its range affects). A gate that prints no `PASSED_TEST=` line at all clears every open gate row on exit 0 and none on a fail.
 finalize  Moves `checkedTo` to the tip on every close that finished, green or red, once the reds
           have their open rows, and when an owed gate passed or failed naming its failed tests. Only a
           close that did not finish (killed, superseded, a checkout or submodule fault) or an owed gate with no
@@ -1163,9 +1164,10 @@ def judge_gate(gate, owed):
 
 
 def gate_passed_ids(gate, failed):
-    """The ids a failed gate's `PASSED_TEST=` lines clear: only under a verdict (exit 1 naming `failed`), and never an
-    id a `FAILED_TEST=` line also names (a flaky row is listed failed and may be listed passed too)."""
-    if not failed or (gate or {}).get("exit") != 1:
+    """The ids a gate's `PASSED_TEST=` lines clear, under a verdict only: exit 0, or exit 1 naming `failed`. Never an id
+    a `FAILED_TEST=` line also names (a flaky row is listed failed and may be listed passed too)."""
+    code = (gate or {}).get("exit")
+    if code not in (0, 1) or (code == 1 and not failed):
         return set()
     ids = {i for i in (gate.get("passedTests") or []) if isinstance(i, str) and i}
     return ids - set(failed) - set(gate.get("failedTests") or [])
@@ -1205,8 +1207,10 @@ def apply_result(doc, res):
     A fresh red whose first failing line differs from an open row's is a second row, so a new break never
     hides behind an old one. Off Linux, a Linux row is the baseline lane's and clears only on a successful baseline run
     (`green`): a red run does not list what passed, and absence from its failures is not a pass. A main check that runs
-    on Linux proves Linux itself, so its Linux rows clear like any own-platform row. A gate row clears on a green gate,
-    or on a red one when the gate's own pass list names it (`res["gate_passed"]`, `gate_passed_ids`)."""
+    on Linux proves Linux itself, so its Linux rows clear like any own-platform row. A gate row clears when the gate's own
+    pass list names it (`res["gate_passed"]`, `gate_passed_ids`), green or red: a green run may have run only some of the
+    tests, so it proves only the rows it names. A green gate that listed no pass at all (`res["gate_listed"]` false: a gate
+    that keeps no list) clears every open gate row."""
     now, tip, platform = res["now"], res["tip"], platform_name()
     linux = res.get("linux") or {}
     rows = doc["rows"]
@@ -1220,7 +1224,8 @@ def apply_result(doc, res):
         if row.get("platform") != platform:
             continue
         if (row.get("kind") == "proof" and (row["name"] not in res["present"] or row["name"] in res["passed"])) or (
-                row.get("kind") == "gate" and (res["gate_pass"] or row["name"] in res.get("gate_passed", ()))):
+                row.get("kind") == "gate" and (row["name"] in res.get("gate_passed", ())
+                                               or (res["gate_pass"] and not res.get("gate_listed")))):
             row["clearedAt"], row["clearedBy"] = now, tip
     for fresh in res["rows"]:
         line = fresh.get("firstLine") if fresh["name"] in res["new_reds"] else None
@@ -1292,7 +1297,7 @@ def run_finalize(repo, run_id):
     wall = {"close": (closed or {}).get("wall"), "gate": (gate or {}).get("wall"), "finalize": None}
     linux, linux_rows = read_baseline_source(repo, tip, present)
     res = {"now": now, "tip": tip, "advance": advance, "rows": rows, "passed": passed, "gate_pass": gate_pass,
-           "gate_passed": gate_passed,
+           "gate_passed": gate_passed, "gate_listed": bool((gate or {}).get("passedTests")),
            "present": set(present), "new_reds": new_reds, "linux": linux, "linux_rows": linux_rows, "kind": kind,
            "pass": proof_pass}
     wall["finalize"] = time.time() - began

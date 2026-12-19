@@ -22,7 +22,11 @@ the guard refuses every command until the data is fixed. A fault in another `gat
 reader's to report (`adaptation.py get gate_cadence`), so it never refuses a command here. A placeholder in the invocation (`<spec>:<line>`,
 `<Class>`) satisfies a row's narrow form: a brief that prints the form for the reader to fill is not
 ordering the wide run, while a row declaring no narrow form stays wide whatever its placeholders say.
-A row's `declared` narrowing reads one filter grammar, `FullyQualifiedName~<term>` or a bare term (a runner
+A row's `operands` narrowing judges the arguments after the runner's own words: an operand is an argument that is
+no flag, no lone `--` and no value of a flag in the row's `value_flags`; each operand must match the row's `allow`
+regex, so a whole-spec operand written beside a narrow one is wide, unless an argument matches `free_under` (a grep
+filter), which narrows the run whatever its operands. A flag outside `value_flags` takes no value, so the word after
+an unlisted value flag reads as an operand and the run is refused. A row's `declared` narrowing reads one filter grammar, `FullyQualifiedName~<term>` or a bare term (a runner
 with another filter syntax narrows by `requires`): the
 filter argument named by `arg` is narrow when every included filter term names a unit a `decl` regex
 finds in the files `glob` matches under the root, or matches an `admit` pattern. A
@@ -82,19 +86,32 @@ def _compile_rows(wide):
         except (re.error, KeyError, TypeError):
             continue
         narrow = row.get("narrow")
-        requires, declared = None, None
+        requires, declared, operands = None, None, None
         if isinstance(narrow, dict):
             if "requires" in narrow:
                 requires = [re.compile(pattern) for pattern in narrow["requires"]]
-            elif "declared" in narrow:
+            if "operands" in narrow:
+                operands = _compile_operands(narrow["operands"])
+            if "declared" in narrow:
                 declared = _compile_declared(narrow["declared"])
         rows.append({"runner": runner,
                      "exempt": [re.compile(pattern) for pattern in row.get("exempt") or []],
                      "requires": requires,
+                     "operands": operands,
                      "declared": declared,
                      "narrowed": isinstance(narrow, dict),
                      "hint": row.get("hint") or ""})
     return rows
+
+
+def _compile_operands(operands):
+    try:
+        free = operands.get("free_under")
+        return {"value_flags": set(operands["value_flags"]),
+                "allow": re.compile(operands["allow"]),
+                "free": re.compile(free) if free else None}
+    except (re.error, KeyError, TypeError, AttributeError):
+        return None
 
 
 def _compile_declared(declared):
@@ -200,6 +217,38 @@ def _declared_wide_reason(declared, args, root, cwd=None):
     return None
 
 
+def _operands(args, value_flags):
+    """The operands among the arguments after the runner's own words: not a flag, not the value after a flag in
+    `value_flags` (`--project desktop`), not a lone `--`. A flag outside `value_flags` takes no value, so the word after
+    it is an operand and a runner with an unlisted value flag is refused, never admitted."""
+    found, skip = [], False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg == "--":
+            continue
+        elif arg.startswith("-") and len(arg) > 1:
+            skip = arg in value_flags
+        else:
+            found.append(arg)
+    return found
+
+
+def _operand_wide_reason(operands, text, match, args):
+    """Why these operands are wide, or None. `args` excludes the executable; the runner's own words (`npm run
+    <script>`) come off its front first."""
+    args = args[len(text[:match.end()].split()) - 1:]
+    if operands["free"] is not None and any(operands["free"].search(arg) for arg in args):
+        return None
+    found = _operands(args, operands["value_flags"])
+    if not found:
+        return "it names no scenario to run"
+    for operand in found:
+        if not operands["allow"].search(operand):
+            return "`%s` selects more than one scenario" % operand
+    return None
+
+
 def _wide(row, text, match, reason):
     """One wide result, carrying the row's `hint` when it authored one."""
     if row["hint"]:
@@ -221,21 +270,27 @@ def _match(rows, text, args, root, written=None, cwd=None):
         if any(pattern.search(arg) for pattern in row["exempt"] for arg in args):
             return NARROW
         # A brief prints a narrow row's form with a placeholder standing for the value
-        # (`npm run staging:e2e -- <spec>:<line> --project=<desktop|phone>`): the form to fill,
+        # (`<runner> <spec>:<line> --project=<name>`): the form to fill,
         # not an order. Only a row that declares a narrow form can be satisfied this way.
         if row["narrowed"] and PLACEHOLDER_RE.search(written if written is not None else text):
             return NARROW
         if row["requires"] is not None:
-            if all(any(pattern.search(arg) for arg in args) for pattern in row["requires"]):
+            if not all(any(pattern.search(arg) for arg in args) for pattern in row["requires"]):
+                return _wide(row, text, match, "its arguments do not match the row's narrow `requires`")
+            if row["operands"] is None:
                 return NARROW
-            return _wide(row, text, match, "its arguments do not match the row's narrow `requires`")
+        if row["operands"] is not None:
+            reason = _operand_wide_reason(row["operands"], text, match, args)
+            if reason is None:
+                return NARROW
+            return _wide(row, text, match, reason)
         if row["declared"] is not None:
             reason = _declared_wide_reason(row["declared"], args, root, cwd)
             if reason is None:
                 return NARROW
             return _wide(row, text, match, reason)
         if row["narrowed"]:
-            return _wide(row, text, match, "the row's `declared` narrowing could not be read")
+            return _wide(row, text, match, "the row's narrow rule could not be read")
         return _wide(row, text, match, "the gate cadence declares no narrow form for it")
     return None
 
@@ -314,7 +369,7 @@ def _file_runs(path, cwd, root, rows, depth, reads=None):
             prefix = line[:match.start()]
             if not LAUNCHER_RE.search(prefix) or _in_printed_string(prefix):
                 continue
-            hit = _match(rows, line[match.start():], _words(line[match.start():]), root, cwd=cwd)
+            hit = _match(rows, line[match.start():], _words(line[match.start():])[1:], root, cwd=cwd)
             if hit and hit is not NARROW:
                 yield hit
 

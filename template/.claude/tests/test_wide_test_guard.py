@@ -367,6 +367,69 @@ def case_declared_narrowing():
         guard.ROOT = saved
 
 
+OPERAND_TABLE = {
+    "slice": [], "merge": [], "close": [],
+    "wide": [
+        {"runner": r"fakerun\s+go\b", "exempt": [r"^--list$"],
+         "narrow": {"requires": ["--env"],
+                    "operands": {"value_flags": ["--env", "--grep", "-g"],
+                                 "allow": r"\.t:(?:\d+|\$\{?\w+\}?)$|^cases/solo/[^/]+\.t$",
+                                 "free_under": r"^--?g(?:rep)?(?:=.*)?$"}}},
+    ]}
+
+
+def case_operand_narrowing():
+    """A row's `operands` rule: every operand after the runner names one scenario, unless the grep flag narrows the run.
+    The runner's own words, a lone `--` and a value flag's value are not operands."""
+    clear_env()
+    root = planted_root("operands", OPERAND_TABLE)
+    saved = guard.ROOT
+    try:
+        guard.ROOT = root
+        run = "fakerun go "
+        for label, tail in (
+                ("one line operand", "cases/a.t:10 --env=x"),
+                ("two line operands", "cases/a.t:10 cases/b.t:20 --env=x"),
+                ("a line operand after a lone --", "-- cases/a.t:10 --env=x"),
+                ("a value flag's value in the space form", "cases/a.t:10 --env x"),
+                ("a value flag's value before the operand", "--env x cases/a.t:10"),
+                ("a variable for the line", "cases/a.t:$l --env=x"),
+                ("a whole file under the grep flag", "cases/a.t --env=x -g 'one title'"),
+                ("a folder under the long grep flag", "cases/ --env=x --grep=title"),
+                ("no operand under the grep flag", "--env=x --grep title"),
+                ("a solo-folder file", "cases/solo/a.t --env=x"),
+                ("a rows-file alternation form", "'cases/a.t|cases/rows.t:57' --env=x")):
+            check("narrow operands admitted: " + label, verdict(run + tail, cwd=root) is None,
+                  str(verdict(run + tail, cwd=root)))
+        for label, tail in (
+                ("a whole file beside a line operand", "cases/a.t:10 cases/b.t --env=x"),
+                ("a whole file before a line operand", "cases/b.t cases/a.t:10 --env=x"),
+                ("a folder beside a line operand", "cases/a.t:10 cases/ --env=x"),
+                ("a bare word beside a line operand", "cases/a.t:10 other --env=x"),
+                ("an unknown flag's value beside a line operand", "cases/a.t:10 --mystery word --env=x"),
+                ("a whole file", "cases/b.t --env=x"),
+                ("no operand", "--env=x"),
+                ("a value flag's value alone", "--env x"),
+                ("a variable in place of the file", "$f --env=x"),
+                ("a line operand without the required flag", "cases/a.t:10"),
+                ("a whole file beside the grep-invert flag", "cases/b.t --env=x --grep-invert title")):
+            denied = verdict(run + tail, cwd=root)
+            check("still wide: " + label, bool(denied), str(denied))
+        denied = verdict(run + "cases/a.t:10 cases/b.t --env=x", cwd=root)
+        check("the deny names the operand that selects a whole file", bool(denied) and "cases/b.t" in denied, str(denied))
+        check("a listing is exempt", verdict("fakerun go --list", cwd=root) is None)
+        check("the runner name alone in prose is no run", verdict("echo fakerun go cases/b.t", cwd=root) is None)
+        write("roots/operands/run_all.sh", "fakerun go cases/a.t:10 cases/b.t --env=x\n")
+        write("roots/operands/run_one.sh", "fakerun go cases/a.t:10 --env x\n")
+        check("a script's wide-beside-narrow line is refused", bool(verdict("bash run_all.sh", cwd=root)))
+        check("a script's narrow line is admitted", verdict("bash run_one.sh", cwd=root) is None,
+              str(verdict("bash run_one.sh", cwd=root)))
+        check("a bash -c body is judged the same",
+              bool(verdict("bash -c \"fakerun go cases/a.t:10 cases/b.t --env=x\"", cwd=root)))
+    finally:
+        guard.ROOT = saved
+
+
 def case_must_allow():
     from _must_allow_cases import must_allow_cases
     cases, cleanup = must_allow_cases("wide_test_guard")
@@ -410,7 +473,7 @@ if __name__ == "__main__":
     try:
         for fn in (case_classifier, case_delegate_verdicts,
                    case_versioned_interpreter, case_sidecar, case_print_child, case_reach, case_reads, case_gate_type_owner, case_unreadable_table,
-                   case_invalid_rows, case_declared_narrowing, case_must_allow,
+                   case_invalid_rows, case_declared_narrowing, case_operand_narrowing, case_must_allow,
                    case_command_mode):
             try:
                 fn()
