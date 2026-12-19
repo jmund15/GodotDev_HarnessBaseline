@@ -102,6 +102,17 @@ def main():
         code4, out4 = run(repo)
         cases.append(("a consumer that dropped the label is clean", code4 == 0 and "drift:" not in out4))
 
+        # a test file renders nothing, so a literal leaving one is no removal, as a test file is no holder
+        repo_t = mkrepo(tmp, "t", CFG, "x\n", "await page.getByText('Pinned words').click();\n")
+        write(repo_t, "src/Page.test.ts", "expect(render()).toContain('Pinned words');\n")
+        git(repo_t, "add", "-A")
+        git(repo_t, "commit", "-q", "-m", "test")
+        git(repo_t, "branch", "-f", "main", "HEAD")
+        write(repo_t, "src/Page.test.ts", "expect(render()).toContain('Other words');\n")
+        git(repo_t, "commit", "-q", "-am", "test changed")
+        code_t, out_t = run(repo_t)
+        cases.append(("a literal that only left a test file is not a hit", code_t == 0 and "drift:" not in out_t))
+
         repo3 = mkrepo(tmp, "c", CFG, "const a = 'Item';\n", "")
         write(repo3, "e2e/page.spec.ts",
               "x('Items'); x('Item list'); y(`Item force`);\n"

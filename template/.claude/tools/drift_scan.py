@@ -23,7 +23,7 @@ substring mode its fixed parts still hold; only the equal-shape shortcut is off.
 A literal that left one source file but is still rendered by another is moved, not removed, and does not hit. It
 counts as moved when another source file's added lines in the same diff hold it, or when at most one other source file
 in the working tree holds it. A literal the same file still holds on another line was never removed. Test files
-(`*.test.*`, `*.spec.*`) never count as holders. A moved literal that consumer lines name prints as `held: "<literal>"
+(`*.test.*`, `*.spec.*`) render nothing, so they never count as holders and a literal leaving one is no removal. A moved literal that consumer lines name prints as `held: "<literal>"
 left <source file>; <holder> still holds it; <n> consumer line(s) not listed` and does not change the exit code.
 
 A literal two or more other source files render (a common word) hits like any other: whether a spec still targets the
@@ -833,7 +833,8 @@ def dropped(files, cfg, paths, old_text=lambda path: None, new_text=lambda path:
     ignore = [re.compile(p) for p in cfg.get("ignore", [])]
     out = []
     for path, (removed, added, hunks) in files.items():
-        if not matches(path, cfg["sources"]) or (paths and not any(path == p or matches(path, [p]) for p in paths)):
+        if (not matches(path, cfg["sources"]) or _TEST_FILE.search(path)
+                or (paths and not any(path == p or matches(path, [p]) for p in paths))):
             continue
         old_raw, new_raw = old_text(path), new_text(path)
         old_lines = old_raw.splitlines() if old_raw is not None else [t for hunk in hunks for _, t, _ in hunk]

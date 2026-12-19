@@ -671,6 +671,95 @@ class Verdict(StageCase):
         rc, out = self.run_planted('r1')
         self.assertEqual({r['name'] for r in self.state['rows'] if r['clearedAt']}, set(names), out)
 
+    def spec_row(self, line, title='a Not now reason is said', spec='urgent.spec.ts', project='desktop'):
+        return self.row('[%s] \u203a %s:%d:1 \u203a %s' % (project, spec, line, title), kind='gate')
+
+    def spec_ids(self, *lines, title='a Not now reason is said', spec='urgent.spec.ts', project='desktop'):
+        return ['[%s] \u203a %s:%d:1 \u203a %s' % (project, spec, n, title) for n in lines]
+
+    def row_by_name(self, name):
+        return next(r for r in self.state['rows'] if r['name'] == name)
+
+    def land_specs(self, *specs):
+        self.land('specs', **{'e2e__' + spec: 'test\n' for spec in specs})
+
+    def test_a_gate_row_clears_when_a_green_gate_ran_its_spec_and_no_test_has_its_id(self):
+        # A Playwright id carries the test's line, so a moved, renamed, split or deleted test never appears by its old id again.
+        self.land_specs('urgent.spec.ts', 'other.spec.ts')
+        self.project_range()
+        old = self.spec_row(369)
+        cases = {'moved': self.spec_ids(371),
+                 'renamed': self.spec_ids(369, title='a refused reason is said'),
+                 'split into four': [i for n in range(4) for i in self.spec_ids(369 + n * 10, title='scenario %d' % n)],
+                 'deleted': self.spec_ids(41, title='the strip does not flicker')}
+        for label, passed in cases.items():
+            with self.variant(label):
+                self.seed_state(self.base, rows=[old])
+                self.plan_gate(self.gate_step('PASS', passed=['typecheck'] + passed))
+                rc, out = self.run_planted('r-' + label.replace(' ', '-'))
+                row = self.row_by_name(old['name'])
+                self.assertTrue(row['clearedAt'] and row['clearedBy'] == self.tips[-1], label + ': ' + out)
+
+    def test_a_gate_row_stays_open_while_a_green_gate_never_ran_its_spec_or_its_project(self):
+        self.land_specs('urgent.spec.ts', 'other.spec.ts')
+        self.project_range()
+        rows = [self.spec_row(10, spec='other.spec.ts'), self.spec_row(369, project='phone')]
+        self.seed_state(self.base, rows=rows)
+        self.plan_gate(self.gate_step('PASS', passed=['typecheck'] + self.spec_ids(41)))
+        rc, out = self.run_planted('r1')
+        for row in rows:
+            self.assertIsNone(self.row_by_name(row['name'])['clearedAt'], 'a spec or project the gate never ran proves nothing: ' + out)
+
+    def test_a_gate_row_clears_once_its_spec_file_is_no_longer_tracked_and_not_before(self):
+        self.land_specs('urgent.spec.ts', 'gone.spec.ts')
+        row = self.spec_row(7, spec='gone.spec.ts')
+        self.project_range()
+        self.seed_state(self.base, rows=[row])
+        self.plan_gate(self.gate_step('PASS', passed=['typecheck'] + self.spec_ids(41)))
+        self.run_planted('r1')
+        self.assertIsNone(self.row_by_name(row['name'])['clearedAt'], 'a tracked spec the gate never ran stays open')
+        (self.repo / 'e2e' / 'gone.spec.ts').unlink()
+        self.land('delete the spec')
+        self.seed_state(self.state['checkedTo'], rows=[self.row_by_name(row['name'])])
+        self.plan_gate(self.gate_step('PASS', passed=['typecheck'] + self.spec_ids(41)))
+        rc, out = self.run_planted('r2')
+        self.assertTrue(self.row_by_name(row['name'])['clearedAt'], 'a spec file removed from the tree clears its rows: ' + out)
+
+    def test_a_vitest_gate_row_clears_when_a_green_gate_ran_its_file_without_that_test_name(self):
+        self.land('files', **{'convex__x.test.ts': 'x\n', 'convex__y.test.ts': 'y\n'})
+        self.project_range()
+        rows = [self.row('convex/x.test.ts > old name', kind='gate'), self.row('convex/y.test.ts > never ran', kind='gate')]
+        self.seed_state(self.base, rows=rows)
+        self.plan_gate(self.gate_step('PASS', passed=['typecheck', 'convex/x.test.ts', 'convex/x.test.ts > new name']))
+        rc, out = self.run_planted('r1')
+        self.assertTrue(self.row_by_name(rows[0]['name'])['clearedAt'], out)
+        self.assertIsNone(self.row_by_name(rows[1]['name'])['clearedAt'], out)
+
+    def test_a_red_gate_never_clears_a_row_by_absence(self):
+        # A red gate may have stopped early or skipped a serial group's tests: absence from its lists proves nothing.
+        self.land_specs('urgent.spec.ts')
+        self.project_range()
+        old = self.spec_row(369)
+        self.seed_state(self.base, rows=[old])
+        moved_and_failing = self.spec_ids(371)
+        self.plan_gate(self.gate_step('FAIL', failed=moved_and_failing, passed=['typecheck'] + self.spec_ids(41)))
+        rc, out = self.run_planted('r1')
+        self.assertIsNone(self.row_by_name(old['name'])['clearedAt'], out)
+        self.assertEqual(self.row_by_name(moved_and_failing[0])['clearedAt'], None, 'the moved test failing opens its own row: ' + out)
+
+    def test_gate_id_scope_reads_a_playwright_and_a_vitest_id_and_nothing_else(self):
+        self.assertEqual(main_check.gate_id_scope('[desktop] \u203a urgent.spec.ts:369:1 \u203a a title \u203a deeper'),
+                         ('[desktop] \u203a urgent.spec.ts', 'urgent.spec.ts'))
+        self.assertEqual(main_check.gate_id_scope('convex/x.test.ts > some name > deeper'), ('convex/x.test.ts', 'convex/x.test.ts'))
+        for bare in ('typecheck', 'vitest', 'e2e:unattributed', 'convex/x.test.ts', 'A.B.One', ''):
+            self.assertIsNone(main_check.gate_id_scope(bare), bare)
+
+    def test_a_tracked_spec_in_a_subfolder_is_not_gone_however_its_id_spells_the_folder(self):
+        res = {'gate_pass': True, 'gate_scopes': set(), 'tracked': ['e2e/playtest/gdd-turn.spec.ts', 'e2e/urgent.spec.ts']}
+        for spelled in ('playtest\\gdd-turn.spec.ts', 'playtest/gdd-turn.spec.ts'):
+            self.assertFalse(main_check.gate_row_gone('[desktop] › %s:4:1 › a title' % spelled, res), spelled)
+        self.assertTrue(main_check.gate_row_gone('[desktop] › playtest\\gone.spec.ts:4:1 › a title', res))
+
     def test_gate_passed_ids_by_exit(self):
         green = {'exit': 0, 'passedTests': ['A.one', 'A.two'], 'failedTests': []}
         self.assertEqual(main_check.gate_passed_ids(green, []), {'A.one', 'A.two'})

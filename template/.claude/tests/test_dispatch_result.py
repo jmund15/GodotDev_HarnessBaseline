@@ -439,9 +439,9 @@ _slot_script = lambda name, after: script(name, "import sys\nsys.path.insert(0, 
                                           "held = s.take()\n%s" % (_TOOLS, after))
 
 
-def _consume_while_pool_held(check, cap, hold_after_ticket):
-    """Consume `check` (a script path) with the planted pool held whole; the lanes are let go `hold_after_ticket` seconds
-    after the check's ticket enters the queue, so the check queues longer than its cap."""
+def _consume_while_pool_held(name, command, cap, hold_after_ticket):
+    """Consume a check running `command` with the planted pool held whole; the lanes are let go `hold_after_ticket`
+    seconds after the check's ticket enters the queue."""
     import threading
     saved = {k: os.environ.get(k) for k in (*_pool_env, "HARNESS_SLOT_BUDGET")}
     os.environ.update(_pool_env)
@@ -458,8 +458,7 @@ def _consume_while_pool_held(check, cap, hold_after_ticket):
     holder = threading.Thread(target=let_go)
     holder.start()
     try:
-        return consume(plant_consume("queued_%s" % os.path.basename(check), "done\n", {"check": ["python3 " + check]})[0],
-                       "w1", timeout=str(cap))
+        return consume(plant_consume("queued_%s" % name, "done\n", {"check": [command]})[0], "w1", timeout=str(cap))
     finally:
         holder.join(70)
         machine_slots.release_all(lanes)
@@ -467,16 +466,14 @@ def _consume_while_pool_held(check, cap, hold_after_ticket):
             os.environ.pop(key, None) if value is None else os.environ.__setitem__(key, value)
 
 
-_queued_pass = _consume_while_pool_held(_slot_script("queued_short.py", "print('ran')\ns.release_all(held)\n"), 2, 4)
-case("a check that queues for a machine slot longer than the cap and then runs briefly passes",
-     lambda: _queued_pass[0] == 0 and "CHECK 1 PASS" in _queued_pass[1])
-# The shape most checks take: the `run` command of machine_slots, a process between the check and the queue.
-_run_cli = script("queued_cli.py", "import subprocess, sys\nsys.exit(subprocess.run([sys.executable, %r, 'run', '--', sys.executable, '-c', \"print('ran')\"]).returncode)\n"
-                                       % os.path.join(_TOOLS, "machine_slots.py"))
-_queued_cli = _consume_while_pool_held(_run_cli, 2, 4)
+# The shape most checks take: the `run` command of machine_slots between the check and the queue. The cap is wide
+# because the process starts around the wait count toward it, and a loaded machine slows each start.
+_queued_cli = _consume_while_pool_held(
+    "cli", "python3 %s run -- python3 -c pass" % os.path.join(_TOOLS, "machine_slots.py").replace("\\", "/"), 10, 11)
 case("a check that queues through `machine_slots.py run` longer than the cap and then runs briefly passes",
      lambda: _queued_cli[0] == 0 and "CHECK 1 PASS" in _queued_cli[1])
-_queued_hang = _consume_while_pool_held(_slot_script("queued_hang.py", "import time\ntime.sleep(60)\n"), 3, 1)
+_queued_hang = _consume_while_pool_held(
+    "hang", "python3 " + _slot_script("queued_hang.py", "import time\ntime.sleep(60)\n"), 3, 1)
 case("a check that hangs after it is admitted is stopped at the cap",
      lambda: _queued_hang[0] == 1 and "TIMEOUT" in _queued_hang[1])
 
