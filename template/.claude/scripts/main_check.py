@@ -144,6 +144,8 @@ GATE_PROJECT_STREAM = ("BUILD", "IMPORT_GATE", "SUITE", "BATCH", "DIAGNOSE", "DE
 GATE_ECHO = re.compile("^(%s)" % "|".join(GATE_STREAM + GATE_PROJECT_STREAM))
 FAILED_TEST_LINE = re.compile(r"^FAILED_TEST=(.+)$", re.MULTILINE)
 PASSED_TEST_LINE = re.compile(r"^PASSED_TEST=(.+)$", re.MULTILINE)
+PLAYWRIGHT_ID = re.compile(r"^(\[[^\]]+\] \u203a ([^\u203a:]+?)):\d+:\d+ \u203a ")
+VITEST_ID = re.compile(r"^(\S+) > ")
 CAUSE_LINE = re.compile(r"INTERNALERROR|\bERROR\b|[Ee]rror")
 GHA_LINE_PREFIX = re.compile("^[^\\t]*\\t[^\\t]*\\t\\ufeff?\\d{4}-\\d\\d-\\d\\dT[\\d:.]+Z ?")
 
@@ -1173,6 +1175,38 @@ def gate_passed_ids(gate, failed):
     return ids - set(failed) - set(gate.get("failedTests") or [])
 
 
+def gate_id_scope(test_id):
+    """(scope, file) of a gate test id, or None for an id that names no test of a file. A Playwright id
+    (`[project] \u203a file:line:col \u203a title`) scopes to its project and file; a vitest id (`file > full name`) to its
+    file. A stage's own id (`typecheck`, `vitest`, a bare file) names no test."""
+    match = PLAYWRIGHT_ID.match(test_id or "")
+    if match:
+        return match.group(1), match.group(2)
+    match = VITEST_ID.match(test_id or "")
+    return (match.group(1), match.group(1)) if match else None
+
+
+def gate_scopes(gate, failed):
+    """The scopes whose tests a gate's lists show it ran: those of every listed passed or failed test id."""
+    ids = [i for i in list((gate or {}).get("passedTests") or []) + list(failed) if isinstance(i, str)]
+    return {scope[0] for scope in map(gate_id_scope, ids) if scope}
+
+
+def gate_row_gone(name, res):
+    """Whether a green gate shows the test a gate row names no longer exists by that id: it ran the id's project and file
+    (`res["gate_scopes"]`) and listed no such id, or the file is no longer tracked at the tip (`res["tracked"]`, None when
+    unread). A Playwright id carries the test's line, so a moved, renamed, split or deleted test never appears by its old
+    id again. A gate that ran other specs only proves nothing about this one. A red gate proves nothing either: it may
+    have stopped early or left a serial group's tests unrun."""
+    scope = gate_id_scope(name)
+    if not scope or not res.get("gate_pass"):
+        return False
+    key, file = scope[0], scope[1].replace("\\", "/")
+    tracked = res.get("tracked")
+    return key in res.get("gate_scopes", ()) or (
+        tracked is not None and not any(path == file or path.endswith("/" + file) for path in tracked))
+
+
 def first_failure_line(detail, cause=None):
     """The line that names a red: a timeout or crash names itself (`TIMEOUT after Ns`), whatever the proof printed
     before it was ended; any other red names the first failed test's own summary line when the output has one (pytest's
@@ -1210,7 +1244,8 @@ def apply_result(doc, res):
     on Linux proves Linux itself, so its Linux rows clear like any own-platform row. A gate row clears when the gate's own
     pass list names it (`res["gate_passed"]`, `gate_passed_ids`), green or red: a green run may have run only some of the
     tests, so it proves only the rows it names. A green gate that listed no pass at all (`res["gate_listed"]` false: a gate
-    that keeps no list) clears every open gate row."""
+    that keeps no list) clears every open gate row. A green gate also clears a row whose test is gone (`gate_row_gone`): it
+    ran the test's project and file without that id, or the file left the tree."""
     now, tip, platform = res["now"], res["tip"], platform_name()
     linux = res.get("linux") or {}
     rows = doc["rows"]
@@ -1225,7 +1260,8 @@ def apply_result(doc, res):
             continue
         if (row.get("kind") == "proof" and (row["name"] not in res["present"] or row["name"] in res["passed"])) or (
                 row.get("kind") == "gate" and (row["name"] in res.get("gate_passed", ())
-                                               or (res["gate_pass"] and not res.get("gate_listed")))):
+                                               or (res["gate_pass"] and not res.get("gate_listed"))
+                                               or gate_row_gone(row["name"], res))):
             row["clearedAt"], row["clearedBy"] = now, tip
     for fresh in res["rows"]:
         line = fresh.get("firstLine") if fresh["name"] in res["new_reds"] else None
@@ -1271,6 +1307,7 @@ def run_finalize(repo, run_id):
     close_ok, close_why, rec = judge_close(start, closed)
     gate_ok, gate_why, failed, gate_pass = judge_gate(gate, owed)
     gate_passed = gate_passed_ids(gate, failed)
+    listing = git_try(repo, "ls-tree", "-r", "--name-only", tip) if gate_pass else None
     now = iso()
     passed, _failing = settled_by(rec)
     present = tracked_proofs(repo, tip)
@@ -1298,6 +1335,8 @@ def run_finalize(repo, run_id):
     linux, linux_rows = read_baseline_source(repo, tip, present)
     res = {"now": now, "tip": tip, "advance": advance, "rows": rows, "passed": passed, "gate_pass": gate_pass,
            "gate_passed": gate_passed, "gate_listed": bool((gate or {}).get("passedTests")),
+           "gate_scopes": gate_scopes(gate, failed) if gate_pass else set(),
+           "tracked": listing.text.splitlines() if listing and listing.returncode == 0 else None,
            "present": set(present), "new_reds": new_reds, "linux": linux, "linux_rows": linux_rows, "kind": kind,
            "pass": proof_pass}
     wall["finalize"] = time.time() - began
