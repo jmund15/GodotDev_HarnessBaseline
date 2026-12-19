@@ -1667,11 +1667,21 @@ def _upstream_text_at(source: BaselineSource | Path, relpath: str, commit: str |
     return None if data is None else rendered_upstream(relpath, data, subs)
 
 
+def _leaves_profile(source: BaselineSource | Path, relpath: str, entry: dict, layers: list[str]) -> bool:
+    """A shipped row (`tracked` or `forked`) whose path the manifest now ships only to layers outside the
+    profile. The lock still holds it in the profile, so the project holds a file it would never receive
+    again: it reads as a row upstream removed, and a pull retires it."""
+    layer = _manifest_items_v2(source).get(relpath, {}).get("layer")
+    return _entry_status(entry) in ("tracked", "forked") and bool(layer) and layer not in layers
+
+
 def _v2_state(root: Path, source: BaselineSource | Path, lock: dict,
-              relpath: str, entry: dict) -> str:
+              relpath: str, entry: dict, layers: list[str] | None = None) -> str:
     status = _entry_status(entry)
     if status in ("local", "watch"):
         return status
+    if layers is not None and _leaves_profile(source, relpath, entry, layers):
+        return "removed-upstream"
     if status == "forked":
         if lock.get("schema") != 2:
             return "forked"
@@ -1747,7 +1757,9 @@ def move_pin(lock: dict, source: BaselineSource | Path, new_pin: str, taken: set
     """Move the lock's pin to `new_pin`. A row upstream changed between the old pin and the new one,
     that this move did not take (`taken`), records `base: <old pin>`: its reconcile point stays where
     its local copy last matched upstream. Every other row reconciles at the new pin. A shipped row whose
-    layer is the old pin's takes the new pin's layer (an upstream relayer); one relayered here keeps its own."""
+    layer is the old pin's takes the new pin's layer (an upstream relayer); one relayered here keeps its own.
+    A new layer outside the lock's profile is not taken: the row would leave `check` and every later pull, so
+    it keeps its layer until a pull retires it (`_leaves_profile`)."""
     old = lock.get("synced_commit")
     files = lock.get("files") or {}
     if old and old != new_pin:
@@ -1765,10 +1777,11 @@ def move_pin(lock: dict, source: BaselineSource | Path, new_pin: str, taken: set
                 # A recorded unknown base (None) stays unknown: the move is no reconcile point.
                 entry["base"] = old
         before, after = _manifest_layers_at(source, [old, new_pin])
+        profile = [part.strip() for part in (lock.get("profile") or "").split(",") if part.strip()]
         for relpath, entry in files.items():
             was, now = before.get(relpath), after.get(relpath)
             if (_entry_status(entry) in ("tracked", "forked") and was and now and now != was
-                    and entry.get("layer") == was):
+                    and entry.get("layer") == was and (not profile or now in profile)):
                 entry["layer"] = now
     else:
         for relpath in taken:
@@ -1889,7 +1902,7 @@ def _check_results(root: Path, lock: dict, source: BaselineSource,
         if not in_profile(entry, layers, legacy_v1=legacy_v1):
             outside += 1
             continue
-        results[relpath] = _v2_state(root, source, lock, relpath, entry)
+        results[relpath] = _v2_state(root, source, lock, relpath, entry, layers)
     items = _manifest_items_v2(source)
     for relpath, state in results.items():
         item = items.get(relpath)
@@ -3517,7 +3530,7 @@ def plan_pull(root: Path, source: BaselineSource, lock: dict, relpaths: list[str
         for path, entry in sorted(files.items()):
             if not in_profile(entry, layers):
                 continue
-            state = _v2_state(root, source, lock, path, entry)
+            state = _v2_state(root, source, lock, path, entry, layers)
             if state in ("upstream-updated", "new-upstream", *MERGEABLE_STATES) or (
                 state == "removed-upstream" and _entry_status(entry) == "tracked"
             ):
@@ -3530,7 +3543,8 @@ def plan_pull(root: Path, source: BaselineSource, lock: dict, relpaths: list[str
     subs = lock.get("substitutions", {})
     for relpath in dict.fromkeys(targets):
         entry = files.get(relpath)
-        upstream = upstream_text(source, relpath, subs)
+        leaving = entry is not None and _leaves_profile(source, relpath, entry, layers)
+        upstream = None if leaving else upstream_text(source, relpath, subs)
         if upstream is None:
             if entry is None or _entry_status(entry) != "tracked":
                 raise _missing_error(relpath)

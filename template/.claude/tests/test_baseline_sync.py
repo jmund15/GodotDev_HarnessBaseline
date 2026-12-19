@@ -3201,6 +3201,37 @@ def test_pull_and_update_lock_with_layers_keep_the_lock_profile() -> None:
         assert _load_lock(root)["profile"] == "pure,coding"
 
 
+def test_a_row_upstream_relayers_out_of_the_profile_leaves_with_its_file() -> None:
+    """Upstream moves a held row to a layer this profile lacks. A pull that wrote that layer into the
+    lock hid the row from `check` and every later pull, so the file went stale beside its in-profile
+    subject. The row reads `removed-upstream`; a bare pull retires an unmodified copy and keeps an
+    edited one as the project's own."""
+    clean, edited = ".claude/tests/test_clean.py", ".claude/tests/test_edited.py"
+    with _fixture() as path:
+        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, {
+            clean: {"layer": "coding", "upstream": b"a = 1\n"},
+            edited: {"layer": "coding", "upstream": b"b = 1\n", "local": b"b = 2\n"},
+        })
+        lock = _load_lock(root)
+        lock["profile"] = "pure,coding"
+        _write_json(root / ".claude" / "baseline.lock.json", lock)
+        _commit(root, "pure,coding profile")
+        _write_json(baseline / "baseline.manifest.json", {"version": 2, "files": [
+            {"path": rel, "layer": "godot", "sync": "auto"} for rel in (clean, edited)]})
+        _commit(baseline, "relayer both rows to godot")
+
+        results = _json_output(_run_baseline(root, baseline, "check", "--json"))["results"]
+        assert results[clean] == "removed-upstream", results
+        assert results[edited] == "removed-upstream", results
+
+        pulled = _run_baseline(root, baseline, "pull")
+        assert pulled.returncode == 0, (pulled.stdout + pulled.stderr).decode(errors="replace")
+        files = _load_lock(root)["files"]
+        assert clean not in files and not (root / clean).exists(), files.get(clean)
+        assert files[edited]["status"] == "local" and files[edited]["layer"] == "coding", files[edited]
+        assert (root / edited).read_bytes() == b"b = 2\n"
+
+
 def test_v2_fork_success_and_repeat() -> None:
     rel = ".claude/tools/fork.py"
     with _fixture() as path:
@@ -7067,6 +7098,33 @@ def test_move_pin_follows_an_upstream_relayer_and_keeps_a_local_one() -> None:
         assert lock["files"][kept]["layer"] == "godot", lock["files"][kept]
 
 
+def test_move_pin_keeps_a_row_whose_upstream_relayer_leaves_the_profile() -> None:
+    # A pin move writes a row's new layer only where this profile holds it: a layer outside the profile
+    # would hide the row from check and pull, so it keeps the layer it was pulled at.
+    stays, moves = ".claude/skills/s/reference/stays.md", ".claude/skills/s/reference/moves.md"
+    engine = _load_engine()
+    with _fixture() as path:
+        baseline = path / "baseline"
+        _init_repo(baseline)
+        pins = []
+        for layer in ("coding", "godot"):
+            _write(baseline / "template" / stays, f"{layer}\n".encode())
+            _write(baseline / "template" / moves, b"x\n")
+            manifest = {"version": 2, "files": [
+                {"path": stays, "layer": layer, "sync": "auto"},
+                {"path": moves, "layer": "pure" if layer == "godot" else "coding", "sync": "auto"}]}
+            _write(baseline / "baseline.manifest.json", (json.dumps(manifest, indent=2) + "\n").encode())
+            _commit(baseline, "layer " + layer)
+            pins.append(_branch_sha(baseline))
+        lock = {"schema": 2, "profile": "pure,coding", "synced_commit": pins[0], "files": {
+            stays: {"status": "tracked", "layer": "coding"},
+            moves: {"status": "tracked", "layer": "coding"},
+        }}
+        engine.move_pin(lock, baseline, pins[1], set())
+        assert lock["files"][stays]["layer"] == "coding", lock["files"][stays]
+        assert lock["files"][moves]["layer"] == "pure", lock["files"][moves]
+
+
 def test_foreign_publish_is_not_overwritten_and_move_pin_records_base() -> None:
     """Spec proof: a baseline with two pins (our lock's pin, then a foreign publish) and a
     planted foreign change. Publishing here must not overwrite it; the row it changed must
@@ -7370,6 +7428,7 @@ def main() -> int:
         test_base_unknown_is_listed_and_rejudged_by_keep_local_or_pull,
         test_migration_drops_a_settled_push_verdict_and_keeps_an_open_one,
         test_move_pin_follows_an_upstream_relayer_and_keeps_a_local_one,
+        test_move_pin_keeps_a_row_whose_upstream_relayer_leaves_the_profile,
         test_foreign_publish_is_not_overwritten_and_move_pin_records_base,
         test_pull_runs_for_on_what_it_wrote_and_fails_on_red,
         test_pull_records_each_proof_result_and_the_commit_guard_holds_a_red_one,
@@ -7378,6 +7437,7 @@ def main() -> int:
         test_a_red_pull_stays_in_the_journal_that_check_and_the_next_pull_read,
         test_the_runner_stores_the_engine_reads_are_planted,
         test_pull_and_update_lock_with_layers_keep_the_lock_profile,
+        test_a_row_upstream_relayers_out_of_the_profile_leaves_with_its_file,
         test_pull_proves_a_path_it_retires_like_one_it_writes,
         test_a_committed_deletion_leaves_the_pull_journal,
     ]
