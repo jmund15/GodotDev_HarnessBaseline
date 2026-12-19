@@ -49,8 +49,8 @@ a caller should use depends on whether a backgrounded job wakes it:
    `harness_tests.py` in `--close`, `--all` or no mode, runs pytest naming no single test file (the whole battery),
    or executes proofs under a `tests/` directory directly,
    draws one `additionalContext` line when its expected time exceeds the call's own timeout (BASH_DEFAULT_MS when it
-   sets none): always for the three runner modes, else the summed recorded seconds (`harness_proof_durations.json` beside
-   HARNESS_TEST_STAMP, else `.claude/logs/`) of the proofs a `--for`/`--proofs-for` run selects or
+   sets none): always for the three runner modes, else the summed recorded seconds (the runner's `durations_path()`,
+   the store every checkout of the repository shares) of the proofs a `--for`/`--proofs-for` run selects or
    the proofs named. An unknown or in-budget time stays silent, and so do `--help`, `--tiers` and a
    command that only names the runner. It never denies; a poll deny replaces it.
 6. Raised foreground timeout (rewrite, interactive orchestrator only). A foreground call that is not a wait loop,

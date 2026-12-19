@@ -47,7 +47,8 @@ class PlantedRoom:
     it as it runs, one at a time), `quiet` whether a wait finds room."""
 
     def __init__(self, quiet=True):
-        self.level, self.quiet, self.waits = ROOMY, quiet, []
+        self.level, self.quiet, self.waits, self.watches = ROOMY, quiet, [], 0
+        self.alive = [["bash.exe", 9.0], ["tee.exe", 0.5]]
 
     def mark(self):
         return None
@@ -58,6 +59,13 @@ class PlantedRoom:
     def wait(self, limit_s):
         self.waits.append(limit_s)
         return 0.0, self.quiet
+
+    def watch(self):
+        self.watches += 1
+        return None
+
+    def running(self, _watch):
+        return self.alive
 
 
 class Contention(unittest.TestCase):
@@ -160,6 +168,14 @@ class Contention(unittest.TestCase):
         self.assertIn("FAIL ", out)
         self.assertNotIn("CONTENDED", out)
         self.assertEqual(room.waits, [], "a red that ran with room has nothing to wait out")
+
+    def test_a_contended_proof_names_what_ran_across_its_alone_run(self):
+        # 12-17: hung proofs' leftover shells were the load that kept their retries crowded, and the report named
+        # only a busy share, so the reader waited for a quiet machine instead of stopping them.
+        code, _calls, room, out = self.run_all({"test_hang.py": [(TIMEOUT, CROWDED), (TIMEOUT, CROWDED)],
+                                                 "test_red.py": [(ASSERT, ROOMY), (ASSERT, ROOMY)]})
+        self.assertIn("bash.exe 9.0", out)
+        self.assertEqual(room.watches, 1, "only a retry of a crowded red reads the process table")
 
     def test_a_contended_error_shows_the_line_that_names_it(self):
         code, _, _, out = self.run_all({"test_err.py": [(ERRORED, CROWDED), (ERRORED, CROWDED)]},
@@ -275,6 +291,21 @@ class RoomReading(unittest.TestCase):
     def test_a_machine_that_cannot_be_read_never_holds_a_wait(self):
         room, _ = self.room([])
         self.assertTrue(room.wait(limit_s=600)[1])
+
+    def test_running_names_the_images_alive_from_the_watch_to_now(self):
+        before = {(10, 1): ("bash.exe", 0), (11, 1): ("bash.exe", 0), (12, 1): ("MsMpEng.exe", 0),
+                  (13, 1): ("python.exe", 0), (14, 1): ("git.exe", 0)}
+        after = {(10, 1): ("bash.exe", 40 * 10 ** 7), (11, 1): ("bash.exe", 50 * 10 ** 7),
+                 (12, 1): ("MsMpEng.exe", 20 * 10 ** 7), (14, 2): ("git.exe", 900 * 10 ** 7),
+                 (15, 9): ("python.exe", 900 * 10 ** 7)}
+        tables, clock = iter([before, after]), iter([0.0, 10.0])
+        room = slots.Room(read=lambda: None, clock=lambda: next(clock), sleep=lambda _s: None,
+                          table=lambda: next(tables))
+        self.assertEqual(room.running(room.watch()), [["bash.exe", 9.0], ["MsMpEng.exe", 2.0]],
+                         "a process started after the watch (the work measured, a reused pid) never counts")
+        tables = iter([None, after])
+        room = slots.Room(read=lambda: None, clock=lambda: 0.0, sleep=lambda _s: None, table=lambda: next(tables))
+        self.assertIsNone(room.running(room.watch()), "a platform with no process table names nothing")
 
     def test_the_live_reading_is_a_cumulative_busy_and_total_pair(self):
         """The first step across the OS boundary: this machine answers with busy <= total, both growing."""

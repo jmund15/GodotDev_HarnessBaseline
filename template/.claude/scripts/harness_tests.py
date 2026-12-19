@@ -781,15 +781,18 @@ def _crowded(result):
     return busy is not None and busy >= _slot_pool.SATURATED
 
 
-def _contended(first, again):
+def _contended(first, again, running=None):
     """The final answer for a proof that failed in the pool and again alone, both while crowded: no verdict.
-    Each attempt line reports how it ended (`_red_line`): a hang, a load-slowed run and a red the load did not cause
-    look alike here, and the reader decides which this was."""
+    Each attempt line reports how it ended (`_red_line`), and `running` (`machine_slots.running_across`) names the
+    processes that ran across the alone run: a hang, its own leftovers, a load-slowed run and a red the load did not
+    cause look alike here, and the reader decides which this was."""
     def line(result):
         last = _red_line(result.detail) or result.status
         return "%s (machine %d%% busy)" % (last, round(100 * result.busy))
     detail = ("CONTENDED: failed in the pool and again alone while the machine had no room.\n  pool: %s\n  alone: %s"
               % (line(first), line(again)))
+    if running:
+        detail += "\n  running across the alone run: %s" % _slot_pool.running_text(running)
     return again._replace(status="contended", detail=detail)
 
 
@@ -2981,9 +2984,10 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
                      _red_line(results[path][2])))
         if crowded:
             wait_for_room(path, first)
+        watch = ctx.room.watch() if crowded and ctx.room else None
         again = attempt(path, _retry_timeout(path, known, timed_out))
         if crowded and again.status == "fail" and _crowded(again):
-            again = _contended(first, again)
+            again = _contended(first, again, ctx.room.running(watch))
         with retry_lock:
             if again[0] != "skipped" and not timed_out:
                 alone_n, alone_s = alone_n + 1, alone_s + again[1]
