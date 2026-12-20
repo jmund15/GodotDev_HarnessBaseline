@@ -304,25 +304,73 @@ def case_directory_and_glob_readers():
     code, out, calls = run(root, "--paths", css, state)
     app = next((c for c in calls if c[0] == "app"), [])
     check("the changed paths are in the plan", css in app and state in app, "%s %s" % (app, out))
-    for reader in ("probe/tree.test.ts", "probe/glob.test.ts", "probe/tpl.test.ts",
+    for reader in ("probe/glob.test.ts", "probe/tpl.test.ts",
                    "site/live/pages.test.mjs", "site/live/heavy.test.mjs",
-                   "probe/lib.test.ts", "site/live/pick.test.mjs", "site/live/pages/sibling.test.mjs"):
+                   "site/live/pick.test.mjs", "site/live/pages/sibling.test.mjs"):
         check("a directory, glob or template reader is added: " + reader, reader in app, "%s %s" % (app, out))
     for reader in ("probe/words.test.ts", "probe/otherdir.test.ts", "probe/root.test.ts", "probe/commented.test.ts",
-                   "probe/stars.test.ts"):
+                   "probe/stars.test.ts", "probe/tree.test.ts", "probe/lib.test.ts", "probe/labels.test.ts"):
         check("a literal that names no folder or file holding a changed path is not added: " + reader, reader not in app,
               "%s %s" % (app, out))
-    said = [line for line in out.splitlines() if " adds " in line]
-    for reader, word, folder in (("probe/tree.test.ts", "src", "src"), ("probe/lib.test.ts", "src", "src"),
-                                 ("probe/labels.test.ts", "site", "site"), ("site/live/pages.test.mjs", "pages", "site/live/pages"),
+    said = [line for line in out.splitlines() if " adds " in line or " skips " in line]
+    for reader, word, folder in (("site/live/pages.test.mjs", "pages", "site/live/pages"),
                                  ("site/live/pick.test.mjs", "pages", "site/live/pages")):
         want = 'reach: app adds %s: the bare word "%s" names folder %s' % (reader, word, folder)
-        check("a reader added only by a bare folder word prints the reader, the word and the folder: " + reader,
+        check("a reader added by a bare word beside it prints the reader, the word and the folder: " + reader,
+              any(line.startswith(want) for line in said), "%s %s" % (said, out))
+    for reader, word, folder in (("probe/tree.test.ts", "src", "src"), ("probe/lib.test.ts", "src", "src"),
+                                 ("probe/labels.test.ts", "site", "site")):
+        want = 'reach: app skips %s: the bare word "%s" names root folder %s' % (reader, word, folder)
+        check("a reader naming a root folder by a bare word is skipped and printed: " + reader,
               any(line.startswith(want) for line in said), "%s %s" % (said, out))
     for reader in ("probe/glob.test.ts", "probe/tpl.test.ts", "site/live/heavy.test.mjs", "site/live/pages/sibling.test.mjs"):
         check("a reader added by a path, glob or template prints no word line: " + reader,
               not any(" adds %s:" % reader in line for line in said), "%s" % said)
-    check("a word reader is still in the plan", all(r in app for r in ("probe/tree.test.ts", "probe/labels.test.ts")), "%s" % app)
+    check("a bare word beside its reader is still in the plan",
+          all(r in app for r in ("site/live/pages.test.mjs", "site/live/pick.test.mjs")), "%s" % app)
+    check("the run still passes", code == 0, out)
+
+
+WORD_TABLE = {
+    "reach": [{"name": "app", "paths": ["design/**"], "cmd": "python3 rec.py app {paths}",
+               "readers": ["probe/**/*.test.ts"]}],
+    "reach_exempt": TABLE["reach_exempt"],
+    "reach_fallback": "python3 rec.py fallback",
+}
+
+
+def case_root_word_is_data():
+    root = plant("rootwords", WORD_TABLE)
+    git(root, "init", "-q", "-b", "main")
+    changed = "design/deck/check.mjs"
+    put(root, changed, "export {};\n")
+    put(root, "probe/tags.test.ts", 'const tags = ["code", "design"];\n')
+    put(root, "probe/label.test.ts", 'const face = label("design");\n')
+    put(root, "probe/object.test.ts", 'const edit = { name: "design" };\n')
+    put(root, "probe/walk.test.ts", 'const found = collectAll("design");\n')
+    put(root, "probe/path.test.ts", 'readFileSync("design/deck/check.mjs", "utf8");\n')
+    put(root, "probe/dir.test.ts", 'const files = sourceFiles("design/deck");\n')
+    put(root, "probe/fsdirect.test.ts", 'import { readdirSync } from "node:fs";\nconst found = collectAll("design");\n')
+    put(root, "probe/helper.ts", 'import { readdirSync } from "fs";\nexport const sourceFiles = () => [];\n')
+    put(root, "probe/viahelper.test.ts", 'import { sourceFiles } from "./helper";\nconst found = sourceFiles("design");\n')
+    put(root, "probe/nofs.ts", 'export const label = (s) => s;\n')
+    put(root, "probe/vianofs.test.ts", 'import { label } from "./nofs";\nconst face = label("design");\n')
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "rootwords")
+    code, out, calls = run(root, "--paths", changed)
+    app = next((c for c in calls if c[0] == "app"), [])
+    for reader in ("probe/fsdirect.test.ts", "probe/viahelper.test.ts"):
+        check("a root word beside a filesystem reach adds its reader: " + reader, reader in app, "%s %s" % (app, out))
+    check("a root word whose imports never reach the filesystem is skipped", "probe/vianofs.test.ts" not in app
+          and any(line.startswith('reach: app skips probe/vianofs.test.ts: ') for line in out.splitlines()), out)
+    for reader in ("probe/path.test.ts", "probe/dir.test.ts"):
+        check("a reader that names the changed path or its folder is added: " + reader, reader in app,
+              "%s %s" % (app, out))
+    for reader in ("probe/tags.test.ts", "probe/label.test.ts", "probe/object.test.ts", "probe/walk.test.ts"):
+        check("a reader whose only link is a root folder word is not added: " + reader, reader not in app,
+              "%s %s" % (app, out))
+        check("a root folder word skip is printed for: " + reader,
+              any(line.startswith('reach: app skips %s: ' % reader) for line in out.splitlines()), out)
     check("the run still passes", code == 0, out)
 
 
@@ -343,7 +391,7 @@ if __name__ == "__main__":
     try:
         for fn in (case_matched_entries, case_long_path_list_splits, case_fallback_and_exempt, case_wide_entries_in_a_dispatched_job, case_wide_verdict_reads_every_chunk, case_failure, case_dry_run,
                    case_no_config, case_refusal, case_git_collection,
-                   case_readers, case_directory_and_glob_readers, case_readers_validation):
+                   case_readers, case_directory_and_glob_readers, case_root_word_is_data, case_readers_validation):
             try:
                 fn()
             except Exception as exc:  # noqa: BLE001 - a crash is a failure

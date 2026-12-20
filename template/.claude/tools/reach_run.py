@@ -11,9 +11,11 @@ is refused):
     matching those globs whose text names that path joins the entry's matched paths. A file names a path when a quoted
     string literal in it is that path (repo-relative) or resolves to it from the reader's own folder (so a same-named
     file in another folder does not match), when a glob literal or template path pattern it contains matches the path
-    (a directory prefix such as `src/ui` names files under it; a bare word counts when it is a folder that exists at
-    the root or beside the reader and holds the path, in any call, so a label array naming such a word adds its reader
-    for one extra run, and the run prints that reader with the word and the folder; a bare glob such as `*.css` matches only inside the reader's own folder), or when the quoted path
+    (a directory prefix such as `src/ui` names files under it; a bare word counts when it is a folder beside the reader
+    that holds the path, and the run prints that reader with the word and the folder; a bare word that names only a
+    root folder is data as often as a read, so it adds its reader only when the reader reaches a filesystem module
+    through its imports (its own or a repo module it imports, transitively), else the run prints the reader as skipped; a bare glob
+    such as `*.css` matches only inside the reader's own folder), or when the quoted path
     resolves to the path's folder. Comments are masked. Collected
     paths that no longer exist are not passed; an entry whose matched
     paths were all deleted prints `skipped` rather than run a path-less form.
@@ -161,12 +163,12 @@ def path_refs(reader, text):
 
     A quoted literal names a path when it is that path (repo-relative or from the reader's folder), matches it as a glob
     (`*`, `?`, `**`) or template (`${...}` over a folder path), or is a directory that holds it. A bare word is read as
-    a directory when it is a folder that exists at the root or beside the reader, whatever call it sits in; a bare glob
-    is read from the reader's own folder only; a pure-dots literal (a root computed as `../..`) names no folder of its
-    own."""
+    a directory when it is a folder beside the reader; a bare word that is a folder only at the root is returned as
+    `root_words`, which adds no reader. A bare glob is read from the reader's own folder only; a pure-dots literal
+    (a root computed as `../..`) names no folder of its own."""
     here = posixpath.dirname(reader)
     masked = mask_comments(text)
-    exact, dirs, patterns, words = set(), set(), [], {}
+    exact, dirs, patterns, words, root_words = set(), set(), [], {}, {}
     for m in (mm for pattern in QUOTED for mm in pattern.finditer(masked)):
         raw = m.group(1).replace("\\", "/").strip()
         if not raw or "://" in raw:
@@ -199,23 +201,58 @@ def path_refs(reader, text):
             if os.path.isdir(os.path.join(ROOT, c)):
                 if "/" in lit:
                     dirs.add(c)
-                else:
+                elif c == posixpath.normpath(posixpath.join(here, lit)):
                     words.setdefault(c, lit)
-    return exact, dirs, patterns, {c: w for c, w in words.items() if c not in dirs}
+                else:
+                    root_words.setdefault(c, lit)
+    words = {c: w for c, w in words.items() if c not in dirs}
+    return exact, dirs, patterns, words, {c: w for c, w in root_words.items() if c not in dirs and c not in words}
+
+
+FS_MODULES = {"fs", "fs/promises", "glob", "fast-glob", "globby", "tinyglobby"}
+IMPORT_RX = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']([^"']+)["']""")
+SOURCE_EXT = ("", ".ts", ".tsx", ".mjs", ".js", ".cjs", ".mts", "/index.ts", "/index.tsx", "/index.mjs", "/index.js")
+
+
+def reaches_filesystem(reader, text, seen=None):
+    """True when `text` of `reader` imports a filesystem module, or a repo file (a relative import) that does, at any depth."""
+    seen = seen if seen is not None else {reader}
+    here = posixpath.dirname(reader)
+    for spec in IMPORT_RX.findall(mask_comments(text)):
+        if (spec[5:] if spec.startswith("node:") else spec) in FS_MODULES:
+            return True
+        if not spec.startswith("."):
+            continue
+        base = posixpath.normpath(posixpath.join(here, spec))
+        for ext in SOURCE_EXT:
+            dep = base + ext
+            if dep in seen or not os.path.isfile(os.path.join(ROOT, dep)):
+                continue
+            seen.add(dep)
+            try:
+                with open(os.path.join(ROOT, dep), encoding="utf-8", errors="replace") as fh:
+                    if reaches_filesystem(dep, fh.read(), seen):
+                        return True
+            except OSError:
+                pass
+            break
+    return False
 
 
 def readers_for(globs, targets):
-    """(readers, why): tracked files matching `globs` whose text names one of `targets`, and for each reader added only
-    by a bare word the (word, folder) pairs that reached a target. A word is the one reach that is over-inclusive on
-    data (a label array naming a folder), so the plan states it."""
-    found, why = [], {}
+    """(readers, why, skipped): tracked files matching `globs` whose text names one of `targets`; for each reader added
+    by a bare word beside it, the (word, folder) pairs that reached a target; for each reader a bare word at the root
+    names, the same pairs: such a reader is added (and listed in `why`) when it reaches a filesystem module, else
+    skipped. A word at the root is also data (a label array, an object value, a call argument); a reader that cannot
+    read files cannot be reading the folder."""
+    found, why, skipped = [], {}, {}
     for reader in (p for p in git_lines("ls-files") if matches(p, globs)):
         try:
             with open(os.path.join(ROOT, reader), encoding="utf-8", errors="replace") as fh:
                 text = fh.read()
         except OSError:
             continue
-        exact, dirs, patterns, words = path_refs(reader, text)
+        exact, dirs, patterns, words, root_words = path_refs(reader, text)
         if any(target in exact or any(target.startswith(d + "/") for d in dirs)
                or any(rx.match(target) for rx in patterns) for target in targets):
             found.append(reader)
@@ -224,17 +261,27 @@ def readers_for(globs, targets):
         if by_word:
             found.append(reader)
             why[reader] = by_word
-    return sorted(found), why
+            continue
+        by_root = sorted({(w, c) for c, w in root_words.items() if any(target.startswith(c + "/") for target in targets)})
+        if by_root:
+            if reaches_filesystem(reader, text):
+                found.append(reader)
+                why[reader] = by_root
+            else:
+                skipped[reader] = by_root
+    return sorted(found), why, skipped
 
 
 def plan(table, paths):
-    """Entries that run (name, cmd template, matched paths), and the paths no entry or exemption covers."""
+    """Entries that run (name, cmd template, matched paths, word readers, skipped root-word readers), and the paths no
+    entry or exemption covers."""
     steps, covered = [], set()
     for entry in table["reach"]:
         hit = [p for p in paths if matches(p, entry["paths"])]
         if hit:
-            extra, why = readers_for(entry["readers"], hit) if entry.get("readers") else ([], {})
-            steps.append((entry["name"], entry["cmd"], hit + [p for p in extra if p not in hit], why))
+            extra, why, skipped = readers_for(entry["readers"], hit) if entry.get("readers") else ([], {}, {})
+            skipped = {r: v for r, v in skipped.items() if r not in extra}
+            steps.append((entry["name"], entry["cmd"], hit + [p for p in extra if p not in hit], why, skipped))
             covered.update(hit)
     exempt = table.get("reach_exempt") or []
     loose = [p for p in paths if p not in covered and not matches(p, exempt)]
@@ -287,10 +334,14 @@ def main(argv):
               % (len(loose), ", ".join(loose)))
         return 2
     failed, left = [], []
-    for name, cmd, hit, why in steps:
+    for name, cmd, hit, why, skipped in steps:
         for reader, pairs in sorted(why.items()):
             for word, folder in pairs:
                 print('reach: %s adds %s: the bare word "%s" names folder %s, which holds a changed path' % (name, reader, word, folder))
+        for reader, pairs in sorted(skipped.items()):
+            for word, folder in pairs:
+                print('reach: %s skips %s: the bare word "%s" names root folder %s, which holds a changed path; '
+                      'name the path in the reader to run it' % (name, reader, word, folder))
         live = [p for p in hit if p not in gone]
         if "{paths}" in cmd and not live:
             print("reach: %s %d path(s) -> skipped (all deleted)" % (name, len(hit)))
