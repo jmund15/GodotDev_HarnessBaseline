@@ -807,13 +807,15 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES, f
     proved_full = (state.get("full") or {}).get("checkedTo")
     if full and proved_full == tip:
         skipped = "the tip %s is already proved in full" % tip[:12]
-        put_record(repo, run_id, "start", {"tip": tip, "kind": kind, "skipped": skipped, "startedAt": began})
+        put_record(repo, run_id, "start", {"tip": tip, "kind": kind, "skipped": skipped, "startedAt": began,
+                                            "ioPriority": IO_PRIORITY})
         say("full pass skipped: " + skipped)
         return 0
     range_start = state["checkedTo"]
     live_until = began + job_minutes(repo, tip, WORKFLOW_FULL if full else WORKFLOW) * 60
     put_record(repo, run_id, "start", {"tip": tip, "rangeStart": range_start, "dispatched": dispatched, "kind": kind,
-                                        "startedAt": began, "liveUntil": live_until})
+                                        "startedAt": began, "liveUntil": live_until,
+                                        "ioPriority": IO_PRIORITY})
     run = {"id": run_id, "start": iso(began), "liveUntil": iso(live_until), "end": None, "stage": "close",
            "outcome": None, "detail": None, "wall": None}
     try:
@@ -1476,10 +1478,60 @@ def build_parser():
     return parser
 
 
+# The I/O priority classes the process attribute holds: 0 very low, 1 low, 2 normal. A scheduled task starts its process at low,
+# and every process the check starts inherits it; synchronous writers at low wait each other out in whole timer ticks (15.6 ms),
+# which froze a gate's databases. Set at the top of `main` and kept in the close's start record.
+IO_PRIORITY_CLASS = 33
+IO_NORMAL = 2
+IO_PRIORITY = None
+
+
+def raise_io_priority(ntdll=None):
+    """Raises this process's I/O priority to normal when it is lower; CPU class and page priority stay as they are.
+    Returns `{"before", "after"}` (`after` is None where it could not be read) with an `error` when a read or the set failed, and never raises.
+    None off Windows."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    got = {"before": None, "after": None}
+    try:
+        if ntdll is None:
+            ntdll = ctypes.WinDLL("ntdll")
+            kernel = ctypes.WinDLL("kernel32")
+            kernel.GetCurrentProcess.restype = ctypes.c_void_p
+            ntdll.NtQueryInformationProcess.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p]
+            ntdll.NtSetInformationProcess.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong]
+            me = kernel.GetCurrentProcess()
+        else:
+            me = -1
+
+        def read():
+            value = ctypes.c_ulong()
+            status = ntdll.NtQueryInformationProcess(me, IO_PRIORITY_CLASS, ctypes.byref(value), 4, None)
+            if status:
+                raise OSError("NtQueryInformationProcess failed %#x" % (status & 0xFFFFFFFF))
+            return value.value
+
+        got["before"] = got["after"] = read()
+        if got["before"] < IO_NORMAL:
+            value = ctypes.c_ulong(IO_NORMAL)
+            status = ntdll.NtSetInformationProcess(me, IO_PRIORITY_CLASS, ctypes.byref(value), 4)
+            if status:
+                raise OSError("NtSetInformationProcess failed %#x" % (status & 0xFFFFFFFF))
+            got["after"] = read()
+    except Exception as exc:
+        got["error"] = "%s: %s" % (type(exc).__name__, exc)
+        if got["before"] is not None:
+            got["after"] = None
+    return got
+
+
 def main(argv=None):
     # The runner's console may be cp1252 while the gate's log is UTF-8: an echoed test title must never crash the run.
     for channel in (sys.stdout, sys.stderr):
         channel.reconfigure(errors="replace")
+    global IO_PRIORITY
+    IO_PRIORITY = raise_io_priority()
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.session and not args.rows:

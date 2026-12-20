@@ -29,7 +29,7 @@ class MachineSlots(unittest.TestCase):
         self.env = patch.dict(os.environ, env)
         self.env.start()
         self.addCleanup(self.env.stop)
-        for name in ('HARNESS_SLOT_BUDGET', 'HARNESS_MACHINE_ROOT'):
+        for name in ('HARNESS_SLOT_BUDGET', 'HARNESS_MACHINE_ROOT', slots.WAIT_TAG_ENV):
             old = os.environ.pop(name, None)
             self.addCleanup(lambda n=name, v=old: os.environ.__setitem__(n, v) if v is not None else os.environ.pop(n, None))
 
