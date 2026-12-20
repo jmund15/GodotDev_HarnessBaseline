@@ -26,7 +26,7 @@ close     Fetches `origin/main` and the state branch, resets the worktree to the
           the tip's `proof_serial` proofs alone; each pass first holds its machine lanes, `close_lanes`) with a junit file, at the priority the close was started at and in the width
           that leaves the sessions sharing the machine the other half, printing each pass's command and its exit with its last line. Beside each pass a probe
           at the same priority records the seconds the probe was held off the CPU, by higher-priority work or equal-priority load (`starvation_probe`;
-          the close record's `starved`, per pass): a wall-clock bound in any proof of that pass ran that much short. The junit file becomes the close
+          the close record's `starved`, per pass): a wall-clock bound in any proof of that pass ran that much short. The record's `laneWait` keeps the seconds the close queued for its lanes before the first pass, and the seconds per queue phase. The junit file becomes the close
           record: a file with a failing case is a red proof row (its first failing line, or `timeout` for a case that
           outran its bound), and each `proof_quarantine` entry prints with its cause and its result. A red never stops
           another test and nothing is retried or bisected, so a row carries no culprit commit. The run is killed at
@@ -756,19 +756,20 @@ def land_selection(repo, range_start, tip, rows, dispatched):
 
 
 @contextlib.contextmanager
-def close_lanes(commands, deadline):
+def close_lanes(commands, deadline, split=None):
     """The machine lanes the close's passes hold (`machine_slots`, the pool every project on this machine shares),
     taken once and returned after the last pass, so no pass queues behind work admitted between passes: the parallel
     pass's worker count, or every lane but the reserve when a serial pass follows, since that pass runs alone. Yields
     the passes' environment additions, which loan the lanes to their proofs so nothing inside queues for one, or None
-    when the lanes did not come before `deadline`."""
+    when the lanes did not come before `deadline`. `split`, a dict, receives the seconds the take spent per queue phase
+    (`machine_slots.take`)."""
     if not commands:
         yield {}
         return
     count = max(machine_slots.pytest_workers(command) or 1 for command in commands)
     if any("--harness-serial" in command for command in commands):
         count = max(count, machine_slots.capacity())
-    held = machine_slots.take(False, count, deadline=deadline, notice=True, reserve=False)
+    held = machine_slots.take(False, count, deadline=deadline, notice=True, reserve=False, split=split)
     try:
         yield None if held is None else {"HARNESS_SLOT_BUDGET": "1", "HARNESS_MACHINE_ROOT": machine_slots.machine_root()}
     finally:
@@ -870,9 +871,9 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES, f
     deadline = began + cap_minutes * 60 * DEADLINE_SHARE
     code, text, junits, starved, loads = 0, "", [], {}, {}
     passes = pytest_passes(run_dir(repo, run_id), adaptation.get(claude, "proof_serial"), close_workers(env), proofs)
-    queued = time.time()
-    with close_lanes([command for command, _ in passes], deadline) as loan:
-        waited = time.time() - queued
+    queued, phases = time.time(), {}
+    with close_lanes([command for command, _ in passes], deadline, phases) as loan:
+        waited = lane_wait = time.time() - queued
         for command, junit in passes:
             label = os.path.basename(junit)[len("close_"):-len(".xml")]
             say("pytest %s pass (%s): %s" % (label, selection["pass"], " ".join(command)))
@@ -905,6 +906,7 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES, f
         say(reuse_line(reuse, doc["record"], saved))
     doc["starved"] = starved
     doc["load"] = loads
+    doc["laneWait"] = {"seconds": round(lane_wait, 1), "split": {k: round(v, 1) for k, v in phases.items()}}
     doc["pass"] = selection["pass"]
     doc["selection"] = {"proofs": None if proofs is None else len(proofs), "battery": selection["battery"],
                         "changed": selection["changed"], "why": selection["why"]}

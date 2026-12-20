@@ -160,8 +160,14 @@ kind_state() {  # $1 kind -> every SC_ variable and argv array after the launche
     sc_validate_common >/dev/null 2>&1
     declare -p $(compgen -v SC_) EXTRA_ARGS VERBOSE_ARGS EFFORT_ARGS 2>/dev/null )
 }
+# Every kind's parsed state is checked for the row's built-ins, in process. What a launcher's run_claude does with that
+# state is the same code for every kind (and test_sidecar_tool_profiles.sh runs scout and author through all four
+# launchers), so each launcher runs the one kind that holds the write tools, where a launcher dropping them shows.
 for kind in $KINDS; do
   state="$(kind_state "$kind")"
+  check "-G $kind: the parsed state's built-ins equal the kind's row" "${KIND_BUILTINS[$kind]:-<no row>}" \
+        "$( ( eval "$state"; printf '%s' "${SC_RESOLVED_BUILTINS-<unset>}" ) 2>/dev/null )"
+  [ "$kind" = author ] || continue
   for launcher in "${LAUNCHERS[@]}"; do
     body="${BODY[$launcher]}"
     argv="$WORK/argv.kind.$launcher.$kind"
@@ -218,7 +224,7 @@ accepts "a signed removal resolves" -m m -G scout -t -mcp:ai-worker
 refuses "-B refuses off arm" "arm" -m m -G scout -B Read
 accepts "-G bench-review resolves" -m m -G bench-review
 
-expected=$((8 + ${#LAUNCHERS[@]} * 3 * 4 + ${#LAUNCHERS[@]} * 4 + 12))
+expected=$((8 + ${#LAUNCHERS[@]} * 3 * 4 + 4 + ${#LAUNCHERS[@]} + 12))
 [ "$ran" -eq "$expected" ] || { echo "FAIL expected $expected cases, ran $ran"; fail=1; }
 [ "$fail" = 0 ] && echo "PASS test_sidecar_tools_limit" || echo "FAIL test_sidecar_tools_limit"
 exit "$fail"

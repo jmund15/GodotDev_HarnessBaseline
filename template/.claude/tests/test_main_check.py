@@ -1850,6 +1850,37 @@ class CloseStage(StageCase):
         self.assertEqual(doc['load'], {'parallel': planted, 'serial': planted})
         self.assertRegex(out, r'pytest parallel pass exit 0: .*; load: machine 87% busy, the pass 6\.8 cores, outside it 14\.1 of 24 cores')
 
+    def test_the_close_record_keeps_the_wait_for_its_lanes_and_where_the_wait_went(self):
+        # Run 50560406291-1 waited 263 s for lanes before its first case; only the job log said so, and it is not kept.
+        self.write(ADAPTATION, json.dumps({'proof_serial': {'test_alone.py': 'alone'}}))
+        self.commit_as('serial')
+        self.push()
+        self.plan_close({'proofs': ['test_alone.py'], 'red': []})
+
+        def taking(*args, split=None, **kwargs):
+            (split if split is not None else {}).update(behind=0.0, collect=250.5)
+            return []
+        with patch.object(main_check.machine_slots, 'take', taking):
+            self.stage('close', 'r1')
+        waited = self.record('r1', 'close')['laneWait']
+        self.assertEqual(waited['split'], {'behind': 0.0, 'collect': 250.5})
+        self.assertGreaterEqual(waited['seconds'], 0, 'the seconds are measured around the take, the pass count aside')
+
+    def test_a_close_whose_lanes_never_came_still_records_the_wait(self):
+        self.write(ADAPTATION, json.dumps({}))
+        self.commit_as('seed')
+        self.push()
+        self.plan_close()
+
+        def taking(*args, split=None, **kwargs):
+            (split if split is not None else {}).update(drain=9.0)
+            return None
+        with patch.object(main_check.machine_slots, 'take', taking):
+            self.stage('close', 'r1')
+        doc = self.record('r1', 'close')
+        self.assertIsNone(doc['record'])
+        self.assertEqual(doc['laneWait']['split'], {'drain': 9.0})
+
     def test_a_real_pytest_run_becomes_red_rows_and_quarantine_lines_in_the_close_record(self):
         # The live child boundary once: no close plan, so a real pytest runs the planted tests and the junit file it wrote is read.
         self.live = ('close',)

@@ -49,9 +49,10 @@ killed() { # the captured stream's first events, then the child dies with no res
 use_line() { # <n> : one assistant request of 200k fresh input and 20k output
   printf '{"type":"assistant","session_id":"S-B","message":{"id":"msg_%s","model":"%s","content":[{"type":"text","text":"x"}],"usage":{"input_tokens":200000,"output_tokens":20000}}}\n' "$1" "$SC_MODEL"
 }
-spender() { # 24 large requests over 12 s, then its result: a dollar stop would end it before the result line
+spender() { # 6 large requests over 3 s (each already far past the model's history; the poll is 1 s, so the watcher reads
+  # them mid-run), then its result: a dollar stop would end it before the result line
   printf '{"type":"system","subtype":"init","session_id":"S-B"}\n'
-  local i; for i in $(seq 1 24); do use_line "$i"; sleep 0.5; done
+  local i; for i in $(seq 1 6); do use_line "$i"; sleep 0.5; done
   printf '{"type":"result","session_id":"S-B","is_error":false,"result":"finished"}\n'
 }
 

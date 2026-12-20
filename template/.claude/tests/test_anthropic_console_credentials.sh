@@ -219,35 +219,30 @@ run_scan "primary" "$RECORD" "$KEY_PRIMARY" "$KEY_SECONDARY"
 [ ! -e "$MARKER" ]
 check "a normal Console result writes no credit-exhausted marker" $? "$HOME_DIR/.claude"
 
-rm -f "$RECORD" "$LEDGER" "$SHIM_LOG" "$STUB_ENV_OUT"
-launch "$CONSOLE_SECOND" "$RECORD"
-rc=$?
-[ "$rc" = 0 ]
-check "the second Console plan's launch completes through the planted shim" $? "rc=$rc $(<"$NATIVE/launch.err")"
-run_scan "secondary" "$RECORD" "$KEY_SECONDARY" "$KEY_PRIMARY"
-
 # ---- R1: the child result is wired to the credit-exhausted marker ---------------------------
 # The endpoint can refuse a spent credit while the ledger still shows dollars left, and C7's error
 # reaches the launcher only on the child's own result. The marker is the plan's exhausted fact for
 # the rest of the cycle; before this wiring the probe's --child-result mode had no caller at all.
+# The SECOND plan's launch is this one: its child records its argv and environment like the primary's and then answers
+# with the credit error, so one launch proves the second plan's key handling (the scan below) and the plan the marker
+# names. The launcher code a normal result runs is the primary launch's above; both Console launchers share one
+# exhausted path, and a launcher that marked a hardcoded default plan (the first) instead of the plan it is running
+# fails here. The marker is removed first, so its single entry is the proof.
 STUB_EXHAUSTED="$STUB_DIR/claude-exhausted"
-cat > "$STUB_EXHAUSTED" <<'STUB'
-#!/usr/bin/env bash
-cat >/dev/null
+sed -e '/^echo .{"type":"result","subtype":"success"/d' "$CLAUDE_BIN" > "$STUB_EXHAUSTED"
+cat >> "$STUB_EXHAUSTED" <<'STUB'
 echo '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Credit balance is too low","session_id":"stub-sid"}'
 exit 1
 STUB
 chmod +x "$STUB_EXHAUSTED"
 
-# One credit-exhausted launch, on the SECOND plan: both Console launchers run one exhausted path, and a launcher
-# that marked a hardcoded default plan (the first) instead of the plan it is running fails here. The marker is
-# removed first, so its single entry is the proof.
-rm -f "$MARKER" "$RECORD" "$LEDGER"
+rm -f "$MARKER" "$RECORD" "$LEDGER" "$SHIM_LOG" "$STUB_ENV_OUT"
 ( export CLAUDE_BIN="$STUB_EXHAUSTED"
   launch "$CONSOLE_SECOND" "$RECORD" ) >/dev/null 2>"$NATIVE/exhausted2.err"
 rc=$?
 [ -s "$RECORD" ]
 check "the credit-exhausted launch still writes its run record (the marker hook is after it in the launcher)" $? "rc=$rc $(<"$NATIVE/exhausted2.err")"
+run_scan "secondary" "$RECORD" "$KEY_SECONDARY" "$KEY_PRIMARY"
 IFS=$'\t' read -r entries expected_cycle < <(python3 - "$MARKER" "$NATIVE/cycles.json" <<'PY'
 import json, os, sys
 sys.stdout.reconfigure(newline="\n")
