@@ -396,20 +396,22 @@ fi
 SCRIPTS_DIR="$ROOT/scripts"
 CASE13_OK=1
 CASE13_DETAIL=()
+# One in-process read per script: a sed and a grep per line spawned hundreds of processes for a text scan.
 for s in "$SCRIPTS_DIR"/*.sh; do
   [ -f "$s" ] || continue
-  grep -q 'lib/sidecar_common\.sh"' "$s" || continue
-  src_line="$(grep -n 'lib/sidecar_common\.sh"' "$s" | tail -1 | cut -d: -f1)"
+  mapfile -t s_lines < "$s"
+  src_line=0
+  for ((i = 0; i < ${#s_lines[@]}; i++)); do
+    [[ "${s_lines[i]}" == *'lib/sidecar_common.sh"'* ]] && src_line=$((i + 1))
+  done
+  [ "$src_line" -gt 0 ] || continue
   next_line=""
-  ln=$((src_line + 1))
-  total="$(wc -l < "$s")"
-  while [ "$ln" -le "$total" ]; do
-    text="$(sed -n "${ln}p" "$s")"
-    trimmed="$(printf '%s' "$text" | sed 's/^[[:space:]]*//')"
+  for ((i = src_line; i < ${#s_lines[@]}; i++)); do
+    trimmed="${s_lines[i]#"${s_lines[i]%%[![:space:]]*}"}"
     case "$trimmed" in
-      ""|"#"*) ln=$((ln+1)); continue ;;
-      "set "*) ln=$((ln+1)); continue ;;
-      [A-Za-z_]*=*) ln=$((ln+1)); continue ;;
+      ""|"#"*) continue ;;
+      "set "*) continue ;;
+      [A-Za-z_]*=*) continue ;;
       *) next_line="$trimmed"; break ;;
     esac
   done

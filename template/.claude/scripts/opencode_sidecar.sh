@@ -233,24 +233,10 @@ oc_live_probe() {
   [ "$code" = "200" ]
 }
 
-# Start this dispatch's own proxy carrying its config pin. PYTHONUTF8 matters: without it
-# the server crashes at startup printing its banner through a cp1252 console (measured).
-oc_proxy_start() {
-  local bin cfg port_log
-  bin="$(oc_litellm_bin)" || { echo "litellm not found (uv tool install 'litellm[proxy]'; set OC_LITELLM_BIN)" >&2; return 4; }
-  [ "$SC_API_MODE" = "responses" ] && { oc_litellm_version_ok "$bin" || return 4; }
-  SC_PROXY_VERSION="$(oc_litellm_version "$bin")"   # the run record names it; the registry decides what it measures
-  OC_PORT="$(python3 "$OC_PROBE" freeport)"
-  sc_dirname _oc_logdir "$OC_LOG"
-  mkdir -p "$_oc_logdir"
-
-  # The config lives in the STATE DIR, not `mktemp`: the proxy is a native Windows exe that
-  # cannot read a POSIX-side /tmp when this script runs under WSL, and a drive-letter path
-  # under MSYS needed cygpath anyway. The state dir is readable from both worlds unchanged.
-  cfg="$OC_USER_HOME/.local/state/litellm-opencode/config-$$.yaml"
-  sc_on_exit 'rm -f "$OC_CFG_PATH" 2>/dev/null || :'
-  OC_CFG_PATH="$cfg"
-
+# One launch's proxy config, written to <cfg>: the registry's call shape, a fresh master key for this proxy
+# (OC_PROXY_KEY, which the child keeps) and the compaction hook when asked for. Sets OC_LLM_MODEL and OC_PROXY_KEY.
+oc_write_config() {
+  local cfg="$1"
   # Registry-stated call shape (apiMode): most Zen models answer on the ordinary Chat
   # Completions surface litellm assumes by default. muse-spark specifically only answers on
   # the OpenAI Responses API (/v1/responses) — every Chat Completions call 500s instantly
@@ -282,6 +268,27 @@ oc_proxy_start() {
       printf '  callbacks: oc_compaction_hook_%s.proxy_handler_instance\n' "$$"
     fi
   } > "$cfg"
+}
+
+# Start this dispatch's own proxy carrying its config pin. PYTHONUTF8 matters: without it
+# the server crashes at startup printing its banner through a cp1252 console (measured).
+oc_proxy_start() {
+  local bin cfg port_log
+  bin="$(oc_litellm_bin)" || { echo "litellm not found (uv tool install 'litellm[proxy]'; set OC_LITELLM_BIN)" >&2; return 4; }
+  [ "$SC_API_MODE" = "responses" ] && { oc_litellm_version_ok "$bin" || return 4; }
+  SC_PROXY_VERSION="$(oc_litellm_version "$bin")"   # the run record names it; the registry decides what it measures
+  OC_PORT="$(python3 "$OC_PROBE" freeport)"
+  sc_dirname _oc_logdir "$OC_LOG"
+  mkdir -p "$_oc_logdir"
+
+  # The config lives in the STATE DIR, not `mktemp`: the proxy is a native Windows exe that
+  # cannot read a POSIX-side /tmp when this script runs under WSL, and a drive-letter path
+  # under MSYS needed cygpath anyway. The state dir is readable from both worlds unchanged.
+  cfg="$OC_USER_HOME/.local/state/litellm-opencode/config-$$.yaml"
+  sc_on_exit 'rm -f "$OC_CFG_PATH" 2>/dev/null || :'
+  OC_CFG_PATH="$cfg"
+
+  oc_write_config "$cfg"
   [ -z "${OC_COMPACTION_EFFORT:-}${OC_COMPACTION_THINK_BUDGET:-}" ] ||
     sc_on_exit 'rm -f "$(dirname "$OC_CFG_PATH")/oc_compaction_hook_$$.py" 2>/dev/null || :'
 

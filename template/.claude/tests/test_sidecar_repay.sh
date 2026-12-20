@@ -59,9 +59,9 @@ use_line() { # <n> <session> <tool> <path> : one assistant tool call
 result_line() { # <n> <session> <text>
   printf '{"type":"user","session_id":"%s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_%s","content":"%s"}]}}\n' "$2" "$1" "$3"
 }
-worker() { # a different file each time, then a result
+worker() { # a different file each time, then a result: the record's workKey does not depend on how long the child runs
   printf '{"type":"system","subtype":"init","session_id":"S-W"}\n'
-  local i; for i in 1 2 3 4 5 6 7 8; do use_line "$i" S-W Read "/f$i.md"; result_line "$i" S-W "text $i"; sleep 0.5; done
+  local i; for i in 1 2 3 4 5 6 7 8; do use_line "$i" S-W Read "/f$i.md"; result_line "$i" S-W "text $i"; done
   printf '{"type":"result","session_id":"S-W","is_error":false,"result":"done"}\n'
 }
 

@@ -10,7 +10,7 @@ R="$HERE/.."
 D="$(mktemp -d)"
 trap 'rm -rf "$D"' EXIT
 fail=0
-eval "$(sed -n '/^OC_LITELLM_MIN_VERSION=/p;/^oc_litellm_bin() {/,/^}/p;/^oc_litellm_version() {/,/^}/p;/^oc_litellm_version_ok() {/,/^}/p;/^oc_proxy_start() {/,/^}/p' "$R/scripts/opencode_sidecar.sh")"
+eval "$(sed -n '/^OC_LITELLM_MIN_VERSION=/p;/^oc_litellm_bin() {/,/^}/p;/^oc_litellm_version() {/,/^}/p;/^oc_litellm_version_ok() {/,/^}/p;/^oc_write_config() {/,/^}/p;/^oc_proxy_start() {/,/^}/p' "$R/scripts/opencode_sidecar.sh")"
 # The probe runs through a shim that logs each call (its start second and argv) and then runs the real probe, so a
 # case reads which chunks the wait loop asked for and when its last chunk began.
 winpath() { (cd "$1" && { pwd -W 2>/dev/null || pwd; }); }
@@ -36,7 +36,7 @@ cat > "$D/litellm-slow" <<'SH'
 #!/usr/bin/env bash
 port=""; cfg=""; while [ $# -gt 0 ]; do [ "$1" = "--port" ] && port="$2"; [ "$1" = "--config" ] && cfg="$2"; shift; done
 [ -r "$cfg" ] || { echo "no readable --config: $cfg"; exit 3; }
-sleep 12
+sleep 5
 exec python3 -c "
 import http.server, sys
 class H(http.server.BaseHTTPRequestHandler):
@@ -106,21 +106,13 @@ else
 fi
 OC_PROXY_WAIT_MAX=120
 
-cat > "$D/litellm-cfg" <<'SH'
-#!/usr/bin/env bash
-[ "${1:-}" = "--version" ] && { echo "LiteLLM: Current Version = 1.99.0"; exit 0; }
-while [ $# -gt 0 ]; do [ "$1" = "--config" ] && cp "$2" "$CFG_COPY"; shift; done
-exit 1
-SH
-chmod +x "$D/litellm-cfg"
-OC_LITELLM_BIN="$D/litellm-cfg"
+# The config oc_proxy_start hands the proxy is oc_write_config's decision, called here in process: no proxy runs for it.
 flag="use_chat_completions_url_for_anthropic_messages: true"
 for mode in chat responses; do
-  export CFG_COPY="$D/cfg-$mode"
-  (SC_API_MODE="$mode"; oc_proxy_start) >/dev/null 2>&1
-  cfg_text=""; [ -f "$CFG_COPY" ] && cfg_text="$(<"$CFG_COPY")"
-  if [ ! -f "$CFG_COPY" ]; then
-    echo "FAIL $mode: the stub never received a --config"; fail=1
+  SC_API_MODE="$mode" oc_write_config "$D/cfg-$mode"
+  cfg_text=""; [ -f "$D/cfg-$mode" ] && cfg_text="$(<"$D/cfg-$mode")"
+  if [ ! -f "$D/cfg-$mode" ]; then
+    echo "FAIL $mode: oc_write_config wrote no config"; fail=1
   elif [ "$mode" = chat ] && [[ "$cfg_text" != *"$flag"* ]]; then
     echo "FAIL chat: config lets litellm bridge /v1/messages to /responses, which a chat-only Zen model rejects"; fail=1
   elif [ "$mode" = responses ] && [[ "$cfg_text" == *"$flag"* ]]; then
@@ -134,13 +126,13 @@ done
 # fresh key into its config and keeps it for the child, so the proxy is never keyless.
 keys=""
 for n in 1 2; do
-  export CFG_COPY="$D/cfg-key-$n"
-  key="$( (SC_API_MODE=chat; oc_proxy_start >/dev/null 2>&1; printf '%s' "${OC_PROXY_KEY:-}") )"
+  SC_API_MODE=chat oc_write_config "$D/cfg-key-$n"
+  key="${OC_PROXY_KEY:-}"
   in_cfg=""
-  if [ -f "$CFG_COPY" ]; then
+  if [ -f "$D/cfg-key-$n" ]; then
     while IFS= read -r _line; do
       [[ "$_line" == '  master_key: '* ]] && { in_cfg="${_line#  master_key: }"; in_cfg="${in_cfg# }"; break; }
-    done < "$CFG_COPY"
+    done < "$D/cfg-key-$n"
   fi
   if [ -z "$key" ] || [ "$key" != "$in_cfg" ] || [[ "$key" != sk-* ]]; then
     echo "FAIL launch $n: the proxy key the child gets ('$key') is not the config's master_key ('$in_cfg')"; fail=1

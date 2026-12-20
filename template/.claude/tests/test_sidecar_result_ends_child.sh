@@ -45,10 +45,13 @@ wait_release() {
   while [ ! -e "${CASE_RELEASE:?}" ] && [ "$SECONDS" -lt "$dl" ]; do tick 1; done
 }
 # A result, then the wait claude -p does while a background task runs, then the re-wake that task causes.
-lingering_ok() {
-  printf '%s' "$BASHPID" > "$d/stub.pid"
+first_run_rows() {
   printf '{"type":"system","subtype":"init","session_id":"s1"}\n{"type":"assistant","n":1}\n'
   printf '{"type":"result","subtype":"success","is_error":false,"result":"first","session_id":"s1"}\n'
+}
+lingering_ok() {
+  printf '%s' "$BASHPID" > "$d/stub.pid"
+  first_run_rows
   wait_release
   printf '{"type":"system","subtype":"init","session_id":"s1"}\n{"type":"assistant","n":2}\n'
   printf '{"type":"result","subtype":"success","is_error":false,"result":"rewake","session_id":"s1"}\n'
@@ -178,25 +181,20 @@ got="$(settle "$d/r7" 1 text)"
 [ "$got" = "|text|" ] && say "OK   -R with -o text is left for its refusal" \
   || { say "FAIL -R -o text: '$got'"; fail=1; }
 
-json_body() { # <caller-json>
-  SC_RECORD="$d/j.record.json" SC_STALL_SEC=0 SC_WATCH_POLL_SEC=2 SC_RESULT_GRACE_SEC=2 OUTPUT="" rc="" \
-  SC_CALLER_JSON="$1" SC_COMPACT_RESUMES=0
-  sc_run_watched lingering_ok "$d/j.stream" 2> "$d/j.err"
-  sc_resume_loop lingering_ok "$d/j.stream" 2>> "$d/j.err"
-  printf '%s\n' "$OUTPUT" > "$d/j.out"
-}
+# What the watcher leaves OUTPUT holding when it ends a lingering child at the grace is case 1's: the first run's rows,
+# never the re-wake. The json contract is sc_resume_loop's conversion of that OUTPUT, so it runs here on those rows.
 json_run() { # <caller-json> -> converted OUTPUT on stdout
   : > "$d/j.stream"
-  bounded_run j json_body "$1"
-  [ -f "$d/j.out" ] && printf '%s' "$(<"$d/j.out")"
+  ( SC_CALLER_JSON="$1" SC_COMPACT_RESUMES=0 SC_RECORD="$d/j.record.json" rc=0 OUTPUT="$(first_run_rows)"
+    sc_resume_loop lingering_ok "$d/j.stream" 2>> "$d/j.err"; printf '%s' "$OUTPUT" )
 }
 out7="$(json_run 1)"
 kind7="$(python3 -c 'import json,sys
 sys.stdout.reconfigure(newline="\n"); d=json.loads(sys.stdin.read()); print(d.get("type"), d.get("result"))' <<< "$out7" 2>&1)"
-if [ ! -e "$d/j.held" ] && [ "$kind7" = "result first" ] && [[ "$out7" != *rewake* ]] && [[ "$(<"$d/j.err")" == *'terminal result'* ]]; then
-  say "OK   a json-contract run ends at the grace and prints one result object, not stream rows"
+if [ "$kind7" = "result first" ] && [[ "$out7" != *rewake* ]]; then
+  say "OK   a json-contract run prints its first result as one result object, not stream rows"
 else
-  say "FAIL json contract: parsed='$kind7' out=$(printf '%s' "$out7" | tail -c 200) err=$(read_file "$d/j.err")"; fail=1
+  say "FAIL json contract: parsed='$kind7' out=$(printf '%s' "$out7" | tail -c 200)"; fail=1
 fi
 out7b="$(json_run "")"
 n7b=0; while IFS= read -r line7; do [[ "$line7" == *'"type"'* ]] && n7b=$((n7b+1)); done <<< "$out7b"

@@ -4,9 +4,10 @@
 #   A  a rejected allowance stops the child: rc 10, stopReason recorded, marker written, no resume
 #   B  the terminal usage-limit result is not resumed, even when the child lingers after it
 #   C  a transient 429 that later succeeds keeps running and finishes normally
-#   D  api_retry lines are not progress: the stall row still fires, and nothing is killed
+#   H/I ten bare retries are no allowance evidence: the child's own result stands, and an overload resumes (in process)
+#   D  api_retry and system lines do not move the work clock the stall watchdog reads (in process)
 #   E  a live marker refuses a launch even with -A; an expired marker allows it
-#   F  the first 429 retry writes a usage-limit journal row (the session's wake signal) while the run keeps
+#   F  (in process) the first 429 retry writes a usage-limit journal row (the session's wake signal) while the run keeps
 #      retrying; later retries leave it as written, and a stale row from an earlier launch stays behind it
 # Planted children only; nothing reaches a provider. Every case must produce output.
 set -uo pipefail
@@ -25,10 +26,6 @@ SC_RESUME=''
 TMPD="$(mktemp -d)"
 trap 'rm -rf "$TMPD"' EXIT
 . "$HERE/lib/tick.sh"
-# One give-up budget for every wait in this proof, read against wall time so a saturated host's stretched
-# ticks never trip a guard that waits for a marker. It sits below the runner's 300 s bound for this proof
-# (its adaptation.pure.defaults.json proof_timeouts entry), so a wait that never ends fails its named case before the runner ends the proof.
-HANG_SEC=240
 export SIDECAR_EXHAUSTED_DIR="$TMPD/exhausted"
 MARKER="$SIDECAR_EXHAUSTED_DIR/codex.json"
 # A marker is confirmed against a live reading first (`exhausted_marker.py lift`). The planted cache holds a
@@ -181,32 +178,35 @@ read_fields "$MARKER" resetsAt; _got="$RF_resetsAt"
   || bad "J2 an agy quota refusal becomes exit 10 and a marker at its reset" "rc=$rc got=${_got:-none} want=$_want"
 
 # --- H/I: the x2b-s2 retry shape has no allowance evidence; wait for the child's own result
-bare_retries() {
-  init_line S-H
-  local i; for i in $(seq 1 10); do retry_line "$i" 429 S-H; done
-  # Held until the watcher has written its row (a give-up budget ends the wait), as F's child is, so H2 never
-  # rests on how fast a loaded machine runs the watcher.
-  local _dl=$((SECONDS + HANG_SEC))
-  while [ "$(usage_rows)" -lt 1 ] && [ "$SECONDS" -lt "$_dl" ]; do tick 0.25; done
-  printf '{"type":"result","is_error":false,"session_id":"S-H","result":"after ten retries"}\n'
+# H, I, F and D decide what the launcher's poll step (sc_watch_step, over tools/sidecar_resume_check.py --watch) makes of
+# the stream bytes it reads, so they fold hand-written stream bytes through that step in process: no child, no poll
+# wait. What a live child adds (the watcher ending it, its rc, its OUTPUT) is A, B, C and J's.
+watch_begin() { # <label>
+  reset_run "$1"; rm -rf "$SIDECAR_EXHAUSTED_DIR"
+  _sc_off=0; _sc_run=0; _sc_last=0; _sc_result_at=""; _sc_result_err=""; SC_USAGE_MARKED=0
+  rc=0
 }
-reset_run ul-h; rm -rf "$SIDECAR_EXHAUSTED_DIR"
-sc_run_watched bare_retries "$P" 2>"$TMPD/h.err"
-[ "$rc" = 0 ] && [ "$SC_USAGE_LIMITED" = 0 ] && [[ "$OUTPUT" == *'after ten retries'* ]] && [ ! -f "$MARKER" ] \
+# The step's state is this shell's, so the chunk's reader runs here, never in a pipeline's subshell.
+shopt -s lastpipe
+watch_chunk() { # stream lines on stdin: append them to the progress file, then take one poll step
+  cat >> "$P"; sc_watch_step "$P" 2>/dev/null
+}
+watch_begin ul-h
+{ init_line S-H; for i in $(seq 1 10); do retry_line "$i" 429 S-H; done; } | watch_chunk
+[ "$SC_USAGE_LIMITED" = 0 ] && [ -z "$SC_USAGE_LIMIT_RESET" ] && [ "$(usage_rows)" -ge 1 ] \
+  && ok "H2 ten bare retries still write the early usage-limit wake row" \
+  || bad "H2 ten bare retries still write the early usage-limit wake row" "limited=$SC_USAGE_LIMITED rows=$(usage_rows)"
+printf '{"type":"result","is_error":false,"session_id":"S-H","result":"after ten retries"}\n' | watch_chunk
+sc_finish_usage_limit "$P" 2>/dev/null
+[ "$rc" = 0 ] && [ "$SC_USAGE_LIMITED" = 0 ] && [ ! -f "$MARKER" ] \
   && ok "H1 ten bare retries let the child finish successfully without exhaustion" \
   || bad "H1 ten bare retries let the child finish successfully without exhaustion" "rc=$rc limited=$SC_USAGE_LIMITED"
-[ "$(usage_rows)" -ge 1 ] \
-  && ok "H2 ten bare retries still write the early usage-limit wake row" \
-  || bad "H2 ten bare retries still write the early usage-limit wake row" "rows=$(usage_rows)"
 
-bare_then_overload() {
-  init_line S-I
-  local i; for i in $(seq 1 10); do retry_line "$i" 429 S-I; done
-  tick 3
-  printf '{"type":"result","is_error":true,"terminal_reason":"api_error","api_error_status":429,"session_id":"S-I","result":"API Error: Request rejected (429) · Upstream request failed: [overloaded] the server is overloaded; retry shortly"}\n'
-}
-reset_run ul-i; rm -rf "$SIDECAR_EXHAUSTED_DIR"
-sc_run_watched bare_then_overload "$P" 2>"$TMPD/i.err"
+watch_begin ul-i
+{ init_line S-I; for i in $(seq 1 10); do retry_line "$i" 429 S-I; done; } | watch_chunk
+printf '{"type":"result","is_error":true,"terminal_reason":"api_error","api_error_status":429,"session_id":"S-I","result":"API Error: Request rejected (429) · Upstream request failed: [overloaded] the server is overloaded; retry shortly"}\n' | watch_chunk
+sc_finish_usage_limit "$P" 2>/dev/null
+OUTPUT="$(<"$P")"
 [ "$rc" != 10 ] && [ "$SC_USAGE_LIMITED" = 0 ] && [[ "$OUTPUT" == *'[overloaded]'* ]] && [ ! -f "$MARKER" ] \
   && ok "I1 ten bare retries preserve the child's terminal overload, not exit 10" \
   || bad "I1 ten bare retries preserve the child's terminal overload, not exit 10" "rc=$rc limited=$SC_USAGE_LIMITED"
@@ -255,38 +255,22 @@ read_usage_fields transport resetsAt ts
   || bad "B5 the usage-limit hit writes a journal row" "rows=$(usage_rows) transport=$UF_transport resetsAt=$UF_resetsAt want=$RESET"
 
 # --- F: the FIRST retry writes the usage-limit row while the run keeps going; later retries leave it
-# The child holds after its first retry until the test has seen the row (a give-up budget ends the wait), so
-# "while live" never rests on how fast a loaded machine runs the watcher.
-slow_retries() {
-  init_line S-F; work_line S-F
-  retry_line 1 429 S-F
-  local _dl=$((SECONDS + HANG_SEC))
-  while [ ! -f "$TMPD/ul-f.go" ] && [ "$SECONDS" -lt "$_dl" ]; do tick 0.25; done
-  retry_line 2 429 S-F; tick 1
-  work_line S-F
-  printf '{"type":"result","subtype":"success","is_error":false,"session_id":"S-F","result":"the deliverable"}\n'
-}
-reset_run ul-f; rm -rf "$SIDECAR_EXHAUSTED_DIR"
+watch_begin ul-f
 printf '{"event": "usage-limit", "transport": "stale", "retries": 9}\n' > "${SC_RECORD}.journal.jsonl"
-( sc_run_watched slow_retries "$P" 2>/dev/null; printf '%s' "$rc" > "$TMPD/ul-f.rc" ) &
-bg=$!
-first=""; _f1_dl=$((SECONDS + HANG_SEC))
-while kill -0 "$bg" 2>/dev/null && [ "$SECONDS" -lt "$_f1_dl" ]; do
-  # The launch appends this run's row after the stale one; the reader takes the last row in the run.
-  if [ "$(usage_rows)" -ge 2 ]; then read_usage_fields ts; first="$UF_ts"; break; fi
-  tick 0.25
-done
-alive=no; kill -0 "$bg" 2>/dev/null && alive=yes
-: > "$TMPD/ul-f.go"
-wait "$bg"; rc="$(cat "$TMPD/ul-f.rc" 2>/dev/null)"
-read_usage_fields ts retries resetsAt
-[ -n "$first" ] && [ "$alive" = yes ] && [ "$UF_retries" = 1 ] && [ -z "$UF_resetsAt" ] \
+{ init_line S-F; work_line S-F; retry_line 1 429 S-F; } | watch_chunk
+# The launch appends this run's row after the stale one; the reader takes the last row in the run.
+first=""; [ "$(usage_rows)" -ge 2 ] && { read_usage_fields ts retries resetsAt; first="$UF_ts"; }
+[ -n "$first" ] && [ "$UF_retries" = 1 ] && [ -z "$UF_resetsAt" ] && [ "$SC_USAGE_LIMITED" = 0 ] \
   && ok "F1 the first 429 retry writes a usage-limit row (retries=1, reset unknown) while the run is live" \
-  || bad "F1 the first 429 retry writes a usage-limit row while the run is live" "first=${first:-none} alive=$alive retries=$UF_retries"
+  || bad "F1 the first 429 retry writes a usage-limit row while the run is live" "first=${first:-none} retries=$UF_retries limited=$SC_USAGE_LIMITED"
+retry_line 2 429 S-F | watch_chunk
+read_usage_fields ts
 [ -n "$first" ] && [ "$(usage_rows)" = 2 ] && [ "$UF_ts" = "$first" ] \
   && ok "F2 the second retry does not append another row" \
   || bad "F2 the second retry does not append another row" "first=${first:-none} rows=$(usage_rows)"
-[ "$rc" = 0 ] && ok "F3 the run keeps retrying and finishes normally (rc=0)" || bad "F3 the run keeps retrying and finishes normally" "rc=$rc"
+{ work_line S-F; printf '{"type":"result","subtype":"success","is_error":false,"session_id":"S-F","result":"the deliverable"}\n'; } | watch_chunk
+sc_finish_usage_limit "$P" 2>/dev/null
+[ "$rc" = 0 ] && [ "$SC_USAGE_LIMITED" = 0 ] && [ ! -f "$MARKER" ] && ok "F3 the run keeps retrying and finishes normally (rc=0)" || bad "F3 the run keeps retrying and finishes normally" "rc=$rc limited=$SC_USAGE_LIMITED"
 
 # --- C: transient 429s that clear keep running
 transient_then_success() {
@@ -301,33 +285,20 @@ sc_run_watched transient_then_success "$P" 2>/dev/null
   && ok "C1 transient 429s separated by work finish normally with no marker" \
   || bad "C1 transient 429s separated by work finish normally with no marker" "rc=$rc limited=${SC_USAGE_LIMITED:-unset} marker=$([ -f "$MARKER" ] && echo yes || echo no)"
 
-# --- D: retry lines are not progress — the marker fires and the run keeps going
-retry_non429() {
-  init_line S-D; work_line S-D
-  # Retry and system lines keep coming until the test has seen the stalled row (a give-up budget ends the wait), as
-  # F's child holds, so the mark never races a fixed run length on a loaded machine.
-  local i=0 _dl=$((SECONDS + HANG_SEC))
-  while [ ! -f "$TMPD/ul-d.go" ] && [ "$SECONDS" -lt "$_dl" ]; do
-    i=$((i + 1)); retry_line "$i" 529 S-D; printf '{"type":"system","subtype":"thinking_tokens","session_id":"S-D"}\n'; tick 0.5
-  done
-  printf '{"type":"result","session_id":"S-D","is_error":false,"result":"never stalled"}\n'
-}
-reset_run ul-d; SC_STALL_SEC=4
-# The run must be observed WHILE it is silent, so it goes in a subshell that reports its own rc.
-( sc_run_watched retry_non429 "$P" 2>/dev/null; printf '%s' "$rc" > "$TMPD/ul-d.rc"; printf '%s' "$OUTPUT" > "$TMPD/ul-d.out" ) &
-bg=$!
-# Watch for the whole run: the mark lands one poll after SC_STALL_SEC idle, plus each poll's python start.
-marked=no; waited=0; _d1_dl=$((SECONDS + HANG_SEC))
-while kill -0 "$bg" 2>/dev/null && [ "$SECONDS" -lt "$_d1_dl" ]; do
-  if journal_has "${SC_RECORD}.journal.jsonl" stalled; then marked=yes; : > "$TMPD/ul-d.go"; break; fi
-  tick 0.25; waited=$((waited + 1))
-done
-wait "$bg"; rc="$(cat "$TMPD/ul-d.rc" 2>/dev/null)"
-[ "$marked" = yes ] && [ "$rc" = 0 ] && [[ "$(<"$TMPD/ul-d.out")" == *'never stalled'* ]] \
-  && [ ! -s "$CNT" ] \
-  && ok "D1 api_retry and system lines do not reset the stall reading (stalled row, then the run finished rc=0)" \
-  || bad "D1 api_retry and system lines do not reset the stall reading" "marked=$marked waited=${waited} rc=$rc"
-SC_STALL_SEC=900
+# --- D: retry lines are not progress: they leave the work clock where the last work event set it
+# The watcher judges a stall from that clock, so a stream of api_retry and system lines must not move it. The clock
+# is planted at 1 (never a time the machine can reach) and the case asks whether a chunk moved it, so no wait decides
+# it; the stalled row and the run's survival are test_sidecar_stall_watchdog.sh's.
+watch_begin ul-d
+{ init_line S-D; work_line S-D; } | watch_chunk
+_work_moved=no; [ "$_sc_last" != 0 ] && _work_moved=yes
+_sc_last=1
+{ for i in 1 2 3; do retry_line "$i" 529 S-D; printf '{"type":"system","subtype":"thinking_tokens","session_id":"S-D"}\n'; done; } | watch_chunk
+_after_retries="$_sc_last"
+work_line S-D | watch_chunk
+[ "$_work_moved" = yes ] && [ "$_after_retries" = 1 ] && [ "$_sc_last" != 1 ] && [ "$SC_USAGE_LIMITED" = 0 ] \
+  && ok "D1 api_retry and system lines do not move the work clock; a work event does" \
+  || bad "D1 api_retry and system lines do not move the work clock; a work event does" "work_moved=$_work_moved after_retries=$_after_retries after_work=$_sc_last"
 
 # --- E: the marker gate
 write_marker() { # <expiresAt>
