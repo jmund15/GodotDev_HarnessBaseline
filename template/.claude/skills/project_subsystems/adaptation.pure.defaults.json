@@ -56,8 +56,6 @@
     "test_semantic_search_idle_install.py": 300,
     "test_sidecar_detach.sh": 300,
     "test_sidecar_review_cli.py": 300,
-    "test_sidecar_tools_limit.sh": 300,
-    "test_sidecar_usage_limit.sh": 300,
     "test_vault_sync_sync.py": 300,
     "test_session_digest_workflow_results.py": 300,
     "test_anthropic_sidecar_plan.py": 340
