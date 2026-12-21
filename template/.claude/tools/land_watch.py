@@ -5,7 +5,7 @@
   python3 .claude/tools/land_watch.py main-check --sha <landed sha> [--timeout-min 110]
 
 `watch` waits for the land run of one pushed commit and prints one terminal line: `LANDED <sha>` (the `landed=` sha when the runner rebased, else the pushed one),
-`RED <stage line>`, `CANCELLED run <id>` (cancelled on purpose), `LOST run <id> attempt <n>` (a job ended with no step run, or its checkout failed, and its log carries no LAND_RESULT line: the land script never judged the commit; nothing re-runs it, so the session lands again) or `UNREAD run <id>` (its log cannot be read or has no LAND_RESULT line: exit 2, never LANDED from the pushed sha); at `--timeout-min` it prints `TIMEOUT` and exits 2. When the branch has runs but none for `--sha`, it prints `NO RUN matches <sha> among <runs seen>` once and, if that holds for NO_MATCH_MIN minutes, prints it again and exits 2; a branch with no runs at all keeps waiting. After LANDED it moves the shared checkout onto the new `origin/<default>` when that loses nothing.
+`RED <stage line>`, `CANCELLED run <id>` (cancelled on purpose), `LOST run <id> attempt <n>` (a job ended with no step run, or its checkout failed, and its log carries no LAND_RESULT line: the land script never judged the commit; nothing re-runs it, so the session lands again) or `UNREAD run <id>` (its log cannot be read or has no LAND_RESULT line, for a green run after LOG_WAIT_MIN minutes of re-reads, since GitHub publishes a log a while after its run completes: exit 2, never LANDED from the pushed sha); at `--timeout-min` it prints `TIMEOUT` and exits 2. When the branch has runs but none for `--sha`, it prints `NO RUN matches <sha> among <runs seen>` once and, if that holds for NO_MATCH_MIN minutes, prints it again and exits 2; a branch with no runs at all keeps waiting. After LANDED it moves the shared checkout onto the new `origin/<default>` when that loses nothing.
 
 `main-check` waits for the main check that covers a landed sha (`main_check.json` on the state branch: `checkedTo`
 contains the sha; only a finished run moves it, and a no-verdict run never does) and prints one terminal line:
@@ -30,6 +30,7 @@ from _git_run import run as git_run  # noqa: E402
 WORKFLOW = 'land.yml'
 LAND_STEP = 'Land'
 NO_MATCH_MIN = 5
+LOG_WAIT_MIN = 5
 
 
 def gh(*args):
@@ -189,6 +190,7 @@ def watch(branch, sha, timeout_min, no_match_min=NO_MATCH_MIN):
     deadline = time.time() + timeout_min * 60
     last = None
     unmatched_since = None
+    log_wait_until = None
     while time.time() < deadline:
         rc, out, _ = gh('run', 'list', '--workflow', WORKFLOW, '--branch', branch, '-L', '20',
                         '--json', 'databaseId,headSha,status,conclusion,attempt')
@@ -215,6 +217,11 @@ def watch(branch, sha, timeout_min, no_match_min=NO_MATCH_MIN):
                 if r['conclusion'] == 'success':
                     result = land_line(r['databaseId'])
                     if result is None:
+                        # GitHub publishes a run's log a while after the run completes, so an empty read waits for it.
+                        log_wait_until = log_wait_until or time.time() + LOG_WAIT_MIN * 60
+                        if time.time() < min(log_wait_until, deadline):
+                            time.sleep(30)
+                            continue
                         print(unread_line(r['databaseId']))
                         return 2
                     print('LANDED %s' % landed_of(result, sha))
