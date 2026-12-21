@@ -264,7 +264,8 @@
     "opus": [
       {"id": "claude-opus-4-8", "since": "2026-07-15T23:32:11Z", "until": "2026-07-24T19:43:00Z", "evidence": "Transcript census 2026-09-22 (message.model over every ~/.claude/projects transcript, 7,419 files): first claude-opus-4-8 2026-07-15T23:32:11Z, first claude-opus-5 2026-07-24T19:43:00Z. The prior claude-opus-4-7 was last seen 2026-04-28, so the 4-7 -> 4-8 switch falls in a gap with no evidence and stays open."},
       {"id": "claude-opus-5", "until": "2026-09-22T22:45:03Z", "evidence": "Same census: first claude-opus-5-5 2026-09-22T22:45:03Z. Every Anthropic-transport opus arm record (2026-09-05 .. 2026-09-15) reports servedModel claude-opus-5."},
-      {"id": "claude-opus-5-5"}
+      {"id": "claude-opus-5-5", "until": "2026-12-21T20:30:00Z", "evidence": "Probe 2026-12-21 (client 2.1.348): bare `opus` still served claude-opus-5-5; with ANTHROPIC_DEFAULT_OPUS_MODEL set in the user settings `env` it served claude-opus-5-6. The boundary is when that override went into every login's settings."},
+      {"id": "claude-opus-5-6"}
     ],
     "fable": [
       {"id": "claude-fable-5", "since": "2026-07-19T14:42:49Z", "until": "2026-09-01T23:48:39Z", "evidence": "Transcript census 2026-09-22: claude-fable-5 first 2026-07-19T14:42:49Z, last 2026-08-31T09:39:19Z; claude-fable-5-1 first 2026-09-01T23:48:39Z, no overlap. Every fable arm record (2026-09-05 onward) reports servedModel claude-fable-5-1."},
@@ -274,7 +275,8 @@
     "sonnet": [
       {"id": "claude-sonnet-5", "since": "2026-07-16T01:05:12Z", "until": "2026-10-09",
         "evidence": "Probe 2026-09-28T18:25Z (client 2.1.284): bare `sonnet` served claude-sonnet-5. Probe 2026-10-09 (client 2.1.295, `claude -p --model sonnet --output-format json`): modelUsage claude-sonnet-5-5. The switch falls between the probes with no finer evidence, so the boundary is the second probe's date."},
-      {"id": "claude-sonnet-5-5"}
+      {"id": "claude-sonnet-5-5", "until": "2026-12-21T20:30:00Z", "evidence": "Probe 2026-12-21 (client 2.1.348): bare `sonnet` still served claude-sonnet-5-5; with ANTHROPIC_DEFAULT_SONNET_MODEL set in the user settings `env` it served claude-sonnet-5-6. The boundary is when that override went into every login's settings."},
+      {"id": "claude-sonnet-5-6"}
     ],
     "haiku": [
       {"id": "claude-haiku-4-5-20251001", "since": "2026-04-27T22:36:35Z", "until": "2026-10-09", "evidence": "Probe 2026-10-09 (client 2.1.295, `claude -p --model haiku --output-format json`): modelUsage claude-haiku-5-5; the switch date has no finer evidence, so the boundary is the probe date. Before it: transcript census 2026-09-22, claude-haiku-4-5-20251001 is the only haiku id, first seen 2026-04-27T22:36:35Z (the earliest transcript); arm records echo it as claude-haiku-4-5 (servedIds)."},
@@ -815,22 +817,49 @@
     },
     {
       "_rosterComment": "The anthropic rows below are the HOST transport, added 2026-09-04. They are DISPATCHABILITY rows only: what anthropic_sidecar.sh can spawn. Role SEMANTICS -- which role to reach for and at what effort -- stay in reference/model_ladder_evidence.md (the transport's roleSource), which is why each current row's effort.evidence is `see-ladder` rather than a measurement duplicated here. A current row's `roles` is its own name because on this transport the alias IS the role; that is not a tier claim about another transport. Superseded and retired rows claim no role.",
+      "id": "claude-opus-5-6",
+      "input": ["text", "image", "pdf"],
+      "limits": {"contextTokens": 1000000, "maxOutputTokens": 128000},
+      "_limitsSource": "Anthropic first-party, read 2026-12-21: https://platform.claude.com/docs/en/about-claude/models/overview (context window 1M, max output 128K)",
+      "railTier": "condensed",
+      "_railTierComment": "Carried from the claude-opus-5-5 row (Owner ruling 2026-12-21: 5.6 supersedes 5.5 and keeps its roles, effort and cells until real use shows a difference; no bench run.). Carried from the claude-opus-5 row: before this row existed a claude-opus-5-5 session read that row by id prefix, so condensed is the tier Opus 5.5 sessions already ran on. Basis: the 2026-09-23 O10 matrix, whose verdicts live in the benchmarking plugin; no measurement in this tree backs it. Revert to detailed when a job on this row breaks a rule the detailed rail states and the condensed rail omits.",
+      "alias": "opus",
+      "transport": "anthropic",
+      "label": "Opus 5.6", "family": "opus", "version": "claude-opus-5-6", "lifecycle": "current", "order": 19, "costRank": 2, "prior": "frontier",
+      "roles": ["orchestrator", "architect", "executor"],
+      "_rolesComment": "Carried from the claude-opus-5-5 row. Owner ruling 2026-12-21: 5.6 supersedes 5.5 and keeps its roles, effort and cells until real use shows a difference; no bench run. Orchestrator: owner ruling 2026-10-08; Opus 5.5 does orchestration well.",
+      "effort": {
+        "avoid": ["low", "max"],
+        "avoidRef": "`max` is confirmed wasteful on this row's family; `low` has no pick: no shape in the cell starts at `low`, and checked low-thought work goes to haiku at `medium` for less.",
+        "evidence": "see-ladder"
+      },
+      "price": {
+        "cacheMissPer1M": 4,
+        "outputPer1M": 20,
+        "cacheHitPer1M": 0.2,
+        "cacheWrite5mPer1M": 5,
+        "cacheWrite1hPer1M": 8,
+        "currency": "USD",
+        "asOf": "2026-12-21",
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing"
+      },
+      "authTier": "open",
+      "gate": {
+        "minBand": "Surplus"
+      }
+    },
+    {
       "id": "claude-opus-5-5",
       "input": ["text", "image", "pdf"],
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 128000},
       "_limitsSource": "Anthropic first-party, read 2026-09-30: https://platform.claude.com/docs/en/about-claude/models/overview (context window 1M, max output 128K)",
       "railTier": "condensed",
       "_railTierComment": "Carried from the claude-opus-5 row: before this row existed a claude-opus-5-5 session read that row by id prefix, so condensed is the tier Opus 5.5 sessions already ran on. Basis: the 2026-09-23 O10 matrix, whose verdicts live in the benchmarking plugin; no measurement in this tree backs it. Revert to detailed when a job on this row breaks a rule the detailed rail states and the condensed rail omits.",
-      "alias": "opus",
+      "alias": "opus55",
       "transport": "anthropic",
-      "label": "Opus 5.5", "family": "opus", "version": "claude-opus-5-5", "lifecycle": "current", "order": 20, "costRank": 2, "prior": "frontier",
-      "roles": ["orchestrator", "architect", "executor"],
-      "_rolesComment": "Orchestrator: owner ruling 2026-10-08; Opus 5.5 does orchestration well.",
-      "effort": {
-        "avoid": ["low", "max"],
-        "avoidRef": "`max` is confirmed wasteful on this row's family; `low` has no pick: no shape in the cell starts at `low`, and checked low-thought work goes to haiku at `medium` for less.",
-        "evidence": "see-ladder"
-      },
+      "label": "Opus 5.5", "family": "opus", "version": "claude-opus-5-5", "lifecycle": "superseded", "order": 20, "costRank": 2, "prior": "frontier",
+      "roles": [],
+      "effort": {"evidence": "measured", "measuredVersion": "claude-opus-5-5", "evidenceRef": "The ladder's `opus` cells rest on this version until claude-opus-5-6 shows a difference."},
       "price": {
         "cacheMissPer1M": 4,
         "outputPer1M": 20,
@@ -878,6 +907,41 @@
       }
     },
     {
+      "id": "claude-sonnet-5-6",
+      "input": ["text", "image", "pdf"],
+      "limits": {"contextTokens": 1000000, "maxOutputTokens": 128000},
+      "_limitsSource": "Anthropic first-party, read 2026-12-21: https://platform.claude.com/docs/en/about-claude/models/overview (context window 1M, max output 128K)",
+      "railTier": "detailed",
+      "_railTierComment": "Carried from the claude-sonnet-5-5 row (Owner ruling 2026-12-21: 5.6 supersedes 5.5 and keeps its roles, effort and cells until real use shows a difference; no bench run.). Carried from the claude-sonnet-5 row, the tier Sonnet sessions and delegates ran on before this row existed.",
+      "driverNotes": [{"text": "Finish everything the brief names; stop early only when blocked or before a risky step, and name the blocker.", "evidenceRef": "vendor guide prompting-claude-sonnet-5-5 (reasoned); eval agents.partial-coverage.claude-sonnet-5-5", "weakness": "Checks in before the work is done at low/medium effort; eval partial-coverage 50 of 471 agents against 98 of 2330 for all models (keyword count, cause unread).", "removeWhen": "a /pin_ab run of a multi-item brief at `low`, note suppressed on one arm, finishes every item on both arms, or agents.partial-coverage.claude-sonnet-5-5 falls to the all-models share."}, {"text": "Before reporting changed code done, run a check that exercises it (its proof, the build or the command); a syntax-only check or one that failed to start does not count. If none can run, name it instead of reporting done.", "evidenceRef": "vendor guide prompting-claude-sonnet-5-5 (reasoned)", "weakness": "Reports code changes done without a real check at low effort (vendor guide; unseen here).", "removeWhen": "a /pin_ab run of an author brief at `low`, note suppressed on one arm, runs a real check before reporting done on both arms."}, {"text": "When a change alters behaviour, write its proof case and run it on the unchanged code before you edit that code. A failure rebuilt afterward from an old copy is not that run.", "evidenceRef": "use: 3 of 9 sonnet-5-5 medium author jobs, session 00000000 2026-11-01/02: .claude/scratch/fanout-cap/deny-preflight.md, .claude/scratch/route-split/rs-s5.md, .claude/scratch/route-split/rs-s7.md", "weakness": "Edited the code first and rebuilt the failing run from a git copy afterward, in 3 of 9 medium author jobs whose brief and rules/harness_tooling.md both state the order.", "removeWhen": "a /pin_ab run of a RED-first author brief at `medium`, note suppressed on one arm, writes and runs the failing case before the code edit on both arms."}],
+      "alias": "sonnet",
+      "contextSuffix": "[1m]",
+      "_contextSuffixComment": "Client 2.1.283 gives claude-sonnet-5-5 subagents a 200k window (18 compacted at 167k-191k on 2026-09-28) while a `claude-sonnet-5-5[1m]` pin ran to 519,843 context tokens without compacting (probe run wf_4fe964ac-937), so the guard appends the suffix to every native pin of this row; delete this field once an unsuffixed claude-sonnet-5-5 subagent runs past 200k context tokens without compacting.",
+      "transport": "anthropic",
+      "label": "Sonnet 5.6", "family": "sonnet", "version": "claude-sonnet-5-6", "lifecycle": "current", "order": 38, "costRank": 1, "prior": "mid",
+      "roles": ["architect", "executor", "fanout"],
+      "_rolesComment": "Carried from the claude-sonnet-5-5 row. Owner ruling 2026-12-21: 5.6 supersedes 5.5 and keeps its roles, effort and cells until real use shows a difference; no bench run. fanout carries the family's claim; executor and architect are an owner-directed real-world trial that began on 5.5 (2026-09-28) resting on the vendor's release evidence (https://www.anthropic.com/claude-sonnet-5-5). The vendor ranks it below Opus 5.5 on complex, open-ended judgment, so read each architect-tier return with that in mind. Re-judge all three from the trial's ratings and our battery cells.",
+      "effort": {
+        "avoid": ["low", "max"],
+        "avoidRef": "`max` is confirmed wasteful on this row's family; `low` has no pick: haiku at `medium` takes validation, parity refactor and other checked low-thought work for less.",
+        "evidence": "see-ladder"
+      },
+      "price": {
+        "cacheMissPer1M": 2,
+        "outputPer1M": 10,
+        "cacheHitPer1M": 0.1,
+        "cacheWrite5mPer1M": 2.5,
+        "cacheWrite1hPer1M": 4,
+        "currency": "USD",
+        "asOf": "2026-12-21",
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing"
+      },
+      "authTier": "open",
+      "gate": {
+        "minBand": "Surplus"
+      }
+    },
+    {
       "id": "claude-sonnet-5-5",
       "input": ["text", "image", "pdf"],
       "limits": {"contextTokens": 1000000, "maxOutputTokens": 128000},
@@ -885,18 +949,13 @@
       "railTier": "detailed",
       "_railTierComment": "Carried from the claude-sonnet-5 row, the tier Sonnet sessions and delegates ran on before this row existed.",
       "driverNotes": [{"text": "Finish everything the brief names; stop early only when blocked or before a risky step, and name the blocker.", "evidenceRef": "vendor guide prompting-claude-sonnet-5-5 (reasoned); eval agents.partial-coverage.claude-sonnet-5-5", "weakness": "Checks in before the work is done at low/medium effort; eval partial-coverage 50 of 471 agents against 98 of 2330 for all models (keyword count, cause unread).", "removeWhen": "a /pin_ab run of a multi-item brief at `low`, note suppressed on one arm, finishes every item on both arms, or agents.partial-coverage.claude-sonnet-5-5 falls to the all-models share."}, {"text": "Before reporting changed code done, run a check that exercises it (its proof, the build or the command); a syntax-only check or one that failed to start does not count. If none can run, name it instead of reporting done.", "evidenceRef": "vendor guide prompting-claude-sonnet-5-5 (reasoned)", "weakness": "Reports code changes done without a real check at low effort (vendor guide; unseen here).", "removeWhen": "a /pin_ab run of an author brief at `low`, note suppressed on one arm, runs a real check before reporting done on both arms."}, {"text": "When a change alters behaviour, write its proof case and run it on the unchanged code before you edit that code. A failure rebuilt afterward from an old copy is not that run.", "evidenceRef": "use: 3 of 9 sonnet-5-5 medium author jobs, session 00000000 2026-11-01/02: .claude/scratch/fanout-cap/deny-preflight.md, .claude/scratch/route-split/rs-s5.md, .claude/scratch/route-split/rs-s7.md", "weakness": "Edited the code first and rebuilt the failing run from a git copy afterward, in 3 of 9 medium author jobs whose brief and rules/harness_tooling.md both state the order.", "removeWhen": "a /pin_ab run of a RED-first author brief at `medium`, note suppressed on one arm, writes and runs the failing case before the code edit on both arms."}],
-      "alias": "sonnet",
+      "alias": "sonnet55",
       "contextSuffix": "[1m]",
       "_contextSuffixComment": "Client 2.1.283 gives claude-sonnet-5-5 subagents a 200k window (18 compacted at 167k-191k on 2026-09-28) while a `claude-sonnet-5-5[1m]` pin ran to 519,843 context tokens without compacting (probe run wf_4fe964ac-937), so the guard appends the suffix to every native pin of this row; delete this field once an unsuffixed claude-sonnet-5-5 subagent runs past 200k context tokens without compacting.",
       "transport": "anthropic",
-      "label": "Sonnet 5.5", "family": "sonnet", "version": "claude-sonnet-5-5", "lifecycle": "current", "order": 39, "costRank": 1, "prior": "mid",
-      "roles": ["architect", "executor", "fanout"],
-      "_rolesComment": "fanout carries the family's claim; executor and architect are an owner-directed real-world trial (2026-09-28: 'For any further dispatches, use sonnet 5.5 as I would like some real world use'; 'Make sonnet review tier too (want to test that)') resting on the vendor's release evidence (https://www.anthropic.com/claude-sonnet-5-5). The vendor ranks it below Opus 5.5 on complex, open-ended judgment, so read each architect-tier return with that in mind. Re-judge all three from the trial's ratings and our battery cells.",
-      "effort": {
-        "avoid": ["low", "max"],
-        "avoidRef": "`max` is confirmed wasteful on this row's family; `low` has no pick: haiku at `medium` takes validation, parity refactor and other checked low-thought work for less.",
-        "evidence": "see-ladder"
-      },
+      "label": "Sonnet 5.5", "family": "sonnet", "version": "claude-sonnet-5-5", "lifecycle": "superseded", "order": 39, "costRank": 1, "prior": "mid",
+      "roles": [],
+      "effort": {"evidence": "measured", "measuredVersion": "claude-sonnet-5-5", "evidenceRef": "The ladder's `sonnet` cells rest on this version until claude-sonnet-5-6 shows a difference."},
       "price": {
         "cacheMissPer1M": 2,
         "outputPer1M": 10,
