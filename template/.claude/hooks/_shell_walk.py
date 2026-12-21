@@ -2,7 +2,8 @@
 The command walk: the literal values a shell certainly holds at each point of a command, read before it runs.
 
     literal_values(command, cwd, inherit_environment, known, meaning) -> LiteralValues
-        .at(offset)       -> {name: literal} the shell holds when it reaches the segment at `offset` (PWD included)
+        .at(offset)       -> {name: literal} the shell holds when it reaches the segment at `offset` (PWD included;
+                             a compound's closer reads its entry)
         .certain(offset)  -> (a success outcome is reachable, a failure outcome is): what a command there can do
         .entry(offset)    -> the offset bash performs a segment's redirections from (a compound's closer: its entry)
         .effect(offset)   -> the `Effect` `classify` read for the segment there
@@ -503,7 +504,7 @@ def _node_segments(node):
 
 def _head(words):
     """Index of the program a simple command's words run in this shell: past reserved words, `time [-p]`,
-    `NAME=value` and `builtin`/`command`. A reserved word counts only unquoted, as the parser reads one; `builtin`
+    assignment words (`NAME=value`, `a[i]=v`, `NAME+=v`) and `builtin`/`command`. A reserved word counts only unquoted, as the parser reads one; `builtin`
     and `command` run their operand whatever options precede it (`command -p cd`), except `-v`/`-V`, which print it.
     The one program-position reader for word lists."""
     at = 0
@@ -519,7 +520,7 @@ def _head(words):
                 at += 1
         else:
             break
-    while at < len(words) and re.match(_NAME + r"=", words[at].raw):
+    while at < len(words) and _ASSIGNMENT_WORD.match(words[at].raw):
         at += 1
     while at + 1 < len(words) and words[at].value in ("builtin", "command"):
         nxt = at + 1
@@ -1026,24 +1027,25 @@ def _read_mapfile(head, operands, state):
 
 
 def _read_let(head, operands, state):
-    """Each operand is an arithmetic expression: it sets the names it assigns, and reads the rest as numbers."""
-    assigned = set()
+    """Each operand is an arithmetic expression: it sets the names it assigns, and reads the rest as numbers. One it
+    cannot read, or one over a name the state does not hold, may remove a path (`_body_removal`)."""
+    assigned, removes = set(), False
     for word in operands:
         reading = literal_word(word, state)
         names, unheld = _arithmetic(reading or "$", state, bodies=False)
-        if unheld:
-            return {"unread": "value as code"}
         assigned |= names
-    return {"mentions": frozenset(assigned)}
+        removes |= unheld
+    return {"mentions": frozenset(assigned), "removes": removes}
 
 
 def _read_test(head, operands, state):
-    """`-v` names a variable, and a subscript in that name runs its substitution (N15)."""
+    """`-v` names a variable, and a subscript in that name runs its substitution (N15): a body the walk does not
+    trust (`_body_removal`)."""
     for index, word in enumerate(operands[:-1]):
         if word.value == "-v":
             name = literal_word(operands[index + 1], state)
             if name is None or not re.fullmatch(_NAME, name):
-                return {"unread": "value as code"}
+                return {"removes": True}
     return {}
 
 
@@ -1196,8 +1198,8 @@ def classify(node, state, meaning, text):
     """The `Effect` of the simple or opaque command `node` read in `text`, on the values `state` holds there, under the
     call's `meaning`. It reads nothing but its arguments, and the hook process's environment for a git invocation
     (`_proved_by_grammar`). In order: prefix assignments and setters inside any word set their names; a value read
-    as code over a name the state does not hold is unread; then the program word, a name the call redefines, the
-    program's row, a trusted reader, a program a write-grammar row proves writes nothing, any other program."""
+    as code over a name the state does not hold may remove a path; then the program word, a name the call redefines,
+    the program's row, a trusted reader, a program a write-grammar row proves writes nothing, any other program."""
     if not isinstance(node, Simple):
         return _opaque(node, state, text)
     segment = node.segment
@@ -1233,10 +1235,8 @@ def classify(node, state, meaning, text):
                     move_env["CDPATH"] = None  # a value the walk does not hold may name any directory
                 else:
                     move_env["CDPATH"] = raw
-    if unheld:
-        return Effect(removes=True, unread="value as code", mentions=frozenset(mentions))
     head = words[at].value if at < len(words) else ""
-    removes = False
+    removes = unheld  # a value read as code is a body the walk does not trust (`_body_removal`)
     if head:
         resolved = literal_word(words[at], state)
         if resolved is None:
@@ -1255,7 +1255,7 @@ def classify(node, state, meaning, text):
     if move_env:
         fields["move_env"] = move_env
     unread_or_sticky = bool(fields.get("unread") or fields.get("sticky"))
-    fields["removes"] = unread_or_sticky or removes or bool(
+    fields["removes"] = fields.get("removes", False) or unread_or_sticky or removes or bool(
         head and not leaves_paths(head, meaning.path_written)
         and not (row is None and _proved_by_grammar(words, at, state, meaning)))
     effect = Effect(**fields)
@@ -1292,8 +1292,8 @@ def _proved_by_grammar(words, at, state, meaning):
 
 
 def _opaque(node, state, text):
-    """`(( ))`, `[[ ]]` or an array assignment: it sets only names it names (`_bare_names`), and is unread when it reads a
-    value as code over a name the state does not hold (an arithmetic command, a numeric or `-v` test)."""
+    """`(( ))`, `[[ ]]` or an array assignment: it sets only names it names (`_bare_names`), and may remove a path when
+    it reads a value as code over a name the state does not hold (an arithmetic command, a numeric or `-v` test)."""
     span = text[node.segments[0].start:node.segments[-1].end] if node.segments else ""
     mentions = set().union(*(_bare_names(text[segment.start:segment.end]) for segment in node.segments))
     words = [word for segment in node.segments for word in segment.words]
@@ -1309,7 +1309,7 @@ def _opaque(node, state, text):
                 for operand in (words[index - 1], words[index + 1]):
                     reading = _expanded(operand, state)
                     unheld |= reading is None or _arithmetic(reading, state, bodies=False)[1]
-    return Effect(removes=unheld, unread="value as code" if unheld else None, mentions=frozenset(mentions))
+    return Effect(removes=unheld, mentions=frozenset(mentions))
 
 
 def _expanded(word, state):
@@ -1349,7 +1349,7 @@ def _assignment(words, state, mentions):
                   if len(value_word.parts) == 1 and value_word.parts[0][1] in ("u", "d") else None)
     if arithmetic:
         if _arithmetic(arithmetic.group("modern") or arithmetic.group("legacy"), state)[1]:
-            return None  # the name it reads is no integer: classify already reads the command unread
+            return None  # the name it reads is no integer: classify reads it as a body that may remove a path
         return match.group(1), None, True
     value = _held_text(value_word.parts, state, made=True)
     if value is None:
@@ -1376,8 +1376,9 @@ class LiteralValues:
     - a name's value and its export attribute are separate: `export`, `declare -x`/`+x`, `export -n`, `unset` and
       allexport (`set -a`, `bash -a`) set the attribute, and each path's `(value, exported)` survives a join
       (`_ENV`), so the environment a command runs with is each exported name's value on every path to it;
-    - a value read as code (arithmetic, a `-v` operand, `${!N}`, `${N@P}`) over a name the state does not hold is an
-      unread command;
+    - a value read as code (arithmetic, a `-v` operand, `${!N}`, `${N@P}`) over a name the state does not hold runs
+      code only through a subscript's substitution, which is a body the walk does not trust (below). An honest value is
+      a number or a word; only a planted one runs code, so that is no more than a body's reading;
     - `PWD` is the directory. A `cd` or `pushd` to one literal path moves it when it succeeds and leaves it when it
       fails, which a missing target does; `popd`, `cd -`, a glob or an unknown operand leaves it unknown, and
       `PWD=` sets no directory. A move stays certain only where every earlier command of the same call is one the
@@ -1386,16 +1387,17 @@ class LiteralValues:
       removed the directory it names, so the move is uncertain. A loop's repeating part runs from the entry state
       until the entry stops changing, so a value the body sets, and a path its commands may remove, hold for every
       point of it.
-    - A substitution body the walk does not trust may have removed or replaced any path, the shell's own directory
-      included, so it is read where it runs: from the segment that holds it on, `PWD` is unknown and a later `cd`
-      may fail. A command's own expansions run in subshells, so they leave its own directory certain; a body in a
-      closer's redirect is expanded when the compound is reached, so it counts from the start of its `&&`/`||`/`;`
-      item; a body in a loop header or a `case` subject or pattern counts at that construct's entry; and a body in a
-      subshell, a pipeline stage or a background job drops the parent's directory. A body in an earlier item never
-      touches a later one.
+    - A substitution body the walk does not trust runs in a child shell: it moves no directory and sets no value of
+      this one, and acts here only through the filesystem, as a command the walk does not model does. It may have
+      removed any path, so from the segment that holds it on a later `cd` may fail; `PWD` stays, because a removed or
+      replaced directory makes a relative path under it fail, never land elsewhere. A body in a closer's redirect is
+      expanded when the compound is reached, so it counts from the start of its `&&`/`||`/`;` item; a body in a loop
+      header or a `case` subject or pattern counts at that construct's entry; and a body in a subshell, a pipeline
+      stage or a background job reaches the parent the same way. A body in an earlier item never touches a later one.
       `eval` of literal words runs them here. An unread command (`source`, `eval` of anything else, an unresolved
       program word, a redefined name) may install code, and so does a sticky one (every `trap`, `set -x`, an option or
       attribute its row does not list, `enable`): every value at every later point is unknown;
+    - a compound's closer is no command: `at` on it reads the compound's entry, where bash opens its redirections;
     - a command that does not parse knows only what nothing in it names; it keeps no `PWD` when a word is a move,
       and knows nothing at all when it holds `eval`, `source` or `.`;
     - at every point where the values become unknown (`_unknown`) a later git call reads every name the text touched
@@ -1469,9 +1471,10 @@ class LiteralValues:
             if (parsed is None or any(w in ("eval", "source") for w in words)
                     or any(seg.words and seg.words[0].value == "." for seg in parsed.segments)):
                 state = _unknown(state)
-            elif any(_moves(w) for w in words) or self._bodies_remove(
-                    self.segments, self._unremoved(state), 0):
-                state.pop("PWD", None)  # a body the walk cannot place may have removed the directory
+            elif any(_moves(w) for w in words):
+                state.pop("PWD", None)
+            elif self._bodies_remove(self.segments, self._unremoved(state), 0):
+                state = self._body_removal(state)
             end = state
         else:
             self._outcome = self._list(parsed.tree, state)
@@ -1496,10 +1499,12 @@ class LiteralValues:
         return bool(segment.substitutions) and self._bodies_remove((segment,), self._unremoved(state), self._depth)
 
     def _body_removal(self, state):
-        """`state` after a body the walk does not trust may have run: the body may have removed or replaced any path,
-        the shell's own directory included, so the directory is no longer certain and a later `cd` may fail."""
+        """`state` after a body the walk does not trust may have run. The body runs in a child shell, so it moves no
+        directory and sets no value of this one; it acts here only through the filesystem, as a command the walk does
+        not model does: it may have removed any path, so a later `cd` may fail. A removed or replaced directory makes a
+        relative path under it fail, never land elsewhere, so the shell's directory stays the one it was."""
         self._body_runs += 1
-        out = _forget(state, ("PWD",)) if self._gone is None else dict(state)
+        out = dict(state)
         out[_REMOVED] = True
         return out
 
@@ -1562,9 +1567,15 @@ class LiteralValues:
         return min(starts, default=0)
 
     def at(self, offset):
-        """The values the shell holds when it reaches `offset`: the last point at or before it."""
+        """The values the shell holds when it reaches `offset`: the last point at or before it. A compound's closer is
+        no command the walk reaches; bash opens its redirections at the compound's entry (`entry`), so it reads
+        there."""
         index = bisect.bisect_right(self._starts, offset)
-        return dict(self._snapshots[self._starts[index - 1]] if index else self._initial)
+        if not index:
+            return dict(self._initial)
+        start = self._starts[index - 1]
+        entry = self._closers.get(start, start)
+        return self.at(entry) if entry < start else dict(self._snapshots[start])
 
     # -- the walk: each method returns (values on success, values on failure); None is an outcome no run reaches --
     def _view(self, state):
@@ -1843,7 +1854,7 @@ class LiteralValues:
     def _parallel(self, commands, state):
         """The stages of a pipeline each run in a child shell, at the same time: each hands back only its removals,
         and a removal in any stage reaches every other, so the stages are walked again with it set. A body in a
-        stage may also have moved the directory the parent stands in, so no stage reads that directory after it."""
+        stage counts as a removal too (`_body_removal`)."""
         removed, runs, crossed = False, self._body_runs, set(state.get(_CROSSED, ()))
         for command in commands:
             mark, exits = len(self._ends), len(self._exits)
@@ -1865,10 +1876,8 @@ class LiteralValues:
         merged = dict(state)
         if crossed:
             merged[_CROSSED] = frozenset(crossed)
-        if removed:
-            merged[_REMOVED] = True
-        if body and self._gone is None:
-            merged.pop("PWD", None)  # its body outlives the subshell on the filesystem
+        if removed or body:
+            merged[_REMOVED] = True  # a body in a stage outlives the subshell on the filesystem
         return merged
 
     @staticmethod
@@ -1889,9 +1898,8 @@ class LiteralValues:
             ended = self._exits[exits:]
             del self._exits[exits:]  # the child's ends end the child: below they become the status its parent sees
             # A `( )` group is a child shell: the filesystem outlives it and its removals reach the parent, and its
-            # values, moves and options die with it. A body in it may have moved the parent's own directory, so no
-            # later command reads that directory. An `exit` in it ends the child, never the call: at the boundary it
-            # is the status the parent sees (F6).
+            # values, moves and options die with it, and a body in it is a removal (`_body_removal`). An `exit` in it
+            # ends the child, never the call: at the boundary it is the status the parent sees (F6).
             if self._body_runs > runs:
                 state = self._body_removal(state)
             merged = dict(state)
@@ -1956,6 +1964,8 @@ class LiteralValues:
         if effect.unread:
             return self._apply(effect, state)
         rest = _forget(state, effect.mentions)
+        if effect.removes:
+            rest[_REMOVED] = True  # a value read as code is a body the walk does not trust (`_body_removal`)
         return rest, rest
 
     def _simple(self, node, state):

@@ -298,6 +298,16 @@ def main():
         bash('deny a redirect on a cd segment into main', 2, 'cd %s > %s/a.py' % (W, M))
         bash('allow a redirect on a cd segment in the workdir', 0, 'cd %s > %s/a.py' % (M, W))
         bash('deny a bare git write after cd into main', 2, 'cd %s && git commit -m x' % M)
+        # fx-wtfix (replay F1): a compound's redirect opens at its entry, a substitution body runs in a child shell, and
+        # a value read as code is data: none moves the shell, so a relative write after each lands where the shell
+        # stands. Into the main checkout, by a cd or an absolute path, each still denies.
+        for form in ('{ echo a; } > out.txt', '( echo a ) > out.txt', 'if true; then echo a; fi > out.txt',
+                     'while false; do :; done > out.txt', 'x=$(python3 -c "print(1)"); echo a > out.txt',
+                     'echo "$(( 2-s ))"; echo a > out.txt', 'echo $(( n + 1 )); echo a > out.txt'):
+            bash('allow a relative workdir write after: %s' % form, 0, form)
+            bash('deny a relative write after cd into main then: %s' % form, 2, 'cd %s && %s' % (M, form))
+            bash('deny an absolute main write after: %s' % form, 2, form.replace('out.txt', '%s/out.txt' % M))
+        bash('deny a relative write after an unresolved cd', 2, 'cd "$X"; echo a > out.txt')
         bash('deny a bare git add after cd into main', 2, 'cd %s && git add a.py' % M)
         bash('deny a bare git write after pushd into main', 2, 'pushd %s && git commit -m x' % M)
         bash('deny a bare git write after an unresolvable cd', 2, 'cd "$D"; git commit -m x')
@@ -570,10 +580,13 @@ def main():
              'cd %s; x=$(git --git-dir="$X" log); echo z > f' % W)
         bash('allow a write after a loop that reads with an unread value of --contains', 0,
              'cd %s; for b in a b; do x=$(git branch --contains "$b"); done; echo z > f' % W)
-        bash('deny a write after a substitution that may be a branch edit through an unquoted word', 2,
+        # A body that may edit a branch or run a program runs in a child shell: it never moves this one (fx-wtfix).
+        bash('allow a write after a substitution that may be a branch edit through an unquoted word', 0,
              'cd %s; for b in a b; do x=$(git branch --contains $b); done; echo z > f' % W)
-        bash('deny a write after a substitution whose unread branch word may be an option', 2,
+        bash('allow a write after a substitution whose unread branch word may be an option', 0,
              'cd %s; x=$(git branch "$b"); echo z > f' % W)
+        bash('deny a main write after a substitution whose unread branch word may be an option', 2,
+             'cd %s; x=$(git branch "$b"); echo z > f' % M)
         # A path a git call removes is a delete, which this guard leaves to the delete floor; a path it creates is a write.
         bash('allow a worktree removed from the main checkout', 0,
              'git -C %s worktree remove %s/.claude/worktrees/x' % (M, M))

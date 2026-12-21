@@ -469,25 +469,27 @@ def test_a_mapfile_callback_is_unread():
 
 
 # §4.2.2: a context that reads a name's value as code (arithmetic, a `-v` operand, an indirect name, a prompt string)
-# over a name the state does not hold is unread; a held literal runs no code there.
+# over a name the state does not hold runs code only through a subscript's substitution, a body the walk does not trust:
+# it may remove a path, and installs nothing (fx-wtfix). A held literal runs no code there.
 VALUE_AS_CODE = [
     ": $((X))", "echo $[X]", 'echo "${HOME:X:1}"', 'echo "${a[X]}"', 'test -v "$X"', '[ -v "$X" ]',
-    "test -v 'a[$(x)]'", 'echo "${!X}"', 'echo "${X@P}"', "let n=X", "let 'n=a[$(x)]'", "a[X]=1",
+    "test -v 'a[$(x)]'", 'echo "${!X}"', 'echo "${X@P}"', "let n=X", "let 'n=a[$(x)]'",
 ]
 
 
 @pytest.mark.parametrize("command", VALUE_AS_CODE)
-def test_a_value_read_as_code_over_a_name_the_state_does_not_hold_is_unread(command):
-    assert effect_of(command).unread == "value as code", command
+def test_a_value_read_as_code_over_a_name_the_state_does_not_hold_is_a_body(command):
+    effect = effect_of(command)
+    assert (effect.unread, effect.sticky, effect.removes) == (None, False, True), command
 
 
 def test_arithmetic_inertness_holds_only_for_a_name_known_to_hold_an_integer():
     """F4/F10: `X = X + 1` still reads X, and only a value known to be an integer is inert. Bash 5.3.9 ran a
     subscript's `$(cmd)` held in X when the expression assigned X first (`X='a[$(echo BODY)]'`)."""
-    assert effect_of(": $(( X = X + 1 ))", dict(IFS, X="a[1]")).unread == "value as code"
-    assert effect_of(": $((X))", dict(IFS, X="abc")).unread == "value as code"
+    assert effect_of(": $(( X = X + 1 ))", dict(IFS, X="a[1]")).removes
+    assert effect_of(": $((X))", dict(IFS, X="abc")).removes
     held = dict(IFS, X="5", **{walk._INTEGERS: frozenset({"X"})})
-    assert effect_of(": $((X))", held).unread is None
+    assert not effect_of(": $((X))", held).removes
 
 
 def test_a_legacy_arithmetic_expansion_reads_as_an_integer():
@@ -518,11 +520,11 @@ def test_a_loop_counter_assigned_from_arithmetic_keeps_the_shell_certain():
 
 def test_an_opaque_assignment_drops_the_names_integer_fact():
     """F2: a name's literal value and its integer fact are one binding, so the array assignment that drops the
-    value drops the type fact too: arithmetic over the name is then a value read as code."""
+    value drops the type fact too: arithmetic over the name is then a value read as code, which may remove a path."""
     command = "a=1; a=(1 2); : $((a)); echo ok"
     values = walk.literal_values(command, "/w", inherit_environment=False)
     point = values.at(command.index("echo"))
-    assert "PWD" not in point and point.get(walk._STICKY)
+    assert point.get(walk._REMOVED) and not point.get(walk._STICKY) and point.get("PWD") == "/w"
 
 
 @pytest.mark.parametrize("command", [": $((X))", 'echo "${!X}"', 'echo "${X@P}"', 'echo "${HOME:X:1}"', "let n=X",
@@ -796,13 +798,22 @@ def test_three_nested_loops_over_a_pipeline_settle_below_their_bounds():
     print("three nested loops over a pipeline: %.3f s, passes %s" % (elapsed, values.passes))
 
 
-def test_a_body_before_a_later_command_leaves_its_directory_unknown():
-    """A substitution body the walk does not trust may have removed or replaced the directory the shell stands in,
-    so the directory a later command runs in is unknown — even when a `cd` to the shell's own path made both of its
-    outcomes spell one path."""
+def test_a_body_before_a_later_command_keeps_its_directory_and_marks_a_removal():
+    """fx-wtfix: a substitution body the walk does not trust runs in a child shell, so the directory a later command
+    runs in is the one before it; the body may have removed a path, so a later `cd` may fail."""
     command = "cd /root; H=$(python3 tool.py); git status --short"
     values = walk.LiteralValues(command, "/root")
-    assert values.at(command.index("git status")).get("PWD") is None
+    point = values.at(command.index("git status"))
+    assert point.get("PWD") == "/root" and point.get(walk._REMOVED)
+
+
+@pytest.mark.parametrize("assignment", ["a[0]=x", "a[1]=1", "n+=1", "a[2]+=y"])
+def test_an_array_or_append_assignment_is_no_program_word(assignment):
+    """A subscript or `+=` assignment runs no program: the shell keeps its directory and the names it already holds
+    after one, as after a plain `NAME=value`. Read as a program word, it wiped every value an honest command held."""
+    command = "cd /root; K=1; %s; echo a > out.txt" % assignment
+    point = walk.LiteralValues(command, "/root").at(command.index("echo a"))
+    assert point.get("PWD") == "/root" and point.get("K") == "1", (command, point)
 
 
 @pytest.mark.parametrize("body", ["git rev-parse HEAD", "git hash-object -w f", "git rev-list --count HEAD",
@@ -817,24 +828,27 @@ def test_a_body_the_walk_trusts_keeps_the_directory_a_later_command_runs_in(body
 
 def test_a_body_in_a_pipeline_stage_leaves_the_stages_own_directory(tmp_path):
     """A pipeline stage reads its own directory: a body in another stage makes a later `cd` uncertain through
-    `_REMOVED`, but the stage's own point keeps the directory it stands in. The parent's continuation loses it."""
+    `_REMOVED`, but the stage's own point keeps the directory it stands in. The parent's continuation keeps it too,
+    with the removal marked (fx-wtfix)."""
     here = str(tmp_path).replace("\\", "/")
     command = "cd '%s'; X=$(rm -f x) | cat; true" % here
     values = walk.literal_values(command, "/w", inherit_environment=False)
     assert values.at(command.index("cat")).get("PWD") == here
-    assert values.at(command.rindex("true")).get("PWD") is None
+    after = values.at(command.rindex("true"))
+    assert after.get("PWD") == here and after.get(walk._REMOVED)
 
 
 def test_a_case_pattern_inside_an_eval_body_is_read_at_its_entry(tmp_path):
-    """An eval body's `case` subject and patterns run when the case is reached: a remover in a pattern leaves the
-    later directory unknown, and an inert one keeps it."""
+    """An eval body's `case` subject and patterns run when the case is reached: a remover in a pattern leaves a later
+    `cd` uncertain, and an inert one keeps it certain."""
     here = str(tmp_path).replace("\\", "/")
     inert = "eval 'case y in $(echo hi)) ;; esac'; cd '%s'; rm -rf src" % here
     values = walk.literal_values(inert, "/w", inherit_environment=False)
-    assert values.at(inert.rindex("cd '")).get("PWD") == "/w"
+    assert values.at(inert.rindex("rm -rf")).get("PWD") == here
     remover = "eval 'case y in $(mv a b)) ;; esac'; cd '%s'; rm -rf src" % here
     values = walk.literal_values(remover, "/w", inherit_environment=False)
-    assert values.at(remover.rindex("cd '")).get("PWD") is None
+    assert values.at(remover.rindex("cd '")).get("PWD") == "/w"
+    assert values.at(remover.rindex("rm -rf")).get("PWD") is None
 
 
 def test_a_body_after_an_earlier_removal_is_judged_by_what_it_adds(tmp_path):
@@ -875,6 +889,41 @@ def test_a_closers_redirections_belong_to_its_compounds_entry(command, closer):
     assert values.entry(held.start) == owner
     assert values.entry(segments[-1].start) == segments[-1].start
     assert values.entry(segments[0].start) == segments[0].start
+
+
+@pytest.mark.parametrize("command", ["{ echo a; } > f", "( echo a ) > f", "if true; then echo a; fi > f",
+                                     "while false; do :; done > f", "for a in b; do :; done > f",
+                                     "case a in a) :;; esac > f", "{ cd /elsewhere; X=2; } > f"])
+def test_a_closer_reads_the_values_its_compound_enters_with(command):
+    """fx-wtfix shape 1: bash opens a compound's own redirections at its entry, so every reader of `at` on the closer
+    gets the map the compound starts with, never an empty one, and never what its body set."""
+    values = walk.literal_values("X=1; " + command, "/w", inherit_environment=False)
+    closer = values.segments[-1]
+    assert closer.redirects, command
+    assert (values.at(closer.start).get("PWD"), values.at(closer.start).get("X")) == ("/w", "1"), command
+
+
+@pytest.mark.parametrize("construct", ['x=$(python3 -c "print(1)")', 'echo "$(rm -rf gone)"', "echo $(( n + 1 ))",
+                                       'echo "$(( 2-s ))"', "(( s > 0 ))", "[[ $s -gt 0 ]]", "let s+1",
+                                       '[ -v "$s" ]', 'echo "${!s}"', "x=$(python3 t.py) | cat",
+                                       "(x=$(python3 t.py))", "x=$(python3 t.py) &"])
+def test_code_that_cannot_move_the_shell_keeps_its_directory_and_makes_a_later_cd_uncertain(construct, tmp_path):
+    """fx-wtfix shapes 2 and 3: a substitution body runs in a child shell, and a value read as code is data for an
+    honest command, so neither moves the shell: the directory after it is the one before it. Either may still have
+    removed a path, so a later `cd` may fail and leave the shell where it was."""
+    here = str(tmp_path).replace("\\", "/")
+    stays = construct + "\necho a > out.txt"
+    values = walk.literal_values(stays, "/w", inherit_environment=False)
+    assert values.at(stays.rindex("echo a")).get("PWD") == "/w", construct
+    moved = construct + "\ncd '%s'; echo a > out.txt" % here
+    values = walk.literal_values(moved, "/w", inherit_environment=False)
+    assert values.at(moved.rindex("echo a")).get("PWD") is None, construct
+
+
+def test_an_unresolved_cd_still_leaves_the_directory_unknown():
+    command = 'cd "$X"; echo a > out.txt'
+    values = walk.literal_values(command, "/w", inherit_environment=False)
+    assert values.at(command.rindex("echo a")).get("PWD") is None
 
 
 def test_a_call_that_does_not_parse_places_no_segment():
@@ -2018,15 +2067,15 @@ def test_a_planted_guard_that_imports_the_seam_carries_the_write_grammar():
     ("x=$(git log $b); git merge-base x y", True),
     ('for b in a b; do x=$(git log "$b") && git status; done; git status', True),
     ("for b in a b; do git merge-base x y && echo z || echo \"$(git diff $b)\"; done", True),
-    # a body that may run a program still leaves the directory unknown
+    # a body that may run a program may have removed a path, so a later `cd` may fail
     ("x=$(git branch $b); git merge-base x y", False),
     ("x=$(git fetch $r); git status", False),
 ])
-def test_a_substitution_whose_git_call_cannot_remove_a_path_keeps_the_directory(command, here):
-    """An unread word in a diff-family call is at most one output file, so the body leaves the shell's directory as
-    the walk held it; a call whose options run a program may have removed it."""
-    values = walk.literal_values(command, "/w", inherit_environment=False)
-    assert (values.at(len(command)).get("PWD") == "/w") is here, command
+def test_a_substitution_whose_git_call_cannot_remove_a_path_marks_no_removal(command, here):
+    """An unread word in a diff-family call is at most one output file, so the body removes nothing; a call whose
+    options run a program may have removed a path. Neither moves the shell (fx-wtfix)."""
+    end = walk.literal_values(command, "/w", inherit_environment=False).at(len(command))
+    assert end.get("PWD") == "/w" and (not end.get(walk._REMOVED)) is here, command
 
 
 @pytest.mark.parametrize("command,value", [

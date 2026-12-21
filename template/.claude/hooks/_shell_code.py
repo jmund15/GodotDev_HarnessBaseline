@@ -227,8 +227,7 @@ def _read(piece, shared):
         if group_end is not None and _GROUP_PIPE.match(text, group_end):
             piped = "\n".join(printed)
         group_end = seg.end if seg.op == ")" else None
-        entry = values.entry(seg.start)
-        state = values.at(seg.start if entry is None else entry)  # a compound's closer runs from its entry
+        state = values.at(seg.start)  # a compound's closer reads its entry
         here = state.get("PWD")
         _at, cmd_base, argv = _writes.command_at(seg.words, state, here)
         trap = bool(argv) and program_name(argv[0]) == "trap"
