@@ -372,11 +372,13 @@ def _skill_held(session_id, payload):
                             transcript_path=payload.get('transcript_path'), root=str(_root(payload)))
 
 
-def advance_notice(payload):
+def advance_notice(payload, tiers=None):
     """The earlier surface of `doctrine_check` (instruction_quality §3): one line naming the loads a dispatch will be
-    denied for, so the deny is not the first place the agent meets them. Empty when the orchestration skill and a ladder
-    slice or full Read are both in context, for an unidentified session, and after the first line since the session
-    started or last compacted. The caller supplies the moment (the first dispatch-prep signal of a window)."""
+    denied for, so the deny is not the first place the agent meets them. `tiers` are the canonical tiers the written
+    jobs pin, or None when they cannot be read: a known set names the `for-role` command for the ones not in context,
+    as the deny would; an unknown one names the command's form. Empty when the orchestration skill and the ladder are
+    both in context, for an unidentified session, and after the first line since the session started or last
+    compacted. The caller supplies the moment (the first dispatch-prep signal of a window)."""
     session_id = payload.get('session_id') or ''
     if not session_id:
         return ''
@@ -384,9 +386,13 @@ def advance_notice(payload):
     unmet = []
     if not _skill_held(session_id, payload):
         unmet.append(skill_step('orchestration', payload, 'orchestration §0'))
-    if credit.status != CURRENT:
-        unmet.append(SLICE_STEP.format(which='each tier the jobs pin', tiers='<tier>...')
-                     + (' (%s)' % STALE_CAUSE if credit.status == STALE else ''))
+    stale = ' (%s)' % STALE_CAUSE if credit.status == STALE else ''
+    if tiers and not credit.full:
+        missing = [tier for tier in tiers if not credit.covers(tier)]
+        if missing:
+            unmet.append(SLICE_STEP.format(which='each tier the jobs pin', tiers=' '.join(missing)) + stale)
+    elif not tiers and credit.status != CURRENT:
+        unmet.append(SLICE_STEP.format(which='each tier the jobs pin', tiers='<tier>...') + stale)
     if not unmet or not fire_once_since_compaction(session_id, NOTICE_ONCE):
         return ''
     return '%s a dispatch is denied until you %s.' % (NOTICE_TAG, ' and '.join(unmet))

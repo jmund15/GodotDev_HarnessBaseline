@@ -23,11 +23,12 @@ close     Fetches `origin/main` and the state branch, resets the worktree to the
           already proved in full is skipped with nothing written. A full pass selects every proof a range pass would, so
           `gate` and `finalize` treat that range exactly as a land's stages do. The record's `pass` is `range` or `full`, and `selection` its counts and reasons.
           Each pass runs (`pytest -n $MAIN_CHECK_WORKERS`, half the machine's logical cores when the env sets none (`close_workers`), then
-          the tip's `proof_serial` proofs alone; each pass first holds its machine lanes, `close_lanes`) with a junit file, at the priority the close was started at and in the width
+          the tip's `proof_serial` proofs alone; each pass first holds its machine lanes, `close_lanes`, sized to the lanes the take granted) with a junit file, at the priority the close was started at and in the width
           that leaves the sessions sharing the machine the other half, printing each pass's command and its exit with its last line. Beside each pass a probe
           at the same priority records the seconds the probe was held off the CPU, by higher-priority work or equal-priority load (`starvation_probe`;
-          the close record's `starved`, per pass): a wall-clock bound in any proof of that pass ran that much short. The record's `laneWait` keeps the seconds the close queued for its lanes before the first pass, and the seconds per queue phase. The junit file becomes the close
-          record: a file with a failing case is a red proof row (its first failing line, or `timeout` for a case that
+          the close record's `starved`, per pass): a wall-clock bound in any proof of that pass ran that much short. The record's
+          `laneWait` keeps the seconds the close queued for its lanes before the first pass, and the seconds per queue phase. The junit
+          file becomes the close record: a file with a failing case is a red proof row (its failure line (`first_failure_line`), or `timeout` for a case that
           outran its bound), and each `proof_quarantine` entry prints with its cause and its result. A red never stops
           another test and nothing is retried or bisected, so a row carries no culprit commit. The run is killed at
           90% of the cap and then has no verdict.
@@ -95,7 +96,6 @@ from _msys import resolve_argv  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "tools"))
 sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "scripts"))
 import adaptation  # noqa: E402
-import baseline_linux_preview as ci_report  # noqa: E402
 import gate_cadence  # noqa: E402
 import machine_slots  # noqa: E402
 from _proof_runner import deadline as _deadline, excerpt as _excerpt  # noqa: E402
@@ -114,7 +114,7 @@ LINUX_NEXT = ("A `linux` row is a red in the shared baseline's Linux CI lanes, w
               "the baseline sha. Read the failures of the newest run on the baseline's main (`gh run list --repo "
               "<baseline.lock.json baseline_repo> --workflow baseline.yml --branch main`, then `gh run view <id> "
               "--log-failed`): those are the live reds, since a linux row clears only on a green run. Fix the proof or "
-              "file here, then confirm it on the next publish's PR lanes or with `baseline_linux_preview.py`.")
+              "file here, then confirm it on the next publish's PR lanes, or run the failing proof under `wsl`.")
 WORKFLOW = ".github/workflows/main_check.yml"
 WORKFLOW_FULL = ".github/workflows/main_check_full.yml"
 DEFAULT_CAP_MINUTES = 360
@@ -129,14 +129,8 @@ BASELINE_WORKFLOW = "baseline.yml"
 GH_READ_TIMEOUT_S = 60
 
 HARNESS_PATH = re.compile(r"^\.claude/|^\.github/|\.md$|^\.gitignore$|^\.searchignore$", re.IGNORECASE)
-# A line that names a red: the shared failure-marked line (`excerpt.FAILURE_LINE`, which holds pytest's forms) or, broader than
-# the report's keep-set, any line that mentions an error or exception, such as a dotted `subprocess.CalledProcessError:`.
-FAILURE_MARK = re.compile(r"^(FAIL|not ok)\b|Error|Exception", re.IGNORECASE)
 CLOSE_ECHO = re.compile(r"^(FAILED |ERROR |QUARANTINE )")
 PROOF_FILE = re.compile(r"^(?:test_.+|.+_test)\.(?:py|js|mjs|sh|ps1)$")
-TIMEOUT_LINE = re.compile(r"TIMEOUT after \d+s")
-CRASH_LINE = re.compile(r"worker '\S+' crashed while running")
-CAUSE_LINES = {"timeout": TIMEOUT_LINE, "crash": CRASH_LINE}  # a case that outran its bound, in the order a red is classified
 CLOSE_TESTS = ".claude/tests"
 GATE_STREAM = ("STAGE", "FAILED_TEST", "VERDICT", "BUSY", "WAIT", "LOCKED")
 GATE_PROJECT_STREAM = ("BUILD", "IMPORT_GATE", "SUITE", "BATCH", "DIAGNOSE", "DETAIL", "GATE_ERROR", "TREE_CHANGED", "MANIFEST",
@@ -349,15 +343,11 @@ def starvation(path):
     return {"stalls": len(held), "seconds": round(sum(held), 2), "longest": max(held, default=0.0)}
 
 
-def load_summary(wall_s, before, after, pass_cpu_s, cores, alive=None):
-    """What the machine was doing around one pass, from the machine's cumulative `(busy, total)` CPU time before
-    and after it (`machine_slots.cpu_read`) and the CPU the pass's own tree used: the machine's busy share, the
-    pass's cores, the cores that ran outside it (Defender, an indexer, a peer's work, a leftover process), and
-    `alive`, `machine_slots.running_across`'s images for that outside load, so a crowded pass names what crowded
-    it. A reading the platform does not give is None, never zero, so a slow close that could not be read says so."""
-    busy = None
-    if before and after and after[1] > before[1]:
-        busy = (after[0] - before[0]) / (after[1] - before[1])
+def load_summary(wall_s, busy, pass_cpu_s, cores, alive=None):
+    """What the machine was doing around one pass: its busy CPU share (`machine_slots.Room.busy`) and the CPU the
+    pass's own tree used give the pass's cores and the cores that ran outside it (Defender, an indexer, a peer's work,
+    a leftover process); `alive`, `machine_slots.Room.running`'s images for that outside load, names what crowded it.
+    A reading the platform does not give is None, never zero, so a slow close that could not be read says so."""
     pass_cores = None if pass_cpu_s is None or wall_s <= 0 else pass_cpu_s / wall_s
     outside = None if busy is None or pass_cores is None else max(0.0, busy * cores - pass_cores)
     rounded = lambda value, places: None if value is None else round(value, places)  # noqa: E731
@@ -397,12 +387,13 @@ def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds, load=None):
         shown += end
 
     with open(log_path, "wb") as sink:
-        processes = machine_slots.process_cpu() if load is not None else None
+        room = machine_slots.Room() if load is not None else None
+        mark = room.mark() if room is not None else None
+        watch = room.watch() if room is not None else None
         proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=sink, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                 start_new_session=(os.name != "nt"))
         tree = ProcessTree(proc)
         began = time.monotonic()
-        machine = machine_slots.cpu_read()
         try:
             while True:
                 try:
@@ -415,9 +406,8 @@ def run_logged(cmd, *, cwd, env, log_path, echo, cap_seconds, load=None):
                         break
             if load is not None:
                 wall = time.monotonic() - began
-                load.update(load_summary(wall, machine, machine_slots.cpu_read(), tree.cpu_seconds(),
-                                         os.cpu_count() or 1,
-                                         machine_slots.running_across(processes, machine_slots.process_cpu(), wall)))
+                load.update(load_summary(wall, room.busy(mark), tree.cpu_seconds(), os.cpu_count() or 1,
+                                         room.running(watch)))
         finally:
             tree.end()
     stream(final=True)
@@ -658,7 +648,7 @@ def close_record(junit_paths, head, base, quarantine):
                 results[name] = "failed" if xfailed or bad is not None else results.get(name, "passed")
             if bad is not None and name not in quarantine:
                 text = ((bad.get("message") or "") + "\n" + (bad.text or "")).strip()
-                cause = next((kind for kind, line in CAUSE_LINES.items() if line.search(text)), None)
+                cause = next((kind for kind, line in _excerpt.CAUSE_LINES.items() if line.search(text)), None)
                 if cause is None and verified.get(name) == "red":
                     cause = "reuse-escape"
                 red.setdefault(name, {"proof": name, "detail": text, "cause": cause, "commit": None})
@@ -756,22 +746,31 @@ def land_selection(repo, range_start, tip, rows, dispatched):
 
 
 @contextlib.contextmanager
-def close_lanes(commands, deadline, split=None):
+def close_lanes(passes, deadline, split=None):
     """The machine lanes the close's passes hold (`machine_slots`, the pool every project on this machine shares),
     taken once and returned after the last pass, so no pass queues behind work admitted between passes: the parallel
-    pass's worker count, or every lane but the reserve when a serial pass follows, since that pass runs alone. Yields
-    the passes' environment additions, which loan the lanes to their proofs so nothing inside queues for one, or None
-    when the lanes did not come before `deadline`. `split`, a dict, receives the seconds the take spent per queue phase
-    (`machine_slots.take`)."""
-    if not commands:
-        yield {}
+    pass's worker count, or every lane but the reserve when a serial pass follows, since that pass runs alone. The
+    take may grant fewer lanes than it asked when one-lane proof runs wait behind it (`machine_slots.take`), so each
+    pass is sized to the grant: a pytest pass's worker count is capped to `len(held)`. Yields `(loan, sized)`: the
+    passes' environment additions, which loan the lanes to their proofs so nothing inside queues for one, and the
+    passes with their worker counts sized to the grant; `(None, passes)` when the lanes did not come before
+    `deadline`. `split`, a dict, receives the seconds the take spent per queue phase (`machine_slots.take`)."""
+    if not passes:
+        yield {}, []
         return
+    commands = [command for command, _ in passes]
     count = max(machine_slots.pytest_workers(command) or 1 for command in commands)
     if any("--harness-serial" in command for command in commands):
         count = max(count, machine_slots.capacity())
     held = machine_slots.take(False, count, deadline=deadline, notice=True, reserve=False, split=split)
     try:
-        yield None if held is None else {"HARNESS_SLOT_BUDGET": "1", "HARNESS_MACHINE_ROOT": machine_slots.machine_root()}
+        if held is None:
+            yield None, passes
+            return
+        granted = len(held) or None
+        sized = [(machine_slots.with_workers(command, granted) if granted else command, junit)
+                 for command, junit in passes]
+        yield {"HARNESS_SLOT_BUDGET": "1", "HARNESS_MACHINE_ROOT": machine_slots.machine_root()}, sized
     finally:
         machine_slots.release_all(held)
 
@@ -872,9 +871,9 @@ def run_close(repo, run_id, dispatched=False, cap_minutes=DEFAULT_CAP_MINUTES, f
     code, text, junits, starved, loads = 0, "", [], {}, {}
     passes = pytest_passes(run_dir(repo, run_id), adaptation.get(claude, "proof_serial"), close_workers(env), proofs)
     queued, phases = time.time(), {}
-    with close_lanes([command for command, _ in passes], deadline, phases) as loan:
+    with close_lanes(passes, deadline, phases) as (loan, sized):
         waited = lane_wait = time.time() - queued
-        for command, junit in passes:
+        for command, junit in sized:
             label = os.path.basename(junit)[len("close_"):-len(".xml")]
             say("pytest %s pass (%s): %s" % (label, selection["pass"], " ".join(command)))
             probe = junit.replace(".xml", ".starvation.txt")
@@ -1011,7 +1010,7 @@ def read_proof_failures(log_text):
             return
         for (_word, node), message in step["named"].items():
             found.setdefault(posixpath.basename(node.split("::")[0]), "\n".join(message))
-        counted = ci_report.tally_counts(step["tally"])["fail"] if step["tally"] else None
+        counted = _excerpt.tally_counts(step["tally"])["fail"] if step["tally"] else None
         if (step["summary"] or counted) and counted != len(step["named"]):
             problems.append("job %s: pytest counted %s failure(s), its summary names %d"
                             % (job, "no" if counted is None else counted, len(step["named"])))
@@ -1023,13 +1022,13 @@ def read_proof_failures(log_text):
             end_step(job)
             continue
         step = steps.setdefault(job, {"summary": False, "named": {}, "message": None, "tally": None})
-        tally = ci_report.PYTEST_END.match(line)
+        tally = _excerpt.PYTEST_END.match(line)
         if tally:
             step["tally"], step["message"] = tally.group(1), None
-        elif ci_report.SUMMARY_HEAD.match(line):
+        elif _excerpt.SUMMARY_HEAD.match(line):
             step["summary"] = True
         elif step["summary"]:
-            named = ci_report.PROOF_FAIL.match(line)
+            named = _excerpt.PROOF_FAIL.match(line)
             if named and PROOF_FILE.match(posixpath.basename(named.group(1))):
                 word, _, rest = line.partition(" ")
                 node, _, message = rest.partition(" - ")
@@ -1210,18 +1209,9 @@ def gate_row_gone(name, res):
 
 
 def first_failure_line(detail, cause=None):
-    """The line that names a red: a timeout or crash names itself (`TIMEOUT after Ns`), whatever the proof printed
-    before it was ended; any other red names the first failed test's own summary line when the output has one (pytest's
-    `FAILED t.py::test_x - assert 1 == 2` holds the id and the assertion), else its first failure-marked line, else
-    its first line."""
-    lines = [l.strip() for l in (detail or "").splitlines() if l.strip()]
-    cause_mark = CAUSE_LINES.get(cause)
-    if cause_mark:
-        line = next((l for l in lines if cause_mark.search(l)), None)
-    else:
-        line = (next((l for l in lines if _excerpt.TEST_VERDICT_LINE.match(l)), None)
-                or next((l for l in lines if _excerpt.FAILURE_LINE.search(l) or FAILURE_MARK.search(l)), None))
-    return (line or (lines[0] if lines else ""))[:FIRST_LINE_MAX]
+    """The line that names a red (`excerpt.red_line`: a timeout or crash cause line, else pytest's first short-summary
+    line, else the last failure-marked line), capped for a row's `firstLine`."""
+    return _excerpt.red_line(detail, cause)[:FIRST_LINE_MAX]
 
 
 def new_row(name, kind, commit, session, first_line, now, cause=None, platform=None, proof_pass="full", load=None):

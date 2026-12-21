@@ -15,7 +15,7 @@ is refused):
     that holds the path, and the run prints that reader with the word and the folder; a bare word that names only a
     root folder is data as often as a read, so it adds its reader only when the reader reaches a filesystem module
     through its imports (its own or a repo module it imports, transitively), else the run prints the reader as skipped; a bare glob
-    such as `*.css` matches only inside the reader's own folder), or when the quoted path
+    such as `*.css` matches at the root and in the reader's own folder), or when the quoted path
     resolves to the path's folder. Comments are masked. Collected
     paths that no longer exist are not passed; an entry whose matched
     paths were all deleted prints `skipped` rather than run a path-less form.
@@ -47,7 +47,7 @@ sys.path.insert(0, HERE)
 import adaptation  # noqa: E402
 import cli_usage  # noqa: E402
 import gate_cadence  # noqa: E402
-from drift_scan import mask_comments as _mask_lines, template_parts  # noqa: E402  (the one comment masker and template scanner)
+from source_text import mask_comments as _mask_lines, template_parts  # noqa: E402  (the one comment masker and template scanner)
 
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "hooks"))
 import _git_run  # noqa: E402
@@ -164,7 +164,7 @@ def path_refs(reader, text):
     A quoted literal names a path when it is that path (repo-relative or from the reader's folder), matches it as a glob
     (`*`, `?`, `**`) or template (`${...}` over a folder path), or is a directory that holds it. A bare word is read as
     a directory when it is a folder beside the reader; a bare word that is a folder only at the root is returned as
-    `root_words`, which adds no reader. A bare glob is read from the reader's own folder only; a pure-dots literal
+    `root_words`, which adds no reader. A bare glob is read at the root and from the reader's own folder; a pure-dots literal
     (a root computed as `../..`) names no folder of its own."""
     here = posixpath.dirname(reader)
     masked = mask_comments(text)

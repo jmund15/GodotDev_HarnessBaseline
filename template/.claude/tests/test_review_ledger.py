@@ -396,10 +396,12 @@ class Fixture(unittest.TestCase):
         if args and args[0] == "record" and self.record_cmd != "record":
             args[0] = self.record_cmd
         # The live `_pick` probes provider capacity through ~11 subprocesses (2.6 s a plan); only the seam cases below use it.
-        planted, snap_planted, ask = ({}, {}, None) if self.live_reads else planted_reads(module)
+        planted, snap_planted, object_planted, ask = ({}, {}, {}, None) if self.live_reads else planted_reads(module)
         overrides = {**planted, **(attrs or {})}
         originals = {name: getattr(module, name) for name in overrides}
         snap_originals = {name: getattr(module.review_snapshot, name) for name in snap_planted}
+        objects = module.review_snapshot._git_objects
+        object_originals = {name: getattr(objects, name) for name in object_planted}
         real_ask = module.review_snapshot._Objects.ask
         if ask:
             module.review_snapshot._Objects.ask = ask
@@ -407,6 +409,8 @@ class Fixture(unittest.TestCase):
             setattr(module, name, value)
         for name, value in snap_planted.items():
             setattr(module.review_snapshot, name, value)
+        for name, value in object_planted.items():
+            setattr(objects, name, value)
         saved = dict(os.environ)
         cwd = os.getcwd()
         out, err = io.StringIO(), io.StringIO()
@@ -428,6 +432,8 @@ class Fixture(unittest.TestCase):
                 setattr(module, name, value)
             for name, value in snap_originals.items():
                 setattr(module.review_snapshot, name, value)
+            for name, value in object_originals.items():
+                setattr(objects, name, value)
             module.review_snapshot._Objects.ask = real_ask
         return Result(code, out.getvalue(), err.getvalue())
 
@@ -1316,17 +1322,18 @@ class PlantedReadParityTests(LedgerFixture):
 
     def test_the_layout_and_the_hash_match_the_real_reads(self):
         module, snapshot = self.module, self.snapshot
-        _overrides, snap_overrides, _ask = planted_reads(module)
+        _overrides, snap_overrides, object_overrides, _ask = planted_reads(module)
         real_layout = snapshot.layout(self.repo)
         self.assertEqual([os.path.normcase(part) for part in snap_overrides["layout"](self.repo)],
                          [os.path.normcase(part) for part in real_layout])
         paths = ["a/b.txt", "c.txt", "empty.txt"]
-        self.assertEqual(snap_overrides["hash_objects"](self.repo, paths), snapshot.hash_objects(self.repo, paths))
+        self.assertEqual(object_overrides["store_paths"](self.repo, paths),
+                         snapshot._git_objects.store_paths(self.repo, paths))
         (self.repo / "crlf.txt").write_bytes(b"one\r\ntwo\r\n")  # the real read applies the machine's clean filter
-        self.assertEqual(snap_overrides["hash_objects"](self.repo, ["crlf.txt"], write=True),
-                         snapshot.hash_objects(self.repo, ["crlf.txt"], write=True))
-        self.assertEqual(snap_overrides["hash_objects"](self.repo, ["crlf.txt"], write=True, raw=True),
-                         snapshot.hash_objects(self.repo, ["crlf.txt"], write=True, raw=True))
+        self.assertEqual(object_overrides["store_paths"](self.repo, ["crlf.txt"]),
+                         snapshot._git_objects.store_paths(self.repo, ["crlf.txt"]))
+        self.assertEqual(object_overrides["store_paths"](self.repo, ["crlf.txt"], raw=True),
+                         snapshot._git_objects.store_paths(self.repo, ["crlf.txt"], raw=True))
 
     def test_the_rigor_of_a_working_tree_is_read_from_its_status_and_the_project_defaults(self):
         self.assertEqual(self.module._rigor(None, self.repo), "normal")

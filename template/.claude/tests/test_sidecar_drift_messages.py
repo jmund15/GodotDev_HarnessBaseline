@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('sidecar_drift_subject', ROOT / '.claude/tools/sidecar_fanout.py')
 subject = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(subject)
+subject.doctrine_refusal = lambda argv: None  # the real check reads the calling session's transcript
 
 
 class DriftMessageTests(unittest.TestCase):

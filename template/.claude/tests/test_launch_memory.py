@@ -573,7 +573,7 @@ else:
     denied = tmp / "no-login.record.json"
     proc = subprocess.run([BASH, posix(CODEX), "-A", "-l", "no-login", "-X", "-R", posix(denied), "--", "hello"],
                           capture_output=True, text=True, timeout=60, env=codex_env(tmp))
-    if proc.returncode == 2 and "REFUSED at preflight (codex_proxy_sidecar.sh --check exit 3)" in proc.stderr:
+    if proc.returncode == 3 and "REFUSED at preflight (codex_proxy_sidecar.sh --check exit 3)" in proc.stderr:
         ok("detached no-login launch refuses synchronously at preflight, even with -A")
     else:
         bad("detached no-login preflight refusal", "rc=%r err=%r" % (proc.returncode, proc.stderr[-600:]))

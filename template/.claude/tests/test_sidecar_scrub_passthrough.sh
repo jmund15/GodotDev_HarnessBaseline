@@ -99,5 +99,30 @@ BENCH_ARM="" sc_scrub_env; s="$(joined)"
 if [[ "$s" != *"CLAUDE_CODE_SHELL_PREFIX="* ]]; then echo "OK   non-arm: no shell prefix"
 else echo "FAIL non-arm prefix: $s"; fail=1; fi
 
+# --- case 10: launcher-input SC_ names do not reach the child. They are the launcher's own inputs (declared runs
+#     and writes, stall/clock/comparison settings, keys); the child reads the launcher's output as CLAUDE_CODE_*
+#     names. A child that carried SC_JOB_RUNS would hand a nested launch the outer job's declared runs as its own.
+export SC_JOB_RUNS='["/codify"]' SC_JOB_WRITES='["/declared.md"]' SC_STALL_SEC=12 SC_COMPARISON=1 \
+       SC_WORK_KEY=k SC_UPSTREAM_KEY=local SC_MEMORY_CHECKED=1 SC_LABEL=job-a
+sc_scrub_env; s="$(joined)"
+missing=""
+for n in SC_JOB_RUNS SC_JOB_WRITES SC_STALL_SEC SC_COMPARISON SC_WORK_KEY SC_UPSTREAM_KEY SC_MEMORY_CHECKED; do
+  case " $s " in *" -u $n "*) ;; *) missing="$missing $n" ;; esac
+done
+if [ -z "$missing" ]; then echo "OK   sc-names: launcher-input SC_ names are unset for the child"
+else echo "FAIL sc-names: not unset:$missing ($s)"; fail=1; fi
+child="$(env "${SC_SCRUB[@]}" bash -c 'printf "runs=%s|writes=%s|stall=%s|label=%s|clabel=%s" \
+  "${SC_JOB_RUNS-<unset>}" "${SC_JOB_WRITES-<unset>}" "${SC_STALL_SEC-<unset>}" "${SC_LABEL-<unset>}" \
+  "${CLAUDE_CODE_SIDECAR_LABEL-<unset>}"')"
+if [ "$child" = "runs=<unset>|writes=<unset>|stall=<unset>|label=job-a|clabel=job-a" ]; then
+  echo "OK   sc-names: the child env drops the launcher inputs and keeps SC_LABEL beside CLAUDE_CODE_SIDECAR_LABEL"
+else echo "FAIL sc-names child env: $child"; fail=1; fi
+# The nested-launch seam: the forwarding expression every launcher's run_claude runs reads SC_JOB_RUNS from the
+# env it is handed. In the child's env it names no runs, so a nested child cannot inherit this job's declaration.
+nested="$(env "${SC_SCRUB[@]}" bash -c 'printf "%s" "${SC_JOB_RUNS:+CLAUDE_CODE_SIDECAR_RUNS=$SC_JOB_RUNS}"')"
+if [ -z "$nested" ]; then echo "OK   sc-names: a nested launch forwards no inherited declared runs"
+else echo "FAIL sc-names: nested launch forwarded $nested"; fail=1; fi
+unset SC_JOB_RUNS SC_JOB_WRITES SC_STALL_SEC SC_COMPARISON SC_WORK_KEY SC_UPSTREAM_KEY SC_MEMORY_CHECKED SC_LABEL
+
 [ "$fail" = 0 ] && echo "PASS test_sidecar_scrub_passthrough" || echo "FAIL test_sidecar_scrub_passthrough"
 exit "$fail"

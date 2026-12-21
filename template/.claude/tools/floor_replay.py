@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Replay this project's real Bash calls through the loss floor at two revisions.
 
-    python3 .claude/tools/floor_replay.py --base <rev> --since <rev> [--newest N] [--limit N] [--json OUT]
+    python3 .claude/tools/floor_replay.py --base <rev> --since <rev> [--newest N] [--limit N] [--match RE] [--json OUT]
 
 Extracts every Bash tool call that an assistant row records from this project's session transcripts, nested subagent
 and workflow transcripts included — the stores `_logins` finds for every checkout of this
@@ -53,7 +53,9 @@ checkout: the floor is the revision under test, the project it guards is the one
 `--since <rev>` keeps transcripts modified at or after that revision's commit time; it defaults to `--base`. A
 transcript still being written adds calls between runs, so `--until <iso>` drops the rows stamped later, and a run
 repeated with the same `--until` reads the same rows. The output names the newest row it read. `--store DIR` replaces transcript discovery for a proof.
-`--newest N` and `--limit N` bound a run. Identical calls in one transcript (same command, cwd, session and mode)
+`--newest N` and `--limit N` bound a run. `--match RE` keeps only the calls whose command the regular expression
+finds: a change whose moved verdicts all need a literal in the command text (a program name it now reads) replays
+just those, and the header names the pattern and the count it kept. Identical calls in one transcript (same command, cwd, session and mode)
 judge once.
 """
 import argparse
@@ -989,6 +991,7 @@ def main(argv):
     parser.add_argument("--store", action="append", default=[], help="transcript store (repeatable; replaces discovery)")
     parser.add_argument("--newest", type=int, help="keep only the N newest transcripts of each store")
     parser.add_argument("--limit", type=int, help="judge only the first N calls")
+    parser.add_argument("--match", help="judge only the calls whose command this regular expression finds")
     parser.add_argument("--json", help="write the changed rows and totals as JSON to this path")
     parser.add_argument("--session-evidence", action="store_true",
                         help="send each call's transcript and session id; a check that reads the live session's "
@@ -1011,11 +1014,17 @@ def main(argv):
     since_sha = resolve_rev(root, since) if since else None
     extraction = extract(stores, args.newest, commit_time(root, since_sha) if since_sha else None, args.until)
     calls = extraction.calls[:args.limit] if args.limit else extraction.calls
+    scope = ""
+    if args.match:
+        pattern = re.compile(args.match)
+        kept = [call for call in calls if pattern.search(call.command)]
+        scope = " (%d calls matching /%s/ of %d)" % (len(kept), args.match, len(calls))
+        calls = kept
     created = None if args.base_tree else revision_tree(root, base_sha)
     base_tree = Path(args.base_tree).resolve() if args.base_tree else created
     tree = Path(args.tree).resolve() if args.tree else Path(root) / ".claude"
-    print("floor replay: %d calls from %d stores read (%s); %s; newest row %s; before %s, after %s"
-          % (len(calls), extraction.stores_read, ", ".join(extraction.read), _skipped_line(extraction.skipped),
+    print("floor replay: %d calls%s from %d stores read (%s); %s; newest row %s; before %s, after %s"
+          % (len(calls), scope, extraction.stores_read, ", ".join(extraction.read), _skipped_line(extraction.skipped),
              extraction.newest, base_tree, tree), flush=True)
     try:
         with run_fixture(2) as fixture:
@@ -1029,7 +1038,7 @@ def main(argv):
     if args.json:
         Path(args.json).write_text(json.dumps({
             "stores_requested": extraction.requested, "stores_scanned": extraction.read, "base": base_sha or str(base_tree), "head": head,
-            "since": since_sha, "until": args.until, "newest_row": extraction.newest, "tree": str(tree),
+            "since": since_sha, "until": args.until, "match": args.match, "newest_row": extraction.newest, "tree": str(tree),
             "calls": len(calls), "stores_read": extraction.stores_read, "skipped": extraction.skipped,
             "normalised": list(facts), "permission_mode": mode_lines(calls),
             "totals": replay_totals(calls, before, after),

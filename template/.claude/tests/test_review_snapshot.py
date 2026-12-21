@@ -111,16 +111,16 @@ class SnapshotSources(unittest.TestCase):
         self.assertEqual((within, asked.count(("ls-files", "--stage"))), (1, 3))
 
     def test_a_command_hashes_each_file_once_across_the_snapshots_it_opens_and_the_next_command_hashes_again(self):
-        asked, real = [], rs._call
+        asked, real = [], rs._git_objects._git
 
-        def spy(args, root, input=None):
+        def spy(root, args, data=None, *, env=None):
             asked.append(args[0])
-            return real(args, root, input=input)
+            return real(root, args, data, env=env)
 
         def two_snapshots():
             return [rs.open(self.root, rs.Disk()).hash("kept.txt").sha for _ in range(2)]
 
-        with patch.object(rs, "_call", spy):
+        with patch.object(rs._git_objects, "_git", spy):
             with rs.repo_facts():
                 first = two_snapshots()
             within, asked[:] = asked.count("hash-object"), []
@@ -133,7 +133,8 @@ class SnapshotSources(unittest.TestCase):
         self.assertNotEqual(first[0], second[0], "a later command reads the edited bytes")
 
     def _spy_spawns(self):
-        """(one-shot argv heads, object reader count) the block below spawns, through the module's two git seams."""
+        """(one-shot argv heads, object reader count) the block below spawns through this module's own git seams
+        (`_call`, `_batch_process`); a hash through `_git_objects` is not counted."""
         asked, readers = [], []
         real_call, real_reader = rs._call, rs._batch_process
 
@@ -227,13 +228,13 @@ class SnapshotSources(unittest.TestCase):
                          "a base that names no commit has no merge base")
         self.assertEqual(asked.count(("rev-list", "--merges")), 1)
 
-    def test_raw_hash_objects_stores_the_worktree_bytes_a_filter_would_rewrite(self):
+    def test_raw_store_writes_the_worktree_bytes_a_filter_would_rewrite(self):
         """A fold replays the worktree bytes, so the id it records is the raw one, not the id a commit for the
-        same file would carry; `write` stores those bytes for the later reader."""
+        same file would carry; the store writes those bytes for the later reader."""
         _write(self.root, ".gitattributes", "crlf.txt text eol=crlf\n")
         (self.root / "crlf.txt").write_bytes(b"a\r\nb\r\n")
-        raw = rs.hash_objects(self.root, ["crlf.txt"], write=True, raw=True)["crlf.txt"]
-        clean = rs.hash_objects(self.root, ["crlf.txt"])["crlf.txt"]
+        raw = rs._git_objects.store_paths(self.root, ["crlf.txt"], raw=True)["crlf.txt"]
+        clean = rs._git_objects.store_paths(self.root, ["crlf.txt"])["crlf.txt"]
         self.assertNotEqual(raw, clean)
         self.assertEqual(rs.cat_blob(self.root, raw), b"a\r\nb\r\n")
 
@@ -337,7 +338,7 @@ class SnapshotSources(unittest.TestCase):
         _write(bare, "f.txt", "bytes\n")
         got = rs.open(bare, rs.Disk()).hash("f.txt")
         self.assertEqual(got, rs.Blob("sha256:" + hashlib.sha256((bare / "f.txt").read_bytes()).hexdigest()))
-        with patch.object(rs, "hash_objects", side_effect=OSError("object store is read-only")):
+        with patch.object(rs._git_objects, "store_paths", side_effect=OSError("object store is read-only")):
             refused = rs.open(self.root, rs.Disk()).hash("kept.txt")
         self.assertIsInstance(refused, rs.Unreadable)
         self.assertIn("read-only", refused.reason)

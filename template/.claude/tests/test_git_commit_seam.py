@@ -142,6 +142,102 @@ def _run():
             return len(found) == 1 and found[0].sub == "commit" and found[0].cwd is None
         _record(cases, "a commit inside %r is found and opaque" % command.split()[0], _opaque_body)
 
+    # The shell code a git call runs (`_git_options.code`) is a body too: each git call in it is found, opaque, and
+    # placed where git runs the body (the call's own directory where that is the work tree's top and the body runs at
+    # it or inside it; else unknown).
+    top = tempfile.mkdtemp(prefix="gcseam top ")
+    _REPOS_TO_CLEAN.append(top)
+    os.mkdir(os.path.join(top, ".git"))
+    for command, where in (("git rebase -x 'git commit -m x' HEAD~1", top), ("git -c alias.z='!git commit -m x' z", top),
+                           ("git submodule foreach 'git commit -m x'", top),
+                           ("git fetch --upload-pack 'git commit -m x; git-upload-pack' o", None),
+                           ("GIT_EDITOR='git commit -m x' git tag -a v", top),
+                           ('C="git commit -m x"; git rebase -x "$C" HEAD~1', top)):
+        def _code_body(command=command, where=where):
+            found = gc.commit_invocations(command, top)
+            placed = found[0].unwrapped.cwd if len(found) == 1 and found[0].opaque == "wrapper" else "missing"
+            return placed == where if where is None or placed in (None, "missing") else (
+                os.path.normcase(os.path.abspath(placed)) == os.path.normcase(os.path.abspath(where)))
+        _record(cases, "a commit inside the code %r runs is found, opaque and placed where git runs it" % command,
+                _code_body)
+
+    # A body git runs in the call's own repository is as unplaced as the call under a `-C` the text does not fix
+    # ("chdir"); a transport's body, which runs in another repository, and a body whose own `cd` is unread are not.
+    for command, cause in (("git -C $d submodule foreach 'git commit -m x'", "chdir"),
+                           ("git -C $d rebase -x 'git commit -m x' HEAD", "chdir"),
+                           ("git -C $d fetch --upload-pack 'git commit -m x; git-upload-pack' o", "cwd"),
+                           ("git -C $d submodule foreach 'cd $(x); git commit -m x'", "cwd")):
+        def _unplaced(command=command, cause=cause):
+            found = gc.commit_invocations(command, top)
+            inner = found[0].unwrapped if len(found) == 1 and found[0].opaque == "wrapper" else None
+            return inner is not None and inner.cwd is None and inner.opaque == cause
+        _record(cases, "a commit inside the code %r runs is unplaced as %s" % (command, cause), _unplaced)
+
+    # One production of the code a command holds (`_shell_code`): a git call in a script, a sourced file or a hook the
+    # command wrote, in stdin a shell reads, and in a Python launch is found as one in a `bash -c` body is. A shell
+    # runs a script, a source or stdin where it stands (placed); git runs a hook with an environment it owns (opaque).
+    # A Python launch inherits the shell's directory and exports as `bash -c` does, unless it passes `env=` (opaque).
+    for command, opaque in (("echo 'git commit -m x' > s.sh; bash s.sh", False),
+                            ("echo 'git commit -m x' > s.sh; . ./s.sh", False),
+                            ("echo 'git commit -m x' > s.sh; ./s.sh", False),
+                            ("echo 'git commit -m x' > s.sh; bash < s.sh", False),
+                            ("bash <<< 'git commit -m x'", False),
+                            ("echo 'git commit -m x' | bash", False),
+                            ("echo 'git commit -m x' > .git/hooks/pre-commit; git status", True),
+                            ("echo 'git commit -m x' > s.sh; git rebase -x 'bash s.sh' HEAD~1", True),
+                            ('python3 -c "import os; os.system(\'git commit -m x\')"', False),
+                            ('python3 -c "import subprocess; subprocess.run([\'git\', \'commit\', \'-m\', \'x\'], '
+                             'env={})"', True)):
+        def _held(command=command, opaque=opaque):
+            found = [call for call in gc.git_invocations(command, top) if (call.unwrapped or call).sub == "commit"]
+            if len(found) != 1 or (found[0].opaque == "wrapper") is not opaque:
+                return False
+            placed = (found[0].unwrapped or found[0]).cwd
+            return placed is not None and os.path.normcase(os.path.abspath(placed)) == os.path.normcase(
+                os.path.abspath(top))
+        _record(cases, "a commit in the code %r holds is found where it runs" % command, _held)
+    _record(cases, "a script the command never wrote holds no call it reads",
+            lambda: [call.sub for call in gc.git_invocations("bash s.sh", top)] == [])
+    # A Python launch's `cwd=` is a launcher's directory option: a literal one places the call there, and one the reader
+    # does not hold (or an `os.chdir` in the program) leaves it unplaced as an unread `env -C "$X"` does ("chdir").
+    elsewhere = os.path.join(top, "elsewhere").replace("\\", "/")
+    for command, where in (('python3 -c "import subprocess; subprocess.run([\'git\', \'commit\', \'-m\', \'x\'], '
+                            'cwd=\'%s\')"' % elsewhere, elsewhere),
+                           ('python3 -c "import subprocess, tempfile; d = tempfile.mkdtemp(); '
+                            'subprocess.run([\'git\', \'commit\', \'-m\', \'x\'], cwd=d)"', None),
+                           ('python3 -c "import os; os.chdir(os.environ[\'X\']); os.system(\'git commit -m x\')"', None)):
+        def _moved(command=command, where=where):
+            found = [call for call in gc.git_invocations(command, top) if (call.unwrapped or call).sub == "commit"]
+            if len(found) != 1:
+                return False
+            inner = found[0].unwrapped or found[0]
+            if where is None:
+                return inner.cwd is None and inner.opaque == "chdir"
+            return inner.cwd is not None and os.path.normcase(os.path.abspath(inner.cwd)) == os.path.normcase(
+                os.path.abspath(where))
+        _record(cases, "a Python launch's directory option places its call: %r" % command, _moved)
+
+    # Amendment 1. F1: `env -i` then `NAME=value` before a launcher reads, never raises.
+    _record(cases, "env -i then NAME=value before a bash -c body is read",
+            lambda: [call.sub for call in gc.git_invocations("env -i GIT_DIR=/w/.git bash -c 'git status'", cwd)]
+            == ["status"])
+    # F2: a wrapper option's value is no prefix assignment; F5: an edit behind sudo or xargs is one.
+    for command, name, want in (("xargs -I GIT_DIR=y git commit -m x", "GIT_DIR", None),
+                                ("sudo -u GIT_DIR=y git commit -m x", "GIT_DIR", None),
+                                ("timeout -s GIT_DIR=y 5 git commit -m x", "GIT_DIR", None),
+                                ("sudo env GIT_DIR=/m/.git git commit -m x", "GIT_DIR", "/m/.git"),
+                                ("xargs -i env GIT_DIR=/m/.git git commit -m x", "GIT_DIR", "/m/.git"),
+                                ("sudo GIT_DIR=/m/.git git commit -m x", "GIT_DIR", "/m/.git")):
+        def _prefix(command=command, name=name, want=want):
+            found = gc.commit_invocations(command, cwd)
+            placed = found[0].unwrapped or found[0] if len(found) == 1 else None
+            got = None if placed is None else placed.git_env.get(name)
+            got = got if got is None else got.replace("\\", "/")
+            if want is None:  # an option's value is neither the environment nor the call's prefix
+                return placed is not None and got is None and name not in placed.inline_env
+            return placed is not None and bool(got) and placed.inline_env.get(name) == want  # git_env holds it resolved
+        _record(cases, "the one prefix reading gives %r its environment" % command, _prefix)
+
     def _merge_and_cherry_pick():
         found = gc.commit_invocations("git merge feature && git cherry-pick abc123", cwd)
         return [f.sub for f in found] == ["merge", "cherry-pick"]
@@ -976,6 +1072,234 @@ def _run():
         found = gc.commit_invocations('git -C "$(pwd)" commit -m x', cwd)
         return len(found) == 1 and found[0].cwd is not None
     _record(cases, "the plain $(pwd) control still reads the shell's directory", _plain_pwd)
+
+    # One program-position reader for a wrapped call: a wrapper that only moves the process (`timeout`, `nohup`, `nice`,
+    # `exec`, `stdbuf`) runs its operand in the shell's directory and environment, so the call is proved like a bare one;
+    # `env`, `sudo` and `xargs` own the environment or the arguments, so the call stays opaque, and `unwrapped` is the
+    # call as the shell and the wrapper's own literal options place it (its directory option, `NAME=value` words).
+    def _norm(path):
+        return None if path is None else os.path.normcase(os.path.normpath(path))
+
+    base_dir = tempfile.gettempdir().replace("\\", "/")
+    target = base_dir + "/wrapped_target"
+    for spelling in ("timeout 5 git commit -m x", "nohup git commit -m x", "exec git commit -m x",
+                     "nice -n 5 git commit -m x", "stdbuf -o0 git commit -m x"):
+        def _transparent(spelling=spelling):
+            found = gc.git_invocations(spelling, cwd)
+            return (len(found) == 1 and found[0].sub == "commit" and _norm(found[0].cwd) == _norm(cwd)
+                    and found[0].opaque == "")
+        _record(cases, "%r runs the commit in the shell's directory: a proved call" % spelling.split()[0], _transparent)
+
+    def _unwrapped(command):
+        found = gc.git_invocations(command, cwd)
+        return found[0] if len(found) == 1 and found[0].cwd is None and found[0].opaque == "wrapper" else None
+
+    def _env_dir():
+        call = _unwrapped("env -C %s git commit -m x" % target)
+        return bool(call and call.unwrapped and _norm(call.unwrapped.cwd) == _norm(target))
+    _record(cases, "an env -C directory places the wrapped call; the call stays opaque", _env_dir)
+
+    def _sudo_dir():
+        call = _unwrapped("sudo -D %s git commit -m x" % target)
+        return bool(call and call.sub == "commit" and call.unwrapped and _norm(call.unwrapped.cwd) == _norm(target))
+    _record(cases, "a sudo -D directory places the wrapped call; the call stays opaque", _sudo_dir)
+
+    def _sudo_chdir_long():
+        call = _unwrapped("sudo --chdir=%s git commit -m x" % target)
+        return bool(call and call.unwrapped and _norm(call.unwrapped.cwd) == _norm(target))
+    _record(cases, "a sudo --chdir= directory places the wrapped call", _sudo_chdir_long)
+
+    def _env_dir_then_c():
+        call = _unwrapped("env -C %s git -C sub commit -m x" % target)
+        return bool(call and call.unwrapped and _norm(call.unwrapped.cwd) == _norm(target + "/sub"))
+    _record(cases, "the git -C operand resolves from the wrapper's directory", _env_dir_then_c)
+
+    def _env_unread_dir():
+        call = _unwrapped('env -C "$D" git commit -m x')
+        return bool(call and call.unwrapped and call.unwrapped.cwd is None and call.unwrapped.opaque == "chdir")
+    _record(cases, "an env -C directory the shell does not hold reads as a chdir the call cannot place", _env_unread_dir)
+
+    def _env_plain():
+        call = _unwrapped("env git commit -m x")
+        return bool(call and call.unwrapped and _norm(call.unwrapped.cwd) == _norm(cwd))
+    _record(cases, "an env with no directory option leaves the call in the shell's directory", _env_plain)
+
+    def _env_assignment():
+        call = _unwrapped("env GIT_DIR=%s/.git git commit -m x" % target)
+        return bool(call and call.unwrapped and _norm(call.unwrapped.git_env.get("GIT_DIR")) == _norm(target + "/.git"))
+    _record(cases, "an env NAME=value word is in the wrapped call's environment", _env_assignment)
+
+    def _xargs():
+        call = _unwrapped("xargs -i git add {}")
+        return bool(call and call.sub == "add" and call.unwrapped and _norm(call.unwrapped.cwd) == _norm(cwd))
+    _record(cases, "an xargs call whose option takes no next word finds its git call", _xargs)
+
+    def _bare_has_none():
+        found = gc.git_invocations("git commit -m x", cwd)
+        return len(found) == 1 and found[0].unwrapped is None
+    _record(cases, "a call behind no wrapper has no unwrapped reading", _bare_has_none)
+
+    # An absolute `-C` names its repository whatever directory the shell holds, in the spelling the shell takes
+    # (`/c/...` and `/tmp/...` under Git Bash); a core command that is no builtin (`submodule`) is never an alias.
+    def _msys_absolute_c():
+        found = gc.git_invocations('cd "$D"; git -C /tmp/wrapped_target commit -m x', cwd)
+        return len(found) == 1 and found[0].cwd is not None and found[0].opaque == ""
+    _record(cases, "an absolute -C in the shell's own spelling places the call from an unknown directory", _msys_absolute_c)
+
+    def _relative_c_unknown():
+        found = gc.git_invocations('cd "$D"; git -C sub commit -m x', cwd)
+        return len(found) == 1 and found[0].cwd is None and found[0].opaque == "cwd"
+    _record(cases, "a relative -C from an unknown directory stays unplaced", _relative_c_unknown)
+
+    def _core_command_unknown_directory():
+        found = gc.git_invocations('cd "$D"; git submodule status', cwd)
+        return [call.sub for call in found] == ["submodule"]
+    _record(cases, "a core command that is no builtin reads as itself from an unknown directory", _core_command_unknown_directory)
+
+    def _alias_unknown_directory():
+        found = gc.git_invocations('cd "$D"; git ci -m x', cwd)
+        return [call.sub for call in found] == [sw._UNPROVABLE]
+    _record(cases, "a name no command owns stays unread from an unknown directory", _alias_unknown_directory)
+
+    # git takes `-p` and `-c` ahead of an alias's subcommand (observed on git 2.54), so an installed alias that leads
+    # with one runs that subcommand; a `-c` of a key that may name a program stays unread, as `git $SUB` does.
+    alias_repo = make_repo()
+    git(alias_repo, "config", "alias.hr", "-p reset --hard")
+    git(alias_repo, "config", "alias.qr", "-c core.quotepath=off reset --hard")
+    git(alias_repo, "config", "alias.er", "-c core.editor=x commit")
+
+    def _alias_with_leading_options():
+        found = [(call.sub, call.rest) for name in ("hr", "qr", "er")
+                 for call in gc.git_invocations("git %s HEAD" % name, alias_repo)]
+        return found == [("reset", ["--hard", "HEAD"]), ("reset", ["--hard", "HEAD"]), (sw._UNPROVABLE, ["HEAD"])]
+    _record(cases, "an installed alias that leads with -p or an inert -c runs its subcommand", _alias_with_leading_options)
+
+    # A global option whose value the shell does not hold is still the option its own words name: the subcommand is the
+    # word after it, and the repository the option selects is a value the shell does not hold.
+    def _unread_option_value_keeps_the_subcommand():
+        found = gc.git_invocations('git --git-dir="$X" log -1', cwd)
+        return (len(found) == 1 and found[0].sub == "log" and found[0].rest == ["-1"]
+                and found[0].git_env.get("GIT_DIR") == sw._UNPROVABLE)
+    _record(cases, "--git-dir with a value the shell does not hold keeps the subcommand after it",
+            _unread_option_value_keeps_the_subcommand)
+
+    def _unread_work_tree_option_value():
+        found = gc.git_invocations('git --work-tree="$W"/x commit -m y', cwd)
+        return (len(found) == 1 and found[0].sub == "commit"
+                and found[0].git_env.get("GIT_WORK_TREE") == sw._UNPROVABLE)
+    _record(cases, "a --work-tree value with a quoted expansion keeps the subcommand after it",
+            _unread_work_tree_option_value)
+
+    def _unquoted_option_value_may_split():
+        found = gc.git_invocations('git --git-dir=$X log', cwd)
+        return [call.sub for call in found] == [sw._UNPROVABLE]
+    _record(cases, "an unquoted expansion in an option value may split into the subcommand, so it stays unread",
+            _unquoted_option_value_may_split)
+
+    def _unread_word_stays_the_subcommand():
+        found = gc.git_invocations('git $X log', cwd)
+        return [call.sub for call in found] == [sw._UNPROVABLE]
+    _record(cases, "a bare word the shell does not hold still reads as an unread subcommand",
+            _unread_word_stays_the_subcommand)
+
+    def _unread_dash_c_value_stays_unread():
+        found = gc.git_invocations('git -$X log', cwd)
+        return [call.sub for call in found] == [sw._UNPROVABLE]
+    _record(cases, "an option word with an unread name still reads as an unread subcommand",
+            _unread_dash_c_value_stays_unread)
+
+    # A GIT_* name the shell exports on some paths holds, for the call, each literal a path gives it: the call keeps the
+    # set where it keeps `$unprovable`, and only where every path's value is a literal (or no export).
+    def _conditional_literal_export_keeps_its_values():
+        found = gc.git_invocations('if c; then export GIT_DIR=/m/.git; fi; git commit -m x', cwd)
+        return (len(found) == 1 and found[0].git_env.get("GIT_DIR") == sw._UNPROVABLE
+                and found[0].git_env_maybe.get("GIT_DIR") == frozenset({"/m/.git", None}))
+    _record(cases, "a conditional literal export keeps the literal beside its absence", _conditional_literal_export_keeps_its_values)
+
+    def _one_path_exports_one_literal_and_one_another_name():
+        found = gc.git_invocations('if c; then export GIT_WORK_TREE=/m; fi; git add a', cwd)
+        return len(found) == 1 and found[0].git_env_maybe.get("GIT_WORK_TREE") == frozenset({"/m", None})
+    _record(cases, "a conditional literal GIT_WORK_TREE export keeps its literal",
+            _one_path_exports_one_literal_and_one_another_name)
+
+    def _unread_export_is_one_paths_value():
+        found = gc.git_invocations('if c; then export GIT_DIR="$X"; fi; git commit -m x', cwd)
+        return (len(found) == 1 and found[0].git_env.get("GIT_DIR") == sw._UNPROVABLE
+                and found[0].git_env_maybe.get("GIT_DIR") == frozenset({sw._UNPROVABLE, None}))
+    _record(cases, "an export the shell does not hold is that path's value beside the other path's none",
+            _unread_export_is_one_paths_value)
+
+    def _later_assignment_drops_the_values():
+        found = gc.git_invocations('if c; then export GIT_DIR=/m/.git; fi; export GIT_DIR=/w/.git; git commit -m x', cwd)
+        return len(found) == 1 and not found[0].git_env_maybe
+    _record(cases, "a later assignment of the name leaves no set of the earlier path's value", _later_assignment_drops_the_values)
+
+    # The text assigns a name more than once: each path holds the last literal it assigned, so the paths' literals are
+    # the set, and a straight run holds the last one.
+    def _two_branches_assign_two_literals():
+        found = gc.git_invocations('if c; then export GIT_DIR=/m/.git; else export GIT_DIR=/w/.git; fi; git commit -m x', cwd)
+        return (len(found) == 1 and found[0].git_env.get("GIT_DIR") == sw._UNPROVABLE
+                and found[0].git_env_maybe.get("GIT_DIR") == frozenset({"/m/.git", "/w/.git"}))
+    _record(cases, "a name each branch exports with its own literal keeps both literals", _two_branches_assign_two_literals)
+
+    def _two_branches_assign_one_literal():
+        found = gc.git_invocations('if c; then export GIT_DIR=/proj/w/.git; else export GIT_DIR=/proj/w/.git; fi; git commit -m x', cwd)
+        return (len(found) == 1 and found[0].git_env.get("GIT_DIR", "").replace("\\", "/").endswith("/proj/w/.git")
+                and not found[0].git_env_maybe)
+    _record(cases, "a name both branches export with one literal holds it", _two_branches_assign_one_literal)
+
+    def _a_straight_run_holds_the_last_literal():
+        found = gc.git_invocations('export GIT_DIR=/proj/m/.git; export GIT_DIR=/proj/w/.git; git commit -m x', cwd)
+        return len(found) == 1 and found[0].git_env.get("GIT_DIR", "").replace("\\", "/").endswith("/proj/w/.git")
+    _record(cases, "a name exported twice in a straight run holds the last literal", _a_straight_run_holds_the_last_literal)
+
+    def _a_case_clause_set():
+        found = gc.git_invocations('case $x in a) export GIT_WORK_TREE=/m;; *) export GIT_WORK_TREE=/w;; esac; git add a', cwd)
+        return len(found) == 1 and found[0].git_env_maybe.get("GIT_WORK_TREE", frozenset()) >= frozenset({"/m", "/w"})
+    _record(cases, "a name each case clause exports keeps each literal", _a_case_clause_set)
+
+    def _another_name_holds_its_last_literal():
+        found = gc.git_invocations('D=/srv/m; D=/srv/w; git -C "$D" add a', cwd)
+        return len(found) == 1 and (found[0].cwd or "").replace("\\", "/").rstrip("/") == "/srv/w"
+    _record(cases, "a name the text sets twice holds the last literal it assigned", _another_name_holds_its_last_literal)
+
+    def _own_assignment_overrides_the_values():
+        found = gc.git_invocations('if c; then export GIT_DIR=/m/.git; fi; GIT_DIR="$X" git commit -m x', cwd)
+        return len(found) == 1 and "GIT_DIR" not in found[0].git_env_maybe
+    _record(cases, "the call's own assignment is no set of the shell's paths", _own_assignment_overrides_the_values)
+
+    # `env` edits the environment of the program it runs: `-u NAME` and `--unset=NAME` remove a name, `-i` and `-`
+    # start from an empty one, and `NAME=value` sets one, in order.
+    def _env_edits_the_wrapped_calls_environment():
+        cases = {
+            'export GIT_DIR=/m/.git; env -u GIT_DIR git commit -m x': None,
+            'export GIT_DIR=/m/.git; env --unset=GIT_DIR git commit -m x': None,
+            'export GIT_DIR=/m/.git; env -i git commit -m x': None,
+            'export GIT_DIR=/m/.git; env - git commit -m x': None,
+            'export GIT_DIR=/m/.git; env -i GIT_DIR=/w/.git git commit -m x': "w/.git",
+        }
+        got = {}
+        for command, want in cases.items():
+            found = gc.git_invocations(command, cwd)
+            call = found[0].unwrapped if found and found[0].unwrapped is not None else (found[0] if found else None)
+            value = "<no git call>" if call is None else call.git_env.get("GIT_DIR")
+            got[command] = value if value is None else value.replace("\\", "/").replace(":", "").lower()
+        seen.update(got)
+        return all(got[command] is None if want is None else (got[command] or "").endswith(want)
+                   for command, want in cases.items())
+    seen = {}
+    _record(cases, lambda: "env -u, --unset, -i and - edit the wrapped git call's environment in order %s" % seen,
+            _env_edits_the_wrapped_calls_environment)
+
+    def _launcher_argument_trap():
+        found = gc.git_invocations('cmd /c git add trap', cwd)
+        return len(found) == 1 and found[0].unwrapped is not None and found[0].unwrapped.cwd == cwd
+    _record(cases, "a launcher body whose argument is the word trap runs where the shell is", _launcher_argument_trap)
+
+    def _trap_action_directory():
+        found = gc.git_invocations("trap 'git add x' EXIT", cwd)
+        return len(found) == 1 and found[0].unwrapped is not None and found[0].unwrapped.cwd is None
+    _record(cases, "a trap action runs where the shell is when it fires, so its directory is unknown", _trap_action_directory)
 
     failures = [label for label, ok in cases if not ok]
     for label, ok in cases:

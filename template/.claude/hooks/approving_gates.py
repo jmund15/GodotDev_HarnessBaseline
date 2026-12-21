@@ -21,6 +21,7 @@ import _git_commit  # noqa: E402
 import _git_run  # noqa: E402
 import _push_range  # noqa: E402
 from _win_path import native_path  # noqa: E402
+from _git_options import form  # noqa: E402
 from _shell_walk import literal_word  # noqa: E402
 
 try:
@@ -618,6 +619,8 @@ def _probe_git_stage(argv, root):
         return False, why
     if sub == "branch" and (positionals or any(flag not in _BRANCH_FLAGS for flag in flags)):
         return False, "`git branch` may only list: reviewed list flags, no branch name"
+    if form(sub, args).kinds:
+        return False, "`git %s` in this form writes (`_git_options.form`)" % sub
     return True, ""
 
 

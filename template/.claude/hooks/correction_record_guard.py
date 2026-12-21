@@ -23,7 +23,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _command_text import executable_spans, runs_script  # noqa: E402
+from _command_text import has_flag, script_runs  # noqa: E402
 from _hook_state import skill_in_context  # noqa: E402
 from _job_prompt import declared_runs  # noqa: E402
 from _prompt_provenance import in_delegate  # noqa: E402
@@ -52,13 +52,12 @@ def pass_declared(runs):
     return any(PASS_RUN.match(entry) for entry in runs or [])
 
 
-def writes_ledger(segment):
-    """True when the segment runs the ledger script's record command outside a scratch ledger and not as a help read."""
-    if not runs_script(segment, "autolearn_outcomes.py", flag="record"):
-        return False
-    if runs_script(segment, "autolearn_outcomes.py", flag="--file"):
-        return False
-    return not any(runs_script(segment, "autolearn_outcomes.py", flag=flag) for flag in ("--help", "-h"))
+def writes_ledger(command):
+    """True when a segment of `command`, or of any code it holds (`_command_text.script_runs`), runs the ledger
+    script's record command outside a scratch ledger and not as a help read."""
+    return any(has_flag(words, "record") and not has_flag(words, "--file")
+               and not any(has_flag(words, flag) for flag in ("--help", "-h"))
+               for words in script_runs(command, "autolearn_outcomes.py"))
 
 
 def main():
@@ -66,7 +65,7 @@ def main():
         payload = json.load(sys.stdin)
         command = (payload.get("tool_input") or {}).get("command")
         if (payload.get("tool_name") not in ("Bash", "PowerShell") or not isinstance(command, str)
-                or not any(writes_ledger(segment) for _left, _right, segment in executable_spans(command))):
+                or not writes_ledger(command)):
             return 0
         session, agent = payload.get("session_id") or "", payload.get("agent_id") or ""
         import _checkout_root

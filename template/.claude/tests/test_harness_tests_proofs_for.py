@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Tests the no-stamp `harness_tests.py --proofs-for` runner mode."""
 import os
+import shutil
 import subprocess
 import sys
-import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _git_fixture import scratch  # noqa: E402
 from _runner_fixture import copy_runner_deps  # noqa: E402
 
 RUNNER = Path(__file__).resolve().parents[1] / "scripts" / "harness_tests.py"
@@ -20,8 +22,7 @@ def _run(root: Path, row: str):
 
 
 def _case(label, body, row, code, needle=None, extra=None):
-    with tempfile.TemporaryDirectory(prefix="harness_proofs_for_") as tmp:
-        root = Path(tmp)
+    with scratch("harness_proofs_for_") as root:
         scripts = root / ".claude/scripts"
         tests = root / ".claude/tests"
         scripts.mkdir(parents=True)
@@ -43,8 +44,7 @@ def _case(label, body, row, code, needle=None, extra=None):
 
 def _also_case():
     """`--also` takes the same bare names a row stores: a floor proof's lives under `tests/floor`."""
-    with tempfile.TemporaryDirectory(prefix="harness_also_") as tmp:
-        root = Path(tmp)
+    with scratch("harness_also_") as root:
         (root / ".claude/scripts").mkdir(parents=True)
         (root / ".claude/tests/floor").mkdir(parents=True)
         (root / ".claude/scripts/harness_tests.py").write_bytes(RUNNER.read_bytes())
@@ -61,8 +61,7 @@ def _also_case():
 def _also_twin_case():
     """`--also` and `--proofs-for` resolve a bare name through one function, so two proofs sharing a name read the
     same on both routes: the several-proofs reason, never the none-held one."""
-    with tempfile.TemporaryDirectory(prefix="harness_also_twin_") as tmp:
-        root = Path(tmp)
+    with scratch("harness_also_twin_") as root:
         (root / ".claude/scripts").mkdir(parents=True)
         (root / ".claude/tests/floor").mkdir(parents=True)
         (root / ".claude/scripts/harness_tests.py").write_bytes(RUNNER.read_bytes())
@@ -77,6 +76,59 @@ def _also_twin_case():
         assert "test_twin.py names several proofs" in out, out
         assert "no proof named test_gone.py" in out, out
         assert "names no proof" not in out, out
+
+
+def _fixture_dir_is_removed_once_its_child_exits_case():
+    """A fixture folder a child still holds (Windows WinError 32) is removed once the child exits, not left with a
+    failed cleanup. The cleanup's own first retry wait releases the holder, so no clock orders the two."""
+    real_sleep, holders = time.sleep, []
+
+    def release_on_retry(_seconds):
+        for holder in holders:
+            if holder.poll() is None:
+                holder.stdin.close()
+                holder.wait(timeout=60)
+
+    try:
+        time.sleep = release_on_retry
+        with scratch("harness_held_") as root:
+            holders.append(subprocess.Popen(
+                [sys.executable, "-c", "import os, sys\nos.chdir(sys.argv[1])\nprint('held', flush=True)\n"
+                                       "sys.stdin.read()", str(root)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True))
+            assert holders[0].stdout.readline().strip() == "held", "the holder never reached the fixture folder"
+    finally:
+        time.sleep = real_sleep
+        for holder in holders:
+            if holder.poll() is None:
+                holder.stdin.close()
+                holder.wait(timeout=60)
+            holder.stdout.close()
+    assert not root.exists(), "a fixture folder its holder released was left behind"
+
+
+def _held_fixture_dir_is_tolerated_case():
+    """A fixture folder still held after the retries is left behind rather than failing the proof from cleanup."""
+    real_rmtree, real_sleep = shutil.rmtree, time.sleep
+
+    def still_held(path, **kwargs):
+        if kwargs.get("ignore_errors"):
+            return
+        raise PermissionError(32, "The process cannot access the file because it is being used by another "
+                                  "process", str(path))
+
+    root = None
+    try:
+        shutil.rmtree = still_held
+        time.sleep = lambda seconds: None
+        with scratch("harness_held_forever_") as root:
+            (root / "input.txt").write_text("held\n", encoding="utf-8")
+    finally:
+        shutil.rmtree, time.sleep = real_rmtree, real_sleep
+    try:
+        assert root is not None and root.exists(), "the fixture folder was removed while it was still held"
+    finally:
+        real_rmtree(root, ignore_errors=True)
 
 
 def main():
@@ -100,7 +152,9 @@ def main():
                  ".claude/tests/floor/test_twin.py": "raise SystemExit(0)\n"})
     _also_case()
     _also_twin_case()
-    print("10/10 cases pass")
+    _fixture_dir_is_removed_once_its_child_exits_case()
+    _held_fixture_dir_is_tolerated_case()
+    print("12/12 cases pass")
 
 
 if __name__ == "__main__":

@@ -101,6 +101,7 @@ from review_snapshot import (  # noqa: E402
 TOOLS_DIR = Path(__file__).resolve().parent
 CLAUDE_DIR = TOOLS_DIR.parent
 sys.path.insert(0, str(CLAUDE_DIR / "hooks"))
+import _git_objects  # noqa: E402
 from _checkout_root import harness_root  # noqa: E402
 from _git_run import run as _git_run  # noqa: E402
 
@@ -453,8 +454,8 @@ def read_rows(path: Path):
 
 def _append_rows(path: Path, rows: list) -> bool:
     """Append `rows` under the ledger's lock, which `append_jsonl_rotating` holds across its rotation and append,
-    so a rotation in one worktree never replaces the file under another's append. False when the lock cannot be
-    taken or the write fails."""
+    so a rotation in one worktree never replaces the file under another's append. Waits for a contended lock;
+    False when the write fails."""
     state = _import("_hook_state", CLAUDE_DIR / "hooks")
     return state.append_jsonl_rotating(str(path), rows, max_bytes=MAX_BYTES, keep_lines=KEEP_LINES)
 
@@ -1377,8 +1378,11 @@ def record(request: RecordRequest, repo: Path) -> list:
         home, inner = owning_repo(ctx.toplevel, path)
         present = _git(home, ["cat-file", "-e", blob + "^{blob}"])
         if present.returncode:
-            written = _git(home, ["hash-object", "-w", "--", inner])
-            if written.returncode or written.stdout.decode().strip() != blob:
+            try:
+                written = _git_objects.store_path(home, inner)
+            except OSError as exc:
+                raise ToolError(f"git hash-object failed: {exc}") from None
+            if written != blob:
                 raise ToolError(f"--blobs: {blob} for {path} is not an object and disk does not hold its bytes")
     roster = {}
     if args.roster:

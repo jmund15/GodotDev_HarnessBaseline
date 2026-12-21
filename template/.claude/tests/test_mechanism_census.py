@@ -304,7 +304,57 @@ def case_changed_since_ruling_reads_history_in_one_git_log_and_follows_renames()
     rows = {row["item"]: row for row in out}
     assert set(rows) == {".claude/hooks/b.py"}, "changed: %s" % sorted(rows)
     subjects = [c.split(" ", 1)[1] for c in rows[".claude/hooks/b.py"]["commits"]]
-    assert subjects == ["fix(hooks): b after the ruling", "refactor(hooks): rename a to b"], subjects
+    assert subjects == ["fix(hooks): b after the ruling"], subjects
+
+
+def case_a_ruling_follows_its_item_to_its_current_name_and_a_deleted_item_lists_nowhere():
+    # A file renamed after its ruling kept listing under the old name, where no file is left to rule, and its fixes under
+    # the new name were never counted; a deleted item listed on every census though nothing is left to rule.
+    repo = _repo()
+    body = "same body\n" * 20
+
+    def at(days):
+        return NOW - datetime.timedelta(days=days)
+    _git_fixture.history(repo, ({".claude/hooks/a.py": body, ".claude/hooks/c.py": body.upper(),
+                                 ".claude/hooks/d.py": "d1"}, "base", at(10)),
+                         ({".claude/hooks/a.py": None, ".claude/hooks/b.py": body}, "refactor(hooks): rename a to b",
+                          at(5)),
+                         ({".claude/hooks/c.py": None, ".claude/hooks/e.py": body.upper()},
+                          "refactor(hooks): rename c to e", at(5)),
+                         ({".claude/hooks/d.py": "d2"}, "fix(hooks): d before its deletion", at(5)),
+                         ({".claude/hooks/b.py": body + "fix\n"}, "fix(hooks): b after a's ruling", at(4)),
+                         ({".claude/hooks/e.py": body.upper() + "1\n"}, "fix(hooks): e before its own ruling", at(4)),
+                         ({".claude/hooks/d.py": None}, "chore(hooks): drop d", at(4)),
+                         ({".claude/hooks/e.py": body.upper() + "2\n"}, "fix(hooks): e after its own ruling", at(1)))
+    rulings = os.path.join(repo, "census_reviews.jsonl")
+    with open(rulings, "w", encoding="utf-8") as fh:
+        for item, days in ((".claude/hooks/a.py", 6), (".claude/hooks/c.py", 6), (".claude/hooks/d.py", 6),
+                           (".claude/hooks/e.py", 3)):
+            fh.write(json.dumps({"date": at(days).date().isoformat(), "item": item, "proposal": "keep",
+                                 "status": "standing"}) + "\n")
+    out = _module().changed_since_rulings(repo, types.SimpleNamespace(rulings=rulings), NOW, [], {}, {})
+    rows = {row["item"]: [c.split(" ", 1)[1] for c in row["commits"]] for row in out}
+    assert rows == {".claude/hooks/b.py": ["fix(hooks): b after a's ruling"],
+                    ".claude/hooks/e.py": ["fix(hooks): e after its own ruling"]}, rows
+
+
+def case_only_a_fix_commit_relists_a_ruled_item():
+    # A bulk commit (a baseline pull, a cutover, a refactor) touches every item it carries; listing an item for it
+    # re-listed nearly the whole harness after one pull, so only a fix commit, a red, a flaky row or a deny counts.
+    repo = _repo()
+    old = NOW - datetime.timedelta(days=10)
+    _git_fixture.history(repo, ({".claude/tools/t.py": "1", ".claude/tools/u.py": "1"}, "chore: base", old),
+                         ({".claude/tools/t.py": "2", ".claude/tools/u.py": "2"}, "chore(harness): pull baseline updates"),
+                         ({".claude/tools/u.py": "3"}, "refactor(tools): u reads one file"),
+                         ({".claude/tools/t.py": "3"}, "fix: t keeps its row"))
+    day = (NOW - datetime.timedelta(days=2)).date().isoformat()
+    rulings = os.path.join(repo, "census_reviews.jsonl")
+    with open(rulings, "w", encoding="utf-8") as fh:
+        for item in (".claude/tools/t.py", ".claude/tools/u.py"):
+            fh.write(json.dumps({"date": day, "item": item, "proposal": "keep", "status": "standing"}) + "\n")
+    out = _module().changed_since_rulings(repo, types.SimpleNamespace(rulings=rulings), NOW, [], {}, {})
+    rows = {row["item"]: [c.split(" ", 1)[1] for c in row["commits"]] for row in out}
+    assert rows == {".claude/tools/t.py": ["fix: t keeps its row"]}, rows
 
 
 def case_a_red_or_deny_after_the_ruling_lists_an_item_and_one_before_does_not():
@@ -766,8 +816,8 @@ def case_a_commit_early_on_the_ruling_day_lists_the_item():
     repo = _repo()
     _git_fixture.history(repo, ({x: "base\n"}, "chore: base", datetime.datetime(2026, 10, 1, 12)),
              ({x: "a\n"}, "fix(hooks): ruling day", datetime.datetime(2026, 10, 2, 0, 0, 1)))
-    found = _module().commits_since(repo, {x: "2026-10-02"})[x]
-    assert len(found) == 1, found
+    name, found = _module().commits_since(repo, {x: "2026-10-02"})[x]
+    assert name == x and len(found) == 1, (name, found)
 
 
 def case_review_audit_fold_fixes_count():

@@ -65,6 +65,7 @@ for _d in (HERE.parent / "hooks", HERE):
         sys.path.insert(0, str(_d))
 import _hook_state  # noqa: E402
 import cli_usage  # noqa: E402
+import _git_objects  # noqa: E402
 from _commit_scope import stage_record_path  # noqa: E402
 from _git_run import run as git_run  # noqa: E402
 from lock_merge import dump_lock  # noqa: E402
@@ -306,7 +307,10 @@ def _stage_into(root, index, sidecar, name, paths, sources, work_lock, head_lock
                 mode, sha = entry
                 _git(root, ['update-index', '--add', '--cacheinfo', '%s,%s,%s' % (mode, sha, rel)], index=index)
         elif rel in sources:
-            sha = _git(root, ["hash-object", "-w", "--", str(sources[rel])])[1].strip()
+            try:
+                sha = _git_objects.store_path(root, str(sources[rel]))
+            except OSError as exc:
+                raise IndexCommitError("git hash-object failed for %s: %s" % (rel, exc)) from None
             mode = (_git(root, ["ls-tree", base_head, "--", rel])[1].split() or ["100644"])[0]
             _git(root, ["update-index", "--add", "--cacheinfo", "%s,%s,%s" % (mode, sha, rel)], index=index)
         elif _submodule_head(root, rel):
@@ -341,7 +345,10 @@ def _stage_into(root, index, sidecar, name, paths, sources, work_lock, head_lock
             changed_rows.append(rel)
 
     payload = dump_lock(blob)
-    lock_sha = _git(root, ["hash-object", "-w", "--stdin"], input_bytes=payload)[1].strip()
+    try:
+        lock_sha = _git_objects.store_blob(root, payload)
+    except OSError as exc:
+        raise IndexCommitError("git hash-object failed for %s: %s" % (LOCK_RELPATH, exc)) from None
     _git(root, ["update-index", "--add", "--cacheinfo", "100644,%s,%s" % (lock_sha, LOCK_RELPATH)], index=index)
 
     lock_before = _tree_entries(root, base_head, [LOCK_RELPATH]).get(LOCK_RELPATH, (None, None))

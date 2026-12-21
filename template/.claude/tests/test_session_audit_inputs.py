@@ -665,19 +665,19 @@ class TriggerInputsTests(DoctrineFixture):
         roster = self.root / "roster.json"
         roster.write_text(json.dumps(ROSTER), encoding="utf-8")
         out = self.repo / ".claude/scratch/drift/inputs.json"
-        actual_hash = inputs.review_snapshot.hash_objects
+        actual_store = inputs._git_objects.store_paths
         changed = False
 
-        def hash_with_drift(root, paths, **kwargs):
+        def store_with_drift(root, paths, **kwargs):
             nonlocal changed
-            answer = actual_hash(root, paths, **kwargs)
+            answer = actual_store(root, paths, **kwargs)
             if not changed:
                 changed = True
                 (self.repo / DOCTRINE).write_text("changed during freeze\n", encoding="utf-8")
             return answer
 
         with patch.dict(os.environ, self.env()), patch.object(
-                inputs.review_snapshot, "hash_objects", side_effect=hash_with_drift):
+                inputs._git_objects, "store_paths", side_effect=store_with_drift):
             with self.assertRaisesRegex(inputs.ledger.ToolError, "changed while freezing"):
                 inputs.freeze(root=str(self.repo), out=str(out), base_ref=self.base_sha,
                               session_base=self.base_sha, widen=True, roster=str(roster))

@@ -36,8 +36,7 @@ SYNTHETIC_MODEL = "<synthetic>"
 
 
 def sidecar_ledger_path():
-    return (os.environ.get("SIDECAR_LEDGER_PATH")
-            or os.path.expanduser("~/.claude/sidecar_ledger.jsonl"))
+    return spend_ledger.default_path()
 
 
 def _number(value):

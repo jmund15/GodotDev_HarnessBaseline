@@ -358,8 +358,8 @@ def _is_number(value):
 
 
 def _effort_rank(effort):
-    """Ladder rung order (low to ultra), then any other requested effort by name, then `?`."""
-    return (EFFORT_ORDER.get(effort, 7 if effort == '?' else 6), effort)
+    """Ladder rung order, then any other requested effort by name, then `?`."""
+    return (EFFORT_ORDER.get(effort, len(EFFORT_ORDER) + (effort == '?')), effort)
 
 
 def _cell_column(row):

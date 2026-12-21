@@ -34,6 +34,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -1133,18 +1134,22 @@ class FirstFailureLine(unittest.TestCase):
                   'ERROR test_x.py - ImportError: no module\n1 error in 0.1s\n')
         self.assertEqual(main_check.first_failure_line(detail), 'ERROR test_x.py - ImportError: no module')
 
-    def test_a_pytest_run_with_no_summary_opens_with_its_first_failing_test_header(self):
+    def test_a_pytest_run_with_no_summary_opens_with_its_last_failure_line(self):
         lines = [l for l in self.PYTEST.splitlines() if not l.startswith(('FAILED', '===== short'))]
-        self.assertEqual(main_check.first_failure_line('\n'.join(lines)).strip('_ '), 'test_fail_1')
+        self.assertEqual(main_check.first_failure_line('\n'.join(lines)), 'test_many.py:7: AssertionError')
 
-    def test_the_other_forms_keep_their_first_marked_line(self):
+    def test_the_other_forms_keep_their_failure_line(self):
+        errored = ('..E.\n' + '=' * 70 + '\nERROR: test_case (__main__.Seat.test_case)\n' + '-' * 70
+                   + '\nTraceback (most recent call last):\n  File "proof.py", line 9, in test_case\n'
+                   '    env.pop("X")\nKeyError: \'X\'\n\n' + '-' * 70 + '\nRan 4 tests in 1.000s\n\nFAILED (errors=1)')
         rows = [
             ('unittest FAIL line before its count', 'setup\nFAIL: test_a (m.C)\nTraceback\nFAILED (failures=1)\n', 'FAIL: test_a (m.C)'),
+            ('unittest error above its count', errored, "KeyError: 'X'"),
             ('unittest count alone is no pytest summary', 'ran 3\nFAILED (failures=1)\n', 'ran 3'),
             ('tap not ok', '1..2\nok 1 a\nnot ok 2 b\n', 'not ok 2 b'),
             ('a dotted exception line', 'Traceback (most recent call last):\n  File "x.py", line 1\n'
              'subprocess.CalledProcessError: Command failed\n', 'subprocess.CalledProcessError: Command failed'),
-            ('no marked line', 'one\ntwo\n', 'one'),
+            ('no marked line', 'one\ntwo\n', 'two'),
         ]
         for label, detail, first in rows:
             with self.subTest(label):
@@ -1566,12 +1571,12 @@ class RunLogged(unittest.TestCase):
 
     def test_load_summary_names_the_machines_busy_share_and_the_cpu_outside_the_pass(self):
         # r6cost: a proof cost 2x its old time because 14.7 cores ran outside the pool; a slow close now names its load.
-        got = main_check.load_summary(100.0, (0, 0), (870, 1000), 680.0, 24)
+        got = main_check.load_summary(100.0, 0.87, 680.0, 24)
         self.assertEqual(got, {'cores': 24, 'wall_s': 100.0, 'machine_busy': 0.87, 'pass_cores': 6.8, 'outside_cores': 14.08})
         self.assertEqual(main_check.load_line(got), 'load: machine 87% busy, the pass 6.8 cores, outside it 14.1 of 24 cores')
-        quiet = main_check.load_summary(100.0, (0, 0), (100, 1000), 680.0, 24)
+        quiet = main_check.load_summary(100.0, 0.1, 680.0, 24)
         self.assertEqual(quiet['outside_cores'], 0.0, 'a pass that used more than the machine counted leaves no negative outside load')
-        unread = main_check.load_summary(100.0, None, (870, 1000), None, 24)
+        unread = main_check.load_summary(100.0, None, None, 24)
         self.assertIsNone(unread['machine_busy'], 'an unreadable counter is named unreadable, never zero')
         self.assertIsNone(unread['outside_cores'])
         self.assertEqual(main_check.load_line(unread), 'load: unreadable')
@@ -1580,10 +1585,10 @@ class RunLogged(unittest.TestCase):
         # Runs 50333740904 and 50364913562 each ran 20 cores outside the pass; leftover spinning shells from an
         # earlier day were the load, and the line named only a number.
         alive = [['bash.exe', 9.0], ['MsMpEng.exe', 2.0]]
-        line = main_check.load_line(main_check.load_summary(10.0, (0, 0), (950, 1000), 10.0, 24, alive))
+        line = main_check.load_line(main_check.load_summary(10.0, 0.95, 10.0, 24, alive))
         self.assertIn('bash.exe 9.0', line)
         self.assertIn('MsMpEng.exe 2.0', line)
-        unread = main_check.load_line(main_check.load_summary(10.0, (0, 0), (950, 1000), 10.0, 24, None))
+        unread = main_check.load_line(main_check.load_summary(10.0, 0.95, 10.0, 24, None))
         self.assertNotIn('bash.exe', unread, 'a platform with no process table names nothing')
 
     def test_a_real_pass_fills_its_load(self):
@@ -1611,6 +1616,88 @@ class RunLogged(unittest.TestCase):
             self.assertEqual(len(readings), 2, readings and len(readings))
             self.assertNotIn(child_pid, {pid for pid, _ in readings[0]},
                              'the first reading precedes the pass, so its tree never counts as outside load')
+
+    def test_a_pass_reads_its_load_through_the_rooms_window_and_process_reading(self):
+        """The load around a pass is machine_slots.Room's reading, not a second window rule in main_check: the pass's
+        busy share and running rows come from the Room's mark/watch, and no raw counter is read beside it."""
+        class PlantedRoom:
+            def __init__(self):
+                self.marks, self.watches = [], []
+
+            def mark(self):
+                self.marks.append(True)
+                return ('mark', len(self.marks))
+
+            def watch(self):
+                self.watches.append(True)
+                return ('watch', len(self.watches))
+
+            def busy(self, mark):
+                assert mark[0] == 'mark', mark
+                return 0.5
+
+            def running(self, watch):
+                assert watch[0] == 'watch', watch
+                return [['bash.exe', 2.0]]
+
+        room = PlantedRoom()
+        child = [sys.executable, '-c', 'print("ok")']
+        load = {}
+        with tempfile.TemporaryDirectory(prefix='run_logged_', ignore_cleanup_errors=True) as tmp, \
+                patch.object(main_check.machine_slots, 'Room', lambda: room), \
+                patch.object(main_check.machine_slots, 'cpu_read', side_effect=AssertionError('cpu_read bypassed the Room')), \
+                patch.object(main_check.machine_slots, 'process_cpu', side_effect=AssertionError('process_cpu bypassed the Room')):
+            code, _ = REAL_RUN_LOGGED(child, cwd=tmp, env=dict(os.environ), log_path=os.path.join(tmp, 'log', 'x.log'),
+                                      echo=main_check.CLOSE_ECHO, cap_seconds=30, load=load)
+        self.assertEqual(code, 0)
+        self.assertEqual((len(room.marks), len(room.watches)), (1, 1), 'one mark and one watch bracket the pass')
+        self.assertEqual(load['machine_busy'], 0.5)
+        self.assertEqual(load['outside_alive'], [['bash.exe', 2.0]])
+
+
+class CloseLanes(unittest.TestCase):
+    def test_a_wide_take_that_yields_sizes_the_pass_to_the_lanes_granted(self):
+        """A take that leaves lanes for one-lane runs waiting behind it grants fewer than it asked for; the pass's
+        pytest workers follow the grant, so the lanes it gave up are not worked beyond."""
+        import machine_slots
+        command = [sys.executable, '-m', 'pytest', '-q', '-n', '5', '.claude/tests']
+        with tempfile.TemporaryDirectory(prefix='close_lanes_', ignore_cleanup_errors=True) as tmp, \
+                patch.dict(os.environ, {'HARNESS_SLOT_DIR': tmp, 'HARNESS_MACHINE_SLOTS': '6',
+                                        'HARNESS_MACHINE_ROOT': tmp}), \
+                patch.object(machine_slots, 'YIELD_READ_S', 0.0):
+            os.environ.pop('HARNESS_SLOT_BUDGET', None)
+            held = machine_slots.take(False)
+            queue = Path(tmp) / 'queue'
+            waiter, result = None, {}
+
+            def run():
+                with main_check.close_lanes([(command, 'close_parallel.xml')], time.time() + 30) as (loan, sized):
+                    result.update(loan=loan, sized=sized, busy=machine_slots.busy_lanes(tmp, 6, []))
+
+            worker = threading.Thread(target=run)
+            try:
+                worker.start()
+                until = time.time() + 10
+                while worker.is_alive() and not (queue.is_dir() and machine_slots._queued(str(queue))) \
+                        and time.time() < until:
+                    time.sleep(.01)
+                names = machine_slots._queued(str(queue)) if queue.is_dir() else []
+                if not names:
+                    self.fail('the close never took a queue ticket')
+                our = names[0]
+                key = int(our.split('-')[0]) + 1_000_000
+                waiter = machine_slots._file_lock.acquire(str(queue / ('%020d-999-0-q.lock' % key)), 0,
+                                                          json.dumps({'pid': 999}))
+                machine_slots.release_all(held)
+                held = []
+                worker.join(15)
+                self.assertFalse(worker.is_alive(), 'the close did not finish from its grant')
+            finally:
+                machine_slots.release_all(held)
+                machine_slots.release(waiter)
+            self.assertEqual(machine_slots.pytest_workers(result['sized'][0][0]), 4, result['sized'])
+            self.assertEqual(result['busy'], 4, 'the pass holds exactly the four lanes the take granted')
+            self.assertEqual(machine_slots.busy_lanes(tmp, 6, []), 0, 'the close returns its lanes')
 
 
 def priority_of(proc):

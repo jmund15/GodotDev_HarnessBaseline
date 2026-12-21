@@ -69,7 +69,7 @@ if _HOOKS_DIR not in sys.path:
     sys.path.insert(0, _HOOKS_DIR)
 from _shell_lex import (OPAQUE_WRAPPERS, POWERSHELLS, SHELLS, PowerShellText, base, cmd_switches, command_index,  # noqa: E402
                         command_words, executable_spans, executable_text, lex, options, ps_param, rule_matches, simples,
-                        walk, _ENV_ASSIGNMENT, _RESERVED, _WRAPPERS)
+                        _ENV_ASSIGNMENT, _RESERVED, _WRAPPERS)
 from _delete_rule import (ANY_SESSION_ID, _NOT_A_WORKTREE, _UNSAFE_PATH_CHARS, Unheld, commits_landed,  # noqa: E402
                           empty_leftover, holds_only_ignored_output, holds_only_listed_output, is_regenerable_clone, remove_step, unsaved_repositories,
                           is_retired_worktree, names_ignored_output,
@@ -79,16 +79,18 @@ import _git_commit  # noqa: E402
 if _git_commit.lex is None:
     raise ImportError("_shell_lex failed to import: %s" % _git_commit.LEXER_ERROR)
 from _shell_walk import (GLOB, bare_uses, expand_literal, literal_values, literal_word,  # noqa: E402
-                         resolve_cd, resolve_path, _git_env_at, _UNPROVABLE, moves_configuration)
+                         resolve_cd, resolve_path, _UNPROVABLE, moves_configuration)
 from _git_commit import (common_dir, git_invocations, run_git, resolve_index, in_project, parse_commit_args,
                          _pathspec_file, commit_options)
-from _git_options import GIT_OPTIONS, leading  # noqa: E402
+from _git_options import GIT_OPTIONS, bounded, leading  # noqa: E402
 from _commit_scope import (publication, publishes_index, stage_record_base, stage_record_path,  # noqa: E402
                            writes_git_state, writes_index)
 from _git_commit import bypass_declared, ref_names_created, ref_resolves, refs_created, unexpanded_hint  # noqa: E402
 from _checkout_root import in_checkout, nearest_checkout, worktree_chain  # noqa: E402
-from _shell_writes import _PROGRAMS, _RECURSIVE  # noqa: E402
+from _shell_writes import _PROGRAMS, _RECURSIVE, passed  # noqa: E402
+import _shell_code  # noqa: E402
 import _git_run  # noqa: E402
+import _git_objects  # noqa: E402
 from _transcript_calls import Call, Result, session_events  # noqa: E402
 
 
@@ -179,13 +181,12 @@ def _git_subcommand(words, k):
 
 
 # Programs that read their arguments as data and run none of them: a delete word among their arguments deletes
-# nothing. git reads that way only in the subcommands named (`git submodule foreach` and `git bisect run` run theirs).
+# nothing. git reads that way in a subcommand the owner bounds (`_git_options.bounded`); the code it runs from its words
+# (`_git_options.code`: `rebase -x`, `bisect run`, `submodule foreach`, a `-c` alias, ...) is a body the walk reads.
 _DATA_READERS = frozenset(("rg", "grep", "egrep", "fgrep", "ag", "ack", "echo", "printf", "cat", "head", "tail",
                            "less", "more", "wc", "ls", "stat", "file", "sort", "uniq", "cut", "tr", "jq", "yq",
                            "diff", "cmp", "basename", "dirname", "realpath", "readlink", "mkdir", "touch", "cd",
                            "pwd", "which", "type", "findstr", "select-string", "sls", "write-host", "write-output"))
-_GIT_READERS = frozenset(("log", "show", "diff", "grep", "status", "blame", "ls-files", "ls-tree", "rev-parse",
-                          "rev-list", "cat-file", "describe", "shortlog"))
 
 
 # Programs that run the text piped into them: what a data reader prints into one is code, not data.
@@ -202,8 +203,8 @@ def _pipes_into_runner(seg, following):
 
 
 def _read_as_data(words, k, piped=False):
-    """True when `words[k]` is an argument of a program that reads its arguments as data (`_DATA_READERS`, a git read
-    subcommand), past any wrapper (`sudo`, `nice`, `env`, ...): it runs nothing there, unless its output is piped
+    """True when `words[k]` is an argument of a program that reads its arguments as data (`_DATA_READERS`, a git
+    subcommand the owner bounds), past any wrapper (`sudo`, `nice`, `env`, ...): it runs nothing there, unless its output is piped
     into a runner (`piped`), which runs it."""
     i = command_index(words, through=tuple(OPAQUE_WRAPPERS))
     if piped or i >= k:
@@ -211,7 +212,7 @@ def _read_as_data(words, k, piped=False):
     name = base(words[i])
     if name == "git":
         j = i + 1 + leading(words[i + 1:])[1]
-        return j < k and words[j] in _GIT_READERS
+        return j < k and bounded(words[j])
     return name in _DATA_READERS
 
 
@@ -226,21 +227,16 @@ def _delete_row(words, k, piped=False):
     return None if row is None or _git_subcommand(words, k) or _read_as_data(words, k, piped) else row
 
 
-# A word's reading can differ from its spelling only through an expansion, a command substitution or a `~`; a
-# command holding none reads the same either way, so candidate discovery skips the walk there (F1/F20).
-_RESOLVED_MARKERS = ("$", "`", "~")
-
-
 def _views(command, cwd):
-    """[(segments, depth, values)] for `command` and every body it runs: `values` is the walk over the text the
-    segments belong to, built only where a word could read differently from its spelling, else None (every
-    spelling is its reading). One walk serves candidate discovery and the readers that follow it (F20). The walk
-    reads the environment and the filesystem, so it lives one payload: the per-dispatch memo `pre_bash_dispatch`
-    holds (`_git_commit.cached`), never the process (F7/F17)."""
-    return _git_commit.cached(("views", type(command).__name__, command, cwd or ""), lambda: tuple(
-        (segments, depth, literal_values(text, cwd or _project_root())
-         if any(marker in text for marker in _RESOLVED_MARKERS) else None)
-        for _kind, text, segments, depth in walk(command)))
+    """[(segments, depth, values)] for `command` and every shell body it holds (`_shell_code.walk`, the one production:
+    inline bodies, git's code, the files the command writes that a program runs, a Python launch): `values` is the
+    walk over that body from the directory and state it starts with. One reading serves candidate discovery and the
+    readers that follow it (F20). The walk reads the environment and the filesystem, so it lives one payload: the
+    per-dispatch memo `pre_bash_dispatch` holds (`_git_commit.cached`), never the process (F7/F17)."""
+    root = cwd or _project_root()
+    return _git_commit.cached(("views", type(command).__name__, command, root), lambda: tuple(
+        (lex(piece.text, piece.kind), piece.depth, piece.values)
+        for piece in _shell_code.pieces(command, root) if piece.kind in _shell_code._SHELL_KINDS))
 
 
 def _readings(seg, values):
@@ -248,12 +244,11 @@ def _readings(seg, values):
     that stays unread keeps today's verdict (F1/F20)."""
     if values is None:
         return [word.value for word in seg.words]
-    state = values.at(seg.start)
-    return [word.value if (reading := literal_word(word, state)) is None else reading for word in seg.words]
+    return passed(seg.words, values.at(seg.start))
 
 
 def _deletes(command, cwd=None):
-    """[(row, depth, segment, index)] for each delete in `command` and every body it runs (`_shell_lex.walk`). The
+    """[(row, depth, segment, index)] for each delete in `command` and every body it holds (`_shell_code.walk`). The
     program word and the mode flags are read as bash passes them, so `RM=rm; $RM -rf src` is the row `rm -rf src`
     is; only the source spelling of a word the walk cannot read decides discovery (F20)."""
     found = []
@@ -500,12 +495,15 @@ def rewrite_absent_forced_deletes(command: str, cwd: str | None = None) -> str |
     spans = list(executable_spans(command))
     if not spans:
         return None
+    rows = _deletes(command, cwd or _project_root())  # the payload's one production of the command's code
+    if any(row.tree for row, depth, *_ in rows if depth > 0):
+        return None  # a tree delete in a body the command runs is not a segment this rewrite can replace
     values = literal_values(command, cwd or _project_root())
     elisions, found = [], False
     for start, end, segment in spans:
         assignments = values.at(start)
         here = assignments.get("PWD")
-        delete_shape = any(row.tree for row, *_ in _deletes(segment, cwd or _project_root()))
+        delete_shape = any(row.tree for row, _depth, seg, _k in rows if start <= seg.start < end)
         parsed = command_words(segment)
         if parsed is None:
             if delete_shape:
@@ -1908,9 +1906,14 @@ def stale_loss(rest, cwd, git_env=None, session_id=None, own_trailer=None):
     stale = []
     if paths:
         head = _tree_blobs("HEAD", paths, root, git_env)
-        work = run_git(["hash-object", "--"] + paths, root, git_env)
-        if head is not None and work is not None:
-            stale = [p for p, blob in zip(paths, work.split()) if head.get(p) == blob]
+        matched = None
+        if head is not None:
+            try:
+                matched = _git_objects.matches_paths(root, {p: head[p] for p in paths if p in head}, env=git_env)
+            except OSError:
+                matched = None
+        if head is not None and matched is not None:
+            stale = [p for p in paths if matched.get(p)]
             replaced = _replaced_blobs(root, git_env, own_trailer or session_trailer(session_id))
             merging = run_git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], root, git_env)
             theirs = (_tree_blobs("MERGE_HEAD", paths, root, git_env) or {}) if merging else {}

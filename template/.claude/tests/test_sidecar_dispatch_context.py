@@ -947,8 +947,65 @@ def test_the_launcher_refuses_a_wide_run_in_the_brief_it_opens(tmp_path, monkeyp
     assert sidecar.launcher_launch(launcher, ["-m", "fake", "-f", "brief.md", "-G", "author"]) == 2
 
 
-def test_the_launcher_keeps_a_pause_refusals_exit_code(monkeypatch, capsys):
-    # A spent allowance (10) or a peak window (11) is a pause its caller waits out; any other refusal is 2.
+def test_the_launcher_skips_the_wide_run_check_only_for_an_admitted_fanout_job(tmp_path, monkeypatch, capsys):
+    """An inherited SIDECAR_FANOUT_ID is not an admission: the launcher's wide-run check runs unless an inventory on
+    disk proves the record belongs to a live admitted fan-out of this session, the same fact the doctrine skip uses.
+    A live fan-out's own admitted job still skips both checks."""
+    sys.path.insert(0, HOOKS)
+    import dispatch_table
+    import watch_records
+    wide_calls, doctrine_calls = [], []
+
+    def doctrine(payload, tiers=None, embed_slice=True):
+        doctrine_calls.append(payload.get("session_id"))
+        return "DOCTRINE-UNMET", None
+
+    def wide(items, root):
+        wide_calls.append([label for label, _kind, _runs, _text in items])
+        return next(("WIDE" for _l, _k, _r, text in items if text and "verify" in text), None)
+
+    monkeypatch.setattr(sidecar.model_ladder_gate, "doctrine_check", doctrine, raising=False)
+    monkeypatch.setattr(sidecar._dispatch_checks, "wide_run_refusals", wide)
+    monkeypatch.setattr(dispatch_table, "sidecar_entries", lambda payload: ([{"id": "x"}], []))
+    monkeypatch.setattr(dispatch_table, "register_sidecars", lambda *args, **kwargs: None)
+    monkeypatch.setattr(sidecar, "dispatch_checks", lambda jobs, kinds=None, **_kw: None)
+    monkeypatch.setattr(sidecar, "take_checks", lambda *args: (False, True))
+    monkeypatch.setattr(sidecar, "tracking_session", lambda: "child001")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "brief.md").write_text('```task\n{"check": ["npm run verify"]}\n```\n', encoding="utf-8")
+    record = tmp_path / "wl-a.record.json"
+    argv = ["-m", "fake", "-f", "brief.md", "-G", "author", "-R", str(record)]
+    launcher = os.path.join(REPO, "scripts", "anthropic_sidecar.sh")
+    inventory = tmp_path / "fanout-fan-1.inventory.json"
+
+    def admit(session="child001", process=None, fanout="fan-1", job=str(record)):
+        inventory.write_text(json.dumps({
+            "fanoutId": fanout, "parentSessionId": session,
+            "fanoutProcess": process or watch_records.process_line(),
+            "jobs": [{"label": "wl-a", "recordPath": os.path.abspath(job)}]}), encoding="utf-8")
+
+    def launch():
+        wide_calls.clear()
+        doctrine_calls.clear()
+        code = sidecar.launcher_launch(launcher, argv)
+        return code, capsys.readouterr(), list(wide_calls), list(doctrine_calls)
+
+    monkeypatch.setenv("SIDECAR_FANOUT_ID", "fan-not-in-any-inventory")
+    code, out, wide_seen, doctrine_seen = launch()
+    assert code == 2 and "WIDE" in out.err, (code, out.err)
+    assert wide_seen and doctrine_seen == [], (wide_seen, doctrine_seen)
+
+    monkeypatch.setenv("SIDECAR_FANOUT_ID", "fan-1")
+    admit()
+    code, out, wide_seen, doctrine_seen = launch()
+    assert code == 0, (code, out.err)
+    assert wide_seen == [] and doctrine_seen == [], (wide_seen, doctrine_seen)
+
+
+def test_the_launcher_keeps_its_checks_refusal_exit_code(monkeypatch, capsys):
+    # A refusal the launcher's --check made keeps the check's code, which the caller classifies from the one table
+    # (sidecar_argv.LAUNCHER_EXITS, PLAN_REFUSAL_EXITS); a refusal the hook made itself (a timed-out check carries
+    # no code) is 2.
     sys.path.insert(0, HOOKS)
     import dispatch_table
     monkeypatch.setattr(dispatch_table, "sidecar_entries", lambda payload: ([], []))
@@ -956,9 +1013,10 @@ def test_the_launcher_keeps_a_pause_refusals_exit_code(monkeypatch, capsys):
     monkeypatch.setattr(sidecar, "tracking_session", lambda: None)
     argv = ["-m", "fake", "-f", "brief.md", "-G", "author"]
     launcher = os.path.join(REPO, "scripts", "codex_proxy_sidecar.sh")
-    for rc, want in ((sidecar.CAPACITY_REFUSAL_EXIT, 10), (sidecar.PEAK_EXIT, 11), (3, 2)):
+    for rc, want in ((sidecar.CAPACITY_REFUSAL_EXIT, 10), (sidecar.PEAK_EXIT, 11), (sidecar.ENDPOINT_DOWN_EXIT, 16),
+                     (5, 5), (6, 6), (8, 8), (3, 3), (None, 2)):
         monkeypatch.setattr(sidecar, "launch_preflight",
-                            lambda cmd, root, rc=rc: ("refused", "REFUSED at preflight (x --check exit %d)" % rc, rc))
+                            lambda cmd, root, rc=rc: ("refused", "REFUSED at preflight (x --check exit %s)" % rc, rc))
         assert sidecar.launcher_launch(launcher, argv) == want, rc
         assert "REFUSED at preflight" in capsys.readouterr().err
 
@@ -1256,6 +1314,22 @@ def test_a_dry_run_held_in_a_shell_variable_launches_nothing_and_needs_no_doctri
     assert verdict('FLAGS="%s --dry-run"; %s ${FLAGS}' % (tail, head)) is None
     assert "not in context" in verdict('FLAGS="%s"; %s $FLAGS' % (tail, head))
     assert "not in context" in verdict('%s %s --ledger-subject "doc --dry-run"' % (head, tail))
+
+
+def test_a_launch_in_code_the_call_holds_meets_the_same_gate(checked_fanout):
+    """A fan-out in a script the call writes and runs, or behind a launcher path the call holds, is a launch the hook
+    judges, as the same launch typed at the top is: the launches are read from the one production of the call's code."""
+    _check, _compact, _launch, path, out = checked_fanout
+    launch = 'python3 .claude/tools/sidecar_fanout.py %s --review --out-dir %s' % (path.as_posix(), out.as_posix())
+
+    def verdict(command):
+        return _deny_reason({"tool_name": "Bash", "session_id": "fold0001", "cwd": str(path.parent),
+                             "tool_input": {"command": command}})
+
+    assert "not in context" in verdict(launch)
+    assert "not in context" in verdict("printf '%s\\n' > run.sh; bash run.sh" % launch)
+    assert "not in context" in verdict(launch.replace("python3 .claude/tools/sidecar_fanout.py",
+                                                      "F=.claude/tools/sidecar_fanout.py; python3 $F"))
 
 
 def test_fanout_attempt_receipt_cannot_be_consumed_twice(checked_fanout, capsys):

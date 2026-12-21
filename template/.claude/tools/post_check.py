@@ -67,6 +67,7 @@ import finding_bar  # noqa: E402
 import review_ledger  # noqa: E402
 import review_result  # noqa: E402
 import review_snapshot  # noqa: E402
+import _git_objects  # noqa: E402
 from cli_usage import usage  # noqa: E402
 
 Unusable = fold_check.Unusable
@@ -413,7 +414,7 @@ def record_inline(cwd, args, wanted, changed, failures, subjects):
             mandates = sorted(wanted) if root else [m for m in sorted(wanted)
                                                     if previous and ledger.covered(m, rel, previous)]
             try:
-                post = review_snapshot.hash_object(cwd, subject.post_bytes(rel), rel, write=True, filters=True)
+                post = _git_objects.store_blob(cwd, subject.post_bytes(rel), rel=rel, filters=True)
             except OSError as exc:
                 raise Unusable(f"cannot write checked blob for {rel}: {exc}") from None
             for mandate in mandates:
@@ -442,8 +443,8 @@ def reviewed_blobs(subject):
             continue
         objects = subject.snapshot.get("objects")
         try:
-            out[rel] = (review_snapshot.hash_object(Path(objects), pre, write=True) if objects
-                        else review_snapshot.hash_object(subject.root, pre, rel, write=True, filters=True))
+            out[rel] = (_git_objects.store_blob(Path(objects), pre) if objects
+                        else _git_objects.store_blob(subject.root, pre, rel=rel, filters=True))
         except OSError as exc:
             raise Unusable(f"git hash-object failed for the snapshot bytes of {rel}: {exc}") from None
     return out

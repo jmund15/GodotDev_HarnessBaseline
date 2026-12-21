@@ -605,14 +605,15 @@ def mc_row(name, session=MC_SESSION, cleared=None, platform='windows'):
             'firstSeen': '2026-12-01T00:00:00Z'}
 
 
-def mc_lines(line):
-    """(this session's verdict line, the names on its OTHER lines)."""
-    lines = line.splitlines()
-    return lines[0], [ln.split()[1] for ln in lines[1:] if ln.startswith('OTHER ')]
-
-
 def mc_verdict(doc, contains=True):
     return land_watch.main_check_verdict('a' * 40, doc, lambda sha, tip: contains, MC_SESSION)
+
+
+def mc_other_rows(line, count):
+    """Whether `line` counts `count` other open rows and names the command that lists them, listing none inline."""
+    return (bool(re.search(r'\b%d other open row' % count, line))
+            and 'python3 .claude/scripts/main_check.py --rows.' in line
+            and not any(ln.startswith('OTHER ') for ln in line.splitlines()))
 
 
 def mc_waits_until_the_check_covers_the_sha():
@@ -632,26 +633,25 @@ def mc_a_live_later_run_keeps_the_finished_verdict():
 def mc_red_naming_this_session_exits_1_with_its_rows():
     line, code = mc_verdict(mc_doc(rows=[mc_row('test_a.py'), mc_row('test_b.py', session='other'),
                                          mc_row('test_c.py', cleared='2026-11-29T01:00:00Z')]))
-    first, others = mc_lines(line)
-    return code == 1 and 'test_a.py' in first and 'test_b.py' not in first and others == ['test_b.py'] \
-        and 'test_c.py' not in line
+    return code == 1 and 'test_a.py' in line and 'test_b.py' not in line and 'test_c.py' not in line \
+        and 'main_check.py --rows --session ' + MC_SESSION in line and mc_other_rows(line, 1)
 
 
-def mc_open_rows_no_session_owns_are_listed_under_a_green_verdict():
-    """A baseline lane's row and a gate row no commit claims name no session, and an ended session's row reaches its
-    session no more: each is listed, so a red some session must fix never reads as a clean main."""
+def mc_other_open_rows_are_counted_without_next_steps():
+    """A baseline lane's row, a gate row no commit claims and an ended session's row are counted with the `--rows`
+    command, not listed inline and given no next step; a cleared row is not counted."""
     line, code = mc_verdict(mc_doc(outcome='green', rows=[
         mc_row('test_lane.py', session=None, platform='linux'), mc_row('Gate.Test', session=None),
         mc_row('test_peer.py', session='ended'), mc_row('test_done.py', session=None, cleared='2026-12-02T00:00:00Z')]))
-    first, others = mc_lines(line)
-    return code == 0 and first.startswith('MAIN CHECK green') and \
-        sorted(others) == ['Gate.Test', 'test_lane.py', 'test_peer.py']
+    return code == 0 and line.splitlines()[0].startswith('MAIN CHECK green') and mc_other_rows(line, 3) \
+        and not any(name in line for name in ('test_lane.py', 'Gate.Test', 'test_peer.py', 'test_done.py')) \
+        and 'harness_tests.py --proofs-for' not in line and 'under `wsl`' not in line
 
 
 def mc_a_linux_row_names_the_lane_step_off_linux_and_the_rerun_on_linux():
     main_check = land_watch._main_check()
     real = main_check.platform_name
-    lane = mc_row('test_lane.py', session=None, platform='linux')
+    lane = mc_row('test_lane.py', platform='linux')
     try:
         main_check.platform_name = lambda: 'windows'
         linux, _ = mc_verdict(mc_doc(rows=[lane]))
@@ -661,10 +661,10 @@ def mc_a_linux_row_names_the_lane_step_off_linux_and_the_rerun_on_linux():
         on_linux, _ = mc_verdict(mc_doc(rows=[lane]))
     finally:
         main_check.platform_name = real
-    return 'baseline_linux_preview.py' in linux and 'harness_tests.py --proofs-for' not in linux \
-        and 'harness_tests.py --proofs-for' in local and 'baseline_linux_preview.py' not in local \
-        and 'harness_tests.py --proofs-for' in both and 'baseline_linux_preview.py' in both \
-        and 'harness_tests.py --proofs-for' in on_linux and 'baseline_linux_preview.py' not in on_linux
+    return 'under `wsl`' in linux and 'harness_tests.py --proofs-for' not in linux \
+        and 'harness_tests.py --proofs-for' in local and 'under `wsl`' not in local \
+        and 'harness_tests.py --proofs-for' in both and 'under `wsl`' in both \
+        and 'harness_tests.py --proofs-for' in on_linux and 'under `wsl`' not in on_linux
 
 
 def mc_red_names_the_rerun_and_green_does_not():
@@ -674,8 +674,11 @@ def mc_red_names_the_rerun_and_green_does_not():
 
 
 def mc_red_naming_only_other_sessions_exits_0():
-    line, code = mc_verdict(mc_doc(rows=[mc_row('test_b.py', session='other')]))
-    return code == 0 and mc_lines(line)[1] == ['test_b.py'] and 'harness_tests.py --proofs-for' in line
+    line, code = mc_verdict(mc_doc(rows=[mc_row('test_b.py', session='other'),
+                                         mc_row('test_lane.py', session=None, platform='linux')]))
+    return code == 0 and line.splitlines()[0].startswith('MAIN CHECK green') and mc_other_rows(line, 2) \
+        and 'test_b.py' not in line and 'test_lane.py' not in line \
+        and 'harness_tests.py --proofs-for' not in line and 'under `wsl`' not in line
 
 
 MC_MAIN = 'd' * 40
@@ -703,10 +706,11 @@ CASES = [
     ('main-check: a green check exits 0', mc_green_exits_0),
     ('main-check: a red check naming this session exits 1 and names only its open rows',
      mc_red_naming_this_session_exits_1_with_its_rows),
-    ('main-check: a red check naming only other sessions exits 0, listing their rows with the next step',
-     mc_red_naming_only_other_sessions_exits_0),
-    ('main-check: open rows no session owns (a lane row, an unclaimed gate row, an ended session\'s) are listed '
-     'under a green verdict', mc_open_rows_no_session_owns_are_listed_under_a_green_verdict),
+    ('main-check: a red check naming only other sessions exits 0, counting their rows with the --rows command '
+     'and no next step', mc_red_naming_only_other_sessions_exits_0),
+    ('main-check: open rows no session owns (a lane row, an unclaimed gate row, an ended session\'s) are counted '
+     'under a green verdict with the --rows command and no next step',
+     mc_other_open_rows_are_counted_without_next_steps),
     ('main-check: a linux row read off Linux names the baseline lane step and no local rerun; a local row, and a '
      'linux row read on Linux, name the runner rerun',
      mc_a_linux_row_names_the_lane_step_off_linux_and_the_rerun_on_linux),

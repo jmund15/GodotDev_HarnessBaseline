@@ -10,8 +10,8 @@
 `main-check` waits for the main check that covers a landed sha (`main_check.json` on the state branch: `checkedTo`
 contains the sha; only a finished run moves it, and a no-verdict run never does) and prints one terminal line:
 `NOT LANDED <sha>` (exit 2) when origin's main does not hold the sha, as when a land rebased it and the pushed sha was passed, else `MAIN CHECK green` when no open row names the sha's `Claude-Session` trailer (exit 0) or `MAIN CHECK red` naming this
-session's open rows (exit 1), either followed by one `OTHER` line per open row that names another session or none,
-then `main_check.next_steps` for the open rows;
+session's open rows (exit 1), either followed by the count of other open rows and the `python3 .claude/scripts/main_check.py --rows`
+command that lists them (no `--session`), then `main_check.next_steps` for this session's own open rows;
 or `TIMEOUT` (exit 2). A run still live leaves the rows the last finished one wrote, so its
 own `run` fields are never read. Its default timeout sits under one background call's ceiling; a check that outlasts it is waited for by
 starting the stage again. GitHub reports a red main check as a successful run, so the state branch holds the verdict.
@@ -260,11 +260,12 @@ def main_check_verdict(sha, doc, contains, session, main=None):
                     'gave it a new sha: pass the sha `watch` printed after LANDED' % sha[:12]), 2
         return None
     open_rows = [row for row in doc.get('rows', []) if row.get('clearedAt') is None]
-    mine = sorted({row['name'] for row in open_rows if session and row.get('session') == session})
-    # A row naming no session (a baseline lane's, a gate row no commit claims) or another one reaches no landing session
-    # through its own verdict, so each is listed here; `change_control` §A red on main says who fixes it.
-    others = sorted((row for row in open_rows if not (session and row.get('session') == session)),
-                    key=lambda row: (row.get('firstSeen') or '', row['name']))
+    mine_rows = [row for row in open_rows if session and row.get('session') == session]
+    mine = sorted({row['name'] for row in mine_rows})
+    # A row naming no session (a baseline lane's, a gate row no commit claims) or another one reaches no landing
+    # session through its own verdict: the verdict counts them and points at `main_check.py --rows`, which lists
+    # every open row; `change_control` §A red on main says who fixes it.
+    others = [row for row in open_rows if not (session and row.get('session') == session)]
     if mine:
         head = ('MAIN CHECK red %s: %d proof(s) with open rows name this session: %s; list them: python3 '
                 '.claude/scripts/main_check.py --rows --session %s.' % (checked[:12], len(mine), ', '.join(mine), session))
@@ -273,11 +274,8 @@ def main_check_verdict(sha, doc, contains, session, main=None):
     lines = [head]
     if others:
         lines.append('%d other open row(s) on main, which `change_control` §A red on main gives to any session working '
-                     'in their area once their session has ended or when they name none:' % len(others))
-        lines += ['OTHER %s platform=%s session=%s since=%s' % (row['name'], row.get('platform') or '?',
-                                                                 row.get('session') or 'none',
-                                                                 (row.get('firstSeen') or '?')[:10]) for row in others]
-    lines += _main_check().next_steps(open_rows)
+                     'in their area; list them: python3 .claude/scripts/main_check.py --rows.' % len(others))
+    lines += _main_check().next_steps(mine_rows)
     return '\n'.join(lines), 1 if mine else 0
 
 

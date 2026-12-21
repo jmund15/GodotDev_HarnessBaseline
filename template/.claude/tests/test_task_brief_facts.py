@@ -121,6 +121,37 @@ def test_a_jobs_file_with_no_fence_gets_the_dispatch_prep_notice_and_a_script_qu
     assert write(script, sid="s2") is None
 
 
+def test_the_notice_names_the_tiers_the_written_jobs_pin_that_are_not_in_context(env):
+    jobs = brief(env, json.dumps({"jobs": [{"label": "a", "kind": "author", "tier": "executor", "alias": "m1"},
+                                            {"label": "b", "kind": "reviewer", "tier": "architect", "alias": "m2"}]}),
+                 "jobs.json")
+    first = context(write(jobs))
+    assert "for-role" in first and "architect" in first and "executor" in first
+    met("s2")
+    second = context(write(jobs, sid="s2"))
+    assert "architect" in second and "executor" not in second
+
+
+def test_a_chains_jobs_file_names_the_tiers_its_lanes_pin(env):
+    jobs = brief(env, json.dumps({"chains": [{"name": "l1", "jobs": [
+        {"label": "a", "kind": "author", "tier": "architect", "alias": "m1"}]}]}), "jobs.json")
+    notice = context(write(jobs))
+    assert "architect" in notice and "<tier>" not in notice
+
+
+@pytest.mark.parametrize("kind", [["reviewer"], {"k": 1}])
+def test_a_job_whose_kind_is_no_name_leaves_the_notice_naming_no_tier(env, kind):
+    jobs = brief(env, json.dumps([{"label": "a", "kind": kind, "alias": "m1"}]), "jobs.json")
+    notice = context(write(jobs))
+    assert "for-role" in notice and "<tier>" in notice
+
+
+def test_a_job_whose_tier_cannot_be_read_leaves_the_notice_naming_no_tier(env):
+    jobs = brief(env, json.dumps([{"label": "a", "kind": "no-such-kind", "alias": "m1"}]), "jobs.json")
+    notice = context(write(jobs))
+    assert "for-role" in notice and "<tier>" in notice
+
+
 def test_dispatcher_delivers_it_as_post_tool_use_context(env):
     assert "task_brief_facts" in [name for name, _ in post_edit_dispatch.CHAIN]
     path = brief(env, EMPTY_CHECK)

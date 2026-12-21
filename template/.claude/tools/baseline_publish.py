@@ -1445,11 +1445,11 @@ def _absorb_pinned(worktree: Path, pinned_sha: str) -> None:
 # ---------------------------------------------------------------------------
 
 def _resolve_source(root: Path, source: dict) -> dict:
-    """Resolve both fields. An abbreviated commit becomes its full sha, so the journal records an
-    unambiguous source that `_resume` and `_find_matching_journal` can each match."""
+    """Resolve both fields. An abbreviated commit becomes its full sha, and a worktree source becomes its HEAD as
+    validation's absorb left it, so the journal records the source `_resume` and `_find_matching_journal` match."""
     repo = Path(source["repo"]).resolve()
     return {"kind": source["kind"], "repo": str(repo),
-            "commit": _git_text(repo, ["rev-parse", source["commit"]])}
+            "commit": _current_source_commit({**source, "repo": str(repo)})}
 
 
 def _current_source_commit(source: dict) -> str:

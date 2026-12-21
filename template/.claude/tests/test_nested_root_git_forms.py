@@ -20,6 +20,7 @@ TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS.parent / "hooks"))
 import _checkout_root
+import _git_objects
 import citers
 import close_predicates
 import deleted_origins
@@ -85,8 +86,9 @@ class NestedRoot(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def test_hash_objects_reads_a_worktree_file_by_its_root_relative_path(self):
-        self.assertEqual(review_snapshot.hash_objects(self.root, [RULE]), {RULE: self.blob})
+    def test_the_blob_seam_reads_a_worktree_file_by_its_root_relative_path(self):
+        self.assertEqual(_git_objects.matches_paths(self.root, {RULE: self.blob}), {RULE: True})
+        self.assertEqual(_git_objects.store_paths(self.root, [RULE]), {RULE: self.blob})
 
     def test_range_commits_name_root_relative_files_and_skip_those_outside_the_root(self):
         commits = review_snapshot.range_commits(self.root, self.base, self.head)

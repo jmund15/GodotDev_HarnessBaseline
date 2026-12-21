@@ -10,7 +10,9 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness_tests as runner
+import _git_fixture
 
 
 class Durations(unittest.TestCase):
@@ -99,6 +101,29 @@ class Durations(unittest.TestCase):
             runner._run_selected(['test_a.py'], False, options=options)
         self.assertEqual(rows['proofs'][0]['run_s'], 510.0)
         self.assertEqual(self.read()['test_a.py'], 3.0)
+
+    def test_every_checkout_of_a_repo_shares_one_duration_record(self):
+        """A recorded duration is what admits a failing proof to its alone retry. A checkout that only reused
+        another checkout's pass recorded none, so its load flake read as red."""
+        with _git_fixture.scratch('proof_durations_repo_') as repo:
+            _git_fixture.init_repo(repo)
+            (repo / 'README.md').write_text('seed\n', encoding='utf-8', newline='\n')
+            _git_fixture.commit_all(repo, 'seed')
+            twin = repo / '.claude/worktrees/twin'
+            _git_fixture.git(repo, 'worktree', 'add', '-q', '--detach', str(twin), 'HEAD')
+            seen = []
+            for claude_dir in (repo / '.claude', twin / '.claude'):
+                claude_dir.mkdir(parents=True, exist_ok=True)
+                stamp = str(claude_dir / 'logs' / 'harness_tests_stamp.json')
+                with patch.object(runner, '_CLAUDE_DIR', str(claude_dir)), \
+                        patch.object(runner, '_DEFAULT_STAMP', stamp), \
+                        patch.object(runner, 'STAMP_PATH', stamp), patch.object(runner, 'DURATIONS_PATH', None):
+                    seen.append(os.path.normcase(runner.durations_path()))
+            self.assertEqual(seen[0], seen[1])
+            self.assertTrue(seen[0].startswith(os.path.normcase(str(repo / '.git'))), seen[0])
+            with patch.object(runner, 'STAMP_PATH', str(repo / 'private' / 'stamp.json')), \
+                    patch.object(runner, 'DURATIONS_PATH', None):
+                self.assertEqual(runner.durations_path(), str(repo / 'private' / 'harness_proof_durations.json'))
 
 
 if __name__ == '__main__':

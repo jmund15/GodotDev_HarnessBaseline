@@ -7,7 +7,7 @@
 #
 # WHICH PLAN PAYS is the launcher path that was invoked: this script is the `anthropic` plan's
 # launcher, and each further plan's launcher (anthropic_secondary_sidecar.sh) sources this file.
-# The registry maps the invoked path back to its plan (`model_registry.py plan-for-launcher`); the
+# The registry maps the invoked path back to its plan (`model_registry.py launch-fields --launcher`); the
 # caller's CLAUDE_CONFIG_DIR and an inherited SC_PLAN never choose it. The plan's `configDir` is its
 # login: the child runs with CLAUDE_CONFIG_DIR set to it, or unset for `~/.claude` (with the variable
 # set, Claude Code reads `.claude.json` from inside the dir instead of `~/.claude.json`). Before a
@@ -19,7 +19,7 @@
 # plan has NO `.credentials.json` to find -- its configDir is a dedicated, login-free directory,
 # created on demand, that exists only so the child's CLAUDE_CONFIG_DIR cannot name a host login --
 # and the credential is read out of the named file the way deepseek_sidecar.sh reads DEEPSEEK_API_KEY.
-# `plan-for-launcher` prints both fields (empty for a login plan), so the registry stays the one place
+# `launch-fields --launcher` prints both fields (empty for a login plan), so the registry stays the one place
 # either is declared and this script never hardcodes a variable name or a file path.
 #
 # THIS LAUNCHER DELIBERATELY INVERTS THE SCRUB'S ORIGINAL INTENT — read this before editing.
@@ -90,14 +90,19 @@ sc_reexec_snapshot "$@"   # run from a snapshot copy; see lib
 # snapshot; a live run (no snapshot) reads $0.
 AC_LAUNCHER="${SC_INVOKED_LAUNCHER:-}"
 [ -n "$AC_LAUNCHER" ] || sc_abs_file AC_LAUNCHER "$0"
-_ac_plan_line="$(python3 "$SC_REGISTRY_CLI" plan-for-launcher "$AC_LAUNCHER" 2>&1)" || {
-  sc_die 2 "[sidecar] no registry plan names the launcher $AC_LAUNCHER${_ac_plan_line:+ (${_ac_plan_line%%$'\n'*})}; set its transport's \`launcher\` in .claude/reference/external_models.json"
+# The plan facts, read before this process drops CLAUDE_CONFIG_DIR as the same NAME='value' shell assignments
+# every other registry fact read prints; SC_SEAT_PLAN (the calling session's plan) is resolved in this process.
+sc_source_facts --require SC_PLAN --require SC_PLAN_CONFIG_DIR --require SC_PLAN_DEFAULT_LOGIN \
+  --require SC_PLAN_CREDENTIAL_VAR --require SC_PLAN_CREDENTIAL_FILE --require SC_SEAT_PLAN \
+  python3 "$SC_REGISTRY_CLI" launch-fields --launcher "$AC_LAUNCHER" || {
+  sc_die 2 "[sidecar] no registry plan names the launcher $AC_LAUNCHER${SC_FACTS_ERROR:+ (${SC_FACTS_ERROR%%$'\n'*})}; set its transport's \`launcher\` in .claude/reference/external_models.json"
 }
-IFS=$'\t' read -r SC_PLAN AC_CONFIG_DIR AC_DEFAULT_LOGIN AC_CRED_VAR AC_CRED_FILE <<< "$_ac_plan_line"
+AC_CONFIG_DIR="$SC_PLAN_CONFIG_DIR"
+AC_DEFAULT_LOGIN="$SC_PLAN_DEFAULT_LOGIN"
+AC_CRED_VAR="$SC_PLAN_CREDENTIAL_VAR"
+AC_CRED_FILE="$SC_PLAN_CREDENTIAL_FILE"
 SC_TRANSPORT="$SC_PLAN"   # markers, capacity gate, ledger and record all key on the paying plan
 AC_CRED="$AC_CONFIG_DIR/.credentials.json"
-# The calling session's plan, read before this process drops CLAUDE_CONFIG_DIR.
-SC_SEAT_PLAN="$(python3 "$SC_ROOT/hooks/_session_transport.py" --plan 2>/dev/null)"
 # This process resolves tools and MCP servers from the default login for every plan: the child gets
 # its servers through an explicit --strict-mcp-config, so a delegate has the same servers on either
 # account even when the second login registered none. Only the child runs on the plan's login.

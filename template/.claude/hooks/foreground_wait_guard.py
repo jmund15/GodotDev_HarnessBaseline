@@ -937,10 +937,6 @@ def _producer(words):
     return None
 
 
-_GIT_READS = frozenset((
-    "status", "log", "diff", "show", "rev-parse", "ls-files", "grep", "branch", "blame", "rev-list", "describe", "ls-tree",
-    "cat-file", "config", "remote", "tag", "shortlog", "merge-base", "for-each-ref", "name-rev", "diff-tree", "show-ref",
-))
 _SHORT_READS = frozenset((
     "grep", "egrep", "fgrep", "rg", "cat", "sed", "awk", "cut", "sort", "uniq", "wc", "echo", "printf", "ls", "find", "tr",
     "tail", "head", "date", "pwd", "cd", "test", "[", "[[", "true", "stat", "basename", "dirname", "realpath", "xargs",
@@ -953,10 +949,14 @@ def _short_read(words):
     ends with the call, so a later `tail` or `head` holds nothing back."""
     program = words[0].strip("'\"").replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
     if program == "git":
-        rest, i = words[1:], 0
-        while i < len(rest) and rest[i].startswith("-"):
-            i += 2 if rest[i] in ("-C", "-c", "--git-dir", "--work-tree") else 1
-        return i < len(rest) and rest[i] in _GIT_READS
+        from _git_options import code, form, leading
+        rest = words[1:]
+        _globals, i = leading(rest)
+        if i >= len(rest):
+            return False
+        # a git call is short exactly where it writes nothing (the owner's form) and runs no shell code (the owner's code)
+        made, ran = form(rest[i], rest[i + 1:]), code(rest)
+        return not (made.kinds or made.files or made.extra or ran.bodies or ran.unheld)
     return program in _SHORT_READS and not _invoked_script(words)
 
 

@@ -7,3 +7,4 @@ RUNNER = "scripts/harness_tests.py"
 def copy_runner_deps(claude_dir):
     """Copy every module the runner imports into the same relative path under `claude_dir`; the runner itself is the caller's."""
     copy_closure(claude_dir, RUNNER, with_entries=False)
+

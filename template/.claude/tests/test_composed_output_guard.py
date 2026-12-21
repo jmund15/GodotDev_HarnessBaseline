@@ -160,6 +160,7 @@ with tempfile.TemporaryDirectory() as raw:
         os.makedirs(os.path.join(co, ".claude", "tools"))
         if composer is not None:
             open(os.path.join(co, ".claude", "tools", "baseline_sync.py"), "w", newline="\n").write(composer)
+        subprocess.run(["git", "init", "-q"], cwd=co, check=True, capture_output=True)
         return co
     lists = 'WATCH_COMPOSED_INPUTS = {".claude/settings.json": [], ".claude/reference/memory_domains.md": []}\n'
     bare = planted("v2", None)
@@ -193,6 +194,38 @@ with tempfile.TemporaryDirectory() as raw:
     os.makedirs(os.path.join(inner, ".claude", "scratch", "x"))
     check("a checkout with no composer passes though a directory above it holds one",
           not guard.process(ed(os.path.join(inner, ".claude", "settings.json"), "a")))
+    # A stray `.claude/.claude/` holding a composer still is not the checkout: the checkout's own composer decides.
+    os.makedirs(os.path.join(composing, ".claude", ".claude", "tools"), exist_ok=True)
+    open(os.path.join(composing, ".claude", ".claude", "tools", "baseline_sync.py"), "w", newline="\n").write(
+        "WATCH_COMPOSED_INPUTS = {}\n")
+    check("a stray .claude/.claude/ composer does not stand in for the checkout",
+          "block" in (guard.process(ed(os.path.join(composing, ".claude", "settings.json"), "a")) or {}))
+
+    # A nested harness root the repository tracks (`template/`) is its own root: its composer governs its composed
+    # file, and an outer composer does not govern a path in a nested root that holds no composer.
+    def tracked(name, outer, nested_composer):
+        top = os.path.join(raw, name)
+        os.makedirs(os.path.join(top, ".claude", "tools"))
+        open(os.path.join(top, ".claude", "tools", "baseline_sync.py"), "w", newline="\n").write(outer)
+        for rel in ("template/.claude/rules/a.md", "plain/.claude/rules/a.md"):
+            path = os.path.join(top, *rel.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "w", newline="\n").write("a\n")
+        if nested_composer is not None:
+            os.makedirs(os.path.join(top, "template", ".claude", "tools"))
+            open(os.path.join(top, "template", ".claude", "tools", "baseline_sync.py"), "w", newline="\n").write(
+                nested_composer)
+        subprocess.run(["git", "init", "-q"], cwd=top, check=True, capture_output=True)
+        subprocess.run(["git", "add", "template/.claude/rules/a.md", "plain/.claude/rules/a.md"], cwd=top,
+                       check=True, capture_output=True)
+        return top
+    nested = tracked("nested", "WATCH_COMPOSED_INPUTS = {}\n",
+                     'WATCH_COMPOSED_INPUTS = {".claude/settings.json": []}\n')
+    check("a nested harness root's own composer governs its composed file",
+          "block" in (guard.process(ed(os.path.join(nested, "template", ".claude", "settings.json"), "a")) or {}))
+    outer = tracked("outer", 'WATCH_COMPOSED_INPUTS = {".claude/settings.json": []}\n', None)
+    check("an outer composer does not govern a nested harness root with no composer",
+          not guard.process(ed(os.path.join(outer, "plain", ".claude", "settings.json"), "a")))
 
 print("\n%d failure(s)" % len(FAILURES) if FAILURES else "\nall ok")
 for f in FAILURES:

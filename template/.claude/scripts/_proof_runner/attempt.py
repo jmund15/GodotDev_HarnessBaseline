@@ -49,7 +49,9 @@ class AttemptJob(NamedTuple):
     `purpose` is `first` (the pool's uncached attempt), `confirm` (a retry), `diagnostic` (a red rerun outside
     a run's cache) or `judge` (the baseline shipped-set judge). `recheck` answers from the pass cache once the
     slot is held. `exclusive` is the SERIAL proof's own whole-machine claim. `shards` is how many pool entries the
-    proof runs as; `run()` resolves it from `proof_shards` so each shard takes its own machine lane. `usage`, when a
+    proof runs as; `run()` resolves it from `proof_shards` so each shard takes its own machine lane. `lanes` is the
+    lanes the take granted, at most `shards`: every shard still runs with the same shard count, but no more than
+    `lanes` children run side by side (None runs them all at once). `usage`, when a
     dict, asks the launch to fill it with the attempt's counted processes and CPU (`run_proof` `usage`).
     """
     proof: str
@@ -63,6 +65,7 @@ class AttemptJob(NamedTuple):
     stretch: object = None
     shards: object = None
     usage: object = None
+    lanes: object = None
 
 
 class AttemptResult(NamedTuple):
@@ -113,8 +116,6 @@ _PLATFORM_SKIP_RE = re.compile(r"^(?:# )?PLATFORM-SKIP-PROOF ", re.M)  # tests/_
 
 # Windows GetTempPath reads TMP first, Python's tempfile TMPDIR first, POSIX tools TMPDIR.
 _TEMP_ENV = ("TMP", "TEMP", "TMPDIR")
-_CALLER_IDENTITY_ENV = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SIDECAR", "CLAUDE_CODE_SIDECAR_PROMPT_FILE",
-                        "CLAUDE_CODE_SIDECAR_LABEL", "SIDECAR_PARENT_SESSION_ID")
 _CALLER_RUN_ENV = ("HARNESS_DEADLINE", "HARNESS_NO_PASS_CACHE", "HARNESS_REUSE_PASSES", "HARNESS_TEST_JOBS",
                    "HARNESS_MAIN_CHECK", "HARNESS_MAIN_CHECK_RUN", "MAIN_CHECK_REUSE_VERIFY",
                    "HARNESS_MACHINE_SLOTS", "HARNESS_CALLER_HOME", "HARNESS_PROOF_SHARD", "HARNESS_PROOF_SHARDS",
@@ -128,6 +129,9 @@ _CALLER_JOB_PREFIXES = ("GITHUB_", "RUNNER_", "ACTIONS_", "SC_")
 # run of the same inputs. `_RUNNER_CLAUDE_DECLARED` is every `CLAUDE_*` name a proof may rely on, beside
 # `CLAUDE_CODE_EXECPATH`, which `run_proof` sets where the machine has the binary.
 _RUNNER_CLAUDE_DECLARED = ("CLAUDE_PROJECT_DIR",)
+# `SIDECAR_*` holds a launcher's tags for its child (parent session, fan-out, launch ids, detach) and the sidecar
+# tools' tunables; a clean runner has none. Only where a machine keeps its Git Bash is a fact a proof may read.
+_RUNNER_SIDECAR_DECLARED = ("SIDECAR_BASH", "SIDECAR_PROOF_BASH")
 _GIT_LOCAL_ENV_FALLBACK = (
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
     "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
@@ -480,8 +484,6 @@ def proof_env(temp_root, timeout, root=None, reuse_cases=None, *, pytest_lane=Fa
         env.setdefault("HARNESS_MACHINE_ROOT", _slot_root())
     for name in _CALLER_RUN_ENV:
         env.pop(name, None)
-    for name in _CALLER_IDENTITY_ENV:
-        env.pop(name, None)
     for name in [k for k in env if k.upper().startswith(_CALLER_JOB_PREFIXES)]:
         del env[name]
     if root:
@@ -501,6 +503,8 @@ def proof_env(temp_root, timeout, root=None, reuse_cases=None, *, pytest_lane=Fa
         config.append(("core.fscache", "true"))
     add_git_config(env, config)
     for name in [k for k in env if k.startswith("CLAUDE_") and k not in _RUNNER_CLAUDE_DECLARED]:
+        del env[name]
+    for name in [k for k in env if k.upper().startswith("SIDECAR_") and k.upper() not in _RUNNER_SIDECAR_DECLARED]:
         del env[name]
     for exe in (os.environ.get("CLAUDE_CODE_EXECPATH"), os.path.expanduser("~/.local/bin/claude.exe"),
                 os.path.expanduser("~/.local/bin/claude")):
@@ -605,7 +609,7 @@ def _run_shard(path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lan
     env.pop("HARNESS_PROOF_SHARD", None)
     env.pop("HARNESS_PROOF_SHARDS", None)
     if index is not None:
-        # The shard is the parallel unit: one case process each, so a run of N shards starts N processes.
+        # The shard is the parallel unit: one case process each, at most the lanes the take granted at once.
         env["HARNESS_PROOF_SHARD"], env["HARNESS_PROOF_SHARDS"] = str(index), str(count)
         env["HARNESS_CASE_JOBS"] = "1"
     log_dir = None
@@ -680,7 +684,7 @@ def _combine_shards(parts):
     return "pass", "", False
 
 
-def run_proof(path, timeout=None, root=None, *, reads_sink=None, reuse_cases=None, stretch=None, typed=False, pytest_lane=False, shard=None, shards=None, usage=None):
+def run_proof(path, timeout=None, root=None, *, reads_sink=None, reuse_cases=None, stretch=None, typed=False, pytest_lane=False, shard=None, shards=None, usage=None, lanes=None):
     """(status, seconds, detail) — status is "pass", "cannot-run", "platform-skip" or "fail"; `typed=True`
     returns the same answer as an `AttemptResult` carrying the runner's own timeout as a field. A timeout's detail
     is `TIMEOUT after Ns` followed by everything the proof printed before it was ended (Python unbuffered).
@@ -692,6 +696,8 @@ def run_proof(path, timeout=None, root=None, *, reads_sink=None, reuse_cases=Non
     A proof with a `proof_shards` row runs as that many children, side by side, each with `HARNESS_PROOF_SHARD` and
     `HARNESS_PROOF_SHARDS`, and `shard`/`shards` run one of them alone (the bridge's per-shard item). The children's
     answers combine, so a pass covers every case. A direct run of the proof with no shard selected runs every case.
+    `lanes`, the lanes a take granted, caps how many of those children run at once; every child still runs, dealt
+    the same shard and shard count, so the pass cache keys do not change.
 
     A `reads_sink` dict turns on `scripts/_read_recorder` for a Python or JS proof and its inheriting Python and
     node children, and receives `events` (what they read, probed, listed and spawned), `cases` ({case name:
@@ -728,7 +734,8 @@ def run_proof(path, timeout=None, root=None, *, reads_sink=None, reuse_cases=Non
         readings = [reads] if reads else []
         usage_parts = [used]
     else:
-        with ThreadPoolExecutor(max_workers=len(plan)) as pool:
+        width = min(len(plan), lanes) if lanes else len(plan)
+        with ThreadPoolExecutor(max_workers=max(1, width)) as pool:
             futures = [pool.submit(_run_shard, path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lane,
                                    index, count, shard_usage)
                        for (index, count), shard_usage in zip(plan, shard_usages)]
@@ -781,12 +788,24 @@ def run(ctx, job):
         if ctx.stop is not None and ctx.stop():
             return MOVED._replace(wait_s=wait, wait_split=split)
         mark = ctx.room.mark() if ctx.room else None
-        result = _admitted_run(ctx, job._replace(shards=count))
+        result = _admitted_run(ctx, job._replace(shards=count, lanes=_granted(handles, count)))
         if ctx.room and result.status == "fail":
             result = result._replace(busy=ctx.room.busy(mark))
         return result._replace(wait_s=wait, wait_split=split)
     finally:
         ctx.release(handles)
+
+
+def _granted(handles, count):
+    """How many shard children may run at once: `count`, narrowed to the lanes `handles` grants when it is a
+    non-empty list. Each handle grants one lane, except the WSL broker's `_Proxy`, which carries its grant on
+    `.lanes`. An empty list is no grant to read — the real `take` returns it for an inherited lane or a zero-width
+    pool, and a stub returns it — so the run keeps today's `count`; any non-list value never comes from `take` and
+    keeps `count` too."""
+    if not isinstance(handles, list) or not handles:
+        return count
+    lanes = sum(max(1, int(getattr(handle, "lanes", 1) or 1)) for handle in handles)
+    return max(1, min(lanes, count))
 
 
 def _admitted_run(ctx, job):

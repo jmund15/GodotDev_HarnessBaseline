@@ -39,8 +39,8 @@ STAGES = {'runtime': ('checkout', 'lane', 'runtime'), 'lane': ('lane',)}
 
 
 def append(path, row, cap=CAP_BYTES, keep=KEEP_ROWS):
-    """One row, best-effort (`append_jsonl_rotating`): a row that cannot take the file's lock is dropped, so the history
-    never holds a lease."""
+    """One row through `append_jsonl_rotating`: it waits for a contended lock, and a row whose file cannot be written
+    is dropped, so the history never holds a lease."""
     append_jsonl_rotating(path, [row], max_bytes=cap, keep_lines=keep)
 
 

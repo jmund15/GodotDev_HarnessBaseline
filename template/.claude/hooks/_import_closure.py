@@ -7,7 +7,8 @@ following the same imports. One walk serves both, so the two answers cannot drif
 An import is followed when it is at module level (inside `if`/`try`/class bodies too, not inside a function), and a
 `from pkg import name` also names `pkg.name`. A `_helper.py` file name a module mentions anywhere is followed too
 (`_hook_state` loads `_file_lock.py` so, inside a function). A function-level import is a lazy, optional path:
-following it would pull most of the tree in through one rarely-run branch.
+following it would pull most of the tree in through one rarely-run branch. A caller that keys a cache on every module
+its code can import passes `lazy=True`, which follows those function-level imports too.
 """
 import ast
 import re
@@ -18,9 +19,10 @@ SEARCH = ("hooks", "tools", "scripts")
 _HELPER_FILE = re.compile(r"_\w+\.py")
 
 
-def module_imports(source):
-    """Each dotted module name `source` imports at module level, a `from pkg import name` also naming `pkg.name`,
-    plus each `_helper.py` file name it mentions anywhere. Raises `SyntaxError` when `source` does not parse."""
+def module_imports(source, lazy=False):
+    """Each dotted module name `source` imports (at module level, or anywhere with `lazy`), a `from pkg import name`
+    also naming `pkg.name`, plus each `_helper.py` file name it mentions anywhere. Raises `SyntaxError` when `source`
+    does not parse."""
     tree = ast.parse(source)
     names = [node.value[:-3] for node in ast.walk(tree)
              if isinstance(node, ast.Constant) and isinstance(node.value, str) and _HELPER_FILE.fullmatch(node.value)]
@@ -32,14 +34,14 @@ def module_imports(source):
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
             names.append(node.module)
             names.extend("%s.%s" % (node.module, alias.name) for alias in node.names)
-        elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        elif lazy or not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             todo.extend(ast.iter_child_nodes(node))
     return names
 
 
-def imports(source_file):
+def imports(source_file, lazy=False):
     """`module_imports` of the file at `source_file`; an undecodable byte reads as U+FFFD."""
-    return module_imports(Path(source_file).read_text(encoding="utf-8", errors="replace"))
+    return module_imports(Path(source_file).read_text(encoding="utf-8", errors="replace"), lazy=lazy)
 
 
 def module_file(claude, parts):
@@ -54,10 +56,10 @@ def module_file(claude, parts):
     return None
 
 
-def closure(entries, claude=CLAUDE, omit=(), skip_unreadable=False):
+def closure(entries, claude=CLAUDE, omit=(), skip_unreadable=False, lazy=False):
     """The `.claude`-relative POSIX paths of `entries` and everything they import, sorted. An entry that cannot be read
     raises `OSError`, or with `skip_unreadable` is left out and the walk goes on; a file that does not parse raises
-    `SyntaxError`."""
+    `SyntaxError`. `lazy` follows function-level imports too."""
     claude, found, todo = Path(claude), set(), [Path(claude) / entry for entry in entries]
     while todo:
         path = todo.pop()
@@ -65,7 +67,7 @@ def closure(entries, claude=CLAUDE, omit=(), skip_unreadable=False):
         if rel in found:
             continue
         try:
-            names = imports(path)
+            names = imports(path, lazy=lazy)
         except OSError:
             if not skip_unreadable:
                 raise

@@ -1099,6 +1099,70 @@ def case_usage_sums_a_proofs_commands_and_shards(failures):
             hybrid_answer, hybrid_usage, shard_answer, shard_usage))
 
 
+def case_a_sharded_run_never_runs_more_children_than_its_grant(failures):
+    """A wide take that granted fewer lanes than the proof's shard count still runs every shard, each dealt the same
+    `HARNESS_PROOF_SHARDS` a full-width run deals, but no more than the granted many children side by side. A grant
+    of every lane, a held slot, a stub's `[]` and a non-list return keep today's full width; a broker `_Proxy`
+    grants its carried lanes."""
+    attempt = harness_tests._attempt
+    real_pool = attempt.ThreadPoolExecutor
+    shards = 4
+
+    def run(want, granted=(), proxy_lanes=None, held=False, non_list=None):
+        root = tempfile.mkdtemp(prefix="ht_shard_grant_")
+        proof = _attempt_proof(root, "test_planted_shards.py", "import sys\nsys.exit(0)\n")
+        seen, widths, lock = [], [], threading.Lock()
+
+        def child(path, timeout, root_, reuse_cases, reads_sink, stretch, pytest_lane, index, count, usage=None):
+            with lock:
+                seen.append((index, count))
+            return ("pass", "", False, None, None)
+
+        class Pool(real_pool):
+            """The run's shard pool; its `max_workers` is how many children may run side by side."""
+            def __init__(self, max_workers=None, *args, **kwargs):
+                widths.append(max_workers)
+                super().__init__(max_workers, *args, **kwargs)
+
+        def take(exclusive=False, count=1, split=None):
+            if held:
+                raise AssertionError("a held slot called take")
+            if non_list is not None:
+                return non_list
+            if proxy_lanes is not None:
+                return [harness_tests._slot_pool._Proxy(None, proxy_lanes)]
+            return list(granted)
+
+        ctx = attempt.RunContext(root=root, take=take, release=lambda handles: None,
+                                 launch=harness_tests._default_launch, held=held)
+        resume = attempt._run_shard, attempt.ThreadPoolExecutor
+        attempt._run_shard, attempt.ThreadPoolExecutor = child, Pool
+        try:
+            result = attempt.run(ctx, attempt.AttemptJob(proof=proof, timeout=30, shards=shards))
+        finally:
+            attempt._run_shard, attempt.ThreadPoolExecutor = resume
+        return result.status, seen, widths
+
+    cases = [
+        ("two lanes of four", 2, run(2, [object(), object()])),
+        ("two lanes on a broker handle", 2, run(2, proxy_lanes=2)),
+        ("four lanes of four", 4, run(4, [object()] * 4)),
+        ("an empty stub grant", 4, run(4)),
+        ("a held slot", 4, run(4, held=True)),
+        ("a non-list grant", 4, run(4, non_list=True)),
+    ]
+    bad = []
+    for label, want, (status, seen, widths) in cases:
+        ok = (status == "pass" and sorted(index for index, _ in seen) == list(range(shards))
+              and all(count == shards for _, count in seen) and widths == [want])
+        if not ok:
+            bad.append("%s: status=%s seen=%s widths=%s want=%s" % (label, status, seen, widths, want))
+    ok = not bad
+    print("%-4s a sharded run never runs more children at once than its take granted" % ("ok" if ok else "FAIL"))
+    if not ok:
+        failures.append("shard grant: " + "; ".join(bad))
+
+
 HEAVY_CASES = (
     case_mjs_proofs_are_discovered_and_run_by_node,
     case_heavy_proof_runs_when_bound,
@@ -1918,6 +1982,7 @@ def main():
                            case_a_failure_line_above_the_tail_stays_in_the_excerpt,
                            case_the_flat_excerpt_caps_its_marked_lines_and_marks_the_gap,
                            case_a_timeout_prints_its_line_and_where_the_proof_stopped,
+                           case_a_sharded_run_never_runs_more_children_than_its_grant,
                            case_platform_skip_is_counted_not_passed,
                            case_a_node_proof_platform_skip_survives_the_tap_comment_prefix,
                            case_close_untracked_red_is_advisory_tracked_red_blocks,

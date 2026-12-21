@@ -33,6 +33,7 @@ import model_registry  # noqa: E402
 spec = importlib.util.spec_from_file_location("sf_pick_drain", os.path.join(CLAUDE, "tools", "sidecar_fanout.py"))
 sf = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sf)
+sf.doctrine_refusal = lambda argv: None  # the real check reads the calling session's transcript
 pb = sf.provider_bands
 
 import copy  # noqa: E402

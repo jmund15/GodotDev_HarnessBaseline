@@ -1951,33 +1951,10 @@ class ReachCensusTests(unittest.TestCase):
             self.assertEqual(got["artifacts"]["files"], 1)
             self.assertEqual(got["values_needed"]["normal"]["1"]["artifacts"], 1)
 
-    def _jobs_tree(self, td):
-        root = self._root(td)
-        self._plant_jobs(root)
-        return root
-
-    def _plant_jobs(self, root, wide=True, second_orders=True):
-        """A jobs file that names two briefs; both order the wide runner `gate_cadence` names, so the jobs file
-        carries `runtime-concurrent`."""
-        runner = {"runner": r"(?i)(?:python3?\s+)?(?:\S*/)?harness_tests\.py\b", "exempt": [], "narrow": None}
-        write(root / "skills" / "project_subsystems" / "adaptation.json", json.dumps(
-            {"gate_cadence": {"slice": [], "merge": [], "close": [], "wide": [runner] if wide else []}}))
-        order = "# Brief\n\n```task\n{\"check\": [\"python3 .claude/tests/harness_tests.py\"]}\n```\n"
-        quiet = "# Brief\n\n```task\n{\"check\": [\"true\"]}\n```\n"
-        write(root / "scratch" / "b1.md", order)
-        write(root / "scratch" / "b2.md", order if second_orders else quiet)
-        write(root / "scratch" / "jobs.json", json.dumps({"jobs": [
-            {"promptFile": ".claude/scratch/b1.md", "kind": "author"},
-            {"promptFile": ".claude/scratch/b2.md", "kind": "author"}]}))
-
-    def _fields_of_jobs(self, root):
-        found = lc.artifact_field_sets([root])[0]
-        return sorted(next((f for f in found if "runtime-concurrent" in f), set()))
-
     def test_the_artifact_field_cache_is_discarded_when_the_field_reader_changes(self):
-        """The cache keys a file's fields by its path, mtime and size under the signature of every input the parse reads
-        (`_fields_signature`), so a changed signature must retire every entry: a stale field set would judge an event
-        no write fires."""
+        """The cache keys a file's fields by its path, mtime and size under the signature of the tree-wide inputs and
+        the stamps of every file the parse opened (`_fields_signature`), so a changed signature must retire every
+        entry: a stale field set would judge an event no write fires."""
         with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as state:
             root = self._root(td)
             write(root / "scratch" / "jobs.json", json.dumps({"jobs": [{"rows": {"a": "b"}}]}))
@@ -1999,96 +1976,6 @@ class ReachCensusTests(unittest.TestCase):
             finally:
                 lc._fields_signature = real
                 os.environ.pop("HARNESS_HOOK_STATE_DIR", None)
-
-    def test_a_cached_entry_is_rederived_when_the_wide_runner_table_the_parse_reads_changes(self):
-        """`runtime-concurrent` is decided against `gate_cadence.wide`: editing that table changes the fields of a jobs
-        file whose own bytes, and the briefs it names, did not change."""
-        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as state:
-            root = self._jobs_tree(td)
-            os.environ["HARNESS_HOOK_STATE_DIR"] = state
-            try:
-                self.assertIn("runtime-concurrent", self._fields_of_jobs(root), "planted: two briefs order the runner")
-                self.assertIn("runtime-concurrent", self._fields_of_jobs(root), "unchanged inputs: the cache reuses it")
-                stamp = (root / "scratch" / "jobs.json").stat().st_mtime_ns
-                write(root / "skills" / "project_subsystems" / "adaptation.json", json.dumps(
-                    {"gate_cadence": {"slice": [], "merge": [], "close": [], "wide": []}}))
-                self.assertEqual((root / "scratch" / "jobs.json").stat().st_mtime_ns, stamp, "the jobs file is untouched")
-                self.assertNotIn("runtime-concurrent", self._fields_of_jobs(root), "the table no longer names the runner")
-            finally:
-                os.environ.pop("HARNESS_HOOK_STATE_DIR", None)
-
-    def test_a_cached_entry_is_rederived_when_a_script_a_brief_orders_changes(self):
-        """The wide-runner classifier opens a script a brief's command launches (to depth 2): editing that script flips
-        `runtime-concurrent` while the jobs file and both briefs stay as they were."""
-        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as state:
-            root = self._jobs_tree(td)
-            wrapper = root.parent / "scripts" / "wrap.sh"
-            write(wrapper, "python3 .claude/tests/harness_tests.py\n")
-            write(root / "scratch" / "b2.md", "# Brief\n\n```task\n{\"check\": [\"bash scripts/wrap.sh\"]}\n```\n")
-            os.environ["HARNESS_HOOK_STATE_DIR"] = state
-            try:
-                self.assertIn("runtime-concurrent", self._fields_of_jobs(root), "planted: the wrapper orders the runner")
-                self.assertIn("runtime-concurrent", self._fields_of_jobs(root), "unchanged inputs: the cache reuses it")
-                brief = (root / "scratch" / "b2.md").stat().st_mtime_ns
-                write(wrapper, "echo quiet\n")
-                self.assertEqual((root / "scratch" / "b2.md").stat().st_mtime_ns, brief, "the brief is untouched")
-                self.assertNotIn("runtime-concurrent", self._fields_of_jobs(root), "the wrapper stopped ordering it")
-            finally:
-                os.environ.pop("HARNESS_HOOK_STATE_DIR", None)
-
-    def test_a_cached_entry_is_rederived_when_a_brief_the_jobs_file_names_changes(self):
-        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as state:
-            root = self._jobs_tree(td)
-            os.environ["HARNESS_HOOK_STATE_DIR"] = state
-            try:
-                self.assertIn("runtime-concurrent", self._fields_of_jobs(root))
-                stamp = (root / "scratch" / "jobs.json").stat().st_mtime_ns
-                write(root / "scratch" / "b2.md", "# Brief\n\n```task\n{\"check\": [\"true\"]}\n```\n")
-                self.assertEqual((root / "scratch" / "jobs.json").stat().st_mtime_ns, stamp, "the jobs file is untouched")
-                self.assertNotIn("runtime-concurrent", self._fields_of_jobs(root), "one brief stopped ordering the runner")
-            finally:
-                os.environ.pop("HARNESS_HOOK_STATE_DIR", None)
-
-    def test_the_fields_signature_follows_every_input_the_parse_reads_and_no_other(self):
-        import tool_profiles
-        with tempfile.TemporaryDirectory() as td:
-            root = self._jobs_tree(td)
-            base = lc._fields_signature(root)
-            self.assertEqual(lc._fields_signature(root), base, "unchanged inputs: the same signature")
-            write(root / "scratch" / "b1.md", "a brief is no input of the signature\n")
-            self.assertEqual(lc._fields_signature(root), base)
-            self._plant_jobs(root, wide=False)
-            self.assertNotEqual(lc._fields_signature(root), base, "gate_cadence rows")
-            self._plant_jobs(root)
-            self.assertEqual(lc._fields_signature(root), base)
-            table = Path(td) / "tool_profiles.json"
-            table.write_text(Path(tool_profiles.TABLE_PATH).read_text(encoding="utf-8") + "\n", encoding="utf-8")
-            real = tool_profiles.TABLE_PATH
-            tool_profiles.TABLE_PATH = str(table)
-            try:
-                self.assertNotEqual(lc._fields_signature(root), base, "the kinds table")
-            finally:
-                tool_profiles.TABLE_PATH = real
-            for name in lc.FIELD_READERS:
-                self.assertTrue(os.path.isfile(__import__(name).__file__), name)
-
-    def test_the_fields_signature_follows_the_units_a_declared_narrowing_reads(self):
-        """A `declared` narrowing decides wide or narrow from unit names in the files its glob matches, so a change to
-        one of them changes the signature; a file outside the glob does not."""
-        with tempfile.TemporaryDirectory() as td:
-            root = self._jobs_tree(td)
-            runner = {"runner": r"(?i)\bunit_runner\b", "exempt": [],
-                      "narrow": {"declared": {"arg": "--only", "glob": "src/**/*_test.txt", "decl": [r"case (\w+)"]}}}
-            write(root / "skills" / "project_subsystems" / "adaptation.json", json.dumps(
-                {"gate_cadence": {"slice": [], "merge": [], "close": [], "wide": [runner]}}))
-            unit = root.parent / "src" / "a_test.txt"
-            write(unit, "case alpha\n")
-            write(root.parent / "src" / "notes.txt", "case beta\n")
-            base = lc._fields_signature(root)
-            write(root.parent / "src" / "notes.txt", "case gamma, outside the glob\n")
-            self.assertEqual(lc._fields_signature(root), base, "a file the glob does not match")
-            write(unit, "case alpha\ncase delta\n")
-            self.assertNotEqual(lc._fields_signature(root), base, "a unit file the narrowing reads")
 
     def test_one_json_report_runs_the_reach_census_once(self):
         """`--json` prints or writes the report build_report made: the reach section is measured once, with its history."""
@@ -2263,6 +2150,127 @@ class ReachCensusTests(unittest.TestCase):
             result = run_tool(["--root", str(root), "--json"], env=env)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("unreached", json.loads(result.stdout)["reach"])
+
+
+class ArtifactCacheInputTests(unittest.TestCase):
+    """The artifact-field cache key covers the files the parse opens and the modules its import graph reaches,
+    derived from the parse itself rather than a hand list of inputs."""
+
+    RUNNER = {"runner": r"(?i)\bunit_runner\b", "exempt": [],
+              "narrow": {"declared": {"arg": "--only", "glob": "src/**/*_test.txt",
+                                      "decl": [r"case (\w+)"], "admit": []}}}
+
+    def _parse_tree(self, td):
+        root = Path(td) / ".claude"
+        write(root / "skills" / "project_subsystems" / "adaptation.json", json.dumps(
+            {"gate_cadence": {"slice": [], "merge": [], "close": [], "wide": [self.RUNNER]}}))
+        order = '# Brief\n\n```task\n{"check": ["unit_runner --only FullyQualifiedName~alpha", ' \
+                '"bash scripts/wrap.sh"]}\n```\n'
+        for name in ("b1.md", "b2.md"):
+            write(root / "scratch" / name, order)
+        write(root / "scratch" / "jobs.json", json.dumps({"jobs": [
+            {"promptFile": ".claude/scratch/b1.md", "kind": "author"},
+            {"promptFile": ".claude/scratch/b2.md", "kind": "author"}]}))
+        write(root.parent / "src" / "a_test.txt", "case alpha\n")
+        write(root.parent / "scripts" / "wrap.sh", "echo quiet\n")
+        return root
+
+    def test_the_cache_keys_every_file_the_parse_opens_and_rederives_when_any_changes(self):
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as warm_td, \
+                tempfile.TemporaryDirectory() as state:
+            for path in (str(TOOLS_DIR), str(TOOLS_DIR.parent / "hooks")):
+                if path not in sys.path:
+                    sys.path.insert(0, path)
+            import builtins
+            import io
+            import tool_profiles
+            import _reach_artifact
+            import _keyed_cache
+            os.environ["HARNESS_HOOK_STATE_DIR"] = state
+            real_table = tool_profiles.TABLE_PATH
+            try:
+                lc.artifact_field_sets([self._parse_tree(warm_td)])
+                root = self._parse_tree(td)
+                table = Path(td) / "tool_profiles.json"
+                write(table, Path(real_table).read_text(encoding="utf-8"))
+                tool_profiles.TABLE_PATH = str(table)
+                opened = []
+                real_open, real_io = builtins.open, io.open
+
+                def spy(path, *args, **kwargs):
+                    if isinstance(path, (str, bytes, os.PathLike)):
+                        mode = args[0] if args else kwargs.get("mode", "r")
+                        opened.append((os.path.normcase(os.path.abspath(os.fspath(path))), str(mode)))
+                    return real_open(path, *args, **kwargs)
+
+                builtins.open = io.open = spy
+                try:
+                    lc.artifact_field_sets([root])
+                finally:
+                    builtins.open, io.open = real_open, real_io
+                inputs = sorted({p for p, mode in opened
+                                 if p.startswith(os.path.normcase(os.path.abspath(td)) + os.sep)
+                                 and "r" in mode and not any(c in mode for c in "wax+")})
+                self.assertTrue(inputs, opened)
+                key = os.path.normcase(str(root.resolve()))
+                cached = _keyed_cache.get(lc.ARTIFACT_CACHE, key, lc._fields_signature(root))
+                artifact = os.path.normcase(os.path.abspath(root / "scratch" / "jobs.json"))
+                keyed = {artifact} | {os.path.normcase(os.path.abspath(path))
+                                      for entry in (cached or {}).values() for path, _ in entry[3]}
+                self.assertEqual([p for p in inputs if p not in keyed], [],
+                                 "every file the parse opened is keyed")
+
+                calls = []
+                real_fields = _reach_artifact.fields_read
+
+                def counting(path, text):
+                    calls.append(path)
+                    return real_fields(path, text)
+
+                _reach_artifact.fields_read = counting
+                try:
+                    def parse_count():
+                        calls.clear()
+                        lc.artifact_field_sets([root])
+                        return len(calls)
+
+                    self.assertEqual(parse_count(), 0, "unchanged inputs: the cache reuses the entry")
+                    for path in inputs:
+                        before = Path(path).read_bytes()
+                        try:
+                            write(Path(path), before.decode("utf-8") + "\n")
+                            self.assertGreater(parse_count(), 0, "changed input rederived: " + path)
+                        finally:
+                            Path(path).write_bytes(before)
+                            parse_count()
+                    write(root.parent / "src" / "notes.txt", "case beta, outside the glob\n")
+                    self.assertEqual(parse_count(), 0, "a file the parse did not open leaves the entry alone")
+                finally:
+                    _reach_artifact.fields_read = real_fields
+            finally:
+                tool_profiles.TABLE_PATH = real_table
+                os.environ.pop("HARNESS_HOOK_STATE_DIR", None)
+
+    def test_the_fields_signature_follows_a_module_the_parse_imports_lazily(self):
+        with tempfile.TemporaryDirectory() as td:
+            for path in (str(TOOLS_DIR), str(TOOLS_DIR.parent / "hooks")):
+                if path not in sys.path:
+                    sys.path.insert(0, path)
+            import _reach_artifact
+            root = self._parse_tree(td)
+            code = Path(td) / "code" / ".claude"
+            write(code / "hooks" / "_reach_artifact.py",
+                  "def fields_read(path, text):\n    import helper\n    return set(), []\n")
+            write(code / "hooks" / "helper.py", "VALUE = 1\n")
+            saved = _reach_artifact.__file__
+            _reach_artifact.__file__ = str(code / "hooks" / "_reach_artifact.py")
+            try:
+                base = lc._fields_signature(root)
+                write(code / "hooks" / "helper.py", "VALUE = 2\n")
+                self.assertNotEqual(lc._fields_signature(root), base,
+                                    "a helper the parse imports inside a function")
+            finally:
+                _reach_artifact.__file__ = saved
 
 
 if __name__ == "__main__":

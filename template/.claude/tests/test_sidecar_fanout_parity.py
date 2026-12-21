@@ -30,6 +30,7 @@ MOD = os.path.join(ROOT, "tools", "sidecar_fanout.py")
 spec = importlib.util.spec_from_file_location("sf_parity", MOD)
 sf = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sf)
+sf.doctrine_refusal = lambda argv: None  # the real check reads the calling session's transcript
 
 TMP = tempfile.mkdtemp(prefix="sfanout_parity_")
 PROMPT = os.path.join(TMP, "p.md")

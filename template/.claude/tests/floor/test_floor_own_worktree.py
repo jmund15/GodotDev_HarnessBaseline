@@ -291,6 +291,20 @@ def test_loop_with_echo_between_adds_counts_every_iteration(own):
     assert named(command) == [wt / "mine", wt / "mine2"]
 
 
+def test_an_add_names_the_target_the_one_form_reader_places(own):
+    """X4: the add's target is `_git_options.form`'s file, read with git's own options (`git worktree add -h`):
+    `--orphan`, `-f` and `--lock` take no value, `--reason` takes one, and an unread word that may split names none."""
+    from _own_worktree import _worktree_adds
+    wt = own.root / ".claude/worktrees"
+
+    def named(command):
+        return [path for add in _worktree_adds(command, str(own.root)) for path in add.targets]
+
+    for flags in ("--orphan -b x", "-f", "--lock --reason r", "--reason=r", '-b "$B"', "-q --track -b x"):
+        assert named("git worktree add %s .claude/worktrees/mine" % flags) == [wt / "mine"], flags
+    assert named("git worktree add -b $B .claude/worktrees/mine HEAD") == []  # `$B` may be two words
+
+
 def test_tuple_loop_ambiguous_creation_stays_denied(own):
     own.dirty(own.wt)
     base = _tuple_loop_rows(own)[0]["message"]["content"][0]["input"]["command"]
@@ -739,8 +753,17 @@ def test_a_variable_path_cd_prefix_add_proves_ownership(own):
     assert own.code(PROBE, _variable_rows(own, command)) == 0
 
 
-NOT_ONE_LITERAL = [
+@pytest.mark.parametrize("command", [
     'P="{root}"; P="{root}"; git worktree add $P/.claude/worktrees/mine HEAD',
+    'P=/elsewhere; P="{root}"; git worktree add $P/.claude/worktrees/mine HEAD',
+])
+def test_a_variable_assigned_again_holds_its_last_literal_on_every_path(own, command):
+    """The walk is path-sensitive: a name the call assigns again holds the last literal every path assigned."""
+    assert own.code(PROBE, _variable_rows(own, command)) == 0
+
+
+NOT_ONE_LITERAL = [
+    'if c; then P="{root}"; else P=/elsewhere; fi; git worktree add $P/.claude/worktrees/mine HEAD',
     'P="{root}"; P+=; git worktree add $P/.claude/worktrees/mine HEAD',
     'P="{root}"; read P; git worktree add $P/.claude/worktrees/mine HEAD',
     'P="{root}"; unset P; git worktree add $P/.claude/worktrees/mine HEAD',

@@ -196,6 +196,45 @@ def main():
         cases.append(("a lock abandoned by an exited owner is recovered",
                       crash_left_lock and crashed_recovered and not os.path.exists(crashed)))
 
+        # A zero-timeout probe that reclaims an abandoned lock takes it in the same call: the reclaim earned the
+        # retry, so the deadline does not turn a free lock into a busy answer.
+        probed = os.path.join(root, "probed-owner.lock")
+        probe_crash = subprocess.run(
+            [sys.executable, "-c", HOLDER, FILE_LOCK_PATH, "file_lock", probed, "crash"],
+            capture_output=True, text=True, timeout=60,
+        )
+        probe_left_lock = probe_crash.stdout.strip() == "held" and os.path.exists(probed)
+        probe_handle = file_lock.acquire(probed, 0)
+        file_lock.release(probe_handle)
+        cases.append(("a zero-timeout probe of an abandoned lock takes it",
+                      probe_left_lock and probe_handle is not None and not os.path.exists(probed)))
+
+        # acquire(timeout=None) waits for a held lock until its holder releases it. The holder's
+        # release happens on the waiter's own first poll, so the case needs no clock.
+        waiting = os.path.join(root, "waiting.lock")
+        holder_handle = file_lock.acquire(waiting, 1.0)
+        released = []
+        real_sleep = time.sleep
+
+        def release_on_poll(_seconds):
+            if not released:
+                released.append(True)
+                file_lock.release(holder_handle)
+            real_sleep(0)
+
+        saved_time = file_lock.time
+        file_lock.time = types.SimpleNamespace(monotonic=time.monotonic, sleep=release_on_poll)
+        try:
+            waited_handle = file_lock.acquire(waiting, None)
+        finally:
+            file_lock.time = saved_time
+            if not released:
+                file_lock.release(holder_handle)
+        waited_taken = waited_handle is not None and os.path.isfile(waiting) and released == [True]
+        file_lock.release(waited_handle)
+        cases.append(("acquire(None) waits for a held lock until its holder releases it",
+                      waited_taken and not os.path.exists(waiting)))
+
         legacy = os.path.join(root, "legacy-dir.lock")
         os.mkdir(legacy)
         handle = file_lock.acquire(legacy, 2.0)
@@ -285,19 +324,16 @@ def main():
                       "six processes incrementing under the lock lose no update"):
             cases.append((label, False))
 
-    # _hook_state: a live holder stalled past the stale threshold keeps its lock. The threshold
-    # is injected short (0.05 s) so the stall is real without a 30 s sleep.
+    # _hook_state: a live holder keeps its lock however long it holds it; only its exit frees it.
     hook_state = load("_hook_state_under_test", HOOK_STATE_PATH)
     stalled_state = os.path.join(root, "stalled", "state.json")
     holder, ready = start_holder(HOOK_STATE_PATH, "hook_state", stalled_state)
     try:
-        hook_state._LOCK_STALE_SECONDS = 0.05
-        time.sleep(0.3)
         written, result = hook_state.update_json_locked(stalled_state, lambda state: "stole")
         survived = holder.poll() is None
     finally:
         stop(holder)
-    cases.append(("_hook_state: a live holder stalled past the stale threshold keeps its lock",
+    cases.append(("_hook_state: a live holder that stalls keeps its lock while it lives",
                   ready and written is False and result is None and survived
                   and not os.path.exists(stalled_state)))
     written_after, _ = hook_state.update_json_locked(stalled_state, lambda state: "after")

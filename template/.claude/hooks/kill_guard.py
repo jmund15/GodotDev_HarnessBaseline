@@ -12,10 +12,10 @@ KILL_GUARD_PROCESS_TABLE seam plants, and is refused when any match is protected
 cannot be read or the pattern cannot be resolved (an invalid regex, a Where-Object or unparsed /FI filter, an
 `xargs kill` fed by anything but pgrep), or when the call does not name the pids it stops (a variable or a
 substitution operand, `_unnamed_pid_kills`). A kill whose every match is unprotected passes, and a signal to the
-shell's own pid (`$$`, `$BASHPID`) passes. An inline Python program (`-c`, a heredoc or here-string on its stdin) has
-each command it launches (`_shell_lex.python_commands`) judged as a command of the call; its other string literals
-are data (`_python_code_text`). Not covered: `.Kill()` and other in-language kills, a launched command the program
-computes, and kills inside a script file the command runs.
+shell's own pid (`$$`, `$BASHPID`) passes. A Python program the call runs (`-c`, a heredoc or here-string on its
+stdin) has each command it launches judged as a command of the call, read in the one production of the code the
+call holds (`_shell_code.walk`); its other string literals are data (`_python_code_text`). Not covered: `.Kill()` and other in-language kills, a launched command the program
+computes, and kills inside a script on disk the command runs but did not write.
 
 TaskStop decides on facts it observes in the transcript, never on owner wording (a stop verb, a keep word, an
 AskUserQuestion answer): it passes a task whose completion notice is already there (it stops nothing) and an
@@ -56,6 +56,7 @@ import _msys  # noqa: E402
 import _session_lineage  # noqa: E402
 import _shell_lex  # noqa: E402
 import _shell_walk  # noqa: E402
+import _shell_code  # noqa: E402
 from _win_path import native_path  # noqa: E402
 
 # Killing any of these takes down work that cannot be resumed from where it stopped: a billed sidecar arm, a
@@ -104,8 +105,6 @@ SCRIPT_REF_RE = re.compile(r"[^\s\"'|;&<>()=*?\[\]]+\.(?:sh|py|ps1|js|cmd|bat)(?
 # The process-table read runs inside HOOK_BUDGET_S below.
 TABLE_TIMEOUT_S = 10
 MAX_SCRIPT_BYTES = 512 * 1024
-# How deep a Python program launching a command that runs a Python program is followed.
-_MAX_LAUNCH_DEPTH = 4
 # Every PID lookup runs inside one budget, well under the floor's `pre_bash_dispatch.BUDGET_S`; a lookup the budget
 # cannot afford resolves nothing, so the kill fails closed instead of the hook timing out open.
 HOOK_BUDGET_S = 15.0
@@ -181,12 +180,20 @@ def _local_path(token, cwd):
 
 def _stages(command):
     """(segment, words, previous segment's operator, body text) for every simple command `command` runs, its
-    substitutions and launcher bodies included (`_shell_lex.walk`)."""
-    for _kind, text, segments, _depth in _shell_lex.walk(command):
+    substitutions, launcher bodies and the files it writes and runs included (`_shell_code.walk`)."""
+    for _kind, text, segments, _depth in _shell_code.walk(command):
         previous = ""
         for seg in segments:
             yield seg, [w.value for w in seg.words], previous, text
             previous = seg.op
+
+
+def _piece_stages(command):
+    """(piece, words) for every simple command `command` runs, with the `_shell_code` piece that holds it."""
+    for piece in _shell_code.pieces(command):
+        if piece.kind in _shell_code._SHELL_KINDS:
+            for seg in _shell_lex.lex(piece.text, piece.kind):
+                yield piece, [w.value for w in seg.words]
 
 
 def _run_ref(words):
@@ -634,54 +641,12 @@ def _win32_scan_text(words):
     return " ".join(out)
 
 
-def _program_source(args):
-    """("-c", program) or ("stdin", None) for where a Python stage with `args` reads its program; None when it runs a
-    script file or a module."""
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if _PYTHON_C.fullmatch(a):
-            return ("-c", args[i + 1]) if i + 1 < len(args) else None
-        if a == "-":
-            break
-        if not a.startswith("-") or a == "-m":
-            return None
-        i += 2 if a in ("-W", "-X") else 1
-    return "stdin", None
-
-
-def _inline_programs(segments):
-    """The Python programs the stages of one lexed body run inline: a `-c` argument, or the heredoc or here-string a
-    stage reads on stdin, its own or the one piped into it."""
-    for n, seg in enumerate(segments):
-        args = _python_args([w.value for w in seg.words])
-        source = _program_source(args) if args is not None else None
-        if source is None:
-            continue
-        if source[0] == "-c":
-            yield source[1]
-            continue
-        feeders = [seg] + ([segments[n - 1]] if n and segments[n - 1].op in ("|", "|&") else [])
-        yield from (hd.body for feeder in feeders for hd in feeder.heredocs)
-
-
-def _commands_run(cmd, depth=0):
-    """`cmd`, then each command an inline Python program in it launches, and theirs: every kill check reads each."""
-    yield cmd
-    if depth >= _MAX_LAUNCH_DEPTH:
-        return
-    for _kind, _text, segments, _depth in _shell_lex.walk(cmd):
-        for program in _inline_programs(segments):
-            for launched in _shell_lex.python_commands(program):
-                yield from _commands_run(launched, depth + 1)
-
-
 def _name_selectors(cmd):
     """[(label, predicate-or-None)] for every name- or pattern-addressed kill in the executing stages of `cmd`.
     None marks a form whose target set cannot be resolved."""
     readers = READ_ONLY_VERBS | NAME_EXTRA_READERS
     stages = []
-    for _kind, _text, segments, _depth in _shell_lex.walk(cmd):
+    for _kind, _text, segments, _depth in _shell_code.walk(cmd):
         for n, seg in enumerate(segments):
             words = [w.value for w in seg.words]
             verb = _segment_verb(words)
@@ -735,11 +700,14 @@ def _unnamed_pid_kills(cmd):
     `Stop-Process -Id` operand read from a variable or a substitution. `$!` (the call's own background job), a
     variable every assignment of which is `$!` (`PID=$!`), a shell's own pid (`$$`, `$BASHPID`: a self-signal stops
     nothing else), a `kill -0` probe and a pgrep/pidof substitution (resolved by name in `_name_selectors`) are
-    named."""
+    named. Aliases are read over the command, and a kill in a body the command holds (`bash -c`, `eval`, a
+    substitution, a heredoc or stdin a shell reads, a script the command wrote and runs or sources, a command a
+    program launches: a piece of `_shell_code` below the command) also reads the aliases of that body's own text,
+    where its `NAME=$!` assigns."""
     out = []
     jobs = _job_pid_aliases(cmd)
     own = () if isinstance(cmd, _shell_lex.PowerShellText) else ("$$", "$BASHPID", "${BASHPID}")
-    for _seg, words, _previous, _text in _stages(cmd):
+    for piece, words in _piece_stages(cmd):
         if _segment_verb(words) in READ_ONLY_VERBS | NAME_EXTRA_READERS:
             continue
         for verb, args in _verbs(words):
@@ -753,7 +721,8 @@ def _unnamed_pid_kills(cmd):
                 operands = [args[i + 1] for i, a in enumerate(args[:-1]) if _shell_lex.ps_param(a, "id", 2)]
             else:
                 continue
-            if any(_unnamed(a, jobs, own) for a in operands):
+            shell_jobs = jobs | _job_pid_aliases(piece.text) if piece.depth else jobs
+            if any(_unnamed(a, shell_jobs, own) for a in operands):
                 out.append("%s %s" % (verb, " ".join(args)))
     return out
 
@@ -793,7 +762,7 @@ def _protected_reason(row, protected):
 
 
 def _name_kill_problems(cmd):
-    selectors = [s for command in _commands_run(cmd) for s in _name_selectors(command)]
+    selectors = _name_selectors(cmd)
     problems = ["  `%s`: the target set cannot be resolved. A kill is irreversible and an unresolved "
                 "pattern is an unread target." % label for label, pred in selectors if pred is None]
     live = [(label, pred) for label, pred in selectors if pred is not None]
@@ -820,7 +789,7 @@ def _pid_problems(cmd, env):
     problems = []
     deadline = _now() + _git_run.remaining(HOOK_BUDGET_S)
     protected = _protected()
-    for pid, is_kill in [form for command in _commands_run(cmd) for form in pid_forms(command)]:
+    for pid, is_kill in pid_forms(cmd):
         if pid in allowed:
             continue
         line = commandline(pid, msys_first=True, deadline=deadline) if is_kill else commandline(pid, deadline=deadline)
@@ -843,7 +812,7 @@ def verdict(cmd, env):
     pid_problems = _pid_problems(cmd, env)
     name_problems = _name_kill_problems(cmd) + [
         "  `%s`: the call does not name the pids it stops, so they cannot be read before it acts." % label
-        for command in _commands_run(cmd) for label in _unnamed_pid_kills(command)]
+        for label in _unnamed_pid_kills(cmd)]
     if not pid_problems and not name_problems:
         return None
     return ("BLOCKED kill (CLAUDE.core.md §Shell Discipline) — the target is not what a truncated shell list shows.\n"
@@ -918,7 +887,7 @@ def _allow_kill_prefixes(cmd):
     the command or a body it runs. A heredoc body, a quoted argument or a comment that spells it sets nothing. The
     value is the word's source text, as v1 read it."""
     out = []
-    for _kind, _text, segments, _depth in _shell_lex.walk(cmd):
+    for _kind, _text, segments, _depth in _shell_code.walk(cmd):
         for segment in segments:
             words = segment.words
             k = 0
