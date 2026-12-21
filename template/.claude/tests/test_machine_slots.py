@@ -29,7 +29,8 @@ class MachineSlots(unittest.TestCase):
         self.env = patch.dict(os.environ, env)
         self.env.start()
         self.addCleanup(self.env.stop)
-        for name in ('HARNESS_SLOT_BUDGET', 'HARNESS_MACHINE_ROOT', slots.WAIT_TAG_ENV):
+        for name in ('HARNESS_SLOT_BUDGET', 'HARNESS_MACHINE_ROOT', slots.WAIT_TAG_ENV, 'CLAUDE_PID',
+                     'CLAUDE_CODE_SIDECAR_LABEL', 'SC_LABEL'):
             old = os.environ.pop(name, None)
             self.addCleanup(lambda n=name, v=old: os.environ.__setitem__(n, v) if v is not None else os.environ.pop(n, None))
 
@@ -564,6 +565,92 @@ class MachineSlots(unittest.TestCase):
         with self._job('job-a'), patch.object(sys, 'argv', argv):
             self.assertEqual(slots.main(), 0, 'the retried run waited behind a waiter that came after its first try')
         self.assertEqual(slots._queued(str(Path(self.folder) / 'queue')), [later[0]])
+
+    def _whole_run(self, label, *argv, pid=None):
+        """The job `label` asks once through `run` with `argv`: 0 when it was served, 2 when its bounded call missed.
+        `pid` is the job's own session process (`CLAUDE_PID`)."""
+        argv = ['machine_slots.py', 'run', *argv, '--', sys.executable, '-c', 'pass']
+        with self._job(label), patch.dict(os.environ, {'CLAUDE_PID': str(pid)} if pid else {}), \
+                patch.object(sys, 'argv', argv), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            return slots.main()
+
+    def _arrives(self, count=1, exclusive=False):
+        """A take by a caller that is no job, waiting briefly: the slot names it got, or None."""
+        held = slots.take(exclusive, count, deadline=time.time() + .3)
+        if held is None:
+            return None
+        names = sorted(Path(handle.path).name for handle in held)
+        slots.release_all(held)
+        return names
+
+    def _missed_whole(self, *argv, pid=None):
+        """A four-lane pool with one general lane held, where the job `job-a` asked for the machine and missed.
+        Returns the holder's lanes."""
+        os.environ['HARNESS_MACHINE_SLOTS'] = '4'
+        holder = slots.take()
+        self.addCleanup(slots.release_all, holder)
+        self.assertEqual(self._whole_run('job-a', *argv, pid=pid), 2)
+        return holder
+
+    def test_a_missed_every_lane_place_admits_nothing_before_the_jobs_retry(self):
+        holder = self._missed_whole('--count', 'every')
+        self.assertIsNone(self._arrives(count=2), 'a wide take that got in between two calls outlasts the retry')
+        self.assertIsNone(self._arrives(), 'a one-lane take can hold for longer than a bounded call')
+        slots.release_all(holder)
+        self.assertEqual(self._whole_run('job-a', '--count', 'every'), 0)
+        self.assertIsNotNone(self._arrives(), 'a served job keeps nobody out')
+
+    def test_a_missed_exclusive_place_admits_no_wide_take_and_leaves_the_reserve(self):
+        self._missed_whole('--exclusive')
+        self.assertIsNone(self._arrives(count=2))
+        self.assertEqual(self._arrives(), ['slot-3.lock'], 'one-lane work steps around the place on the reserve only')
+
+    def test_a_take_already_queued_is_not_admitted_when_the_every_lane_call_misses(self):
+        os.environ['HARNESS_MACHINE_SLOTS'] = '4'
+        holder = slots.take()
+        self.addCleanup(slots.release_all, holder)
+        got = {}
+        def queued():
+            self._wait_for_tickets(1)
+            # Named, because this thread shares the job's environment and would read as the job itself.
+            got['lanes'] = slots.take(False, 2, deadline=time.time() + 2, place='other')
+            got['admitted'] = got['lanes'] is not None
+        thread = threading.Thread(target=queued)
+        thread.start()
+        code = self._whole_run('job-a', '--count', 'every')
+        thread.join(30)
+        slots.release_all(got.get('lanes'))
+        self.assertEqual(code, 2)
+        self.assertFalse(got['admitted'], 'the lanes the missed call let go went to the take queued behind it')
+
+    def test_two_kept_whole_machine_places_are_served_in_the_order_they_first_asked(self):
+        holder = self._missed_whole('--count', 'every')
+        self.assertEqual(self._whole_run('job-b', '--count', 'every'), 2)
+        slots.release_all(holder)
+        self.assertEqual(self._whole_run('job-b', '--count', 'every'), 2, 'job-a asked first')
+        self.assertEqual(self._whole_run('job-a', '--count', 'every'), 0)
+        self.assertEqual(self._whole_run('job-b', '--count', 'every'), 0)
+
+    def test_the_jobs_own_one_lane_run_passes_its_place_and_keeps_it(self):
+        self._missed_whole('--count', 'every')
+        self.assertEqual(self._whole_run('job-a'), 0, 'a job is never held behind its own place')
+        self.assertIsNone(self._arrives(), 'the run it got between retries dropped its whole-machine place')
+
+    def test_a_place_past_the_kept_time_keeps_nobody_out(self):
+        self._missed_whole('--count', 'every')
+        with patch.object(slots, 'PLACE_KEPT_S', -1):
+            self.assertIsNotNone(self._arrives(count=2))
+
+    def test_a_place_stands_only_while_the_jobs_process_does(self):
+        self._missed_whole('--count', 'every', pid=os.getpid())
+        self.assertIsNone(self._arrives())
+        if os.name != 'nt':
+            return  # off Windows the kept time alone ends a place
+        gone = subprocess.Popen([sys.executable, '-c', 'pass'])
+        gone.wait()
+        self.assertEqual(self._whole_run('job-a', '--count', 'every', pid=gone.pid), 2)
+        self.assertIsNotNone(self._arrives(), 'a job that returned never retries, so its place holds the pool for nothing')
 
     def _wide_head_behind(self, holders, waiting_ones=0, waiting_wide=0, count=12, exclusive=False):
         """A twelve-lane pool: `holders` general lanes held by another taker and the reserved lane held, then a take of

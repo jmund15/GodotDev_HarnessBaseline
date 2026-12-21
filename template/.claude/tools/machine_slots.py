@@ -31,7 +31,8 @@ serial child. parallel_budget borrows only free extra lanes, never waits for the
 Every take leaves its lease in the pool's leases.jsonl, which `lease_log.py` owns and queries.
 A dispatched job's bounded take that misses its deadline keeps its place in `places.json` (`PLACE_KEPT_S`), keyed by
 the job's label: the retry's ticket is named with the same key, so it sorts ahead of every waiter that came after the
-first try (see `_Place`).
+first try. A whole-machine take's place also stands in the queue between those calls, as its ticket did, so no take
+behind it starts a run the retry would have to wait out (see `_Place`).
 """
 import argparse
 from contextlib import contextmanager
@@ -467,10 +468,10 @@ def take(exclusive=False, count=1, *, folder=None, width=None, deadline=None, in
     note = holder or _holder_note()
     split = {} if split is None else split
     began = time.time()
-    spot = _Place(folder, place) if place else None
+    spot = _Place(folder, place, EVERY if count == EVERY else exclusive) if place else None
     held = _queue_take(exclusive, count, folder, width, deadline, notice, split, note, reserve, spot)
-    if spot:
-        spot.settle(held is not None)
+    if spot and held is not None:
+        spot.settle(True)
     return _record(folder, note, exclusive, count, width, began, split, held)
 
 
@@ -516,7 +517,8 @@ def _queue_take(exclusive, count, folder, width, deadline, notice, split, note, 
     one-lane take behind another ticket also takes a free reserved lane: the head ahead of it may be a wide or
     whole-machine take waiting out a long hold, which the reserve exists to step around. Behind an every-lane
     head it takes none: that head is draining the reserve too. `spot` (`_Place`) names the ticket's key when the
-    caller kept a place, and learns the key this ticket took."""
+    caller kept a place, and learns the key this ticket took; a missed deadline records the place."""
+    own = spot.label if spot else job_label()
     whole = EVERY if count == EVERY else exclusive
     one_lane = not whole and count <= 1 and reserve
     held = []
@@ -542,7 +544,7 @@ def _queue_take(exclusive, count, folder, width, deadline, notice, split, note, 
             split[phase] = split.get(phase, 0.0) + now - since
             since = now
             phase = 'behind'
-            ahead = _live_ticket_before(queue, name)
+            ahead = _live_ticket_before(queue, name, own)
             if ahead:
                 release_all(held)
                 held = []
@@ -582,10 +584,14 @@ def _queue_take(exclusive, count, folder, width, deadline, notice, split, note, 
                         release_all(extra)
                         return result
             if deadline is not None and time.time() >= deadline:
+                if spot:
+                    spot.settle(False)  # before `finally` drops the ticket, so no waiter sees neither
                 return None
             if notice and time.monotonic() >= next_notice:
-                print('machine slots: queued %ds, phase %s, holding %d slots (%s)%s' % (
-                    time.monotonic() - began, phase, len(held), folder, _holders(folder, held)), file=sys.stderr, flush=True)
+                kept = _standing_places(folder, own).get(ahead) if ahead else None
+                print('machine slots: queued %ds, phase %s, holding %d slots (%s)%s%s' % (
+                    time.monotonic() - began, phase, len(held), folder,
+                    '; behind the place %s keeps' % kept if kept else '', _holders(folder, held)), file=sys.stderr, flush=True)
                 next_notice += 60
             time.sleep(.05)
     except (OSError, TimeoutError) as exc:
@@ -718,6 +724,17 @@ def _holders(folder, mine):
 # How long a dispatched job's place in the queue outlives its last missed call: about two bounded calls, so a job that
 # is working between retries keeps it and one that left does not hold the line.
 PLACE_KEPT_S = 2 * JOB_WAIT_S
+# Marks a whole-machine take's row in `places.json`, apart from the same job's one-lane and wide takes.
+_WHOLE_ROW = 'whole:'
+
+
+def _place_fresh(row):
+    return isinstance(row, dict) and type(row.get('key')) is int and time.time() - row.get('missed', 0) <= PLACE_KEPT_S
+
+
+def _places(folder):
+    path = os.path.join(folder, 'places.json')
+    return read_json_salvage(path) if os.path.exists(path) else {}
 
 
 class _Place:
@@ -726,29 +743,58 @@ class _Place:
     came since (a new shared ticket's key is the live head's plus one). A call that misses its deadline records its
     ticket's key under the job's label in the pool's `places.json`; the next call, within `PLACE_KEPT_S`, names its
     ticket with that key, so it sorts where the first one did. A job served forgets its place, and every write
-    drops the places past their time. The job holds no ticket between calls, so a waiter behind its place is never
-    held up by a job that is not there; among tickets of the same key the order is the pid's, as for any callers
-    that joined one head's round."""
+    drops the places past their time.
 
-    def __init__(self, folder, label):
+    A whole-machine place (`whole`: `EVERY`, or True for an exclusive take) also stands in the queue between calls
+    (`_standing_places`), because its retry waits out every run that started in the gap. It has a row of its own, so
+    the job's other takes leave it alone. A one-lane or wide place holds nobody back between calls; among tickets of
+    the same key the order is the pid's, as for any callers that joined one head's round."""
+
+    def __init__(self, folder, label, whole=False):
         self.path, self.label = os.path.join(folder, 'places.json'), label
-        row = read_json_salvage(self.path).get(label) if os.path.exists(self.path) else None
-        fresh = isinstance(row, dict) and type(row.get('key')) is int and time.time() - row.get('missed', 0) <= PLACE_KEPT_S
-        self.key = row['key'] if fresh else None
+        self.row = _WHOLE_ROW + label if whole else label
+        self.kind = (_EVERY_TICKET if whole == EVERY else _EXCLUSIVE) if whole else None
+        row = _places(folder).get(self.row)
+        self.key = row['key'] if _place_fresh(row) else None
 
     def settle(self, served):
         """Forget the place when the job was served, else keep its key (this call's, when it had none) from now."""
         def update(state):
-            for label in [l for l, row in state.items() if not isinstance(row, dict) or time.time() - row.get('missed', 0) > PLACE_KEPT_S]:
-                del state[label]
+            for stale in [row for row, value in state.items() if not _place_fresh(value)]:
+                del state[stale]
             if served or self.key is None:
-                state.pop(self.label, None)
-            else:
-                state[self.label] = {'key': self.key, 'missed': time.time()}
+                state.pop(self.row, None)
+                return
+            state[self.row] = {'key': self.key, 'missed': time.time()}
+            if self.kind:
+                # The job's own session process: its place ends with it (`_job_left`).
+                state[self.row].update(kind=self.kind, pid=int(os.environ.get('CLAUDE_PID') or 0))
         try:
             update_json_locked(self.path, update, raising=True)
         except (OSError, TimeoutError):
             pass  # a place not recorded costs the job its seniority, never the take
+
+
+def _job_left(pid):
+    """True when the job's session process `pid` has exited, so no retry is coming. False where that cannot be told
+    (no pid recorded, off Windows), which leaves the place to `PLACE_KEPT_S`."""
+    if not pid:
+        return False
+    from reap import process_exited
+    return process_exited(pid, None)
+
+
+def _standing_places(folder, own):
+    """`{ticket name: job label}` of the whole-machine places that stand in the queue: fresh, the job still there,
+    and not `own`'s (a job is never held behind its own place). The name is the one the job's ticket had, with pid 0,
+    so it is ordered as that ticket was."""
+    standing = {}
+    for row, value in _places(folder).items():
+        label = row[len(_WHOLE_ROW):]
+        if (row.startswith(_WHOLE_ROW) and label != own and _place_fresh(value) and value.get('kind')
+                and not _job_left(value.get('pid'))):
+            standing['%020d-0-0-q%s.lock' % (value['key'], value['kind'])] = label
+    return standing
 
 
 _TICKETS = itertools.count()
@@ -846,21 +892,29 @@ def waiting_tags(folder=None):
     return tags
 
 
-def _live_ticket_before(queue, name):
-    """The live ticket served next among those ahead of `name`, or None when `name` is the head. Tickets are served in name order (`_ticket_name`), except
+def _live_ticket_before(queue, name, own=None):
+    """The ticket served next among those ahead of `name`, or None when `name` is the head. Tickets are served in name order (`_ticket_name`), except
     that exclusive tickets (`_EXCLUSIVE` suffix) go first, among themselves in arrival order: each whole-machine take that
     follows shared work pays one drain of the longest running lane, so exclusive takers queued together pay
-    it once between them. A ticket whose owner died is reclaimed by the probe."""
+    it once between them. A ticket whose owner died is reclaimed by the probe. A kept whole-machine place
+    (`_standing_places`, without `own`'s) counts as the ticket it stands for."""
     mine = name.endswith(_EXCLUSIVE + '.lock')
-    for other in sorted(_queued(queue), key=lambda t: not t.endswith(_EXCLUSIVE + '.lock')):
+
+    def rank(ticket):
+        return not ticket.endswith(_EXCLUSIVE + '.lock'), ticket
+
+    def ahead(other):
         if other == name:
-            continue
-        ahead = (not mine or other < name) if other.endswith(_EXCLUSIVE + '.lock') else (not mine and other < name)
-        if not ahead:
-            continue
-        if _ticket_live(os.path.join(queue, other)):
-            return other
-    return None
+            return False
+        if other.endswith(_EXCLUSIVE + '.lock'):
+            return not mine or other < name
+        return not mine and other < name
+
+    live = next((t for t in sorted(_queued(queue), key=rank)
+                 if ahead(t) and _ticket_live(os.path.join(queue, t))), None)
+    # Read after the probes: a missed call records its place before it drops its ticket.
+    first = [t for t in _standing_places(os.path.dirname(queue), own) if ahead(t)]
+    return min(first + ([live] if live else []), key=rank, default=None)
 
 
 def _one_lane_waiting(queue, name):
