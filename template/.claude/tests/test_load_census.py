@@ -1134,27 +1134,30 @@ class TwoPassPromptEmissionTests(unittest.TestCase):
             self.assertIn("no env seam", row["run_note"])
             self.assertEqual(row["status_first"], "-")
 
-    def test_isolated_shared_state_hooks_write_nothing_outside_temp_dirs(self):
-        """Runs the REAL shell_census.py from this repo against the real settings.json, and proves the
-        real shared paths it would otherwise touch are untouched: ~/.claude/.routing_state (the
-        _hook_state.py default HARNESS_HOOK_STATE_DIR). The isolation set is
-        seeded here: no hook this tree registers needs it (the dispatcher's chain is not shared-state),
-        so the case plants the member and the set together."""
-        # Targeted files, not whole-directory listings: this repo runs
-        # concurrent harness sessions that legitimately write OTHER entries
-        # into these SHARED directories while this test runs (a peer lane's
-        # own `write_json_atomic` call), so a directory-wide before/after
-        # diff is flaky under real concurrency. The exact file an unisolated
-        # run WOULD produce is deterministic instead: `_hook_state.py`
-        # derives `<session_id[:8]>.json` from `build_payloads`'s fixed
-        # synthetic session id ("census0001" -> "census00.json"); it must not
-        # exist if isolation held.
-        real_state_file = Path(os.path.expanduser("~/.claude/.routing_state")) / "census00.json"
+    _real_chain = None
 
-        def snapshot(f: Path):
-            return f.stat().st_mtime if f.exists() else None
+    @classmethod
+    def _real_chain_run(cls):
+        """One two-pass profile of the REAL registered prompt chain plus the real `shell_census.py`, which the two
+        cases below judge by what it left on disk: the chain starts each registered hook twice, so a run of its own
+        per case doubles the process cost of the proof. Each target is a file the real run would write if isolation
+        failed, read before and after the run.
 
-        before_state = snapshot(real_state_file)
+        Targeted files, not whole-directory listings: this repo runs concurrent harness sessions that legitimately
+        write OTHER entries into these shared directories while the run goes, so a directory-wide before/after diff
+        is flaky under real concurrency. `_hook_state.py` derives `<session_id[:8]>.json` in
+        `~/.claude/.routing_state` from `build_payloads`'s fixed synthetic session id ("census0001" ->
+        "census00.json"); it must not exist if isolation held."""
+        if cls._real_chain is not None:
+            return cls._real_chain
+        state_file = Path(os.path.expanduser("~/.claude/.routing_state")) / "census00.json"
+        cache = lc.DEFAULT_ROOT / ".cache"
+
+        def cache_files():
+            if not cache.is_dir():
+                return {}
+            return {p.name: (p.stat().st_mtime_ns, p.stat().st_size) for p in cache.iterdir()
+                    if p.name.startswith("git-state-") or p.name == "runaway-scan-reaper.stamp"}
 
         settings = _settings_probe.settings(lc.DEFAULT_ROOT)
         # The shared input registers the prompt dispatcher; this plant adds a direct registration of
@@ -1164,19 +1167,28 @@ class TwoPassPromptEmissionTests(unittest.TestCase):
                         "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/shell_census.py"'}]})
         saved = set(lc.ISOLATED_SHARED_STATE_HOOKS)
         lc.ISOLATED_SHARED_STATE_HOOKS.add("shell_census.py")
+        before_cache = cache_files()
         try:
             rows = lc.profile_user_prompt_hooks_two_pass(lc.DEFAULT_ROOT, settings)
         finally:
             lc.ISOLATED_SHARED_STATE_HOOKS.clear()
             lc.ISOLATED_SHARED_STATE_HOOKS.update(saved)
+        cls._real_chain = {"rows": rows, "state_written": state_file.exists(),
+                           "cache_before": before_cache, "cache_after": cache_files()}
+        return cls._real_chain
 
-        after_state = snapshot(real_state_file)
+    def test_isolated_shared_state_hooks_write_nothing_outside_temp_dirs(self):
+        """Runs the REAL shell_census.py from this repo against the real settings.json, and proves the
+        real shared path it would otherwise touch is untouched: ~/.claude/.routing_state (the
+        _hook_state.py default HARNESS_HOOK_STATE_DIR). The isolation set is
+        seeded here: no hook this tree registers needs it (the dispatcher's chain is not shared-state),
+        so the case plants the member and the set together."""
+        run = self._real_chain_run()
+        self.assertFalse(run["state_written"], "isolation failed: real ~/.claude/.routing_state/census00.json was written")
 
-        self.assertIsNone(after_state, "isolation failed: real ~/.claude/.routing_state/census00.json was written")
-
-        isolated_names = {r["hook"] for r in rows if r.get("isolated")}
+        isolated_names = {r["hook"] for r in run["rows"] if r.get("isolated")}
         self.assertIn("shell_census.py", isolated_names)
-        for row in rows:
+        for row in run["rows"]:
             if row["hook"] == "shell_census.py" and row["status_first"] != "-":
                 self.assertIn(row["status_first"], (0, "0"), row)
                 self.assertIn(row["status_steady"], (0, "0"), row)
@@ -1185,20 +1197,11 @@ class TwoPassPromptEmissionTests(unittest.TestCase):
         """The registered chain (prompt_git_state_delta, sidecar_watch_rearm, overnight_ask_guard) and the
         reaper honor their cache-dir overrides: a real run writes nothing into this tree's `.claude/.cache`,
         so a renamed or dropped override fails here rather than in a consumer's checkout."""
-        settings = _settings_probe.settings(lc.DEFAULT_ROOT)
-        cache = lc.DEFAULT_ROOT / ".cache"
-
-        def chain_cache_files():
-            if not cache.is_dir():
-                return {}
-            return {p.name: (p.stat().st_mtime_ns, p.stat().st_size) for p in cache.iterdir()
-                    if p.name.startswith("git-state-") or p.name == "runaway-scan-reaper.stamp"}
-
-        before = chain_cache_files()
-        rows = lc.profile_user_prompt_hooks_two_pass(lc.DEFAULT_ROOT, settings)
-        self.assertEqual(before, chain_cache_files(),
+        run = self._real_chain_run()
+        self.assertEqual(run["cache_before"], run["cache_after"],
                          "the real prompt chain wrote into the real .claude/.cache")
 
+        rows = run["rows"]
         chain = {r["hook"]: r for r in rows if r["hook"] in (
             "prompt_git_state_delta.py", "sidecar_watch_rearm.py", "overnight_ask_guard.py")}
         self.assertEqual(set(chain), {"prompt_git_state_delta.py", "sidecar_watch_rearm.py",
@@ -2004,37 +2007,45 @@ class ReachCensusTests(unittest.TestCase):
             self._unit_of(root, "skills/s/reference/b.md", 3000)
             self.assertEqual(self._report(root)["due_together"], [])
 
-    def _repo(self, td):
-        """A repository whose `.claude/` holds two bodies grown over later commits: `big` grows 100, 300 and 200 with one
-        shrink (median growth 200, headroom 450) and `tight` grows 50, 80 and 120 (median 80, headroom 50)."""
-        repo = Path(td) / "repo"
+    _template = None
+    _shas = None
+
+    @classmethod
+    def setUpClass(cls):
+        """Built once, by one `git fast-import`, so a case pays a file copy and no process: a repository whose
+        `.claude/` holds two bodies grown over later commits: `big` grows 100, 300 and 200 with one shrink (median
+        growth 200, headroom 450) and `tight` grows 50, 80 and 120 (median 80, headroom 50)."""
+        cls._scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._scratch.cleanup)
+        repo = Path(cls._scratch.name) / "template"
         repo.mkdir()
-        shas = []
-
-        def git(*args):
-            done = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                                  capture_output=True, text=True)
-            self.assertEqual(done.returncode, 0, done.stderr)
-            return done.stdout.strip()
-
-        def commit(name, big=None, tight=None):
+        steps = (("root", 19_000, 19_700), ("a", 19_100, None), ("b", None, 19_750), ("c", 19_400, None),
+                 ("d", 19_350, None), ("e", None, 19_830), ("f", 19_550, None), ("g", None, 19_950))
+        stream = []
+        for stamp, (name, big, tight) in enumerate(steps):
+            message = name.encode()
+            stream.append(b"commit refs/heads/main\ncommitter t <t@t> %d +0000\ndata %d\n%s\n"
+                          % (1_700_000_000 + stamp, len(message), message))
             for rel, size in (("big", big), ("tight", tight)):
                 if size is not None:
-                    write(repo / ".claude" / "skills" / rel / "SKILL.md", "x" * size)
-            git("add", "-A")
-            git("commit", "-q", "-m", name)
-            shas.append(git("rev-parse", "HEAD"))
+                    stream.append(b"M 100644 inline .claude/skills/%s/SKILL.md\ndata %d\n%s\n"
+                                  % (rel.encode(), size, b"x" * size))
+        def git(*args, **kw):
+            done = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                                  capture_output=True, **kw)
+            assert done.returncode == 0, done.stderr
+            return done.stdout
+        git("init", "-q", "-b", "main")
+        git("fast-import", "--quiet", input=b"".join(stream))
+        git("reset", "-q", "--hard", "main")
+        cls._shas = git("rev-list", "--reverse", "main").decode().split()
+        cls._template = repo
 
-        git("init", "-q")
-        commit("root", big=19_000, tight=19_700)
-        commit("a", big=19_100)
-        commit("b", tight=19_750)
-        commit("c", big=19_400)
-        commit("d", big=19_350)
-        commit("e", tight=19_830)
-        commit("f", big=19_550)
-        commit("g", tight=19_950)
-        return repo, shas
+    def _repo(self, td):
+        """A copy of the shared repository in `td`, and its commit ids, root first."""
+        repo = Path(td) / "repo"
+        _hook_call.copy_repo(self._template, repo)
+        return repo, list(self._shas)
 
     def _bodies(self, report):
         return {row["path"]: row for row in report["bodies"]}

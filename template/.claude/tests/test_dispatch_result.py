@@ -811,6 +811,25 @@ with open(os.path.join(_wo_dir, "fanout-a.inventory.json"), "w", encoding="utf-8
 _wo_run = cli("consume", _wo_dir, "--label", "w1", "--brief", _wo_brief, "--check-timeout", "20")
 case("a writeSet entry outside the job's checkout leaves the checkout's committed files listed as changed",
      lambda: _wo_run[0] == 0 and "CHANGED committed marker.txt" in _wo_run[1])
+# A writeSet entry may name a folder inside the job's checkout by its absolute path; git lists the files under it
+# by repo-relative path, and they lie inside that entry.
+_wa = os.path.join(TMP, "sc_abs_tree")
+os.makedirs(os.path.join(_wa, "runout"))
+git_in(_wa, "init", "-q")
+git_in(_wa, "config", "user.email", "proof@example.com")
+git_in(_wa, "config", "user.name", "proof")
+open(os.path.join(_wa, "base.txt"), "w", encoding="utf-8").write("base\n")
+git_in(_wa, "add", "base.txt")
+git_in(_wa, "commit", "-q", "-m", "base")
+open(os.path.join(_wa, "runout", "report.md"), "w", encoding="utf-8").write("report\n")
+_wa_record, _wa_brief, _wa_dir = plant_sidecar("sc_abs_out", {"check": [PY_OK],
+                                                              "writeSet": [os.path.join(_wa, "runout").replace(os.sep, "/") + "/"]})
+open(os.path.join(_wa_dir, "w1.out.json"), "w", encoding="utf-8").write('{"type":"result","result":"sidecar final"}\n')
+with open(os.path.join(_wa_dir, "fanout-a.inventory.json"), "w", encoding="utf-8") as fh:
+    json.dump({"schemaVersion": 1, "jobs": [{"label": "w1", "recordPath": _wa_record, "workdir": _wa}]}, fh)
+_wa_run = cli("consume", _wa_dir, "--label", "w1", "--brief", _wa_brief, "--check-timeout", "20")
+case("a file under an absolute writeSet folder inside the job's checkout is not flagged outside the writeSet",
+     lambda: "runout/report.md" in _wa_run[1] and "outside-writeSet" not in _wa_run[1])
 
 # The worktree's commits are dated after the run start, so no commit precedes it: the recorded start head is the base.
 _hd_record, _hd_brief, _hd_dir = plant_sidecar("sc_start_head", {"check": [_wd_check], "writeSet": ["marker.txt"]})

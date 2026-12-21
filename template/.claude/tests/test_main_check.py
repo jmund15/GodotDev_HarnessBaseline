@@ -3110,6 +3110,53 @@ class SelectedPasses(unittest.TestCase):
         self.assertEqual(main_check.pytest_passes('folder', {'test_b.py': 'alone'}, '3', []), [])
 
 
+CHILD_IO_PRIORITY = r"""
+import ctypes, json, sys
+nt, k32 = ctypes.WinDLL("ntdll"), ctypes.WinDLL("kernel32")
+k32.GetCurrentProcess.restype = ctypes.c_void_p
+nt.NtSetInformationProcess.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong]
+nt.NtQueryInformationProcess.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p]
+me = k32.GetCurrentProcess()
+def io():
+    v = ctypes.c_ulong(); nt.NtQueryInformationProcess(me, 33, ctypes.byref(v), 4, None); return v.value
+low = ctypes.c_ulong(1)
+assert nt.NtSetInformationProcess(me, 33, ctypes.byref(low), 4) == 0
+before = io()
+sys.path.insert(0, sys.argv[1])
+import main_check
+main_check.main(["--status", "--repo", sys.argv[2]])
+print(json.dumps([before, io()]))
+"""
+
+
+@unittest.skipUnless(sys.platform == 'win32', 'the I/O priority is a Windows process attribute')
+class IoPriority(StageCase):
+    """The check raises a Low I/O priority to Normal, which every stage it starts inherits."""
+
+    def test_a_check_started_at_low_io_priority_runs_at_normal(self):
+        # A Low-I/O writer waits whole timer ticks behind its peers; the runner's tasks start at Low.
+        out = subprocess.run([sys.executable, '-c', CHILD_IO_PRIORITY, str(SCRIPT.parent), str(ROOT)],
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout.strip().splitlines()[-1]), [1, 2])
+
+    def test_a_priority_that_cannot_be_read_or_set_is_recorded_and_stops_nothing(self):
+        class Refusing:
+            def NtQueryInformationProcess(self, *args):
+                return 0xC0000022
+
+        got = main_check.raise_io_priority(Refusing())
+        self.assertIsNone(got.get('after'))
+        self.assertTrue(got['error'])
+
+    def test_the_close_start_record_keeps_the_priority_it_ran_at(self):
+        self.land('first', **{'.claude__notes.md': 'a\n'})
+        self.plan_close('green')
+        with patch.object(main_check, 'raise_io_priority', lambda: {'before': 1, 'after': 2}):
+            rc, out = self.stage('close', 'r1')
+        self.assertEqual(self.record('r1', 'start')['ioPriority'], {'before': 1, 'after': 2}, out)
+
+
 if __name__ == '__main__':
     from _case_pool import run_sharded
     sys.exit(run_sharded(__file__))

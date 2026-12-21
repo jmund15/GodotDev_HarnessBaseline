@@ -1683,6 +1683,52 @@ with tempfile.TemporaryDirectory(prefix="watch_orphan_") as temp:
         reap.process_table, reap.launch_environ = real_table, real_environ
     check(got == [7101], "a live carrier is any process with the id except a dispatch server", repr(got))
 
+# --- a launcher finishing its own run after the child is gone is not a child outliving its result. Client 2.1.348's
+# result line (cut from a live stream, scrubbed: ids and text synthetic) ends the stream; the launcher's `child-ended`
+# journal row says the child tree is gone, so only a child that outlived its result is LINGERING.
+CLIENT_2_1_348_RESULT = (
+    '{"duration_api_ms":403677,"stop_reason":"end_turn","session_id":"00000000-0000-4000-8000-000000000001",'
+    '"total_cost_usd":2.6,"usage":{"input_tokens":82,"cache_creation_input_tokens":627247,'
+    '"cache_read_input_tokens":6537889,"output_tokens":38075,"output_tokens_details":{"thinking_tokens":13025},'
+    '"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},"service_tier":"standard","speed":"standard",'
+    '"fallback_credit":null},"modelUsage":{"model-a":{"inputTokens":82,"outputTokens":38075,'
+    '"costUSD":2.602820400000001,"contextWindow":1000000,"canonicalModel":"model-a","provider":"firstParty",'
+    '"costBasis":"list"}},"permission_denials":[{"tool_name":"Bash","tool_use_id":"toolu_00000000000000000000000",'
+    '"tool_input":{"command":"synthetic"}}],"terminal_reason":"completed","fast_mode_state":"off",'
+    '"subagent_stats":{"spawned":0,"by_type":{}},"safety_stops":0,"is_error":false,"num_turns":131,"subtype":"success",'
+    '"api_error_status":null,"result":"Synthetic verdict text.","ttft_ms":2347,"type":"result","duration_ms":773318,'
+    '"uuid":"00000000-0000-4000-8000-000000000002","tool_calls":{"refused":{"read_only":1,"sent":0,"may_change":0}},'
+    '"queued_turn_count":0,"result_index":0,"model_usage_since_last_result":{"model-a":{"inputTokens":82,'
+    '"outputTokens":38075,"costUSD":2.602820400000001,"canonicalModel":"model-a","provider":"firstParty"}},'
+    '"credential_expires_at":"2030-01-01T00:00:00.000Z","written_at":"2026-01-01T00:00:00.000Z"}')
+with tempfile.TemporaryDirectory() as raw:
+    root = Path(raw)
+    now = time.time()
+
+    def finishing(name, child_ended_at):
+        """A record whose stream ended on the 2.1.348 result 600 s ago, its launcher alive since 900 s ago, and a
+        journal that names its launch and (when `child_ended_at` is an epoch) the moment its child tree was gone."""
+        rec = root / (name + ".record.json")
+        Path(str(rec) + ".stream").write_text(
+            json.dumps({"type": "assistant", "session_id": "00000000"}) + "\n" + CLIENT_2_1_348_RESULT + "\n",
+            encoding="utf-8")
+        os.utime(str(rec) + ".stream", (now - 600, now - 600))
+        Path(str(rec) + ".pid").write_text("1")
+        os.utime(str(rec) + ".pid", (now - 900, now - 900))
+        journal_row(rec, event="started", ts=inventory_stamp(now - 900))
+        if child_ended_at is not None:
+            journal_row(rec, event="child-ended", ts=inventory_stamp(child_ended_at))
+        return str(rec)
+
+    check(wr._stream_check().terminal_result([CLIENT_2_1_348_RESULT]) == 0,
+          "the client 2.1.348 result line reads as a terminal success result")
+    check(wr.result_lingering(finishing("alive", None), now) is not None,
+          "a stream on a result with no `child-ended` row and a live launcher is lingering")
+    check(wr.result_lingering(finishing("done", now - 590), now) is None,
+          "a launcher that journaled its child's end after the result is finishing, not lingering")
+    check(wr.result_lingering(finishing("rewoke", now - 700), now) is not None,
+          "a `child-ended` row older than the stream's last result is an earlier run's: a later child is lingering")
+
 # --- a stall during a turn the provider is still reasoning says so: the stream is silent, the proxy's traffic is not
 with tempfile.TemporaryDirectory() as raw:
     root = Path(raw)

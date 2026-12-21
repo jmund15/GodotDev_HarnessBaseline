@@ -11,7 +11,8 @@
 #   7. `-R` with an explicit `-o json` (and no `-P`) watches a stream like `-R` alone, and the caller still
 #      gets the json contract: one result object, the first result, never the re-wake or stream rows;
 #      `-o text` keeps its refusal and a run without `-R` stays unwatched;
-#   8. a seat process outside the watched subshell's tree (its Windows parent exited) is ended by its seat tag.
+#   8. a seat process outside the watched subshell's tree (its Windows parent exited) is ended by its seat tag;
+#   11. the launcher journals `child-ended` once the child tree is gone, before it reads the child's output.
 # The child is a stub function; no model is launched. Every case must print OK or FAIL.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -262,6 +263,33 @@ if [ "$(field c10 rc)" = 0 ] && [ -n "$launch10" ] && [[ "$reap10" == *"end-seat
   say "OK   a clean seat exit runs end-seat for its launch once, at launcher exit"
 else
   say "FAIL clean-exit sweep: rc=$(field c10 rc) launch=$launch10 calls=$(read_file "$d/reap.calls") err=$(read_file "$d/c10.err")"; fail=1
+fi
+
+# 11. The launcher journals its child's end before its own finishing work. The child tree is gone at that moment, so a
+#     reader never takes the launcher's post-run work (it holds the child's whole output) for a child that outlived its
+#     result. Observed 2026-12-20: three judges whose 80-120 MB streams ended on a result were stopped by hand while their
+#     launchers were still reading that output into a variable. The wrapper records what the journal held when the
+#     launcher first read the child's output; the real function still runs.
+eval "$(declare -f sc_slurp | sed '1s/^sc_slurp/_sc_slurp_real/')"
+sc_slurp() {
+  if [ "$1" = OUTPUT ] && [ -n "${SC_RECORD:-}" ]; then
+    { grep -q '"event": "child-ended"' "$SC_RECORD.journal.jsonl" 2>/dev/null && echo yes || echo no; } > "$SC_RECORD.slurp_saw"
+  fi
+  _sc_slurp_real "$@"
+}
+saw() { [ -f "$d/$1.record.json.slurp_saw" ] && printf '%s' "$(<"$d/$1.record.json.slurp_saw")"; }
+ended_rows() { local n=0 l; [ -f "$d/$1.record.json.journal.jsonl" ] || { echo 0; return; }; while IFS= read -r l; do [[ "$l" == *'"event": "child-ended"'* ]] && n=$((n+1)); done < "$d/$1.record.json.journal.jsonl"; echo "$n"; }
+run_case c11 prompt_exit 30
+if [ "$(field c11 rc)" = 0 ] && [ "$(saw c11)" = yes ] && [ "$(ended_rows c11)" = 1 ]; then
+  say "OK   a child that exits by itself is journaled as ended once, before the launcher reads its output"
+else
+  say "FAIL child exit by itself: rc=$(field c11 rc) journal-before-read=$(saw c11) rows=$(ended_rows c11)"; fail=1
+fi
+run_case c12 lingering_ok 2
+if [ "$(field c12 rc)" = 0 ] && [ "$(saw c12)" = yes ] && [ "$(ended_rows c12)" = 1 ] && [[ "$(<"$d/c12.err")" == *'terminal result'* ]]; then
+  say "OK   a child ended at the grace is journaled as ended once, before the launcher reads its output"
+else
+  say "FAIL child ended at the grace: rc=$(field c12 rc) journal-before-read=$(saw c12) rows=$(ended_rows c12)"; fail=1
 fi
 
 rm -rf "$d"

@@ -114,8 +114,8 @@ class StartCost(unittest.TestCase):
     def test_slurp_and_cat_read_a_file_as_cat_does(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = tmp.replace("\\", "/")
-            script = (". %s; cd \"$1\"; printf 'one\\ntwo\\n\\n\\n' > a; printf 'no newline' > b; printf 'x\\r\\ny\\r\\n\\r\\n' > c; : > d; bad=0; "
-                      "for f in a b c d; do sc_slurp v \"$f\"; [ \"$v\" = \"$(cat \"$f\")\" ] || { bad=1; echo \"SLURP $f\"; }; "
+            script = (". %s; cd \"$1\"; printf 'one\\ntwo\\n\\n\\n' > a; printf 'no newline' > b; printf 'x\\r\\ny\\r\\n\\r\\n' > c; : > d; printf 'p\\0q\\n' > e; bad=0; "
+                      "for f in a b c d e; do sc_slurp v \"$f\"; [ \"$v\" = \"$(cat \"$f\")\" ] || { bad=1; echo \"SLURP $f\"; }; "
                       "[ \"$(sc_cat \"$f\"; echo x)\" = \"$(cat \"$f\"; echo x)\" ] || { bad=1; echo \"CAT $f\"; }; done; "
                       "sc_slurp --no-cr v c; [ \"$v\" = \"$(tr -d '\\r' < c)\" ] || { bad=1; echo NOCR; }; "
                       "sc_slurp v missing && { bad=1; echo MISSING_OK; }; [ -z \"$v\" ] || { bad=1; echo MISSING_VALUE; }; exit $bad" % LIB)

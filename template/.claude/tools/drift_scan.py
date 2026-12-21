@@ -22,7 +22,11 @@ substring mode its fixed parts still hold; only the equal-shape shortcut is off.
 
 A literal that left one source file but is still rendered by another is moved, not removed, and does not hit. It
 counts as moved when another source file's added lines in the same diff hold it, or when at most one other source file
-in the working tree holds it. A literal the same file still holds on another line was never removed. Test files
+in the working tree holds it. A removed template (fixed words around a hole) that another source file still renders in
+the same shape, whatever its holes are named, is held however many sources render it: the phrase is still on screen and
+a consumer's concrete text fits it. The scan cannot tell which source such a spec drives, so a stale line on a held phrase
+is not named; a plain word two sources render stays a hit, for the reason below. A literal the same file still holds on
+another line was never removed. Test files
 (`*.test.*`, `*.spec.*`) render nothing, so they never count as holders and a literal leaving one is no removal. A moved literal that consumer lines name prints as `held: "<literal>"
 left <source file>; <holder> still holds it; <n> consumer line(s) not listed` and does not change the exit code.
 
@@ -854,6 +858,11 @@ class Holders:
             self._added[path] = [lit for line in added_code(path, self.files[path][1], self.text(path)) for lit in line_lits(line, env)]
         return self._added[path]
 
+    def shaped(self, src, shapes):
+        """The other source files that render one of the removed `shapes` (templates: fixed words around a hole) in the same
+        shape, whatever their holes are named or bound to."""
+        return sorted(p for p in self.sources if p != src and self.text(p) is not None and any(lit.pat in shapes for lit in self.lits(p)))
+
     def of(self, src, use, probe):
         """(by, others): the source files that hold the literal `probe` names for `use`, and the other sources that
         render it. `by` is `[src]` when only `src` itself still holds it (a longer string of its own). A literal is held
@@ -984,7 +993,14 @@ def main(argv=None):
     for drop in drops:
         cands = candidates_for(drop)
         held, count = set(), 0
+        shapes = {dp for dp in drop.pats if None in dp and any(part and part.strip() for part in dp if part is not None)}
+        shape_by = holders.shaped(drop.src, shapes) if shapes else []
         for path, n, use, clit, _rx in cands:
+            text = pat_text(clit.pat)
+            if shape_by and (any(pat_accepts(dp, text) for dp in shapes) if text is not None else clit.pat in shapes):
+                held.update(shape_by)
+                count += 1
+                continue
             if pat_text(clit.pat) is not None:
                 text = pat_text(clit.pat)
                 fits = [dp for dp in drop.pats if pat_accepts(dp, text)]

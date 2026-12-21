@@ -109,17 +109,18 @@ sc_dir_w() {
 sc_cat() {
   local _t=""
   [ -r "$1" ] && [ ! -d "$1" ] || { cat "$1"; return; }
-  IFS= read -r -d '' _t < "$1" 2>/dev/null || :
+  IFS= read -r -N 2147483647 _t < "$1" 2>/dev/null || :
   printf '%s' "$_t"
 }
 
 # sc_slurp [--no-cr] VAR file -- `VAR="$(cat file)"`: the text without its trailing newlines (and without CRs under
-# --no-cr, as `tr -d '\r' < file` does); rc 1 for a file that is not readable.
+# --no-cr, as `tr -d '\r' < file` does); rc 1 for a file that is not readable. `-N` takes the whole file, NULs dropped as
+# `$(cat)` drops them; `-d ''` stops at the first NUL and costs about 1.75 s per MB on msys bash (80 MB: 141 s, against 12 s).
 sc_slurp() {
   local _nocr=0 _t="" _pair=0
   [ "$1" != --no-cr ] || { _nocr=1; shift; }
   [ -r "$2" ] && [ ! -d "$2" ] || { printf -v "$1" ''; return 1; }
-  IFS= read -r -d '' _t < "$2" 2>/dev/null || :
+  IFS= read -r -N 2147483647 _t < "$2" 2>/dev/null || :
   [ "$_nocr" = 0 ] || _t="${_t//$'\r'/}"
   # msys bash's `$(...)` drops trailing CRLF pairs as well as newlines; every other bash drops only newlines.
   case "$OSTYPE" in msys*|cygwin*) _pair=1 ;; esac
@@ -2083,6 +2084,9 @@ sc_run_watched() {
   [ "$_sc_ended" = 1 ] && rc="$_sc_result_err"
   [ "$_sc_stalled" = 1 ] && rc=124
   SC_RUN_FINISHED=1
+  # The child tree is gone. The reads below hold the child's whole output and take minutes on a long run, so the readers
+  # (watch_records.result_lingering) learn here that a launcher alive past a result is finishing, not a child outliving it.
+  sc_journal child-ended "code=$rc"
   sc_slurp OUTPUT "$tmp"; rm -f "$tmp"
   # The child can exit on its terminal usage-limit result between two polls. A watch taken after it was already
   # gone read every byte, so the extra read runs only when the child may have ended after the last watch.

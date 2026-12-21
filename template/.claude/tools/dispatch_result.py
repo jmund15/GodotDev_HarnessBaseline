@@ -596,6 +596,7 @@ def _changed_rows(root, write_set, returned, since, base="HEAD"):
     every = list(write_set) + [p for p in returned if p not in write_set]
     outside = [p for p in every if not _under(root, p)]
     scope = [p for p in every if p not in outside]
+    write_set = list(write_set) + [_relative(root, p) for p in write_set if os.path.isabs(p) and _under(root, p)]
     rows, seen = [], set()
     for path in outside:
         if _tree_written_since(path, since):
@@ -630,6 +631,12 @@ def _under(root, path):
         return True
     except ValueError:
         return False
+
+
+def _relative(root, path):
+    """An absolute path inside `root` as the repo-relative posix path git prints, keeping a folder's trailing slash."""
+    rel = Path(path).resolve().relative_to(Path(root).resolve()).as_posix()
+    return rel + "/" if path.endswith(("/", "\\")) and rel != "." else rel
 
 
 def _tree_written_since(path, since):

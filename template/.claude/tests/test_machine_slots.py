@@ -29,7 +29,7 @@ class MachineSlots(unittest.TestCase):
         self.env = patch.dict(os.environ, env)
         self.env.start()
         self.addCleanup(self.env.stop)
-        for name in ('HARNESS_SLOT_BUDGET', 'HARNESS_MACHINE_ROOT'):
+        for name in ('HARNESS_SLOT_BUDGET', 'HARNESS_MACHINE_ROOT', slots.WAIT_TAG_ENV):
             old = os.environ.pop(name, None)
             self.addCleanup(lambda n=name, v=old: os.environ.__setitem__(n, v) if v is not None else os.environ.pop(n, None))
 
@@ -833,7 +833,7 @@ class MachineSlots(unittest.TestCase):
             proc.wait(timeout=30)
         broker = subprocess.run([sys.executable, tool, 'broker', '--count', 'every', '--deadline', str(time.time() + 10)],
                                 input='', capture_output=True, text=True, timeout=60)
-        self.assertEqual(json.loads(broker.stdout.splitlines()[0]), {'held': 2}, broker.stderr)
+        self.assertEqual(json.loads(broker.stdout.splitlines()[0]), {'held': 2, 'cores': os.cpu_count()}, broker.stderr)
 
     def test_an_older_harness_taker_cannot_starve_an_exclusive_head(self):
         """A harness from before the queue (another project's, an old worktree's) shares this pool. Each of its

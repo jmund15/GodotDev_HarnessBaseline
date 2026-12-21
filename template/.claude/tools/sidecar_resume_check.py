@@ -256,8 +256,9 @@ def _watch_cli(args):
 
 # Seconds a live run's stream may sit on its terminal result before watch_records.py and
 # sidecar_fanout.py --status call the run lingering: above the launcher's default
-# SIDECAR_RESULT_GRACE_SEC (30) plus one 10 s watch poll and the record write, so a run the
-# launcher is ending never reads lingering.
+# SIDECAR_RESULT_GRACE_SEC (30) plus one 10 s watch poll, so a run the launcher is ending never reads lingering.
+# What the launcher does after the child is gone grows with the stream, so no number covers it: its `child-ended`
+# journal row does (watch_records.result_lingering).
 RESULT_LINGER_S = 120
 
 
