@@ -57,7 +57,7 @@ SUBMODULE = plant_checkout(TMP, "submodule", MAIN + "/.git/modules/Jmodot")
 
 
 def call(command, tool="Bash", cwd=ROOT, agent="", agent_type="workflow-subagent", entrypoint="cli",
-         background=None, transcript="", state=None, sidecar="", timeout=None, spawned=False):
+         background=None, transcript="", state=None, sidecar="", timeout=None, spawned=False, mode=""):
     tool_input = {"command": command}
     if background is not None:
         tool_input["run_in_background"] = background
@@ -69,6 +69,8 @@ def call(command, tool="Bash", cwd=ROOT, agent="", agent_type="workflow-subagent
         payload.update(agent_id=agent, agent_type=agent_type)
     if transcript:
         payload["transcript_path"] = transcript
+    if mode:
+        payload["permission_mode"] = mode
     # Plant the live-editor probe's answer: the guard chain's floor guard reads this host's Godot
     # processes, so a live editor (another session's, or the owner's) would deny the build cases instead
     # of letting the router decide. A root this proof never builds in makes every checkout read not-live.
@@ -153,6 +155,11 @@ def main():
     check("the redirect is explained once per window and applied every time",
           bool(first.get("additionalContext")) and not again.get("additionalContext")
           and rewritten(first) == rewritten(again) != "", (first, again))
+    notice = (first.get("additionalContext") or "").strip()[:60]
+    denies = [call(redirect, state="redirect-auto", mode="auto") for _ in range(2)]
+    check("in auto mode every rewrite comes back as a deny that names the redirect's notice",
+          bool(notice) and all(d.get("permissionDecision") == "deny" and notice in (d.get("permissionDecisionReason") or "")
+                               for d in denies), (notice, denies))
 
     spawn_cmd = "pwsh -NoProfile -File %s/.claude/scripts/verify.ps1 -X 1" % WT
     check("the dispatcher run as a process answers what the in-process call answers",
