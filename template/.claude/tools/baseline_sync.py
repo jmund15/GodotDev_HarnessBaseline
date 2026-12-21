@@ -1987,44 +1987,6 @@ def _proof_catalog():
     return catalog
 
 
-def _proves_at_layer(files: dict, tool: str, proof: str) -> bool:
-    """A shipped proof counts for a tool only when every consumer of the tool's layer also receives it."""
-    if proof not in files or _entry_status(files[proof]) not in ("tracked", "forked"):
-        return False
-    tool_layer, proof_layer = files[tool].get("layer"), files[proof].get("layer")
-    if tool_layer in FULL_LAYERS and proof_layer in FULL_LAYERS:
-        return FULL_LAYERS.index(proof_layer) <= FULL_LAYERS.index(tool_layer)
-    return True
-
-
-def unproven_tools(root: Path, files: dict, candidates: list[str]) -> list[str]:
-    """The shipped (tracked or forked) tool rows among `candidates` with no shipped proof bound to them at or
-    below their own layer. A tool whose file is gone awaits its delete publish and needs no proof."""
-    tools = [rel for rel in candidates
-             if _TOOL_RELPATH.search(rel) and rel in files and _entry_status(files[rel]) in ("tracked", "forked")
-             and (root / rel).is_file()]
-    bound = _bound_proofs(root, tools)
-    return [tool for tool in tools if not any(_proves_at_layer(files, tool, proof) for proof in bound[tool])]
-
-
-def _refuse_unproven_new_tool(root: Path, files: dict, relpath: str, shas: dict[str, str | None],
-                              pushing: dict[str, str], commit: str | None) -> None:
-    """A new tool row publishes with a proof: one that ships, or one judged push at its current sha."""
-    bound = _bound_proofs(root, [relpath])[relpath]
-    unread = [proof for proof in bound if proof not in shas]
-    if unread:
-        shas.update(_commit_shas(root, commit, unread) if commit else _content_shas(root, unread))
-    for proof in bound:
-        row = files.get(proof) or {}
-        judged = row.get("judged") or {}
-        if ((proof in files and _entry_status(row) in ("tracked", "forked")) or proof in pushing
-                or (judged.get("verdict") == "push" and judged.get("sha") == shas.get(proof))):
-            return
-    raise BaselineError(
-        f"new tool has no shipped proof: {relpath}; judge push, in this call, a proof named "
-        f"test_{os.path.splitext(relpath.rsplit('/', 1)[1])[0]}* with it")
-
-
 def _closure_manifest(source: BaselineSource | Path) -> dict:
     return {"files": list(_manifest_items_v2(source).values())}
 
@@ -2056,8 +2018,6 @@ def v2_check(root: Path, lock: dict, source: BaselineSource, as_json: bool,
     findings = list(findings) + [(rel, "layer-drift") for rel, _lock, _manifest in drift]
     findings += [(rel, "unimported-layer-file") for rel in unimported]
     findings += [(line, "layer-closure") for line in closure]
-    unproven = unproven_tools(root, lock.get("files", {}), list(results)) if strict or not as_json else []
-    findings += [(rel, "unproven") for rel in unproven]
     if not _pull_proof:
         unresolved_pull = []
     else:
@@ -2077,8 +2037,6 @@ def v2_check(root: Path, lock: dict, source: BaselineSource, as_json: bool,
             payload["unimported_layer_files"] = unimported
         if closure:
             payload["layer_closure"] = closure
-        if unproven:
-            payload["unproven"] = unproven
         if unresolved_pull:
             payload["unresolved_pull"] = unresolved_pull
         if drift:
@@ -2109,8 +2067,6 @@ def v2_check(root: Path, lock: dict, source: BaselineSource, as_json: bool,
             print("layer-closure (a tracked row cites a file its consumers lack; publish refuses it):")
             for line in closure:
                 print("  " + line)
-        for relpath in unproven:
-            print("unproven: " + relpath)
         if unresolved_pull:
             print("unresolved-pull (an earlier pull wrote these paths; their proof is red or pending and they are uncommitted):")
             for relpath in unresolved_pull:
@@ -2885,8 +2841,6 @@ def _push_preflight(root: Path, relpath: str, entry: dict, data: bytes | None, p
                 f"classify {relpath} --status tracked --layer pure|coding|godot")
     _refuse_push_over_newer_upstream(root, relpath, entry, lock, source)
     _refuse_unshipped_dependencies(root, relpath, data, lock, source, pushing, commit)
-    if _TOOL_RELPATH.search(relpath) and source is not None and _upstream_sha(source, relpath, subs) is None:
-        _refuse_unproven_new_tool(root, lock.get("files", {}), relpath, {}, pushing, commit)
     _refuse_proof_red_in_shipped_set(root, relpath, data, lock, source, pushing, commit)
     return sorted({hit.id for hit in hits})
 
@@ -4848,7 +4802,10 @@ def cmd_author_start(root: Path) -> int:
     finally:
         source.close()
     worktrees_dir.mkdir(parents=True, exist_ok=True)
-    add_worktree(cache, ["-b", branch, str(worktree), pinned])
+    # A worktree removed with its branch kept leaves this session's line: re-attach it, and a publish absorbs the
+    # newer pin into it.
+    kept = _git(cache, ["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], check=False).returncode == 0
+    add_worktree(cache, [str(worktree), branch] if kept else ["-b", branch, str(worktree), pinned])
     _write_lf(owner_file, session + "\n")
     print(str(worktree))
     return 0

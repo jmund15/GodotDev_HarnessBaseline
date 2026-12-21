@@ -702,7 +702,6 @@
     ".claude/tests/test_agy_quota_probe.py": "pure",
     ".claude/tests/test_agy_seat.py": "pure",
     ".claude/tests/test_agy_workspace.py": "pure",
-    ".claude/tests/test_ai_worker_metrics.py": "pure",
     ".claude/tests/test_amend_delivery.py": "pure",
     ".claude/tests/test_analyze_godot_logs.py": "godot",
     ".claude/tests/test_anthropic_capacity_probe.py": "pure",
