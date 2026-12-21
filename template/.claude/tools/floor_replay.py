@@ -936,7 +936,7 @@ def _render(counts):
 
 
 def _changed(old, new):
-    """A row changed when its verdict moved, or its deny, ask or rewritten input did. An advisory context line on an
+    """A row changed when its verdict moved, or its deny, ask, crash or rewritten input did. An advisory context line on an
     allow is session state, not a decision."""
     if old.kind != new.kind:
         return True
