@@ -262,9 +262,43 @@ def run_watch_unreadable(conclusion, jobs):
     return rc, buf.getvalue(), (now[0] - 1000.0) / 60
 
 
-rc, out, _ = run_watch_unreadable('success', [])
-check('a green run whose log cannot be read is UNREAD and exit 2, never LANDED on the pushed sha',
-      rc == 2 and out.splitlines()[-1].startswith('UNREAD') and 'LANDED' not in out)
+rc, out, mins = run_watch_unreadable('success', [])
+check('a green run whose log cannot be read is UNREAD and exit 2 once the log wait ends, never LANDED on the pushed sha',
+      rc == 2 and out.splitlines()[-1].startswith('UNREAD') and 'LANDED' not in out and mins < 30)
+
+
+def run_watch_log_late(reads_unready):
+    """watch over one green run whose log reads empty `reads_unready` times, then holds its LAND_RESULT line, on a fake
+    clock: GitHub publishes a run's log a while after the run completes."""
+    import types
+    now = [1000.0]
+    fake_time = types.SimpleNamespace(time=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+    left = [reads_unready]
+
+    def fake_gh(*a):
+        if a[:2] == ('run', 'list'):
+            return 0, json.dumps([{'databaseId': 7, 'headSha': PUSHED, 'status': 'completed',
+                                   'conclusion': 'success', 'attempt': 1}]), ''
+        if a[:2] == ('run', 'view'):
+            if left[0] > 0:
+                left[0] -= 1
+                return 0, '', ''
+            return 0, 'land\tLand\tLAND_RESULT=green sha=%s branch=land/t1\n' % PUSHED, ''
+        return 0, '', ''
+    saved, saved_catch = land_watch.time, land_watch.catch_up
+    land_watch.gh, land_watch.time, land_watch.catch_up = fake_gh, fake_time, lambda: 'CATCH-UP none'
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            rc = land_watch.watch('land/t1', PUSHED, 30)
+    finally:
+        land_watch.time, land_watch.catch_up = saved, saved_catch
+    return rc, buf.getvalue()
+
+
+rc, out = run_watch_log_late(1)
+check('a green run whose log GitHub has not published yet is read again, and LANDED once its LAND_RESULT line shows',
+      rc == 0 and 'LANDED' in out and 'UNREAD' not in out)
 rc, out, mins = run_watch_unreadable('failure', LOST)
 check('a red run whose log cannot be read is UNREAD and exit 2 at once, never polled to the timeout',
       rc == 2 and out.splitlines()[-1].startswith('UNREAD') and mins < 1)
