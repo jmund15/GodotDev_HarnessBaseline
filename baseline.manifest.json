@@ -4572,6 +4572,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/fixtures/usage_turns/C--Users-dev-Projects-sample/00000000-0000-4000-8000-0000000000a1.jsonl",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/fixtures/v1_check_golden.json",
       "layer": "pure",
       "sync": "auto"
@@ -7922,6 +7927,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_usage_report.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_usage_samples.py",
       "layer": "pure",
       "sync": "auto"
@@ -8898,6 +8908,11 @@
     },
     {
       "path": ".claude/tools/type_decls.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tools/usage_report.py",
       "layer": "pure",
       "sync": "auto"
     },
