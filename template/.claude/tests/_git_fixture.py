@@ -44,7 +44,9 @@ _EMPTY_TREE = hashlib.sha1(b"tree 0\0").hexdigest()
 def _isolated_env():
     """Every repo-local variable dropped, the caller's command-scope config included, and the runner's quiet config
     set: a caller cannot steer the fixture, and its git starts no background work."""
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    scripts = str(Path(__file__).resolve().parents[1] / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
     from harness_tests import GIT_REPO_ENV
     from _proof_runner.attempt import QUIET_GIT_CONFIG, add_git_config
     env = {key: None for key in GIT_REPO_ENV}

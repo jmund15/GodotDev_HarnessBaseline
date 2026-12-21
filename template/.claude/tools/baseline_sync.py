@@ -2615,15 +2615,6 @@ def _print_dependent_notes(root: Path, pushed: dict[str, bytes | None], lock: di
         print(f"dependents: not checked ({type(exc).__name__}: {exc})")
 
 
-def _proof_timeout(relpath: str, timed_out: bool = False) -> float:
-    """The runner's own time for this proof (`harness_tests._retry_timeout`: its `proof_timeouts` cap, else its
-    recorded pass times the load factor, never under the default, longer again for a rerun after a timeout), so a
-    slow proof the runner passes is not refused here."""
-    ht = _harness_tests()
-    path = ht.durations_path()
-    return ht._retry_timeout(relpath, ht.read_json_salvage(path) if os.path.exists(path) else {}, timed_out)
-
-
 # One judge call's row bytes, read once: every proof row builds its own shipped set over the same pushed rows.
 _ROW_BYTES: dict[tuple, dict[str, bytes | None]] = {}
 
@@ -2720,7 +2711,7 @@ def _judge_proof(relpath: str, tree: Path, timed_out: bool | None = None):
     confirms timed out."""
     ht = _harness_tests()
     job = ht._attempt.AttemptJob(proof=str(tree / relpath), purpose="judge" if timed_out is None else "confirm",
-                                 timeout=_proof_timeout(relpath, bool(timed_out)), root=str(tree))
+                                 timeout=ht._TIMEOUT_SEC, root=str(tree))
     return ht._attempt.run(ht._run_context(root=str(tree)), job)
 
 

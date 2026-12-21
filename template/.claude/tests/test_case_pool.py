@@ -136,6 +136,88 @@ def sections_proof():
     return problems
 
 
+ORPHAN_CHILD = """
+import os, sys, time
+sys.path.insert(0, %r)
+from _case_pool import run_cases
+
+
+def case_returns_once_released():
+    with open(os.environ["ORPHAN_MARK"] + ".tmp", "w") as fh:
+        fh.write(str(os.getpid()))
+    os.replace(os.environ["ORPHAN_MARK"] + ".tmp", os.environ["ORPHAN_MARK"])
+    while not os.path.exists(os.environ["ORPHAN_RELEASE"]):
+        time.sleep(0.05)
+
+
+if __name__ == "__main__":
+    run_cases([case_returns_once_released], jobs=1)
+"""
+
+
+def _worker_ends(pid, guard):
+    """True once process `pid` has ended; False if it is still running after `guard` seconds."""
+    if os.name == "nt":
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = ctypes.c_void_p
+        handle = k32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            return True
+        try:
+            return k32.WaitForSingleObject(ctypes.c_void_p(handle), int(guard * 1000)) == 0
+        finally:
+            k32.CloseHandle(ctypes.c_void_p(handle))
+    ends = time.monotonic() + guard
+    while time.monotonic() < ends:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def orphan_proof():
+    """A case worker ends when the proof process that started it is killed. A worker that outlived it, its case
+    returned and waiting for a next case no parent will send, held the proof's stdout and stderr, so a caller reading
+    them (`subprocess.run(..., capture_output=True, timeout=...)` collects the output after its kill) never returned."""
+    import signal
+    import subprocess
+    here = os.path.dirname(os.path.abspath(__file__))
+    folder = tempfile.mkdtemp(prefix="case_pool_orphan_")
+    child = os.path.join(folder, "child.py")
+    with open(child, "w", encoding="utf-8") as fh:
+        fh.write(ORPHAN_CHILD % here)
+    mark, release = os.path.join(folder, "worker.pid"), os.path.join(folder, "release")
+    env = dict(os.environ, ORPHAN_MARK=mark, ORPHAN_RELEASE=release)
+    with open(os.path.join(folder, "child.out"), "wb") as out:
+        proof = subprocess.Popen([sys.executable, child], stdin=subprocess.DEVNULL, stdout=out,
+                                 stderr=subprocess.STDOUT, env=env)
+    problems, worker = [], None
+    while worker is None and proof.poll() is None:
+        if os.path.exists(mark):
+            worker = int(open(mark, encoding="utf-8").read())
+        else:
+            time.sleep(0.05)
+    if worker is None:
+        problems.append("the planted proof ended before its case started: rc=%s" % proof.returncode)
+    else:
+        proof.kill()
+        proof.wait()
+        open(release, "w").close()
+        # A guard, not a pace: a watching worker ends as its parent's handle signals; one that does not never ends.
+        if not _worker_ends(worker, 60):
+            problems.append("case worker %d outlived its killed proof process" % worker)
+            try:
+                os.kill(worker, signal.SIGTERM)
+            except OSError:
+                pass
+    ok = not problems
+    print("%-4s a case worker ends when its proof process is killed %s" % ("ok" if ok else "FAIL", problems))
+    return problems
+
+
 def _run_only(only, runner=False):
     """Run three cases under `HARNESS_CASES_ONLY=only`, as a direct run or (`runner`) as a proof the runner launched.
     The slot store `main` planted stays set either way: a proof that plants one is still a direct run."""
@@ -271,7 +353,7 @@ def main():
     os.environ.update(HARNESS_SLOT_DIR=pool_root, HARNESS_MACHINE_ROOT=pool_root, HARNESS_MACHINE_SLOTS='6',
                       HARNESS_CASE_JOBS='6')
     os.environ.pop("POOL_SPANS", None)
-    failures = sections_proof() + only_proof() + shard_proof()
+    failures = orphan_proof() + sections_proof() + only_proof() + shard_proof()
     spans = tempfile.mkdtemp()
     os.environ["POOL_SPANS"] = spans
     rc = run_cases([case_slow_a, case_slow_b, case_slow_c, case_slow_d, case_sets_env, case_reads_env], jobs=6)

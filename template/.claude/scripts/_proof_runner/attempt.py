@@ -1,7 +1,7 @@
-"""One proof in an explicit world: its argv, environment, working directory, temp root, deadline, pace and
+"""One proof in an explicit world: its argv, environment, working directory, temp root, deadline and
 lease, and the typed result.
 
-`RunContext` is built once per run and carries the resolved checkout root, the deadline, the live pace, the
+`RunContext` is built once per run and carries the resolved checkout root, the deadline, the
 slot pool's functions, a cancel check and the launch function. `run()` is one attempt after admission, and
 `serial()` is the SERIAL proofs' single whole-machine take. Both take and release through the context, so no
 module global is mutated and two runs in one process never share an admission state. `run_proof()` runs the
@@ -62,7 +62,6 @@ class AttemptJob(NamedTuple):
     reads_sink: object = None
     reuse_cases: object = None
     exclusive: bool = False
-    stretch: object = None
     shards: object = None
     usage: object = None
     lanes: object = None
@@ -90,13 +89,11 @@ class RunContext:
     from the runner when the context is built, so a proof that stubs it still intercepts."""
     root: str
     deadline: object = None
-    pace: object = None
     take: object = None
     release: object = None
     slot_error: type = Exception
     stop: object = None
     launch: object = None
-    default_timeout: object = None
     inherited: bool = False
     held: bool = False
     room: object = None
@@ -139,8 +136,10 @@ _GIT_LOCAL_ENV_FALLBACK = (
     "GIT_SHALLOW_FILE", "GIT_COMMON_DIR",
 )
 _STAMP_INDEX_ENV = "HARNESS_STAMP_INDEX"
-_STRETCH_RECHECK_S = 5  # how stale a stretched deadline may get; proofs run for seconds to minutes
-DEFAULT_TIMEOUT = 120
+# The one limit every proof runs under, in seconds. It exists to end a proof that never finishes, so it sits well above
+# the slowest pass on record (1670 s, a main check's) and under the main check's close step cap (120 minutes), so a hang
+# ends and names its proof before the step is cut. A slow proof is the close's growth line to report, never a reason to end it.
+DEFAULT_TIMEOUT = 3600
 
 
 def _slot_root():
@@ -304,12 +303,10 @@ def _remove_temp_root(root):
             time.sleep(0.5)
 
 
-def _run_child(cmd, env, timeout, out_path, cwd=None, stretch=None, usage=None):
+def _run_child(cmd, env, timeout, out_path, cwd=None, usage=None):
     """(returncode, output), returncode None on timeout. Output goes to a file, never a pipe: a
     grandchild that outlives the proof keeps a pipe open past the timeout. Every process the proof
     started ends with it, on timeout or not, so none keeps writing into the next proof's world.
-    `stretch()`, read again while the child runs, multiplies `timeout`: a proof's deadline follows the load
-    the run measures (`deadline.LivePace`), while a fixed budget passes none.
     `usage`, when a dict, receives `processes` and `cpu_s` from the job object before it is closed (None where
     the platform cannot count).
     The child's stdin is DEVNULL, never this process's: a runner started with no console (a backgrounded shell)
@@ -319,19 +316,11 @@ def _run_child(cmd, env, timeout, out_path, cwd=None, stretch=None, usage=None):
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT, env=env,
                                 cwd=cwd, start_new_session=(os.name != "nt"))
         tree = ProcessTree(proc)
-        began = time.monotonic()
         try:
-            while True:
-                left = None if timeout is None else began + timeout * (stretch() if stretch else 1) - time.monotonic()
-                if left is not None and left <= 0:
-                    returncode = None
-                    break
-                try:
-                    returncode = proc.wait(timeout=left if left is None or not stretch
-                                           else min(left, _STRETCH_RECHECK_S))
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
+            try:
+                returncode = proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                returncode = None
         finally:
             if usage is not None:
                 usage["processes"] = tree.processes()
@@ -533,7 +522,7 @@ _PROFILE_PER_RUN = {
     "HARNESS_SLOT_DIR": "the planted lane pool this run hands each proof",
     "HARNESS_MACHINE_ROOT": "the lane pool this run borrowed",
     "HARNESS_LANE_CORES": "the core share this run's lane handed the proof",
-    "HARNESS_PROOF_TIMEOUT_S": "this attempt's deadline, which the measured pace stretches",
+    "HARNESS_PROOF_TIMEOUT_S": "this attempt's time limit",
     "HARNESS_STAMP_INDEX": "the private git index path this run planted",
     "HARNESS_USAGE_SAMPLES": "the run's own usage-sample path",
     "HARNESS_GIT_LOCAL_ENV": "a process's memo of git's variable list, set by whichever process asked first",
@@ -601,7 +590,7 @@ def profile_digest(root=None, pytest_lane=False):
     return digest
 
 
-def _run_shard(path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lane, index, count, usage=None):
+def _run_shard(path, timeout, root, reuse_cases, reads_sink, pytest_lane, index, count, usage=None):
     """One child's run of `path`: `(status, detail, timed_out, reads, usage)`. `index` is this child's
     shard, or None for a whole run; `count` is the proof's shard count. `reads` is the read recorder's answer, or
     None. `usage`, when a dict, receives `processes` and `cpu_s` summed over the proof's commands (None where
@@ -639,11 +628,11 @@ def _run_shard(path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lan
             pytest_run = command[1:3] == ["-m", "pytest"]
             if usage_total is None:
                 returncode, part = _run_child(command, env, timeout, os.path.join(temp_root, "proof_output.txt"),
-                                              cwd=root or REPO_ROOT, stretch=stretch)
+                                              cwd=root or REPO_ROOT)
             else:
                 part_usage = {}
                 returncode, part = _run_child(command, env, timeout, os.path.join(temp_root, "proof_output.txt"),
-                                              cwd=root or REPO_ROOT, stretch=stretch, usage=part_usage)
+                                              cwd=root or REPO_ROOT, usage=part_usage)
                 usage_total = _add_usage(usage_total, part_usage)
             out += part
             if returncode != 0:
@@ -689,7 +678,7 @@ def _combine_shards(parts):
     return "pass", "", False
 
 
-def run_proof(path, timeout=None, root=None, *, reads_sink=None, reuse_cases=None, stretch=None, typed=False, pytest_lane=False, shard=None, shards=None, usage=None, lanes=None):
+def run_proof(path, timeout=None, root=None, *, reads_sink=None, reuse_cases=None, typed=False, pytest_lane=False, shard=None, shards=None, usage=None, lanes=None):
     """(status, seconds, detail) — status is "pass", "cannot-run", "platform-skip" or "fail"; `typed=True`
     returns the same answer as an `AttemptResult` carrying the runner's own timeout as a field. A timeout's detail
     is `TIMEOUT after Ns` followed by everything the proof printed before it was ended (Python unbuffered).
@@ -709,8 +698,6 @@ def run_proof(path, timeout=None, root=None, *, reads_sink=None, reuse_cases=Non
     events} of each `_case_pool` case that ran), `base` (the events outside every case) and `temp` (the
     proof's temp root) for the pass cache's observed keys; a sharded run merges its children's. `reuse_cases`
     names the `_case_pool` cases the proof skips because their recorded passes hold (`HARNESS_CASES_REUSED`).
-    `stretch()` multiplies `timeout` while the proof runs (`_run_child`); the scheduler passes the run's live
-    pace, a run-time measure kept out of the pass key.
 
     Each proof runs with TMP, TEMP and TMPDIR pointed at its own temp root, deleted when the
     proof ends on every exit path, so fixture folders a proof never removes do not pile up in
@@ -735,13 +722,13 @@ def run_proof(path, timeout=None, root=None, *, reads_sink=None, reuse_cases=Non
     if len(plan) == 1:
         index, count = plan[0]
         status, detail, timed_out, reads, used = _run_shard(
-            path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lane, index, count, shard_usages[0])
+            path, timeout, root, reuse_cases, reads_sink, pytest_lane, index, count, shard_usages[0])
         readings = [reads] if reads else []
         usage_parts = [used]
     else:
         width = min(len(plan), lanes) if lanes else len(plan)
         with ThreadPoolExecutor(max_workers=max(1, width)) as pool:
-            futures = [pool.submit(_run_shard, path, timeout, root, reuse_cases, reads_sink, stretch, pytest_lane,
+            futures = [pool.submit(_run_shard, path, timeout, root, reuse_cases, reads_sink, pytest_lane,
                                    index, count, shard_usage)
                        for (index, count), shard_usage in zip(plan, shard_usages)]
             parts = [future.result() for future in futures]
@@ -815,7 +802,7 @@ def _granted(handles, count):
 
 def _admitted_run(ctx, job):
     """`run`'s body once its slot is held: `recheck()` may answer from the pass cache, the deadline caps the
-    timeout and its live-pace stretch or refuses the run. A run the cap cut short is skipped."""
+    timeout or refuses the run. A run the cap cut short is skipped."""
     answer = job.recheck() if job.recheck else None
     if answer:
         return _as_result(answer)
@@ -826,20 +813,14 @@ def _admitted_run(ctx, job):
         if left <= 0:
             return SKIPPED
         if timeout is None:
-            timeout = ctx.default_timeout(job.proof)
+            timeout = DEFAULT_TIMEOUT
         cut, timeout = left < timeout, min(timeout, left)
-    stretch = job.stretch
-    if stretch is None and ctx.pace is not None:
-        stretch = ctx.pace.factor
-    if stretch is not None and deadline is not None:
-        pace, ceiling = stretch, max(1.0, left / timeout)
-        stretch = lambda: min(pace(), ceiling)  # noqa: E731
     if job.reuse_cases:
         reuse_cases = job.reuse_cases()
     else:
         reuse_cases = None
     result = _as_result(ctx.launch(job._replace(timeout=timeout, root=job.root or ctx.root,
-                                                reuse_cases=reuse_cases, stretch=stretch)))
+                                                reuse_cases=reuse_cases)))
     return SKIPPED if cut and result.timeout else result
 
 

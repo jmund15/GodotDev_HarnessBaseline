@@ -974,6 +974,7 @@ def _scenario_cases(scenario):
 def plugin_cases(case):
     """Each scenario plants its own root and fakes PATH in its own process, so they run at once."""
     from concurrent.futures import ProcessPoolExecutor
+    from _case_pool import exit_with_parent
     scenarios = (scenario_missing_login_dir_blocks_only_that_plan,
                  scenario_failed_refresh_exits_three,
                  scenario_deadline_holds_past_a_descendant_pipe,
@@ -987,7 +988,7 @@ def plugin_cases(case):
                  scenario_missing_bench_root_defers,
                  scenario_unversioned_labels_judge_content)
     jobs = int(os.environ.get("HARNESS_CASE_JOBS") or 4)
-    with ProcessPoolExecutor(max_workers=jobs) as pool:
+    with ProcessPoolExecutor(max_workers=jobs, initializer=exit_with_parent) as pool:
         for found in pool.map(_scenario_cases, scenarios):
             for name, ok, detail in found:
                 case(name, ok, detail)

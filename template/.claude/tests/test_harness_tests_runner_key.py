@@ -2,9 +2,7 @@
 
 A pass is keyed on the world its proof ran in: the child launcher's implementation (`_proof_runner/attempt.py`),
 the local helper that launcher imports, the recorders it installs, the interpreter, the runner's launch-policy
-functions (`run_proof`, `_timeout_for`, `_retry_timeout`, `_launch_options`), the deadline decision `_timeout_for`
-delegates to (`_proof_runner/deadline.py`'s `recorded_time` and `timeout_for`) and the declared proof policy
-(`_PROOF_TIMEOUTS`, `_TIMEOUT_SEC`, `_LOAD_FACTOR`). An edit to any of them reruns every recorded pass; an
+functions (`run_proof`, `_launch_options`) and the one time limit (`_TIMEOUT_SEC`). An edit to any of them reruns every recorded pass; an
 edit to scheduling, the close, the pass store or reporting keeps the pass. No checkout path or session id
 joins the key, so a pass recorded in one checkout holds in a compatible one. A key-version change costs one
 cold generation, and a missing or corrupt row is a miss.
@@ -31,13 +29,10 @@ FAILS = []
 TOTAL = 0
 RUNNER = os.path.join(_SCRIPTS_DIR, "harness_tests.py")
 ATTEMPT = os.path.join(_SCRIPTS_DIR, "_proof_runner", "attempt.py")
-DEADLINE = os.path.join(_SCRIPTS_DIR, "_proof_runner", "deadline.py")
 with open(RUNNER, encoding="utf-8") as _fh:
     SOURCE = _fh.read()
 with open(ATTEMPT, encoding="utf-8") as _fh:
     ATTEMPT_SOURCE = _fh.read()
-with open(DEADLINE, encoding="utf-8") as _fh:
-    DEADLINE_SOURCE = _fh.read()
 TMP = tempfile.mkdtemp(prefix="harnessrunnerkey_")
 
 
@@ -174,23 +169,11 @@ def case_an_edit_the_launch_world_depends_on_changes_the_key():
         fh.write("\n// edited recorder\n")
     with patched(_RECORDER_DIR=recorder, _NODE_RECORDER=os.path.join(recorder, "node_recorder.js")):
         check("an edit the recorder records changes the key", base is not None and fingerprint() != base)
-    for func in ("run_proof", "_timeout_for", "_retry_timeout", "_launch_options"):
+    for func in ("run_proof", "_launch_options"):
         with patched(_RUNNER_SOURCE=write(insert_into(SOURCE, func, "_edited = 0"))):
             check("an edit to the launch policy's %s changes the key" % func, base is not None and fingerprint() != base)
-    # `_timeout_for` only delegates: the deadline decision itself is the module it delegates to.
-    for func in ("recorded_time", "timeout_for"):
-        with patched(_DEADLINE_SOURCE=write(insert_into(DEADLINE_SOURCE, func, "_edited = 0"))):
-            check("an edit to the deadline decision's %s changes the key" % func,
-                  base is not None and fingerprint() != base)
-    with patched(_DEADLINE_SOURCE=write(insert_into(DEADLINE_SOURCE, "LivePace", "_edited = 0"))):
-        check("an edit to the run's pace keeps the key (a scheduling decision)",
-              base is not None and fingerprint() == base)
-    for name, value in (("_TIMEOUT_SEC", harness_tests._TIMEOUT_SEC + 1),
-                        ("_LOAD_FACTOR", harness_tests._LOAD_FACTOR + 1)):
-        with patched(**{name: value}):
-            check("a change to the declared policy %s changes the key" % name, base is not None and fingerprint() != base)
-    with patched(_PROOF_TIMEOUTS=dict(harness_tests._PROOF_TIMEOUTS, **{"test_edited.py": 5})):
-        check("a change to the proof timeout table changes the key", base is not None and fingerprint() != base)
+    with patched(_TIMEOUT_SEC=harness_tests._TIMEOUT_SEC + 1):
+        check("a change to the time limit changes the key", base is not None and fingerprint() != base)
     with patched(_interpreter=lambda: ["another-interpreter", "3.0.0 fake"]):
         check("a changed interpreter changes the key", base is not None and fingerprint() != base)
     with patched(_ATTEMPT_SOURCE=os.path.join(TMP, "absent_attempt.py")):
@@ -210,7 +193,7 @@ def case_an_edit_elsewhere_keeps_the_pass():
         "a new unrelated function": append_def(SOURCE, "def _unrelated():\n    return 1\n"),
         "a comment in run_proof": insert_into(SOURCE, "run_proof", "# a comment"),
         "run_proof's docstring": edit_docstring(SOURCE, "run_proof"),
-        "_timeout_for's docstring": edit_docstring(SOURCE, "_timeout_for"),
+        "_launch_options' docstring": edit_docstring(SOURCE, "_launch_options"),
     }
     for label, edited in edits.items():
         with patched(_RUNNER_SOURCE=write(edited)):

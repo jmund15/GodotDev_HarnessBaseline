@@ -30,8 +30,8 @@ say() { echo "$*"; }
 d="$(mktemp -d)"
 . "$HERE/lib/tick.sh"
 # One give-up budget for every wait in this proof, read against wall time so a saturated host's stretched
-# ticks never trip a guard that waits for a marker. It sits below the runner's 120 s bound for this proof
-# (the default), so a wait that never ends fails its named case before the runner ends the proof.
+# ticks never trip a guard that waits for a marker. It sits far below the runner's one time limit, so a wait that
+# never ends fails its named case before the runner ends the proof.
 HANG_SEC=90
 
 # journal_event <record> <event>: 0 when the record's journal holds that row

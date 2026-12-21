@@ -204,8 +204,6 @@ def measure(repo_root, proofs, base_rev, ctx=None, probe=None):
     base_commit = harness_tests._git(repo_root, ["rev-parse", "--verify", "--end-of-options",
                                                 base_rev + "^{commit}"]).strip()
     ctx = ctx or harness_tests._run_context(root=repo_root)
-    durations = harness_tests.durations_path()
-    known = harness_tests.read_json_salvage(durations) if os.path.exists(durations) else {}
     with harness_tests._revision_checkout(repo_root, base_commit) as base_root:
         present = {}
         for rel in rels:
@@ -225,7 +223,7 @@ def measure(repo_root, proofs, base_rev, ctx=None, probe=None):
                 proof = os.path.join(root, rel)
                 answer = _attempt.run(ctx, _attempt.AttemptJob(
                     proof=proof, purpose="diagnostic", root=root, usage={},
-                    timeout=harness_tests._timeout_for(proof, known)))
+                    timeout=harness_tests._TIMEOUT_SEC))
                 if answer.status == "pass":
                     sides[side] = answer
                 else:
