@@ -5,24 +5,39 @@ Read a section when [`rules/csharp_lsp.md`](../../rules/csharp_lsp.md) names it.
 ## Anchor-then-navigate call shapes
 
 ```
-1. Find the declaration FILE:
-   - semantic-search("FooBar")                           → ranked file list (best for fuzzy / when unsure)
-   - Grep("class FooBar\b" -g "*.cs")                    → declaration sites only (legitimate Grep, since LSP can't do this)
-   - Grep("interface FooBar\b" -g "*.cs")                → for interfaces
-   - Grep("(struct|record|enum) FooBar\b" -g "*.cs")     → for value types
+1. Find the declaration FILE and LINE:
+   LSP(operation="workspaceSymbol", filePath="<any real .cs file>", line=1, character=1, query="FooBar")
+   → every symbol whose name contains FooBar, each at its declaration line
+   - semantic-search("FooBar")                           → ranked file list (when the name is fuzzy)
+   - Grep("(class|interface|struct|record|enum) FooBar\b" -g "*.cs")  → the anchor when the LSP is unavailable
 
-2. Find the LINE within that file:
+2. Members of that file, when you need one:
    LSP(operation="documentSymbol", filePath="<file from step 1>", line=1, character=1)
-   → returns ALL symbols in the file, at their range.start lines (see the coordinate trap).
+   → members at their declaration lines; a type at its range.start line (see the coordinate trap).
 
 3. Navigate semantically from the anchored position:
-   LSP(operation="findReferences",   filePath="<file>", line=<decl line>, character=<col>)   → all callers
-   LSP(operation="hover",            filePath="<file>", line=<decl line>, character=<col>)   → signature + XML doc
-   LSP(operation="incomingCalls",    filePath="<file>", line=<decl line>, character=<col>)   → call hierarchy
-   LSP(operation="goToDefinition",   filePath="<usage file>", line=<usage line>, character=<col>)  → jump from a usage to the decl
+   LSP(operation="findReferences",     filePath="<file>", line=<decl line>, character=<col>)   → all callers and usages
+   LSP(operation="goToImplementation", filePath="<file>", line=<decl line>, character=<col>)   → implementers, derived classes included
+   LSP(operation="hover",              filePath="<file>", line=<decl line>, character=<col>)   → signature + XML doc
+   LSP(operation="incomingCalls",      filePath="<file>", line=<decl line>, character=<col>)   → call hierarchy
+   LSP(operation="goToDefinition",     filePath="<usage file>", line=<usage line>, character=<col>)  → jump from a usage to the decl
 
    For methods, character should land inside the identifier (typically the last char works).
 ```
+
+## Runtime probe
+
+Probed 2026-10-29 on csharp-ls 0.28.0 through the adapter, in a fresh headless session, one call at a time on one project's workspace. Times include the client round trip.
+
+| Operation | Parameters | Result | Time |
+|---|---|---|---|
+| `goToImplementation` | an interface's name, at its declaration | 11 implementers, those deriving through an abstract base class included | 31.5 s (cold: solution load and index) |
+| `findReferences` | same position | 25 references in 13 files | 8.1 s |
+| `documentSymbol` | a class file, at 1:1 | members at their declaration lines; the class at its range start (line 11), above its declaration (line 22) | 14.6 s |
+| `workspaceSymbol` | `query` set to that class's name | 5 symbols whose names contain it, the class at its declaration line | 5.1 s |
+| `workspaceSymbol` | `query` set to a prefix one feature's types share | 31 symbols | 6.0 s |
+
+`server is running`: before the adapter fix, a session's first call could fail with a 60 s timeout and every later call at once with `server is running`. The adapter forwarded a stdin chunk that ended mid-frame twice; csharp-ls read a header where a body belonged (`JsonReaderException: 'C' is an invalid start of a value`) and sometimes exited with code 0, and the adapter exited without answering the pending request. The client then keeps the dead server marked running for the rest of the session; that last part is the client's.
 
 ## Line-precision anchor
 
