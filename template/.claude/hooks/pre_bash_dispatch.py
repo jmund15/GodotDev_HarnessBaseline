@@ -312,6 +312,10 @@ OUT_OF_TIME = ("BLOCKED call (CLAUDE.core.md §Shell Discipline) — the loss fl
                "repeats, find what stalls git in that checkout.")
 UNREADABLE = ("BLOCKED call (CLAUDE.core.md §Shell Discipline) — the loss floor could not read its input. "
               "Re-issue the same call; if it repeats, report it.")
+# Auto mode's classifier refuses any call a hook changed and names no reason, so a rewrite costs the same turn as a
+# deny; the deny carries the members' reason.
+AUTO_REWRITE = ("A hook changed this call, and auto mode does not judge a changed call. Re-issue it with exactly this "
+                "input: %s\nChanged: %s\nWhy: %s")
 
 
 def _denied(text):
@@ -404,6 +408,7 @@ def _dispatch(raw_payload, hooks, ends):
     decision, reason, contexts, extra, user_stderr, lost = None, None, [], {}, [], []
     started = _spent_mark()  # before the router: its once-lines drop with every other hook's on a block
     payload = json.loads(raw_payload)
+    original_input = payload.get('tool_input')
     stop = payload.get('tool_name') == 'TaskStop'
     if stop:
         hooks = tuple((module, argv) for module, argv in hooks if module.__name__ in _STOP_MEMBERS)
@@ -503,6 +508,15 @@ def _dispatch(raw_payload, hooks, ends):
     from _hook_parts import join_contexts  # one bounded join: a context that does not fit drops whole, never a unit
     text, faults = join_contexts(contexts, faults=lost, payload=payload)
     user_stderr.extend(fault.rstrip("\n") for fault in faults)
+    if (payload.get('permission_mode') == 'auto' and not decision
+            and extra.get('updatedInput', original_input) != original_input):
+        before, after = original_input or {}, extra['updatedInput']
+        changed = ", ".join("%s %s -> %s" % (key, json.dumps(before.get(key)), json.dumps(after.get(key)))
+                            for key in sorted(set(before) | set(after)) if before.get(key) != after.get(key))
+        return 0, json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": _denied(AUTO_REWRITE % (json.dumps(after), changed, text or "none"))}}), \
+            "\n".join(user_stderr)
     if text:
         hso["additionalContext"] = text
     hso.update(extra)

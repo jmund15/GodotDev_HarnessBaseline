@@ -122,6 +122,39 @@ def payload(tool, command, cwd=REPO):
                        "cwd": cwd, "tool_input": {"command": command}})
 
 
+def test_auto_mode_returns_a_rewrite_as_a_deny_naming_the_rewritten_call(monkeypatch):
+    """Auto mode's classifier does not judge a call a hook changed, and its refusal names no reason: a rewrite no
+    member decided on comes back as a deny that carries the rewritten input and the members' notes. Outside auto
+    mode the rewrite stands, and an input no member changed stays silent."""
+    monkeypatch.setattr(pre_bash_dispatch.run_call_router, 'route', lambda _: ({}, []))
+
+    def clamp():
+        data = json.load(sys.stdin)
+        print(json.dumps({"hookSpecificOutput": {"additionalContext": "[wait] clamped",
+                                                 "updatedInput": dict(data["tool_input"], timeout=120000)}}))
+
+    def same():
+        print(json.dumps({"hookSpecificOutput": {"updatedInput": json.load(sys.stdin)["tool_input"]}}))
+    clamper = SimpleNamespace(__name__='clamper', __file__='clamper.py', main=clamp)
+    unchanged = SimpleNamespace(__name__='unchanged', __file__='unchanged.py', main=same)
+
+    def call(mode, member):
+        data = json.loads(payload('Bash', 'echo hi'))
+        data['tool_input']['timeout'] = 600000
+        if mode:
+            data['permission_mode'] = mode
+        code, out, _err = pre_bash_dispatch.dispatch(json.dumps(data), ((member, ()),))
+        assert code == 0, out
+        return json.loads(out)["hookSpecificOutput"] if out else {}
+    auto = call('auto', clamper)
+    assert auto.get("permissionDecision") == "deny" and "updatedInput" not in auto, auto
+    assert '"timeout": 120000' in auto["permissionDecisionReason"], auto
+    assert "[wait] clamped" in auto["permissionDecisionReason"], auto
+    default = call('default', clamper)
+    assert "permissionDecision" not in default and default["updatedInput"]["timeout"] == 120000, default
+    assert "permissionDecision" not in call('auto', unchanged)
+
+
 def test_nonfloor_fault_reaches_model_and_preserves_later_checks(monkeypatch):
     monkeypatch.setattr(pre_bash_dispatch.run_call_router, 'route', lambda _: ({}, []))
     def boom():

@@ -55,7 +55,7 @@ For each approved cut, in this order:
 2. Remove the proof's `proof_excluded` entry from the file that holds it: a shipped proof's row is in its layer's `.claude/skills/project_subsystems/adaptation.<layer>.defaults.json`, any other proof's in `adaptation.json`.
 3. A file the baseline ships is retired by publishing its deletion: delete it, `baseline_sync.py judge <path>
    --verdict push`, and publish it with its push-judged dependents (`/sync_baseline` §Publish). A local deletion
-   alone returns with the next pull, and a shipped tool left without its proof goes unproven. Any other file's row
+   alone returns with the next pull. Any other file's row
    leaves `baseline.lock.json` with `baseline_sync.py forget <path>`.
 4. Remove its hook registration from `settings.base.json` or `settings.project.json`, then run
    `python3 .claude/tools/baseline_sync.py compose`.

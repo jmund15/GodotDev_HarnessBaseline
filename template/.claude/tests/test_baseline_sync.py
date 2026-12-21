@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 from pathlib import Path
 from unittest import mock
 
@@ -740,17 +741,17 @@ def test_check_state_vocabulary_is_a_table() -> None:
         assert engine.layer_drift(lock, source) == []
 
 
-def test_check_unproven_and_closure_findings_are_a_table() -> None:
-    """The shipped-proof and layer findings `check --strict` reports, from lock rows and a manifest.
+def test_check_closure_and_drift_findings_are_a_table() -> None:
+    """The layer findings `check --strict` reports, from lock rows and a manifest.
 
-    A tool counts as proven only by a shipped proof at or below its layer; a lock row whose layer
+    A tool's proof is its author's judgment, so no tool is a finding, proven or not; a lock row whose layer
     differs from the manifest is drift; a tracked row citing a file its consumers lack is a closure
     finding. `check --strict` prints a line naming each finding and exits 1 on any, which the text arm
     drives in process over the same facts."""
     engine = _load_engine()
     pin = "c" * 40
     T = ".claude/"
-    # (rel, layer, status, proof body or None, expected unproven)
+    # (rel, layer, status, proof body or None, unused): the strict check names none of these, proven or not
     tools = [
         (T + "tools/bare.py", "pure", "tracked", None, True),
         (T + "tools/mention.py", "pure", "tracked", None, True),
@@ -763,7 +764,7 @@ def test_check_unproven_and_closure_findings_are_a_table() -> None:
         root = path / "consumer"
         _init_repo(root)
         files = {}
-        for rel, layer, status, proof, _unproven in tools:
+        for rel, layer, status, proof, _unused in tools:
             _write(root / rel, b"x = 1\n")
             files[rel] = {"status": status, "layer": layer}
         _write(root / (T + "tests/test_unrelated.py"), b"# exercises mention.py\n")
@@ -793,8 +794,6 @@ def test_check_unproven_and_closure_findings_are_a_table() -> None:
         source = _facts(engine, {**{rel: (root / rel).read_bytes() for rel in files}, judge: b"up\n"}, sha=pin,
                         root_rows={"baseline.manifest.json": _facts_manifest(manifest)})
         lock = _planted_lock(pin, files)
-        unproven = engine.unproven_tools(root, files, sorted(files))
-        assert sorted(unproven) == sorted(rel for rel, _l, _s, _p, expected in tools if expected), unproven
         assert engine.layer_drift(lock, source) == [(T + "commands/drifted.md", "pure", "godot")]
         closure = engine.layer_closure_findings(root, lock, source)
         assert len(closure) == 1 and closure[0].startswith(skill + ": local-only"), closure
@@ -807,9 +806,9 @@ def test_check_unproven_and_closure_findings_are_a_table() -> None:
         lines = out.getvalue().splitlines()
         assert code == 1, out.getvalue()
         named = {"needs-judgment: " + judge, "  " + closure[0],
-                 f"layer-drift: {T}commands/drifted.md (lock pure, manifest godot)",
-                 *("unproven: " + rel for rel in unproven)}
+                 f"layer-drift: {T}commands/drifted.md (lock pure, manifest godot)"}
         assert named <= set(lines), (named - set(lines), lines)
+        assert not [line for line in lines if line.startswith("unproven")], lines  # the author judges a tool's proof
         assert any(line.startswith("layer-closure") for line in lines), lines
         with contextlib.redirect_stdout(io.StringIO()):
             assert engine.v2_check(root, lock, source, False, layers, strict=False) == 0
@@ -1658,18 +1657,8 @@ def test_judge_actions_are_a_table() -> None:
              committed={rel: current}, rows={}, no_source=True, lock={rel: {"status": "tracked"}},
              args=dict(verdict="push"),
              error=("BaselineError", "row has no layer and the baseline cannot be read to see whether it ships")),
-        dict(label="a new tool with no bound proof refuses",
+        dict(label="a new tool with no proof publishes: its author judges whether it needs one",
              committed={rel: current}, rows={}, lock={rel: {"status": "local", "layer": "pure"}},
-             args=dict(verdict="push"),
-             error=("BaselineError", "new tool has no shipped proof: " + rel)),
-        dict(label="a new tool whose bound proof is local refuses",
-             committed={rel: current, proof: b"pass\n"}, rows={},
-             lock={rel: {"status": "local", "layer": "pure"}, proof: {"status": "local", "layer": "pure"}},
-             args=dict(verdict="push"),
-             error=("BaselineError", "new tool has no shipped proof: " + rel)),
-        dict(label="a new tool with a shipped proof publishes",
-             committed={rel: current, proof: b"pass\n"}, rows={},
-             lock={rel: {"status": "local", "layer": "pure"}, proof: {"status": "tracked", "layer": "pure"}},
              args=dict(verdict="push"), changed=[rel],
              after={rel: {"status": "local", "layer": "pure",
                           "judged": {"sha": _sha(current), "verdict": "push"}}}),
@@ -1681,21 +1670,6 @@ def test_judge_actions_are_a_table() -> None:
                           "judged": {"sha": _sha(current), "verdict": "push"}},
                     proof: {"status": "local", "layer": "pure",
                             "judged": {"sha": _sha(b"pass\n"), "verdict": "push"}}}),
-        dict(label="a new tool whose proof was judged push at its current sha publishes",
-             committed={rel: current, proof: b"pass\n"}, rows={},
-             lock={rel: {"status": "local", "layer": "pure"},
-                   proof: {"status": "local", "layer": "pure",
-                           "judged": {"sha": _sha(b"pass\n"), "verdict": "push"}}},
-             args=dict(verdict="push"), changed=[rel],
-             after={rel: {"status": "local", "layer": "pure",
-                          "judged": {"sha": _sha(current), "verdict": "push"}}}),
-        dict(label="a new tool whose proof was judged push at a stale sha refuses",
-             committed={rel: current, proof: b"pass  # edited\n"}, rows={},
-             lock={rel: {"status": "local", "layer": "pure"},
-                   proof: {"status": "local", "layer": "pure",
-                           "judged": {"sha": _sha(b"pass\n"), "verdict": "push"}}},
-             args=dict(verdict="push"),
-             error=("BaselineError", "new tool has no shipped proof: " + rel)),
         dict(label="a push records a committed deletion",
              committed={}, rows={rel: b"v = 0\n"}, deletions={rel: "d" * 40},
              lock={rel: {"status": "tracked", "layer": "pure"}},
@@ -2556,6 +2530,8 @@ def test_author_start_decisions_are_planted() -> None:
              code=0, reused=True),
         dict(label="a fresh call creates the worktree and writes the owner file",
              session=session, code=0, create=True),
+        dict(label="a kept branch whose worktree is gone is re-attached, not created again",
+             session=session, code=0, kept_branch=True, reattach=True),
         dict(label="a baseline failure propagates without an owner file",
              session=session, ensure_fails=True,
              error=("BaselineError", "planted baseline failure")),
@@ -2590,8 +2566,9 @@ def test_author_start_decisions_are_planted() -> None:
                 calls.append((cache, list(args)))
                 if case.get("add_fails"):
                     raise engine.BaselineError("planted add failure")
-                created.append(Path(args[2]))
-                Path(args[2]).mkdir(parents=True, exist_ok=True)
+                made = Path(args[2] if args[0] == "-b" else args[0])
+                created.append(made)
+                made.mkdir(parents=True, exist_ok=True)
 
             out, err = io.StringIO(), io.StringIO()
             exc = None
@@ -2603,6 +2580,8 @@ def test_author_start_decisions_are_planted() -> None:
                     os.environ["CLAUDE_CODE_SESSION_ID"] = case["session"]
                 with mock.patch.object(engine, "ensure_baseline", fake_ensure), \
                         mock.patch.object(engine, "add_worktree", fake_add), \
+                        mock.patch.object(engine, "_git", lambda repo, args, check=True: SimpleNamespace(
+                            returncode=0 if case.get("kept_branch") else 1, stdout=b"", stderr=b"")), \
                         mock.patch.object(engine, "_git_text", lambda repo, args: case.get("branch", "")), \
                         contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                     code = engine.cmd_author_start(root)
@@ -2631,6 +2610,10 @@ def test_author_start_decisions_are_planted() -> None:
                 assert calls == [(cache, ["-b", branch, str(worktree), pin])], calls
                 assert owner_file.read_text(encoding="utf-8") == case["session"] + "\n"
                 assert out.getvalue().strip() == str(worktree), out.getvalue()
+            if case.get("reattach"):
+                cache = (root / engine.CACHE_CLONE).resolve()
+                assert calls == [(cache, [str(worktree), branch])], calls
+                assert owner_file.read_text(encoding="utf-8") == case["session"] + "\n"
 
 
 
@@ -6160,58 +6143,12 @@ def test_dependency_check_failure_refuses_the_push() -> None:
         bs.layer_closure.row_dependencies = real
 
 
-def test_unproven_tools_binds_every_tool_in_one_scan() -> None:
-    engine = _load_engine()
-    catalog = engine._proof_catalog()
-    names = ("alpha", "beta", "gamma")
-    with _fixture() as path:
-        for name in names:
-            _write(path / ".claude" / "tools" / (name + ".py"), b"x = 1\n")
-        _write(path / ".claude" / "tests" / "test_alpha.py", b"pass\n")
-        files = {".claude/tools/%s.py" % n: {"status": "tracked"} for n in names}
-        files[".claude/tests/test_alpha.py"] = {"status": "tracked"}
-        calls = {"discover": 0}
-        real = catalog.discover
-
-        def counted(*a, **k):
-            calls["discover"] += 1
-            return real(*a, **k)
-
-        catalog.discover = counted
-        try:
-            got = engine.unproven_tools(path, files, list(files))
-        finally:
-            catalog.discover = real
-        assert calls["discover"] == 1, calls
-        assert got == [".claude/tools/beta.py", ".claude/tools/gamma.py"], got
 
 
-def test_unproven_tools_reads_a_loss_floor_row_as_the_proof_of_a_floor_module() -> None:
-    engine = _load_engine()
-    with _fixture() as path:
-        _write(path / ".claude" / "hooks" / "kill_guard.py", b"x = 1\n")
-        _write(path / ".claude" / "hooks" / "unrelated_guard.py", b"x = 2\n")
-        _write(path / ".claude" / "tests" / "floor" / "test_floor_kill.py", b"pass\n")
-        files = {rel: {"status": "tracked", "layer": "pure"} for rel in (
-            ".claude/hooks/kill_guard.py", ".claude/hooks/unrelated_guard.py", ".claude/tests/floor/test_floor_kill.py")}
-        assert engine.unproven_tools(path, files, list(files)) == [".claude/hooks/unrelated_guard.py"]
 
 
-def test_unproven_tools_never_reads_a_frozen_fixture_copy_as_a_tool() -> None:
-    engine = _load_engine()
-    frozen = ".claude/tests/fixtures/evidence/tree/.claude/hooks/frozen_guard.py"
-    with _fixture() as path:
-        _write(path / frozen, b"x = 1\n")
-        files = {frozen: {"status": "tracked", "layer": "pure"}}
-        assert engine.unproven_tools(path, files, list(files)) == []
 
 
-def test_unproven_tools_never_reads_a_deleted_tool_awaiting_its_delete_publish() -> None:
-    engine = _load_engine()
-    gone = ".claude/tools/gone_probe.py"
-    with _fixture() as path:
-        files = {gone: {"status": "tracked", "layer": "pure", "judged": {"verdict": "push", "deleted": "abc"}}}
-        assert engine.unproven_tools(path, files, list(files)) == []
 
 
 def _held_proof_rows(proofs: dict[str, tuple[str, dict]], tools: dict[str, str]):
@@ -6341,21 +6278,6 @@ def test_judging_a_held_proof_keep_local_settles_it_and_shipping_it_removes_it()
         assert code == 0 and set(again) == {kept, shipped} and again[kept]["subjects"], again
 
 
-def test_new_tool_with_a_row_less_proof_judged_push_in_this_call_publishes() -> None:
-    engine = _load_engine()
-    with _fixture() as path:
-        _write(path / ".claude" / "tools" / "gamma.py", b"x = 1\n")
-        _write(path / ".claude" / "tests" / "test_gamma.py", b"pass\n")
-        proof = ".claude/tests/test_gamma.py"
-        with _planted_reads(engine, source=None):
-            engine._refuse_unproven_new_tool(path, {}, ".claude/tools/gamma.py", {proof: "sha"},
-                                             {proof: "push"}, None)
-            try:
-                engine._refuse_unproven_new_tool(path, {}, ".claude/tools/gamma.py", {proof: "sha"}, {}, None)
-            except engine.BaselineError:
-                pass
-            else:
-                raise AssertionError("an unjudged row-less proof must not prove a new tool")
 
 
 def _stub_runs(outcomes, batch_stdout=b"deadbeef commit\n"):
@@ -7247,13 +7169,8 @@ def main() -> int:
         test_self_pull_delivers_both_ends_of_an_api_change_before_checking,
         test_pull_proves_the_engine_and_its_dependencies_together,
         test_pull_delivers_a_binary_row_byte_for_byte,
-        test_unproven_tools_binds_every_tool_in_one_scan,
         test_a_local_proof_whose_subjects_all_ship_is_listed_until_a_verdict_settles_it,
         test_judging_a_held_proof_keep_local_settles_it_and_shipping_it_removes_it,
-        test_unproven_tools_reads_a_loss_floor_row_as_the_proof_of_a_floor_module,
-        test_unproven_tools_never_reads_a_frozen_fixture_copy_as_a_tool,
-        test_unproven_tools_never_reads_a_deleted_tool_awaiting_its_delete_publish,
-        test_new_tool_with_a_row_less_proof_judged_push_in_this_call_publishes,
         test_carry_refuses_a_new_tool_whose_proof_is_local,
         test_carry_refuses_a_citer_whose_named_dependency_is_not_carried,
         test_dependency_check_failure_refuses_the_push,
@@ -7291,7 +7208,7 @@ def main() -> int:
         test_author_start_decisions_are_planted,
         test_classify_closure_delta_and_held_proof_output_are_planted,
         test_judge_notes_error_and_ci_rule_are_planted,
-        test_check_unproven_and_closure_findings_are_a_table,
+        test_check_closure_and_drift_findings_are_a_table,
         test_bare_pull_skips_unrowed_offer_and_counts_it,
         test_check_reports_offered_and_strict_passes,
         test_unimported_layer_files_names_each_overlay_claude_md_never_loads,

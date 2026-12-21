@@ -4932,11 +4932,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_ai_worker_metrics.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tests/test_amend_delivery.py",
       "layer": "pure",
       "sync": "auto"

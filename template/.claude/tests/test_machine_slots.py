@@ -163,7 +163,7 @@ class MachineSlots(unittest.TestCase):
             child.wait(timeout=15)
 
     def test_a_brokered_lane_names_the_work_it_holds_for(self):
-        # The Windows broker wrote its own command, so a C# or WSL lane's lock named `machine_slots.py broker`,
+        # The Windows broker wrote its own command, so a test-suite or WSL lane's lock named `machine_slots.py broker`,
         # never the work: the notice could not say what held the machine.
         env = dict(os.environ, HARNESS_SLOT_DIR=self.folder, HARNESS_MACHINE_SLOTS='1')
         note = json.dumps({'pid': 999999, 'command': 'RuntimeSlots gate -Repo ExampleRepo',
