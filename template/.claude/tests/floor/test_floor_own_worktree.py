@@ -538,13 +538,14 @@ def test_failed_or_hidden_add_output_is_not_ours(own, command, output):
     assert own.blocked([own.created_row(command.format(add=ADD)), own.result_row(output)])
 
 
-def test_a_substitution_before_the_add_leaves_the_later_directory_unknown(own):
-    """A substitution body the walk does not trust (here `tar`, a program no grammar row models) may have replaced the
-    directory the shell stands in, so the add's relative target is read from a directory no run proves and the add
-    proves no ownership."""
-    row = own.created_row("cd {root}; H=$(tar -tf a.tar); git grep -n x; {add} 2>&1 | tail -1".format(
-        add=ADD, root=own.root.as_posix()))
-    assert own.blocked([row, own.result_row("")])
+def test_an_untrusted_substitution_before_the_add_keeps_the_later_directory(own):
+    """fx-wtfix: a substitution body the walk does not trust (here `tar`, a program no grammar row models) runs in a
+    child shell, so it never moves the shell; a directory it removed makes the add fail, never land elsewhere. The add's
+    relative target is read from the directory the `cd` named, as after the same program run at the top level."""
+    for command in ("cd {root}; H=$(tar -tf a.tar); git grep -n x; {add} 2>&1 | tail -1",
+                    "cd {root}; tar -tf a.tar; git grep -n x; {add} 2>&1 | tail -1"):
+        row = own.created_row(command.format(add=ADD, root=own.root.as_posix()))
+        assert not own.blocked([row, own.result_row("")]), command
 
 
 def test_a_git_read_in_a_substitution_before_the_add_keeps_the_later_directory(own):

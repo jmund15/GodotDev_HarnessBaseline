@@ -425,6 +425,21 @@ def test_a_literal_command_word_keeps_the_base_and_an_unresolved_one_leaves_it_u
     assert [row.base for row in rows] == [base], (command, rows)
 
 
+@pytest.mark.parametrize("command,base", [
+    # fx-wtfix: a compound's own redirect is opened at its entry, from the directory the shell holds there
+    ("{ echo a; } > f", ROOT), ("( echo a ) > f", ROOT), ("if true; then echo a; fi > f", ROOT),
+    ("while false; do :; done > f", ROOT), ("case a in a) :;; esac > f", ROOT),
+    ("{ cd %s; } > f" % ABS, ROOT), ("cd %s && { echo a; } > f" % ABS, ABS),
+    # a substitution body runs in a child shell and a value read as code is data: neither moves the shell
+    ('x=$(python3 -c "print(1)"); echo a > f', ROOT), ('echo "$(( 2-s ))"; echo a > f', ROOT),
+    ("echo $(( n + 1 )); echo a > f", ROOT), ('cd %s && x=$(python3 -c "print(1)") && echo a > f' % ABS, ABS),
+    ('cd "$X"; echo a > f', None),
+])
+def test_a_construct_that_cannot_move_the_shell_keeps_the_base(command, base):
+    rows = [row for row in writes.written_targets(command, "Bash", ROOT) if row.path == "f"]
+    assert [row.base for row in rows] == [base], (command, rows)
+
+
 def test_a_move_inside_a_function_body_does_not_move_the_caller():
     rows = [row for row in writes.written_targets("f() { cd sub; }; echo x > f", "Bash", ROOT) if row.path == "f"]
     assert [row.base for row in rows] == [ROOT], rows

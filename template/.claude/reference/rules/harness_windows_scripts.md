@@ -12,7 +12,7 @@ reach:
 
 ## Client-shell text fidelity on Windows
 
-- A Workflow script under `.claude/**` is LF: write harness files with `newline="\n"`, because Windows text mode writes CRLF and the permission handler rejects a CR while inlining `scriptPath`. `hooks/workflow_script_lf_guard.py` rewrites CRLF to LF before that read and notes the rewrite in `additionalContext`.
+- A Workflow script under `.claude/**` is LF: write harness files as LF bytes (`write_bytes`), because Windows text mode writes CRLF and the permission handler rejects a CR while inlining `scriptPath`. `hooks/workflow_script_lf_guard.py` rewrites CRLF to LF before that read and notes the rewrite in `additionalContext`.
 - A Bash command's backslashes reach the program as written, so write them once. Never double them in a hook or a tool: the client refuses a command a hook doubled, and a doubled path can make a delete hit the wrong file.
 - Git Bash rewrites a `ref:path` operand with a slash before the colon (`origin/main:f`) into a Windows path list. `hooks/bash_backslash_fidelity.py` prefixes `MSYS_NO_PATHCONV=1` on a `git` or `gh` call in the Bash tool; a script sets it itself.
 

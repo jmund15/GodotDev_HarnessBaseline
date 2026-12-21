@@ -950,12 +950,13 @@ def test_a_close_for_a_configured_push_source_is_read_against_that_source(pushre
 
 
 @pytest.mark.parametrize("call,kind", [
-    # a git command the grammar proves writes no work-tree path, in a substitution, leaves the
-    # shell's directory where it was; a work-tree writer there may remove it
+    # a substitution body runs in a child shell, so it never moves the shell's directory (fx-wtfix); a work-tree
+    # writer there may remove a path, so a `cd` after it may fail and leave the shell where it was
     ('cd "{repo}" && B=$(git hash-object -w a.txt) && git add a.txt', "allow"),
     ('cd "{repo}" && echo "n $(git rev-list --count HEAD)" && git add a.txt', "allow"),
-    ('cd "{repo}" && X=$(git stash -q) && git add a.txt', "deny"),
-    ('cd "{repo}" && X=$(python3 w.py) && git add a.txt', "deny"),
+    ('cd "{repo}" && X=$(git stash -q) && git add a.txt', "allow"),
+    ('cd "{repo}" && X=$(python3 w.py) && git add a.txt', "allow"),
+    ('X=$(python3 w.py); cd "{repo}"; git add a.txt', "deny"),
 ])
 def test_a_git_read_in_a_substitution_keeps_the_directory_a_later_git_call_names(tmp_path, call, kind):
     repo = make_repo(tmp_path)

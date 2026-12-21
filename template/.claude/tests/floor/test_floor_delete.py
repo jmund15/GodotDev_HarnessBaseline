@@ -27,7 +27,7 @@ from conftest import git, plant_project, write
 
 # --- test_dangerous_shell_guard_rm_scope.py -------------------------------------------------------------------
 RM_SCOPE_BLOCK = [
-    'cd {temp} && W=$(python3 w.py) && rm -rf mut1',  # control: a relative target needs the directory
+    'W=$(python3 w.py); cd {temp}; rm -rf mut1',  # control: a body may remove {temp}, so the cd may fail
     'echo "$(rm -rf src)"',
     'echo "x `rm -rf src` y"',
     "echo $'\\'' ; rm -rf src",
@@ -127,6 +127,8 @@ RM_SCOPE_BLOCK_POWERSHELL = [
 RM_SCOPE_PASS = [
     # an absolute temp target names its own directory, whatever a body did to the shell's
     'W=$(cygpath -m {temp}) && rm -rf {temp}/mut1', 'W=$(python3 w.py) && rm -rf {temp}/mut1',
+    # a body runs in a child shell: it never moves the shell, as the same program at the top level does not (fx-wtfix)
+    'cd {temp} && W=$(python3 w.py) && rm -rf mut1',
     # a body running a program a grammar row reads in full and proves writes nothing
     'cd {temp} && D=mut1 && W=$(sort f | comm -12 - <(sort g)) && rm -rf "$D"',
     "rm -rf .claude/scratch/ladder_audit/fanout && echo ok",
