@@ -1,16 +1,28 @@
 #!/usr/bin/env python3
-"""Replay this project's real Bash calls through the loss floor at two revisions.
+"""Replay this project's real Bash calls through a shell guard at two revisions: the loss floor or the worktree guard.
 
-    python3 .claude/tools/floor_replay.py --base <rev> --since <rev> [--newest N] [--limit N] [--match RE] [--json OUT]
+    python3 .claude/tools/floor_replay.py [--guard floor|worktree] --base <rev> --since <rev> [--newest N] [--limit N]
+                                          [--match RE] [--json OUT]
 
 Extracts every Bash tool call that an assistant row records from this project's session transcripts, nested subagent
 and workflow transcripts included — the stores `_logins` finds for every checkout of this
 repository under every login the machine holds, whichever login runs the replay; the header names each store read
 and the call count — and judges each with its recorded command and cwd through
-`pre_bash_dispatch.decide` at the current tree and at `--base`. It prints each row whose verdict or deny reason
-changed, with both results, then the totals. A changed deny reason or rewritten input is a changed row: an agent reads
-or runs it.
-`--session-evidence` also sends the recorded transcript and session id; the default omits them, because a check
+`pre_bash_dispatch.decide` (`--guard floor`, the default) at the current tree and at `--base`. It prints each row whose
+verdict or deny reason changed, with both results, then the totals. A changed deny reason or rewritten input is a
+changed row: an agent reads or runs it.
+
+`--guard worktree` judges each call with `sidecar_workdir_guard.bash_violation` of each tree instead, as a job working
+in a linked worktree of this repository would make it (`in_worktree`): a call recorded in a linked worktree, or
+opening with a `cd` into one, has that worktree as the job's workdir; else a cwd in the main checkout, or none, maps to
+the same place under a planted worktree that is not on disk, and a cwd outside the repository stays. The command text
+is judged as recorded, so a write naming the main checkout by its path is a deny. No spill dir, brief or declared
+writes are planted, and calls alike in command, judged cwd and workdir judge once. A guard that raises reads as
+`crash`, which the live guard turns into a deny. Under either guard `--json` lists every call the new tree denies or
+crashes on (`denies`) beside the changed rows, so each one can be read for a false block; a deny naming an `absent`
+target may come from the disk having changed since the call ran.
+
+`--session-evidence` (floor only) also sends the recorded transcript and session id; the default omits them, because a check
 that reads the live session's state would answer from replay-time state and charge that drift to the code. Each
 judge also runs with every `CLAUDE_*` variable but `CLAUDE_PROJECT_DIR` removed and a home of its own.
 
@@ -73,7 +85,7 @@ import tarfile
 import tempfile
 import threading
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -86,12 +98,21 @@ SNAPSHOT_SOURCE_ENV = "FLOOR_REPLAY_SNAPSHOT_SOURCE"
 
 
 @dataclass(frozen=True)
+class Place:
+    """Where the worktree guard judges a call from: the main checkout it guards, the job's workdir and the cwd."""
+    main: str
+    work: str
+    cwd: str
+
+
+@dataclass(frozen=True)
 class Call:
     command: str
     cwd: str | None
     transcript: str | None
     session: str | None
     mode: str | None = None  # the `permission_mode` the transcript records for the row (None: none recorded)
+    place: Place | None = None  # set by `in_worktree`, for the worktree guard
 
 
 @dataclass(frozen=True)
@@ -252,6 +273,69 @@ def transcript_stores(root):
                         if store.is_dir())
 
 
+WORKTREES = os.path.join(".claude", "worktrees")
+PLANTED_WORKTREE = "floor-replay-job"
+
+
+def _below(path, root):
+    """`path`'s part below `root` (`.` for `root` itself), or None when it is outside."""
+    try:
+        rest = os.path.relpath(path, root)
+    except ValueError:  # another drive
+        return None
+    return None if rest == os.pardir or rest.startswith(os.pardir + os.sep) else rest
+
+
+def _place(cwd, main, linked):
+    """The `Place` of a call recorded at `cwd` in the repository whose main checkout is `main` and whose other listed
+    checkouts are `linked`. A folder under `main`'s `.claude/worktrees` is a worktree whether or not git still lists
+    it, since a finished job's is removed."""
+    planted = os.path.join(main, WORKTREES, PLANTED_WORKTREE)
+    if not cwd:
+        return Place(main, planted, planted)
+    below = _below(cwd, os.path.join(main, WORKTREES))
+    if below not in (None, "."):
+        return Place(main, os.path.join(main, WORKTREES, below.split(os.sep)[0]), cwd)
+    for tree in sorted(linked, key=len, reverse=True):
+        if _below(cwd, tree) is not None:
+            return Place(main, tree, cwd)
+    below = _below(cwd, main)
+    return Place(main, planted, cwd if below is None else os.path.normpath(os.path.join(planted, below)))
+
+
+def _opening_cd(command):
+    """The absolute directory `command` opens by moving to, or None."""
+    match = CD_TARGET.match(command)
+    if not match:
+        return None
+    path = GIT_BASH_DRIVE.sub(lambda m: "%s:/" % m.group(1), match.group(1).strip("\"'"))
+    return os.path.normpath(path) if os.path.isabs(path) and "$" not in path else None
+
+
+def in_worktree(calls, root):
+    """`calls` placed as a worktree job of `root`'s repository would make them, keeping the first of each distinct
+    (command, workdir, cwd): the worktree guard reads nothing else of a call. A call that opens by moving into a linked
+    worktree is that worktree's job, whatever cwd it was recorded at: placed elsewhere, its writes would read as writes
+    into another worktree, and once the worktree is removed its `cd` would read as one that may fail."""
+    for part in (HERE, HERE.parent / "hooks"):
+        sys.path.insert(0, str(part))
+    from _checkout_root import layout, main_root
+    from _logins import checkouts
+    root = str(root)
+    main = os.path.normpath(main_root(layout(root), root))
+    linked = [tree for tree in map(os.path.normpath, checkouts(root))
+              if os.path.normcase(tree) != os.path.normcase(main)]
+    planted = os.path.join(main, WORKTREES, PLANTED_WORKTREE)
+    placed = {}
+    for call in calls:
+        opened = _opening_cd(call.command)
+        place = _place(opened, main, linked) if opened else None
+        if place is None or place.work == planted:  # it does not open in a worktree
+            place = _place(call.cwd, main, linked)
+        placed.setdefault((call.command, place), replace(call, place=place))
+    return list(placed.values())
+
+
 def resolve_rev(repo, rev):
     """The full sha of the commit `rev` names in `repo`. A stored run names this sha, so a later rerun judges the same
     commit after the ref has moved."""
@@ -316,6 +400,8 @@ def revision_tree(repo, rev, scratch=None):
 def _judge_row(call, evidence):
     """One line of the judge's input: the call, and its transcript and session only when the run sends evidence."""
     row = {"command": call.command, "cwd": call.cwd, "permission_mode": call.mode or DEFAULT_MODE}
+    if call.place:
+        row["cwd"], row["main"], row["work"] = call.place.cwd, call.place.main, call.place.work
     if evidence:
         row["transcript_path"], row["session_id"] = call.transcript, call.session
     return json.dumps(row)
@@ -691,9 +777,9 @@ def run_fixture(count):
             shutil.rmtree(home, ignore_errors=True)
 
 
-def judge_trees(trees, calls, evidence=False, fixture=None):
-    """`[[Result]]`, one list per tree, in `trees` order: every tree's floor decides every call in a child of its
-    own, and the children take the calls one row at a time, both deciding a row before either takes the next. Both
+def judge_trees(trees, calls, evidence=False, fixture=None, guard="floor"):
+    """`[[Result]]`, one list per tree, in `trees` order: every tree's `guard` (a `GUARDS` name) decides every call in a
+    child of its own, and the children take the calls one row at a time, both deciding a row before either takes the next. Both
     children run the one fixture `run_fixture` builds — the caller's when it passes one, so a report reads the
     snapshot and facts that judged the rows — so a difference between the two sides is the code's. With
     `evidence`, the payload carries the call's transcript and session; without it, every check that needs the
@@ -701,13 +787,14 @@ def judge_trees(trees, calls, evidence=False, fixture=None):
     trees = [Path(tree).resolve() for tree in trees]
     if fixture is None:
         with run_fixture(len(trees)) as made:
-            return judge_trees(trees, calls, evidence, made)
+            return judge_trees(trees, calls, evidence, made, guard)
     if len(fixture.envs) != len(trees):
         raise ValueError("floor replay: fixture has %d judge environments for %d trees"
                          % (len(fixture.envs), len(trees)))
     procs = []
     try:
-        procs = [subprocess.Popen([sys.executable, str(TOOL), "--judge", str(tree), *_plant_args(fixture)],
+        procs = [subprocess.Popen([sys.executable, str(TOOL), "--judge", str(tree), "--guard", guard,
+                                   *_plant_args(fixture)],
                                   stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                                   env=env)
@@ -753,7 +840,40 @@ def _place_free(text, tree):
     return text
 
 
-def judge_stream(tree, plant=None):
+def _floor_judge():
+    """The row judge of the tree on `sys.path`: the loss floor's decision for one recorded call."""
+    import pre_bash_dispatch  # noqa: E402  the revision under test
+
+    def judge(row):
+        payload = {"tool_name": "Bash", "tool_input": {"command": row["command"]},
+                   "hook_event_name": "PreToolUse"}
+        for key in ("cwd", "transcript_path", "session_id", "permission_mode"):
+            if row.get(key):
+                payload[key] = row[key]
+        return decision_of(pre_bash_dispatch.decide(payload))
+    return judge
+
+
+def _worktree_judge():
+    """The row judge of the tree on `sys.path`: the worktree guard's decision for one placed call. A guard that raises
+    is its own kind, so a fault one side introduced is a changed row."""
+    import sidecar_workdir_guard  # noqa: E402  the revision under test
+
+    def judge(row):
+        parts = sidecar_workdir_guard.parts
+        try:
+            hit = sidecar_workdir_guard.bash_violation(row["command"], row["cwd"], parts(row["work"]),
+                                                       parts(row["main"]), ())
+        except Exception as error:  # noqa: BLE001 - the live guard denies on any fault
+            return Result("crash", "%s: %s" % (type(error).__name__, error))
+        return Result("deny", "%s write: %s" % (hit[1], hit[0])) if hit else Result("allow", "")
+    return judge
+
+
+GUARDS = {"floor": _floor_judge, "worktree": _worktree_judge}
+
+
+def judge_stream(tree, plant=None, guard="floor"):
     """Read calls as JSON lines on stdin and write one `{kind, reason, reads}` line per call: the child side of
     `judge_trees`. The tree's own hooks are imported here, before any other floor module, and their git reads are
     recorded per row for the report. Each row opens its own memo, as one live hook call does, so a row's answers
@@ -765,7 +885,7 @@ def judge_stream(tree, plant=None):
     tree = Path(tree).resolve()
     for part in ("hooks", "tools"):
         sys.path.insert(0, str(Path(tree) / part))
-    import pre_bash_dispatch  # noqa: E402  the revision under test
+    judge = GUARDS[guard]()  # imports the guard before any other floor module
     try:
         import _git_commit  # noqa: E402
     except ImportError:
@@ -782,14 +902,9 @@ def judge_stream(tree, plant=None):
         if callable(refresh):
             refresh()
         row = json.loads(line)
-        payload = {"tool_name": "Bash", "tool_input": {"command": row["command"]},
-                   "hook_event_name": "PreToolUse"}
-        for key in ("cwd", "transcript_path", "session_id", "permission_mode"):
-            if row.get(key):
-                payload[key] = row[key]
         del record[:]
         with (memo() if memo else contextlib.nullcontext()):  # this row's reads, as one hook call makes them
-            result = decision_of(pre_bash_dispatch.decide(payload))
+            result = judge(row)
         reads = [read.as_list() for read in record]
         sys.stdout.write(json.dumps({"kind": result.kind, "reason": _place_free(result.reason, tree),
                                      "reads": reads}) + "\n")
@@ -825,7 +940,7 @@ def _changed(old, new):
     allow is session state, not a decision."""
     if old.kind != new.kind:
         return True
-    return old.kind in ("deny", "ask", "rewrite") and old.reason != new.reason
+    return old.kind in ("deny", "ask", "rewrite", "crash") and old.reason != new.reason
 
 
 def read_evidence(old, new):
@@ -949,15 +1064,32 @@ def mode_lines(calls):
             "own settings are, from this checkout on both sides"]
 
 
-def replay_report(calls, before, after, normalised=None):
+def planted_lines():
+    """The worktree guard's report header: what the replay planted and what it does not replay."""
+    return ["planted: each call is judged as a job in a linked worktree would make it; a call recorded in a linked "
+            "worktree, or opening with a cd into one, has it as workdir; else a cwd in the main checkout (or none) maps "
+            "under %s, which is not on disk; command text is judged as recorded"
+            % Path(WORKTREES, PLANTED_WORKTREE).as_posix(),
+            "coverage: no spill dir, brief or declared writes are planted, so a write one of them allowed live reads "
+            "as a deny; the guard's Write/Edit/NotebookEdit branch and its deadline are not replayed"]
+
+
+def header_lines(guard, calls):
+    """The report's header lines that depend on which guard judged."""
+    if guard == "worktree":
+        return planted_lines()
+    return [*mode_lines(calls),
+            "coverage: launcher-side gates (checks a launcher runs in its own process) are not replayed: each call is "
+            "judged by the hook alone, so a deny that moved from the hook into a launcher reads as deny->allow"]
+
+
+def replay_report(calls, before, after, normalised=None, guard="floor"):
     """The changed rows (both verdicts, reasons and read evidence) and the totals, as text."""
     changed = changed_rows(calls, before, after)
     totals = replay_totals(calls, before, after)
     moves = totals["moves"]
     out = ["normalised: " + "; ".join(normalised if normalised is not None else normalised_facts()),
-           *mode_lines(calls),
-           "coverage: launcher-side gates (checks a launcher runs in its own process) are not replayed: each call is "
-           "judged by the hook alone, so a deny that moved from the hook into a launcher reads as deny->allow",
+           *header_lines(guard, calls),
            "calls %d (%d unchanged)" % (totals["calls"], totals["unchanged"]),
            "before: %s" % _render(totals["before"]),
            "after:  %s" % _render(totals["after"]),
@@ -982,7 +1114,9 @@ def replay_report(calls, before, after, normalised=None):
 
 
 def main(argv):
-    parser = argparse.ArgumentParser(description="Replay this project's Bash calls through the loss floor.")
+    parser = argparse.ArgumentParser(description="Replay this project's Bash calls through a shell guard.")
+    parser.add_argument("--guard", choices=sorted(GUARDS), default="floor",
+                        help="the guard that judges: the loss floor, or the sidecar worktree guard")
     parser.add_argument("--base", help="revision to judge as the tree before the change (default: HEAD)")
     parser.add_argument("--since", help="keep transcripts modified at or after this revision's commit (default: --base)")
     parser.add_argument("--until", help="drop transcript rows stamped after this ISO time, so a run repeats on the same rows")
@@ -999,11 +1133,13 @@ def main(argv):
                              "fail closed alike")
     parser.add_argument("--plant", metavar="PATH",
                         help="the plant module the parent resolved (--judge children only)")
-    parser.add_argument("--judge", metavar="TREE", help="judge calls as JSON lines on stdin with TREE's floor")
+    parser.add_argument("--judge", metavar="TREE", help="judge calls as JSON lines on stdin with TREE's guard")
     args = parser.parse_args(argv)
     if args.judge:
-        judge_stream(args.judge, args.plant)
+        judge_stream(args.judge, args.plant, args.guard)
         return 0
+    if args.guard == "worktree" and args.session_evidence:
+        parser.error("--session-evidence is the floor's: the worktree guard reads no session")
     root = Path(harness_root())
     stores = args.store or transcript_stores(root)
     since = args.since or args.base
@@ -1020,6 +1156,10 @@ def main(argv):
         kept = [call for call in calls if pattern.search(call.command)]
         scope = " (%d calls matching /%s/ of %d)" % (len(kept), args.match, len(calls))
         calls = kept
+    if args.guard == "worktree":
+        found = len(calls)
+        calls = in_worktree(calls, root)
+        scope += " (%d distinct by command, cwd and workdir of %d)" % (len(calls), found)
     created = None if args.base_tree else revision_tree(root, base_sha)
     base_tree = Path(args.base_tree).resolve() if args.base_tree else created
     tree = Path(args.tree).resolve() if args.tree else Path(root) / ".claude"
@@ -1028,19 +1168,23 @@ def main(argv):
              extraction.newest, base_tree, tree), flush=True)
     try:
         with run_fixture(2) as fixture:
-            before, after = judge_trees([base_tree, tree], calls, args.session_evidence, fixture)
+            before, after = judge_trees([base_tree, tree], calls, args.session_evidence, fixture, args.guard)
     finally:
         if created:
             shutil.rmtree(created.parent, ignore_errors=True)  # the temp folder `revision_tree` made, not only its .claude
     facts = normalised_facts(root, fixture=fixture)
-    report = replay_report(calls, before, after, facts)
+    report = replay_report(calls, before, after, facts, args.guard)
     print(report)
     if args.json:
         Path(args.json).write_text(json.dumps({
             "stores_requested": extraction.requested, "stores_scanned": extraction.read, "base": base_sha or str(base_tree), "head": head,
             "since": since_sha, "until": args.until, "match": args.match, "newest_row": extraction.newest, "tree": str(tree),
             "calls": len(calls), "stores_read": extraction.stores_read, "skipped": extraction.skipped,
-            "normalised": list(facts), "permission_mode": mode_lines(calls),
+            "normalised": list(facts), "guard": args.guard,
+            **({"permission_mode": mode_lines(calls)} if args.guard == "floor" else {"planted": planted_lines()}),
+            "denies": [{"command": call.command, "cwd": call.cwd, "transcript": call.transcript,
+                        "absent": absent_targets(call), "kind": result.kind, "reason": result.reason}
+                       for call, result in zip(calls, after) if result.kind in ("deny", "crash")],
             "totals": replay_totals(calls, before, after),
             "changed": [{"command": row["call"].command, "cwd": row["call"].cwd,
                          "transcript": row["call"].transcript, "absent": row["absent"],

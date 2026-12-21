@@ -426,6 +426,11 @@ def _core_root(root):
     return REPO_ROOT
 
 
+# No test wants background git work: `git commit` and `fetch` otherwise detach `maintenance run --auto`, which writes
+# `objects/maintenance.lock` while a fixture copies or walks the repository.
+QUIET_GIT_CONFIG = (("maintenance.auto", "false"), ("gc.auto", "0"))
+
+
 def add_git_config(env, pairs):
     """`pairs` of (key, value) appended to the GIT_CONFIG_COUNT list in `env` (a dict or `os.environ`), after any entry
     already there; a pair that is there stays once."""
@@ -498,7 +503,7 @@ def proof_env(temp_root, timeout, root=None, reuse_cases=None, *, pytest_lane=Fa
     env.update(_win_home.layout(home))
     env["GIT_CONFIG_GLOBAL"] = os.devnull
     env["GIT_CONFIG_NOSYSTEM"] = "1"
-    config = [("maintenance.auto", "false"), ("gc.auto", "0")]
+    config = list(QUIET_GIT_CONFIG)
     if os.name == "nt":
         config.append(("core.fscache", "true"))
     add_git_config(env, config)

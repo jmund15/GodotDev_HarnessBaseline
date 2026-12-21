@@ -2553,6 +2553,11 @@ def test_author_start_decisions_are_planted() -> None:
                     _write(owner_file, (case["owner"] + "\n").encode())
             calls = []
             created = []
+            gits = []
+
+            def fake_git(repo, args, check=True):
+                gits.append(list(args))
+                return SimpleNamespace(returncode=0 if case.get("kept_branch") else 1, stdout=b"", stderr=b"")
 
             def fake_ensure(lock, root_arg, baseline_dir):
                 if case.get("ensure_fails"):
@@ -2580,8 +2585,7 @@ def test_author_start_decisions_are_planted() -> None:
                     os.environ["CLAUDE_CODE_SESSION_ID"] = case["session"]
                 with mock.patch.object(engine, "ensure_baseline", fake_ensure), \
                         mock.patch.object(engine, "add_worktree", fake_add), \
-                        mock.patch.object(engine, "_git", lambda repo, args, check=True: SimpleNamespace(
-                            returncode=0 if case.get("kept_branch") else 1, stdout=b"", stderr=b"")), \
+                        mock.patch.object(engine, "_git", fake_git), \
                         mock.patch.object(engine, "_git_text", lambda repo, args: case.get("branch", "")), \
                         contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                     code = engine.cmd_author_start(root)
@@ -2610,6 +2614,8 @@ def test_author_start_decisions_are_planted() -> None:
                 assert calls == [(cache, ["-b", branch, str(worktree), pin])], calls
                 assert owner_file.read_text(encoding="utf-8") == case["session"] + "\n"
                 assert out.getvalue().strip() == str(worktree), out.getvalue()
+            if case.get("create") or case.get("reattach"):
+                assert ["worktree", "prune"] in gits, (case["label"], gits)
             if case.get("reattach"):
                 cache = (root / engine.CACHE_CLONE).resolve()
                 assert calls == [(cache, [str(worktree), branch])], calls
@@ -3213,6 +3219,27 @@ def test_a_row_upstream_relayers_out_of_the_profile_leaves_with_its_file() -> No
         assert clean not in files and not (root / clean).exists(), files.get(clean)
         assert files[edited]["status"] == "local" and files[edited]["layer"] == "coding", files[edited]
         assert (root / edited).read_bytes() == b"b = 2\n"
+
+
+def test_a_layers_filter_never_reads_an_in_profile_relayer_as_removed() -> None:
+    """`--layers` narrows what a call reads; the profile lives in the lock. A row upstream moves to another layer the
+    profile holds is still the project's: neither `check --layers` nor `pull --layers` reads it removed or deletes it."""
+    rel = ".claude/tests/test_moved.py"
+    with _fixture() as path:
+        root, baseline, _remote_path, _commit_sha = _v2_fixture(path, {rel: {"layer": "coding", "upstream": b"a = 1\n"}})
+        lock = _load_lock(root)
+        lock["profile"] = "pure,coding"
+        _write_json(root / ".claude" / "baseline.lock.json", lock)
+        _commit(root, "pure,coding profile")
+        _write_json(baseline / "baseline.manifest.json", {"version": 2, "files": [
+            {"path": rel, "layer": "pure", "sync": "auto"}]})
+        _commit(baseline, "relayer the row to pure")
+
+        results = _json_output(_run_baseline(root, baseline, "check", "--layers", "coding", "--json"))["results"]
+        assert results.get(rel) != "removed-upstream", results
+        pulled = _run_baseline(root, baseline, "pull", "--layers", "coding")
+        assert pulled.returncode == 0, (pulled.stdout + pulled.stderr).decode(errors="replace")
+        assert (root / rel).exists() and rel in _load_lock(root)["files"], _load_lock(root)["files"].get(rel)
 
 
 def test_v2_fork_success_and_repeat() -> None:
@@ -7239,6 +7266,7 @@ def main() -> int:
         test_v2_forget_success_refusal_and_repeat,
         test_v2_gc_success_refusal_and_repeat,
         test_v2_classify_local_declines_an_upstream_only_path,
+        test_a_layers_filter_never_reads_an_in_profile_relayer_as_removed,
         test_v2_fork_success_and_repeat,
         test_v2_track_success_refusal_and_repeat,
         test_v2_ignore_alias_success_refusal_and_repeat,

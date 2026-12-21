@@ -64,6 +64,11 @@ WIDE_TABLE = {
 }
 
 
+def printed(lines, verb, *tokens):
+    """Whether a line states the decision (`adds` or `skips`) and names every token: the reader, the word, the folder."""
+    return any((" %s " % verb) in line and all(token in line for token in tokens) for line in lines)
+
+
 def check(name, ok, detail=""):
     if not ok:
         failures.append("%s %s" % (name, detail))
@@ -315,14 +320,12 @@ def case_directory_and_glob_readers():
     said = [line for line in out.splitlines() if " adds " in line or " skips " in line]
     for reader, word, folder in (("site/live/pages.test.mjs", "pages", "site/live/pages"),
                                  ("site/live/pick.test.mjs", "pages", "site/live/pages")):
-        want = 'reach: app adds %s: the bare word "%s" names folder %s' % (reader, word, folder)
         check("a reader added by a bare word beside it prints the reader, the word and the folder: " + reader,
-              any(line.startswith(want) for line in said), "%s %s" % (said, out))
+              printed(said, "adds", reader, '"%s"' % word, folder), "%s %s" % (said, out))
     for reader, word, folder in (("probe/tree.test.ts", "src", "src"), ("probe/lib.test.ts", "src", "src"),
                                  ("probe/labels.test.ts", "site", "site")):
-        want = 'reach: app skips %s: the bare word "%s" names root folder %s' % (reader, word, folder)
         check("a reader naming a root folder by a bare word is skipped and printed: " + reader,
-              any(line.startswith(want) for line in said), "%s %s" % (said, out))
+              printed(said, "skips", reader, '"%s"' % word, folder), "%s %s" % (said, out))
     for reader in ("probe/glob.test.ts", "probe/tpl.test.ts", "site/live/heavy.test.mjs", "site/live/pages/sibling.test.mjs"):
         check("a reader added by a path, glob or template prints no word line: " + reader,
               not any(" adds %s:" % reader in line for line in said), "%s" % said)
@@ -362,7 +365,7 @@ def case_root_word_is_data():
     for reader in ("probe/fsdirect.test.ts", "probe/viahelper.test.ts"):
         check("a root word beside a filesystem reach adds its reader: " + reader, reader in app, "%s %s" % (app, out))
     check("a root word whose imports never reach the filesystem is skipped", "probe/vianofs.test.ts" not in app
-          and any(line.startswith('reach: app skips probe/vianofs.test.ts: ') for line in out.splitlines()), out)
+          and printed(out.splitlines(), "skips", "probe/vianofs.test.ts"), out)
     for reader in ("probe/path.test.ts", "probe/dir.test.ts"):
         check("a reader that names the changed path or its folder is added: " + reader, reader in app,
               "%s %s" % (app, out))
@@ -370,7 +373,7 @@ def case_root_word_is_data():
         check("a reader whose only link is a root folder word is not added: " + reader, reader not in app,
               "%s %s" % (app, out))
         check("a root folder word skip is printed for: " + reader,
-              any(line.startswith('reach: app skips %s: ' % reader) for line in out.splitlines()), out)
+              printed(out.splitlines(), "skips", reader), out)
     check("the run still passes", code == 0, out)
 
 

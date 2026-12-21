@@ -86,7 +86,7 @@ DEFAULT_TIMEOUT_S = _deadline.DEFAULT_TIMEOUT
 # (an `objects/maintenance.lock`, then packs), and a `copytree` racing it raises `shutil.Error`. No test wants background
 # git work, so every git a test spawns (also the floor's own, and `git init` templates) starts with it off. The entries
 # join the caller's `GIT_CONFIG_COUNT` list; they never replace it.
-_attempt.add_git_config(os.environ, [("gc.auto", "0"), ("maintenance.auto", "false")])
+_attempt.add_git_config(os.environ, _attempt.QUIET_GIT_CONFIG)
 _POLICY = _catalog.Policy.read_worktree(str(CLAUDE))
 _TIMEOUTS = _adaptation.get(str(CLAUDE), "proof_timeouts")
 _QUARANTINE = _adaptation.get(str(CLAUDE), "proof_quarantine")

@@ -432,6 +432,16 @@ def main():
     cases.append(("S11: the rewrite reaches later hooks and stdout",
                   rc == 0 and json.loads(out)["hookSpecificOutput"]["updatedInput"] == rewritten
                   and seen == ["fixed"] and "fixed note" in out))
+    rc, out, err = module.dispatch(dict(payload, permission_mode="auto"), chain=(
+        ("fixer", lambda p: {"updatedInput": rewritten, "context": "fixed note"}),))
+    decision, ctx = hook_output(out)
+    reason = (json.loads(out).get("hookSpecificOutput") or {}).get("permissionDecisionReason", "") if out else ""
+    cases.append(("in auto mode a rewrite comes back as a deny naming the rewritten input",
+                  rc == 0 and decision == "deny" and '"new_string": "fixed"' in reason and "fixed note" in reason
+                  and "updatedInput" not in out))
+    rc, out, err = module.dispatch(dict(payload, permission_mode="auto"), chain=(
+        ("same", lambda p: {"updatedInput": dict(p["tool_input"])}),))
+    cases.append(("in auto mode an input no member changed stays silent", rc == 0 and "permissionDecision" not in out))
 
     if ENFORCER:
         resource_input = {"file_path": os.path.join(tmp, 'new.tres'),

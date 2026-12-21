@@ -41,18 +41,23 @@ _CONFIG = ("[user]\n\temail = fixture@example.invalid\n\tname = fixture\n"
 _EMPTY_TREE = hashlib.sha1(b"tree 0\0").hexdigest()
 
 
-def _repo_local_env():
+def _isolated_env():
+    """Every repo-local variable dropped, the caller's command-scope config included, and the runner's quiet config
+    set: a caller cannot steer the fixture, and its git starts no background work."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
     from harness_tests import GIT_REPO_ENV
-    return GIT_REPO_ENV
+    from _proof_runner.attempt import QUIET_GIT_CONFIG, add_git_config
+    env = {key: None for key in GIT_REPO_ENV}
+    add_git_config(env, QUIET_GIT_CONFIG)
+    return env
 
 
 def git(cwd, *args):
     """`git <args>` in `cwd` (the process's cwd when None), its stdout as bytes; a failure raises. It spawns through
-    `_git_run.run`, so a fixture read takes the same direct binary a hook's read does. The repo-local variables of a
-    caller committing from a temporary index are dropped, and git stops looking for a repository at the folder above
+    `_git_run.run`, so a fixture read takes the same direct binary a hook's read does. The caller's repo-local variables
+    are dropped and background work is off (`_isolated_env`), and git stops looking for a repository at the folder above
     `cwd`, so a fixture never reaches the checkout the proof runs in."""
-    env = {key: None for key in _repo_local_env()}
+    env = _isolated_env()
     env["GIT_CEILING_DIRECTORIES"] = str((Path(cwd) if cwd else Path.cwd()).parent)
     env["GIT_TERMINAL_PROMPT"] = "0"
     return _git_run.run(list(args), cwd=cwd, env=env, input=b"", timeout=None).check(args).stdout
