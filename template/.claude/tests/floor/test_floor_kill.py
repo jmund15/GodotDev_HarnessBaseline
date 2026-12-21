@@ -214,6 +214,12 @@ NAME_KILLS_DENIED = {
                                           "| Invoke-CimMethod -MethodName Termi''nate",
     "pkill, respelled": "pk\"\"ill claude",
     "Stop-Process -Name, respelled": "Stop-Pro''cess -Name claude -Force",
+    # A file the command writes and runs is read as its own code: a pid it reads from elsewhere is unnamed.
+    "a written script's kill of a pid it reads": "printf 'wpid=$(cat f)\\nkill \"$wpid\"\\n' > s.sh; bash s.sh",
+    "a bash -c body's kill of a pid it reads": "bash -c 'wpid=$(cat f); kill \"$wpid\"'",
+    "a heredoc a shell reads kills a pid it reads": "bash <<'EOF'\nP=$(cat f)\nkill $P\nEOF",
+    "an eval body kills a pid it reads": "eval 'P=$(cat f); kill $P'",
+    "a substitution kills a pid it reads after the shell's job alias": "sleep 9 & P=$!; echo $(P=$(cat f); kill $P)",
 }
 NAME_KILLS_ALLOWED = {
     "pkill -f of an unprotected pattern": "pkill -f http.server",
@@ -230,6 +236,18 @@ NAME_KILLS_ALLOWED = {
     "echo of a taskkill line": "echo taskkill /IM claude.exe",
     "a commit message that mentions pkill": "git commit -m \"document pkill handling\"",
     "kill of a shell job": "sleep 100 & kill $!",
+    "a written script's kill of its own job": "printf 'sleep 100 &\\nwpid=$!\\nkill \"$wpid\"\\n' > s.sh; bash s.sh",
+    "a heredoc-written script's kill of its own job": "cat > s.sh <<'EOF'\nsleep 100 &\nwpid=$!\nkill \"$wpid\"\nEOF\n"
+                                                      "bash s.sh",
+    "a bash -c body's kill of its own job": "bash -c 'sleep 100 & wpid=$!; kill \"$wpid\"'",
+    # F5: the same job kill in a body that shares or copies the shell (a heredoc or stdin a shell reads, `eval`, a
+    # sourced file, a substitution)
+    "a heredoc a shell reads kills its own job": "bash <<'EOF'\nsleep 100 &\nP=$!\nkill $P\nEOF",
+    "a script on stdin kills its own job": "printf 'sleep 100 &\\nP=$!\\nkill $P\\n' > s.sh; bash < s.sh",
+    "a pipe a shell reads kills its own job": "echo 'sleep 100 & P=$!; kill $P' | bash",
+    "an eval body kills its own job": "eval 'sleep 100 & P=$!; kill $P'",
+    "a sourced written file kills its own job": "printf 'sleep 100 &\\nP=$!\\nkill $P\\n' > s.sh; . ./s.sh",
+    "a substitution kills its own job": "echo $(sleep 100 & P=$!; kill $P)",
     "an inline python probe quoting a Win32_Process terminate command":
         "python3 -c 'print(\"Get-CimInstance Win32_Process | Invoke-CimMethod -MethodName Terminate\")'",
 }
@@ -836,7 +854,8 @@ def test_every_python_spelling_is_read_as_the_interpreter(program):
     launcher script is protected, and its `reap.py` call is the reaper's own."""
     import re
     code = "import subprocess; subprocess.run(['taskkill', '/F', '/IM', 'claude.exe'])"
-    assert len(list(kg._commands_run(f'{program} -c "{code}"'))) > 1, program
+    assert [label for label, _pred in kg._name_selectors(f'{program} -c "{code}"')] == ["taskkill /IM claude.exe"], \
+        program
     launcher = f"{program} .claude/tools/sidecar_launch.py --job x"
     assert any(re.search(pattern, launcher) for pattern, _why in kg.PROTECTED), program
     assert kg._name_selectors(f"{program} .claude/tools/reap.py --help") == [], program

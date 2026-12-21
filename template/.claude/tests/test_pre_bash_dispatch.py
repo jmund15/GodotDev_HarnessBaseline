@@ -496,22 +496,22 @@ def test_launcher_commit_reaches_each_guard(monkeypatch, tmp_path):
 
 
 def test_the_floor_and_commit_judges_share_one_reading_per_command(monkeypatch, tmp_path):
-    """Round-4 F4 (plan §4.10, one reading per call): inside one dispatch, the floor (`git_invocations`) and a commit
-    judge (`commit_invocations`) read one walk of the command they judge. A member's rewrite gets its own reading, and
-    so does the same command after `invalidate()`."""
+    """Round-4 F4 (plan §4.10, one reading per call): inside one dispatch, the floor (its deletes and `git_invocations`)
+    and a commit judge (`commit_invocations`) read one production of the code the command holds (`_shell_code`). A
+    member's rewrite gets its own reading, and so does the same command after `invalidate()`."""
     import _git_commit
+    import _shell_code
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q",
                     "--allow-empty", "-m", "seed"], check=True, capture_output=True)
     monkeypatch.setattr(pre_bash_dispatch.run_call_router, 'route', lambda _: ({}, []))
-    builds, original = [], _git_commit._git_invocations
+    builds, original = [], _shell_code._produce
 
-    def counting(command, cwd, inherited, *args, **kwargs):
-        if len(args) < 5 and "place" not in kwargs:  # a top-level reading, never a body inside one
-            builds.append(str(command))
-        return original(command, cwd, inherited, *args, **kwargs)
-    monkeypatch.setattr(_git_commit, "_git_invocations", counting)
+    def counting(text, cwd, kind):
+        builds.append(text)
+        return original(text, cwd, kind)
+    monkeypatch.setattr(_shell_code, "_produce", counting)
 
     def rewrite():
         data = json.load(sys.stdin)
@@ -519,7 +519,11 @@ def test_the_floor_and_commit_judges_share_one_reading_per_command(monkeypatch, 
         assert _git_commit.git_invocations(command, data["cwd"])  # a consumer of the command before the rewrite
         print(json.dumps({"hookSpecificOutput": {"updatedInput": {"command": command + " -q"}}}))
     rewriter = SimpleNamespace(__name__='rewriter', __file__='rewriter.py', main=rewrite)
-    judges = ((rewriter, ()), (pre_bash_dispatch.dangerous_shell_guard, ()),
+
+    def ask():
+        _shell_code.code(json.load(sys.stdin)["tool_input"]["command"])  # a reader that asks with no directory
+    asker = SimpleNamespace(__name__='asker', __file__='asker.py', main=ask)
+    judges = ((rewriter, ()), (asker, ()), (pre_bash_dispatch.dangerous_shell_guard, ()),
               (pre_bash_dispatch.baseline_classification_guard, ()))
     first = "git commit --allow-empty -m x"
     code, out, err = pre_bash_dispatch.dispatch(payload('Bash', first, str(repo)), judges)
@@ -532,6 +536,46 @@ def test_the_floor_and_commit_judges_share_one_reading_per_command(monkeypatch, 
         _git_commit.invalidate()
         _git_commit.git_invocations(first, str(repo))
     assert builds == [first, first], builds
+
+
+def test_every_member_reads_one_production_of_the_command(monkeypatch, tmp_path):
+    """Every member of one dispatch reads the one production of the code the command holds (`_shell_code`): a member
+    that asks with no directory, or about one segment, reads the payload's, never a production of its own."""
+    import _shell_code
+    monkeypatch.setattr(pre_bash_dispatch.run_call_router, 'route', lambda _: ({}, []))
+    builds, original = [], _shell_code._produce
+
+    def counting(text, cwd, kind):
+        builds.append(text)
+        return original(text, cwd, kind)
+    monkeypatch.setattr(_shell_code, "_produce", counting)
+    command = ("git status --short && echo hi | wc -l; python3 -c \"print(1)\"; "
+               "python3 .claude/tools/autolearn_outcomes.py list; python3 - <<'EOF'\nprint(2)\nEOF\n"
+               "python3 -c \"import subprocess; subprocess.run('git status')\"")
+    import ast
+    parsed, parse = [], ast.parse
+    monkeypatch.setattr(ast, "parse", lambda source, *a, **k: parsed.append(source) or parse(source, *a, **k))
+    pre_bash_dispatch.decide(json.loads(payload('Bash', command, str(tmp_path))))
+    assert builds == [command], builds
+    program = "import subprocess; subprocess.run('git status')"
+    assert parsed.count(program) == 1, parsed.count(program)  # every reader of its launches reads one parse
+
+
+def test_the_floors_absent_delete_rewriter_reads_the_payloads_production(monkeypatch, tmp_path):
+    """On the floor's deny path its absent-delete rewriter reads the deletes of the payload's one production of the
+    command (`_shell_code`), never a production of each top-level segment."""
+    import _shell_code
+    monkeypatch.setattr(pre_bash_dispatch.run_call_router, 'route', lambda _: ({}, []))
+    builds, original = [], _shell_code._produce
+
+    def counting(text, cwd, kind):
+        builds.append(text)
+        return original(text, cwd, kind)
+    monkeypatch.setattr(_shell_code, "_produce", counting)
+    command = 'echo a; rm -rf "$X"; echo b'
+    decision = pre_bash_dispatch.decide(json.loads(payload('Bash', command, str(tmp_path))))
+    assert '"deny"' in json.dumps(decision), decision
+    assert builds == [command], builds
 
 
 def test_git_import_fallback_sees_launcher_bodies():

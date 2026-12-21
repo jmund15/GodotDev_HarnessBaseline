@@ -11,11 +11,13 @@ that table and answers two questions:
 
 `classify` matches the INVOCATION, never the noun (`rules/harness_tooling.md`): a row's regex is
 anchored at a shell segment's executable word, so `grep`, `cat`, `git show` or a bare name in prose
-never match. Its reach: shell segments, `bash -c`/`pwsh -Command` bodies, Python
-`-c` and `.py` files (literal `subprocess`/`os` process-call arguments only), and launched scripts to
-depth 2. A launched script is scanned only when no row matched its invocation: a row that matched owns
-the verdict, so a runner script's own variable filter never reads as built at run time. Not seen: a
-command built at run time, or a script chain deeper than the scan.
+never match. Its reach: the code the command holds (`_shell_code`: shell segments, every body they run, a script the
+command writes and runs, Python launches), each body from its own directory, each word as bash passes it where the
+walk holds its value, a `for` loop over held words once per word, Python `-c` and `.py` files (literal
+`subprocess`/`os` process-call arguments only), and scripts on disk the command launches, to depth 2, each line read
+by the lexer. A launched script is scanned only when no row matched its invocation: a row that matched owns the
+verdict, so a runner script's own variable filter never reads as built at run time. Not seen: a command built at run
+time, or a script chain deeper than the scan.
 
 A malformed `wide` row fails `classify` closed: the rows' validation errors become the one wide result, so
 the guard refuses every command until the data is fixed. A fault in another `gate_cadence` key is its own
@@ -54,7 +56,11 @@ import adaptation  # noqa: E402
 import gate_cadence  # noqa: E402
 from _checkout_root import nearest_checkout  # noqa: E402
 from _shell_walk import resolve_cd  # noqa: E402
-from _shell_lex import OPAQUE_WRAPPERS, command_index, is_python, python_commands, walk  # noqa: E402
+from _shell_lex import (OPAQUE_WRAPPERS, Loop, command_index, is_python, lex, nodes, parse,  # noqa: E402
+                        python_commands, walk)
+from _shell_walk import literal_word  # noqa: E402
+import _shell_code  # noqa: E402
+import _shell_writes  # noqa: E402
 from _prompt_provenance import in_delegate  # noqa: E402
 
 CHDIRS = {"cd", "pushd", "set-location", "sl"}
@@ -124,23 +130,28 @@ def _compile_declared(declared):
         return None
 
 
-def _declared_names(root, pattern, decl):
-    """Every unit name the `decl` regexes capture across the files `pattern` matches under `root`."""
+def _declared_names(root, pattern, decl, reads=None):
+    """Every unit name the `decl` regexes capture across the files `pattern` matches under `root`. The matched file
+    paths are appended to `reads` when one is passed, so a caller that caches the verdict stamps the files it read."""
     key = (root, pattern, tuple(regex.pattern for regex in decl))
     if key in DECLARED_CACHE:
-        return DECLARED_CACHE[key]
-    names = set()
-    for path in globmod.glob(os.path.join(root, pattern), recursive=True):
-        if not os.path.isfile(path):
-            continue
-        try:
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                text = handle.read()
-        except OSError:
-            continue
-        for regex in decl:
-            names.update(match.group(1) for match in regex.finditer(text) if match.group(1))
-    DECLARED_CACHE[key] = names
+        names, paths = DECLARED_CACHE[key]
+    else:
+        names, paths = set(), []
+        for path in globmod.glob(os.path.join(root, pattern), recursive=True):
+            if not os.path.isfile(path):
+                continue
+            paths.append(path)
+            try:
+                with open(path, encoding="utf-8", errors="replace") as handle:
+                    text = handle.read()
+            except OSError:
+                continue
+            for regex in decl:
+                names.update(match.group(1) for match in regex.finditer(text) if match.group(1))
+        DECLARED_CACHE[key] = (names, paths)
+    if reads is not None:
+        reads.extend(paths)
     return names
 
 
@@ -199,17 +210,17 @@ def _filter_value_reason(value, names, admit):
     return None
 
 
-def _declared_wide_reason(declared, args, root, cwd=None):
+def _declared_wide_reason(declared, args, root, cwd=None, reads=None):
     """Why this declared-narrow invocation is wide, or None when every filter value narrows it. Units
     are read from the root and from the checkout the command runs in: a RED-first test class exists
     only in the worktree that wrote it."""
     values = _arg_values(args, declared["arg"])
     if not values:
         return "it carries no `%s` filter" % declared["arg"]
-    names = set(_declared_names(root, declared["glob"], declared["decl"]))
+    names = set(_declared_names(root, declared["glob"], declared["decl"], reads))
     checkout = nearest_checkout(cwd) if cwd else None
     if checkout and os.path.normcase(checkout) != os.path.normcase(os.path.abspath(root)):
-        names |= _declared_names(checkout, declared["glob"], declared["decl"])
+        names |= _declared_names(checkout, declared["glob"], declared["decl"], reads)
     for value in values:
         reason = _filter_value_reason(value, names, declared["admit"])
         if reason:
@@ -259,7 +270,7 @@ def _wide(row, text, match, reason):
 NARROW = {}
 
 
-def _match(rows, text, args, root, written=None, cwd=None):
+def _match(rows, text, args, root, written=None, cwd=None, reads=None):
     """The wide result of the first row this invocation matches; `NARROW` when that row judges it
     narrow or exempt; None when no row matches. `written` is the invocation as the brief wrote it,
     when `text` was rebuilt from shell tokens (which drop an unshellable `<...>`)."""
@@ -285,7 +296,7 @@ def _match(rows, text, args, root, written=None, cwd=None):
                 return NARROW
             return _wide(row, text, match, reason)
         if row["declared"] is not None:
-            reason = _declared_wide_reason(row["declared"], args, root, cwd)
+            reason = _declared_wide_reason(row["declared"], args, root, cwd, reads)
             if reason is None:
                 return NARROW
             return _wide(row, text, match, reason)
@@ -369,52 +380,116 @@ def _file_runs(path, cwd, root, rows, depth, reads=None):
             prefix = line[:match.start()]
             if not LAUNCHER_RE.search(prefix) or _in_printed_string(prefix):
                 continue
-            hit = _match(rows, line[match.start():], _words(line[match.start():])[1:], root, cwd=cwd)
+            hit = _match(rows, line[match.start():], _words(line[match.start():])[1:], root, cwd=cwd, reads=reads)
             if hit and hit is not NARROW:
                 yield hit
 
 
-def _command_runs(command, cwd, root, rows, depth=0, reads=None, kind=None):
-    """Wide runs a shell command (or script text) starts. The call is read once by the shared lexer (`_shell_lex.walk`):
-    the command's own segments and every body it runs (`bash -c`, `pwsh -Command`, `eval`, a substitution, a here-doc
-    fed to a shell), so no spelling of the same run escapes it. `kind` "pwsh" reads PowerShell text."""
+def _loop_words(text, kind, values):
+    """{segment start: [(name, [word, ...])]} for each segment inside a `for NAME in WORDS` loop of `text` whose words
+    are each one word the walk holds (a loop over an unheld expansion, a glob or the positional parameters is no list
+    here). A body with no `values` (`_bodies`) holds no list."""
+    tree = parse(text, kind).tree if values is not None else None
+    found = {}
+    for node in nodes(tree) if tree is not None else ():
+        if not isinstance(node, Loop) or node.kind != "for" or not node.segments:
+            continue
+        words = node.segments[0].words
+        if len(words) < 3 or words[0].value != "for" or words[2].value != "in":
+            continue
+        state = values.at(node.segments[0].start)
+        listed = [literal_word(word, state) for word in words[3:]]
+        if None in listed:
+            continue
+        for seg in node.segments[1:]:
+            found.setdefault(seg.start, []).append((words[1].value, listed))
+    return found
+
+
+def _readings(segment, values, bindings):
+    """Each reading of `segment`'s words one pass of its enclosing literal loops gives: a word as bash passes it where
+    the walk holds its value (the loop names bound to that pass's word), else as spelled. With no `values` every word
+    is read as spelled."""
+    if values is None:
+        return [[word.value for word in segment.words]]
+    state = values.at(segment.start)
+    passes = [{}]
+    for name, listed in bindings:
+        passes = [dict(done, **{name: word}) for done in passes for word in listed]
+    return [[word.value if (reading := literal_word(word, dict(state, **bound))) is None else reading
+             for word in segment.words] for bound in passes]
+
+
+def _bodies(command, cwd, kind, held):
+    """(kind, text, directory, values) for each shell body `command` runs. With `held`, `command` is the call's own
+    text, and its bodies are the code it holds (`_shell_code`), each from the directory it starts in with the values
+    the walk holds there. Without it, `command` is a script's line read from disk or a command a Python program
+    launches: no code the call holds, so its inline bodies are read by the lexer (`_shell_lex.walk`), from `cwd`, with
+    no values, and a long script builds no reading per line."""
+    if held:
+        for piece in _shell_code.pieces(command, cwd, kind):
+            if piece.kind in _shell_code._SHELL_KINDS:
+                yield piece.kind, piece.text, piece.base or cwd, piece.values
+        return
+    for body_kind, text, _segments, _depth in walk(command, kind):
+        yield body_kind, text, cwd, None
+
+
+def _program(exe, word, args):
+    """(source, program) the interpreter `word` (base name `exe`) runs over `args`: `_shell_writes._program_source`'s
+    "inline", "script", "stdin" or "module", so `python3 - "$F"` runs stdin with `$F` as its argument and
+    `python3 -X utf8 run.py` runs `run.py`. An interpreter that table does not list runs its first non-option word."""
+    if is_python(word) or exe in _shell_writes._FAMILY:
+        return _shell_writes._program_source("python3" if is_python(word) else exe, args)
+    script = next((arg for arg in args if not arg.startswith("-")), None)
+    return ("script", script) if script else ("stdin", None)
+
+
+def _command_runs(command, cwd, root, rows, depth=0, reads=None, kind=None, held=False):
+    """Wide runs a shell command (or script text) starts. The call is read once by the one production of the code it
+    holds (`_shell_code.walk`): the command's own segments and every body it runs (`bash -c`, `pwsh -Command`, `eval`,
+    a substitution, a here-doc or pipe fed to a shell, a script the command writes and runs, a Python launch), so no
+    spelling of the same run escapes it. Each body is read from the directory it starts in, a move inside it moves
+    only that body, each word is read as bash passes it where the walk holds its value, and a segment inside a `for`
+    loop over held words is read once per word. `kind` "pwsh" reads PowerShell text. `held` marks the call's own text
+    (`_bodies`)."""
     if depth > SCAN_DEPTH:
         return
-    for _kind, text, segments, _walk_depth in walk(command, kind):
-        for segment in segments:
-            tokens = [word.value for word in segment.words]
-            words = tokens[command_index(tokens, tuple(OPAQUE_WRAPPERS)):]
-            if words and words[0] == "&" and len(words) > 1:
-                words = words[1:]
-            if not words:
-                continue
-            exe, args = _base(words[0]), words[1:]
-            if exe.lower() in CHDIRS and args:
-                cwd = resolve_cd(cwd or os.getcwd(), args[0].strip("'\""))
-                continue
-            hit = _match(rows, " ".join(words), args, root, written=text[segment.start:segment.end], cwd=cwd)
-            if hit is NARROW:
-                # The row that matched the invocation owns its verdict; its script is not re-judged.
-                continue
-            if hit:
-                yield hit
-                continue
-            lowered = [arg.lower() for arg in args]
-            if exe in POWERSHELLS:
-                if "-file" in lowered and lowered.index("-file") + 1 < len(args):
-                    yield from _file_runs(args[lowered.index("-file") + 1], cwd, root, rows, depth, reads)
-                continue
-            if exe in INTERPRETERS or is_python(words[0]):
-                if "-c" in args and args.index("-c") + 1 < len(args):
-                    if is_python(words[0]):
-                        yield from _python_runs(args[args.index("-c") + 1], cwd, root, rows, depth, reads)
-                else:
-                    script = next((arg for arg in args if not arg.startswith("-")), None)
-                    if script:
-                        yield from _file_runs(script, cwd, root, rows, depth, reads)
-                continue
-            if exe.endswith((".sh", ".ps1", ".bash", ".cmd", ".bat")):
-                yield from _file_runs(words[0], cwd, root, rows, depth, reads)
+    for body_kind, text, here, values in _bodies(command, cwd, kind, held):
+        loops = _loop_words(text, body_kind, values)
+        for segment in lex(text, body_kind):
+            for tokens in _readings(segment, values, loops.get(segment.start, ())):
+                words = tokens[command_index(tokens, tuple(OPAQUE_WRAPPERS)):]
+                if words and words[0] == "&" and len(words) > 1:
+                    words = words[1:]
+                if not words:
+                    continue
+                exe, args = _base(words[0]), words[1:]
+                if exe.lower() in CHDIRS and args:
+                    here = resolve_cd(here or os.getcwd(), args[0].strip("'\""))
+                    continue
+                hit = _match(rows, " ".join(words), args, root, written=text[segment.start:segment.end], cwd=here,
+                             reads=reads)
+                if hit is NARROW:
+                    # The row that matched the invocation owns its verdict; its script is not re-judged.
+                    continue
+                if hit:
+                    yield hit
+                    continue
+                lowered = [arg.lower() for arg in args]
+                if exe in POWERSHELLS:
+                    if "-file" in lowered and lowered.index("-file") + 1 < len(args):
+                        yield from _file_runs(args[lowered.index("-file") + 1], here, root, rows, depth, reads)
+                    continue
+                if exe in INTERPRETERS or is_python(words[0]):
+                    source, program = _program(exe, words[0], args)
+                    if source == "inline" and program and is_python(words[0]):
+                        yield from _python_runs(program, here, root, rows, depth, reads)
+                    elif source == "script" and program:
+                        yield from _file_runs(program, here, root, rows, depth, reads)
+                    continue
+                if exe.endswith((".sh", ".ps1", ".bash", ".cmd", ".bat")):
+                    yield from _file_runs(words[0], here, root, rows, depth, reads)
 
 
 def classify(command, cwd="", root=None, reads=None):
@@ -430,7 +505,7 @@ def classify(command, cwd="", root=None, reads=None):
     if not rows:
         return []
     found = []
-    for run in _command_runs(command or "", cwd or os.getcwd(), root, rows, 0, reads):
+    for run in _command_runs(command or "", cwd or os.getcwd(), root, rows, 0, reads, held=True):
         if run not in found:
             found.append(run)
     return found

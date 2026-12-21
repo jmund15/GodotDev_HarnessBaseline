@@ -52,6 +52,7 @@ for _d in (str(REPO / ".claude" / "hooks"), str(Path(__file__).resolve().parent)
     if _d not in sys.path:
         sys.path.insert(0, _d)
 import _checkout_root  # noqa: E402
+import _git_objects  # noqa: E402
 import review_snapshot  # noqa: E402
 from _git_run import run as git_run  # noqa: E402
 
@@ -809,8 +810,7 @@ def store_blobs(report):
     for repo, paths in groups.items():
         try:
             # `raw` keeps the id equal to the `blobHash` this report recorded over the worktree bytes.
-            review_snapshot.hash_objects(repo, [Path(path).as_posix() for path in sorted(paths)],
-                                         write=True, raw=True)
+            _git_objects.store_paths(repo, [Path(path).as_posix() for path in sorted(paths)], raw=True)
         except (OSError, subprocess.SubprocessError):
             continue
 

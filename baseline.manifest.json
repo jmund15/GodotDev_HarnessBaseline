@@ -1687,6 +1687,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/hooks/_git_objects.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/hooks/_git_options.py",
       "layer": "pure",
       "sync": "auto"
@@ -1798,6 +1803,11 @@
     },
     {
       "path": ".claude/hooks/_session_transport.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/hooks/_shell_code.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -4772,16 +4782,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/linux_preview_green.fixture.log",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/linux_preview_red.fixture.log",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tests/measure_semantic_search_idle.ps1",
       "layer": "pure",
       "sync": "auto"
@@ -5023,11 +5023,6 @@
     },
     {
       "path": ".claude/tests/test_baseline_leakgate.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/test_baseline_linux_preview.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -5687,6 +5682,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_git_options_rows.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_git_ro_mcp.py",
       "layer": "pure",
       "sync": "auto"
@@ -5703,11 +5703,6 @@
     },
     {
       "path": ".claude/tests/test_go_quota_probe.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/test_go_roster_20260926.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -5738,11 +5733,6 @@
     },
     {
       "path": ".claude/tests/test_guard_denials.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
-      "path": ".claude/tests/test_guard_denials_contract.py",
       "layer": "pure",
       "sync": "auto"
     },
@@ -7237,6 +7227,11 @@
       "sync": "auto"
     },
     {
+      "path": ".claude/tests/test_shell_code.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
       "path": ".claude/tests/test_shell_wake_census.py",
       "layer": "pure",
       "sync": "auto"
@@ -7308,6 +7303,11 @@
     },
     {
       "path": ".claude/tests/test_sidecar_dispatch_context.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tests/test_sidecar_dispatch_launch_exit.sh",
       "layer": "pure",
       "sync": "auto"
     },
@@ -8307,11 +8307,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tools/baseline_linux_preview.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tools/baseline_publish.py",
       "layer": "pure",
       "sync": "auto"
@@ -8828,6 +8823,11 @@
     },
     {
       "path": ".claude/tools/skill_listing_review.py",
+      "layer": "pure",
+      "sync": "auto"
+    },
+    {
+      "path": ".claude/tools/source_text.py",
       "layer": "pure",
       "sync": "auto"
     },

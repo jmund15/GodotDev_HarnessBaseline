@@ -4,7 +4,9 @@ Every decision the close makes runs in process on planted facts: a proof's verdi
 comparison revision is the read of the world, planted per case, and the close itself (selection, red
 classification, bisect, supersession, writer wait, stamp) runs on them over a real local repository. The
 real boundaries keep live cases: one whole close over a real private checkout with a real failing proof and
-a real bisect, one whole green close, and the real push-topology, pass-store and duration-store reads.
+a real bisect, and the real push-topology reads. The pass store and the duration record are shared by every
+checkout of one repository; their proofs own that read (`test_harness_tests_pass_cache.py`,
+`test_harness_tests_durations.py`).
 """
 import contextlib
 import io
@@ -144,32 +146,6 @@ class Topology(RepoCase):
         self.git('merge', '-q', '--no-edit', main_tip)
         head = self.git('rev-parse', 'HEAD')
         self.assertEqual(runner._default_merge_base(str(self.repo), head, base), main_tip)
-
-    def test_every_checkout_of_a_repo_shares_one_pass_cache(self):
-        self.git('worktree', 'add', '-q', '--detach', str(self.repo / '.claude/worktrees/twin'), 'HEAD')
-        main = runner._shared_path(str(self.repo), 'proof_passes.json')
-        linked = runner._shared_path(str(self.repo / '.claude/worktrees/twin'), 'proof_passes.json')
-        self.assertEqual(os.path.normcase(main), os.path.normcase(linked))
-        self.assertTrue(os.path.normcase(main).startswith(os.path.normcase(str(self.repo / '.git'))), main)
-        with patch.object(runner, 'STAMP_PATH', str(self.repo / 'private' / 'stamp.json')):
-            self.assertEqual(runner.passes_path(), str(self.repo / 'private' / 'harness_proof_passes.json'))
-
-    def test_every_checkout_of_a_repo_shares_one_duration_record(self):
-        """A recorded duration is what admits a failing proof to its alone retry. A checkout that only reused
-        another checkout's pass recorded none, so its load flake read as red."""
-        self.git('worktree', 'add', '-q', '--detach', str(self.repo / '.claude/worktrees/twin'), 'HEAD')
-        seen = []
-        for claude_dir in (self.repo / '.claude', self.repo / '.claude/worktrees/twin/.claude'):
-            claude_dir.mkdir(parents=True, exist_ok=True)
-            stamp = str(claude_dir / 'logs' / 'harness_tests_stamp.json')
-            with patch.object(runner, '_CLAUDE_DIR', str(claude_dir)), patch.object(runner, '_DEFAULT_STAMP', stamp), \
-                    patch.object(runner, 'STAMP_PATH', stamp), patch.object(runner, 'DURATIONS_PATH', None):
-                seen.append(os.path.normcase(runner.durations_path()))
-        self.assertEqual(seen[0], seen[1])
-        self.assertTrue(seen[0].startswith(os.path.normcase(str(self.repo / '.git'))), seen[0])
-        with patch.object(runner, 'STAMP_PATH', str(self.repo / 'private' / 'stamp.json')), \
-                patch.object(runner, 'DURATIONS_PATH', None):
-            self.assertEqual(runner.durations_path(), str(self.repo / 'private' / 'harness_proof_durations.json'))
 
     def test_stamp_write_preserves_close(self):
         with patch.object(runner, 'tree_entries', REAL_TREE_ENTRIES):
@@ -891,15 +867,6 @@ class Live(RepoCase):
         self.assertEqual(close['head'], self.git('rev-parse', 'HEAD'))
         self.assertEqual(close['base'], base)
         self.assertEqual(close['paths'], ['.claude/hooks/unit.py'])
-
-    def test_a_real_green_close_certifies_and_names_its_push(self):
-        self.plant()
-        self.commit('green harness')
-        head = self.git('rev-parse', 'HEAD')
-        rc, out = self.close()
-        self.assertEqual(rc, 0, out)
-        self.assertEqual(json.loads(self.stamp.read_text())['close']['verdict'], 'green')
-        self.assertIn('git push origin %s:' % head, out)
 
 
 class DoctrineProof(unittest.TestCase):

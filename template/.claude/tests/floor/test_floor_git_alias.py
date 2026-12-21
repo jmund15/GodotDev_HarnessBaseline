@@ -76,6 +76,13 @@ def test_a_git_write_into_the_main_checkout_is_denied_by_what_it_runs(repo, jail
     assert jail("git -C %s %s" % (repo.as_posix(), call)) is not None
 
 
-@pytest.mark.parametrize("call", ["st", "status -s", "sh", "loop1"])  # an alias of a read, a read, aliases git cannot run
+@pytest.mark.parametrize("call", ["st", "status -s"])  # an alias of a read, a read
 def test_a_git_read_of_the_main_checkout_is_allowed(repo, jail, call):
     assert jail("git -C %s %s" % (repo.as_posix(), call)) is None
+
+
+@pytest.mark.parametrize("call", ["sh", "loop1"])  # a shell command, a chain git cannot resolve
+def test_an_alias_the_guard_cannot_read_is_a_write_of_the_main_checkout_as_before_a_commit_it_is(repo, jail, call):
+    """The same-call rule reads an alias it cannot read as a write (`test_an_alias_the_guard_cannot_read_counts_as_a_write
+    _before_a_commit`), so the guard reads it so wherever the call runs (F3)."""
+    assert jail("git -C %s %s" % (repo.as_posix(), call)) is not None

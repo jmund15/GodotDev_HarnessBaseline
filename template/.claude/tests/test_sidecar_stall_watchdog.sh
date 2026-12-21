@@ -11,7 +11,8 @@
 #   6. a bench arm (BENCH_ARM=1) silent and idle for the stall window ends rc 124 with the STALLED marker;
 #   7. a CPU reading that failed, or never happened inside the silence, is named as that in the STALLED line and
 #      the stalled row, never as "no CPU work";
-#   8. the tree kill names each verified pid and never walks the OS parent pids.
+#   8. the tree kill names each verified pid and never walks the OS parent pids;
+#   9. a child that already ended during its CPU reading writes no `stalled` row.
 # Every case must produce output; a zero-match run is a failure, never a pass.
 #
 # The cases share nothing but the sourced lib, and each one's time is a wait on its own watcher, so they run at once,
@@ -263,6 +264,47 @@ case8() {
   done
 }
 
+# --- case 9: a child that already ended during its CPU reading writes no `stalled` row
+# The child ends inside the watcher's second CPU reading (the one after the baseline): a wrapper on sc_tree_working
+# opens the child's end gate, waits until the watched shell is gone, then calls the real reader, so the reading finds
+# its tree gone. The order decides the case -- the gate opens only inside that reading and the real reader runs only
+# after the end -- so no sleep race decides it. A bench-free run must end rc 0 with its result and no row.
+case9() {
+  eval "_real_$(declare -f sc_tree_working)"
+  local P="$d/progress9.jsonl" REC="$d/ended.record.json" ENDGATE="$d/end9.gate" nfile="$d/cpu9.n" rcfile="$d/rc9" outfile="$d/out9"
+  : > "$P"; : > "$nfile"
+  ending_child() {
+    printf '{"type":"system","subtype":"init"}\n'
+    local dl=$((SECONDS + HANG_SEC))
+    while [ ! -f "$ENDGATE" ] && [ "$SECONDS" -lt "$dl" ]; do tick 0.05; done
+    printf '{"type":"result","subtype":"success","result":"ended-early"}\n'
+  }
+  (
+    sc_tree_working() {
+      local n
+      printf x >> "$nfile"
+      IFS= read -r n < "$nfile"
+      if [ "${#n}" -ge 2 ] && [ ! -f "$ENDGATE" ]; then
+        : > "$ENDGATE"
+        local wdl=$((SECONDS + HANG_SEC))
+        while kill -0 "$1" 2>/dev/null && [ "$SECONDS" -lt "$wdl" ]; do tick 0.05; done
+      fi
+      _real_sc_tree_working "$@"
+    }
+    SC_RECORD="$REC" SC_STALL_SEC=1 SC_WATCH_POLL_SEC=1 SC_CPU_WINDOW_SEC=1 SC_CPU_ALIVE_SEC=0.05 OUTPUT="" rc=""
+    sc_run_watched ending_child "$P"
+    printf '%s' "$rc" > "$rcfile"; printf '%s' "$OUTPUT" > "$outfile"
+  ) &
+  wait "$!" 2>/dev/null || :
+  local readings; readings="$(<"$nfile")"
+  if [ "${#readings}" -ge 2 ] && [ "$(<"$rcfile")" = 0 ] && [[ "$(<"$outfile")" == *ended-early* ]] \
+     && ! journal_event "$REC" stalled && [ ! -f "$REC.stall" ]; then
+    say "OK   a child that ended during its CPU reading writes no stalled row: rc=0, readings=${#readings}"
+  else
+    say "FAIL ended child: readings=${#readings} rc=$(<"$rcfile") rows=$( [ -f "$REC.journal.jsonl" ] && tr '\n' ' ' < "$REC.journal.jsonl" ) out=$(tail -c 120 "$outfile" 2>/dev/null)"
+  fi
+}
+
 # Start every case, then print each one's lines in the order above.
 pids=(); labels=()
 run_case() {
@@ -273,6 +315,7 @@ run_case() {
 }
 run_case case1; run_case case2; run_case case3; run_case case4; run_case case5; run_case case6
 run_case case7 "unreadable:1:could not be read"; run_case case7 "unmeasured:600:was not measured"; run_case case8
+run_case case9
 wait "${pids[@]}" 2>/dev/null || :
 fail=0
 for i in "${!pids[@]}"; do

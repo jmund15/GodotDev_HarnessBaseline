@@ -134,6 +134,15 @@ class ShellWriteCheck(unittest.TestCase):
         self.assertIn(".claude/reference/a.md", context)
         self.assertIn(SKILL, context)
 
+    def test_variable_path_write_the_text_guard_leaves_advises(self):
+        command = 'echo more >> "$CLAUDE_PROJECT_DIR/.claude/reference/a.md"'
+        self.before(command)
+        with open(os.path.join(self.claude, "reference", "a.md"), "a", encoding="utf-8") as fh:
+            fh.write("more\n")
+        context = self.after(command)
+        self.assertIn(".claude/reference/a.md", context)
+        self.assertIn(SKILL, context)
+
     def test_command_naming_no_artifact_folder_is_still_checked(self):
         command = "cd %s && python3 ../tools_ed.py . reference/a.md" % self.claude
         probe = self.payload("PostToolUse", command)

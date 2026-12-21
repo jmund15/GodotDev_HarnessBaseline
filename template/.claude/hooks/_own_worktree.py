@@ -19,7 +19,8 @@ from pathlib import Path
 import _git_commit
 import _git_run
 from _delete_rule import _UNSAFE_PATH_CHARS, project_data
-from _shell_lex import (lex, parse, Simple, CommandList, AndOr, Pipeline, simples, is_python)
+from _git_options import form as git_form
+from _shell_lex import (lex, may_split, parse, Simple, CommandList, AndOr, Pipeline, simples, is_python)
 from _git_commit import git_invocation
 from _shell_walk import resolve_cd, resolve_path, literal_values, literal_word, may_set, _UNPROVABLE
 from _transcript_calls import Call, Result, session_events
@@ -161,32 +162,22 @@ def _output_visible(command, simple, pipeline, position, state) -> bool:
     return True
 
 
-def _add_target(args: list[str], chdirs, state: dict) -> list[Path]:
+def _add_target(args: list[str], chdirs, state: dict, splits=None) -> list[Path]:
     """The resolved path a parsed `worktree add` creates, or nothing when it is not a literal. `args` are the call's
-    argument words as the shell passes them (`_shell_walk.arguments`), and `chdirs` its `-C` operands with their
-    readings, so an ordinary add reads its directory and target at their parsed points (F7)."""
+    argument words as the shell passes them (`_shell_walk.arguments`), `splits` marks each one that may be several
+    words, and `chdirs` its `-C` operands with their readings, so an ordinary add reads its directory and target at
+    their parsed points (F7). The target is the file the one reader of a call's form places (`_git_options.form`)."""
     base = state.get("PWD")
     for arg in chdirs or ():
         if base is None or arg.value is None:
             return []
         base = resolve_path(base, arg.value)
-    if base is None:
+    if base is None or args[:2] != ["worktree", "add"]:
         return []
-    pos = 2
-    while pos < len(args) and args[pos].startswith('-'):
-        if args[pos] in ('-b', '-B', '--orphan'):
-            pos += 2
-        elif args[pos] in ('-q', '--quiet', '-d', '--detach', '--lock', '--no-checkout'):
-            pos += 1
-        elif args[pos] == '--':
-            pos += 1
-            break
-        else:
-            break
-    if pos < len(args) and not args[pos].startswith('-'):
-        value = args[pos]
-        if value != _UNPROVABLE and not _UNSAFE_PATH_CHARS.search(value):
-            return [Path(resolve_path(base, value)).resolve()]
+    form = git_form("worktree", args[1:], unread=_UNPROVABLE, splits=list(splits or ())[1:])
+    for file in form.files:
+        if not file.removed and file.path and not _UNSAFE_PATH_CHARS.search(file.path):
+            return [Path(resolve_path(base, file.path)).resolve()]
     return []
 
 
@@ -234,7 +225,9 @@ def _worktree_adds(command: str, cwd: str, lane_root: Path | None = None) -> lis
             if (call is None or call[0][:2] != ["worktree", "add"] or call[2] or "$(" in text or "`" in text
                     or not here):
                 continue
-            targets = _add_target(call[0], call[1], state)
+            after = segment.words[simple.at + 1:]  # the words after git; the call's args are their tail
+            splits = [literal_word(word, state) is None and may_split(word) for word in after[len(after) - len(call[0]):]]
+            targets = _add_target(call[0], call[1], state, splits)
         if not targets:
             continue
         found.append((simple, targets, name))

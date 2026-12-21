@@ -339,7 +339,7 @@ class PredicateTests(unittest.TestCase):
 
     def test_harness_prune_ignores_tool_owned_scratch_folders(self):
         init_repo(self.repo)
-        for name in ("session_end", "boot", "kfm", "eval_out", "linux_preview"):
+        for name in ("session_end", "boot", "kfm", "eval_out"):
             write(self.repo / ".claude" / "scratch" / name / "kept.json", "{}")
         row = run("harness_prune", self.repo)
         self.assertIs(row["value"], False)

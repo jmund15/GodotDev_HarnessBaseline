@@ -22,11 +22,12 @@ Limit (Windows): a reader that opens the lock file without delete sharing blocks
 reclaim until it closes the file. Contenders can time out meanwhile, but mutual exclusion
 still holds. The slot reporter (`machine_slots._holders`) opens it briefly to read the holder.
 
-  acquire(path, timeout, content=None) -> handle | None   total: never raises. `content` (bytes or
-                                            text) is what the lock file says its holder is; the pid
-                                            when omitted. A reader that names holders reads it.
+  acquire(path, timeout, content=None) -> handle | None   total: never raises. `timeout=None` waits
+                                            until the lock is acquired. `content` (bytes or text)
+                                            is what the lock file says its holder is; the pid when
+                                            omitted. A reader that names holders reads it.
   release(handle)                           total: None is a no-op
-  locked(path, timeout, content=None)       context manager; TimeoutError on timeout,
+  locked(path, timeout, content=None)       context manager; TimeoutError when a timeout expires,
                                             OSError when the lock path cannot exist,
                                             TypeError or ValueError for invalid content
 """
@@ -182,19 +183,22 @@ def _release_fd(path, fd):
 
 
 def _acquire(path, timeout, content=None):
-    """Return a handle, None on timeout; raise if the content or path is invalid."""
+    """Return a handle, None on timeout; timeout=None waits until acquired. Raise if content or path is invalid."""
     content = _said(content)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    deadline = time.monotonic() + timeout
+    deadline = None if timeout is None else time.monotonic() + timeout
     while True:
         fd = _create(path, content)
         if fd is not None:
             return _Held(path, fd)
-        retry_now = _remove_abandoned(path)
-        if time.monotonic() >= deadline:
+        if _remove_abandoned(path):
+            # The reclaim freed the path: take it now, before the deadline can call a free lock busy.
+            fd = _create(path, content)
+            if fd is not None:
+                return _Held(path, fd)
+        if deadline is not None and time.monotonic() >= deadline:
             return None
-        if not retry_now:
-            time.sleep(POLL_SECONDS)
+        time.sleep(POLL_SECONDS)
 
 
 def acquire(path, timeout, content=None):

@@ -13,6 +13,8 @@ import json
 import os
 import subprocess
 import sys
+import time
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -121,23 +123,38 @@ class RecordTests(RecordBase):
         self.assertIn("2", result.stderr.decode())
         self.assertEqual(self.rows(), [])
 
-    def test_a_ledger_lock_that_cannot_be_taken_writes_no_row(self):
+    def test_a_contended_ledger_record_waits_for_the_lock_and_writes_its_row(self):
         sys.path.insert(0, str(TOOLS.parent / "hooks"))
         try:
-            import _file_lock
+            import _hook_state
         finally:
             sys.path.remove(str(TOOLS.parent / "hooks"))
         self.ledger.parent.mkdir(parents=True, exist_ok=True)
-        held = _file_lock.acquire(str(self.ledger) + ".lock", 2.0)
+        lock_module = _hook_state._file_lock
+        held = lock_module.acquire(str(self.ledger) + ".lock", 2.0)
         self.assertIsNotNone(held)
+        released = []
+        real_sleep = time.sleep
+
+        def release_on_poll(_seconds):
+            if not released:
+                released.append(True)
+                lock_module.release(held)
+            real_sleep(0)
+
+        saved_time, saved_wait = lock_module.time, _hook_state._LOCK_WAIT_SECONDS
+        lock_module.time = types.SimpleNamespace(monotonic=time.monotonic, sleep=release_on_poll)
+        _hook_state._LOCK_WAIT_SECONDS = 0
         try:
             result = self.record("--inline", "worklog-status", "--mandate", "cq.C", "--outcome", "clean",
                                  "--files", "src/a.cs")
         finally:
-            _file_lock.release(held)
-        self.assertEqual(result.returncode, 1, result.stdout.decode() + result.stderr.decode())
-        self.assertTrue(result.stderr.decode().strip(), result.stderr.decode())
-        self.assertEqual(self.rows(), [])
+            lock_module.time, _hook_state._LOCK_WAIT_SECONDS = saved_time, saved_wait
+            if not released:
+                lock_module.release(held)
+        self.assertEqual(result.returncode, 0, result.stdout.decode() + result.stderr.decode())
+        self.assertEqual(released, [True])
+        self.assertEqual(len(self.rows()), 1)
 
     def test_head_records_the_reviewed_commit_blob_not_the_live_worktree(self):
         reviewed = self.head()

@@ -33,7 +33,7 @@ CLI:
   tool_profiles.py resolve-kind --kind K [--tools CSV] [--base-builtins CSV] [--config-dir D]
                            [--workdir W] [--tier T] [--transport T]
                            [--field profile|builtins|mcpServers|spec|mcpConfig|packed]
-                           # `packed`: the profile, --tools, spec, --disallowedTools and gitInstructions, unit-separated, one read
+                           # `packed`: the profile, --tools, spec, --disallowedTools, gitInstructions and the strict MCP config, unit-separated, one read
   tool_profiles.py kind-row --kind K [--fields F,F]   # disclosure (default)|cacheTtl, unit-separated
   tool_profiles.py mcp-config <CSV or name list> [config-dir]   # --mcp-config's own builder
   tool_profiles.py table
@@ -1042,10 +1042,12 @@ def _report(value, field, candidates):
         print(json.dumps(strict_mcp_config(keys, candidates), separators=(",", ":")))
     elif field == "packed":
         # The record's profile, the three strings the child's tool flags take (--tools,
-        # --allowedTools/--mcp-config's spec, --disallowedTools) and the profile's gitInstructions
-        # (`off` or `-`, read by sc_scrub_env), from the profile the resolver just validated.
+        # --allowedTools/--mcp-config's spec, --disallowedTools), the profile's gitInstructions
+        # (`off` or `-`, read by sc_scrub_env) and the strict MCP config the child's --mcp-config
+        # takes, from the profile the resolver just validated.
         print(FIELD_SEP.join((json.dumps(profile, separators=(",", ":")), ",".join(profile["builtins"]),
-                              spec, ",".join(profile["denyTools"]), profile.get("gitInstructions") or "-")))
+                              spec, ",".join(profile["denyTools"]), profile.get("gitInstructions") or "-",
+                              json.dumps(strict_mcp_config(keys, candidates), separators=(",", ":")))))
     else:
         raise ValueError("unknown field %r (legal: %s)" % (field, ", ".join(FIELDS)))
 

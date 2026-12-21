@@ -337,7 +337,7 @@ def job_tier(kind, written=None):
             return model_registry.canonical_tier(str(written)), "the job's `tier`"
         except model_registry.RegistryError as err:
             raise ValueError(str(err)) from None
-    tier = kind_tiers().get(kind)
+    tier = kind_tiers().get(kind) if isinstance(kind, str) else None
     return (tier, f"kind `{kind}`") if tier else (None, None)
 
 
@@ -647,7 +647,8 @@ def declared_commands(runs, brief_text):
 
 def written_paths(command, cwd="", tool="Bash"):
     """Normalized absolute paths a shell `command` writes before it runs, read by `_shell_writes.written_targets`
-    (redirects, `tee`, in-place editors, inline interpreter writes). A path computed at run time is not reported."""
+    (redirects, `tee`, in-place editors, inline interpreter writes). A path computed at run time, or a relative one
+    after a directory move whose directory is unknown (`row.base` None), is not reported; an absolute one is."""
     try:
         import _shell_writes
         from _shell_walk import resolve_path
@@ -657,7 +658,8 @@ def written_paths(command, cwd="", tool="Bash"):
     found = set()
     for row in rows:
         try:
-            path = resolve_path(str(row.base or cwd or ""), str(row.path))
+            base = "" if row.base is None else (row.base or cwd or "")
+            path = resolve_path(str(base), str(row.path))
         except Exception:
             continue
         if os.path.isabs(path):

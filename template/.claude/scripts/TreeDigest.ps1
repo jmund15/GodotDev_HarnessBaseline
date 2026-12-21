@@ -142,23 +142,31 @@ function Get-DigestStatusPaths {
     $out
 }
 
-# Working-file blob shas for $Paths in one git process; a path git cannot hash (vanished
-# mid-run, a directory, locked open) maps to UNHASHABLE. When the batch returns the wrong
-# number of shas, each path is re-hashed alone so one bad path marks only itself.
-# Returns path -> sha.
+# Working-file blob shas for $Paths through the blob seam (`hooks/_git_objects.py`), which alone
+# runs `git hash-object`; a path git cannot hash (vanished mid-run, a directory, locked open) maps
+# to UNHASHABLE. Returns path -> sha.
 function Get-WorkingBlobShas {
     param([string] $Dir, [string[]] $Paths)
     $res = @{}
     $live = @($Paths | Where-Object { [System.IO.File]::Exists((Join-Path $Dir $_)) })
-    $shas = @()
-    if ($live.Count) { $shas = @($live | & git -C $Dir hash-object --stdin-paths 2>$null) }
-    if ($shas.Count -eq $live.Count) {
-        for ($i = 0; $i -lt $live.Count; $i++) { $res[$live[$i]] = if ($shas[$i]) { [string]$shas[$i] } else { 'UNHASHABLE' } }
-    } else {
-        foreach ($p in $live) {
-            $one = @($p | & git -C $Dir hash-object --stdin-paths 2>$null)
-            $res[$p] = if ($LASTEXITCODE -eq 0 -and $one.Count -eq 1 -and $one[0]) { [string]$one[0] } else { 'UNHASHABLE' }
+    if (-not $live.Count) { return $res }
+    $cli = Join-Path (Split-Path $PSScriptRoot -Parent) 'hooks\_git_objects.py'
+    $pyExe = @('python3', 'python', 'py') | ForEach-Object {
+        Get-Command $_ -CommandType Application -ErrorAction SilentlyContinue } | Select-Object -First 1
+    $got = $null
+    if ($pyExe -and (Test-Path -LiteralPath $cli)) {
+        try {
+            $json = (($live -join "`n") | & $pyExe.Source $cli --worktree-shas $Dir 2>$null)
+            if ($LASTEXITCODE -eq 0 -and $json) { $got = $json | ConvertFrom-Json }
+        } catch { $got = $null }
+    }
+    foreach ($p in $live) {
+        $value = $null
+        if ($got) {
+            $prop = $got.PSObject.Properties[$p]
+            if ($prop) { $value = [string]$prop.Value }
         }
+        $res[$p] = if ($value) { $value } else { 'UNHASHABLE' }
     }
     $res
 }
@@ -167,7 +175,7 @@ function Get-TreeDigest {
     # Content-exact and commit-invariant: the digest depends on the bytes a build would see,
     # never on how they were committed. The map starts from every `git ls-tree -r HEAD` blob
     # (path|blobsha), then each porcelain path overrides its entry with the WORKING file's
-    # `git hash-object` (covers staged+unstaged identically; binaries hash raw bytes) or
+    # blob id from the seam (covers staged+unstaged identically; binaries hash raw bytes) or
     # removes it when the file is gone. A checked-out submodule contributes its own files the same
     # way under its path, never its commit sha, so committing inside it keeps the digest. The digest is the
     # SHA-1 of the ordinally sorted `path|value` lines; HEAD is returned for reporting only.

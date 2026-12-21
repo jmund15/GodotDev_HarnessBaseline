@@ -105,8 +105,9 @@ def view(effect):
     """What an effect decides, as the fields that differ from a command that does nothing."""
     fields = {"removes": effect.removes, "unread": effect.unread, "sticky": effect.sticky,
               "outcome": effect.outcome if effect.outcome != "both" else None,
-              "exports": effect.exports or None, "exports_unknown": effect.exports_unknown,
-              "eval_body": effect.eval_body, "assign": effect.assign, "errexit": effect.errexit,
+              "exports": effect.exports or None, "unsets": effect.unsets or None,
+              "eval_body": effect.eval_body, "assigns": effect.assigns or None, "errexit": effect.errexit,
+              "allexport": effect.allexport,
               "move": (effect.move[0], [word.value for word in effect.move[1]]) if effect.move else None}
     return {name: value for name, value in fields.items() if value not in (False, None)}
 
@@ -117,12 +118,12 @@ BUILTIN_CASES = {
     "cd": ("cd /x", {"move": ("cd", ["/x"])}),
     "pushd": ("pushd /x", {"move": ("pushd", ["/x"])}),
     "popd": ("popd", {"move": ("popd", [])}),
-    "export": ("export A=1", {"exports": {"A": True}, "assign": ("A", "1")}),
-    "unset": ("unset A", {"exports": {"A": False}}),
-    "declare": ("declare -x A=1", {"exports": {"A": True}}),
+    "export": ("export A=1", {"exports": {"A": True}, "assigns": (("A", "1", True),), "outcome": "ok"}),
+    "unset": ("unset A", {"unsets": frozenset({"A"})}),
+    "declare": ("declare -x A=1", {"exports": {"A": True}, "assigns": (("A", "1", True),)}),
     "typeset": ("typeset +x A", {"exports": {"A": False}}),
     "local": ("local -x A", {"exports": {"A": True}}),
-    "readonly": ("readonly A=1", {}),
+    "readonly": ("readonly A=1", {"assigns": (("A", "1", True),)}),
     "read": ("read A", {}),
     "printf": ("printf x", {}),
     "echo": ("echo x", {}),
@@ -180,7 +181,7 @@ def test_a_reader_is_no_builtin_row():
     ("$D/rm x", {"removes": True}),
     ("trap x EXIT", {"removes": True, "sticky": True}),
     ("exec 2>&1", {"removes": True}),
-    ("X=1", {"assign": ("X", "1")}),
+    ("X=1", {"assigns": (("X", "1", True),), "outcome": "ok"}),
     ("X=$(f)", {}),
     ("X=1 cat f", {}),
     ("builtin cd /x", {"move": ("cd", ["/x"])}),
@@ -197,6 +198,11 @@ def test_a_program_without_a_row_removes_and_a_prefix_assignment_sets_nothing(co
     # every program a grammar row reads in full is asked the same way; an interpreter and a wrapper are not
     ("sort -u f", False), ("find . -name x", False), ("sed -n 1p f", False), ("sort -o f f", True),
     ("find . -delete", True), ("bash -c 'rm -rf x'", True), ("env X=1 sort f", True),
+    # a word the shell does not hold may be `--output=<file>` of a diff-family call, which creates or truncates one file
+    # and removes nothing; it may be `--edit-description` or `--upload-pack` of a call whose options run a program
+    ("git log $b", False), ("git diff \"$f\"", False), ("git show $c -- x", False),
+    ("git branch $b", True), ("git fetch $r", True), ("git grep $p", True), ("git archive $r", True),
+    ("git log --output=f", True),
 ])
 def test_a_git_command_the_write_grammar_proves_removes_nothing(command, removes):
     """Merge replay R1: the walk trusts a git invocation exactly where the write grammar proves it writes no path
@@ -229,10 +235,10 @@ def test_a_head_the_state_holds_reads_as_that_program():
 
 
 def test_an_assignment_reads_its_value_without_the_names_the_command_mentions():
-    assert effect_of("X=$X").assign is None
-    assert effect_of("X=$Y", {"Y": "v"}).assign == ("X", "v")
-    assert effect_of("PWD=/x").assign is None
-    assert effect_of("X='a b'").assign == ("X", "a b")
+    assert effect_of("X=$X").assigns == ()
+    assert effect_of("X=$Y", {"Y": "v"}).assigns == (("X", "v", False),)
+    assert effect_of("PWD=/x").assigns == ()
+    assert effect_of("X='a b'").assigns == (("X", "a b", False),)
 
 
 def test_an_export_flag_applies_in_order_so_the_last_one_wins():
@@ -246,7 +252,6 @@ def test_an_export_flag_applies_in_order_so_the_last_one_wins():
 def test_an_export_flag_or_name_the_walk_cannot_read_leaves_exports_unknown():
     assert effect_of("export $N").unread == "setter operand"
     assert effect_of("export -$F A").unread == "setter operand"
-    assert not effect_of("export -n A").exports_unknown
     assert effect_of("export -n A").exports == {"A": False}
     # bash stops reading options at the first operand: a later `-n` or `+x` is an operand, and no identifier.
     assert effect_of("declare -x A +x B").unread == "setter operand"
@@ -396,14 +401,15 @@ INERT_LETTERS = [
     "set", "set --", "set -- a b", "set -e", "set +e", "set -o errexit", "set +o errexit", "set -u", "set -v",
     "set -B", "set -C", "set -H", "set -h", "set -m", "set +u", "set -euo pipefail", "set -o pipefail",
     "set -o nounset", "set -o verbose", "set -o noclobber", "set -o braceexpand", "set -o histexpand",
-    "set -o hashall", "set -o monitor", "set -o", "set +o",
+    "set -o hashall", "set -o monitor", "set -o", "set +o", "set -a", "set +a", "set -o allexport",
+    "set +o allexport", "set -ea",
     "shopt", "shopt -p", "shopt -q extglob", "shopt -s", "shopt -s nullglob", "shopt -u dotglob",
     "shopt -s failglob globstar nocaseglob nocasematch globskipdots",
     "declare -x A", "declare +x A", "declare -g A", "declare -r A", "declare -a A", "declare -A A", "declare -p",
     "declare -f", "declare -F", "declare -f f", "local A=1", "readonly -a A", "typeset -gx A",
 ]
 STICKY_LETTERS = [
-    "set -x", "set -o xtrace", "set -a", "set -o allexport", "set -k", "set -f", "set -n", "set -t", "set -P",
+    "set -x", "set -o xtrace", "set -k", "set -f", "set -n", "set -t", "set -P",
     "set -T", "set -E", "set -b", "set -p", "set -o posix", "set -eo xtrace",
     "shopt -s cdable_vars", "shopt -s extglob", "shopt -s expand_aliases", "shopt -s extdebug", "shopt -o -s xtrace",
     # F13: `-q` and `-p` suppress output; they do not cancel `-s`/`-u` (bash 5.3.9 `shopt -q -s cdable_vars` sets it).
@@ -532,7 +538,7 @@ def test_a_held_value_read_as_code_runs_nothing(command):
     ("read -p prompt -a A", {"A"}), ("read", {"REPLY"}), (": ${D:=x}", {"D"}), (": ${D=x}", {"D"}),
     ("echo $((n++))", {"n"}), ("let n=1 m=2", {"n", "m"}), ("printf -v V %s x", {"V"}),
     ("getopts ab o", {"o", "OPTARG", "OPTIND"}), ("mapfile -t L", {"L"}), ("mapfile", {"MAPFILE"}),
-    ("wait -p v", {"v"}), ("P+=x", {"P"}), ("exec {fd}>f", {"fd"}), ("declare -x A=1 B", {"A", "B"}),
+    ("wait -p v", {"v"}), ("P+=x", {"P"}), ("exec {fd}>f", {"fd"}), ("declare -x A=1 B", {"A"}),
     ("kill D", {"kill", "D"}), ("unset A", {"A"}), ('read "$n"', {"HOME"}),
 ])
 def test_a_row_names_the_names_it_sets(command, names):
@@ -634,7 +640,7 @@ def test_a_subshell_exit_ends_only_the_subshell(tmp_path):
 
 def test_an_unread_point_has_no_values_and_every_flag_set():
     """§10 fail-closed control: the unread state has no PWD, both removal and sticky set, and errexit possibly on."""
-    state = walk._unknown({"PWD": "/w", walk._EXPORTS: (frozenset(), {})})
+    state = walk._unknown({"PWD": "/w"})
     assert "PWD" not in state
     assert state[walk._REMOVED] and state[walk._STICKY] and state[walk._ERREXIT]
     assert walk._git_env_at(state)["GIT_INDEX_FILE"] == walk._UNPROVABLE
@@ -924,6 +930,12 @@ def held_at(command, cwd, name="PWD", marker="rm -rf"):
 
 def same(held, path):
     return held is not None and os.path.normcase(os.path.normpath(held)) == os.path.normcase(os.path.normpath(path))
+
+
+def test_a_failed_move_to_the_same_directory_spelled_differently_keeps_it(tmp_path):
+    gone = tmp_path / "gone"
+    command = "cd %s/; rm -rf x" % gone.as_posix()
+    assert same(held_at(command, gone.as_posix()), gone)
 
 
 # A substitution runs its body wherever the lexer reads it, so the walk judges every body the call holds before it
@@ -1241,6 +1253,7 @@ REMOVERS_BEFORE_A_CD = {
 # The must-allow side of the same rule: a command that leaves every path in place keeps the `cd` certain.
 LEAVES_THE_CD_CERTAIN = {
     "mkdir": 'mkdir -p "{b}"; cd "{b}"; rm -rf src',
+    "mktemp_substitution": 'D=$(mktemp -d); cd "{b}"; rm -rf src',
     "echo": 'echo "{b}"; cd "{b}"; rm -rf src',
     "test": 'test -d "{b}"; cd "{b}"; rm -rf src',
     "pwd_substitution": 'echo "$(pwd)"; cd "{b}"; rm -rf src',
@@ -1453,11 +1466,32 @@ def test_a_call_that_only_mentions_path_keeps_the_cd_certain(project, removal_ta
 # directory the project holds, so the delete after a certain `cd` runs in it.
 @pytest.mark.parametrize("command", ["CDPATH=/elsewhere; cd .claude; rm -rf scratch/x",
                                     "export CDPATH=/elsewhere; cd .claude; rm -rf scratch/x",
-                                    "export CDPATH; cd .claude; rm -rf scratch/x",
-                                    ": ${CDPATH:=/elsewhere}; cd .claude; rm -rf scratch/x"],
-                         ids=["assignment", "export", "bare_export", "default_assignment"])
+                                    ": ${CDPATH:=/elsewhere}; cd .claude; rm -rf scratch/x",
+                                    "CDPATH=/elsewhere cd .claude; rm -rf scratch/x",
+                                    "CDPATH=/elsewhere pushd .claude; rm -rf scratch/x"],
+                         ids=["assignment", "export", "default_assignment", "prefix_cd",
+                              "prefix_pushd"])
 def test_a_call_that_sets_cdpath_leaves_a_relative_cd_uncertain(project, command):
     assert held_at(command, project) is None, command
+
+
+def test_a_bare_cdpath_export_sets_no_value_so_a_relative_cd_stays_certain(project):
+    assert same(held_at("export CDPATH; cd .claude; rm -rf scratch/x", project), project / ".claude")
+
+
+def test_a_prefix_empty_cdpath_assignment_keeps_a_relative_cd_certain(project):
+    assert same(held_at("CDPATH= cd .claude; rm -rf scratch/x", project), project / ".claude")
+
+
+def test_a_prefix_cdpath_assignment_leaves_an_absolute_cd_certain(project, removal_target):
+    body, _top = removal_target
+    assert same(held_at('CDPATH=/elsewhere cd "%s"; rm -rf src' % body, project), body)
+
+
+def test_a_prefix_cdpath_assignment_does_not_persist_after_the_move(project):
+    target = project / ".claude"
+    assert same(held_at("CDPATH=/elsewhere cd %s; cd scratch; rm -rf x" % target.as_posix(), project),
+                target / "scratch")
 
 
 @pytest.mark.parametrize("command", ["cat > m <<'EOF'\nset CDPATH first\nEOF\ncd .claude; rm -rf scratch/x",
@@ -1470,6 +1504,35 @@ def test_a_call_that_only_mentions_cdpath_keeps_a_relative_cd_certain(project, c
 def test_a_cdpath_set_after_the_cd_leaves_it_certain(project):
     """VC2: CDPATH is read in order, so a write after the `cd` changes nothing the `cd` already did."""
     assert same(held_at("cd .claude; CDPATH=/elsewhere; rm -rf scratch/x", project), project / ".claude")
+
+
+@pytest.mark.parametrize("form", ['pushd -n "{b}"; rm -rf src', "pushd -n; rm -rf src"])
+def test_a_pushd_that_changes_no_directory_leaves_the_shell_where_it_is(project, removal_target, form):
+    """`-n` adds to the directory stack without changing the directory, so the delete runs where the shell stood."""
+    body, _top = removal_target
+    assert same(held_at(form.replace("{b}", body), project), project)
+
+
+def test_a_pushd_stack_index_is_not_a_literal_directory(project):
+    """`pushd -1` names the stack entry, never a directory named `-1`."""
+    (project / "-1").mkdir()
+    assert held_at("pushd -1; rm -rf src", project) is None
+
+
+def test_pushd_after_double_dash_reads_a_dash_name_as_a_directory(project):
+    (project / "-1").mkdir()
+    assert same(held_at("pushd -- -1; rm -rf src", project), project / "-1")
+
+
+def test_a_cd_option_bundle_with_a_directory_moves_there(project, removal_target):
+    """A bundled option word (`-LP`) is options, not an operand, so the literal directory after it moves the shell."""
+    body, _top = removal_target
+    assert same(held_at('cd -LP "%s"; rm -rf src' % body, project), body)
+
+
+def test_a_cd_option_bundle_with_no_directory_leaves_it_unknown(project):
+    """An option-only `cd` with a bundled option names HOME, never a directory named `-Pe`."""
+    assert held_at("cd -Pe; rm -rf src", project) is None
 
 
 # --- values at a point ----------------------------------------------------------------------------------------
@@ -1703,10 +1766,35 @@ def test_an_export_the_walk_cannot_be_sure_of_reads_unprovable(command):
     assert _exports_at(command).get("GIT_INDEX_FILE") == walk._UNPROVABLE
 
 
+@pytest.mark.parametrize("command", [
+    "GIT_INDEX_FILE=/alt.index; export GIT_INDEX_FILE; git commit -m x",
+    "export GIT_INDEX_FILE=/alt.index; export GIT_INDEX_FILE; git commit -m x",
+    "export GIT_INDEX_FILE=/alt.index; export -n GIT_INDEX_FILE; export GIT_INDEX_FILE; git commit -m x",
+], ids=["assigned_then_exported", "exported_twice", "unexported_then_exported"])
+def test_a_bare_export_leaves_the_value_the_shell_holds(command):
+    """`export NAME` sets the exported flag and no value, so the literal the shell holds is the one git reads."""
+    assert _exports_at(command) == {"GIT_INDEX_FILE": "/alt.index"}
+
+
+def test_a_bare_export_keeps_the_literals_the_paths_gave_a_name():
+    command = "if c; then export GIT_DIR=/a/.git; fi; export GIT_DIR; git commit -m x"
+    point = walk.literal_values(command, "/w", inherit_environment=False).at(command.rindex("git "))
+    assert walk._git_env_at(point) == {"GIT_DIR": walk._UNPROVABLE}
+    assert walk.git_env_maybe(point) == {"GIT_DIR": frozenset(("/a/.git", None))}
+
+
+def test_an_export_that_assigns_still_replaces_the_literals_the_paths_gave_a_name():
+    command = "if c; then export GIT_DIR=/a/.git; fi; export GIT_DIR=/b/.git; git commit -m x"
+    assert _exports_at(command) == {"GIT_DIR": "/b/.git"}
+    point = walk.literal_values(command, "/w", inherit_environment=False).at(command.rindex("git "))
+    assert walk.git_env_maybe(point) == {}
+
+
 def test_a_held_value_is_not_an_export_until_every_path_exports_it():
-    """`_git_env_at` on a state that holds the value while only some path exported the name, which the walk's own
-    joins do not produce today: certainty of the export, never presence of the value, decides."""
-    state = {walk._EXPORTS: (frozenset({"GIT_INDEX_FILE"}), {}), "GIT_INDEX_FILE": "/alt.index"}
+    """`_git_env_at` on a state that holds the value while only some path exported the name: certainty of the export,
+    never presence of the value, decides."""
+    state = {walk._ENV: {"GIT_INDEX_FILE": frozenset((("/alt.index", True), ("/alt.index", None)))},
+             "GIT_INDEX_FILE": "/alt.index"}
     assert walk._git_env_at(state) == {"GIT_INDEX_FILE": walk._UNPROVABLE}
 
 
@@ -1754,18 +1842,91 @@ def test_a_sourced_files_own_export_is_unprovable_too():
     assert calls and calls[-1].git_env["GIT_INDEX_FILE"] == walk._UNPROVABLE, [call.git_env for call in calls]
 
 
-def test_allexport_leaves_the_index_a_commit_publishes_unprovable():
-    """N2: `set -a` exports every later assignment, so the index a later commit reads is not the default one."""
+def test_allexport_exports_the_index_a_commit_publishes():
+    """N2: `set -a` exports every later assignment, so the index a later commit reads is the one assigned, never the
+    default one."""
     command = "set -a; GIT_INDEX_FILE=/alt.index; git -C /r commit -m x"
-    assert _exports_at(command)["GIT_INDEX_FILE"] == walk._UNPROVABLE
+    assert _exports_at(command)["GIT_INDEX_FILE"] == "/alt.index"
     import _git_commit as seam
     calls = seam.git_invocations(command, "/w")
-    assert calls and calls[-1].git_env.get("GIT_INDEX_FILE") == walk._UNPROVABLE, [call.git_env for call in calls]
+    assert calls and calls[-1].git_env.get("GIT_INDEX_FILE", "").replace("\\", "/").endswith("/alt.index"), [
+        call.git_env for call in calls]
+
+
+@pytest.mark.parametrize("command,expected", [
+    ("declare -x GIT_DIR=/m/.git", {"GIT_DIR": "/m/.git"}),
+    ("typeset -x GIT_DIR=/m/.git", {"GIT_DIR": "/m/.git"}),
+    ("declare -gx GIT_DIR=/m/.git", {"GIT_DIR": "/m/.git"}),
+    ("export A=1 GIT_DIR=/m/.git", {"A": "1", "GIT_DIR": "/m/.git"}),
+    ("declare GIT_DIR=/m/.git; export GIT_DIR", {"GIT_DIR": "/m/.git"}),
+    ("readonly GIT_DIR=/m/.git; export GIT_DIR", {"GIT_DIR": "/m/.git"}),
+    ("X=/m/.git; declare -x GIT_DIR=$X", {"GIT_DIR": "/m/.git"}),
+    ("eval 'declare -x GIT_DIR=/m/.git'", {"GIT_DIR": "/m/.git"}),
+    ("declare -x GIT_DIR; GIT_DIR=/m/.git", {"GIT_DIR": "/m/.git"}),
+    ("GIT_DIR=/w/.git; export GIT_DIR; GIT_DIR=/m/.git", {"GIT_DIR": "/m/.git"}),
+    ("set -a; GIT_DIR=/m/.git", {"GIT_DIR": "/m/.git"}),
+    ("set -o allexport; GIT_DIR=/m/.git", {"GIT_DIR": "/m/.git"}),
+    ("set -a; GIT_DIR=/m/.git; set +a", {"GIT_DIR": "/m/.git"}),
+    ("set -a; declare GIT_DIR=/m/.git", {"GIT_DIR": "/m/.git"}),
+    ("set -a; set +a; GIT_DIR=/m/.git", {}),
+    ("set +o allexport; GIT_DIR=/m/.git", {}),
+    ("GIT_DIR=/m/.git", {}),
+    ("declare -x GIT_DIR=/m/.git; declare +x GIT_DIR", {"GIT_DIR": None}),
+    ("export GIT_DIR=/m/.git; export -n GIT_DIR", {"GIT_DIR": None}),
+    ("export GIT_DIR=/m/.git; unset GIT_DIR; GIT_DIR=/w/.git", {"GIT_DIR": None}),
+], ids=lambda value: value if isinstance(value, str) else None)
+def test_a_git_call_runs_with_each_exported_names_value_whichever_builtin_set_it(command, expected):
+    """A name has a value and an export attribute, each set by its own builtins and options; the environment a git
+    call runs with is the exported names' values (bash 5.3: `declare -x`, `typeset -x`, `readonly`, `set -a`)."""
+    assert _exports_at(command + "; git commit -m x") == expected
+
+
+def test_a_value_assigned_on_one_path_and_exported_after_keeps_each_paths_value():
+    command = "if c; then GIT_DIR=/m/.git; fi; export GIT_DIR; git commit -m x"
+    point = walk.literal_values(command, "/w", inherit_environment=False).at(command.rindex("git "))
+    assert walk._git_env_at(point) == {"GIT_DIR": walk._UNPROVABLE}
+    assert walk.git_env_maybe(point) == {"GIT_DIR": frozenset(("/m/.git", None))}
+
+
+def test_a_value_the_walk_does_not_hold_stays_one_of_the_paths_values():
+    """A path that exports a value the text names as a variable passes git a value the walk does not hold
+    (`_UNPROVABLE`); the path that does not export it passes none."""
+    command = 'if c; then export GIT_DIR="$X"; fi; git commit -m x'
+    point = walk.literal_values(command, "/w", inherit_environment=False).at(command.rindex("git "))
+    assert walk.git_env_maybe(point) == {"GIT_DIR": frozenset((walk._UNPROVABLE, None))}
+
+
+def test_a_for_variable_holds_each_listed_literal_on_its_own_path():
+    """Each pass binds the next listed word: a name the loop exports passes git each literal the header lists."""
+    command = "for GIT_DIR in /a/.git /b/.git; do export GIT_DIR; git commit -m x; done"
+    point = walk.literal_values(command, "/w", inherit_environment=False).at(command.rindex("git "))
+    assert walk.git_env_maybe(point) == {"GIT_DIR": frozenset(("/a/.git", "/b/.git"))}
+
+
+@pytest.mark.parametrize("unknown", UNKNOWN_VALUE_POINTS + ["declare -n R=GIT_DIR", "export $N=/m/.git"])
+def test_after_a_point_the_walk_cannot_read_every_repository_name_reads_unread(unknown):
+    """Unread code may export any repository: the name reads unread (None), never as a value the text spells."""
+    command = "%s; git commit -m x" % unknown
+    point = walk.literal_values(command, "/w", inherit_environment=False).at(command.rindex("git "))
+    maybe = walk.git_env_maybe(point)
+    assert all(name in maybe and maybe[name] is None for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")), maybe
+
+
+@pytest.mark.parametrize("command,name,value", [
+    ("X=/a; X=/b; cd /w", "X", "/b"),
+    ("if c; then X=/a; else X=/b; fi; X=/c; cd /w", "X", "/c"),
+    ("set -a; X=/a; cd /w", "X", "/a"),
+])
+def test_a_name_holds_the_last_literal_its_path_assigned(command, name, value):
+    """The walk is path-sensitive: a name assigned again holds the last literal on every path, and `set -a` changes
+    only the export attribute, never which values the walk holds."""
+    point = walk.literal_values(command, "/w", inherit_environment=False).at(command.rindex("cd "))
+    assert point.get(name) == value, point
 
 
 def _overlay(command, marker="git", inherit=True, changed=False):
     from _shell_lex import lex
-    words = [word for segment in lex(command) for word in segment.words]
+    words = next(segment.words for segment in lex(command) if any(word.value == marker for word in segment.words))
     at = next(i for i, word in enumerate(words) if word.value == marker)
     values = walk.literal_values(command, "/w", inherit_environment=inherit)
     state = values.at(command.index(marker))
@@ -1790,12 +1951,22 @@ def _overlay(command, marker="git", inherit=True, changed=False):
     ("GIT_DIR=$(echo x) git status", {"GIT_DIR": walk._UNPROVABLE}),
     ("export EDITOR=x; EDITOR=y git commit", {"EDITOR": "y"}),
     ("git status", {}),
+    # a name a git call's own `--config-env=<key>=<name>` names is one git reads, wherever the shell sets it
+    ("E=vi git --config-env=core.editor=E commit", {"E": "vi"}),
+    ("export E=vi; git --config-env core.editor=E commit", {"E": "vi"}),
+    ("export E=vi; git -C /w --config-env=core.editor=E commit", {"E": "vi"}),
+    ("E=vi git commit", {}),                                 # no option names it
+    ("E=vi git commit --config-env=core.editor=E", {}),      # an option after the subcommand is the subcommand's
 ])
 def test_one_overlay_holds_the_prefix_the_exports_and_the_inherited_names_the_shell_changed(command, expected,
                                                                                             monkeypatch):
     monkeypatch.setenv("HOME", "/home/h")
     monkeypatch.delenv("GIT_DIR", raising=False)
     assert _overlay(command) == expected, command
+
+
+def test_a_config_env_word_of_a_program_that_is_not_git_names_no_name():
+    assert _overlay("E=vi echo --config-env=core.editor=E", marker="echo") == {}
 
 
 def test_a_walk_of_a_shell_that_ran_elsewhere_holds_no_baseline(monkeypatch):
@@ -1841,3 +2012,45 @@ def test_a_planted_guard_that_imports_the_seam_carries_the_write_grammar():
     for entry in ("hooks/_git_commit.py", "hooks/_shell_walk.py", "hooks/_own_worktree.py"):
         carried = closure([entry])
         assert {"hooks/_shell_writes.py", "hooks/_git_options.py", "hooks/_shell_lex.py"} <= set(carried), entry
+
+
+@pytest.mark.parametrize("command, here", [
+    ("x=$(git log $b); git merge-base x y", True),
+    ('for b in a b; do x=$(git log "$b") && git status; done; git status', True),
+    ("for b in a b; do git merge-base x y && echo z || echo \"$(git diff $b)\"; done", True),
+    # a body that may run a program still leaves the directory unknown
+    ("x=$(git branch $b); git merge-base x y", False),
+    ("x=$(git fetch $r); git status", False),
+])
+def test_a_substitution_whose_git_call_cannot_remove_a_path_keeps_the_directory(command, here):
+    """An unread word in a diff-family call is at most one output file, so the body leaves the shell's directory as
+    the walk held it; a call whose options run a program may have removed it."""
+    values = walk.literal_values(command, "/w", inherit_environment=False)
+    assert (values.at(len(command)).get("PWD") == "/w") is here, command
+
+
+@pytest.mark.parametrize("command,value", [
+    ("sudo env GIT_DIR=/m/.git git commit", "/m/.git"), ("xargs -i env GIT_DIR=/m/.git git commit", "/m/.git"),
+    ("sudo GIT_DIR=/m/.git git commit", "/m/.git"), ("env GIT_DIR=/m/.git sudo git commit", "/m/.git"),
+    ("xargs -I GIT_DIR=y git commit", None), ("timeout -s GIT_DIR=y 5 git commit", None),
+])
+def test_the_environment_a_wrapped_program_runs_with_is_read_past_sudo_and_xargs(command, value):
+    """Amendment 1 F5: which words before the program are wrappers, options, values and environment edits is one
+    reading (`_shell_lex.command_parts`), so an edit behind `sudo` or `xargs` reaches the program and an option's value
+    is no edit."""
+    import _shell_lex
+    words = _shell_lex.lex(command)[0].words
+    at = [word.value for word in words].index("git")
+    assert walk.command_environment({}, words, at).get("GIT_DIR") == value, command
+
+
+@pytest.mark.parametrize("command,texts", [
+    ("git rebase -x 'rm x' HEAD", ["rm x"]), ("sudo git rebase -x 'rm x' HEAD", ["rm x"]),
+    ("FOO=1 timeout 5 git rebase -x 'rm x' HEAD", ["rm x"]), ("xargs git rebase -x 'rm x'", ["rm x"]),
+    ("echo git rebase -x 'rm x'", []), ("printf '%s' git rebase -x 'rm x'", []), ("grep git -x 'rm x' f", []),
+])
+def test_only_the_segments_program_word_is_a_git_call_whose_code_is_read(command, texts):
+    """Amendment 1 F1: `git_bodies` reads the git call a segment runs, its program word past the prefix (`command_parts`);
+    a `git` another program takes as an argument is data."""
+    from _shell_lex import git_bodies, lex
+    assert [body.text for body in git_bodies(lex(command)[0])] == texts, command

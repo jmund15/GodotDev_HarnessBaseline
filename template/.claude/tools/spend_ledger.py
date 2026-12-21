@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
-"""spend_ledger.py — the sidecar spend ledger's segments: one bound for the file, one reader for every consumer.
-
-    python3 .claude/tools/spend_ledger.py rotate [--path LEDGER] [--limit BYTES]
+"""spend_ledger.py — the sidecar spend ledger's segments: one writer and one bound for the file, one reader for every
+consumer.
 
 The ledger (`~/.claude/sidecar_ledger.jsonl`, `SIDECAR_LEDGER_PATH` overrides it) is append-only and shared by every
-session. A launcher that writes a row first calls `rotate`: a ledger past `ROTATE_BYTES` is renamed to
-`<ledger>.seg-<UTC stamp>` and the next append starts a fresh file. No row is rewritten, copied or dropped.
+session. A row is written through `append`, which first rotates a ledger past `ROTATE_BYTES` to
+`<ledger>.seg-<UTC stamp>`, so the row starts a fresh file. No row is rewritten, copied or dropped.
 
 A segment's stamp is the second its rotation ran, which is an upper bound on its rows' timestamps (a row is stamped
 when written). So a reader that needs only rows stamped at or after `since` skips every segment whose stamp is
 earlier, exactly, and a reader that needs history reads them all. `paths` lists the files in order; `iter_lines`
 reads them, and a rotation that lands mid-pass loses and repeats no row.
 """
-import argparse
 import glob
+import json
 import os
 import re
 import sys
@@ -106,18 +105,13 @@ def rotate_if_large(path, limit=ROTATE_BYTES, now=None):
     return target
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    sub = parser.add_subparsers(dest="cmd", required=True)
-    rot = sub.add_parser("rotate")
-    rot.add_argument("--path")
-    rot.add_argument("--limit", type=int, default=ROTATE_BYTES)
-    args = parser.parse_args(argv)
-    rotated = rotate_if_large(args.path or default_path(), args.limit)
-    if rotated:
-        print(rotated)
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+def append(path, row, limit=ROTATE_BYTES, now=None):
+    """Append `row` as one JSON line, after rotating a ledger past `limit`, under the file's lock: every session writes
+    this file, and on Windows two unlocked appenders tear each other's rows. Waits for a contended lock. Returns False
+    when the file cannot be written: the ledger is advisory, so a launcher's run never fails over it."""
+    rotate_if_large(path, limit, now)
+    hooks = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks")
+    if hooks not in sys.path:
+        sys.path.insert(0, hooks)
+    import _hook_state
+    return _hook_state.append_jsonl_rotating(str(path), [row], max_bytes=None)

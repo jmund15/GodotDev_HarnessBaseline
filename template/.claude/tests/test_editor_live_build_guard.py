@@ -61,6 +61,15 @@ def test_dotnet_build_in_live_checkout_is_denied():
     assert denied(run(f'dotnet build "{TWIN}/{{PROJECT_NAME}}.csproj"', live=[TWIN]))
 
 
+def test_a_build_in_code_the_command_holds_is_denied():
+    """F6: the guard reads the one production of the command's code: a build in a body the command runs, or after a
+    move to a directory a name the command sets holds, lands in that checkout as a typed one does."""
+    for command, cwd in (("bash -c 'dotnet build'", TWIN), ("echo 'dotnet test --filter X' | bash", TWIN),
+                         ('D="%s"; cd "$D" && dotnet build' % TWIN, REPO)):
+        assert denied(run(command, live=[TWIN], cwd=cwd)), command
+    assert not denied(run("bash -c 'dotnet build'", live=[TWIN], cwd=REPO))
+
+
 def test_dotnet_build_elsewhere_passes():
     assert not denied(run('dotnet build {{PROJECT_NAME}}.csproj', live=[TWIN], cwd=REPO))
     assert not denied(run('dotnet --info', live=[TWIN], cwd=TWIN))

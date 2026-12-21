@@ -254,6 +254,23 @@ def main():
     cases.append(("the ambiguous pair is untouched by the unique verdict",
                   ("wf_1", "review:x") in items and ("wf_2", "review:x") in items))
 
+    # --- --pending names every unrated pair, however many --------------------
+    import contextlib
+    import io
+    many = os.path.join(root, "many", "session")
+    os.makedirs(os.path.join(many, "workflows"))
+    many_labels = ["seat-%02d" % i for i in range(12)]
+    write_run(os.path.join(many, "workflows"), "wf_many", many_labels)
+    shown, real_argv = io.StringIO(), sys.argv
+    sys.argv = [MODULE_PATH, "--session", many, "--pending"]
+    try:
+        with contextlib.redirect_stdout(shown):
+            om.main()
+    finally:
+        sys.argv = real_argv
+    cases.append(("--pending names every unrated pair, past ten",
+                  all("wf_many:%s" % label in shown.getvalue() for label in many_labels)))
+
     # --- archive applies the same exact/unique-key contract -------------------
     write_verdicts(om.PENDING_VERDICTS, {})
     archive_rows = [

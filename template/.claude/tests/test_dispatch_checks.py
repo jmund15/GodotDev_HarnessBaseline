@@ -437,6 +437,10 @@ def main():
         joined_refusal_cases(case, dc)
     else:
         case("wide_run_refusals cases ran", False, "no wide_run_refusals")
+    if hasattr(dc, "written_paths"):
+        written_paths_cases(case, dc)
+    else:
+        case("written_paths cases ran", False, "no written_paths")
 
     return report(cases)
 
@@ -539,6 +543,55 @@ def joined_refusal_cases(case, dc):
     why_many = dc.wide_run_refusals(many, root) or ""
     case("the joined denial names the first eight and counts the rest",
          "`job7`:" in why_many and "`job8`:" not in why_many and "(2 more)" in why_many, why_many)
+
+
+def written_paths_cases(case, dc):
+    """`written_paths` places each write against the base the command runs in: a resolvable cd moves it, and an
+    unresolvable cd leaves a relative target unplaced instead of hanging it on the directory the command left."""
+    base = tempfile.mkdtemp(prefix="dc_wp_base_")
+    other = tempfile.mkdtemp(prefix="dc_wp_other_")
+
+    def norm(path):
+        return os.path.normcase(os.path.abspath(path))
+
+    other_s = other.replace("\\", "/")
+    got = dc.written_paths("cd %s && echo x > f" % other_s, base)
+    case("a resolvable cd moves the base a relative write is placed against",
+         got == {norm(os.path.join(other, "f"))}, got)
+    got = dc.written_paths('D=%s; cd "$D"; echo x > f' % other_s, base)
+    case("a cd through a literal assignment moves the base a relative write is placed against",
+         got == {norm(os.path.join(other, "f"))}, got)
+    got = dc.written_paths('D=$(mktemp -d); cd "$D"; echo x > f', base)
+    case("a relative write after an unresolvable cd is not placed on the old base", got == set(), got)
+    target = os.path.join(other, "abs.txt")
+    got = dc.written_paths('cd "$D"; echo x > %s' % target.replace("\\", "/"), base)
+    case("an absolute write after an unresolvable cd is still reported", got == {norm(target)}, got)
+    got = dc.written_paths("pushd %s && echo x > f" % other_s, base)
+    case("a pushd moves the base a relative write is placed against",
+         got == {norm(os.path.join(other, "f"))}, got)
+    got = dc.written_paths('pushd "$D"; echo x > f', base)
+    case("a relative write after an unresolvable pushd is not placed on the old base", got == set(), got)
+    got = dc.written_paths("popd; echo x > f", base)
+    case("a relative write after popd is not placed on the old base", got == set(), got)
+    got = dc.written_paths("(cd %s); echo x > f" % other_s, base)
+    case("a relative write after a subshell cd is placed against the parent base",
+         got == {norm(os.path.join(base, "f"))}, got)
+    got = dc.written_paths("cd %s | cat; echo x > f" % other_s, base)
+    case("a relative write after a pipeline stage cd is placed against the parent base",
+         got == {norm(os.path.join(base, "f"))}, got)
+    got = dc.written_paths("if false; then cd %s; fi; echo x > f" % other_s, base)
+    case("a branch that does not run leaves the write on the command's base",
+         got == {norm(os.path.join(base, "f"))}, got)
+    got = dc.written_paths("env -C %s sh -c 'echo x > f'" % other_s, base)
+    case("a wrapper's directory option places the wrapped command's write",
+         got == {norm(os.path.join(other, "f"))}, got)
+    got = dc.written_paths("builtin eval 'echo x > f'", base)
+    case("builtin eval reports its inner write", got == {norm(os.path.join(base, "f"))}, got)
+    missing = os.path.join(other, "missing_dir")
+    got = dc.written_paths("cd %s; echo x > f" % missing.replace("\\", "/"), base)
+    case("a move to a missing directory leaves the relative write unplaced", got == set(), got)
+    got = dc.written_paths("cd %s; test -d nope && cd nope; echo x > f" % other_s, base)
+    case("a conditional move that may fail leaves the relative write unplaced", got == set(), got)
 
 
 def report(cases):

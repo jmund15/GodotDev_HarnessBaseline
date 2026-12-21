@@ -38,6 +38,8 @@ import ast
 import os
 import re
 import shlex
+import sys
+import warnings
 from collections import Counter, namedtuple
 
 # `quoting`: one character per character of `value`, how the shell quoted it: `u` unquoted (split, globbed, brace- and
@@ -940,6 +942,12 @@ def simples(node):
     return (each for each in nodes(node) if isinstance(each, Simple))
 
 
+def may_split(word):
+    """True when bash may turn the lexed `word` into several words: an unquoted expansion splits on IFS, and an
+    unquoted brace makes one word per alternative."""
+    return any(kind == "u" and re.search(r"[$`{]", text) for text, kind in word.parts)
+
+
 # -- bodies a segment runs ----------------------------------------------------------------------------------------
 _PS_COMMAND = re.compile(r"[-/]c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?", re.I)
 _CMD_RUN = re.compile(r"/{1,2}[ck]", re.I)
@@ -949,12 +957,13 @@ _NOEXEC = frozenset(("bash", "sh", "zsh", "dash", "ksh"))  # `-n` reads the prog
 
 def bodies(segment):
     """(kind, text) of each body `segment` runs: kind 'sh', 'pwsh' or 'cmd'. Substitutions in its words and
-    redirect targets, a heredoc a shell reads, and the program a launcher word takes (`bash -c`, `su root -c`,
-    `eval`, `watch`, `cmd /c`, `pwsh -Command`), wherever the launcher stands in the segment."""
+    redirect targets, a heredoc a shell reads, the program a launcher word takes (`bash -c`, `su root -c`,
+    `eval`, `watch`, `cmd /c`, `pwsh -Command`) wherever the launcher stands in the segment, and the code the segment's
+    git call runs (`git_bodies`)."""
     out = [("sh", sub.body) for sub in segment.substitutions]
     out += [("pwsh" if hd.reader in POWERSHELLS else "sh", hd.body) for hd in segment.heredocs
             if hd.reader in _SHELL_WORDS]
-    return out + launched_bodies(segment)
+    return out + launched_bodies(segment) + [("sh", body.text) for body in git_bodies(segment)]
 
 
 def launched_bodies(segment):
@@ -995,6 +1004,22 @@ def launched_bodies(segment):
     return out
 
 
+def git_bodies(segment):
+    """The `_git_options.Body` of each piece of shell code a git call of `segment` runs from its words, as written
+    (`_git_options.code`: a code option's value, the words after `bisect run` or `submodule foreach`, a `-c` value of
+    a key that names a command, the value of a `NAME=value` word before git that names one, the command an `ext::` URL
+    names), where git is the program the segment runs: its program word past reserved words, `NAME=value` and the
+    wrappers (`command_parts` through `PROGRAM_WRAPPERS`). A `git` another program takes as an argument (`echo git ...`)
+    is data. A word the shell expands is read as its text, which the walk reads as code it cannot hold."""
+    from _git_options import code
+    values = [w.value for w in segment.words]
+    at, _chdirs, edits = command_parts(values, through=PROGRAM_WRAPPERS)
+    if at >= len(values) or base(values[at]) != "git":
+        return []
+    env = dict(values[edit[1]].partition("=")[::2] for edit in edits if edit[0] == "set" and edit[1] is not None)
+    return code(values[at + 1:], env).bodies
+
+
 def walk(command, kind=None, depth=0):
     """(kind, text, segments, depth) for `command` (depth 0) and, depth first, every body its segments run
     (`bodies`). The top kind is "pwsh" for a `PowerShellText` command, else "sh"."""
@@ -1014,16 +1039,39 @@ _PYTHON_LAUNCHERS = {"subprocess": frozenset(("run", "Popen", "call", "check_cal
                      "os": frozenset(("system", "popen"))}
 
 
+PythonLaunch = namedtuple("PythonLaunch", "command cwd env")
+
+
 def python_commands(program):
-    """The shell command of each process `program` (Python source) starts through `subprocess` or `os.system` /
-    `os.popen`, in `ast.walk` order: a literal command string or argv list, or a name the program binds once to one.
-    A computed command, `os.exec*`/`os.spawn*` and `asyncio` are unread. A string handed to anything else is data, and
-    so is all of a program that does not parse."""
+    """The shell command of each process `program` (Python source) starts (`python_launches`)."""
+    return [launch.command for launch in python_launches(program)]
+
+
+def python_launches(program):
+    """`PythonLaunch(command, cwd, env)` for each process `program` (Python source) starts through `subprocess` or
+    `os.system` / `os.popen`, in `ast.walk` order. `command` is a literal command string or argv list, or a name the
+    program binds once to one. `cwd` is the launch's directory option: "" where it passes none, its literal value, and
+    None where its value is no literal, or the program calls `os.chdir` and the value is not absolute (the launch's
+    directory is then unread). `env` is True where the launch passes an `env=` other than `None` or `os.environ`: an
+    environment the program builds. A computed command,
+    `os.exec*`/`os.spawn*` and `asyncio` are unread. A string handed to anything else is data, and so is all of a
+    program that does not parse. Parsing prints nothing: a warning the program's own text raises (an invalid escape)
+    would reach the agent on the hook's stderr. Inside a `_git_commit.memoized` block (one payload) a program is parsed
+    once, whichever reader asks, so the result is a tuple no reader changes."""
+    memo = sys.modules.get("_git_commit")
+    if memo is None or not hasattr(memo, "cached"):
+        return _python_launches(program)
+    return memo.cached(("python_launches", program), lambda: _python_launches(program))
+
+
+def _python_launches(program):
     try:
-        tree = ast.parse(program)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(program)
     except (SyntaxError, ValueError):
-        return []
-    modules, functions, stores, assigned = {}, set(), Counter(), {}
+        return ()
+    modules, functions, stores, assigned, chdirs, environs = {}, set(), Counter(), {}, set(), set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             modules.update((alias.asname or alias.name, alias.name) for alias in node.names
@@ -1031,6 +1079,10 @@ def python_commands(program):
         elif isinstance(node, ast.ImportFrom) and node.module in _PYTHON_LAUNCHERS:
             functions.update(alias.asname or alias.name for alias in node.names
                              if alias.name in _PYTHON_LAUNCHERS[node.module])
+            if node.module == "os":
+                chdirs.update(alias.asname or alias.name for alias in node.names if alias.name == "chdir")
+        if isinstance(node, ast.ImportFrom) and node.module == "os":
+            environs.update(alias.asname or alias.name for alias in node.names if alias.name == "environ")
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
             stores[node.id] += 1
         elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
@@ -1057,6 +1109,19 @@ def python_commands(program):
             return _PYTHON_LAUNCHERS.get(owner.args[0].value, ())
         return ()
 
+    def moves(call):
+        """True for `os.chdir(...)`: every later launch's directory is the one it names."""
+        return (isinstance(call, ast.Name) and call.id in chdirs) or (
+            isinstance(call, ast.Attribute) and call.attr == "chdir" and isinstance(call.value, ast.Name)
+            and modules.get(call.value.id) == "os")
+
+    def inherits(env):
+        """True for an `env=` that hands the launch the program's own environment: `None` or `os.environ`."""
+        return (isinstance(env, ast.Constant) and env.value is None) or (
+            isinstance(env, ast.Attribute) and env.attr == "environ" and isinstance(env.value, ast.Name)
+            and modules.get(env.value.id) == "os") or (isinstance(env, ast.Name) and env.id in environs)
+
+    moved = any(isinstance(node, ast.Call) and moves(node.func) for node in ast.walk(tree))
     found = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -1069,9 +1134,16 @@ def python_commands(program):
         value = literal(arg) if arg is not None else None
         if isinstance(value, list) and all(isinstance(word, str) for word in value):
             value = shlex.join(value)
-        if isinstance(value, str):
-            found.append(value)
-    return found
+        if not isinstance(value, str):
+            continue
+        keywords = {key.arg: key.value for key in node.keywords if key.arg}
+        cwd = "" if "cwd" not in keywords else literal(keywords["cwd"])
+        if cwd is not None and not isinstance(cwd, str):
+            cwd = None
+        if moved and not (cwd and (os.path.isabs(cwd) or cwd.startswith("/"))):
+            cwd = None  # read from the directory `os.chdir` moved to, which the walk does not hold
+        found.append(PythonLaunch(value, cwd, "env" in keywords and not inherits(keywords["env"])))
+    return tuple(found)
 
 
 # -- option readers -----------------------------------------------------------------------------------------------
@@ -1188,37 +1260,124 @@ _WRAPPERS = {
 # Wrappers that also run their operand but change its user or session; a caller that must prove a repository's
 # state passes them in `through` only when it does not need to.
 OPAQUE_WRAPPERS = {
-    "sudo": (frozenset({"-u", "-g", "-h", "-p", "-C", "--user", "--group", "--host", "--prompt", "--chdir"}), 0),
+    "sudo": (frozenset({"-u", "-g", "-h", "-p", "-C", "-D", "--user", "--group", "--host", "--prompt", "--chdir"}), 0),
     "doas": (frozenset({"-u", "-C"}), 0),
     "builtin": (frozenset(), 0),
     "setsid": (frozenset(), 0),
 }
+# Wrapper options that change the directory their wrapped program runs in, by wrapper name.
+_CHDIR_OPTIONS = {"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir")}
 
 
 # xargs options that take the next word; the optional-value ones (`-i`, `-l`, `-e`) take only an attached value.
 XARGS_VALUES = frozenset(("-I", "-L", "-n", "-P", "-a", "-d", "-E", "-s", "--arg-file", "--delimiter", "--max-args",
                           "--max-procs", "--max-chars", "--process-slot-var"))
+# The wrappers a reader of the program a command runs steps through besides `_WRAPPERS` (`command_parts` `through`):
+# `sudo` and `xargs` run their operand with the environment edits written before it, so the program's environment and
+# the program word are read past them as one reading.
+PROGRAM_WRAPPERS = ("sudo", "xargs")
+
+
+def _env_options(tokens, index, chdirs, edits):
+    """The index past `env`'s options from `tokens[index]` (GNU env: short options cluster, `-u`/`-C` take the rest of
+    their word or the next one, a lone `-` is `-i`, `--` ends them), appending each `-C`/`--chdir` directory to
+    `chdirs` and each environment edit to `edits` as `command_parts` describes them."""
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "-":
+            edits.append(("clear",))
+        elif token == "--":
+            return index + 1
+        elif not token.startswith("-"):
+            return index
+        elif token.startswith("--"):
+            long_name, sep, _value = token.partition("=")
+            if long_name == "--ignore-environment":
+                edits.append(("clear",))
+            elif long_name in ("--unset", "--chdir"):
+                if sep:
+                    where = (index, len(long_name) + 1)
+                else:
+                    index += 1
+                    where = (index, 0) if index < len(tokens) else (None, 0)
+                (edits.append(("unset",) + where) if long_name == "--unset" else chdirs.append(where))
+        else:
+            for at in range(1, len(token)):
+                letter = token[at]
+                if letter == "i":
+                    edits.append(("clear",))
+                elif letter in "uC":
+                    if at + 1 < len(token):
+                        where = (index, at + 1)
+                    else:
+                        index += 1
+                        where = (index, 0) if index < len(tokens) else (None, 0)
+                    (edits.append(("unset",) + where) if letter == "u" else chdirs.append(where))
+                    break
+        index += 1
+    return index
+
+
+def command_parts(tokens, through=()):
+    """(program index, directory options, environment edits) for `tokens`: where the program word sits after reserved
+    words, `NAME=value` and wrapper prefixes (`nohup`, `timeout 600`, `env -u X FOO=1`, and the `OPAQUE_WRAPPERS` named
+    in `through`); each directory-changing wrapper option before it in order as `(index, prefix)`: the token at `index`
+    holds the directory text from `prefix` on (`--chdir=DIR`, `-CDIR`, otherwise the whole word), or index None when
+    the option has no value word (`env -C`, `env --chdir`, and, with `sudo` in `through`, `sudo -D` and `sudo
+    --chdir`); and each change the shell's prefix and `env` make to the program's environment, in order: `("set",
+    index)` for the `NAME=value` token there, `("unset", index, prefix)` for the name `env -u`/`--unset` gives from
+    `prefix` on (index None when it has no word), and `("clear",)` for `env -i`, `--ignore-environment` or `-`. A
+    wrapper option's value is never an edit. `xargs` in `through` is read with its options (`XARGS_VALUES`)."""
+    index, chdirs, edits = 0, [], []
+    while index < len(tokens) and (tokens[index] in _RESERVED or _ENV_ASSIGNMENT.match(tokens[index])):
+        if tokens[index] not in _RESERVED:
+            edits.append(("set", index))
+        index += 1
+    while index < len(tokens):
+        name = base(tokens[index])
+        spec = _WRAPPERS.get(name) or (OPAQUE_WRAPPERS.get(name) if name in through else None) or (
+            (XARGS_VALUES, 0) if name == "xargs" and name in through else None)
+        if spec is None:
+            return index, chdirs, edits
+        value_options, positionals = spec
+        index += 1
+        if name == "env":
+            index = _env_options(tokens, index, chdirs, edits)
+            while index < len(tokens) and _ENV_ASSIGNMENT.match(tokens[index]):
+                edits.append(("set", index))
+                index += 1
+            continue
+        while index < len(tokens) and tokens[index].startswith("-") and tokens[index] != "-":
+            token = tokens[index]
+            options = _CHDIR_OPTIONS.get(name, ())
+            if token in value_options:
+                if token in options:
+                    chdirs.append((index + 1, 0) if index + 1 < len(tokens) else (None, 0))
+                index += 2
+            else:
+                long_name, sep, _rest = token.partition("=")
+                if sep and token.startswith("--") and long_name in options:
+                    chdirs.append((index, len(long_name) + 1))
+                elif token[:2] in options and len(token) > 2 and not token.startswith("--"):
+                    chdirs.append((index, 2))
+                index += 1
+        index += positionals
+        # bash's `time` is a reserved word, so the command after it takes a prefix; `sudo` sets `NAME=value` operands
+        while name in ("time", "sudo") and index < len(tokens) and _ENV_ASSIGNMENT.match(tokens[index]):
+            edits.append(("set", index))
+            index += 1
+    return index, chdirs, edits
+
+
+def command_prefix(tokens, through=()):
+    """(program index, directory options) of `command_parts`."""
+    return command_parts(tokens, through)[:2]
 
 
 def command_index(tokens, through=()):
     """Index of the program `tokens` runs after reserved words, `NAME=value` and wrapper prefixes (`nohup`,
     `timeout 600`, `env -u X FOO=1`, and the `OPAQUE_WRAPPERS` named in `through`)."""
-    index = 0
-    while index < len(tokens) and (tokens[index] in _RESERVED or _ENV_ASSIGNMENT.match(tokens[index])):
-        index += 1
-    while index < len(tokens):
-        name = base(tokens[index])
-        spec = _WRAPPERS.get(name) or (OPAQUE_WRAPPERS.get(name) if name in through else None)
-        if spec is None:
-            return index
-        value_options, positionals = spec
-        index += 1
-        while index < len(tokens) and tokens[index].startswith("-") and tokens[index] != "-":
-            index += 2 if tokens[index] in value_options else 1
-        while name == "env" and index < len(tokens) and _ENV_ASSIGNMENT.match(tokens[index]):
-            index += 1
-        index += positionals
-    return index
+    return command_prefix(tokens, through)[0]
 
 
 def executable_index(segment):
@@ -1227,8 +1386,10 @@ def executable_index(segment):
 
 
 def _shell_operand(tokens, index):
+    """(index of the operand after a `bash`/`sh` word's options, whether `-c` makes it a command string, whether the
+    shell starts with allexport on: `-a`, `-o allexport`, the last of them and `+a`/`+o allexport` winning)."""
     index += 1
-    command_string = False
+    command_string = allexport = False
     while index < len(tokens) and tokens[index][:1] in ("-", "+"):
         option = tokens[index]
         index += 1
@@ -1240,13 +1401,20 @@ def _shell_operand(tokens, index):
             continue
         letters = option[1:]
         if option[0] == "-" and "n" in letters:
-            return len(tokens), False
+            return len(tokens), False, False
         command_string |= option[0] == "-" and "c" in letters
-        index += letters.count("o") + letters.count("O")
-    return index, command_string
+        for letter in letters:
+            if letter == "a":
+                allexport = option[0] == "-"
+            elif letter in "oO":
+                if letter == "o" and index < len(tokens) and tokens[index] == "allexport":
+                    allexport = option[0] == "-"
+                index += 1
+    return index, command_string, allexport
 
 
-LauncherBody = namedtuple("LauncherBody", "body start end scoped")
+# `allexport`: the shell the body runs in starts with allexport on (`bash -a -c`), so each assignment exports.
+LauncherBody = namedtuple("LauncherBody", "body start end scoped allexport", defaults=(False,))
 
 
 def literal_launcher_body(tokens, index):
@@ -1259,9 +1427,9 @@ def literal_launcher_body(tokens, index):
         return LauncherBody(" ".join(tokens[index + 1:]), index + 1, len(tokens), False)
     if head not in ("bash", "sh"):
         return None
-    operand, command_string = _shell_operand(tokens, index)
+    operand, command_string, allexport = _shell_operand(tokens, index)
     if command_string and operand < len(tokens):
-        return LauncherBody(tokens[operand], operand, operand + 1, True)
+        return LauncherBody(tokens[operand], operand, operand + 1, True, allexport)
     return None
 
 
@@ -1332,7 +1500,6 @@ def shell_code(command):
     return "".join(out)
 
 
-Invocation = namedtuple("Invocation", "kind script path args")
 PYTHON_PROGRAM = r"python(?:3(?:\.\d+)?)?|py"  # the program names `is_python` accepts, as pattern text for a command-line regex
 _PYTHON = re.compile(PYTHON_PROGRAM)
 
@@ -1341,36 +1508,3 @@ def is_python(word):
     """True when a program word runs a Python interpreter: `python`, `python3`, `python3.12` or `py`, under any
     directory and with or without `.exe`."""
     return bool(_PYTHON.fullmatch(base(word)))
-
-
-def launcher_invocations(command):
-    """[Invocation(kind, script, path, args)] for each executed segment that runs the seat launcher (`seat.sh`, paid
-    external work), in the command and every body it runs (`walk`); reserved words, `NAME=value` and wrapper prefixes
-    are stepped over, and a python or bash script operand is read past its interpreter's options. `bash -n` runs
-    nothing."""
-    calls = []
-    for _kind, _text, segments, _depth in walk(command):
-        for seg in segments:
-            segment = [w.value for w in seg.words]
-            index = command_index(segment)
-            if index >= len(segment):
-                continue
-            executable = base(segment[index])
-            script_index = index
-            if _PYTHON.fullmatch(executable):
-                script_index += 1
-                while script_index < len(segment) and segment[script_index].startswith("-"):
-                    if segment[script_index] in ("-c", "-m"):
-                        script_index = len(segment)
-                        break
-                    script_index += 1
-            elif executable in ("bash", "sh"):
-                script_index, command_string = _shell_operand(segment, index)
-                if command_string:
-                    continue
-            if script_index >= len(segment):
-                continue
-            path = segment[script_index]
-            if base(path) == "seat.sh":
-                calls.append(Invocation("seat", "seat.sh", path, segment[script_index + 1:]))
-    return calls

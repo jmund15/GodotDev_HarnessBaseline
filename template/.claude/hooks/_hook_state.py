@@ -1031,8 +1031,9 @@ def append_jsonl_rotating(path, records, max_bytes=2_000_000, keep_lines=500):
     """Append one JSON line per record under the file's lock; once the file passes `max_bytes`
     (None: never), keep the newest `keep_lines` first (tail rotation via tempfile + rename).
     The lock is load-bearing: Windows emulates append mode with a seek then a write, so two
-    unlocked appenders overwrite each other's tail and tear a row. Best-effort: returns False
-    on any failure or a lock timeout, never raises — every caller is an observer hook."""
+    unlocked appenders overwrite each other's tail and tear a row. A contended append waits for
+    the lock rather than dropping its rows; returns False when the file or lock path cannot be
+    written, never raises."""
     if not records:
         return True
     try:
@@ -1040,7 +1041,7 @@ def append_jsonl_rotating(path, records, max_bytes=2_000_000, keep_lines=500):
         os.makedirs(directory, exist_ok=True)
     except OSError:
         return False
-    lock = _acquire_json_lock(path)
+    lock = _acquire_json_lock(path, None)
     if lock is None and _file_lock is not None:
         return False
     try:
@@ -1061,10 +1062,12 @@ def append_jsonl_rotating(path, records, max_bytes=2_000_000, keep_lines=500):
         _release_json_lock(lock)
 
 
-def _acquire_json_lock(path):
+def _acquire_json_lock(path, timeout=_LOCK_WAIT_SECONDS):
+    # timeout=None waits until acquired: a JSONL append loses no row to contention, while a state
+    # update keeps the fail-open wait so an advisory hook can still skip its write.
     if _file_lock is None:
         return None
-    return _file_lock.acquire(path + ".lock", _LOCK_WAIT_SECONDS)
+    return _file_lock.acquire(path + ".lock", timeout)
 
 
 def _release_json_lock(handle):

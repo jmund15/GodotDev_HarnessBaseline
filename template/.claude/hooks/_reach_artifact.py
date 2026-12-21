@@ -149,7 +149,8 @@ def prompt_file(root, job):
 def _orders_a_runner(root, job, reads):
     """True when the job declares a runner `gate_cadence.wide` names: an entry of its `runs`
     or a `check` of its brief's `task` block (`_dispatch_checks.declared_commands`). The brief's prose is never read.
-    The brief and each script the classifier looked in are appended to `reads`."""
+    The brief, the adaptation files the cadence comes from, each script the classifier looked in and each unit file a
+    declared narrowing read are appended to `reads`."""
     import _dispatch_checks
     import _wide_runs
     prompt = prompt_file(root, job)
@@ -157,6 +158,9 @@ def _orders_a_runner(root, job, reads):
         reads.append(prompt)
     text = _read(prompt, [""]) if prompt else None
     commands = _dispatch_checks.declared_commands(_dispatch_checks.declared_runs(job), text)
+    if commands:
+        import adaptation
+        reads.extend(str(path) for path in adaptation.adaptation_files(os.path.join(root, ".claude")))
     return any(run["runner"] != "<gate_cadence>"
                for command in commands for run in _wide_runs.classify(command, root, root, reads))
 
@@ -178,10 +182,12 @@ def _effort_written(job):
 
 def _job_fields(root, jobs, reads):
     import tool_profiles
+    reads.append(tool_profiles.TABLE_PATH)
     kinds = (tool_profiles.load_table().get("kinds") or {})
     found = set()
     for job in jobs:
-        row = kinds.get(job.get("kind")) or {}
+        kind = job.get("kind")
+        row = (kinds.get(kind) if isinstance(kind, str) else None) or {}
         if "rows" in job or "alias" in job:
             found.add("rows")
             if row.get("guard") != "review":
@@ -233,9 +239,10 @@ def _json_fields(root, text, reads):
 
 def fields_read(path, text):
     """`(fields, reads)` for the artifact at `path` holding `text`: the set of `artifact:` field names it carries (the
-    module docstring's table) and the sorted paths of the other files that parse read to judge `runtime-concurrent`,
-    the briefs a jobs file names and each script the wide-runner classifier looked in for their declared commands. A caller that
-    caches the fields stamps these files too. `reads` is [] for any file that is no jobs file."""
+    module docstring's table) and the sorted paths of every other file that parse opened: the kinds table, the briefs a
+    jobs file names, the adaptation files the cadence comes from, each script the wide-runner classifier looked in for
+    declared commands and each unit file a declared narrowing read. A caller that caches the fields stamps these files
+    too. `reads` is [] for any file that is no jobs file."""
     norm = _norm(path)
     suffix = os.path.splitext(norm)[1].lower()
     reads = []

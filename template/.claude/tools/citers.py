@@ -31,6 +31,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "hooks"))
+import _git_objects  # noqa: E402
 import _git_run  # noqa: E402
 import adaptation  # noqa: E402  (the project's `doc_roots`)
 import layer_closure  # noqa: E402  (_doc_candidates: how a cited token resolves to a path)
@@ -557,10 +558,11 @@ def sweep(surfaces, repo=REPO, vault=None, after=None, plan=None):
                 "excludedRows": {reason: len(rows) for reason, rows in excluded.items()}}
     subjects = []
     if plan is not None:
-        code, digest, err = git(repo, "hash-object", str(plan))
-        if code:
-            raise Usage(f"{plan}: cannot hash subject ({err.strip()})")
-        subjects.append({"path": str(plan), "hash": digest.strip(), "head": git(repo, "rev-parse", "HEAD")[1].strip()})
+        try:
+            digest = _git_objects.store_path(repo, str(plan))
+        except OSError as exc:
+            raise Usage(f"{plan}: cannot hash subject ({exc})") from None
+        subjects.append({"path": str(plan), "hash": digest, "head": git(repo, "rev-parse", "HEAD")[1].strip()})
     return {"surfaces": surfaces, "citers": citers, "duties": found_duties, "coverage": coverage, "subjects": subjects}
 
 

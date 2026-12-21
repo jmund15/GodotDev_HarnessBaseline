@@ -152,6 +152,21 @@ def main():
     ):
         cases.append(("%s: the launch is an invocation" % label,
                       _plain(_call("launcher_invocations", command)) == x_launch))
+    # The launches are read from the one production of the code a command holds (`hooks/_shell_code.py`): every body
+    # it runs, each word as bash passes it.
+    for label, command in (
+        ("a script the command wrote and runs", "printf 'bash a/x_sidecar.sh -m f\\n' > s.sh; bash s.sh"),
+        ("a heredoc a shell reads", "bash <<'EOF'\nbash a/x_sidecar.sh -m f\nEOF"),
+        ("what a shell reads on stdin", "echo 'bash a/x_sidecar.sh -m f' | bash"),
+        ("a launcher path the call holds", "L=a/x_sidecar.sh; bash $L -m f"),
+        ("a program word the call holds", "B=bash; $B a/x_sidecar.sh -m f"),
+        ("a Python launch", "python3 -c \"import os; os.system('bash a/x_sidecar.sh -m f')\""),
+    ):
+        cases.append(("%s: the launch is an invocation" % label,
+                      _plain(_call("launcher_invocations", command)) == x_launch))
+        cases.append(("%s: the launch is counted once" % label, _call("launch_count", command, "sidecar") == 1))
+    cases.append(("a launch line a heredoc holds as data is not counted",
+                  _call("launch_count", "cat > run.sh <<'EOF'\nbash a/x_sidecar.sh -m f\nEOF", "sidecar") == 0))
     cases.append(("a for/do-body fan-out is a fanout invocation",
                   _plain(_call("launcher_invocations",
                                "for i in 1; do python3 t/sidecar_fanout.py j.json; done"))
@@ -327,7 +342,7 @@ def main():
     calls = _call("launcher_calls", substituted) or []
     parsed = _call("parse_fanout_args", calls[0][2]) if calls else None
     cases.append(("a command substitution in a fan-out option value keeps the argv parseable",
-                  bool(parsed) and parsed[0] == "$S/jobs.json" and parsed[1] == "$S/out"))
+                  bool(parsed) and parsed[0] == "r5/jobs.json" and parsed[1] == "r5/out"))
     inner = _call("launcher_calls", "echo $(bash a/x_sidecar.sh -m f)") or []
     cases.append(("a launcher inside a substitution body is still read",
                   [c[:2] for c in inner] == [("sidecar", "x_sidecar.sh")]))

@@ -65,6 +65,32 @@ def _malformed(session_id, path, text):
     return ""
 
 
+def _pinned_tiers(artifacts):
+    """The sorted canonical tiers the written jobs files among `artifacts` pin (each job's written `tier`, else its
+    `kind` row's, `_dispatch_checks.job_tier`), or None when none is a jobs file or a job's tier cannot be read. The
+    jobs are read as the fan-out reads them (`_reach_artifact._jobs`: `jobs`, `chains` or a bare list)."""
+    import json
+    import _dispatch_checks
+    import _reach_artifact
+    tiers = set()
+    for _path, text, _found, wrote in artifacts:
+        if not wrote:
+            continue
+        try:
+            jobs = _reach_artifact._jobs(json.loads(text))
+        except ValueError:
+            continue
+        for job in jobs:
+            try:
+                tier = _dispatch_checks.job_tier(job.get("kind"), job.get("tier"))[0]
+            except ValueError:
+                return None
+            if not tier:
+                return None
+            tiers.add(tier)
+    return sorted(tiers) or None
+
+
 def _due_units(payload, path, found):
     """`(root, units)`: the units the artifact at `path` declares for its `found` fields that this window does not hold.
     A write that carries `rows` while the lean condition holds also calls for the `lean` unit
@@ -182,7 +208,8 @@ def process(payload, merged_size=0, deadline=None):
             import model_ladder_gate
             malformed = [_malformed(session_id, path, text) for path, text, found, wrote in artifacts
                          if wrote and "brief" in found]
-            notice = model_ladder_gate.advance_notice(payload) if any(wrote for *_rest, wrote in artifacts) else ""
+            notice = (model_ladder_gate.advance_notice(payload, _pinned_tiers(artifacts))
+                      if any(wrote for *_rest, wrote in artifacts) else "")
             lines = [line for line in malformed + [notice] if line]
             parts = [LINE_SEP.join(lines)] if lines else []
         for path, _text, found, _wrote in artifacts:

@@ -114,21 +114,17 @@ def _lists(source, rel):
 
 
 def _composes(path, tail):
-    """True when the checkout holding `path` has a composer that lists `tail`. The checkout's composer is the nearest
-    ancestor's `.claude/tools/baseline_sync.py`, and the walk ends at the directory holding `.git`: a `.claude/`
-    without that file (a relative write from a drifted cwd leaves one holding only records) is passed over, never
-    taken as a checkout with no composer."""
-    d = os.path.dirname(os.path.abspath(native_path(path)))
-    while True:
-        try:
-            with open(os.path.join(d, ".claude", "tools", "baseline_sync.py"), encoding="utf-8", errors="replace") as fh:
-                return _lists(fh.read(), ".claude/" + tail)
-        except OSError:
-            pass
-        up = os.path.dirname(d)
-        if up == d or os.path.exists(os.path.join(d, ".git")):
-            return False
-        d = up
+    """True when the composer of the harness root holding `path` lists `tail`. The root is
+    `_checkout_root.harness_root` of the path's directory: the nearest ancestor whose `.claude/` is a harness root (a
+    checkout root, or a nested root the repository tracks), so a stray `.claude/` is passed over and the walk ends at
+    `.git`. Its composer is `.claude/tools/baseline_sync.py` below that root; a root with none composes nothing."""
+    from _checkout_root import harness_root
+    root = harness_root(os.path.dirname(os.path.abspath(native_path(path))))
+    try:
+        with open(os.path.join(root, ".claude", "tools", "baseline_sync.py"), encoding="utf-8", errors="replace") as fh:
+            return _lists(fh.read(), ".claude/" + tail)
+    except OSError:
+        return False
 
 
 def process(payload):

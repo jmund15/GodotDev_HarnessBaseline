@@ -82,7 +82,7 @@ TRAILING_PUNCT = '.,;:*|!?'
 CODE_SUFFIXES = frozenset(('.py', '.ps1', '.psm1', '.sh', '.bash', '.cmd', '.bat', '.cs', '.gd',
                            '.gdshader', '.js', '.mjs', '.ts', '.json', '.yml', '.yaml', '.toml'))
 # Top-level scratch folders a tool keeps across sessions; the harness_prune close predicate never counts them.
-TOOL_OWNED_SCRATCH = ('session_end', 'boot', 'kfm', 'eval_out', 'linux_preview')
+TOOL_OWNED_SCRATCH = ('session_end', 'boot', 'kfm', 'eval_out')
 
 
 def _entry_for(segment, names):

@@ -387,11 +387,31 @@ def case_readers_validation():
         check("the cadence table names " + label, any("reach[0].readers" in e for e in errors), str(errors))
 
 
+def case_shared_text_helpers():
+    root = plant("neutral", TABLE)
+    tools = os.path.join(root, ".claude", "tools")
+    copies = sorted(os.listdir(tools))
+    check("reach_run's import closure holds no web UI scanner (drift_scan.py)", "drift_scan.py" not in copies, str(copies))
+    check("reach_run's import closure holds the shared text helper module", "source_text.py" in copies, str(copies))
+    code, out, _calls = run(root, "--paths", "src/a.ts")
+    check("the planted reach_run still runs", code == 0, out)
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools"))
+    try:
+        import drift_scan, reach_run, source_text
+    except ImportError as exc:
+        failures.append("shared text helper module unavailable: %s" % exc)
+        return
+    check("both tools take the comment masker and template scanner from one shared module",
+          reach_run._mask_lines is source_text.mask_comments and reach_run.template_parts is source_text.template_parts
+          and drift_scan.mask_comments is source_text.mask_comments and drift_scan.template_parts is source_text.template_parts)
+
+
 if __name__ == "__main__":
     try:
         for fn in (case_matched_entries, case_long_path_list_splits, case_fallback_and_exempt, case_wide_entries_in_a_dispatched_job, case_wide_verdict_reads_every_chunk, case_failure, case_dry_run,
                    case_no_config, case_refusal, case_git_collection,
-                   case_readers, case_directory_and_glob_readers, case_root_word_is_data, case_readers_validation):
+                   case_readers, case_directory_and_glob_readers, case_root_word_is_data, case_readers_validation,
+                   case_shared_text_helpers):
             try:
                 fn()
             except Exception as exc:  # noqa: BLE001 - a crash is a failure

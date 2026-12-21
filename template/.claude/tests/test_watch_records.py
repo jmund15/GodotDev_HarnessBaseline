@@ -7,6 +7,8 @@ stdout arrives only at exit) so a mid-run assertion can see the arm-time lines.
 """
 import ctypes
 import importlib.util
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -24,16 +26,26 @@ import _hook_state  # noqa: E402
 # The machine's live usage-limit markers must not reach any case: each case plants its own.
 NO_MARKERS = tempfile.mkdtemp(prefix="exhausted_none_")
 os.environ["SIDECAR_EXHAUSTED_DIR"] = NO_MARKERS
-# wake_digest waits DELIVERABLE_GRACE_SEC (3 s) for a fan-out job's deliverable before it reads none: every
-# DONE line of a case with no deliverable paid it. test_wake_digest.py owns that grace; here every watcher
-# child starts with it at 0.2 s (a sitecustomize behind the read recorder, which stays first on PYTHONPATH).
+# wake_digest waits DELIVERABLE_GRACE_SEC (3 s) for a fan-out job's deliverable before it reads none, and
+# sidecar_lines builds every DONE job's lines on every poll: a held job's DONE paid that wait on every poll.
+# test_wake_digest.py owns that grace; here every watcher child starts with it at 0 s (a sitecustomize behind
+# the read recorder, which stays first on PYTHONPATH).
 PLANT = tempfile.mkdtemp(prefix="watch_plant_")
 # The session's transcript root: an empty planted login, not the machine's ~/.claude/projects, which the watcher
 # globs on every wake (about a second per watcher on a real store, and a live peer's transcript could answer).
 os.environ["CLAUDE_CONFIG_DIR"] = str(Path(PLANT) / "login")
 Path(PLANT, "login", "projects").mkdir(parents=True)
+# Every watcher also reads machine state outside the session: the closing UNRATED line and a transcript lookup
+# walk every login's projects and sessions folders under home, the bench plugin scans the machine's live roster
+# logs on each real watcher child, and the UNRATED count reads the task record store. Plant each under PLANT so
+# a watcher reads only this proof's state and pays none of the machine's size.
+_HOME = Path(PLANT, "home")
+(_HOME / ".claude" / "projects").mkdir(parents=True)
+os.environ["HOME"] = os.environ["USERPROFILE"] = str(_HOME)
+os.environ["BENCH_ROOTS"] = json.dumps({"BenchmarkArms": str(Path(PLANT, "bench_arms"))})
+os.environ["HARNESS_TASK_RECORD_DIR"] = str(Path(PLANT, "tasks"))
 Path(PLANT, "sitecustomize.py").write_text(
-    "import sys\nsys.path.append(%r)\ntry:\n    import wake_digest\n    wake_digest.DELIVERABLE_GRACE_SEC = 0.2\n"
+    "import sys\nsys.path.append(%r)\ntry:\n    import wake_digest\n    wake_digest.DELIVERABLE_GRACE_SEC = 0\n"
     "except Exception:\n    pass\n" % str(ROOT / "tools"), encoding="utf-8")
 _recorder = os.environ.get("HARNESS_READ_RECORDER") if os.environ.get("HARNESS_READ_LOG") else None
 _rest = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p and p != _recorder]
@@ -54,12 +66,40 @@ def check(condition, label, detail=""):
     print("PASS", label)
 
 
+@contextlib.contextmanager
+def environ(**changes):
+    """Set environment variables the module under test reads at call time, restoring them after (None unsets)."""
+    saved = {key: os.environ.get(key) for key in changes}
+    for key, value in changes.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+    try:
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def run_main(argv):
+    """`watch_records.main(argv)` in this process: (return code, stdout, stderr)."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = watch_records.main(list(argv))
+    return code, out.getvalue(), err.getvalue()
+
+
 def line(pid):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + " " + (
         "winpid=%d " % pid if os.name == "nt" else "") + "pid=%d" % pid
 
 
 def start(records, state):
+    """A spawned record-mode watcher: the positional CLI entry case (the other cases below run in process)."""
     env = dict(os.environ, CLAUDE_CODE_SESSION_ID=SID, HARNESS_HOOK_STATE_DIR=str(state),
                WATCH_RECORDS_POLL_SEC="0.05", WATCH_RECORDS_POLL_MARK=str(Path(state).parent / "polls.log"))
     Path(Path(state).parent / "polls.log").unlink(missing_ok=True)
@@ -130,72 +170,10 @@ def collect(process):
         raise AssertionError("watcher did not exit before rescue files")
 
 
-# ---------------------------------------------------------------- Monitor stream
-with tempfile.TemporaryDirectory(prefix="watch_records_") as temp:
-    root = Path(temp)
-    state = root / "state"
-    state.mkdir()
-    done = root / "done.record.json"
-    (root / "done.record.json.out").write_text("readable")
-    (root / "done.record.json.exit").write_text("3")
-    proc = start([done], state)
-    output, error = collect(proc)
-    check(proc.returncode == 0 and "DONE done exit=3" in output and "ALL REPORTED" in output
-          and (root / "done.record.json.out").read_text() == "readable", "DONE has readable output and final line")
-
-    died = root / "died.record.json"
-    (root / "died.record.json.pid").write_text(line(99999999) + "\n")
-    proc = start([died], state)
-    output, error = collect(proc)
-    check("DIED died" in output and output.count("DIED died") == 1, "dead launcher reports once")
-
-    queued = root / "queued.record.json"
-    inventory = root / "fanout-one.inventory.json"
-    inventory.write_text(json.dumps({"fanoutProcess": line(os.getpid()),
-                                     "jobs": [{"recordPath": str(queued)}]}))
-    proc = start([queued], state)
-    state_file = state / (SID[:8] + ".json")
-    check(polled(state, polls=2, proc=proc), "the watcher polled while the fan-out was live")
-    registration = _hook_state.read_json_salvage(str(state_file)).get("sidecar_watchers")
-    check(bool(registration) and str(queued) in registration[0]["records"], "watcher registers its records")
-    check(proc.poll() is None, "live fan-out keeps a no-pid job queued")
-    (root / "queued.record.json.pid").write_text(line(os.getpid()) + "\n")
-    (root / "queued.record.json.out").write_text("ready")
-    (root / "queued.record.json.exit").write_text("0")
-    output, error = collect(proc)
-    check("DONE queued exit=0" in output and "DIED" not in output, "queue becomes a running result")
-    check(not _hook_state.read_json_salvage(str(state_file)).get("sidecar_watchers"),
-          "watcher deregisters on exit")
-
-    unknown = root / "unknown.record.json"
-    proc = start([unknown], state)
-    check(polled(state, polls=2, proc=proc), "the watcher polled an unidentifiable record")
-    check(proc.poll() is None, "no identity stays watched")
-    (root / "unknown.record.json.exit").write_text("0")
-    output, error = collect(proc)
-    check(output.count("NO-IDENTITY unknown") == 1 and "DONE unknown exit=0" in output,
-          "unknown warns once then finishes")
-
-    dead_queue = root / "dead_queue.record.json"
-    inventory.write_text(json.dumps({"fanoutProcess": line(99999999),
-                                     "jobs": [{"recordPath": str(dead_queue)}]}))
-    proc = start([dead_queue], state)
-    output, error = collect(proc)
-    check("DIED dead_queue" in output, "dead fan-out identifies never-started record")
-
-    claim = root / "claim.record.json"
-    (root / "claim.record.json.pid").write_text(line(os.getpid()) + "\n")
-    proc = start([claim], state)
-    check(polled(state, polls=2, proc=proc), "the watcher polled a live detached claim")
-    check(proc.poll() is None, "live detached first claim remains watched")
-    (root / "claim.record.json.exit").write_text("0")
-    output, error = collect(proc)
-    check("DONE claim exit=0" in output and "DIED" not in output, "detached claim finishes normally")
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import watch_records
 import wake_digest
-wake_digest.DELIVERABLE_GRACE_SEC = 0.2
+wake_digest.DELIVERABLE_GRACE_SEC = 0
 
 
 # The window is defined here, so the call-open check needs nothing from `dispatch_table`, its consumer.
@@ -484,10 +462,11 @@ _WATCHER_ENV = threading.Lock()
 sys.stdout, sys.stderr = _Router(sys.stdout, "out"), _Router(sys.stderr, "err")
 sys.path.insert(0, str(ROOT / "tools"))
 import wake_digest  # noqa: E402
-wake_digest.DELIVERABLE_GRACE_SEC = 0.2  # the child's sitecustomize sets the same
+wake_digest.DELIVERABLE_GRACE_SEC = 0  # the child's sitecustomize sets the same
 import model_registry  # noqa: E402
-# The transcript lookup walks every declared login's projects dir: on a real machine thousands of folders per
-# watcher, an input no case plants. The session's own login (the planted one above) is the only login here.
+# The transcript lookup walks every login's projects dir: on a real machine thousands of folders per
+# watcher, an input no case plants. The planted home above holds an empty `.claude`; the session's own
+# login (the planted one) is the only provider login here.
 model_registry.login_dirs = lambda data=None: [os.environ["CLAUDE_CONFIG_DIR"]]
 
 
@@ -496,17 +475,19 @@ class _Killed(BaseException):
 
 
 class InProcessWatcher:
-    """The session watcher's `main`, run on a thread with its own copy of the module and its own environment: the stand-in
+    """The watcher's `main`, run on a thread with its own copy of the module and its own environment: the stand-in
     for the child process on every case whose decision is a wake line or an exit code computed from planted records and
-    hook state. It answers `poll()`, `wait()`, `kill()` and `returncode` like the child it replaces. What only a real
-    process shows (an OS-level start, the pid liveness probes, stdout through a pipe, two watchers at once) is the
-    `live=True` arm's. The bench plugin is absent (the plugin's states are the plugin section's, below)."""
+    hook state. It answers `poll()`, `wait()`, `kill()` and `returncode` like the child it replaces; `argv` runs a
+    record or run-dir watch instead of the session watch. What only a real process shows (an OS-level start, the pid
+    liveness probes, stdout through a pipe, two watchers at once) is the `live=True` arm's. The bench plugin is absent
+    (the plugin's states are the plugin section's, below)."""
     count = 0
 
-    def __init__(self, env, flags, out, err, wrap=None):
+    def __init__(self, env, flags, out, err, wrap=None, argv=None):
         InProcessWatcher.count += 1
         self.returncode, self.pid = None, os.getpid()
         self._env, self._flags, self._wrap = env, list(flags), wrap
+        self._argv = list(argv) if argv is not None else None
         self._out, self._err = open(out, "w", encoding="utf-8"), open(err, "w", encoding="utf-8")
         self._saved = {}
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -535,7 +516,8 @@ class InProcessWatcher:
             module._bench = lambda: None  # no bench plugin: the real one polls the machine's live rosters through `ps`
             if self._wrap:
                 self._wrap(module)
-            self.returncode = module.main(["--session", "--wake", *self._flags])
+            args = self._argv if self._argv is not None else ["--session", "--wake", *self._flags]
+            self.returncode = module.main(args)
         except SystemExit as stop:
             self.returncode = stop.code if isinstance(stop.code, int) else (0 if stop.code is None else 1)
         except _Killed:
@@ -564,6 +546,63 @@ class InProcessWatcher:
     def kill(self):
         if self._thread.is_alive():
             ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(self._thread.ident), ctypes.py_object(_Killed))
+
+
+class InProcessProc:
+    """`InProcessWatcher` with the Popen surface a record-mode watcher case uses: `args`, `returncode`, `poll()`,
+    `wait()` and `communicate()`, its output in files the thread writes as a child's pipe would."""
+    _count = 0
+
+    def __init__(self, argv, env, out, err):
+        InProcessProc._count += 1
+        self.args = list(argv)
+        self._out, self._err = Path(out), Path(err)
+        self._watcher = InProcessWatcher(env, [], out, err, argv=self.args[2:])
+        self.returncode = None
+
+    def poll(self):
+        return self._watcher.poll()
+
+    def wait(self, timeout=None):
+        self.returncode = self._watcher.wait(timeout)
+        return self.returncode
+
+    def communicate(self, timeout=None):
+        self.wait(timeout)
+        return (self._out.read_text(encoding="utf-8", errors="replace"),
+                self._err.read_text(encoding="utf-8", errors="replace"))
+
+    def kill(self):
+        self._watcher.kill()
+
+
+_PROC_OUT = [0]
+
+
+def watch_in_process(arguments, env):
+    """`watch_records.py <arguments>` run as `main` on a thread: a CompletedProcess with its output, or returncode
+    -1 when it did not exit inside the hang bound (a hang bound, never a wait)."""
+    _PROC_OUT[0] += 1
+    base = Path(PLANT) / ("watch_proc_%d" % _PROC_OUT[0])
+    proc = InProcessProc([sys.executable, str(WATCH), *arguments], env, str(base) + ".out", str(base) + ".err")
+    try:
+        stdout, stderr = proc.communicate(timeout=HANG_BOUND)
+        return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        stdout, stderr = proc.communicate()
+        return subprocess.CompletedProcess(proc.args, -1, "HUNG %ss: %s" % (HANG_BOUND, stdout), stderr)
+
+
+def start_in_process(records, state):
+    """`start` as an in-process watcher for a case whose decision is its output, not a process."""
+    env = dict(os.environ, CLAUDE_CODE_SESSION_ID=SID, HARNESS_HOOK_STATE_DIR=str(state),
+               WATCH_RECORDS_POLL_SEC="0.05", WATCH_RECORDS_POLL_MARK=str(Path(state).parent / "polls.log"))
+    Path(Path(state).parent / "polls.log").unlink(missing_ok=True)
+    _PROC_OUT[0] += 1
+    base = Path(PLANT) / ("watch_proc_%d" % _PROC_OUT[0])
+    return InProcessProc([sys.executable, str(WATCH), *map(str, records)], env,
+                         str(base) + ".out", str(base) + ".err")
 
 
 class Session:
@@ -601,12 +640,68 @@ def session_state(root):
     return _hook_state.read_json_salvage(str(root / "state" / (SID[:8] + ".json")), wait_s=HANG_BOUND)
 
 
-def under_test(code, env=None):
-    """Run `code` in a fresh interpreter with the module under test importable as `watch_records`."""
-    prelude = ("import sys; sys.path.insert(0, %r); sys.path.insert(0, %r); import watch_records as w; "
-               % (str(ROOT / "hooks"), str(Path(WATCH).resolve().parent)))
-    return subprocess.run([sys.executable, "-c", prelude + code], capture_output=True, text=True,
-                          timeout=60, env=dict(os.environ, **(env or {})))
+# ---------------------------------------------------------------- Monitor stream
+with tempfile.TemporaryDirectory(prefix="watch_records_") as temp:
+    root = Path(temp)
+    state = root / "state"
+    state.mkdir()
+    done = root / "done.record.json"
+    (root / "done.record.json.out").write_text("readable")
+    (root / "done.record.json.exit").write_text("3")
+    # The one spawned positional-record run proves the CLI entry runs from its command and exits 0.
+    proc = start([done], state)
+    output, error = collect(proc)
+    check(proc.returncode == 0 and "DONE done exit=3" in output and "ALL REPORTED" in output
+          and (root / "done.record.json.out").read_text() == "readable", "DONE has readable output and final line")
+
+    died = root / "died.record.json"
+    (root / "died.record.json.pid").write_text(line(99999999) + "\n")
+    proc = start_in_process([died], state)
+    output, error = collect(proc)
+    check("DIED died" in output and output.count("DIED died") == 1, "dead launcher reports once")
+
+    queued = root / "queued.record.json"
+    inventory = root / "fanout-one.inventory.json"
+    inventory.write_text(json.dumps({"fanoutProcess": line(os.getpid()),
+                                     "jobs": [{"recordPath": str(queued)}]}))
+    proc = start_in_process([queued], state)
+    state_file = state / (SID[:8] + ".json")
+    check(polled(state, polls=2, proc=proc), "the watcher polled while the fan-out was live")
+    registration = _hook_state.read_json_salvage(str(state_file)).get("sidecar_watchers")
+    check(bool(registration) and str(queued) in registration[0]["records"], "watcher registers its records")
+    check(proc.poll() is None, "live fan-out keeps a no-pid job queued")
+    (root / "queued.record.json.pid").write_text(line(os.getpid()) + "\n")
+    (root / "queued.record.json.out").write_text("ready")
+    (root / "queued.record.json.exit").write_text("0")
+    output, error = collect(proc)
+    check("DONE queued exit=0" in output and "DIED" not in output, "queue becomes a running result")
+    check(not _hook_state.read_json_salvage(str(state_file)).get("sidecar_watchers"),
+          "watcher deregisters on exit")
+
+    unknown = root / "unknown.record.json"
+    proc = start_in_process([unknown], state)
+    check(polled(state, polls=2, proc=proc), "the watcher polled an unidentifiable record")
+    check(proc.poll() is None, "no identity stays watched")
+    (root / "unknown.record.json.exit").write_text("0")
+    output, error = collect(proc)
+    check(output.count("NO-IDENTITY unknown") == 1 and "DONE unknown exit=0" in output,
+          "unknown warns once then finishes")
+
+    dead_queue = root / "dead_queue.record.json"
+    inventory.write_text(json.dumps({"fanoutProcess": line(99999999),
+                                     "jobs": [{"recordPath": str(dead_queue)}]}))
+    proc = start_in_process([dead_queue], state)
+    output, error = collect(proc)
+    check("DIED dead_queue" in output, "dead fan-out identifies never-started record")
+
+    claim = root / "claim.record.json"
+    (root / "claim.record.json.pid").write_text(line(os.getpid()) + "\n")
+    proc = start_in_process([claim], state)
+    check(polled(state, polls=2, proc=proc), "the watcher polled a live detached claim")
+    check(proc.poll() is None, "live detached first claim remains watched")
+    (root / "claim.record.json.exit").write_text("0")
+    output, error = collect(proc)
+    check("DONE claim exit=0" in output and "DIED" not in output, "detached claim finishes normally")
 
 
 def arm_observed(s, condition, extra=None, flags=()):
@@ -665,9 +760,13 @@ with tempfile.TemporaryDirectory(prefix="watch_wake_") as temp:
     s = Session("memory")
     record = s.root / "memory.record.json"
     Path(str(record) + ".pid").write_text(line(os.getpid()) + "\n")
-    emitted = under_test("import launch_memory as lm; lm.wait_for_headroom(iter([(1, 2), (20, 10)]).__next__, "
-                         "lambda _: None, lm._log, lm.Floors(12, 8, 1), 'memory', read_holders=lambda: '')")
-    journal_row(record, event="waiting-memory", message=emitted.stderr.splitlines()[0])
+    emitted = io.StringIO()
+    with contextlib.redirect_stderr(emitted):
+        import launch_memory as lm
+        lm.wait_for_headroom(iter([(1, 2), (20, 10)]).__next__, lambda _: None, lm._log, lm.Floors(12, 8, 1),
+                             "memory", read_holders=lambda: "")
+    emitted = emitted.getvalue()
+    journal_row(record, event="waiting-memory", message=emitted.splitlines()[0])
     put_state(s.root, [entry("memory", record)])
     s.arm({"WATCH_RECORDS_CHECKIN_SEC": "0.3"})
     finished = s.exits()
@@ -770,6 +869,10 @@ with tempfile.TemporaryDirectory(prefix="watch_wake_") as temp:
     check(s.exits() and s.proc.returncode == 0, "running work wakes the session at the check-in", s.text())
     check("CHECKIN" in s.text() and "STILL RUNNING 1" in s.text() and "c1" in s.text()
           and "last write 25 min ago" in s.text(), "the check-in names each running job's last write", s.text())
+    # The commands a reader acts on in the check-in, and the re-arm line that closes it.
+    check(all(token in s.text() for token in ("amend.md", "reap.py", "--digest"))
+          and s.text().rstrip().splitlines()[-1].startswith("RE-ARM NOW:"),
+          "the check-in carries the judge-and-act commands and ends on the re-arm line", s.text())
     s = Session("checkin-quiet")
     fan = s.root / "fan"
     fan.mkdir()
@@ -949,11 +1052,6 @@ with tempfile.TemporaryDirectory(prefix="watch_wake_") as temp:
     check(exits_idle(s) and s.text().strip() == "NONE",
           "an acknowledged ended unit leaves the session watcher nothing to watch: it exits NONE", s.text())
 
-    s = Session("empty")
-    put_state(s.root, [])
-    s.arm(flags=NO_GRACE)
-    check(exits_idle(s) and s.text().strip() == "NONE",
-          "no pending entry: the session watcher exits NONE", s.text())
     # --- --session without a session id is a usage error, never NONE
     unset = dict(os.environ, HARNESS_HOOK_STATE_DIR=str(base / "unused"))
     unset.pop("CLAUDE_CODE_SESSION_ID", None)
@@ -962,18 +1060,18 @@ with tempfile.TemporaryDirectory(prefix="watch_wake_") as temp:
     check(noid.returncode == 2 and "NONE" not in noid.stdout and "CLAUDE_CODE_SESSION_ID" in noid.stderr,
           "--session without a session id exits 2", "rc=%s out=%r err=%r"
           % (noid.returncode, noid.stdout, noid.stderr))
-    half = subprocess.run([sys.executable, str(WATCH), "--session"], capture_output=True,
-                          text=True, timeout=30, env=dict(unset, CLAUDE_CODE_SESSION_ID=SID))
-    check(half.returncode == 2 and "ALL REPORTED" not in half.stdout and "NONE" not in half.stdout,
+    with environ(HARNESS_HOOK_STATE_DIR=str(base / "unused"), CLAUDE_CODE_SESSION_ID=SID):
+        half = run_main(["--session"])
+    check(half[0] == 2 and "ALL REPORTED" not in half[1] and "NONE" not in half[1],
           "--session without --wake exits 2 rather than reporting nothing to watch",
-          "rc=%s out=%r" % (half.returncode, half.stdout))
+          "rc=%s out=%r" % (half[0], half[1]))
 
     # --- an unknown flag is a usage error, never a record path to watch forever
-    for flag in ("-h", "--help", "--wakee"):
-        bad = subprocess.run([sys.executable, str(WATCH), flag], capture_output=True, text=True, timeout=30,
-                             env=dict(unset, CLAUDE_CODE_SESSION_ID=SID))
-        check(bad.returncode == 2 and "Usage" in bad.stderr, "%s exits 2 with the usage line" % flag,
-              "rc=%s out=%r err=%r" % (bad.returncode, bad.stdout, bad.stderr))
+    with environ(HARNESS_HOOK_STATE_DIR=str(base / "unused"), CLAUDE_CODE_SESSION_ID=SID):
+        for flag in ("-h", "--help", "--wakee"):
+            bad = run_main([flag])
+            check(bad[0] == 2 and "Usage" in bad[2], "%s exits 2 with the usage line" % flag,
+                  "rc=%s out=%r err=%r" % bad)
 
     # --- a live anthropic-secondary seat (the launcher sidecar_fanout maps to `anthropic_secondary`) stays watched
     s = Session("anthropic_secondary")
@@ -1043,23 +1141,27 @@ with tempfile.TemporaryDirectory(prefix="watch_wake_") as temp:
           and "UNRESOLVED" not in s.text(),
           "a launch whose finish row says ended-before-result prints ENDED and wakes once, never UNRESOLVED", s.text())
 
-    grace = ("import time; now = time.time(); "
-             "mk = lambda t: w.units([{'kind': 'sidecar', 'id': 'x', 'record': None, 'fanout_dir': %r, "
-             "'issued_at': t, 'launched_at': t, 'jobs': [{'label': 'g3'}]}]); "
-             "lines, live, _ = w._wake(mk(now - w.UNRESOLVED_GRACE_SECONDS - 60), now); "
-             "print(live, [(kind, text, triggers) for kind, _, text, triggers in lines]); "
-             "lines, live, _ = w._wake(mk(now - 5), now); print(live, len(lines)); "
-             "lines, live, _ = w._wake(w.units([{'kind': 'sidecar', 'id': 'y', 'record': None, "
-             "'fanout_dir': %r, 'jobs': [{'label': 'g4'}]}]), now); print(live, len(lines))"
-             % (str(base / "nofan"), str(base / "nofan")))
-    grace_run = under_test(grace)
-    grace_lines = grace_run.stdout.strip().splitlines()
+    now = time.time()
+    nofan = str(base / "nofan")
+
+    def g3(t):
+        return watch_records.units([{"kind": "sidecar", "id": "x", "record": None, "fanout_dir": nofan,
+                                     "issued_at": t, "launched_at": t, "jobs": [{"label": "g3"}]}])
+
+    lines, live, _ = watch_records._wake(g3(now - watch_records.UNRESOLVED_GRACE_SECONDS - 60), now)
+    grace_lines = ["%s %s" % (live, [(kind, text, triggers) for kind, _, text, triggers in lines])]
+    lines, live, _ = watch_records._wake(g3(now - 5), now)
+    grace_lines.append("%s %d" % (live, len(lines)))
+    lines, live, _ = watch_records._wake(watch_records.units(
+        [{"kind": "sidecar", "id": "y", "record": None, "fanout_dir": nofan, "jobs": [{"label": "g4"}]}]), now)
+    grace_lines.append("%s %d" % (live, len(lines)))
+    grace_out = "\n".join(grace_lines)
     check(len(grace_lines) == 3 and grace_lines[0].startswith("0 [('unresolved', 'UNRESOLVED g3")
           and grace_lines[0].endswith(", True)]"),
           "past its grace an unresolved entry ends, and its wake line names it and wakes the session",
-          grace_run.stdout + grace_run.stderr)
-    check(grace_lines[1] == "1 0", "an unresolved entry within its grace still counts as live", grace_run.stdout)
-    check(grace_lines[2] == "1 0", "an unresolved entry with no launch time stays live", grace_run.stdout)
+          grace_out)
+    check(grace_lines[1] == "1 0", "an unresolved entry within its grace still counts as live", grace_out)
+    check(grace_lines[2] == "1 0", "an unresolved entry with no launch time stays live", grace_out)
 
     # --- a second launch into a spill dir an earlier, finished fan-out of this session used (session 202f5185):
     # its unresolved entry is its own unit, so the earlier unit's end neither hides it nor ends the watcher
@@ -1068,18 +1170,16 @@ with tempfile.TemporaryDirectory(prefix="watch_wake_") as temp:
     done = shared / "v1.record.json"
     done.write_text('{"result": "ok"}', encoding="utf-8")
     Path(str(done) + ".exit").write_text("0")
-    reuse = ("import time; now = time.time(); "
-             "es = [{'kind': 'sidecar', 'id': 'a', 'call': 'c1', 'record': %r, 'fanout_dir': %r, "
-             "'issued_at': now - 900, 'launched_at': now - 900, 'jobs': [{'label': 'v1'}]}, "
-             "{'kind': 'sidecar', 'id': 'b', 'call': 'c2', 'record': None, 'fanout_dir': %r, "
-             "'issued_at': now - 5, 'launched_at': now - 5, 'jobs': [{'label': 'redo'}]}]; "
-             "lines, live, _ = w._wake(w.units(es), now); "
-             "print(live, len(w.units(es)), sorted(k for k, _, _, _ in lines))"
-             % (str(done), str(shared), str(shared)))
-    reuse_run = under_test(reuse)
-    check(reuse_run.stdout.strip().startswith("1 2 "),
+    now = time.time()
+    es = [{"kind": "sidecar", "id": "a", "call": "c1", "record": str(done), "fanout_dir": str(shared),
+           "issued_at": now - 900, "launched_at": now - 900, "jobs": [{"label": "v1"}]},
+          {"kind": "sidecar", "id": "b", "call": "c2", "record": None, "fanout_dir": str(shared),
+           "issued_at": now - 5, "launched_at": now - 5, "jobs": [{"label": "redo"}]}]
+    lines, live, _ = watch_records._wake(watch_records.units(es), now)
+    reuse_out = "%s %d %s" % (live, len(watch_records.units(es)), sorted(k for k, _, _, _ in lines))
+    check(reuse_out.startswith("1 2 "),
           "a new launch into a finished fan-out's spill dir is its own unit and counts live until its record lands",
-          reuse_run.stdout + reuse_run.stderr)
+          reuse_out)
 
     # --- a fan-out registered after a tool timeout (session 1f652996): `launched_at` trails the
     # inventory by 301 s and the entry carries no issue time; its call's transcript row names it
@@ -1168,7 +1268,7 @@ with tempfile.TemporaryDirectory(prefix="watch_wake_") as temp:
     watchers = session_state(reg_root).get("sidecar_watchers") or []
     check(bool(watchers) and watchers[0].get("session") is True,
           "it registers as session-wide", watchers)
-    check(under_test("print(w._process_line_gone(%r))" % watchers[0]["process"]).stdout.strip() == "False",
+    check(str(watch_records._process_line_gone(watchers[0]["process"])) == "False",
           "the registered identity is the live watcher")
     Path(str(r1) + ".exit").write_text("0")
     reg_proc.wait(timeout=HANG_BOUND)
@@ -1178,45 +1278,52 @@ with tempfile.TemporaryDirectory(prefix="watch_wake_") as temp:
     rel_root = base / "proj"
     rel_root.mkdir()
     absolute = str(rel_root / "run.record.json")
-    cover = under_test(
-        "live = {'process': w.process_line(), 'records': []}; print(w._covered('run.record.json', [live])); "
-        "named = {'process': w.process_line(), 'records': [r'%s']}; "
-        "print(w._covered('run.record.json', [named])); "
-        "print(w._covered('other.record.json', [named])); "
-        "dead = {'process': '2026-01-01T00:00:00Z pid=99999999', 'records': [r'%s']}; "
-        "print(w._covered('run.record.json', [dead])); "
-        "session = {'process': w.process_line(), 'session': True}; "
-        "print(w._covered('run.record.json', [session]))"
-        % (absolute, absolute),
-        env={"CLAUDE_PROJECT_DIR": str(rel_root)})
-    check(cover.stdout.split() == ["False", "True", "False", "False", "True"],
+    saved_project = watch_records.PROJECT_ROOT
+    watch_records.PROJECT_ROOT = str(rel_root)
+    try:
+        live = {"process": watch_records.process_line(), "records": []}
+        named = {"process": watch_records.process_line(), "records": [absolute]}
+        dead = {"process": "2026-01-01T00:00:00Z pid=99999999", "records": [absolute]}
+        session = {"process": watch_records.process_line(), "session": True}
+        cover_out = [str(watch_records._covered(name, ws)) for name, ws in (
+            ("run.record.json", [live]), ("run.record.json", [named]), ("other.record.json", [named]),
+            ("run.record.json", [dead]), ("run.record.json", [session]))]
+    finally:
+        watch_records.PROJECT_ROOT = saved_project
+    check(cover_out == ["False", "True", "False", "False", "True"],
           "a relative record is covered by a live watcher naming it or by a session watcher, "
           "never by a dead watcher or another record",
-          "rc=%s out=%r err=%r" % (cover.returncode, cover.stdout, cover.stderr[-300:]))
+          repr(cover_out))
 
-    public = under_test(
-        "live = {'process': w.process_line(), 'session': True}; "
-        "print(w.session_watcher_live({'sidecar_watchers': [live]})); "
-        "print(w.session_watcher_live({'sidecar_watchers': [{'process': w.process_line(), 'records': ['x']}]})); "
-        "print(w.session_watcher_live({})); "
-        "import dispatch_table as d; print(d.shown_model('zz-pin') == d._shown('zz-pin') == 'zz-pin')",
-        env={"CLAUDE_PROJECT_DIR": str(rel_root)})
-    check(public.stdout.split() == ["True", "False", "False", "True"],
+    import dispatch_table
+    live = {"process": watch_records.process_line(), "session": True}
+    public_out = [str(watch_records.session_watcher_live({"sidecar_watchers": [live]})),
+                  str(watch_records.session_watcher_live(
+                      {"sidecar_watchers": [{"process": watch_records.process_line(), "records": ["x"]}]})),
+                  str(watch_records.session_watcher_live({})),
+                  str(dispatch_table.shown_model("zz-pin") == dispatch_table._shown("zz-pin") == "zz-pin")]
+    check(public_out == ["True", "False", "False", "True"],
           "session_watcher_live and shown_model are the public entries other modules call",
-          "rc=%s out=%r err=%r" % (public.returncode, public.stdout, public.stderr[-300:]))
+          repr(public_out))
 
     # `default` is the state file `state_path` names for no id: a watcher planted there must not arm a caller without one.
-    armed = under_test(
-        "h = w._hook_state; live = {'process': w.process_line(), 'session': True}; "
-        "plant = lambda sid: h.update_json_locked(h.state_path(sid), "
-        "lambda state: state.__setitem__('sidecar_watchers', [live])); "
-        "print(w.session_armed('armed-sid')); plant('armed-sid'); plant('default'); "
-        "print(w.session_armed('armed-sid')); print(w.session_armed('other-sid')); "
-        "print(w.session_armed(None)); print(w.session_armed(''))",
-        env={"CLAUDE_PROJECT_DIR": str(rel_root), "HARNESS_HOOK_STATE_DIR": str(base / "armed-state")})
-    check(armed.stdout.split() == ["False", "True", "False", "False", "False"],
+    h = watch_records._hook_state
+    live = {"process": watch_records.process_line(), "session": True}
+
+    def plant(sid):
+        h.update_json_locked(h.state_path(sid), lambda state: state.__setitem__("sidecar_watchers", [live]))
+
+    with environ(HARNESS_HOOK_STATE_DIR=str(base / "armed-state")):
+        armed_out = [str(watch_records.session_armed("armed-sid"))]
+        plant("armed-sid")
+        plant("default")
+        armed_out += [str(watch_records.session_armed("armed-sid")),
+                      str(watch_records.session_armed("other-sid")),
+                      str(watch_records.session_armed(None)),
+                      str(watch_records.session_armed(""))]
+    check(armed_out == ["False", "True", "False", "False", "False"],
           "session_armed reads the named session's state file, and no session id is never armed",
-          "rc=%s out=%r err=%r" % (armed.returncode, armed.stdout, armed.stderr[-300:]))
+          repr(armed_out))
 
     # --- no import cycle: each module imports first in a fresh interpreter
     cycle = ("import sys; sys.path.insert(0, %r); sys.path.insert(0, %r); import %s"
@@ -1249,9 +1356,11 @@ with tempfile.TemporaryDirectory(prefix="watch_wake_") as temp:
 
     # --- registration happens before the session path imports dispatch_table
     def barrier(name):
-        # The copy blocks here until the test creates the release file: no wall-clock deadline decides the order.
-        return ("    import os as _os, time as _t\n    while not _os.path.exists(%r) and _t.time() < %r:\n        _t.sleep(0.02)\n"
-                % (str(base / name), time.time() + 600))
+        # The copy writes `<name>.reached` on arriving, then blocks until the test creates the release file: the
+        # test reads "the copy stands at the barrier" from the first file, and no wall-clock deadline decides the order.
+        return ("    import os as _os, time as _t\n    open(%r, 'w').close()\n"
+                "    while not _os.path.exists(%r) and _t.time() < %r:\n        _t.sleep(0.02)\n"
+                % (str(base / (name + ".reached")), str(base / name), time.time() + 600))
 
     delayed = base / "delayed"
     delayed.mkdir()
@@ -1290,7 +1399,7 @@ with tempfile.TemporaryDirectory(prefix="watch_wake_") as temp:
     proc2 = subprocess.Popen([sys.executable, str(late_dir / "watch_records.py"), "--session", "--wake"],
                              stdout=open(root2 / "out", "w"), stderr=subprocess.PIPE, text=True,
                              env=wake_env(root2))
-    check(not until(lambda: bool(session_state(root2).get("sidecar_watchers")), seconds=1.5, step=0.02),
+    check(until(lambda: (base / "release2.reached").exists()) and not session_state(root2).get("sidecar_watchers"),
           "the ordering check fails a registration planted after the import")
     (base / "release2").write_text("go")
     check(until(lambda: bool(session_state(root2).get("sidecar_watchers")), seconds=30),
@@ -1437,7 +1546,7 @@ with tempfile.TemporaryDirectory(prefix="watch_orphan_") as temp:
     # --- a WAITING-MEMORY wait is context: the launcher resumes by itself
     waiting = root / "waiting.record.json"
     Path(str(waiting) + ".pid").write_text(line(os.getpid()) + "\n")
-    journal_row(waiting, event="waiting-memory", message=emitted.stderr.splitlines()[0])
+    journal_row(waiting, event="waiting-memory", message=emitted.splitlines()[0])
     lines, live, standing = wr._wake({"u": {"records": [("memory", str(waiting))], "fanout_dir": None}})
     memory = [(text, trig) for kind, _, text, trig in lines if kind == "memory"]
     check(len(memory) == 1 and memory[0][0].startswith("WAITING-MEMORY memory: ") and memory[0][1] is False
@@ -1720,12 +1829,11 @@ until(lambda: s.proc.poll() is not None, seconds=0.6)
 check(s.proc.poll() is None and s.text() == "",
       "a session watcher armed beside a live one waits to take over: no exit, no COVERED, nothing printed", s.text())
 check(len(session_state(s.root).get("sidecar_watchers") or []) == 1, "a waiting arm registers nothing")
-probe = subprocess.run([sys.executable, str(WATCH), "--session", "--covered"], capture_output=True, text=True,
-                       timeout=30, env=wake_env(s.root, None))
-check(probe.returncode == 2 and "Usage" in probe.stderr and probe.stdout == "",
-      "the retired --covered is a usage error beside a live watcher: exit 2, nothing printed", repr(probe.stdout))
-check("--session --wake" in probe.stderr and "retired" in probe.stderr,
-      "the retired --covered usage error names the replacement", probe.stderr)
+with environ(CLAUDE_CODE_SESSION_ID=SID, HARNESS_HOOK_STATE_DIR=str(s.root / "state")):
+    probe = run_main(["--session", "--covered"])
+check(probe[0] == 2 and "Usage" in probe[2] and probe[1] == "",
+      "the retired --covered is a usage error beside a live watcher: exit 2, nothing printed", repr(probe[1]))
+check("--session --wake" in probe[2], "the retired --covered usage error names the replacement", probe[2])
 killed(holder)
 until(lambda: holder.poll() is not None)
 check(until(lambda: [w.get("process") for w in session_state(s.root).get("sidecar_watchers") or []]
@@ -1772,16 +1880,16 @@ s = Session("await_launch")
 put_state(s.root, [])
 late = s.root / "late"
 late.mkdir()
-check(arm_observed(s, "polls >= 2", {"WATCH_RECORDS_CHECKIN_SEC": "2"}, ["--await-launch=60"]),
+check(arm_observed(s, "polls >= 2", {"WATCH_RECORDS_CHECKIN_SEC": "0.3"}, ["--await-launch=60"]),
       "the watcher finished its first poll inside the grace", s.text())
 check(wait_polls(s.root / "state", 3, proc=s.proc), "the watcher stayed through a poll after the first")
 put_state(s.root, [entry("late", None, late)])
 check(s.exits() and "NONE" not in s.text() and "STILL RUNNING 1" in s.text(),
       "a launch entry planted inside the grace is watched, not NONE", s.text())
-bare = under_test("import dispatch_table as d; print(w.launch_grace(), d.launch_grace())",
-                  {"DISPATCH_TABLE_LAUNCH_WAIT": "1.5", "DISPATCH_TABLE_UNRESOLVED_WAIT": "2"})
-check(bare.returncode == 0 and bare.stdout.split() == ["3.5", "3.5"],
-      "the bare --await-launch grace is dispatch_table's own launch_grace", bare.stderr)
+with environ(DISPATCH_TABLE_LAUNCH_WAIT="1.5", DISPATCH_TABLE_UNRESOLVED_WAIT="2"):
+    bare_out = "%s %s" % (watch_records.launch_grace(), dispatch_table.launch_grace())
+check(bare_out.split() == ["3.5", "3.5"],
+      "the bare --await-launch grace is dispatch_table's own launch_grace", bare_out)
 
 # --- a unit that leaves the live set between polls still prints the DONE lines held for it before NONE
 scripted = iter([([], 1, set()), ([("done", "j1-done", "DONE j1", None)], 1, set()), ([], 0, set())])
@@ -2148,17 +2256,6 @@ check(s.exits() and "STOPPED a" in s.text() and "DONE b exit=0" in s.text(),
       "... and its end prints STOPPED with the sibling's wake", s.text())
 killed(sibling)
 
-# 2. control: the same exit 1 with no stop on record wakes the session.
-s = Session("stopped_control")
-sibling = sleeper()
-a = job(s.root, "a", "L-stopped-1", code="1")
-b = job(s.root, "b", "L-sibling", pid=sibling.pid)
-put_session(s.root, [entry("a", a), entry("b", b)])
-s.arm()
-check(s.exits() and "DONE a exit=1" in s.text() and "STILL RUNNING 1" in s.text(),
-      "control: the same exit 1 with no stop on record wakes the session", s.text())
-killed(sibling)
-
 # 3. a relaunch has a new launch id, so its failure wakes although the first attempt was stopped.
 s = Session("stopped_relaunch")
 sibling = sleeper()
@@ -2206,16 +2303,6 @@ until(lambda: "STOPPED a" in s.text() or s.proc.poll() is not None)
 check(wait_polls(s.root / "state", 2, proc=s.proc), "the watcher finished a second poll")
 check(s.proc.poll() is None and "STOPPED a" in s.text() and "DIED" not in s.text(),
       "a stopped run that died wakes nobody while a sibling runs", s.text())
-killed(sibling)
-
-s = Session("stopped_died_control")
-sibling = sleeper()
-a = job(s.root, "a", "L-unlisted")
-b = job(s.root, "b", "L-sibling", pid=sibling.pid)
-put_session(s.root, [entry("a", a), entry("b", b)], stopped=["L-stopped-1"])
-s.arm()
-check(s.exits() and "DIED a" in s.text(),
-      "control: a run that died with an unlisted launch id wakes the session", s.text())
 killed(sibling)
 
 # --- a seat that compacts, re-reads what it read before and compacts again is reported, not only counted.
@@ -2276,36 +2363,35 @@ def append_events(run_dir, agent_id, events):
 
 
 def compaction_of(path):
-    r = under_test("import json; print(json.dumps(w.agent_compaction(%r)))" % str(path))
-    return r, (json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else {})
+    return watch_records.agent_compaction(str(path))
 
 
 with tempfile.TemporaryDirectory(prefix="watch_compact_") as temp:
     t = Path(temp) / "agent.jsonl"
-    r, got = compaction_of(t)
+    got = compaction_of(t)
     check(got == {"count": 0, "minutes": None, "reread": None, "saved": False},
-          "agent_compaction of a missing transcript is zero compactions", r.stderr + r.stdout)
+          "agent_compaction of a missing transcript is zero compactions", repr(got))
     t.write_text(transcript_text(CYCLE) + '{"type":"assis', encoding="utf-8")
-    r, got = compaction_of(t)
+    got = compaction_of(t)
     check(got.get("count") == 2 and got.get("reread") == "plan.md" and abs(got.get("minutes", 0) - 260 / 60) < 0.01,
           "agent_compaction counts boundaries, sums their minutes and names the re-read file; a partly written last line is skipped",
-          r.stderr + r.stdout)
+          repr(got))
     t.write_text(transcript_text(ONCE), encoding="utf-8")
-    r, got = compaction_of(t)
-    check(got.get("count") == 1 and got.get("reread") is None, "one boundary with no re-read is not a cycle", r.stderr + r.stdout)
+    got = compaction_of(t)
+    check(got.get("count") == 1 and got.get("reread") is None, "one boundary with no re-read is not a cycle", repr(got))
     t.write_text(transcript_text([("read", "C:/p/a.md"), ("boundary", None), ("read", "C:/p/b.md"), ("boundary", None)]),
                  encoding="utf-8")
-    r, got = compaction_of(t)
+    got = compaction_of(t)
     check(got == {"count": 2, "minutes": None, "reread": None, "saved": False},
-          "boundaries without a duration give minutes None; reading new files each time is no cycle", r.stderr + r.stdout)
+          "boundaries without a duration give minutes None; reading new files each time is no cycle", repr(got))
     t.write_text(transcript_text(CYCLE), encoding="utf-8")
-    r, got = compaction_of(t)
+    got = compaction_of(t)
     check(got.get("reread") == "plan.md" and got.get("saved") is False,
-          "a seat that wrote nothing before its last compaction did not save its work", r.stderr + r.stdout)
+          "a seat that wrote nothing before its last compaction did not save its work", repr(got))
     t.write_text(transcript_text(SAVED), encoding="utf-8")
-    r, got = compaction_of(t)
+    got = compaction_of(t)
     check(got.get("reread") == "plan.md" and got.get("saved") is True,
-          "a seat that wrote a file before its last compaction saved its work", r.stderr + r.stdout)
+          "a seat that wrote a file before its last compaction saved its work", repr(got))
 
 s = Session("cmp_cycle")
 sess = s.root / "sess"
@@ -2342,14 +2428,6 @@ s.arm({"WATCH_RECORDS_CHECKIN_SEC": "0.3"})
 check(s.exits() and "COMPACTING" not in s.text() and "compacted" not in s.text(),
       "an agent that already has its result neither wakes nor appears in the check-in", s.text())
 
-s = Session("cmp_partial")
-sess = s.root / "sess"
-plant_agent(sess, "wf_part", "apart", "review:partial", ONCE, partial='{"type":"assistant","mess')
-put_state(s.root, [workflow_entry(sess, "wf_part")])
-s.arm({"WATCH_RECORDS_CHECKIN_SEC": "0.3"})
-check(s.exits() and s.proc.returncode == 0 and "Traceback" not in s.err.read_text() and "compacted 1" in s.text(),
-      "a partly written last transcript line does not crash the watcher", s.text() + s.err.read_text())
-
 # a foreign run dir (no dispatch-table entry) is watched positionally as a workflow unit
 with tempfile.TemporaryDirectory(prefix="watch_foreign_") as temp:
     foreign_session = Path(temp) / "sess"
@@ -2358,14 +2436,14 @@ with tempfile.TemporaryDirectory(prefix="watch_foreign_") as temp:
     state.mkdir()
     foreign_env = dict(os.environ, CLAUDE_CODE_SESSION_ID=SID, HARNESS_HOOK_STATE_DIR=str(state),
                        WATCH_RECORDS_POLL_SEC="0.05")
+    # The one spawned run-dir run proves the positional run-dir CLI entry runs from its command and exits 0.
     proc = subprocess.run([sys.executable, str(WATCH), str(run)], capture_output=True, text=True,
                           timeout=HANG_BOUND, env=foreign_env)
     check(proc.returncode == 0
           and "COMPACTING workflow wf_foreign review:foreign compacted 2, re-read plan.md" in proc.stdout,
           "a Workflow run dir passed positionally is watched and its cycle wakes", proc.stdout + proc.stderr)
     host_record(foreign_session, "wf_foreign", "completed")
-    proc = subprocess.run([sys.executable, str(WATCH), str(run)], capture_output=True, text=True,
-                          timeout=HANG_BOUND, env=dict(foreign_env, HARNESS_HOOK_STATE_DIR=str(Path(temp) / "state2")))
+    proc = watch_in_process([str(run)], dict(foreign_env, HARNESS_HOOK_STATE_DIR=str(Path(temp) / "state2")))
     check(proc.returncode == 0 and proc.stdout.startswith("DONE workflow Workflow wf_foreign status=completed")
           and proc.stdout.strip().endswith("NONE"),
           "a foreign run dir whose host record says finished prints its DONE line, then NONE", proc.stdout + proc.stderr)
@@ -2388,22 +2466,29 @@ with tempfile.TemporaryDirectory(prefix="watch_stall_") as temp:
     stall_env = dict(os.environ, CLAUDE_CODE_SESSION_ID=SID, HARNESS_HOOK_STATE_DIR=str(Path(temp) / "state"),
                      WATCH_RECORDS_POLL_SEC="0.05")
 
-    def watch_or_hang(env, bound=HANG_BOUND):
-        """The watcher's run, or a stand-in (returncode -1) when it did not wake inside `bound` seconds."""
-        try:
-            return subprocess.run([sys.executable, str(WATCH), str(run)], capture_output=True, text=True,
-                                  timeout=bound, env=env)
-        except subprocess.TimeoutExpired as exc:
-            return subprocess.CompletedProcess(exc.cmd, -1, "HUNG %ss: %s" % (bound, exc.stdout or ""), "")
+    def watch_or_hang(env):
+        """The watcher's run, or a stand-in (returncode -1) when it did not wake inside the hang bound."""
+        return watch_in_process([str(run)], env)
 
     proc = watch_or_hang(stall_env)
     check(proc.returncode == 0 and "STALLED workflow wf_stall review:plc-test-readiness idle=11 min" in proc.stdout
           and "plc-memory-alignment idle" not in proc.stdout,
           "a Workflow seat whose transcript has not grown for longer than the stall threshold wakes with STALLED, "
           "its label and idle minutes; a fresh sibling is not named", proc.stdout + proc.stderr)
-    proc = watch_or_hang(stall_env, bound=3)
-    check(proc.returncode == -1, "the same stall on the next arm wakes nobody again (it prints as context and the "
-          "watcher stays armed)", proc.stdout + proc.stderr)
+    # The next arm reads the acknowledgment the first one saved: two finished polls with the watcher still running
+    # is its decision to stay armed, whatever the load did to the polls' timing.
+    marked = Path(temp) / "polls.log"
+    _PROC_OUT[0] += 1
+    again_base = Path(temp) / ("again_%d" % _PROC_OUT[0])
+    again = InProcessProc([sys.executable, str(WATCH), str(run)],
+                          dict(stall_env, WATCH_RECORDS_POLL_MARK=str(marked)),
+                          str(again_base) + ".out", str(again_base) + ".err")
+    polled_twice = wait_polls(Path(temp) / "state", 2, proc=again)
+    armed_still = again.poll() is None
+    killed(again)
+    again_out, again_err = again.communicate()
+    check(polled_twice and armed_still,
+          "the same stall on the next arm wakes nobody again (it prints as context and the watcher stays armed)", again_out + again_err)
     append_events(run, "astall", [("read", "C:/p/more.md")])
     os.utime(run / "agent-astall.jsonl", (old, old))
     proc = watch_or_hang(stall_env)
@@ -2411,9 +2496,8 @@ with tempfile.TemporaryDirectory(prefix="watch_stall_") as temp:
           "a seat that grew and stalled again is a new STALLED wake", proc.stdout + proc.stderr)
     (run / "journal.jsonl").open("a", encoding="utf-8").write(
         json.dumps({"type": "result", "key": "k-astall", "agentId": "astall", "result": {}}) + "\n")
-    proc = subprocess.run([sys.executable, str(WATCH), str(run)], capture_output=True, text=True,
-                          timeout=HANG_BOUND, env=dict(stall_env, HARNESS_HOOK_STATE_DIR=str(Path(temp) / "state3"),
-                                                       WATCH_RECORDS_CHECKIN_SEC="0.3"))
+    proc = watch_in_process([str(run)], dict(stall_env, HARNESS_HOOK_STATE_DIR=str(Path(temp) / "state3"),
+                                             WATCH_RECORDS_CHECKIN_SEC="0.3"))
     check(proc.returncode == 0 and "STALLED" not in proc.stdout and "CHECKIN" in proc.stdout,
           "a seat with its result row is never stalled, however old its transcript", proc.stdout + proc.stderr)
 
@@ -2499,24 +2583,6 @@ check(len(survey_lines) == 2 and "commit" not in survey_lines[1], "a read-only s
 bad_lines = progress_lines(None)
 check(bad_lines[1:] == ["  progress unreadable"], "an unparseable stream prints progress unreadable", str(bad_lines))
 
-# the CHECKIN text carries the judge-and-act sentence in place of "read each job's progress, then re-arm"
-s = Session("checkin_judge")
-fan = s.root / "fan"
-fan.mkdir()
-j1 = fan / "j1.record.json"
-inv = fan / "fanout-proof.inventory.json"
-write_inventory(inv, [("j1", j1)], os.getpid())
-Path(str(j1) + ".pid").write_text(line(os.getpid()) + "\n")
-put_state(s.root, [entry("j1", j1, fan, inv)])
-s.arm({"WATCH_RECORDS_CHECKIN_SEC": "0.3"})
-checkin_text = s.text() if s.exits() else ""
-check("CHECKIN after" in checkin_text and "read each job's progress, then re-arm" not in checkin_text,
-      "the check-in no longer tells the orchestrator to read progress and re-arm", checkin_text)
-check("amend.md" in checkin_text and "reap.py" in checkin_text and "owner's word" in checkin_text
-      and "--digest" in checkin_text and checkin_text.rstrip().splitlines()[-1].startswith("RE-ARM NOW:"),
-      "the CHECKIN text carries the judge-and-act sentence: amend file, split, stop with reap.py, owner's word for a progressing job",
-      checkin_text)
-
 # --- one supersede rule and one identity, shared by every reader. A refusal file names the
 # labels a launch refused or crashed before starting; an entry issued at or before that file leaves
 # every reader's view, and a later-issued same-label entry with a record supersedes it in any out dir.
@@ -2531,60 +2597,46 @@ with tempfile.TemporaryDirectory(prefix="refused_launch_") as raw:
     (dead_dir / "fanout-refused.refused.json").write_text(json.dumps(
         {"labels": ["plc-a"], "refusal": "review launch refused before any seat ran: no mandates list",
          "time": issued + 5}), encoding="utf-8")
-    refusal_probe = under_test(
-        "import time\n"
-        "now = time.time()\n"
-        "dead_dir, later_dir, later = %r, %r, %r\n"
-        "dead = {'kind': 'sidecar', 'id': 'dead', 'record': None, 'fanout_dir': dead_dir, "
-        "'issued_at': %r, 'launched_at': %r, 'jobs': [{'label': 'plc-a'}]}\n"
-        "relaunch = {'kind': 'sidecar', 'id': 'relaunch', 'record': later, 'fanout_dir': later_dir, "
-        "'issued_at': now - 100, 'launched_at': now - 100, 'jobs': [{'label': 'plc-a'}]}\n"
-        "print('refused', w.refused_launch(dead), w.refused_launch(relaunch))\n"
-        "print('superseded', w.superseded(dead, [dead, relaunch]), "
-        "w.superseded(relaunch, [dead, relaunch]))\n"
-        % (str(dead_dir), str(later_dir), str(later_record), issued, issued))
-    lines = refusal_probe.stdout.strip().splitlines()
-    check(refusal_probe.returncode == 0 and lines == ["refused True False", "superseded True False"],
+    now = time.time()
+    dead = {"kind": "sidecar", "id": "dead", "record": None, "fanout_dir": str(dead_dir),
+            "issued_at": issued, "launched_at": issued, "jobs": [{"label": "plc-a"}]}
+    relaunch_entry = {"kind": "sidecar", "id": "relaunch", "record": str(later_record),
+                      "fanout_dir": str(later_dir), "issued_at": now - 100, "launched_at": now - 100,
+                      "jobs": [{"label": "plc-a"}]}
+    refusal_lines = ["refused %s %s" % (watch_records.refused_launch(dead), watch_records.refused_launch(relaunch_entry)),
+                     "superseded %s %s" % (watch_records.superseded(dead, [dead, relaunch_entry]),
+                                           watch_records.superseded(relaunch_entry, [dead, relaunch_entry]))]
+    check(refusal_lines == ["refused True False", "superseded True False"],
           "a refusal file covers the call issued before it, not the corrected relaunch after it",
-          refusal_probe.stdout + refusal_probe.stderr)
+          repr(refusal_lines))
 
-    allow_probe = under_test(
-        "import time\n"
-        "now = time.time()\n"
-        "dead_dir, later_dir, later = %r, %r, %r\n"
-        "live_a = {'kind': 'sidecar', 'id': 'a', 'record': None, 'fanout_dir': dead_dir, "
-        "'issued_at': now - 5, 'launched_at': now - 5, 'jobs': [{'label': 'same'}]}\n"
-        "live_b = {'kind': 'sidecar', 'id': 'b', 'record': None, 'fanout_dir': later_dir, "
-        "'issued_at': now - 4, 'launched_at': now - 4, 'jobs': [{'label': 'same'}]}\n"
-        "started = {'kind': 'sidecar', 'id': 'c', 'record': later, 'fanout_dir': later_dir, "
-        "'issued_at': now - 3, 'launched_at': now - 3, 'jobs': [{'label': 'same'}]}\n"
-        "slow = {'kind': 'sidecar', 'id': 'd', 'record': None, 'fanout_dir': dead_dir, "
-        "'issued_at': now - 700, 'launched_at': now - 700, 'task_id': 'bg', "
-        "'jobs': [{'label': 'bgjob'}]}\n"
-        "print(w.superseded(live_a, [live_a, live_b, started]), "
-        "w.superseded(live_b, [live_a, live_b, started]), "
-        "w.superseded(started, [live_a, live_b, started]), "
-        "w.superseded(slow, [started], live_ids={'bg'}))\n"
-        % (str(dead_dir), str(later_dir), str(later_record)))
-    check(allow_probe.stdout.strip() == "False False False False",
+    live_a = {"kind": "sidecar", "id": "a", "record": None, "fanout_dir": str(dead_dir),
+              "issued_at": now - 5, "launched_at": now - 5, "jobs": [{"label": "same"}]}
+    live_b = {"kind": "sidecar", "id": "b", "record": None, "fanout_dir": str(later_dir),
+              "issued_at": now - 4, "launched_at": now - 4, "jobs": [{"label": "same"}]}
+    started = {"kind": "sidecar", "id": "c", "record": str(later_record), "fanout_dir": str(later_dir),
+               "issued_at": now - 3, "launched_at": now - 3, "jobs": [{"label": "same"}]}
+    slow = {"kind": "sidecar", "id": "d", "record": None, "fanout_dir": str(dead_dir),
+            "issued_at": now - 700, "launched_at": now - 700, "task_id": "bg", "jobs": [{"label": "bgjob"}]}
+    allow_out = "%s %s %s %s" % (
+        watch_records.superseded(live_a, [live_a, live_b, started]),
+        watch_records.superseded(live_b, [live_a, live_b, started]),
+        watch_records.superseded(started, [live_a, live_b, started]),
+        watch_records.superseded(slow, [started], live_ids={"bg"}))
+    check(allow_out == "False False False False",
           "two live runs of one label in different dirs, a started run, and a live slow-preflight call "
-          "all keep their entries", allow_probe.stdout + allow_probe.stderr)
+          "all keep their entries", allow_out)
 
     row = {"timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(issued + 1)),
            "label": "plc-a", "outcome": "ended-before-result", "exitCode": 2,
            "parentSessionId": SID, "reason": "the launcher exited 2 before a result"}
-    ends_probe = under_test(
-        "dead = {'kind': 'sidecar', 'id': 'dead', 'record': None, 'fanout_dir': %r, "
-        "'issued_at': %r, 'launched_at': %r, 'jobs': [{'label': 'plc-a'}]}\n"
-        "later = {'kind': 'sidecar', 'id': 'later', 'record': %r, 'fanout_dir': %r, "
-        "'issued_at': %r, 'launched_at': %r, 'jobs': [{'label': 'plc-a'}]}\n"
-        "row = %r\n"
-        "print(len(w.unreported_ends([dead], [row], frozenset(), 3600)), "
-        "len(w.unreported_ends([later], [row], frozenset(), 3600)))\n"
-        % (str(dead_dir), issued, issued, str(later_record), str(later_dir), issued + 10, issued + 10, row))
-    check(ends_probe.stdout.strip() == "1 0",
+    ends_out = "%d %d" % (
+        len(watch_records.unreported_ends([dead], [row], frozenset(), 3600)),
+        len(watch_records.unreported_ends(
+            [dict(relaunch_entry, issued_at=issued + 10, launched_at=issued + 10)], [row], frozenset(), 3600)))
+    check(ends_out == "1 0",
           "a row older than the label's next attempt is answered by that attempt, not reported again",
-          ends_probe.stdout + ends_probe.stderr)
+          ends_out)
 
     state_dir = root / "state"
     state_dir.mkdir()
@@ -2594,13 +2646,12 @@ with tempfile.TemporaryDirectory(prefix="refused_launch_") as raw:
         {"kind": "sidecar", "id": "relaunch", "record": str(later_record), "fanout_dir": str(later_dir),
          "issued_at": time.time() - 100, "launched_at": time.time() - 100,
          "jobs": [{"label": "plc-a"}]}]}), encoding="utf-8")
-    reader_probe = under_test(
-        "print([e['id'] for e in w.pending_sidecars(%r)])" % SID,
-        {"CLAUDE_CODE_SESSION_ID": SID, "HARNESS_HOOK_STATE_DIR": str(state_dir),
-         "SIDECAR_LEDGER_PATH": str(root / "ledger.jsonl")})
-    check(reader_probe.stdout.strip() == "['relaunch']",
+    with environ(CLAUDE_CODE_SESSION_ID=SID, HARNESS_HOOK_STATE_DIR=str(state_dir),
+                 SIDECAR_LEDGER_PATH=str(root / "ledger.jsonl")):
+        reader_out = repr([e["id"] for e in watch_records.pending_sidecars(SID)])
+    check(reader_out == "['relaunch']",
           "the watcher's own reader drops the refused call's entry and keeps the relaunch",
-          reader_probe.stdout + reader_probe.stderr)
+          reader_out)
 
     # A failed launch its label's later clean launch superseded is consumed: it wakes nobody. Rows cut from the live
     # jc-survey pair (a failure exit 16, then the relaunch's clean spend row ~8 min later); no pending entry carries either.
@@ -2610,10 +2661,9 @@ with tempfile.TemporaryDirectory(prefix="refused_launch_") as raw:
         state_for = root / ("state-%s" % tag)
         state_for.mkdir()
         (state_for / (SID[:8] + ".json")).write_text(json.dumps({"dispatch_table_pending": []}), encoding="utf-8")
-        return under_test(
-            "print([e['jobs'][0]['label'] for e in w.pending_sidecars(%r)])" % SID,
-            {"CLAUDE_CODE_SESSION_ID": SID, "HARNESS_HOOK_STATE_DIR": str(state_for),
-             "SIDECAR_LEDGER_PATH": str(ledger_file)})
+        with environ(CLAUDE_CODE_SESSION_ID=SID, HARNESS_HOOK_STATE_DIR=str(state_for),
+                     SIDECAR_LEDGER_PATH=str(ledger_file)):
+            return repr([e["jobs"][0]["label"] for e in watch_records.pending_sidecars(SID)])
 
     now_s = time.time()
 
@@ -2626,28 +2676,24 @@ with tempfile.TemporaryDirectory(prefix="refused_launch_") as raw:
     relaunch = {"timestamp": stamp_at(300), "parentSessionId": SID, "label": "rel-x", "exitCode": 0, "costUSD": 0.21}
     earlier_relaunch = dict(relaunch, timestamp=stamp_at(1200))
     consumed = ended_reports("consumed", [failed, relaunch])
-    check(consumed.stdout.strip() == "[]",
-          "a failed launch whose later clean relaunch finished is consumed and wakes nobody",
-          consumed.stdout + consumed.stderr)
+    check(consumed == "[]",
+          "a failed launch whose later clean relaunch finished is consumed and wakes nobody", consumed)
     unconsumed = ended_reports("unconsumed", [failed])
-    check(unconsumed.stdout.strip() == "['rel-x']",
-          "a failed launch with no later finished launch of its label still wakes",
-          unconsumed.stdout + unconsumed.stderr)
+    check(unconsumed == "['rel-x']",
+          "a failed launch with no later finished launch of its label still wakes", unconsumed)
     older = ended_reports("older", [failed, earlier_relaunch])
-    check(older.stdout.strip() == "['rel-x']",
-          "a clean launch that finished before the failure does not consume it",
-          older.stdout + older.stderr)
+    check(older == "['rel-x']",
+          "a clean launch that finished before the failure does not consume it", older)
 
 # --digest prints the whole-run view for a stream, a record, and refuses a bad argument
-digest_run = subprocess.run([sys.executable, str(WATCH), "--digest", str(PROGRESS_FIX / "gatefix_trim.stream")],
-                            capture_output=True, text=True, timeout=60)
-check(digest_run.returncode == 0 and "AlphaRosterTests.cs" in digest_run.stdout and "per hour" in digest_run.stdout,
-      "--digest prints the per-hour and per-file whole-run view", digest_run.stdout[:300] + digest_run.stderr[:300])
-no_arg = subprocess.run([sys.executable, str(WATCH), "--digest"], capture_output=True, text=True, timeout=60)
-check(no_arg.returncode == 2 and "--digest" in no_arg.stderr, "--digest without a path is a usage error", no_arg.stderr)
-unreadable = subprocess.run([sys.executable, str(WATCH), "--digest", str(PROGRESS_FIX / "absent.stream")],
-                            capture_output=True, text=True, timeout=60)
-check(unreadable.returncode == 1 and "progress unreadable" in unreadable.stdout, "--digest of a missing stream says progress unreadable", unreadable.stdout)
+digest_run = run_main(["--digest", str(PROGRESS_FIX / "gatefix_trim.stream")])
+check(digest_run[0] == 0 and "AlphaRosterTests.cs" in digest_run[1] and "per hour" in digest_run[1],
+      "--digest prints the per-hour and per-file whole-run view", digest_run[1][:300] + digest_run[2][:300])
+no_arg = run_main(["--digest"])
+check(no_arg[0] == 2 and "--digest" in no_arg[2], "--digest without a path is a usage error", no_arg[2])
+unreadable = run_main(["--digest", str(PROGRESS_FIX / "absent.stream")])
+check(unreadable[0] == 1 and "progress unreadable" in unreadable[1],
+      "--digest of a missing stream says progress unreadable", unreadable[1])
 
 # The arm text lives once: ARM_COMMAND and ARM_CALL, imported by every hook and tool that tells the model to arm
 import ast

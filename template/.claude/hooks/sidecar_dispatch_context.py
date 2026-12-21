@@ -5,8 +5,9 @@ Hook: PreToolUse on Bash — gate sidecar launches.
 Fires for every direct `*_sidecar.sh` launch or dispatching `sidecar_fanout.py` call that
 `sidecar_argv.launcher_invocations` reads: any path; segments split on `;`, `&`, `|`, newlines and
 subshell parentheses; brace-group and if/while/until/for bodies; `NAME=value` and wrapper prefixes;
-and `$(...)`/backtick, `eval` and `bash -c`/`sh -c` strings. A launch carried in a variable or a
-sourced file is not read by this hook. The shared launcher calls `--launcher <path> <argv...>`
+and `$(...)`/backtick, `eval` and `bash -c`/`sh -c` strings, each word as bash passes it (a name the call
+sets is read through its value) and every body of the one production of the call's code, a script the call
+writes and runs included. A sourced file or script on disk the call did not write is not read by this hook. The shared launcher calls `--launcher <path> <argv...>`
 for that path, using these same checks and dispatch_table.sidecar_entries. Successful hook checks
 leave receipts for the observed children (step 2); the launcher consumes them and runs the checks they
 do not cover. Receipts share the table's count and age bounds.
@@ -92,6 +93,8 @@ except Exception:  # tier fit then runs nowhere; the launchers' own gates still 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 import sidecar_argv  # noqa: E402
+from sidecar_argv import (  # noqa: E402  -- the one launcher exit-code table
+    CAPACITY_EXIT, CAPACITY_REFUSAL_EXIT, ENDPOINT_DOWN_EXIT, PEAK_EXIT)
 try:
     import approving_gates  # noqa: E402
     _APPROVING_GATES_IMPORT_ERROR = None
@@ -114,10 +117,6 @@ except Exception:
 PREFLIGHT_TIMEOUT = 45   # under pre_bash_dispatch's 75 s; the codex probe is one network call
 # A launcher's own launch answers no hook deadline: a slow check only delays the launch, and this bounds a hung one.
 LAUNCH_PREFLIGHT_TIMEOUT = 300
-CAPACITY_EXIT = 8        # lib/sidecar_common.sh: the capacity runner is missing, failed or malformed; no override
-CAPACITY_REFUSAL_EXIT = 10  # pre-spawn floor, spent allowance or live usage-limit marker; no override
-PEAK_EXIT = 11           # lib/sidecar_common.sh: peak pricing window on a peakPolicy=refuse row; only -W lifts it
-ENDPOINT_DOWN_EXIT = 16  # the row's endpoint is unavailable right now (live probe no answer, 429 or 5xx); nothing ran; no override
 SAFE_JOB_FIELDS = frozenset({
     "label", "alias", "rows", "promptFile", "effort", "kind", "tier", "armDisclosure",
     "cacheTtl", "contextFiles", "schemaFile", "workdir", "transport", "plan", "pick", "spec",
@@ -135,21 +134,38 @@ HOOK_BUDGET_SECONDS = 70.0
 _REFERENCE = re.compile(r"\$(?:\{\w+\}|\w+)")
 
 
-def _launch_places(cmd, cwd, known, kind, gone):
-    """(directory or None, the shell's values) for each place `cmd` runs a launcher of `kind`, bodies included."""
+def _launch_places(piece, cwd, known, kind, gone):
+    """(directory or None, the shell's values) for each place the production's `piece` (`_shell_code`) runs a
+    launcher of `kind`, its bodies included. Each shell piece is read by the looser walk from where it starts: a body
+    that runs where its segment's shell stands (a substitution, `eval`, `bash -c`, stdin, a written script) starts
+    there, holding the shell's values where it shares the shell (`subshell`, `current`); one the production places
+    elsewhere (a wrapper's directory option, git's code, a Python launch) is unknown."""
+    import _shell_code
     import _shell_walk
-    values = _shell_walk.literal_values(cmd, cwd, inherit_environment=False, known=known, gone=gone)
-    for segment in values.segments:
-        direct, nested = sidecar_argv.launch_places(cmd[segment.start:segment.end], kind)
-        if not direct and not nested:
+    import _shell_writes
+    strict = piece.values
+    if strict is None:  # an interpreter's program: what it launches runs from the directory the production holds
+        for child in piece.children:
+            yield from _launch_places(child, child.base, None, kind, gone)
+        return
+    values = _shell_walk.literal_values(piece.text, cwd, inherit_environment=False, known=known, gone=gone)
+    for segment in strict.segments:
+        bodies = piece.bodies_at(segment.start)
+        tokens = _shell_writes.passed(segment.words, strict.at(segment.start))
+        index = sidecar_argv.program_index(tokens)
+        direct = index is not None and sidecar_argv.launches(tokens, index, kind)
+        if not direct and not bodies:
             continue
         state = values.at(segment.start)
         here = state.get("PWD")
-        for moved in direct:
-            yield (None if moved else here), state
-        for body, inherits, moved in nested:
-            child = {key: value for key, value in state.items() if key != "PWD"} if inherits else None
-            yield from _launch_places(body, None if moved else here, child, kind, gone)
+        if direct:
+            yield (None if sidecar_argv.moves_directory(tokens[:index]) else here), state
+        shell_here = _shell_code.placed(strict.at(segment.start).get("PWD"))
+        for child in bodies:
+            inherits = child.entry in ("subshell", "current")
+            known_there = {key: value for key, value in state.items() if key != "PWD"} if inherits else None
+            where = here if child.base == shell_here and not child.chdir else None
+            yield from _launch_places(child, where, known_there, kind, gone)
 
 
 def _launch_state(cmd, cwd, kind):
@@ -160,7 +176,8 @@ def _launch_state(cmd, cwd, kind):
     another one. `names` holds only the literal variables the call itself set, alike at every place, so a value the
     shell would inherit stays as written."""
     import _shell_walk
-    places = list(_launch_places(cmd, cwd, None, kind, []))
+    import _shell_code
+    places = list(_launch_places(_shell_code.code(cmd, cwd or None), cwd, None, kind, []))
     initial = _shell_walk.literal_values(cmd, cwd, inherit_environment=False).at(-1)
     held = [{(name, value) for name, value in state.items()
              if isinstance(name, str) and name.isidentifier() and isinstance(value, str)
@@ -999,11 +1016,13 @@ def launcher_launch(launcher, argv):
                                                    notes=pinned)
     for line in pinned:
         print(line, file=sys.stderr)
+    # An admitted fan-out's own job was checked at its fan-out call (its wide run and its doctrine), so both
+    # skips decide on the same proven fact: the live inventory on disk naming this record, never an inherited name.
+    fanout_job = bool(payload["session_id"]) and fanout_admitted(payload["session_id"], flags.get("R"))
     # The hook reads no relative brief when it cannot name the launch's directory; here it is this process's own.
-    if refusal is None and payload["session_id"] and not os.environ.get("SIDECAR_FANOUT_ID"):
+    if refusal is None and payload["session_id"] and not fanout_job:
         refusal = wide_run_refusal(checked_direct, None, os.getcwd(), root)
-    if (refusal is None and not checked and payload["session_id"]
-            and not fanout_admitted(payload["session_id"], flags.get("R"))):
+    if refusal is None and not checked and payload["session_id"] and not fanout_job:
         refusal, fault = model_ladder_gate.doctrine_check(
             payload, tiers=lambda: launch_tiers(checked_direct, None, root), embed_slice=False)
         if fault:
@@ -1013,8 +1032,9 @@ def launcher_launch(launcher, argv):
         _state, refusal, code = launch_preflight(command, root)
     if refusal:
         print(refusal, file=sys.stderr)
-        # A spent allowance or a peak window is a pause its caller waits out (lib/sidecar_common.sh exit codes).
-        return code if code in (CAPACITY_REFUSAL_EXIT, PEAK_EXIT, ENDPOINT_DOWN_EXIT) else 2
+        # A refusal the launcher's --check made keeps its exit code (lib/sidecar_common.sh), so the caller reads the
+        # launcher's own reason (sidecar_argv.LAUNCHER_EXITS, PLAN_REFUSAL_EXITS); this hook's own refusal is 2.
+        return code or 2
     for line in untracked:
         print(line, file=sys.stderr)
     if payload["session_id"]:

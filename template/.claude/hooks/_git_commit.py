@@ -46,13 +46,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     from _shell_lex import (literal_launcher_body, executable_index, lex, options,
-                            executable_text, executable_spans, command_words, executable_word, SHELLS,
-                            launched_bodies, PowerShellText, POWERSHELLS)
+                            executable_text, executable_spans, command_words, executable_word,
+                            PowerShellText, command_prefix, command_parts, PROGRAM_WRAPPERS,
+                            base as _program_name)
 except Exception as _exc:  # each guard that needs the parser imports it itself and denies on its failure
-    literal_launcher_body = executable_index = lex = options = launched_bodies = None
+    literal_launcher_body = executable_index = lex = options = command_prefix = None
+    PROGRAM_WRAPPERS = ()
+    command_parts = None
     PowerShellText = ()
     executable_spans = command_words = executable_word = None
-    SHELLS = frozenset()
     LEXER_ERROR = '%s: %s' % (type(_exc).__name__, _exc)
 
     def executable_text(command):
@@ -61,12 +63,18 @@ else:
     LEXER_ERROR = None
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _git_options import GIT_OPTIONS, NO_OPTIONS, leading  # noqa: E402
+from _git_options import AWAY, GIT_OPTIONS, NO_OPTIONS, alias_words, leading  # noqa: E402
 import _git_run  # noqa: E402
 from _git_run import git_environ, soft_text  # noqa: E402,F401  git_environ: v1 importers until cutover
-from _shell_walk import (_EXPORTS, _UNPROVABLE, _export_pair, _git_env_at, _head,  # noqa: E402
-                         arguments, body_meaning, command_environment, expand_literal, git_environment_name,
-                         literal_values, literal_word, moves_configuration, resolve_cd, resolve_path)
+from _shell_walk import (_ENV, _UNPROVABLE, Arg, env_seed, _git_env_at, _head,  # noqa: E402
+                         git_env_maybe, arguments, command_environment, is_git, lead_reading, literal_values,
+                         moves_configuration, resolve_cd, resolve_path)
+try:
+    import _shell_code  # noqa: E402  the one production of the code a command holds
+    _SHELL_PIECES = _shell_code._SHELL_KINDS
+except Exception:  # each guard that needs the parser imports it itself and denies on its failure (LEXER_ERROR)
+    _shell_code = None
+    _SHELL_PIECES = ()
 
 __all__ = [
     "CommitInvocation", "LauncherWord", "COMMIT_LIKE",
@@ -113,9 +121,22 @@ class CommitInvocation:
     assignments: dict = field(default_factory=dict)
     subcommand_end: int | None = field(default=None, compare=False)
     body_path: tuple[LauncherWord, ...] | None = field(default=None, compare=False)
-    # Why `cwd` is None: "wrapper" (env/sudo/xargs or a trap/watch/shell body owns the directory), "chdir" (a `-C`
-    # value that is not a literal path) or "cwd" (the shell's own directory is unknown at the call).
+    # Why `cwd` is None, the one reading of "wrapper" and the reasons beside it: "wrapper" (env, sudo or xargs, or a trap,
+    # watch or launcher body, owns the call's directory, arguments and environment: no `git_env`, and `unwrapped` holds
+    # the call as the wrapper places it), "chdir" (a `-C` value, or a wrapper's directory option such as `env -C "$D"`
+    # on the `unwrapped` call, that is not a literal path: `git_env` is read) or "cwd" (the shell's own directory is
+    # unknown at the call).
     opaque: str = field(default="", compare=False)
+    # For each call with `opaque == "wrapper"`: the call as the shell and the wrapper's own literal options place it, as if the
+    # wrapper only passed it through: the directory its `-C`/`-D`/`--chdir` option names, the `NAME=value` words it
+    # carries, the repository its own `-C` then selects. What the wrapper does to the rest of the environment is not
+    # proved, so the call itself stays opaque (cwd None, no `git_env`); a reader that asks where the call may land, not
+    # what it publishes, reads this. None for every other call.
+    unwrapped: "CommitInvocation | None" = field(default=None, compare=False)
+    # Each name the call's `git_env` reads `_UNPROVABLE` from the shell (`_shell_walk.git_env_maybe`): what every path
+    # to the call passes it (a literal, None for no entry, `_UNPROVABLE` for a value the walk does not hold), or None
+    # where code the walk cannot read ran first. A name the call's own words or git's own flags set has no entry.
+    git_env_maybe: dict = field(default_factory=dict, compare=False)
     # Each word of `rest` as the one word bash passes (`_shell_walk.literal_word`), None where it is not one.
     read_rest: list | None = field(default=None, compare=False)
     # The source spelling of each `rest` word, in the same order: the documented commit-pathspec exception reads it
@@ -162,31 +183,37 @@ def git_invocation(segment, state=None):
     return parts[:3] if parts is not None else None
 
 
-def _git_invocation_parts(segment, state=None):
+def _git_invocation_parts(segment, state=None, at=None, edits=None):
     """`git_invocation`'s (args, chdirs, inline_env) plus the environment git's own flags set alone (`flag_env`: `-c`
     as GIT_CONFIG_PARAMETERS, `--git-dir`, `--work-tree`), each built once: `inline_env` is the segment's `NAME=value`
-    prefix with `flag_env` on top, so a reader asking whether the call sets anything reads one dictionary."""
+    prefix with `flag_env` on top, so a reader asking whether the call sets anything reads one dictionary. `at` is the
+    program's index and `edits` the environment edits before it, where the caller has read past wrappers (`_program`,
+    the one reading of a prefix); the default is `_head`'s, the program this shell runs itself, and its assignments."""
     words = [word for seg in lex(segment) for word in seg.words]
-    at = _head(words)
+    at = _head(words) if at is None else at
     if at >= len(words):
         return None
+    if edits is None:
+        edits = [("set", index) for index in range(at) if _ASSIGNMENT_WORD.match(words[index].value)]
     view = arguments(words, state) if state is not None else None
     readings = [arg.value for arg in view] if view is not None else [word.value for word in words]
     args_text = [value if value is not None else _UNPROVABLE for value in readings]
     prefix_env = {}
-    for index in range(at):
+    for index in (edit[1] for edit in edits if edit[0] == "set"):
         token = words[index].value  # a prefix assignment is `NAME=` in the source, whatever its value reads as
-        if "=" in token and not token.startswith("-"):
+        if "=" in token:
             key, _, raw = token.partition("=")
             reading = readings[index]
             prefix_env[key] = (reading.split("=", 1)[1]
                                if reading is not None and "=" in reading else raw)
-    # The program the shell runs: any case and `.exe` reach git on Windows (`_shell_lex.base`'s reading).
-    if os.path.basename(args_text[at].replace("\\", "/")).lower().removesuffix(".exe") != "git":
+    # The program the shell runs: any case and `.exe` reach git on Windows (`_shell_walk.is_git`, the one test).
+    if not is_git(args_text[at]):
         return None
     args = args_text[at + 1:]
     chdirs, flag_env = [], {}
-    given, j = leading(args)  # roles on the readings, never on a word's spelling (F1)
+    # roles on the readings, never on a word's spelling (F1): a word the walk cannot read is the option its own literal
+    # text names, or an unread word (`_shell_walk.lead_reading`)
+    given, j = leading([lead_reading(arg.word, arg.value) for arg in view[at + 1:]] if view is not None else args)
     for option in given:
         if option.name == "-C" and option.takes:
             chdirs.append(view[at + 2 + option.at] if view is not None else words[at + 2 + option.at])
@@ -260,45 +287,10 @@ _ASSIGNMENT_WORD = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*=')
 
 
 def _launcher_context(segment, cwd, exported, assignments):
-    if executable_index is None:
+    """`_shell_code.launcher_context`: the one reading of a literal launcher body's scope, for the rewrite below."""
+    if executable_index is None or _shell_code is None:
         return None
-    parsed = command_words(segment)
-    words = parsed[0] if parsed is not None else [word for seg in lex(segment) for word in seg.words]
-    # Each argv word is the one word bash passes; one that is not keeps its text only to place the program and body,
-    # and leaves the launched body's directory unknown.
-    readings = [literal_word(word, assignments) for word in words]
-    tokens = [word.value if reading is None else reading for word, reading in zip(words, readings)]
-    tokens, index = executable_index(tokens)
-    body = literal_launcher_body(tokens, index)
-    if body is None:
-        return None
-    if any(reading is None and not _ASSIGNMENT_WORD.match(token)  # a prefix value reads as an environment value
-           for reading, token in zip(readings[:body.end], tokens)):
-        cwd = None
-    inherited = dict(exported)
-    prefix = 0
-    while prefix < index:
-        token = tokens[prefix]
-        if _ASSIGNMENT_WORD.match(token):
-            key, value = token.split('=', 1)
-            reading = expand_literal(value, assignments)
-            inherited[key] = _UNPROVABLE if reading is None else reading
-        elif token in ('-u', '--unset') and prefix + 1 < index:
-            inherited[tokens[prefix + 1]] = None
-            prefix += 1
-        elif token.startswith('--unset='):
-            inherited[token.split('=', 1)[1]] = None
-        elif token in ('-C', '--chdir') and prefix + 1 < index:
-            if cwd is not None:
-                cwd = resolve_path(cwd, tokens[prefix + 1])
-            prefix += 1
-        elif token.startswith('--chdir='):
-            if cwd is not None:
-                cwd = resolve_path(cwd, token.split('=', 1)[1])
-        elif token in ('-i', '--ignore-environment'):
-            inherited = {key: None for key in set(inherited) | set(os.environ) if git_environment_name(key)}
-        prefix += 1
-    return body, cwd, inherited, parsed, tokens
+    return _shell_code.launcher_context(segment, cwd, exported, assignments)
 
 
 def _body_source(segment, body, parsed, tokens):
@@ -336,60 +328,54 @@ def _subcommand_end(segment, args):
     return words[index].end if 0 <= index < len(words) else None
 
 
-_OPAQUE_WRAPPERS = {  # commands that run their operand with state this parser cannot prove
-    'sudo': frozenset({'-u', '-g', '-h', '-p', '-C', '--user', '--group', '--host', '--prompt', '--chdir'}),
-    'xargs': frozenset({'-I', '-i', '-L', '-l', '-n', '-P', '-a', '-d', '-E', '-e', '--replace', '--max-lines',
-                        '--max-args', '--max-procs', '--arg-file', '--delimiter', '--eof'}),
-}
+# Wrappers that own the environment or the arguments of the program they run: its repository and environment cannot be
+# proved. Every other prefix (`timeout`, `nohup`, `nice`, `stdbuf`, `exec`, `command`, `time`) runs it where the shell is.
+_OPAQUE_PROGRAMS = frozenset(("env", "sudo", "xargs"))
 
 
-def _wrapped_git(segment):
-    """A git call behind `env`, `sudo` or `xargs`, or nothing. The wrapper owns the cwd and environment it
-    passes, and xargs appends arguments, so the call's repository cannot be proved: its cwd is None."""
-    if executable_index is None:
-        return None
-    tokens, index = executable_index(_tokens(segment))
-    if index >= len(tokens):
-        return None
-    head = os.path.basename(tokens[index].replace('\\', '/')).lower()
-    if head in _OPAQUE_WRAPPERS:
-        values = _OPAQUE_WRAPPERS[head]
-        index += 1
-        while index < len(tokens) and tokens[index].startswith('-'):
-            option = tokens[index]
-            index += 2 if option in values else 1
-            if option == '--':
-                break
-        tokens, index = executable_index(tokens[index:])
-    elif not (head in ('git', 'git.exe')
-              and any(os.path.basename(t.replace('\\', '/')).lower() == 'env' for t in tokens[:index])):
-        return None
-    if index >= len(tokens) or os.path.basename(tokens[index].replace('\\', '/')).lower() not in ('git', 'git.exe'):
-        return None
-    parsed = git_invocation(shlex.join(tokens[index:]))
-    if parsed is None or not parsed[0]:
-        return None
-    return CommitInvocation(parsed[0][0], parsed[0][1:], None, {}, {}, {}, opaque="wrapper")
+def _program(words):
+    """(index of the program the lexed `words` run, the wrapper directory options before it as `(index, prefix)`,
+    whether an opaque wrapper stands before it, the environment edits before it as `_shell_lex.command_parts` reads
+    them, each index into `words`): the one reading of where a command's program sits past reserved words,
+    assignments, `time`, `command`, `builtin` and the wrappers (`PROGRAM_WRAPPERS`), and of which words before it are
+    wrapper options, their values and environment edits."""
+    values = [word.value for word in words]
+    at = _head(words)
+    edits = [("set", index) for index in range(at) if _ASSIGNMENT_WORD.match(words[index].value)]
+    index, chdirs, more = command_parts(values[at:], through=PROGRAM_WRAPPERS)
+    opaque = any(_program_name(value) in _OPAQUE_PROGRAMS for value in values[at:at + index])
+    dirs = [(None if where is None else at + where, prefix) for where, prefix in chdirs]
+    edits += [edit if edit[0] == "clear" else (edit[0], None if edit[1] is None else at + edit[1]) + edit[2:]
+              for edit in more]
+    return at + index, dirs, opaque, edits
 
 
 def _git_call(segment, state):
     """The `CommitInvocation` a literal git segment runs with the values `state`, or None when it runs no git call.
-    The segment's cwd, `-C` operands and GIT_* environment are the shell's own values there."""
-    parsed = _git_invocation_parts(segment, state)  # every word read once; roles assigned on those readings (F1)
+    The segment's cwd, `-C` operands and GIT_* environment are the shell's own values there. A call behind `env`, `sudo`
+    or `xargs` is opaque (`unwrapped` holds the reading as if they only passed it through); a wrapper that only moves
+    the process (`timeout`, `nohup`, `nice`, `exec`) is the bare call."""
+    words = [word for seg in lex(segment) for word in seg.words]
+    at, dirs, wrapped, edits = _program(words)
+    parsed = _git_invocation_parts(segment, state, at, edits)  # every word read once; roles assigned on those readings (F1)
     if parsed is None or not parsed[0]:
         return None
     args, chdirs, inline_env, flag_env = parsed
+    view = arguments(words, state)
+    # A wrapper's directory option moves the wrapped call; each operand is the one word bash passes.
+    moves = [Arg(view[index].word, None if view[index].value is None else view[index].value[prefix:])
+             if index is not None and index < len(view) else Arg(None, None) for index, prefix in dirs]
     target, unread = state.get('PWD'), False
-    for arg in chdirs or ():
+    for arg in moves + list(chdirs or ()):
         moved = arg.value
         unread |= moved is None
-        # An absolute `-C` names its repository whatever directory the shell holds.
+        # An absolute `-C` names its repository whatever directory the shell holds, in the spelling the shell takes
+        # (`/c/x` under Git Bash is absolute; `resolve_path` reads it as the drive path it names).
         target = (resolve_path(target or '', moved)
-                  if not unread and (target is not None or os.path.isabs(moved)) else None)
-    words = [word for seg in lex(segment) for word in seg.words]
+                  if not unread and (target is not None or os.path.isabs(resolve_path('', moved))) else None)
     read_rest = [None if value == _UNPROVABLE else value for value in args[1:]]
     raw_rest = [word.value for word in words[len(words) - len(args) + 1:]]
-    git_env = invocation_env(state, words, _head(words), flag_env)
+    git_env = invocation_env(state, words, at, flag_env)
     if target is not None:
         for var in ('GIT_DIR', 'GIT_WORK_TREE'):
             if git_env.get(var) and '$' not in git_env[var]:
@@ -397,8 +383,14 @@ def _git_call(segment, state):
     # `chdir` only when the `-C` operand itself is unreadable; a literal relative one leaves the shell's directory the
     # reason the target is unknown, whichever command came before.
     why = "" if target is not None else ("chdir" if unread else "cwd")
-    return CommitInvocation(args[0], args[1:], target, inline_env, git_env, dict(state), opaque=why,
-                            read_rest=read_rest, raw_rest=raw_rest)
+    maybe = {name: values for name, values in git_env_maybe(state).items()
+             if git_env.get(name) == _UNPROVABLE and name not in inline_env and name not in flag_env}
+    call = CommitInvocation(args[0], args[1:], target, inline_env, git_env, dict(state), opaque=why,
+                            read_rest=read_rest, raw_rest=raw_rest, git_env_maybe=maybe)
+    if not wrapped:
+        return call
+    text = _git_invocation_parts(segment, None, at, edits) or parsed  # the words as written: the wrapper owns their reading
+    return CommitInvocation(text[0][0], text[0][1:], None, {}, {}, {}, opaque="wrapper", unwrapped=call)
 
 
 _ALIAS_DEPTH = 5  # aliases of aliases git follows before this reads the call as unread
@@ -420,22 +412,13 @@ def _aliases(cwd, env):
                   read)
 
 
-def _alias_words(value):
-    """The words of an alias that is one plain git command (its subcommand first), or None: a `!` shell command, a
-    leading global option, a second command or a substitution is more than the guard reads."""
-    parsed = lex(value)
-    if len(parsed) != 1 or parsed[0].substitutions:
-        return None
-    words = [word.value for word in parsed[0].words]
-    return words if words and not words[0].startswith('!') and not leading(words)[0] else None
-
-
 def alias_expansion(sub, cwd, env=None):
     """`(subcommand, words)` git runs for `git <sub> <rest>`: the subcommand it expands to and the words that go before
     `rest`. git runs an alias as its expansion, and a name a builtin owns is never an alias, so `ci` reads as the
-    `commit` it spells. An alias with a leading option, a `!` shell command, a chain past `_ALIAS_DEPTH`, a configuration
-    the guard does not hold, and a name that is no builtin where the repository is unknown (`cwd` None) read as an
-    unread subcommand (`_UNPROVABLE`), as `git $SUB` does. The one reading every git reader decides on."""
+    `commit` it spells; git runs a core command that is no builtin (`submodule`) before any alias, so it is no alias
+    either. An alias `_git_options.alias_words` does not read (a `!` shell command, a leading option git refuses or one
+    that may name a program), a chain past `_ALIAS_DEPTH`, a configuration the guard does not hold, and a name that is no builtin or core command where the repository is unknown (`cwd`
+    None) read as an unread subcommand (`_UNPROVABLE`), as `git $SUB` does. The one reading every git reader decides on."""
     extra = []
     for depth in range(_ALIAS_DEPTH + 1):
         if sub == _UNPROVABLE:
@@ -444,11 +427,11 @@ def alias_expansion(sub, cwd, env=None):
         name = sub.lower()  # a configuration variable name is case-insensitive
         if aliases is not None and name not in aliases:
             return sub, extra
-        builtins = cached(('git-builtins',),
-                          lambda: frozenset((run_git(['--list-cmds=builtins'], cwd) or '').split()))
+        builtins = cached(('git-commands',),
+                          lambda: frozenset((run_git(['--list-cmds=builtins,main'], cwd) or '').split()))
         if sub in builtins:
             return sub, extra
-        words = _alias_words(aliases[name]) if aliases is not None else None
+        words = alias_words(aliases[name]) if aliases is not None else None
         if words is None or depth >= _ALIAS_DEPTH:
             return _UNPROVABLE, extra
         sub, extra = words[0], words[1:] + extra
@@ -457,6 +440,8 @@ def alias_expansion(sub, cwd, env=None):
 
 def _resolve_alias(call):
     """`call` as git runs it (`alias_expansion`)."""
+    if call.unwrapped is not None:
+        call = replace(call, unwrapped=_resolve_alias(call.unwrapped))
     sub, extra = alias_expansion(call.sub, call.cwd, call.git_env)
     if sub == call.sub and not extra:
         return call
@@ -466,69 +451,73 @@ def _resolve_alias(call):
         raw_rest=None if call.raw_rest is None else extra + call.raw_rest)
 
 
-def _git_invocations(command, cwd, inherited, source_offsets=None, body_path=(), meaning=None, inherit=True,
-                     spelled=None):
-    """`meaning`: the top call's `Meaning`, which every body it runs reads (a name the parent redefines runs other
-    code in a body too). `inherited` seeds the walk's values; `inherit` False when it is a parent shell's whole
-    state, which already holds what that shell inherited, so the hook process's environment adds nothing (a name the
-    parent unset or lost stays so). A body's calls come before its segment's own, in the order the shell runs them."""
+def _opaque(calls, spelled):
+    """`calls` as a program that owns their environment runs them: each opaque, with `unwrapped` its reading where the
+    program starts it."""
+    return [CommitInvocation(call.sub, call.rest, None, {}, {}, {}, opaque="wrapper", spelled=spelled, unwrapped=call)
+            for call in calls]
+
+
+def _piece_calls(piece, source_offsets=None, body_path=(), spelled=None, values=None):
+    """The git calls the `_shell_code` piece `piece` runs, in the order the shell runs them: each body a segment runs
+    before its own call (a substitution, a launcher's program, a script or file the command wrote, a Python launch),
+    the call, then the code the call runs (git's code, a hook). The walk's values over the piece (`values`, else
+    `piece.values`) give every directory, value and export; a body a program runs with an environment it owns
+    (`entry` "owned") yields opaque calls. `source_offsets` maps the piece's text to the command's, for a literal
+    launcher body a reader may rewrite."""
     found = []
-    text = command or ''
+    if piece.kind not in _SHELL_PIECES:  # an interpreter's own program: the commands it launches
+        for child in piece.children:
+            # A launch whose directory option the walk does not hold is unplaced as an unread `env -C "$X"` is.
+            values = literal_values(child.text, _UNREAD_TOP, known=child.known or {},
+                                    meaning=child.values.meaning) if child.chdir else None
+            calls = _piece_calls(child, None, None, spelled, values)
+            calls = [_unplaced(call) for call in calls] if child.chdir else calls
+            found.extend(_opaque(calls, spelled) if child.entry == "owned" else calls)
+        return found
+    text = piece.text
+    values = values or piece.values
     if source_offsets is None and body_path is not None:
         source_offsets = tuple(range(len(text) + 1))
-    values = literal_values(text, cwd, inherit_environment=inherit, known=inherited, meaning=meaning)
     for seg in values.segments:
         start, segment = seg.start, text[seg.start:seg.end]
-        # The engine owns every directory, value and export: a `cd`, a subshell, a skipped branch and an `eval` body
+        # The walk owns every directory, value and export: a `cd`, a subshell, a skipped branch and an `eval` body
         # included. A GIT_* export reaches a git call only where the shell certainly holds it. A compound's closer is
         # read where the walk says bash performs its redirections: at the compound's entry, with the state there.
         at = values.entry(start)
-        at = start if at is None else at
-        state = values.at(at)
-        cwd = state.get('PWD')
+        state = values.at(start if at is None else at)
         written = spelled if spelled is not None else tuple(word.raw for word in seg.words)
-        # A substitution body, or a heredoc a shell reads, runs in a child shell the parser launches: like a `bash -c`
-        # body it borrows no worktree ownership (body_path None) and its cwd and exports do not leak back.
-        covered = [sub.body for sub in seg.substitutions] + [hd.body for hd in seg.heredocs if hd.reader in SHELLS]
-        for body in covered:
-            found.extend(_git_invocations(body, cwd, state, None, None, body_meaning(values.meaning, body),
-                                          inherit=False, spelled=written))
-        launched = _launcher_context(segment, cwd, {**_git_env_at(state), **command_environment(state)}, state)
-        if launched is not None:
-            body, target, child_env, parsed_words, launcher_tokens = launched
-            # A scoped child holds its launcher's environment and inherits every other name as the hook process has
-            # it; an unscoped one holds the parent's state, which already says what the parent inherited.
-            if body.scoped:
-                child_known = {key: value for key, value in child_env.items() if value is not None}
-                child_known[_EXPORTS] = _export_pair(child_env)
+        children = piece.bodies_at(start)
+        launcher = next((child for child in children if child.launcher is not None), None)
+        for child in children:
+            if child.after:
+                continue
+            if child is launcher and source_offsets is not None:
+                body, parsed_words, launcher_tokens = child.launcher
+                source = _body_source(segment, body, parsed_words, launcher_tokens)
+                child_offsets, child_path = None, None
+                if source is not None:
+                    word, quote, offsets = source
+                    child_offsets = tuple(source_offsets[start + offset] for offset in offsets)
+                    child_path = body_path + (LauncherWord(source_offsets[start + word.start],
+                                                           source_offsets[start + word.end], quote),)
+                found.extend(_piece_calls(child, child_offsets, child_path, written))
+            elif child.entry == "owned":
+                found.extend(_opaque(_piece_calls(child, None, None, written), written))
             else:
-                child_known = state
-            source = _body_source(segment, body, parsed_words, launcher_tokens) if source_offsets is not None else None
-            child_offsets, child_path = None, None
-            if source is not None:
-                word, quote, offsets = source
-                child_offsets = tuple(source_offsets[start + offset] for offset in offsets)
-                child_path = body_path + (LauncherWord(source_offsets[start + word.start],
-                                                       source_offsets[start + word.end], quote),)
-            found.extend(_git_invocations(body.body, target, child_known, child_offsets, child_path,
-                                          body_meaning(values.meaning, body.body), inherit=body.scoped,
-                                          spelled=written))
-            continue
-        # Every body the segment runs besides those above: a heredoc a PowerShell reads, and the program a launcher
-        # word takes (a trap's action, `watch`, `cmd /c`, `pwsh -Command`) wherever it stands. The shell holds a
-        # trap's state at exit and a wrapper owns the rest, so each call inside is opaque.
-        for body in ([hd.body for hd in seg.heredocs if hd.reader in POWERSHELLS]
-                     + [text for _kind, text in (launched_bodies(seg) if launched_bodies is not None else ())]):
-            found.extend(CommitInvocation(call.sub, call.rest, None, {}, {}, {}, opaque="wrapper",
-                                          spelled=call.spelled)
-                         for call in _git_invocations(body, None, {}, meaning=body_meaning(values.meaning, body),
-                                                      spelled=written))
-        call = _git_call(segment, state) or _wrapped_git(segment)
+                found.extend(_piece_calls(child, None, None, written))
+        if launcher is not None:
+            continue  # the launcher's segment runs its program, never git itself
+        call = _git_call(segment, state)
         if call is None:
             continue
         call.spelled = written
+        if call.unwrapped is not None:
+            call.unwrapped.spelled = written
+        ran = _code_calls(children, call.unwrapped or call, written)
         if call.cwd is None and call.opaque == "wrapper":
             found.append(_resolve_alias(call))
+            found.extend(ran)
             continue
         if source_offsets is not None:
             end = _subcommand_end(seg, [call.sub, *call.rest])  # an absolute offset into the command
@@ -536,13 +525,59 @@ def _git_invocations(command, cwd, inherited, source_offsets=None, body_path=(),
                 call.subcommand_end = source_offsets[end]
                 call.body_path = body_path
         found.append(_resolve_alias(call))
+        found.extend(ran)
     return found
 
 
+# The directory a body starts in where it runs in the call's own repository and the call's `-C` is unread: an
+# absolute path no call names, so each call the body leaves under it is one whose repository the text does not fix.
+_UNREAD_TOP = os.path.join(os.path.abspath(os.sep), "git-call-unread-directory-0b7e")
+
+
+def _unplaced(call):
+    """`call` read from `_UNREAD_TOP`: where it still runs under that directory, unplaced as a call whose `-C` is
+    unread ("chdir"), as is a value placed from it; else as it is."""
+    root = os.path.normcase(os.path.abspath(_UNREAD_TOP))
+
+    def under(path):
+        if not isinstance(path, str) or not path:
+            return False
+        here = os.path.normcase(os.path.abspath(resolve_path("", path)))
+        return here == root or here.startswith(root + os.sep)
+
+    if call.unwrapped is not None:
+        call = replace(call, unwrapped=_unplaced(call.unwrapped))
+    if not under(call.cwd):
+        return call
+    return replace(call, cwd=None, opaque="chdir",
+                   git_env={name: _UNPROVABLE if under(value) else value for name, value in call.git_env.items()})
+
+
+def _code_calls(children, placed, spelled):
+    """The git calls inside the code the git call of a segment runs (its `after` children: git's code, a hook), each
+    opaque as a launcher body's call is: git owns the environment it runs them with, so `unwrapped` reads each where git
+    runs the body (`_shell_code`'s directory for it). A body git runs in the call's own repository (at its top or inside
+    it) under a `-C` the text does not fix is as unplaced as the call itself ("chdir"), but for a call the body moves to
+    a directory it fixes or loses."""
+    moved = any(placed.git_env.get(name) is not None for name in ("GIT_DIR", "GIT_WORK_TREE"))
+    calls = []
+    for child in children:
+        if not child.after:
+            continue
+        unread_top = child.kind == "sh" and child.base is None and child.place not in (None, AWAY) and not moved and (
+            placed.cwd is None and placed.opaque == "chdir")
+        values = literal_values(child.text, _UNREAD_TOP, known={}, meaning=child.values.meaning) if unread_top else None
+        calls.extend(CommitInvocation(inner.sub, inner.rest, None, {}, {}, {}, opaque="wrapper", spelled=spelled,
+                                      unwrapped=_unplaced(inner) if unread_top else inner)
+                     for inner in _piece_calls(child, None, None, spelled, values))
+    return calls
+
+
 def git_invocations(command, cwd):
-    """Every git call the shell runs, in execution order. A call whose repository cannot be proved — an
-    unexpandable `-C` value, or a call behind env/sudo/xargs — carries cwd=None and no GIT_* environment;
-    its caller judges it conservatively and borrows no repository, ownership or preservation evidence for it.
+    """Every git call the shell runs, in execution order. A call whose repository cannot be proved carries cwd=None,
+    and `opaque` says why (an unexpandable `-C` value, the shell's own unknown directory, or a wrapper: env, sudo, xargs
+    or a launcher body, whose call also carries no GIT_* environment); its caller judges it conservatively and borrows
+    no repository, ownership or preservation evidence for it.
     subcommand_end is just after its token; body_path lists enclosing word spans/quotes, outer first.
     Both are None for unsafe source forms; rewrite metadata does not participate in equality.
 
@@ -552,7 +587,7 @@ def git_invocations(command, cwd):
     cwd = cwd or '.'
     kind = "pwsh" if isinstance(command, PowerShellText) else "bash"
     return list(cached(("git_invocations", kind, str(command or ""), cwd),
-                       lambda: tuple(_git_invocations(command, cwd, {}))))
+                       lambda: tuple(_piece_calls(_shell_code.code(command, cwd)))))
 
 
 def commit_invocations(command, cwd):
@@ -914,7 +949,7 @@ def fold_tracked_adds(command, cwd, *, _exported=None, _inherited=None):
     exported, inherited = dict(_exported or {}), dict(_inherited or {})
     seed = dict(inherited)
     if exported:
-        seed[_EXPORTS] = _export_pair(exported)
+        seed[_ENV] = env_seed(exported)
     original = command
     body_replacements = []
     values = literal_values(command, cwd, known=seed)

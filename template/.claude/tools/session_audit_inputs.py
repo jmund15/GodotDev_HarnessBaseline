@@ -45,6 +45,7 @@ from _checkout_root import harness_root, main_homes
 from cli_usage import usage
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
+import _git_objects  # noqa: E402
 from _git_run import run as _git_run  # noqa: E402
 
 # Which mandates need a file's whole frozen source as a must-read input. The instruction-quality
@@ -136,12 +137,22 @@ def cat_file(root, specs, content=False):
     return found
 
 
-def hash_paths(root, paths, write=False):
-    """`git hash-object` id of each worktree file in one call; `write` stores the blobs as well as hashing them."""
+def store_paths(root, paths):
+    """Store each worktree file in one call and return {path: stored blob id}."""
     if not paths:
         return {}
     try:
-        return review_snapshot.hash_objects(root, paths, write=write)
+        return _git_objects.store_paths(root, paths)
+    except OSError as exc:
+        raise ledger.ToolError(str(exc)) from exc
+
+
+def paths_match(root, expected):
+    """Compare-only: {path: whether the worktree file still has its expected blob id}."""
+    if not expected:
+        return {}
+    try:
+        return _git_objects.matches_paths(root, expected)
     except OSError as exc:
         raise ledger.ToolError(str(exc)) from exc
 
@@ -312,9 +323,8 @@ def _freeze(*, root, out, roster, session_base, base_ref=None, files=(), widen=F
     blobs, deleted = {}, {}
     committed_only = set(ledger.normalize_files(root, list(committed_only or [])))
     committed_objs = committed_objects(root, head, [path for path in files if path in committed_only])
-    # -w stores the frozen bytes: the recorder resolves this id after later edits move the file on.
-    stored = hash_paths(root, [path for path in files if path not in committed_only and (root / path).is_file()],
-                        write=True)
+    # The seam stores the frozen bytes: the recorder resolves this id after later edits move the file on.
+    stored = store_paths(root, [path for path in files if path not in committed_only and (root / path).is_file()])
     for path in files:
         blob = committed_objs.get(path, (None,))[0] if path in committed_only else stored.get(path)
         if blob:
@@ -398,9 +408,10 @@ def _freeze(*, root, out, roster, session_base, base_ref=None, files=(), widen=F
             f"no change to review: every subject file is identical at {session_base}, {head} and in the working "
             f"tree ({', '.join(files[:5])}{', ...' if len(files) > 5 else ''}); a seat over empty diffs cannot "
             "cover anything. Freeze after the range has landed, or name the range's head as --base-ref's partner")
-    worktree_now = hash_paths(root, [path for path in blobs if path not in committed_only])
-    for path, blob in blobs.items():
-        if path not in committed_only and worktree_now[path] != blob:
+    expected = {path: blobs[path] for path in blobs if path not in committed_only}
+    worktree_now = paths_match(root, expected)
+    for path in expected:
+        if not worktree_now[path]:
             raise ledger.ToolError(f"{path} changed while freezing inputs; retry with a fresh run path")
     if git(root, "rev-parse", "HEAD").strip() != head:
         raise ledger.ToolError("HEAD changed while freezing inputs; retry with a fresh run path")

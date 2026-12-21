@@ -2275,6 +2275,31 @@ def test_a_behind_author_worktree_absorbs_the_pinned_baseline() -> None:
         assert _branch_sha(behind_wt) == _branch_sha(advance)
 
 
+def test_a_worktree_publish_records_the_head_its_absorb_left() -> None:
+    """A publish that absorbs an advanced pin into an author worktree records the HEAD the absorb left as its
+    source, so its own resume does not read the absorb as the source moving."""
+    with _fixture() as path:
+        remote, baseline_commit = _seed_bare_baseline(path)
+        root = _seed_worktree_root(path, remote, baseline_commit)
+        cache, line, _pinned = _make_author_worktree(path, root, remote, "absorb-resume")
+        _classify_rows(root, [".claude/tools/mine.py"])
+        _write(line / "template" / ".claude" / "tools" / "mine.py", b"x = 1\n")
+        before = _commit(line, "author change")
+        advance = path / "advance-clone"
+        _git(path, "clone", "-q", str(remote), str(advance))
+        _write(advance / "template" / ".claude" / "tools" / "advance.py", b"x = 1\n")
+        _git(advance, "config", "user.email", "x@invalid")
+        _git(advance, "config", "user.name", "x")
+        _commit(advance, "advance baseline")
+        _git(advance, "push", "-q", "origin", "HEAD:refs/heads/main")
+        publish = _load_publish()
+        journal = publish.run(root, {"kind": "worktree", "repo": str(line), "commit": before},
+                              None, [], True, True, None)
+        head = _branch_sha(line)
+        assert head != before, "the advanced pin was not absorbed"
+        assert journal["source"]["commit"] == head, (journal["source"]["commit"], head)
+
+
 LAYER_FILE = "tools/layer_entries.json"
 LAYER_SEED = b'{\n  "version": 1,\n  "entries": {\n    "a": "pure"\n  }\n}\n'
 LAYER_EDIT = b'{\n  "version": 1,\n  "entries": {\n    "a": "forked"\n  }\n}\n'
@@ -3021,40 +3046,6 @@ def test_validate_lists_two_red_checks_and_a_red_battery_in_one_error() -> None:
             assert needle in message, (needle, message)
 
 
-def test_a_full_mode_validate_spawns_no_linux_preview_child() -> None:
-    publish = _load_publish()
-    spawned: list[list[str]] = []
-
-    class _RecordedProc:
-        returncode = 0
-
-        def __init__(self, argv, *_a, **_k) -> None:
-            spawned.append([str(a) for a in argv])
-
-        def wait(self, *_a, **_k) -> int:
-            return 0
-
-        def poll(self):
-            return 0
-
-        def kill(self) -> None:
-            pass
-
-    real_popen = subprocess.Popen
-    with _fixture() as path:
-        worktree = _validate_fixture(path)
-        publish._run_python_args = lambda worktree, args, label, env=None: f"{label} ok"
-        publish._battery_counts_match = lambda worktree: None
-        subprocess.Popen = _RecordedProc
-        try:
-            evidence = publish._validate(worktree, [], True)
-        finally:
-            subprocess.Popen = real_popen
-    assert "mode=full" in evidence, evidence
-    assert not [argv for argv in spawned if any("baseline_linux_preview.py" in a for a in argv)], spawned
-    assert "preview=" not in evidence, evidence
-
-
 def test_pr_body_lists_each_carried_row() -> None:
     publish = _load_publish()
     lock = {"files": {
@@ -3520,15 +3511,6 @@ def test_only_the_full_battery_child_asks_for_reused_passes() -> None:
         assert not [label for label in seen if label.startswith("harness_tests.py")], seen
 
 
-
-
-RED_PREVIEW = {"status": "red", "log": "linux.log", "lanes": [
-    {"lane": "pure", "status": "red", "seconds": 40, "failed_steps": ["baseline-repo-root proofs"],
-     "failed_proofs": ["tests/test_sync_guard.py"], "counts": None},
-    {"lane": "template", "status": "green", "seconds": 900, "failed_steps": [], "failed_proofs": [], "counts": None},
-]}
-
-
 def main() -> int:
     """Every case, or this shard's share when the pool selected one."""
     cases = [
@@ -3554,7 +3536,6 @@ def main() -> int:
         test_validate_reports_every_red_in_one_evidence_string,
         test_validate_shares_slots_with_battery_and_times_each_task,
         test_validate_lists_two_red_checks_and_a_red_battery_in_one_error,
-        test_a_full_mode_validate_spawns_no_linux_preview_child,
         test_a_finished_publish_removes_its_worktree_and_a_dry_run_keeps_it,
         test_sweep_removes_terminal_and_journalless_worktrees_and_keeps_a_live_one,
         test_abandon_releases_the_worktree_and_resume_refuses_the_journal,
@@ -3583,6 +3564,7 @@ def main() -> int:
         test_worktree_source_takes_a_new_row_layer_its_manifest_records,
         test_worktree_source_layers_outrank_the_consumer_lock,
         test_a_behind_author_worktree_absorbs_the_pinned_baseline,
+        test_a_worktree_publish_records_the_head_its_absorb_left,
         test_publication_commit_carries_a_message_past_the_command_line_limit,
         test_local_merge_refuses_remote_url,
         test_no_ci_refuses_when_workflow_exists,

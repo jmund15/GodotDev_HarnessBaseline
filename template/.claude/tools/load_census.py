@@ -1507,15 +1507,12 @@ def reattach_bodies(root: Path, rev: str | None = None, history: bool = True) ->
 
 ARTIFACT_CACHE = "reach_artifact_fields.json"
 ARTIFACT_CACHE_ROOTS = 8
-# The modules whose code the parse of an artifact's fields runs (`_reach_artifact.fields`: the jobs reader, the `task`
-# block reader, the kinds table reader, the wide-runner classifier with its table and the Workflow measurement check).
-FIELD_READERS = ("_reach_artifact", "_wide_runs", "dispatch_result", "sidecar_fanout", "tool_profiles",
-                 "workflow_provider_guard", "gate_cadence", "adaptation")
 ARTIFACT_SUFFIXES = (".json", ".md", ".txt", ".js", ".mjs")
 # Folders that hold copies of artifacts, never a dispatch of their own: a mutation or planted tree a proof builds, a
 # fixture, a copied checkout and an archived copy of a scratch folder. The census skips them.
 FIXTURE_DIRS = ("mut", "fixtures", "tree", "_claude_scratch")
 SKILL_BODY_RE = re.compile(r"^\.claude/skills/([^/]+)/SKILL\.md$")
+_PARSE_CODE_CACHE: dict = {}
 
 
 def artifact_roots(root: Path) -> list[Path]:
@@ -1538,28 +1535,36 @@ def _file_digest(hasher, path) -> None:
         hasher.update(b"<unreadable>")
 
 
+def _parse_code_files(claude: Path) -> list[str]:
+    """The `.claude`-relative files of the parse's import graph from `_reach_artifact`, following function-level
+    imports too because the artifact readers are imported lazily."""
+    key = str(claude)
+    if key not in _PARSE_CODE_CACHE:
+        import _import_closure
+        _PARSE_CODE_CACHE[key] = _import_closure.closure(["hooks/_reach_artifact.py"], claude=claude, lazy=True)
+    return _PARSE_CODE_CACHE[key]
+
+
 def _fields_signature(tree: Path) -> str:
-    """The digest of every input the parsed fields of `tree`'s artifacts depend on: the code of each `FIELD_READERS`
-    module, the kinds table `tool_profiles` reads and the `gate_cadence` rows `_wide_runs` classifies against under
-    `tree`, with the stamp of each file a row's `declared` narrowing reads unit names from (its glob under the checkout).
-    A cached entry holds fields only for the inputs that derived them."""
+    """The digest of the tree-wide inputs the parsed fields of `tree`'s artifacts depend on beyond the files each parse
+    reports in `_reach_artifact.fields_read`: the source of every module the parse's import graph reaches, and the path
+    set the `gate_cadence` declared-narrowing globs match under the checkout (a new or removed unit file changes it). A
+    cached entry holds fields only for the inputs that derived them."""
     import glob as globmod
-    import importlib
+    import _reach_artifact
     import adaptation
-    import tool_profiles
     hasher = hashlib.sha1()
-    for name in FIELD_READERS:
-        hasher.update(name.encode("utf-8"))
-        _file_digest(hasher, importlib.import_module(name).__file__)
-    _file_digest(hasher, tool_profiles.TABLE_PATH)
+    claude = Path(_reach_artifact.__file__).resolve().parents[1]
+    for rel in _parse_code_files(claude):
+        hasher.update(rel.encode("utf-8"))
+        _file_digest(hasher, claude / rel)
     cadence = adaptation.get(str(tree), "gate_cadence")
-    hasher.update(json.dumps(cadence, sort_keys=True, default=str).encode("utf-8"))
     for row in (cadence.get("wide") if isinstance(cadence, dict) else None) or []:
         narrow = row.get("narrow") if isinstance(row, dict) else None
         declared = narrow.get("declared") if isinstance(narrow, dict) else None
         if isinstance(declared, dict) and isinstance(declared.get("glob"), str):
             for path in sorted(globmod.glob(os.path.join(str(Path(tree).parent), declared["glob"]), recursive=True)):
-                hasher.update(("%s %r" % (path, _stamp(path))).encode("utf-8", "replace"))
+                hasher.update(("glob %s" % path).encode("utf-8", "replace"))
     return hasher.hexdigest()
 
 
@@ -1601,10 +1606,9 @@ def artifact_field_sets(roots: list[Path]) -> tuple[dict[frozenset, dict], dict]
     `scratch/` and `workflows/`: the `artifact:` fields `_reach_artifact.fields` reads from each file, which is what one
     write or launch of that file fires at once. `counts` holds `files`, `vanished` (listed, then gone or unreadable)
     and `unparsed` (the parse raised). The fields of a file are cached by its path, mtime and size, and by the stamps
-    of the briefs a jobs file names and the scripts their commands launch (`_reach_artifact.fields_read`), under the
-    signature of every input the parse
-    reads (`_fields_signature`), in the hook-state directory (`_keyed_cache`), because the parse of a jobs file's briefs
-    for `runtime-concurrent` costs minutes over a large scratch."""
+    of every file the parse reports opening (`_reach_artifact.fields_read`), under the signature of the tree-wide
+    inputs (`_fields_signature`), in the hook-state directory (`_keyed_cache`), because the parse of a jobs file's
+    briefs for `runtime-concurrent` costs minutes over a large scratch."""
     import _keyed_cache
     import _reach_artifact
     sets: dict[frozenset, dict] = {}

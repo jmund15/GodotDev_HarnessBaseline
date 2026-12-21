@@ -36,6 +36,7 @@ RETIRED = [
     ("transport-status", "available"),
     ("band-satisfies", "host-band"),
     ("effort-avoid", "launch-fields"),
+    ("plan-for-launcher", "launch-fields --launcher"),
 ]
 
 

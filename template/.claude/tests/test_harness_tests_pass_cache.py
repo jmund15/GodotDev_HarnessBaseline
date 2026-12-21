@@ -2036,6 +2036,28 @@ def case_two_checkouts_keep_their_own_passes():
         harness_tests.PASSES_PATH = saved
 
 
+def case_every_checkout_of_a_repository_shares_one_pass_store():
+    """A pass recorded in one checkout belongs to every checkout of its repository: the store lies under the
+    repository's shared git dir, named from either checkout, while a redirected stamp keeps its own beside it."""
+    repo, _proof, _counter = make_repo()
+    twin = os.path.join(repo, ".claude", "worktrees", "twin")
+    git(repo, "worktree", "add", "-q", "--detach", twin, "HEAD")
+    main = harness_tests._shared_path(repo, "proof_passes.json")
+    linked = harness_tests._shared_path(twin, "proof_passes.json")
+    check("checkouts of one repository share one pass store",
+          os.path.normcase(main) == os.path.normcase(linked), "%r %r" % (main, linked))
+    check("the shared pass store lies under the repository's git dir",
+          os.path.normcase(main).startswith(os.path.normcase(os.path.join(repo, ".git"))), main)
+    saved_stamp, saved_passes = harness_tests.STAMP_PATH, harness_tests.PASSES_PATH
+    harness_tests.STAMP_PATH, harness_tests.PASSES_PATH = os.path.join(repo, "private", "stamp.json"), None
+    try:
+        check("a redirected stamp keeps its pass store beside it",
+              harness_tests.passes_path() == os.path.join(repo, "private", "harness_proof_passes.json"),
+              harness_tests.passes_path())
+    finally:
+        harness_tests.STAMP_PATH, harness_tests.PASSES_PATH = saved_stamp, saved_passes
+
+
 def case_the_rows_are_parsed_once_until_the_file_changes():
     """A run asks for a proof's rows at least twice, and the file holds every proof's: parse it once per
     file state, and again after a record replaces it."""
@@ -2787,7 +2809,8 @@ def case_the_scheduler_identity_never_moves_the_launch_profile():
 
 
 _LAUNCHER_STATE = ("PYTEST_CURRENT_TEST", "GITHUB_RUN_ID", "GITHUB_SHA", "GITHUB_ENV", "RUNNER_TRACKING_ID",
-                   "ACTIONS_ORCHESTRATION_ID", "SC_JOB_RUNS", "SC_STALL_SEC")
+                   "ACTIONS_ORCHESTRATION_ID", "SC_JOB_RUNS", "SC_STALL_SEC", "SIDECAR_FANOUT_ID", "SIDECAR_LAUNCH_ID",
+                   "SIDECAR_SEAT_LAUNCH_ID", "SIDECAR_DETACHED")
 
 
 def case_the_launchers_test_and_job_state_never_moves_the_launch_profile():
@@ -2806,6 +2829,11 @@ def case_the_launchers_test_and_job_state_never_moves_the_launch_profile():
     env = _with_env(run_a, lambda: harness_tests._attempt.proof_env(os.path.join(repo, "proof_temp"), 5, repo))
     leaked = [name for name in _LAUNCHER_STATE if name in env]
     check("a proof never inherits its launcher's test or job state", not leaked, "leaked=%s" % leaked)
+    tuned = {"SIDECAR_LEDGER_PATH": "caller-ledger", "SIDECAR_PROOF_BASH": "C:/bash.exe", "SIDECAR_BASH": "C:/bash.exe"}
+    env = _with_env(tuned, lambda: harness_tests._attempt.proof_env(os.path.join(repo, "proof_temp"), 5, repo))
+    check("a caller's sidecar tunable never reaches a proof, and where its Git Bash lives does",
+          "SIDECAR_LEDGER_PATH" not in env and env.get("SIDECAR_PROOF_BASH") == env.get("SIDECAR_BASH") == "C:/bash.exe",
+          "got=%s" % {k: env.get(k) for k in tuned})
 
 
 def case_a_reach_only_cache_starts_no_profile_program():

@@ -24,12 +24,12 @@ because its commit touches no domain file.
 The caller runs each payload through its own channel and installs any hook copy it runs into `cwd`.
 """
 import os
-import shutil
-import stat
 import subprocess
 import sys
-import time
 import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _git_fixture import remove as _remove  # noqa: E402
 
 NON_DOMAIN = {"head": {}, "offend": {"notes/merged.txt": "merged from feature\n"}}
 
@@ -56,26 +56,6 @@ def _write(repo, files):
         os.makedirs(os.path.dirname(full), exist_ok=True)
         with open(full, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(content)
-
-
-def _remove(root):
-    def writable(func, path, _exc):
-        # Git leaves read-only object files, which Windows refuses to unlink.
-        os.chmod(path, stat.S_IWRITE)
-        func(path)
-    # A hook the caller ran may still hold a handle under the tree (WinError 32), so retry the removal.
-    for attempt in range(5):
-        try:
-            if sys.version_info >= (3, 12):
-                shutil.rmtree(root, onexc=writable)
-            else:
-                shutil.rmtree(root, onerror=writable)
-            return
-        except OSError:
-            if attempt == 4:
-                shutil.rmtree(root, ignore_errors=True)
-            else:
-                time.sleep(0.2)
 
 
 def _identity(repo):

@@ -153,6 +153,13 @@ sc_admit_launch
 sc_validate_effort
 ag_models_gate || sc_die 3 "[sidecar] REFUSING $SC_ALIAS ($SC_MODEL): $AG_UNAVAILABLE"
 
+# The shared scrub keeps the caller's launcher inputs (SC_* except SC_LABEL, CLAUDE_*, ANTHROPIC_*) out of
+# the agy child and the project hooks its bridge runs: a nested launch inside the job must not re-read this
+# launch's own inputs as its own. The child still gets the launcher's output as explicit assignments below,
+# and SIDECAR_PARENT_SESSION_ID / SIDECAR_LAUNCH_ID / SIDECAR_SEAT_LAUNCH_ID / SIDECAR_FANOUT_ID ride it
+# because tools/reap.py (ownership, sibling duplicate exemption) and a nested launch's sibling check read them.
+sc_scrub_env
+
 sc_mktemp SC_PROMPT_TMP
 sc_mktemp AG_SETTINGS
 sc_mktemp AG_RAW
@@ -202,10 +209,11 @@ brief_abs=""
 [ -z "${SC_PROMPT_FILE:-}" ] || brief_abs="$(sc_prompt_file_abs)"
 SC_RUN_STARTED=1
 sc_native ag_seat_native "$AG_SEAT"; sc_native ag_stream_native "$AG_STREAM"; sc_native ag_bin_native "$SC_BIN"
-( cd "$SC_WORKDIR" && export CLAUDE_CODE_SIDECAR="$SC_TRANSPORT" CLAUDE_CODE_SIDECAR_KIND="$SC_SHAPE" \
-    CLAUDE_CODE_SIDECAR_RUNS="${SC_JOB_RUNS:-}" \
-    ${brief_abs:+CLAUDE_CODE_SIDECAR_PROMPT_FILE="$brief_abs"} &&
-  exec python3 "$ag_seat_native" run --stream "$ag_stream_native" --result-grace "$SC_RESULT_GRACE_SEC" --servers "$AG_SERVERS" -- "$ag_bin_native" "${AG_ARGS[@]}" < "$SC_PROMPT_TMP" )
+AG_CHILD_ENV=(CLAUDE_CODE_SIDECAR="$SC_TRANSPORT" CLAUDE_CODE_TRANSPORT="$SC_TRANSPORT" CLAUDE_CODE_SIDECAR_KIND="$SC_SHAPE"
+              CLAUDE_CODE_SIDECAR_RUNS="${SC_JOB_RUNS:-}")
+[ -z "$brief_abs" ] || AG_CHILD_ENV+=(CLAUDE_CODE_SIDECAR_PROMPT_FILE="$brief_abs")
+( cd "$SC_WORKDIR" && exec env ${SC_SCRUB[@]+"${SC_SCRUB[@]}"} "${AG_CHILD_ENV[@]}" \
+    python3 "$ag_seat_native" run --stream "$ag_stream_native" --result-grace "$SC_RESULT_GRACE_SEC" --servers "$AG_SERVERS" -- "$ag_bin_native" "${AG_ARGS[@]}" < "$SC_PROMPT_TMP" )
 rc=$?
 OUTPUT="$(python3 "$AG_SEAT" parse --stream "$ag_stream_native" --model "$SC_UPSTREAM" --rc "$rc" \
   --resolved "${SC_RESOLVED_BUILTINS:-}" --disallowed "${SC_DISALLOWED:-}" --servers "$AG_SERVERS" \

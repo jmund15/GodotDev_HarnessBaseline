@@ -187,9 +187,18 @@ RM_SCOPE_ENV = [
 # is no `/s`, and a word a reading program takes as data (a search pattern, a git log argument, an echo) runs
 # nothing; every runner position (sudo, xargs, find -exec, a program the floor does not know) stays judged.
 ARGUMENT_POSITION_PASS = [
+    # a shell that only reads its program (`bash -n`) runs no heredoc it is fed
+    "bash -n <<'EOF'\nrm -rf /important\nEOF",
+    # F1: an option's value word before `-n` is still a dry run
+    "echo 'rm -rf /important' > s.sh; bash -o pipefail -n s.sh", "bash -O extglob -n <<'EOF'\nrm -rf /important\nEOF",
     "rmdir /tmp/sub", "rmdir /c/Users/dev/proj/scripts", "rd /tmp/src", "rg del /src/foo",
     "rg -n del /s/q", "git log --pretty format C:/foo", "git grep -n del -- /s", "echo rm -rf /c/Users/x",
     "printf 'x' rm -rf /important", "grep -n format C:/notes.txt", "sudo echo rm -rf /important",
+    # a git subcommand the owner bounds reads its words as data; the code it runs is read as a body
+    "git show-ref rm -rf /important", "git rebase -x 'echo rm -rf /important' HEAD~1",
+    # only the segment's program word is a git call: a `git` another program takes as data runs no code
+    "echo git rebase -x 'rm -rf /important'", "printf '%s' git rebase -x 'rm -rf x'",
+    "grep -n git x | head -1; echo git -c alias.z='!rm -rf /important' z",
 ]
 ARGUMENT_POSITION_BLOCK = [
     "rmdir /s /q C:/x", "rd /S C:/x", "rmdir //s //q C:/x", "del /F/S/Q C:/x", "del /A:H /S C:/x",
@@ -197,6 +206,22 @@ ARGUMENT_POSITION_BLOCK = [
     "sudo rm -rf /important", "find /important -exec rm -rf {} +", "git submodule foreach rm -rf /important",
     "my_runner rm -rf /important", "format C:", "time -p rm -rf /important", "echo ok && rm -rf /important",
     "echo rm -rf /c/Users/dev/Game_Dev | bash", "echo rd /s /q C:\\Users\\dev | cmd",
+    # the code a git call runs (`_git_options.code`) is a body the floor reads as it reads a `bash -c` body
+    "git rebase -x 'rm -rf /important' HEAD~1", "git submodule foreach 'rm -rf /important'",
+    "git -c alias.z='!rm -rf /important' z", "git filter-branch --tree-filter 'rm -rf /important' HEAD",
+    "git difftool -y -x 'rm -rf /important' HEAD~1", "GIT_EDITOR='rm -rf /important' git commit",
+    "git bisect run sh -c 'rm -rf /important'", "git z rm -rf /important",
+    "sudo git rebase -x 'rm -rf /important' HEAD~1", "timeout 60 git rebase -x 'rm -rf /important' HEAD~1",
+    "FOO=1 git rebase -x 'rm -rf /important' HEAD~1", "echo x | xargs git rebase -x 'rm -rf /important'",
+    # the code a command holds is one production (`_shell_code`): a file it writes that a shell, git or python then
+    # runs, stdin a shell reads, and a Python launch are bodies the floor reads as it reads a `bash -c` body
+    "echo 'rm -rf /important' > s.sh; bash s.sh", "echo 'rm -rf /important' > s.sh; . ./s.sh",
+    "echo 'rm -rf /important' > s.sh; ./s.sh", "echo 'rm -rf /important' > s.sh; bash < s.sh",
+    "printf 'rm -rf /important\\n' > s.sh; cat s.sh | bash", "bash <<< 'rm -rf /important'",
+    "echo 'rm -rf /important' > .git/hooks/pre-commit; git commit -m x",
+    "echo 'rm -rf /important' > s.sh; git rebase -x 'bash s.sh' HEAD~1",
+    "printf '[core]\\n\\teditor = rm -rf /important\\n' > c; GIT_CONFIG_GLOBAL=c git commit",
+    "python3 -c \"import os; os.system('rm -rf /important')\"",
 ]
 
 
@@ -1000,6 +1025,10 @@ OWNED_BLOCK = [
     'TMPD=$(mktemp -d); read T\'\'MPD < paths.txt; rm -rf "$TMPD"',
     'echo TMPD=$(mktemp -d); rm -rf "$TMPD"',
     'TMPD=$(mktemp -d) true; rm -rf "$TMPD"',
+    # A failed mktemp prints nothing: past `;` the name is empty, and an unquoted inline substitution leaves a bare
+    # `cd`, which moves to HOME, so a delete under either reaches outside the temp directory.
+    'd=$(mktemp -d); rm -rf "$d"/*',
+    'cd $(mktemp -d) && rm -rf *',
 ]
 OWNED_PASS = [
     F8303_COMMAND,

@@ -1026,6 +1026,24 @@ def test_stdout_and_json_name_the_stores_the_extraction_requested_and_scanned(tm
 
 
 
+def test_match_judges_only_the_calls_whose_command_holds_the_pattern(tmp_path, capsys, monkeypatch):
+    """A change that can move only calls holding a literal replays just those: `--match` keeps the calls whose
+    command the pattern finds, and the header names the pattern and the count it kept."""
+    repo = committed_repo(tmp_path / "repo")
+    monkeypatch.setattr(floor_replay, "harness_root", lambda: str(repo))
+    store = tmp_path / "store"
+    store.mkdir()
+    (store / "s.jsonl").write_text("".join(json.dumps(row(cmd, str(repo))) + "\n"
+                                           for cmd in ("echo hi", 'd=$(mktemp -d) && cd "$d"')), encoding="utf-8")
+    tree = planted_tree(tmp_path / "tree", {})
+    out = tmp_path / "out.json"
+    floor_replay.main(["--store", str(store), "--base-tree", str(tree), "--tree", str(tree), "--match", "mktemp",
+                       "--json", str(out)])
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["calls"] == 1 and data["match"] == "mktemp", data
+    assert "1 calls matching /mktemp/ of 2" in capsys.readouterr().out
+
+
 def test_transcript_discovery_runs_with_the_provider_registry_absent(tmp_path, monkeypatch):
     """Replay and timing find the transcript stores through the core login seam: with `model_registry` and
     `session_digest` unimportable, the checkout's store under each core login is still found."""

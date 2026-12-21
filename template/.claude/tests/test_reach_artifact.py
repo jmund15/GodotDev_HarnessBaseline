@@ -123,6 +123,12 @@ def test_every_field_is_derived_from_its_planted_artifact_and_never_from_a_clean
         assert field in _fields(plant, SECOND_PATH.get(field, path), second, beside), ("second shape", field)
 
 
+def test_a_job_whose_kind_is_no_name_is_still_read_for_its_other_fields():
+    plant = _planted_tree()
+    for kind in (["reviewer"], {"k": 1}):
+        assert "rows" in _fields(plant, SCRATCH + "jobs.json", jobs({"kind": kind, "rows": {"m1": "high"}}), {}), kind
+
+
 def test_a_planted_artifact_draws_exactly_the_units_its_fields_declare():
     plant = _planted_tree()
     for field, (path, planted, _clean, _second, beside) in CASES.items():
@@ -196,13 +202,18 @@ def test_lean_is_added_to_the_fields_of_a_rows_write_by_one_owner_and_never_read
 
 def test_fields_read_names_the_files_a_jobs_file_is_judged_on_and_nothing_for_any_other_file():
     _, artifact, _ = _modules()
+    import tool_profiles
     plant = _planted_tree()
     named = _put(plant, SCRATCH + "named.json", jobs({"promptFile": SCRATCH + "b.md", "kind": "author"}))
     text = open(named, encoding="utf-8").read()
-    got = artifact.fields_read(named, text)[1]
-    assert [p.replace("\\", "/").rsplit("/", 1)[-1] for p in got] == ["b.md"], got
+    table = os.path.normcase(os.path.abspath(tool_profiles.TABLE_PATH))
+    got = [os.path.normcase(os.path.abspath(p)) for p in artifact.fields_read(named, text)[1]]
+    assert table in got, got
+    assert [os.path.basename(p) for p in got if p != table] == ["b.md"], got
     assert artifact.fields_read(named, "{not json")[1] == []
-    assert artifact.fields_read(named, jobs({"kind": "author"}))[1] == [], "a job naming no brief names no file"
+    listed = artifact.fields_read(named, jobs({"kind": "author"}))[1]
+    assert [os.path.normcase(os.path.abspath(p)) for p in listed] == [table], \
+        "a job naming no brief names only the kinds table it read"
     brief = _put(plant, SCRATCH + "brief.md", "# Brief\n")
     assert artifact.fields_read(brief, "# Brief\n")[1] == [], "a brief is no jobs file"
     assert artifact.fields_read(named, text)[0] == artifact.fields(named, text)

@@ -51,9 +51,12 @@ CLI:
     model_registry.py price-window <model> [--fields]  billing window now (SC_PRICE_AT overrides), rates;
                                                     --fields prints the gate's six facts as shell assignments
     model_registry.py effort-values <model>         effort rungs the row may request; [] = undeclared
-    model_registry.py launch-fields <model> [--plan P] [--effort E] [--long] [--client anthropic] [--seat P]
-                                                    every fact ONE launcher's gates read, as shell assignments
-    model_registry.py plan-for-launcher <path>      plan, configDir, default flag, credential source; exit 1 if none
+    model_registry.py launch-fields [<model>] [--plan P] [--effort E] [--long] [--client anthropic] [--seat P]
+                                      [--launcher <path>]
+                                                    every fact ONE launcher's gates read, as shell assignments;
+                                                    --launcher names the launcher path and emits the plan's facts
+                                                    (plan, configDir, default flag, credential source, SC_SEAT_PLAN);
+                                                    exit 1 if no single plan owns the path
     model_registry.py review-state <alias> <tier>   probation basis or none
 
 A retired command (see `_RETIRED`) exits 2 and names the command that replaced it.
@@ -2230,7 +2233,7 @@ def effort_for(alias, kind, reading, data=None, path=None):
     return rung, "computed"
 
 
-RUNG_ORDER = ("none", "low", "medium", "high", "xhigh", "max", "ultra")
+RUNG_ORDER = ("none",) + EFFORT_ORDER
 
 
 def pin_effort(alias, kind, reading, explicit=None, owner=False, measured=False, data=None, path=None):
@@ -3290,41 +3293,41 @@ def _cmd_price(argv):
     return 0
 
 
-def _cmd_plan_for_launcher(argv):
-    """`<plan>\t<expanded configDir>\t<1 when it is ~/.claude, else 0>\t<credentialVar>\t<expanded
-    credentialFile>` for the launcher at argv[0]; exit 1 with no output when no single plan owns
-    that script.
+def launcher_plan_facts(launcher, data=None):
+    """The plan a launcher path names, as launch facts (shell assignments `launch-fields` prints): the paying
+    plan, its expanded configDir, the default-login flag (`1` when it is `~/.claude`, else `0`), the credential
+    SOURCE (`credentialVar` and `credentialFile`, both empty for a login plan, whose credential is
+    `<configDir>/.credentials.json`, which the launcher already knows how to find) and the calling session's
+    plan (`SC_SEAT_PLAN`), resolved in this process before a launcher drops CLAUDE_CONFIG_DIR.
 
-    The last two fields are the plan's credential SOURCE, empty for a login plan (whose credential
-    is `<configDir>/.credentials.json`, which the launcher already knows how to find). The launcher
-    reads the variable out of the file the way deepseek_sidecar.sh reads a provider key; printing
-    the name and the path here keeps the registry the one place either is declared.
-    """
-    if len(argv) != 1:
-        raise RegistryError("plan-for-launcher needs a launcher path")
-    data = load()
-    plan = plan_for_launcher(argv[0], data)
+    The credential variable and file stay the registry's to declare: the launcher reads the variable out of
+    the file the way deepseek_sidecar.sh reads a provider key. None when no single plan owns the path."""
+    data = data if data is not None else load()
+    plan = plan_for_launcher(launcher, data)
     if plan is None:
-        return 1
+        return None
     cfg = transport_meta(plan, data) or {}
     config_dir = cfg.get("configDir") or DEFAULT_LOGIN_DIR
     var = cfg.get("credentialVar")
     cred_file = cfg.get("credentialFile")
-    print("\t".join((plan, os.path.normpath(expand_login_dir(config_dir)),
-                     "1" if is_default_login(config_dir) else "0",
-                     var if isinstance(var, str) else "",
-                     os.path.normpath(expand_login_dir(cred_file)) if isinstance(cred_file, str) else "")))
-    return 0
+    return {
+        "SC_PLAN": plan,
+        "SC_PLAN_CONFIG_DIR": os.path.normpath(expand_login_dir(config_dir)),
+        "SC_PLAN_DEFAULT_LOGIN": "1" if is_default_login(config_dir) else "0",
+        "SC_PLAN_CREDENTIAL_VAR": var if isinstance(var, str) else "",
+        "SC_PLAN_CREDENTIAL_FILE": os.path.normpath(expand_login_dir(cred_file)) if isinstance(cred_file, str) else "",
+        "SC_SEAT_PLAN": _session_plan(data),
+    }
 
 
-def _session_plan():
+def _session_plan(data=None):
     """The calling session's plan (`hooks/_session_transport.session_plan`), read in this process so a
     launcher's band gate need not spawn a second interpreter for it. Empty when it cannot be read: the gate
     then resolves the seat itself, as before."""
     try:
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks"))
         import _session_transport
-        return _session_transport.session_plan() or ""
+        return _session_transport.session_plan(data=data) or ""
     except Exception:
         return ""
 
@@ -3430,17 +3433,33 @@ def print_launch_facts(facts):
 
 def _cmd_launch_fields(argv):
     ap = ShapeParser(prog="model_registry.py launch-fields", add_help=False)
-    ap.accepts = "<model> [--plan <plan>] [--effort <rung>] [--long] [--client anthropic] [--seat <plan>]"
+    ap.accepts = ("[<model>] [--plan <plan>] [--effort <rung>] [--long] [--client anthropic] [--seat <plan>] "
+                  "[--launcher <path>]")
     ap.example = "model_registry.py launch-fields sonnet --effort high --client anthropic"
-    ap.add_argument("model")
+    ap.add_argument("model", nargs="?")
     ap.add_argument("--plan")
     ap.add_argument("--effort")
     ap.add_argument("--long", action="store_true")
     ap.add_argument("--client", choices=("anthropic",))
     ap.add_argument("--seat")
+    ap.add_argument("--launcher")
     args = ap.parse_args(argv)
-    print_launch_facts(launch_facts(args.model, plan=args.plan, effort=args.effort,
-                                    long_context=args.long, client=args.client, seat=args.seat))
+    if args.model is None and args.launcher is None:
+        ap.error("a model or --launcher <path> is required")
+    facts = {}
+    plan = args.plan
+    if args.launcher is not None:
+        plan_facts = launcher_plan_facts(args.launcher)
+        if plan_facts is None:
+            return 1
+        if args.plan is not None and args.plan != plan_facts["SC_PLAN"]:
+            raise RegistryError(f"--plan {args.plan} conflicts with the launcher's plan {plan_facts['SC_PLAN']}")
+        facts.update(plan_facts)
+        plan = plan_facts["SC_PLAN"]
+    if args.model is not None:
+        facts.update(launch_facts(args.model, plan=plan, effort=args.effort, long_context=args.long,
+                                  client=args.client, seat=args.seat))
+    print_launch_facts(facts)
     return 0
 
 
@@ -3871,6 +3890,7 @@ _RETIRED = {
     "band-satisfies": "python3 .claude/tools/provider_capacity.py host-band <plan> --min-band <band>",
     "effort-avoid": "python3 .claude/tools/model_registry.py launch-fields <model> --effort <rung> "
                     "(its SC_EFFORT_AVOIDED fact)",
+    "plan-for-launcher": "python3 .claude/tools/model_registry.py launch-fields --launcher <path>",
 }
 
 
@@ -3889,7 +3909,6 @@ _COMMANDS = {
     "route-hint": _cmd_route_hint,
     "price": _cmd_price,
     "launch-fields": _cmd_launch_fields,
-    "plan-for-launcher": _cmd_plan_for_launcher,
     "transport-meta": _cmd_transport_meta,
     "set-status": _cmd_set_status,
     "available": _cmd_available,

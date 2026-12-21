@@ -58,7 +58,9 @@ with log.open("a", encoding="utf-8") as fh:
     settings = json.loads(pathlib.Path(args[args.index("--settings") + 1]).read_text()) if "--settings" in args else None
     fh.write(json.dumps({"argv": args, "stdin": stdin, "cwd": os.getcwd(), "settings": settings,
                          "kind": os.environ.get("CLAUDE_CODE_SIDECAR_KIND"),
-                         "runs": os.environ.get("CLAUDE_CODE_SIDECAR_RUNS")}) + "\n")
+                         "runs": os.environ.get("CLAUDE_CODE_SIDECAR_RUNS"),
+                         "env": {name: os.environ.get(name) for name in
+                                 os.environ.get("TEST_AGY_ENV_PROBE", "").split(",") if name}}) + "\n")
 model = args[args.index("--model") + 1]
 for line in pathlib.Path(os.environ["TEST_AGY_STREAM"]).read_text(encoding="utf-8").splitlines():
     if not line.strip():
@@ -336,6 +338,43 @@ class AntigravitySeat(unittest.TestCase):
         self.assertTrue(self.sentinel.exists())
         models = [c for c in self.calls() if c["argv"][:1] == ["models"]]
         self.assertTrue(models and models[0]["home"] == str(self.home), models)
+
+    def test_the_agy_child_does_not_inherit_the_callers_launcher_inputs(self):
+        # The agy child runs the job's Bash and the project hooks: a caller's CLAUDE_*, ANTHROPIC_* and SC_* inputs
+        # must not reach it (a nested launch would re-read them as its own), while the launcher's own output and the
+        # tags its processes carry for tools/reap.py stay.
+        dropped = ("CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
+                   "SC_JOB_RUNS", "SC_JOB_WRITES", "SC_WORK_KEY", "SC_STALL_SEC", "SC_COMPARISON")
+        kept = ("CLAUDE_CODE_SIDECAR", "CLAUDE_CODE_SIDECAR_KIND", "CLAUDE_CODE_SIDECAR_RUNS",
+                "CLAUDE_CODE_SIDECAR_PROMPT_FILE", "CLAUDE_CODE_SIDECAR_LABEL",
+                "SIDECAR_PARENT_SESSION_ID", "SIDECAR_FANOUT_ID", "SC_LABEL", "CLAUDE_CODE_TRANSPORT")
+        env = dict(self.env)  # CLAUDE_CONFIG_DIR keeps the planted MCP login the launcher's profile read needs
+        for k in list(env):
+            if k.startswith(("CLAUDE", "ANTHROPIC", "SC_")) and k != "CLAUDE_CONFIG_DIR":
+                env.pop(k)
+            elif k in ("SIDECAR_LAUNCH_ID", "SIDECAR_SEAT_LAUNCH_ID", "SIDECAR_PARENT_SESSION_ID",
+                       "SIDECAR_FANOUT_ID"):
+                env.pop(k)
+        env.update(CLAUDE_CODE_ENTRYPOINT="claude-desktop", CLAUDE_CODE_SESSION_ID="parent-sid", CLAUDE_CODE_TRANSPORT="anthropic",
+                   ANTHROPIC_API_KEY="<planted-key>", ANTHROPIC_BASE_URL="https://planted.invalid",
+                   SC_JOB_RUNS='["/codify"]', SC_JOB_WRITES='["/declared.md"]', SC_WORK_KEY="k",
+                   SC_STALL_SEC="12", SC_COMPARISON="1", SC_LABEL="job-a", SIDECAR_FANOUT_ID="fan-planted",
+                   SIDECAR_DISPATCH_OWNER="antigravity-scrub-proof", TEST_AGY_ENV_PROBE=",".join(dropped + kept))
+        got, _record = self.run_job(kind="scout", env=env, extra=("-l", "job-a"))
+        self.assertEqual(got.returncode, 0, got.stdout[-800:] + got.stderr[-1500:])
+        run = [c for c in self.calls() if c["argv"][:1] != ["models"]][-1]
+        seen = run["env"]
+        self.assertEqual({name: seen[name] for name in dropped}, {name: None for name in dropped})
+        self.assertEqual(seen["CLAUDE_CODE_SIDECAR"], "antigravity")
+        self.assertEqual(seen["CLAUDE_CODE_TRANSPORT"], "antigravity")  # hooks the bridge runs read the seat's route
+        self.assertEqual(seen["CLAUDE_CODE_SIDECAR_KIND"], "scout")
+        self.assertEqual(seen["CLAUDE_CODE_SIDECAR_RUNS"], '["/codify"]')
+        self.assertEqual(os.path.normcase(os.path.abspath(str(seen["CLAUDE_CODE_SIDECAR_PROMPT_FILE"]))),
+                         os.path.normcase(os.path.abspath(str(self.brief))))
+        self.assertEqual(seen["CLAUDE_CODE_SIDECAR_LABEL"], "job-a")
+        self.assertEqual(seen["SIDECAR_PARENT_SESSION_ID"], "parent-sid")
+        self.assertEqual(seen["SIDECAR_FANOUT_ID"], "fan-planted")
+        self.assertEqual(seen["SC_LABEL"], "job-a")
 
     def test_a_hookless_full_disclosure_run_carries_its_guards_and_the_launcher_chain_on_stdin(self):
         # A root with no `.agents` workspace gets the guards on stdin; with no local CLAUDE.md it falls back

@@ -165,13 +165,14 @@ class Planted:
 
 
 def planted_reads(module):
-    """`(module overrides, snapshot overrides, object-reader answer)` for the reads of a plain fixture repo that its
-    own facts decide: the working tree's rigor (a fixture holds no task and no rigor default, so `normal`), the
-    checkout layout, a worktree file's blob id and an object question. A root that is not a plain
-    repo (a submodule checkout, a linked worktree) and a question the plant does not understand fall through to the
-    real read. `PlantedReadParityTests` (test_review_ledger.py) runs each plant beside the real read."""
+    """`(module overrides, snapshot overrides, blob-seam overrides, object-reader answer)` for the reads of a plain
+    fixture repo that its own facts decide: the working tree's rigor (a fixture holds no task and no rigor default,
+    so `normal`), the checkout layout, a worktree file's stored blob id and an object question. A root that is not a
+    plain repo (a submodule checkout, a linked worktree) and a question the plant does not understand fall through to
+    the real read. `PlantedReadParityTests` (test_review_ledger.py) runs each plant beside the real read."""
     snapshot = module.review_snapshot
-    real_layout, real_hash = snapshot.layout, snapshot.hash_objects
+    objects = snapshot._git_objects
+    real_layout, real_store = snapshot.layout, objects.store_paths
     real_ask = snapshot._Objects.ask
 
     def layout(root):
@@ -180,17 +181,17 @@ def planted_reads(module):
         git_dir = (Path(root) / ".git").as_posix()
         return snapshot._checkout_root.Layout(git_dir, git_dir, "", "")
 
-    def hash_objects(root, paths, *, write=False, raw=False):
+    def store_paths(root, paths, *, raw=False):
         if not is_plain(root):
-            return real_hash(root, paths, write=write, raw=raw)
+            return real_store(root, paths, raw=raw)
         out = {}
         for path in list(paths):
             data = (Path(root) / path).read_bytes()
             # `raw` is these very bytes; without it git hashes the checkout's clean filter (autocrlf), which a
             # plant does not model.
             if not raw and b"\r" in data:
-                return real_hash(root, paths, write=write, raw=raw)
-            out[path] = write_object(Path(root), "blob", data) if write else blob_id(data)
+                return real_store(root, paths, raw=raw)
+            out[path] = write_object(Path(root), "blob", data)
         return out
 
     def ask(reader, verb, name):
@@ -204,18 +205,20 @@ def planted_reads(module):
     # A case that has already replaced the reader's `ask` (a failing reader) keeps its own.
     own = ask if real_ask.__qualname__ == "_Objects.ask" else None
     return ({"_rigor": lambda task_id, repo: "normal"},
-            {"layout": layout, "hash_objects": hash_objects}, own)
+            {"layout": layout}, {"store_paths": store_paths}, own)
 
 
 @contextlib.contextmanager
 def planted(module):
     """`planted_reads(module)` applied for the block: a proof that drives a tool calling `review_ledger` in process
     plants the same reads without owning the call."""
-    overrides, snap_overrides, ask = planted_reads(module)
+    overrides, snap_overrides, object_overrides, ask = planted_reads(module)
     snapshot = module.review_snapshot
+    objects = snapshot._git_objects
     finding_bar = sys.modules.get("finding_bar")
     saved = [(module, name, getattr(module, name)) for name in overrides]
     saved += [(snapshot, name, getattr(snapshot, name)) for name in snap_overrides]
+    saved += [(objects, name, getattr(objects, name)) for name in object_overrides]
     saved.append((snapshot._Objects, "ask", snapshot._Objects.ask))
     if finding_bar is not None:
         saved.append((finding_bar, "run_rigor", finding_bar.run_rigor))
@@ -224,6 +227,8 @@ def planted(module):
         setattr(module, name, value)
     for name, value in snap_overrides.items():
         setattr(snapshot, name, value)
+    for name, value in object_overrides.items():
+        setattr(objects, name, value)
     if ask:
         snapshot._Objects.ask = ask
     try:

@@ -5,9 +5,10 @@ post-call advisory naming each changed file.
 
 Rule home: `CLAUDE.core.md` §9 Writing (agent-facing harness text is written with `instruction_quality` loaded). The
 Write|Edit route enforces the load (`harness_edit_skill_reminder.py`). `harness_shell_write_guard.py` denies a shell
-write it can read from the command text. A path computed at run time (a script that takes the harness root as an
-argument and joins the target) is not readable there, so this check decides on what the call changed. Observation, not
-command shape: the same fact catches every way a call writes.
+write whose target is a literal path it reads from the command text. A path holding a shell expansion (`$`, a
+backtick) or computed at run time (a script that takes the harness root as an argument and joins the target) is not
+readable there, so this check decides on what the call changed. Observation, not command shape: the same fact catches
+every way a call writes.
 
 Two halves, one per event, tied by the call's `tool_use_id`:
 - `before` (PreToolUse, a member of `pre_bash_dispatch`, after the text guard): while the skill is not in context,

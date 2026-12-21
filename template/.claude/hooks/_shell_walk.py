@@ -11,7 +11,9 @@ The command walk: the literal values a shell certainly holds at each point of a 
     expand_literal(token, assignments) -> str | None  an assignment or environment value read from a state, unsplit
     resolve_cd(cwd, moved)             -> the directory after a raw-text `cd`, `~` read as HOME
     resolve_path(cwd, moved)           -> the directory after a path `literal_word` read (no `~` reinterpretation)
-    _git_env_at(state)                 -> the GIT_* variables the shell certainly exports at `state`
+    moved_directory(head, operands, pwd, cdpath) -> the directory a `cd`/`pushd` moves the shell to, else None
+    _git_env_at(state)                 -> what a command at `state` receives for each name the text may have changed
+    git_env_maybe(state)               -> each path's value of a name `_git_env_at` reads unprovable (None: unread)
     command_environment(state, words, at) -> the overlay on the walk's baseline a command runs with: its own prefix,
                                           the exports, and an inherited name the shell changed (the one owner, with
                                           the table of the names git reads or runs)
@@ -33,11 +35,14 @@ import sys
 from dataclasses import dataclass, field, replace
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _git_options import PROGRAM_ENV, config_env_names, leading as _leading_options  # noqa: E402
 try:
-    from _shell_lex import (lex, parse, Simple, Group, If, Loop, Case, Function, _RESERVED, simples, nodes, walk,
-                            bodies)
+    from _shell_lex import (PROGRAM_WRAPPERS, lex, parse, Simple, Group, If, Loop, Case, Function, _RESERVED,
+                            simples, nodes, walk,
+                            bodies, command_parts)
 except Exception:  # `_git_commit` reports the cause (LEXER_ERROR); a guard that needs the parser denies on its failure
-    lex = parse = simples = nodes = walk = bodies = None
+    lex = parse = simples = nodes = walk = bodies = command_parts = None
+    PROGRAM_WRAPPERS = ()
     Simple = Group = If = Loop = Case = Function = None
     _RESERVED = frozenset()
 
@@ -86,6 +91,50 @@ def resolve_cd(cwd, moved):
     return resolve_path(cwd, os.path.expanduser(moved))
 
 
+def moved_directory(head, operands, pwd, cdpath=""):
+    """The directory `head` (`cd`, `pushd` or `popd`) moves the shell to, over its operand values `operands` (each
+    the shell's word, or None when it does not hold one), from directory `pwd` (None when that is unknown) with
+    `CDPATH` `cdpath` ('' when unset; any other value, None included, may send a relative name elsewhere): the one
+    literal path its words name, or None when they fix none (`popd` restores a stacked directory; no operand, `-`,
+    an expansion, an invalid option, a `pushd +N`/`-N` stack index). `cd` options `-L`, `-P`, `-e`, `-@`, split or
+    bundled, and `--` are skipped; `pushd -n` changes no directory, so the shell stays in `pwd`."""
+    operands = list(operands)
+    dashdash = no_move = False
+    options = "n" if head == "pushd" else "LPe@" if head == "cd" else ""
+    while operands and not dashdash:
+        word = operands[0]
+        if word is None:
+            return None
+        if word == "--":
+            dashdash = True
+            operands = operands[1:]
+            continue
+        if head == "pushd" and re.fullmatch(r"[+-]\d+", word):
+            break  # a stack index
+        if word == "-" or not word.startswith("-") or len(word) == 1:
+            break
+        if not options or any(letter not in options for letter in word[1:]):
+            return None  # an option this model does not read, or an invalid one: never a directory
+        if head == "pushd" and "n" in word[1:]:
+            no_move = True
+        operands = operands[1:]
+    if head == "popd":
+        return None
+    if no_move:
+        return pwd
+    if len(operands) != 1:
+        return None
+    value = operands[0]
+    if value is None or value == "-" or (head == "pushd" and not dashdash and re.fullmatch(r"[+-]\d+", value)):
+        return None
+    if cdpath != "" and not re.match(r"(?:[A-Za-z]:)?[/\\]|\.\.?(?:[/\\]|$)", value):
+        return None  # a CDPATH set, or unknown, here may send a relative name elsewhere
+    if pwd is not None:
+        return resolve_path(pwd, value)
+    resolved = resolve_path("", value)  # from an unknown directory only an absolute path is known
+    return resolved if os.path.isabs(resolved) else None
+
+
 def _known_integers(state):
     """The names `state` holds as a literal integer (`5`, `-3`): the one value class an arithmetic expression may read
     and stay inert."""
@@ -102,9 +151,21 @@ def _holds_current_body(command):
                for segment in segments for sub in segment.substitutions)
 
 
-# The state's export map: `(may, certain)`. `may` is the set of names any path exports as set; `certain` maps each
-# name every path agrees on to True (exported) or False (unset). A name in `may` but not `certain` is not provable.
-_EXPORTS = "\0exports"
+# A name has a value and an export attribute, each set by its own builtins and options (an assignment, `export`,
+# `export -n`, `declare`/`typeset`/`local` with `-x`/`+x`, `readonly`, `unset`, allexport). `_ENV` keeps, for each name
+# whose environment entry the text may have changed, what every path to here holds of it: a frozenset of
+# `(value, exported)` pairs. `value` is a literal, None (unset) or `_UNPROVABLE` (a value the walk does not hold: a
+# variable, a read, a substitution); `exported` is True, False (the text removed the attribute) or None (never
+# exported, as the shell started). A join unions the pairs, so each path's entry survives where the paths disagree. A
+# git-environment name (`git_environment_name`) is kept from its first value change, so a later bare `export` reads
+# what each path assigned; any other name is kept once the text sets its export attribute or assigns it under
+# allexport. A name with no entry holds what the shell started with (`_start_pair`). Under `_STICKY` (code the walk
+# cannot read ran on some path to here) no entry is trusted.
+_ENV = "\0env"
+# Whether allexport is on, per path: a frozenset of True/False. Absent is off, as a shell starts.
+_ALLEXPORT = "\0allexport"
+_OFF = frozenset((False,))
+_SAME = object()
 # True where an unmentioned name holds the hook process's value: the walk was seeded from this process's environment,
 # directly or through the parent state it continues. A walk of a shell that ran elsewhere has no such baseline.
 _INHERITS = "\0inherits"
@@ -127,50 +188,106 @@ _INTEGER = re.compile(r"[+-]?[0-9]+")
 # The call-wide `Meaning` a state's words are read under: `$(pwd)` runs the program `pwd`, so the shortcut holds only
 # where this proves no function, alias or PATH write can reach it (F6).
 _MEANING = "\0meaning"
+# Set for a reader that places paths (`literal_values(places=True)`): a value only its location is known for reads as a
+# stand-in path there. A reader that keeps a value's string past the call leaves it unset, so that value stays unread.
+_PLACES = "\0places"
 # A GIT_* value the call exports on only some paths, or whose value it does not hold: the guard cannot read the
 # index or repository this commit publishes, so it refuses it rather than read the default one.
 _UNPROVABLE = "$unprovable"
 
 
-def _mark_export(state, name, status):
-    """Record in `state` that the shell exports `name` (`status` True) or no longer does (False)."""
-    may, certain = state.get(_EXPORTS, (frozenset(), {}))
-    certain = dict(certain)
-    certain[name] = status
-    state[_EXPORTS] = ((may | {name}) if status else (may - {name}), certain)
+def _start_pair(state, name):
+    """`(value, exported)` of `name` where the text has not changed its entry: the value the state holds, else unset
+    for a git-environment name the baseline lacks (every change to one is kept in `_ENV`), else a value the walk does
+    not hold; exported where the baseline holds it."""
+    base = baseline(state)
+    if name in state:
+        value = state[name]
+    elif name not in base and git_environment_name(name):
+        value = None
+    else:
+        value = _UNPROVABLE
+    return value, (True if name in base else None)
 
 
-def _export_pair(env):
-    """The export map a child shell inherits from the environment `env` ({name: value | None})."""
-    certain = {name: value is not None for name, value in env.items()}
-    return frozenset(name for name, status in certain.items() if status), certain
+def _env_pairs(state, name):
+    """The `(value, exported)` pairs the paths to `state` hold for `name`."""
+    env = state.get(_ENV)
+    if env is not None and name in env:
+        return env[name]
+    return frozenset((_start_pair(state, name),))
+
+
+def _env_set(state, name, value=_SAME, exported=_SAME):
+    """In place: `state` with every path's value and/or export attribute of `name` replaced."""
+    pairs = _env_pairs(state, name)
+    env = dict(state.get(_ENV, {}))
+    env[name] = frozenset((old if value is _SAME else value, flag if exported is _SAME else exported)
+                          for old, flag in pairs)
+    state[_ENV] = env
+
+
+def _env_set_each(state, name, values):
+    """In place: `state` where each path to it holds `name` at one of `values`, export attribute unchanged."""
+    env = dict(state.get(_ENV, {}))
+    env[name] = frozenset((value, exported) for _old, exported in _env_pairs(state, name) for value in values)
+    state[_ENV] = env
+
+
+def _passed(pairs):
+    """What each path passes a command for one name: its value where exported, None where not."""
+    return frozenset(value if exported else None for value, exported in pairs)
+
+
+def env_seed(env, parent=None, edited=None):
+    """The `_ENV` a child shell starts with from the environment `env` ({name: value | None}) its launcher hands it:
+    each name in it exported with its value, each None one absent. A name the launcher does not edit (`edited`, a set
+    of names, None when it may edit every one) starts with what each path to the `parent` state passes it."""
+    out = {}
+    for name, value in env.items():
+        if edited is not None and name not in edited and parent is not None and name in parent.get(_ENV, ()):
+            values = _passed(parent[_ENV][name])
+        else:
+            values = (value,)
+        out[name] = frozenset(((each, True) if each is not None else (None, False)) for each in values)
+    return out
 
 
 def _git_env_at(state):
-    """The GIT_* variables the shell certainly has exported at `state`: {name: literal value | None | _UNPROVABLE}."""
-    may, certain = state.get(_EXPORTS, (frozenset(), {}))
-    env = {}
-    for name in may:
-        if certain.get(name) and name in state:
-            env[name] = state[name]
-        else:
-            env[name] = _UNPROVABLE  # exported on some paths only, or its value is not one the shell holds
-    for name, status in certain.items():
-        if status is False:
-            env[name] = None
-    return env
+    """{name: literal | None | _UNPROVABLE}: what a command at `state` receives for each name whose environment entry
+    the text may have changed, where any path exported it: the one value every path passes (None: no entry), else
+    `_UNPROVABLE`. Under `_STICKY` every name the text touched and every repository-selecting name is `_UNPROVABLE`."""
+    env = state.get(_ENV, {})
+    if state.get(_STICKY):
+        return {name: _UNPROVABLE for name in _GIT_SELECTION | set(env)}
+    out = {}
+    for name, pairs in env.items():
+        if all(exported is None for _value, exported in pairs):
+            continue  # never exported on any path: the entry the shell started with
+        values = _passed(pairs)
+        out[name] = next(iter(values)) if len(values) == 1 else _UNPROVABLE
+    return out
+
+
+def git_env_maybe(state):
+    """{name: frozenset | None} for each name `_git_env_at` reads `_UNPROVABLE` at `state`: what each path to it
+    passes a command (a literal, None for no entry, `_UNPROVABLE` for a value the walk does not hold), or None where
+    code the walk cannot read ran (`_STICKY`), so any value may reach it."""
+    if state.get(_STICKY):
+        return {name: None for name in _git_env_at(state)}
+    env = state.get(_ENV, {})
+    return {name: _passed(env[name]) for name, value in _git_env_at(state).items() if value == _UNPROVABLE}
 
 
 # -- the environment a command runs with -------------------------------------------------------------------------------
 # The one table of the names that decide what a git process reads or runs, and the one owner of the overlay a command
 # sees on them (`command_environment`); each reader keeps only its own filter on it. A name that names a program git
-# runs (a diff driver, a transport, an editor, a credential prompt, a proxy; a pager runs only on a terminal, which no
-# Bash tool call has), and a name that moves where git finds its configuration or its subcommands, so any program a
-# configuration names, and a name that holds a file git writes (`writes_named_file`). Every other `GIT_*` name selects
-# a repository, an index or an object store: git writes there only objects named by their content (`GIT_OBJECT_DIRECTORY`,
-# `GIT_ALTERNATE_OBJECT_DIRECTORIES` is read-only), refs and the index, which the git rows already judge.
-GIT_PROGRAM_ENV = ("GIT_EXTERNAL_DIFF", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "EDITOR",
-                   "VISUAL", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_PROXY_COMMAND")
+# runs (`_git_options.PROGRAM_ENV`, the owner of the code a git call runs), and a name that moves where git finds its
+# configuration or its subcommands, so any program a configuration names, and a name that holds a file git writes
+# (`writes_named_file`). Every other `GIT_*` name selects a repository, an index or an object store: git writes there
+# only objects named by their content (`GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES` is read-only), refs
+# and the index, which the git rows already judge.
+GIT_PROGRAM_ENV = PROGRAM_ENV
 GIT_CONFIG_ENV = ("GIT_EXEC_PATH", "GIT_ALLOW_PROTOCOL", "HOME", "XDG_CONFIG_HOME")
 _ASSIGNMENT_PREFIX = re.compile(r"([A-Za-z_]\w*)=")
 _TILDE = re.compile(r"(^|:)~")  # bash expands a tilde at the start of an assignment's value and after a `:`
@@ -218,22 +335,46 @@ def baseline(state):
 def command_environment(state, words=(), at=0):
     """{name: value | None | _UNPROVABLE}: the overlay on `baseline(state)` the program at the lexed `words[at]` runs
     with, for each name of `git_environment_name` (None is unset, `_UNPROVABLE` a value the shell does not hold). It
-    holds, in order of precedence, the command's own `NAME=value` prefix (`words[:at]`, read by the assignment rule:
-    never split or globbed, and a `~` or substitution the walk cannot read is `_UNPROVABLE`), each name the shell
-    exports at `state` (`_git_env_at`), and each name the baseline holds that the shell changed or lost (it stays
-    exported after a plain assignment). Every explicit entry is in it; `changed_environment` leaves out those whose
-    value is the baseline's, for a reader asking whether the environment differs from it."""
-    env = {name: value for name, value in _git_env_at(state).items() if git_environment_name(name)}
+    holds each name the shell exports at `state` (`_git_env_at`) and each name the baseline holds whose value the walk
+    lost (code it cannot read ran), then the edits the command's own prefix `words[:at]` makes in order
+    (`_shell_lex.command_parts`): a `NAME=value` word, read by the assignment rule (never split or globbed, and a `~` or
+    substitution the walk cannot read is `_UNPROVABLE`), an `env -u NAME` (a name the walk cannot read leaves every
+    name `_UNPROVABLE`) and an `env -i`. Every explicit entry is in it; `changed_environment` leaves out those whose
+    value is the baseline's, for a reader asking whether the environment differs from it. Where the program is git,
+    each name its own `--config-env` names (`_git_options.config_env_names`) is one it reads too."""
+    named = frozenset()
+    if at < len(words):
+        readings = command_readings(words[at:], state)
+        if is_git(readings[0]):
+            named = config_env_names(readings[1:])
+
+    def reads(name):
+        return git_environment_name(name) or name in named
+
+    env = {name: value for name, value in _git_env_at(state).items() if reads(name)}
     base = baseline(state)
     for name, value in base.items():
-        if git_environment_name(name) and name not in env and state.get(name, _UNPROVABLE) != value:
+        if reads(name) and name not in env and state.get(name, _UNPROVABLE) != value:
             env[name] = state.get(name, _UNPROVABLE)
-    for word in words[:at]:
-        match = _ASSIGNMENT_PREFIX.match(word.value)
-        if match and git_environment_name(match.group(1)):
-            reading = expand_literal(word.value, state, word.parts)
-            value = reading.split("=", 1)[1] if reading is not None and "=" in reading else None
-            env[match.group(1)] = _UNPROVABLE if value is None or _TILDE.search(value) else value
+    prefix = words[:at]
+    for edit in (command_parts([word.value for word in prefix], through=PROGRAM_WRAPPERS)[2]
+                 if command_parts is not None else ()):
+        if edit[0] == "clear":
+            env = {name: None for name in set(env) | set(base) if reads(name)}
+        elif edit[0] == "unset":
+            _kind, index, start = edit
+            reading = None if index is None else literal_word(prefix[index], state)
+            if reading is None:  # a name the walk does not read: any name may be gone
+                env = {name: _UNPROVABLE for name in set(env) | set(base) if reads(name)}
+            elif reads(reading[start:]):
+                env[reading[start:]] = None
+        else:
+            word = prefix[edit[1]]
+            match = _ASSIGNMENT_PREFIX.match(word.value)
+            if match and reads(match.group(1)):
+                reading = expand_literal(word.value, state, word.parts)
+                value = reading.split("=", 1)[1] if reading is not None and "=" in reading else None
+                env[match.group(1)] = _UNPROVABLE if value is None or _TILDE.search(value) else value
     return env
 
 
@@ -248,13 +389,14 @@ _GIT_SELECTION = frozenset(("GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE"))
 
 
 def _unknown(state):
-    """The one constructor for a point the walk cannot read: none of the values is certain, the names any path may have
-    exported stay unprovable, and the three flags are set (the filesystem may have changed, code the walk cannot read
-    ran, errexit may be on), so `_git_env_at` reads a later git call's GIT_* environment as unprovable, never as empty.
-    The names that select a repository and index are always among them: a sourced file's own export is the same
-    unknown, and an absent GIT_INDEX_FILE reads as the default index, which judges content the commit never had."""
-    may, _certain = state.get(_EXPORTS, (frozenset(), {}))
-    out = {_EXPORTS: (may | _GIT_SELECTION, {}), _REMOVED: True, _STICKY: True, _ERREXIT: True}
+    """The one constructor for a point the walk cannot read: none of the values is certain and the three flags are set
+    (the filesystem may have changed, code the walk cannot read ran, errexit may be on), so `_git_env_at` reads a later
+    git call's environment as unprovable and `git_env_maybe` as unread, never as empty: the names the text touched and
+    the names that select a repository and index. A sourced file's own export is the same unknown, and an absent
+    GIT_INDEX_FILE reads as the default index, which judges content the commit never had."""
+    out = {_REMOVED: True, _STICKY: True, _ERREXIT: True}
+    if state.get(_ENV):
+        out[_ENV] = state[_ENV]  # the names the text touched: `_git_env_at` reads each unprovable under `_STICKY`
     if state.get(_INHERITS):
         out[_INHERITS] = True
     if state.get(_CROSSED):
@@ -262,24 +404,37 @@ def _unknown(state):
     return out
 
 
+def _same_directory(a, b):
+    """True when the directory values `a` and `b` name the same directory, alike in case, separator and trailing slash
+    (`C:/x` and `c:\\x\\`). Non-strings and other names compare by equality."""
+    if not isinstance(a, str) or not isinstance(b, str):
+        return a == b
+    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+
 def _join(a, b):
     """What the shell certainly holds after one of two paths: None is a path no run takes. A value stays only where
-    both sides agree; each flag is true where either side has it."""
+    both sides agree; `PWD` agrees where both spellings name one directory; each flag is true where either side has it;
+    each name's environment entries and allexport keep both sides'."""
     if a is None:
         return b
     if b is None:
         return a
-    out = {name: value for name, value in a.items()
-           if name not in (_EXPORTS, _INTEGERS, _CROSSED) and name not in _FLAG_KEYS and name in b
-           and b[name] == value}
+    out = {}
+    for name, value in a.items():
+        if name in (_ENV, _ALLEXPORT, _INTEGERS, _CROSSED) or name in _FLAG_KEYS or name not in b:
+            continue
+        if (_same_directory(value, b[name]) if name == "PWD" else b[name] == value):
+            out[name] = value
     crossed = a.get(_CROSSED, frozenset()) & b.get(_CROSSED, frozenset())
     if crossed:
         out[_CROSSED] = crossed  # a command counts as run only where every path ran it
-    a_may, a_certain = a.get(_EXPORTS, (frozenset(), {}))
-    b_may, b_certain = b.get(_EXPORTS, (frozenset(), {}))
-    if _EXPORTS in a or _EXPORTS in b:
-        out[_EXPORTS] = (a_may | b_may, {name: status for name, status in a_certain.items()
-                                        if name in b_certain and b_certain[name] == status})
+    names = set(a.get(_ENV, ())) | set(b.get(_ENV, ()))
+    if names:
+        out[_ENV] = {name: _env_pairs(a, name) | _env_pairs(b, name) for name in names}  # each path's entry
+    allexport = a.get(_ALLEXPORT, _OFF) | b.get(_ALLEXPORT, _OFF)
+    if allexport != _OFF:
+        out[_ALLEXPORT] = allexport
     integers = a.get(_INTEGERS, frozenset()) & b.get(_INTEGERS, frozenset())
     if integers:
         out[_INTEGERS] = integers  # a name is an integer only where every path holds one
@@ -296,10 +451,20 @@ def _crossed(states):
 
 
 def _forget(state, names):
-    """`state` without `names` as a binding: a name's literal value and its integer fact are one binding (F2), so
-    every transfer that drops the value drops the type fact with it."""
+    """`state` after the shell may have set `names` to values the walk does not hold: a name's literal value and its
+    integer fact are one binding (F2), so every transfer that drops the value drops the type fact with it, and each
+    path's environment entry holds a value the walk does not hold, exported where allexport is on."""
     names = set(names)
     out = {name: value for name, value in state.items() if name not in names}
+    allexport = state.get(_ALLEXPORT, _OFF)
+    kept = [name for name in names
+            if git_environment_name(name) or name in state.get(_ENV, ()) or True in allexport]
+    if kept:
+        env = dict(state.get(_ENV, {}))
+        for name in kept:  # a value the walk does not hold, exported where allexport is on
+            env[name] = frozenset((_UNPROVABLE, True if on else exported)
+                                  for _value, exported in _env_pairs(state, name) for on in allexport)
+        out[_ENV] = env
     integers = out.get(_INTEGERS, frozenset()) - names
     if integers:
         out[_INTEGERS] = frozenset(integers)
@@ -317,6 +482,8 @@ def _assigned(state, name, value, integer):
         return state
     if value is not None:
         state[name] = value
+        if name in state.get(_ENV, ()):
+            _env_set(state, name, value=value)
     if integer:
         state[_INTEGERS] = state.get(_INTEGERS, frozenset()) | {name}
     return state
@@ -375,26 +542,31 @@ class Effect:
     effect also `removes`). `sticky`: it installs code that runs around later commands, so every later point is
     unknown. `outcome`: `both`, `ok`, `fail` or `none` (it ends the shell). `status`: the status `none` ends the
     shell with (`ok`, `fail`, or `both` when no literal code names it), which a child shell's parent sees.
-    `mentions`: the names it may set, which leave the state and are remembered for the prior rule. `assign`: the
-    one literal it assigns, `(name, value)`.
-    `exports`: names it exports (True) or un-exports (False), in order; `exports_unknown`: an operand of it the walk
-    cannot read. `move`: `(builtin, operand words)` of a `cd`. `eval_body`: the literal text of an `eval`, which the
-    walk reads inline. `errexit`: a `set` that turns errexit on (True) or off (False); None leaves it.
-    `assign_integer`: the assigned value is known to be an integer though the walk cannot name it (an arithmetic
-    expansion's output, which bash prints in decimal)."""
+    `mentions`: the names it may set to a value the walk does not hold, which leave the state. `assigns`: each value
+    it sets, in order, `(name, literal | None, integer)`: None is a value the walk does not hold, and `integer` a value
+    known to be an integer (an arithmetic expansion's output, which bash prints in decimal). `unsets`: the names it
+    unsets, value and export attribute. `exports`: the names whose export attribute it sets (True) or removes (False).
+    `move`: `(builtin, operand words)` of a `cd`. `eval_body`: the literal text of an `eval`, which the walk reads
+    inline. `errexit` and `allexport`: a `set` that turns the option on (True) or off (False); None leaves it.
+    `move_env`: the `CDPATH` a prefix assignment gives that one move (`{"CDPATH": value}`, None for a value the walk
+    does not hold). `fallible`: its assigns hold a value a program printed (`$(mktemp -d)`); the program may fail,
+    which the assignment's status reports, so the values hold on the success path and the failure path leaves each
+    name unknown."""
     removes: bool = False
     unread: str | None = None
     sticky: bool = False
     outcome: str = "both"
     status: str = "both"
+    fallible: bool = False
     mentions: frozenset = frozenset()
-    assign: tuple | None = None
-    assign_integer: bool = False
+    assigns: tuple = ()
+    unsets: frozenset = frozenset()
     exports: dict = field(default_factory=dict)
-    exports_unknown: bool = False
     move: tuple | None = None
     eval_body: str | None = None
     errexit: bool | None = None
+    allexport: bool | None = None
+    move_env: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -433,7 +605,7 @@ class Meaning:
         return self.every or name in self.redefined
 
 
-_ASSIGN_SEGMENT = re.compile(r"^(?:export\s+)?(" + _NAME + r")=(.*)$")
+_ASSIGN_SEGMENT = re.compile(r"^(" + _NAME + r")=(.*)$")
 _BARE_NAMES = re.compile(r"(?<![A-Za-z0-9_$])(?<!\$\{)(" + _NAME + r")(?![A-Za-z0-9_])")
 _DEFAULT_ASSIGN = re.compile(r"\$\{(" + _NAME + r"):?=")  # `${NAME:=value}` and `${NAME=value}` assign NAME
 _ASSIGNMENT_WORD = re.compile(r"(" + _NAME + r")(\[[^\]]*\])?\+?=")
@@ -486,7 +658,9 @@ def bare_uses(command, name):
     A mention is an assignment only where bash assigns: a word of a segment that is all assignments, or a declaration
     builtin's operand, whose name is unquoted (bash reads no quoted name as an assignment). An assignment's entry is
     its source text after `NAME=`; any other mention's is None. A quoted spelling (`read N""AME`) is the name bash
-    reads."""
+    reads. Every body's mentions join one list, and the word that carries a body (a launcher's operand, a
+    substitution) counts as a mention too: a body's assignment never reads as the only assignment of a shell it does
+    not run in."""
     if walk is None:
         return None
     bare = re.compile(r"(?<![A-Za-z0-9_$-])(?<!\$\{)" + re.escape(name) + r"(?![A-Za-z0-9_])")
@@ -755,30 +929,59 @@ _DECLARE_INERT = "xgrapAfF"
 _DECLARE_STICKY = "inlutc"
 
 
-def _exports(initial, flags, x_flag=False, no_export=False):
-    """The reader of an export-capable builtin: each name operand is exported (or no longer) as `initial` says until a
-    flag changes it (`-n` of `export`, `-x`/`+x` of a declaration), so a later git call reads the GIT_* variables the
-    shell certainly exports there. A flag outside `flags`, or a name that is not one literal identifier, is unread."""
+def _declared(word, state):
+    """`(name, literal | None, integer)` for a declaration builtin's `NAME=value` operand: the value read as an
+    assignment's (never split or globbed; a `~`, a substitution or `+=` is a value the walk does not hold)."""
+    end = word.value.find("=")
+    _name, value_word = _split_word(word, end + 1)
+    value = None if word.value[end - 1:end] == "+" else _held_text(value_word.parts, state)
+    return _setter_name(word, state), value, bool(value is not None and _INTEGER.fullmatch(value))
+
+
+def _exports(initial, flags, x_flag=False, no_export=False, assigns_succeed=False):
+    """The reader of a declaration builtin (`export`, `declare`, `typeset`, `local`, `readonly`): each `NAME=value`
+    operand sets its value, and every name operand takes the export attribute `initial` gives it until a flag changes it
+    (`-n` of `export`, `-x`/`+x` of a declaration; bash applies them in order); a bare `NAME` changes no value. A print
+    form (`-p`, or no operand) and a function form (`-f`, `-F`) change nothing. A flag outside `flags`, or a name that
+    is not one literal identifier, is unread. `assigns_succeed`: an operand that assigns makes the command succeed."""
     def read(head, operands, state):
         parsed = _options(operands, state, flags + (_DECLARE_STICKY if x_flag else ""), "")
         if parsed is None:
             return {"unread": "setter operand"}
-        letters, _taken, names = parsed
+        letters, _taken, words = parsed
         if x_flag and any(letter.lstrip("+") in _DECLARE_STICKY for letter in letters):
             return {"sticky": True}
-        if any(letter.lstrip("+") in "fF" for letter in letters):
-            return {}  # function names, not variables
+        if any(letter.lstrip("+") in "fFp" for letter in letters) or not words:
+            return {}  # function names, or a print form
         mode = initial
         for letter in letters:  # bash applies the flags in order: the last of `-x`/`+x` wins
             if no_export and letter == "n":
                 mode = False
             elif x_flag and letter.lstrip("+") == "x":
                 mode = not letter.startswith("+")
-        found = _names(names, state)
+        found = _names(words, state)
         if "unread" in found:
             return found
-        return dict(found, exports={name: mode for name in found["mentions"]} if mode is not None else {})
+        state = {name: value for name, value in state.items() if name not in found["mentions"]}
+        assigns = tuple(_declared(word, state) for word in words if "=" in word.value)
+        fields = {"mentions": frozenset(name for name, _value, _integer in assigns), "assigns": assigns,
+                  "exports": {name: mode for name in found["mentions"]} if mode is not None else {}}
+        if assigns and assigns_succeed:
+            fields["outcome"] = "ok"
+        return fields
     return read
+
+
+def _read_unset(head, operands, state):
+    """`unset` removes each named variable, its value and its export attribute; `-f` names functions."""
+    parsed = _options(operands, state, "fvn", "")
+    if parsed is None:
+        return {"unread": "setter operand"}
+    letters, _taken, words = parsed
+    if "f" in letters:
+        return {}
+    found = _names(words, state)
+    return found if "unread" in found else dict(found, unsets=found["mentions"])
 
 
 def _read_read(head, operands, state):
@@ -844,8 +1047,8 @@ def _read_test(head, operands, state):
     return {}
 
 
-# `set`'s letters (bash 5.3 `help set`): errexit and these change no decision the walk makes; every other letter
-# installs code (xtrace's PS4, allexport's exports, noglob's words) and is sticky.
+# `set`'s letters (bash 5.3 `help set`): errexit, allexport (the walk exports each later assignment) and these change
+# no decision the walk makes; every other letter installs code (xtrace's PS4, noglob's words) and is sticky.
 _SET_INERT = "euvBCHhm"
 _SET_INERT_NAMES = frozenset(("errexit", "pipefail", "nounset", "verbose", "noclobber", "braceexpand", "histexpand",
                               "hashall", "monitor"))
@@ -855,7 +1058,7 @@ _SHOPT_INERT = frozenset(("nullglob", "failglob", "dotglob", "globstar", "nocase
 
 
 def _read_set(head, operands, state):
-    errexit = None
+    errexit = allexport = None
     at = 0
     while at < len(operands):
         reading = literal_word(operands[at], state)
@@ -875,14 +1078,18 @@ def _read_set(head, operands, state):
                         return {"unread": "set option"}
                     if name == "errexit":
                         errexit = sign == "-"
+                    elif name == "allexport":
+                        allexport = sign == "-"
                     elif name not in _SET_INERT_NAMES:
                         return {"sticky": True}
             elif letter == "e":
                 errexit = sign == "-"
+            elif letter == "a":
+                allexport = sign == "-"
             elif letter not in _SET_INERT:
                 return {"sticky": True}
         at += 1
-    return {"errexit": errexit} if errexit is not None else {}
+    return {key: value for key, value in (("errexit", errexit), ("allexport", allexport)) if value is not None}
 
 
 def _read_shopt(head, operands, state):
@@ -939,11 +1146,12 @@ def _read_eval(head, operands, state):
 # names they define, which `meaning` holds.
 _DECLARE = _exports(None, _DECLARE_INERT, x_flag=True)
 # `readonly`'s own grammar (`help readonly`): `-a`, `-A`, `-f` and `-p`, and no export flag, so `-x`/`+x` is an
-# option bash rejects. It never changes the export map (F11).
+# option bash rejects. It sets values and never an export attribute (F11).
 _READONLY = _exports(None, "apAf")
 BUILTINS = {
     "cd": Row(False, _read_move), "pushd": Row(False, _read_move), "popd": Row(False, _read_move),
-    "export": Row(False, _exports(True, "fnp", no_export=True)), "unset": Row(False, _exports(False, "fvn")),
+    "export": Row(False, _exports(True, "fnp", no_export=True, assigns_succeed=True)),
+    "unset": Row(False, _read_unset),
     "declare": Row(False, _DECLARE), "typeset": Row(False, _DECLARE), "local": Row(False, _DECLARE),
     "readonly": Row(False, _READONLY),
     "read": Row(False, _read_read), "printf": Row(False, _read_printf), "echo": Row(False),
@@ -962,9 +1170,10 @@ BUILTINS = {
 # have removed the directory a later `cd` names, so the walk reads that move as uncertain. A program joins only when
 # no argument form of it moves or removes a path or runs another program; `sed -i`, `awk`'s `system`, `find -delete`,
 # `sort -o`, `uniq`'s output operand, `tee`, `touch`, `diff -l` (runs `pr`), a pager, `env`/`xargs` and `git`
-# (aliases and config run programs) each fail that. Creating a directory never removes or moves one.
+# (aliases and config run programs) each fail that. Creating a directory never removes or moves one, and no `mktemp`
+# option does more than create one fresh directory or file (`mktemp --help`).
 READERS = frozenset((
-    "mkdir",
+    "mkdir", "mktemp",
     # GNU coreutils, grep and which: each writes only to stdout and stderr, and no option of it writes a named file,
     # removes, moves or runs a program (each one's --help). A call that sets PATH trusts none of them by name.
     "cat", "tac", "head", "tail", "wc", "cut", "tr", "nl", "od", "base64", "cksum", "md5sum", "sha1sum", "sha256sum",
@@ -1003,6 +1212,7 @@ def classify(node, state, meaning, text):
         mentions |= names
         unheld |= code
     at = _head(words)
+    move_env = {}
     for word in words[:at + 1]:  # prefix assignments, and a head that is one (`P+=x`, `a[i]=v`)
         match = _ASSIGNMENT_WORD.match(word.value)
         if match:
@@ -1011,6 +1221,18 @@ def classify(node, state, meaning, text):
                 names, code = _arithmetic(match.group(2)[1:-1], state)
                 mentions |= names
                 unheld |= code
+            elif match.group(1) == "CDPATH":
+                end = word.value.find("=")
+                raw = word.value[end + 1:] if end >= 0 else ""
+                plus = end > 0 and word.value[end - 1] == "+"
+                if plus and raw == "":
+                    pass  # `CDPATH+=` keeps the value the shell already holds
+                elif raw == "":
+                    move_env["CDPATH"] = ""
+                elif plus or re.search(r"[$`~*?\[\]{}]", raw):
+                    move_env["CDPATH"] = None  # a value the walk does not hold may name any directory
+                else:
+                    move_env["CDPATH"] = raw
     if unheld:
         return Effect(removes=True, unread="value as code", mentions=frozenset(mentions))
     head = words[at].value if at < len(words) else ""
@@ -1030,6 +1252,8 @@ def classify(node, state, meaning, text):
     if row is None and head in _BASH_BUILTINS:
         mentions |= _bare_names(text[words[0].start if words else segment.start:segment.end])
     fields["mentions"] = frozenset(mentions | set(fields.get("mentions", ())))
+    if move_env:
+        fields["move_env"] = move_env
     unread_or_sticky = bool(fields.get("unread") or fields.get("sticky"))
     fields["removes"] = unread_or_sticky or removes or bool(
         head and not leaves_paths(head, meaning.path_written)
@@ -1038,12 +1262,16 @@ def classify(node, state, meaning, text):
     if effect.outcome != "both" or effect.unread or effect.sticky or effect.move or effect.eval_body is not None:
         return effect
     assigned = _assignment(words, state, effect.mentions)
-    return effect if assigned is None else replace(effect, assign=assigned[:2], assign_integer=assigned[2])
+    if assigned is None:
+        return effect
+    if _MADE.search(words[-1].value):
+        return replace(effect, assigns=(assigned,), fallible=True)
+    return replace(effect, assigns=(assigned,), outcome="ok")
 
 
 def _proved_by_grammar(words, at, state, meaning):
     """True when a write-grammar row reads the command at `words[at]` in full and proves it writes no path
-    (`_shell_writes.program_writes` returns no target): a git invocation that writes nothing outside its git directory
+    (`_shell_writes.program_writes` returns no target, or only the one unnamed output file of a diff-family git call): a git invocation that writes nothing outside its git directory
     and runs no program its option, configuration or environment names, `sort` without `-o`, `find` without an
     action, a `sed` that edits nothing in place and runs nothing. It moves, removes and replaces nothing a later `cd`
     names. The program word itself is the row's: a wrapper and an interpreter, whose body readers read only part of
@@ -1051,12 +1279,16 @@ def _proved_by_grammar(words, at, state, meaning):
     arguments."""
     if _shell_writes is None:
         return False
-    readings = [literal_word(word, state) for word in words[at:]]
+    readings = command_readings(words[at:], state)
     if not readings or readings[0] is None or _shell_writes.is_interpreter(_shell_writes.base(readings[0])):
         return False
-    verb, targets = _shell_writes.program_writes(readings, path_set=meaning.path_written,
+    splits = [reading is None and _shell_writes.may_split(word) for word, reading in zip(words[at:], readings)]
+    verb, targets = _shell_writes.program_writes(readings, splits=splits, path_set=meaning.path_written,
                                                  env=changed_environment(command_environment(state, words, at), state))
-    return verb == _shell_writes.base(readings[0]) and targets == []
+    # A target of bound "file" (an unread word that is at most one `--output` file) creates or truncates a file: no
+    # directory a later `cd` names is removed, moved or replaced by it.
+    return verb == _shell_writes.base(readings[0]) and targets is not None and all(
+        target.bound == "file" for target in targets)
 
 
 def _opaque(node, state, text):
@@ -1086,11 +1318,12 @@ def _expanded(word, state):
     return None if pieces is None else "".join(text for text, _kind, _expanded in pieces)
 
 
-def _held_text(parts, state):
+def _held_text(parts, state, made=False):
     """The literal text an assignment's right-hand side holds from its lexical `parts`, or None when the walk cannot
     hold it: expansion syntax stays unknown, and a `~` is held only where a quote kept it literal, because bash
-    expands an unquoted tilde prefix before it stores the value (F7)."""
-    pieces = _pieces(parts, state)  # never split or globbed
+    expands an unquoted tilde prefix before it stores the value (F7). `made`: a plain assignment, whose status is its
+    substitution's, so a `$(mktemp -d)` value is held for its success path (`_pieces`)."""
+    pieces = _pieces(parts, state, made=made)  # never split or globbed
     if pieces is None:
         return None
     value = "".join(text for text, _kind, _expanded in pieces)
@@ -1102,12 +1335,11 @@ def _held_text(parts, state):
 
 
 def _assignment(words, state, mentions):
-    """`(name, value, integer)` when the command is one literal assignment (or `export NAME=value`), else None. The
+    """`(name, value, integer)` when the command is one literal assignment, else None. The
     value reads on the state without the names the command mentions, as the state it leaves has none of them. A value
     that is one arithmetic expansion bash prints in decimal is an integer the walk cannot name (`value` None)."""
     values = [word.value for word in words]
-    match = (_ASSIGN_SEGMENT.match(" ".join(values))
-             if len(values) == 1 or (len(values) == 2 and values[0] == "export") else None)
+    match = _ASSIGN_SEGMENT.match(values[0]) if len(values) == 1 else None
     if not match or match.group(1) == "PWD":  # `PWD=` never moves the shell
         return None
     state = {name: value for name, value in state.items() if name not in mentions}
@@ -1119,7 +1351,7 @@ def _assignment(words, state, mentions):
         if _arithmetic(arithmetic.group("modern") or arithmetic.group("legacy"), state)[1]:
             return None  # the name it reads is no integer: classify already reads the command unread
         return match.group(1), None, True
-    value = _held_text(value_word.parts, state)
+    value = _held_text(value_word.parts, state, made=True)
     if value is None:
         return None
     return match.group(1), value, bool(_INTEGER.fullmatch(value))
@@ -1138,9 +1370,12 @@ class LiteralValues:
     - a function body runs where it is called, so its readers know nothing, and what it may set is unknown from its
       definition on; a call of any name the call redefines anywhere (`meaning`: a function, `alias`, `hash -p`) runs
       other code, not the command the name spells, so the call is an unread command;
-    - an assignment counts when it is the command's only word (or `export NAME=value`), its value is literal and
-      the call has not set the name before it; any other setter (`read`, `unset`, `+=`, `${NAME:=v}`, `((NAME++))`,
-      a row's name operand) makes the name unknown, and so does the inherited value once the call sets the name;
+    - an assignment counts when it is the command's only word or a declaration builtin's `NAME=value` operand and its
+      value is literal; any other setter (`read`, `+=`, `${NAME:=v}`, `((NAME++))`, a row's name operand) makes the
+      name unknown;
+    - a name's value and its export attribute are separate: `export`, `declare -x`/`+x`, `export -n`, `unset` and
+      allexport (`set -a`, `bash -a`) set the attribute, and each path's `(value, exported)` survives a join
+      (`_ENV`), so the environment a command runs with is each exported name's value on every path to it;
     - a value read as code (arithmetic, a `-v` operand, `${!N}`, `${N@P}`) over a name the state does not hold is an
       unread command;
     - `PWD` is the directory. A `cd` or `pushd` to one literal path moves it when it succeeds and leaves it when it
@@ -1163,8 +1398,8 @@ class LiteralValues:
       attribute its row does not list, `enable`): every value at every later point is unknown;
     - a command that does not parse knows only what nothing in it names; it keeps no `PWD` when a word is a move,
       and knows nothing at all when it holds `eval`, `source` or `.`;
-    - every point where the values become unknown (`_unknown`) keeps the names any path may have exported as
-      unprovable, so a later git call reads them as unknown, never as absent.
+    - at every point where the values become unknown (`_unknown`) a later git call reads every name the text touched
+      and every repository-selecting name as unread, never as absent.
     A `gone` list answers "where does this command run" for a reader that is no loss floor: a `cd` to a directory
     that exists is taken after an unmodeled command or a substitution body too, unless a command of the call names
     that directory or a parent of it as removed or moved away (the write grammar, `_shell_writes`). The walk appends
@@ -1175,7 +1410,7 @@ class LiteralValues:
     that is unknown it is absent, and every relative `cd` or `$PWD` after it fails closed."""
 
     def __init__(self, command, cwd=None, inherit_environment=True, known=None, call_meaning=None, crossing=(),
-                 gone=None):
+                 gone=None, places=False):
         self._gone = gone  # None: strict. A list: the directories named as removed, None for one it cannot name
         self._crossing = frozenset(crossing or ())  # the offsets whose crossing a caller asks about (`crosses`)
         state = dict(known or {})
@@ -1189,6 +1424,8 @@ class LiteralValues:
                           and name not in (known or {})})
         if cwd is not None:
             state['PWD'] = cwd
+        if places:
+            state[_PLACES] = True
         if 'IFS' not in (known or {}):
             state['IFS'] = ' \t\n'  # bash never imports IFS: every shell starts with its default
         if 'CDPATH' not in state and not (inherit_environment and 'CDPATH' in os.environ):
@@ -1200,7 +1437,7 @@ class LiteralValues:
         self.meaning = call_meaning if call_meaning is not None else meaning(command)
         state[_MEANING] = self.meaning
         self._text, self._record, self._depth = command, True, 0
-        self._snapshots, self._mentioned, self._ends = {}, set(), []
+        self._snapshots, self._ends = {}, []
         # The end-of-shell states of this scope (an `exit`, a `return`, an `exec` with a program, a failure errexit
         # may end on), each with the status it ends on; a child shell's are dropped at its boundary, where they become
         # a status (F4). `_dead` counts the walks of a path no run takes, whose ends end nothing.
@@ -1372,7 +1609,7 @@ class LiteralValues:
             return True
         if self._bodies_remove(parsed.segments, state, depth + 1):
             return True
-        saved_mentioned, saved_ends, saved_exits = set(self._mentioned), len(self._ends), len(self._exits)
+        saved_ends, saved_exits = len(self._ends), len(self._exits)
         saved = self._text, self._record, self._depth
         self._text, self._record, self._depth = body, False, depth + 1
         try:
@@ -1381,7 +1618,7 @@ class LiteralValues:
             removed = any(one.get(_REMOVED) for one in self._ends[saved_ends:])
         finally:
             self._text, self._record, self._depth = saved
-            self._mentioned, self._ends = saved_mentioned, self._ends[:saved_ends]
+            self._ends = self._ends[:saved_ends]
             del self._exits[saved_exits:]
         return removed or bool(end and end.get(_REMOVED))
 
@@ -1429,22 +1666,24 @@ class LiteralValues:
         return unknown, unknown
 
     def _for_header(self, node, state):
-        """`(name, value, every value is an integer)` for the variable a `for`/`select` header binds before every
-        pass, or None when the node is no `for`/`select` header or names no plain variable. `value` is the one
+        """`(name, value, every value is an integer, listed)` for the variable a `for`/`select` header binds before
+        every pass, or None when the node is no `for`/`select` header or names no plain variable. `value` is the one
         literal every listed word reads, or None when the list is empty, lists several different words, or lists
-        one the walk cannot read: the variable then holds no one literal the walk knows."""
+        one the walk cannot read: the variable then holds no one literal the walk knows. `listed` is each literal a
+        pass may bind (a `select` may bind none, the empty value), or None where a word is not one the walk reads."""
         if node.kind not in ("for", "select") or not node.segments:
             return None
         words = node.segments[0].words
         if len(words) < 3 or words[0].value not in ("for", "select") or not re.fullmatch(_NAME, words[1].value):
             return None
         if len(words) < 4 or words[2].value != "in":
-            return words[1].value, None, False  # `for NAME` iterates the positional parameters
+            return words[1].value, None, False, None  # `for NAME` iterates the positional parameters
         readings = [literal_word(word, state) for word in words[3:]]
         if not readings or None in readings:
-            return words[1].value, None, False
-        return (words[1].value, readings[0] if len(set(readings)) == 1 else None,
-                all(_INTEGER.fullmatch(reading) for reading in readings))
+            return words[1].value, None, False, None
+        listed = frozenset(readings) | (frozenset(("",)) if words[0].value == "select" else frozenset())
+        return (words[1].value, readings[0] if len(listed) == 1 else None,
+                all(_INTEGER.fullmatch(reading) for reading in listed), listed)
 
     def _loop_pass(self, node, entry):
         """(the state on success, on failure) after one run of the repeating part from `entry`."""
@@ -1452,7 +1691,9 @@ class LiteralValues:
             header = self._for_header(node, entry)
             # The header binds its variable before the body, on every pass, through the simple assignment's own
             # transfer: `PWD=` never moves the shell, so a header that binds `PWD` binds no directory (F3).
-            body_entry = entry if header is None else _assigned(entry, *header)
+            body_entry = entry if header is None else _assigned(entry, *header[:3])
+            if header is not None and header[1] is None and header[3] and header[0] in body_entry.get(_ENV, ()):
+                _env_set_each(body_entry, header[0], header[3])  # each pass binds one listed literal: one path each
             if node.head is not None:
                 body_entry = self._for_arith(node.head, body_entry)  # the `for (( init; cond; step ))` header (F13)
             return self._list(node.body, body_entry)
@@ -1490,9 +1731,10 @@ class LiteralValues:
 
     def _loop_bound(self, node, state, writes):
         """One pass per component the repeating part may change, plus one: the names the entry holds or the part may
-        set, the export entries, and the three flags."""
-        may, certain = state.get(_EXPORTS, (frozenset(), {}))
-        return len(state) + len(writes) + len(may) + len(certain) + len(_FLAG_KEYS) + 1
+        set, each such name's environment entries (a value and an export attribute, either of which may grow to
+        unprovable or both), allexport and the three flags."""
+        env = state.get(_ENV, {})
+        return len(state) + len(writes) + 4 * (len(env) + len(writes)) + len(_FLAG_KEYS) + 2
 
     def _loop_writes(self, node, state):
         """The names the repeating part's commands may set, with `PWD` when one may move, a `for`/`select` loop's
@@ -1505,7 +1747,7 @@ class LiteralValues:
         for part in [node.body] + ([node.head] if node.head is not None else []):
             for simple in simples(part):
                 effect = classify(simple, {}, self._meaning_at(state), self._text)
-                names |= effect.mentions
+                names |= effect.mentions | set(effect.exports)
                 if effect.move is not None:
                     names.add("PWD")
         if node.kind == "for" and node.head is not None:
@@ -1713,7 +1955,6 @@ class LiteralValues:
             self._effects.update((segment.start, effect) for segment in node.segments)
         if effect.unread:
             return self._apply(effect, state)
-        self._mentioned |= effect.mentions
         rest = _forget(state, effect.mentions)
         return rest, rest
 
@@ -1778,7 +2019,6 @@ class LiteralValues:
         if effect.eval_body is not None:
             return self._eval(effect.eval_body, state)
         if effect.unread:
-            self._mentioned |= effect.mentions
             return _unknown(state), _unknown(state)  # it may install code: no later value is certain (_STICKY)
         if effect.removes or effect.sticky:
             state = dict(state)
@@ -1787,26 +2027,18 @@ class LiteralValues:
         if effect.sticky:
             state[_STICKY] = True  # installed code may run around every later command
         if effect.move is not None:
-            self._mentioned |= effect.mentions
-            return self._move(*effect.move, state)
+            return self._move(*effect.move, state, effect.move_env)
         state = _forget(state, effect.mentions)
-        prior = effect.mentions & self._mentioned
-        self._mentioned |= effect.mentions
-        for name, status in effect.exports.items():
-            _mark_export(state, name, status)
-        if effect.exports_unknown:
-            state[_EXPORTS] = _unknown(state)[_EXPORTS]
+        for name in effect.unsets:
+            _env_set(state, name, value=None, exported=False)
+        for name, value, integer in effect.assigns:
+            state = _assigned(state, name, value, integer)
+        for name, exported in effect.exports.items():
+            _env_set(state, name, exported=exported)
         if effect.errexit is not None:
             state[_ERREXIT] = effect.errexit
-        if effect.assign is not None:
-            name, value = effect.assign
-            if name in prior:
-                # The prior rule withholds the value, but a proved numeric assignment restores its own fact: the
-                # loop counter `ok=$((ok+1))` stays an integer on every pass (F2, VC11).
-                if effect.assign_integer and name != "PWD":
-                    state[_INTEGERS] = state.get(_INTEGERS, frozenset()) | {name}
-            else:
-                return _assigned(state, name, value, effect.assign_integer), None
+        if effect.allexport is not None:
+            state[_ALLEXPORT] = frozenset((effect.allexport,))
         if effect.outcome == "none":
             ended = dict(state)
             ended[_STATUS] = effect.status  # the status a child shell's parent sees, "both" when no code names it
@@ -1814,11 +2046,13 @@ class LiteralValues:
             if not self._dead:
                 self._exits.append(ended)
             return None, None
+        if effect.fallible:
+            return state, _forget(state, [name for name, _value, _integer in effect.assigns])
         return {"both": (state, state), "ok": (state, None), "fail": (None, state)}[effect.outcome]
 
-    def _move(self, head, operands, state):
+    def _move(self, head, operands, state, move_env=None):
         moved = _forget(state, ("PWD",))
-        target = self._target(head, operands, state)
+        target = self._target(head, operands, state, move_env)
         if target is None:
             return moved, state
         moved["PWD"] = target
@@ -1845,23 +2079,12 @@ class LiteralValues:
         return any(gone is None or directory == gone or directory.startswith(gone.rstrip("\\/") + os.sep)
                    for gone in self._gone)
 
-    def _target(self, head, operands, state):
-        """The directory a `cd`/`pushd` names, or None when it is not one literal path."""
-        while operands and operands[0].value in ("-L", "-P", "-e", "-@"):
-            operands = operands[1:]
-        if operands and operands[0].value == "--":
-            operands = operands[1:]
-        if head == "popd" or len(operands) != 1:
-            return None
-        value = literal_word(operands[0], state)
-        if value is None or value == "-" or (head == "pushd" and value[:1] == "+"):
-            return None
-        if state.get("CDPATH") != "" and not re.match(r"(?:[A-Za-z]:)?[/\\]|\.\.?(?:[/\\]|$)", value):
-            return None  # a CDPATH set, or unknown, here may send a relative name elsewhere
-        if "PWD" in state:
-            return resolve_path(state["PWD"], value)
-        resolved = resolve_path("", value)  # from an unknown directory only an absolute path is known
-        return resolved if os.path.isabs(resolved) else None
+    def _target(self, head, operands, state, move_env=None):
+        """The directory a `cd`/`pushd` names, or None when it is not one literal path (`moved_directory`). A
+        prefix `CDPATH` assignment changes the lookup for this move only (`move_env`)."""
+        cdpath = move_env.get("CDPATH", state.get("CDPATH")) if move_env else state.get("CDPATH")
+        return moved_directory(head, [literal_word(word, state) for word in operands],
+                               state.get("PWD"), cdpath)
 
     def _eval(self, body, state):
         parsed = parse(body) if body is not None and self._depth < _MAX_EVAL else None
@@ -1884,19 +2107,48 @@ class LiteralValues:
 
 
 def literal_values(command, cwd=None, inherit_environment=True, known=None, meaning=None, crossing=(),
-                   gone=None):
+                   gone=None, places=False):
     """An order-aware view of `command`'s literal variables; `LiteralValues.at(offset)` reads them at a point.
 
     A reader proving what a call that already ran did passes `inherit_environment=False`: this process's
     environment is no fact about a shell that ran elsewhere. `PWD` and `$(pwd)` stay, because the call's own
     `cwd` supplies them. `meaning` is the call-wide `Meaning` of the call `command` is a body of, so a body reads the
     names its parent redefines; None reads `command`'s own. `crossing` names the simple commands' offsets whose
-    `crosses` a caller will ask; the walk keeps path history for those only."""
-    return LiteralValues(command, cwd, inherit_environment, known, meaning, crossing, gone)
+    `crosses` a caller will ask; the walk keeps path history for those only. `places`: the reader decides only where
+    a path lies (a write's or a git call's place), so a directory `d=$(mktemp -d)` makes reads as a stand-in path
+    under its parent; a reader that keeps a value's string (a record path, an ownership row) leaves it off."""
+    return LiteralValues(command, cwd, inherit_environment, known, meaning, crossing, gone, places)
 
 
 # -- what one word becomes ----------------------------------------------------------------------------------------------
-_REFERENCE = re.compile(r"\$(?:\{(" + _NAME + r")\}|(" + _NAME + r")|\(pwd\))")
+_REFERENCE = re.compile(r"\$(?:\{(" + _NAME + r")\}|(" + _NAME + r")|\(pwd\)|(\(\s*mktemp\s+-d(?:\s+-t\s+[\w.]+)?\s*\)))")
+_MADE = re.compile(r"\$\(\s*mktemp\b")  # an assignment value a program prints, which may fail
+# The name of a directory the walk places and cannot name (`_mktemp_directory`): a reader that keeps a string past the
+# call refuses a value holding it (`is_stand_in`).
+STAND_IN = "mktemp-d.walk-stand-in"
+
+
+def is_stand_in(text):
+    """True when `text` holds a stand-in path the walk placed without its name."""
+    return isinstance(text, str) and STAND_IN in text
+
+
+def _mktemp_directory(state):
+    """The directory a bare `$(mktemp -d)` makes, or None when the walk cannot place it: `mktemp` makes a fresh one
+    under the TMPDIR its environment passes (`/tmp` when none or empty), so the value is that parent with a stand-in
+    name, as no reader decides on the name, only on where it lies. The call-wide `Meaning` must prove the program is
+    the system `mktemp`, as `_pwd_proven` does for `pwd`, and every path must pass one TMPDIR the walk holds. Only
+    a reader that places paths reads it (`_PLACES`)."""
+    call = state.get(_MEANING)
+    if not state.get(_PLACES) or call is None or call.redefines("mktemp") or call.path_written:
+        return None
+    passed = _passed(_env_pairs(state, "TMPDIR"))
+    if len(passed) != 1:
+        return None
+    parent = next(iter(passed))
+    if parent == _UNPROVABLE:
+        return None
+    return (parent or "/tmp").rstrip("/\\") + "/" + STAND_IN
 # Characters bash globs in an unquoted word or an unquoted expansion's value.
 GLOB = re.compile(r"[*?\[\]]")
 _BRACE = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
@@ -1938,11 +2190,14 @@ def _split_word(word, at):
             word._replace(value=word.value[at:], quoting=word.quoting[at:], parts=tuple(tail)))
 
 
-def _pieces(parts, state, start=0):
+def _pieces(parts, state, start=0, made=False):
     """The expansion core over a word's lexical `parts`: `(text, quoting, expanded)` for each character that stays
     literal and for each `$NAME`, `${NAME}` or a proven `$(pwd)` read from `state`, or None when an unknown name,
     another substitution or any other `$` or backtick the shell expands remains. A reference is read inside one part
-    only, so a `$` of one part is never joined with the text of another (F2)."""
+    only, so a `$` of one part is never joined with the text of another (F2). With `made` (a plain assignment's value,
+    whose status the walk splits), a proven bare `$(mktemp -d)` reads as the directory it makes; anywhere else its
+    failure prints nothing and the word changes shape (an unquoted `cd $(mktemp -d)` becomes a bare `cd` to HOME), so
+    it stays unread."""
     out = []
     for text, kind in _parts_from(parts, start):
         i = 0
@@ -1953,7 +2208,12 @@ def _pieces(parts, state, start=0):
                 if match is None:
                     return None
                 name = match.group(1) or match.group(2)
-                if name is None:  # `$(pwd)` runs the program `pwd`, which the call may redefine
+                if match.group(3):  # `$(mktemp -d)` runs the program `mktemp`, which the call may redefine
+                    directory = _mktemp_directory(state) if made else None
+                    if directory is None:
+                        return None
+                    out.append((directory, kind, True))
+                elif name is None:  # `$(pwd)` runs the program `pwd`, which the call may redefine
                     if not _pwd_proven(state) or state.get("PWD") is None:
                         return None
                     out.append((_bash_pwd(state["PWD"]), kind, True))  # the string bash prints, not the native cwd
@@ -2002,6 +2262,49 @@ def literal_word(word, state, glob=False):
             return None
         return state["HOME"] + reading[1:]
     return reading  # a `~` left in the reading was quoted or escaped: bash passes it literally (F2)
+
+
+_OPTION_NAME = re.compile(r"--[A-Za-z][A-Za-z-]*")
+
+
+def lead_reading(word, reading):
+    """The reading of the git word `word` (`reading` its `literal_word`) for `_git_options.leading`, the options before
+    the subcommand: its value, or for a word the walk cannot read whose own text names a long option
+    (`--git-dir="$X"`) that option with an unread value, else `_UNPROVABLE`. The option's name and the `=` are literal
+    text that no expansion changes, so the word is that option, and the next word is the subcommand, where no unquoted
+    expansion may split the word into several."""
+    if reading is not None:
+        return reading
+    parts = word.parts
+    if any(kind == "u" and re.search(r"[$`]", text) for text, kind in parts):
+        return _UNPROVABLE
+    prefix = ""
+    for text, kind in parts:
+        stop = re.search(r"[$`]", text) if kind != "s" else None
+        prefix += text[:stop.start()] if stop else text
+        if stop:
+            break
+    name, equals, _value = prefix.partition("=")
+    return name + "=" + _UNPROVABLE if equals and _OPTION_NAME.fullmatch(name) else _UNPROVABLE
+
+
+def is_git(program):
+    """True when the program word that reads as `program` (None: unread) runs git."""
+    return program is not None and os.path.basename(program.replace("\\", "/")).lower().removesuffix(".exe") == "git"
+
+
+def command_readings(words, state):
+    """`literal_word` of each of `words`, a simple command's words from its program word on (None where a word is not
+    one), except that where the program is `git` each word before its subcommand reads as `lead_reading` says: an
+    option whose own text names it keeps its name and an unread value, so a reader of the words (the write grammar,
+    `_git_commit`) finds the subcommand where git finds it."""
+    readings = [literal_word(word, state) for word in words]
+    if not readings or not is_git(readings[0]):
+        return readings
+    lead = [lead_reading(word, reading) for word, reading in zip(words[1:], readings[1:])]
+    _options, at = _leading_options(lead)
+    readings[1:1 + at] = lead[:at]
+    return readings
 
 
 # The write grammar reads this module's names, so it loads after them: `classify` asks it back at call time

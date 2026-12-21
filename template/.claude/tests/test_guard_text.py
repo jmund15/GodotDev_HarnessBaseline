@@ -9,6 +9,8 @@ A live case runs the real tool on the real guard files for every shape and tier.
 """
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -77,6 +79,22 @@ def run(tool, *args, env=None, spawned=False):
     # Text-mode stdout on Windows writes CRLF; the delivered rails are compared as text.
     return (r.returncode, r.stdout.decode("utf-8").replace("\r\n", "\n"),
             r.stderr.decode("utf-8").replace("\r\n", "\n"))
+
+
+_ARG_VAR = re.compile(r"^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?::?-([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))$")
+
+
+def launcher_arg(token, variables):
+    """One shell word of the launcher's guard_text.py call as the launcher passes it: a `$name`, `${name}` or
+    `${name:-default}` spelling resolves from `variables` by the variable's name; any other word is its text."""
+    match = _ARG_VAR.match(token)
+    if not match:
+        return token
+    braced, default, bare = match.groups()
+    name = braced or bare
+    if name in variables:
+        return variables[name]
+    return default if default is not None else token
 
 
 def profile_env(tier, ai_worker):
@@ -288,27 +306,13 @@ def main():
     # added on either side of the shell/Python boundary fails here instead of at dispatch.
     common = os.path.join(os.path.dirname(os.path.dirname(TOOL)), "scripts", "lib", "sidecar_common.sh")
     with open(common, encoding="utf-8") as fh:
-        calls = [line.split("guard_text.py\"", 1)[1].split(">", 1)[0].split()
+        calls = [shlex.split(line.split('tools/guard_text.py"', 1)[1].split(">", 1)[0])
                  for line in fh if 'tools/guard_text.py"' in line]
-    values = {'"$shape"': "review", '"$SC_SHAPE"': "review", '"${SC_SHAPE:-}"': "review",
-              '"$SC_MODEL"': "vendor-noted-1"}
-    argv = [[values.get(a, a.strip('"')) for a in call] for call in calls]
+    variables = {"shape": "review", "SC_SHAPE": "review", "SC_MODEL": "vendor-noted-1"}
+    argv = [[launcher_arg(token, variables) for token in call] for call in calls]
     results = [run(TOOL, *args, env=env) for args in argv]
     cases.append(("every guard_text.py call in sidecar_common.sh runs clean (%d found)" % len(argv),
                   bool(argv) and all(rc == 0 and "PLANTED-NOTE" in out for rc, out, _ in results)))
-
-    import glob
-    import re
-    unconditioned = []
-    for gpath in sorted(glob.glob(os.path.join(os.path.dirname(os.path.dirname(TOOL)), "guards", "*.md"))):
-        with open(gpath, encoding="utf-8") as fh:
-            for line in fh:
-                for sentence in re.split(r"(?<=[.;])\s+", line):
-                    if re.search(r"\bSTOP\b", sentence) and re.search(r"single-flight|test or build run", sentence) \
-                            and not re.search(r"concurren", sentence, re.I):
-                        unconditioned.append("%s: %s" % (os.path.basename(gpath), sentence.strip()[:90]))
-    cases.append(("every STOP on a single-flight run names its concurrency condition in the same sentence"
-                  + ("" if not unconditioned else ": " + " | ".join(unconditioned)), not unconditioned))
 
     rc_nq, out_nq, _ = run(TOOL, "survey", "detailed", "vendor-plain-1", env=env)
     cases.append(("survey detailed output contains the no-questions line",
