@@ -527,7 +527,7 @@ class _Lexer:
         while i < n and s[i] in _BLANKS:
             i += 1
         target = None
-        if i < n and s[i] not in _WORD_STOP:
+        if i < n and (s[i] not in _WORD_STOP or s.startswith(("<(", ">("), i)):  # `< <(cmd)` reads cmd's output
             target, i = self.word(i, cur["subs"])
         cur["redirects"].append(Redirect(op, target, start, i))
         self._span(cur, start, i)

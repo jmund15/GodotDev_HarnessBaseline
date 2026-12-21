@@ -29,9 +29,22 @@ AUTO_REWRITE = ("A hook changed this call, and auto mode does not judge a change
                 "input: %s\nChanged: %s\nWhy: %s")
 
 
-def auto_rewrite_reason(payload, original, updated, why):
+def purpose(member):
+    """A member's stated purpose: the first line of its docstring, after any `<dispatcher> sub-hook:` or
+    `member of <dispatcher>:` lead."""
+    lines = (getattr(member, "__doc__", None) or "").strip().splitlines()
+    line = lines[0].strip() if lines else ""
+    head, sep, rest = line.partition(": ")
+    if sep and ("sub-hook" in head or "member" in head):
+        line = rest.strip()
+    return line or "no stated purpose"
+
+
+def auto_rewrite_reason(payload, original, updated, why, silent=()):
     """A dispatcher's deny reason for a call its members rewrote while auto mode judges it, else None. A string field
-    is named only, since the input printed above holds it whole; a number or flag shows its old and new value."""
+    is named only, since the input printed above holds it whole; a number or flag shows its old and new value.
+    `silent` holds each (name, member) that rewrote the call with no note, so the deny still says why: a member that
+    rewrites unseen outside auto mode needs none there."""
     if (payload or {}).get("permission_mode") != "auto" or updated is None or updated == original:
         return None
     before = original or {}
@@ -42,7 +55,9 @@ def auto_rewrite_reason(payload, original, updated, why):
             return key
         return "%s %s -> %s" % (key, json.dumps(old), json.dumps(new))
     changed = ", ".join(change(key) for key in sorted(set(before) | set(updated)) if before.get(key) != updated.get(key))
-    return AUTO_REWRITE % (json.dumps(updated), changed, why or "none")
+    reasons = [why] if why else []
+    reasons.extend("%s: %s" % (name, purpose(member)) for name, member in silent)
+    return AUTO_REWRITE % (json.dumps(updated), changed, NL.join(reasons) or "none")
 
 
 def rewrite_note_due(payload, key):

@@ -104,7 +104,7 @@ def _member_fault(name, phase, exc, fail_closed, contexts, notes):
 def dispatch(input_data, chain=None):
     """Run the chain over one payload. Returns (exit_code, stdout_text, stderr_text)."""
     contexts, notes, lost = [], [], []
-    updated = None
+    updated, silent = None, []
     original = input_data.get("tool_input")
     started = _hook_state.spent_mark() if _hook_state else 0
     for entry in (chain if chain is not None else CHAIN):
@@ -142,6 +142,8 @@ def dispatch(input_data, chain=None):
             return 0, _payload(permissionDecision="deny",
                                permissionDecisionReason=result["deny"]), "".join(notes)
         if result.get("updatedInput") is not None:
+            if result["updatedInput"] != input_data.get("tool_input") and not result.get("context"):
+                silent.append((name, member))
             updated = result["updatedInput"]
             input_data = dict(input_data, tool_input=updated)
         if result.get("context"):
@@ -154,7 +156,7 @@ def dispatch(input_data, chain=None):
     fields = {}
     text, faults = join_contexts(contexts, faults=lost, payload=input_data)
     notes.extend(faults)
-    rewrite = auto_rewrite_reason(input_data, original, updated, text)
+    rewrite = auto_rewrite_reason(input_data, original, updated, text, silent)
     if rewrite:
         return 0, _payload(permissionDecision="deny", permissionDecisionReason=rewrite), "".join(notes)
     if text:

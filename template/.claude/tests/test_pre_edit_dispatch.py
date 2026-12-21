@@ -443,6 +443,14 @@ def main():
         ("same", lambda p: {"updatedInput": dict(p["tool_input"])}),))
     cases.append(("in auto mode an input no member changed stays silent", rc == 0 and "permissionDecision" not in out))
 
+    def quiet(p):
+        """keep a planted line whole."""
+        return {"updatedInput": rewritten}
+    rc, out, err = module.dispatch(dict(payload, permission_mode="auto"), chain=(("quiet", quiet),))
+    reason = (json.loads(out).get("hookSpecificOutput") or {}).get("permissionDecisionReason", "") if out else ""
+    cases.append(("in auto mode a rewrite with no note names its member and the member's purpose",
+                  rc == 0 and "quiet: keep a planted line whole." in reason and "Why: none" not in reason))
+
     if ENFORCER:
         resource_input = {"file_path": os.path.join(tmp, 'new.tres'),
                           "content": '[gd_resource load_steps=9 type="Resource" format=3]\n\n[resource]\n'}

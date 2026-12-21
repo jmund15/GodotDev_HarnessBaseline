@@ -717,6 +717,20 @@ BLIND_UNIT = [
     ("echo `python3 a.py | head -2`", False),
     ("x=$(git rev-parse HEAD | head -c 8); python3 long.py 2>&1 | tail -5", True),
     ("( python3 long.py ) | tail -5", True),
+    # Quoted separators are data: a `;` inside an argument never starts a command.
+    ('python3 long.py --reason "a; cat" 2>&1 | tail -1', True),
+    ('echo "x; python3 long.py | tail -1"', False),
+    # Only stdout reaches the pipe: a stage whose stdout goes elsewhere feeds the later stage nothing.
+    ("python3 long.py >&2 | tail -1", False),
+    ("python3 long.py 2> err.txt | tail -1", True),
+    ("( python3 long.py ) > out.txt | tail -5", False),
+    ("{ python3 long.py; } | tail -5", True),
+    # In a group, a command whose own stdout goes to a file feeds the pipe nothing; the group's other output does.
+    ("(time python3 long.py > run.log 2>&1; echo rc=$?) 2>&1 | tail -5", False),
+    ("(python3 long.py 2>&1 || true) | tail -3", True),
+    # A command the parser cannot structure is still read by its lexed segments.
+    ("python3 -c \"print(1); s = r'```'\" | head -60", True),
+    ("while read -r f; do python3 long.py \"$f\" | tail -1; done < <(find . -type f)", False),
 ]
 
 
@@ -1243,6 +1257,10 @@ def main():
     for command, want in BLIND_UNIT:
         got = bool(fwg.blind_pipe(command)) if hasattr(fwg, "blind_pipe") else None
         results.append((got == want, "blind predicate: %s -> %s" % (command[:70], want), "  (got %s)" % got))
+    quoted, plain = (fwg.blind_pipe('python3 long.py --reason "a; no b" 2>&1 | tail -n 1'),
+                     fwg.blind_pipe("python3 long.py 2>&1 | tail -n 1"))
+    results.append((quoted == plain and plain is not None,
+                    "blind predicate: a quoted `;` leaves the producer it names unchanged", "  (got %s, %s)" % (quoted, plain)))
 
     results += plugin_cases(fwg)
 
