@@ -79,7 +79,7 @@ GODOT_MARKERS = [
 # file naming several distinct ones is probably substantively coding-specific.
 CODING_MARKERS = [
     r"\bC#\b", r"\bcsharp\b", r"\bnamespace\b", r"\bdotnet\b",
-    r"\.cs\b", r"\bcsproj\b", r"\bNuGet\b", r"\bsubmodule\b",
+    r"\.cs\b", r"\bcsproj\b", r"\bNuGet\b",
 ]
 LAYER_GATE_MIN_DISTINCT = 4
 # Domain nouns that must not appear in a *core*-tagged file: core is consumed by
@@ -88,7 +88,7 @@ LAYER_GATE_MIN_DISTINCT = 4
 # (YouTube etc.) are listed too — core must not absorb a consumer's domain either.
 CORE_DOMAIN_TOKENS = [
     r"\bGodot\b", r"\bdotnet\b", r"\bGdUnit4?\b", r"\.tscn\b", r"\.tres\b",
-    r"\bC#\b", r"\bcsharp\b", r"\bnamespace\b", r"\bsubmodule\b",
+    r"\bC#\b", r"\bcsharp\b", r"\bnamespace\b",
     r"\bYouTube\b", r"\bdevlog\b", r"\bDaVinci\b",
 ]
 CORE_DOMAIN_MIN_DISTINCT = 2
@@ -98,8 +98,9 @@ GAME_DOMAIN_TOKENS = [
     r"\bplaytests?\b", r"\bplayable\b", r"\bgame[ _]vision\b", r"\bgameplay\b",
     r"\bgames?\b", r"\bscenes?\b", r"\bsprites?\b", r"\bJmodot\b", r"\[Export\w*\]",
 ]
-# Tokens of CORE_DOMAIN_TOKENS that are plain git or language vocabulary, not a project domain.
-SURFACE_GENERIC_TOKENS = {r"\bnamespace\b", r"\bsubmodule\b"}
+# Tokens of CORE_DOMAIN_TOKENS that are plain git or language vocabulary, not a project domain. A git word every
+# consumer uses (`submodule`) is no domain or coding marker anywhere.
+SURFACE_GENERIC_TOKENS = {r"\bnamespace\b"}
 SURFACE_PURE_TOKENS = [t for t in CORE_DOMAIN_TOKENS if t not in SURFACE_GENERIC_TOKENS] + GAME_DOMAIN_TOKENS
 SURFACE_CODING_TOKENS = GODOT_MARKERS + GAME_DOMAIN_TOKENS
 # {path: {token: why the noun is domain-agnostic there}}
@@ -132,12 +133,9 @@ CORE_DOMAIN_ALLOWLIST = {
     ".claude/hooks/dangerous_shell_guard.py",
     # reap.py recognizes MCP and language-server processes by executable name (dotnet, csharp-ls).
     ".claude/tools/reap.py",
-    # Git submodule handling is universal; the `.import` regenerated-output suffix and the import temp pattern are
-    # inert where no such files exist.
+    # The `.import` regenerated-output suffix, the import temp pattern and `dotnet build` outputs are inert where no
+    # such files exist.
     ".claude/hooks/_delete_rule.py",
-    ".claude/tests/floor/test_floor_retire.py",
-    ".claude/tests/floor/test_floor_retire_verdict.py",
-    ".claude/tests/floor/test_floor_ported.md",
     # Fixtures: scene/resource paths prove change classification, and dotnet rows prove runtime-test routing.
     ".claude/tests/test_close_predicates.py",
     ".claude/tests/test_run_call_router.py",
@@ -146,8 +144,6 @@ CORE_DOMAIN_ALLOWLIST = {
     ".claude/commands/plan_check.md",
     ".claude/skills/instruction_quality/SKILL.md",
     ".claude/workflows/review_fanout.js",
-    # git's own option table: `--namespace` and `--submodule-prefix` are git option names, not code-domain nouns.
-    ".claude/hooks/_git_options.py",
 }
 # Universal doctrine that legitimately discusses framework types as examples.
 LAYER_MISTAG_ALLOWLIST = {
