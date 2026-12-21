@@ -154,6 +154,17 @@ def test_auto_mode_returns_a_rewrite_as_a_deny_naming_the_rewritten_call(monkeyp
     assert "permissionDecision" not in default and default["updatedInput"]["timeout"] == 120000, default
     assert "permissionDecision" not in call('auto', unchanged)
 
+    def quiet():
+        data = json.load(sys.stdin)
+        print(json.dumps({"hookSpecificOutput": {"updatedInput": dict(
+            data["tool_input"], command="MSYS_NO_PATHCONV=1 " + data["tool_input"]["command"])}}))
+    silent = SimpleNamespace(__name__='quiet_member', __file__='quiet_member.py', main=quiet,
+                             __doc__="pre_bash_dispatch sub-hook: keep a planted operand whole.\n\nMore.")
+    named = call('auto', silent)
+    assert named.get("permissionDecision") == "deny", named
+    assert "quiet_member: keep a planted operand whole." in named["permissionDecisionReason"], named
+    assert "Why: none" not in named["permissionDecisionReason"], named
+
 
 def test_nonfloor_fault_reaches_model_and_preserves_later_checks(monkeypatch):
     monkeypatch.setattr(pre_bash_dispatch.run_call_router, 'route', lambda _: ({}, []))

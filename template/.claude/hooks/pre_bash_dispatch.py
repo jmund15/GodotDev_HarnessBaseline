@@ -419,10 +419,13 @@ def _dispatch(raw_payload, hooks, ends):
         user_stderr.append("run_call_router failed, call left unrouted: %s" % exc)
         contexts.append(("run_call_router", "[pre_bash_dispatch] run_call_router fault: %s; call left unrouted. "
                          "Repair .claude/hooks/run_call_router.py." % exc))
+    silent = []  # (name, member) for each member that rewrote the call with no note
     if updated:
         payload['tool_input'] = updated
         raw_payload = json.dumps(payload)
         extra['updatedInput'] = updated
+        if not routing_context:
+            silent.append(("run_call_router", run_call_router))
     contexts.extend(("run_call_router", line) for line in routing_context)  # a route's line states whose code the call runs even when no rewrite was needed
     _read_command(payload)
     for module, argv_tail in hooks:
@@ -476,7 +479,10 @@ def _dispatch(raw_payload, hooks, ends):
         if pd in _DECISION_RANK and _DECISION_RANK[pd] > _DECISION_RANK.get(decision, 0):
             decision, reason = pd, hso.get("permissionDecisionReason")
         if isinstance(hso.get('updatedInput'), dict):
-            payload['tool_input'] = dict(payload.get('tool_input') or {}, **hso['updatedInput'])
+            merged = dict(payload.get('tool_input') or {}, **hso['updatedInput'])
+            if merged != payload.get('tool_input') and not (isinstance(ctx, str) and ctx.strip()):
+                silent.append((module.__name__, module))
+            payload['tool_input'] = merged
             raw_payload = json.dumps(payload)
             extra['updatedInput'] = payload['tool_input']
             _read_command(payload)  # the later members judge the rewrite
@@ -504,7 +510,8 @@ def _dispatch(raw_payload, hooks, ends):
     from _hook_parts import auto_rewrite_reason, join_contexts  # one bounded join: a context that does not fit drops whole
     text, faults = join_contexts(contexts, faults=lost, payload=payload)
     user_stderr.extend(fault.rstrip("\n") for fault in faults)
-    rewrite = None if decision else auto_rewrite_reason(payload, original_input, extra.get('updatedInput'), text)
+    rewrite = None if decision else auto_rewrite_reason(payload, original_input, extra.get('updatedInput'), text,
+                                                        silent)
     if rewrite:
         return 0, json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "deny",

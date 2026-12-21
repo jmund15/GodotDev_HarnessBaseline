@@ -441,7 +441,12 @@ def _count_poll(payload, command):
 
 def _words(segment):
     """The segment's words after any leading `NAME=value` assignments, the program name normalized."""
-    words = segment.split()
+    return _normalized(segment.split())
+
+
+def _normalized(words):
+    """`words` after any leading `NAME=value` assignments, the program name normalized."""
+    words = list(words)
     while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
         words = words[1:]
     if words:
@@ -988,30 +993,94 @@ def blind_pipe(command):
     and unteed, else None. The task's output file already keeps every line for a later bounded Read, so the pipe only
     hides progress until exit and drops the lines past its count. `tail -f` follows a file and stays live. A pipe inside
     a `do ... done` body ends with each iteration, so it streams and passes."""
-    depth = 0
-    for pipeline in re.split(r"\|\||&&|[;\n]|(?<![>&])&(?![&>])", _without_substitutions(shell_code(command))):
-        first = (_words(pipeline.strip()) or [""])[0]
-        if first == "do":
-            depth += 1
-        elif first == "done":
-            depth = max(0, depth - 1)
-        if depth:
-            continue
-        stages = [s.strip(" \t()`$") for s in re.split(r"(?<![|>])\|(?!\|)(?=(?:[^'\"]|'[^']*'|\"[^\"]*\")*$)", pipeline)]
-        for i, stage in enumerate(stages[:-1]):
-            words = _words(stage)
-            if words and words[0] == "tee":
-                break
-            producer = _producer(words) or (words[0] if words and not _short_read(words) else None)
-            if not producer or ">" in re.sub(r"\d?>&\d|2>\s*/dev/null|2>\S+", "", stage):
-                continue
-            for later in stages[i + 1:]:
-                words = _words(later)
-                if words and words[0] == "tee":
+    from _shell_lex import SHELLS, Loop, Pipeline, nodes, parse
+    parsed, text = parse(command), str(command)
+    if parsed.tree is None:
+        found = _first_blind_flat(parsed.segments, text)
+    else:
+        found = None
+        looped = {id(each) for loop in nodes(parsed.tree) if isinstance(loop, Loop) for each in nodes(loop)}
+        for node in nodes(parsed.tree):
+            if isinstance(node, Pipeline) and id(node) not in looped:
+                found = _first_blind([_stage(parsed, stage, text) for stage in node.commands])
+                if found:
                     break
-                if words and words[0] in ("tail", "head") and not {"-f", "-F", "--follow"} & set(words[1:]):
-                    return producer, words[0]
+    for segment in parsed.segments if not found else ():
+        for heredoc in segment.heredocs:
+            if heredoc.reader in SHELLS and heredoc.body:
+                found = found or blind_pipe(heredoc.body)
+    return found
+
+
+def _first_blind(stages):
+    """(producer, consumer) for the first producer stage a later `tail` or `head` reads with no `tee` between."""
+    for i, (words, producer) in enumerate(stages[:-1]):
+        if words and words[0] == "tee":
+            break
+        if not producer:
+            continue
+        for later, _ in stages[i + 1:]:
+            if later and later[0] == "tee":
+                break
+            if later and later[0] in ("tail", "head") and not {"-f", "-F", "--follow"} & set(later[1:]):
+                return producer, later[0]
     return None
+
+
+def _first_blind_flat(segments, text):
+    """`_first_blind` over a command the parser cannot structure: each run of lexed segments joined by `|`, outside
+    a `do ... done` body."""
+    depth, run = 0, []
+    for segment in segments:
+        head = segment.words[0].value if segment.words else ""
+        depth += head == "do"
+        if head == "done":
+            depth = max(0, depth - 1)
+        if not depth:
+            run.append(_segment_stage(segment, 1 if head in _RESERVED else 0, text))
+        if segment.op not in ("|", "|&"):
+            found = _first_blind(run)
+            if found:
+                return found
+            run = []
+    return None
+
+
+_RESERVED = frozenset(("do", "then", "else", "elif", "{", "!", "time"))
+
+
+def _segment_stage(segment, at, text):
+    """(words, producer label or None) of one simple command: none when its stdout goes elsewhere (`> f`, `&> f`,
+    `>&2`), since it then feeds the next stage nothing."""
+    words = _normalized([w.value for w in segment.words[at:]])
+    if any(_stdout_leaves(r, text) for r in segment.redirects):
+        return words, None
+    return words, _producer(words) or (words[0] if words and not _short_read(words) else None)
+
+
+def _stage(parsed, stage, text):
+    """`_segment_stage` of one pipeline stage. A group's label is its first command that feeds the pipe and runs long,
+    and a group whose own stdout goes elsewhere has none."""
+    from _shell_lex import Simple, simples
+    if isinstance(stage, Simple):
+        return _segment_stage(stage.segment, stage.at, text)
+    inner = list(simples(stage))
+    closing = [r for s in parsed.segments if inner and parsed.closers.get(s.start) == inner[0].segment.start
+               for r in s.redirects]
+    if not inner or any(_stdout_leaves(r, text) for r in closing):
+        return [], None
+    return [], next((label for _, label in (_segment_stage(each.segment, each.at, text) for each in inner) if label),
+                    None)
+
+
+def _stdout_leaves(redirect, text):
+    """True when `redirect` sends the command's stdout somewhere other than the pipe."""
+    if redirect.op in ("&>", "&>>"):
+        return True
+    if redirect.op not in (">", ">>", ">|", ">&"):
+        return False
+    fd = text[redirect.start:redirect.end].split(">", 1)[0]
+    return fd in ("", "1")
 
 
 def blind_rewrite(command):

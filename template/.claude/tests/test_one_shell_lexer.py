@@ -133,6 +133,17 @@ ORDINARY_BRACES = [
 ]
 
 
+@pytest.mark.parametrize("command, head", [("cat < <(find .)", ["cat"]),
+                                           ("while read f; do echo $f; done < <(find .)", ["done"])])
+def test_a_process_substitution_after_a_redirect_is_its_target(command, head):
+    from _shell_lex import parse
+    last = lex(command)[-1]
+    assert [w.value for w in last.words] == head
+    assert [(r.op, r.target and r.target.value) for r in last.redirects] == [("<", "<(find .)")]
+    assert [sub.body for sub in last.substitutions] == ["find ."]
+    assert parse(command).tree is not None
+
+
 def _recorded(command):
     return [(sub.body, sub.current) for segment in lex(command) for sub in segment.substitutions]
 
