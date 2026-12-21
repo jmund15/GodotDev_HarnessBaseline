@@ -1362,8 +1362,8 @@ def _identity_cases(live):
                          for a in ("sol", "luna"))),
         ("for-role routes the fanout tier to gpt-6-luna, never to the superseded row",
          lambda: ("fanout", "codex") in routes_to("gpt-6-luna") and routes_to("gpt-5.6-luna") == []),
-        ("...and the SAME report routes to claude-opus-5-5 (the probe reaches a routed row)",
-         lambda: ("executor", "codex") in routes_to("claude-opus-5-5")),
+        ("...and the SAME report routes to claude-opus-5-6 (the probe reaches a routed row)",
+         lambda: ("executor", "codex") in routes_to("claude-opus-5-6")),
         ("the superseded 5.6 rows claim no role and keep their own measured evidence",
          lambda: all(mr.resolve(a, live)["roles"] == []
                      and mr.resolve(a, live)["effort"].get("measuredVersion") == mr.resolve(a, live)["version"]
@@ -1374,8 +1374,10 @@ def _identity_cases(live):
          lambda: mr.resolve_alias_at("opus", "2026-09-10", live) == "claude-opus-5"),
         ("resolve_alias_at(opus, 2026-07-20) -> claude-opus-4-8",
          lambda: mr.resolve_alias_at("opus", "2026-07-20", live) == "claude-opus-4-8"),
-        ("resolve_alias_at(opus, a time after the last boundary) -> claude-opus-5-5",
+        ("resolve_alias_at(opus, between the 5.5 and 5.6 boundaries) -> claude-opus-5-5",
          lambda: mr.resolve_alias_at("opus", "2026-09-23T01:00:00Z", live) == "claude-opus-5-5"),
+        ("resolve_alias_at(opus, a time after the last boundary) -> claude-opus-5-6",
+         lambda: mr.resolve_alias_at("opus", "2026-12-22T01:00:00Z", live) == "claude-opus-5-6"),
         ("a date before the first evidenced service is unresolved, never guessed",
          lambda: mr.resolve_alias_at("opus", "2026-05-01", live) is None),
         ("fable before its 5.1 boundary -> claude-fable-5",
@@ -1413,8 +1415,8 @@ def _identity_cases(live):
          lambda: mr.row_by_id("mythos-x", live) is None and mr.label("mythos-x", live) == "mythos-x"),
 
         # ---- one model table ----
-        ("lifecycle: opus-5-5 current, opus-5 superseded, opus-4-8 retired",
-         lambda: [mr.lifecycle(i, live) for i in ("claude-opus-5-5", "claude-opus-5", "claude-opus-4-8")]
+        ("lifecycle: opus-5-6 current, opus-5-5 superseded, opus-4-8 retired",
+         lambda: [mr.lifecycle(i, live) for i in ("claude-opus-5-6", "claude-opus-5-5", "claude-opus-4-8")]
                  == ["current", "superseded", "retired"]),
         ("family groups the versions of one line",
          lambda: mr.family("claude-opus-5-5", live) == mr.family("claude-opus-5", live) == "opus"

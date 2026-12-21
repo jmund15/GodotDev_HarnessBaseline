@@ -37,7 +37,7 @@ for raw, want in [
     ("claude-opus-5-5[1m]", "claude-opus-5-5"),   # own row, context suffix stripped
     ("claude-opus-5-9", "claude-opus-5"),         # an unregistered longer id reads its prefix row
     ("claude-opus-5", "claude-opus-5"),
-    ("opus", "claude-opus-5-5"),                  # the bare alias names the current version
+    ("opus", "claude-opus-5-6"),                  # the bare alias names the current version
     ("CLAUDE-FABLE-5-1", "claude-fable-5-1"),     # case
     ("gpt-5.6-sol[1m]", "gpt-5.6-sol"),
     ("mythos-x", None),                           # unknown family: no row
@@ -156,6 +156,7 @@ rejects(lambda d: row(d, "sonnet").__setitem__("contextSuffix", ""), "an empty c
 rejects(lambda d: row(d, "sonnet").__setitem__("contextSuffix", 1), "a non-string contextSuffix is rejected")
 rejects(lambda d: row(d, "sonnet").__setitem__("contextSuffix", ["[1m]"]), "a list contextSuffix is rejected")
 for raw, want in [
+    ("claude-sonnet-5-6", "[1m]"),
     ("claude-sonnet-5-5", "[1m]"),
     ("sonnet", "[1m]"),
     ("claude-sonnet-5-5[1m]", "[1m]"),
@@ -168,16 +169,17 @@ for raw, want in [
     got = mr.context_suffix(raw, live)
     check("context_suffix(%r) -> %r" % (raw, want), got == want, "got %r" % got)
 check("context_suffix on an unreadable registry -> no suffix", mr.context_suffix("claude-sonnet-5-5", {"models": "broken"}) == "")
-sonnet55 = row(live, "sonnet")
-check("the claude-sonnet-5-5 row declares contextSuffix [1m]", sonnet55.get("contextSuffix") == "[1m]", sonnet55.get("contextSuffix"))
-comment = str(sonnet55.get("_contextSuffixComment") or "")
+sonnet56 = row(live, "sonnet")
+check("the current sonnet row declares contextSuffix [1m]", sonnet56.get("contextSuffix") == "[1m]", sonnet56.get("contextSuffix"))
+comment = str(sonnet56.get("_contextSuffixComment") or "")
 check("its _contextSuffixComment names the evidence run and the retire condition",
       "wf_4fe964ac-937" in comment and "delete" in comment and "200k" in comment, comment)
-check("only the claude-sonnet-5-5 row declares contextSuffix",
-      [m["id"] for m in live["models"] if "contextSuffix" in m] == ["claude-sonnet-5-5"],
+check("only the Sonnet 5.5 and 5.6 rows declare contextSuffix",
+      [m["id"] for m in live["models"] if "contextSuffix" in m] == ["claude-sonnet-5-6", "claude-sonnet-5-5"],
       [m["id"] for m in live["models"] if "contextSuffix" in m])
 check("context_suffix_names maps id and alias of a declaring row, restricted to a transport",
-      mr.context_suffix_names(live, "anthropic") == {"claude-sonnet-5-5": "[1m]", "sonnet": "[1m]"}
+      mr.context_suffix_names(live, "anthropic") == {
+          "claude-sonnet-5-6": "[1m]", "sonnet": "[1m]", "claude-sonnet-5-5": "[1m]", "sonnet55": "[1m]"}
       and mr.context_suffix_names(live, "codex") == {}, mr.context_suffix_names(live, "anthropic"))
 
 try:
