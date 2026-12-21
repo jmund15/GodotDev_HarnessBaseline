@@ -55,7 +55,7 @@ import _shell_lex
 import _shell_walk
 import foreground_wait_guard
 from _gate_code import ENTRYPOINTS as _GATE_ENTRYPOINTS, dependencies as _gate_dependencies
-from _hook_state import fire_once_since_compaction
+from _hook_parts import rewrite_note_due
 from _prompt_provenance import in_delegate
 
 MAIN = Path(__file__).resolve().parents[2]
@@ -259,7 +259,7 @@ def _child_cwd(words, index, here):
     return directory
 
 
-def _route_runner(word, rest, delegate, session, here, edits, contexts):
+def _route_runner(word, rest, delegate, note_due, here, edits, contexts):
     """Route the script invocation whose path word is `word`, whose arguments are `rest` and whose directory is
     `here`; returns its placement."""
     path = word.text.replace('\\', '/')
@@ -287,12 +287,12 @@ def _route_runner(word, rest, delegate, session, here, edits, contexts):
     else:
         edits.append((word.start, word.end, _quote(route.copy, word.raw)
                       + ('' if route.caller_repo is not None else ' -Repo ' + _quote(target))))
-    if fire_once_since_compaction(session, 'run_call_router:redirect:%s|%s|%s' % (route.copy, route.repo, route.state)):
+    if note_due('run_call_router:redirect:%s|%s|%s' % (route.copy, route.repo, route.state)):
         contexts.append(_route_notice(route))
     return place
 
 
-def _route_segment(segment, delegate, session, pwd_at, edits, contexts, depth):
+def _route_segment(segment, delegate, note_due, pwd_at, edits, contexts, depth):
     """Route the one action `segment` runs; None, 'foreground' or 'background'."""
     words = segment.words
     values = [word.value for word in words]
@@ -305,32 +305,32 @@ def _route_segment(segment, delegate, session, pwd_at, edits, contexts, depth):
         child = _child_cwd(words, index, here)
         script, rest = _option_word(words, index + 1, 'file')
         if script is not None:
-            return _route_runner(script, rest, delegate, session, child, edits, contexts)
+            return _route_runner(script, rest, delegate, note_due, child, edits, contexts)
         body, rest = _option_word(words, index + 1, 'command')
         if body is not None:
             if depth >= MAX_BODY_DEPTH:
                 return None
             inner, inner_contexts, place = _scan_text(body.value, 'pwsh', child or str(MAIN), delegate,
-                                                      session, depth + 1)
+                                                      note_due, depth + 1)
             if inner != body.value:
                 edits.append((body.start, body.end, _quote(inner, body.raw)))
             contexts.extend(inner_contexts)
             return place
         script, rest = _implicit_file(words, index + 1)
-        return _route_runner(script, rest, delegate, session, child, edits, contexts) if script is not None else None
+        return _route_runner(script, rest, delegate, note_due, child, edits, contexts) if script is not None else None
     if head == 'dotnet':
         built = index + 1 < len(values) and values[index + 1].lower() in ('build', 'test')
         return 'foreground' if delegate and built else None
     if values[index] == '.' and index + 1 < len(words):  # a dot-source runs the script that follows
-        return _route_runner(words[index + 1], words[index + 2:], delegate, session,
+        return _route_runner(words[index + 1], words[index + 2:], delegate, note_due,
                              _child_cwd(words, index + 1, here), edits, contexts)
     # The program word itself: a call operator's `& <script>`, a direct `pwsh`-less `.ps1` invocation, or a
     # program that is no runner at all, which `_route_runner` answers None to.
-    return _route_runner(words[index], words[index + 1:], delegate, session,
+    return _route_runner(words[index], words[index + 1:], delegate, note_due,
                          _child_cwd(words, index, here), edits, contexts)
 
 
-def _scan_text(command, kind, cwd, delegate, session, depth=0):
+def _scan_text(command, kind, cwd, delegate, note_due, depth=0):
     """(the command with each worktree run pointed at its copy, context lines, the text's placement)."""
     text = _shell_lex.PowerShellText(command) if kind == 'pwsh' else command
     edits, contexts, place, values = [], [], None, []
@@ -342,7 +342,7 @@ def _scan_text(command, kind, cwd, delegate, session, depth=0):
         return values[-1].at(offset).get('PWD')
 
     for segment in _shell_lex.lex(text):
-        place = _place(place, _route_segment(segment, delegate, session, pwd_at, edits, contexts, depth))
+        place = _place(place, _route_segment(segment, delegate, note_due, pwd_at, edits, contexts, depth))
     for start, end, replacement in sorted(edits, reverse=True):
         command = command[:start] + replacement + command[end:]
     return command, contexts, place
@@ -352,7 +352,7 @@ def _scan(payload, delegate):
     """(the command with each worktree run pointed at its copy, context lines, the call's placement)."""
     original = payload.get('tool_input') or {}
     return _scan_text(str(original.get('command') or ''), 'pwsh' if payload.get('tool_name') == 'PowerShell' else 'sh',
-                      str(payload.get('cwd') or MAIN), delegate, payload.get('session_id') or '')
+                      str(payload.get('cwd') or MAIN), delegate, lambda key: rewrite_note_due(payload, key))
 
 
 WAIT_CALL = '`python3 .claude/tools/run_wait.py <the log it writes, or the output file the client names>`'
@@ -380,15 +380,14 @@ def route(payload):
     delegate = in_delegate(payload, os.environ)
     command, contexts, place = _scan(payload, delegate)
     updated = dict(original, command=command)
-    session = payload.get('session_id') or ''
     if place == 'background' or (place == 'foreground' and original.get('run_in_background')):
         updated.update(run_in_background=True, timeout=BACKGROUND_TIMEOUT_MS)
         if (delegate and not original.get('run_in_background')
-                and fire_once_since_compaction(session, 'run_call_router:background')):
+                and rewrite_note_due(payload, 'run_call_router:background')):
             contexts.append(_background_advice(payload))
     elif place == 'foreground':
         clamp = foreground_wait_guard.wait_clamp_ms()
         updated['timeout'] = clamp
-        if fire_once_since_compaction(session, 'run_call_router:foreground'):
+        if rewrite_note_due(payload, 'run_call_router:foreground'):
             contexts.append(_foreground_advice(clamp))
     return (updated if updated != original else {}), contexts

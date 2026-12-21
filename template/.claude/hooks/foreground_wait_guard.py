@@ -116,6 +116,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import _background_tasks  # noqa: E402
 import _hook_state  # noqa: E402
+from _hook_parts import rewrite_note_due  # noqa: E402
 from _command_text import runs_script  # noqa: E402
 from _prompt_provenance import in_delegate  # noqa: E402
 from _win_path import drive_path  # noqa: E402
@@ -244,6 +245,7 @@ RAISED_NOTE = (
     "[wait] Clamped this call's %d ms timeout to the default: a job that ends in time returns this turn with no "
     "wake, and one that runs over moves to the background by itself (`CLAUDE.interactive.md` §Waits and wakes)."
 )
+RUN_WAIT_RAISED = "[wait] Raised this run_wait call's %d ms timeout to the %d ms wait clamp, so it can wait its whole bound."
 CLAMP_NOTE = (
     "[wait] Clamped this foreground call's timeout from %d to %d ms: a longer call returns to an expired "
     "prompt cache (5 minutes; 1 hour for a child its job put on one) and rewrites your whole context."
@@ -862,9 +864,13 @@ def _advise(text, updated=None):
 
 
 def _first_in_window(payload, key):
-    """True the first time `key` is asked since the session started or compacted: a note on a call the guard
-    already rewrote tells the caller once, because the rewrite itself repeats on every call."""
+    """True the first time `key` is asked since the session started or compacted: an advisory lands once per window."""
     return _hook_state.fire_once_since_compaction(payload.get("session_id") or "", "wait:" + key)
+
+
+def _note_due(payload, key):
+    """True when the note saying why the guard rewrote this call goes with it (`_hook_parts.rewrite_note_due`)."""
+    return rewrite_note_due(payload, "wait:" + key)
 
 
 def _check_in(payload, command, tool_input, note, bounded=False):
@@ -1075,7 +1081,7 @@ def main():
             command = rewritten
             tool_input = dict(tool_input, command=command)
             dropped = True
-            note = BLIND_NOTE % blind[1] if _first_in_window(payload, "blind") else None
+            note = BLIND_NOTE % blind[1] if _note_due(payload, "blind") else None
         if not (unwoken or _caller(payload)) and runs_watch_records(command) and _watch_records().session_armed(payload.get("session_id")):
             return _deny(COVERED_REASON)
         if unwoken:
@@ -1121,7 +1127,7 @@ def main():
         found = _runner_wait(command, bound // 1000)
         if found:
             updated = dict(tool_input, command=found[0], timeout=bound)
-            note = found[2] if _first_in_window(payload, "runwait") else None
+            note = found[2] if _note_due(payload, "runwait") else None
         elif not woken_main and budget > clamp:
             updated = dict(tool_input, timeout=clamp)
             note = '[wait] Clamped the foreground wait timeout from %d to %d ms.' % (budget, clamp)
@@ -1135,7 +1141,7 @@ def main():
         except (TypeError, ValueError):
             budget = BASH_DEFAULT_MS
         if budget > BASH_DEFAULT_MS and not _timed_fit(command, budget):
-            _advise(RAISED_NOTE % budget if _first_in_window(payload, "raised") else None,
+            _advise(RAISED_NOTE % budget if _note_due(payload, "raised") else None,
                     dict(tool_input, timeout=BASH_DEFAULT_MS))
             return 0
     else:
@@ -1145,7 +1151,8 @@ def main():
             budget = BASH_DEFAULT_MS
         if budget < clamp and _runs_run_wait(command):
             _count_poll(payload, command)
-            _advise(None, dict(tool_input, timeout=clamp))
+            _advise(RUN_WAIT_RAISED % (budget, clamp) if _note_due(payload, "runwait-raised") else None,
+                    dict(tool_input, timeout=clamp))
             return 0
         if budget > clamp:
             bash_tool = payload.get("tool_name") == "Bash"

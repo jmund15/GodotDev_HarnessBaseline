@@ -110,6 +110,7 @@ class Call:
     monitor_ms: int | None = None  # a Monitor call's requested `timeout_ms`
     ttl: str = ""  # CLAUDE_CODE_PROMPT_CACHE_TTL: the child's prompt-cache lifetime, when its launcher sets one
     sidecar: str = ""  # CLAUDE_CODE_SIDECAR: a seat launcher's child sets it, which makes the caller never woken
+    mode: str = ""  # permission_mode: "auto" turns a rewrite into a deny the dispatcher prints
 
 
 def payload_for(call):
@@ -119,6 +120,8 @@ def payload_for(call):
         payload["tool_input"]["timeout"] = call.timeout_ms
     if call.monitor_ms is not None:
         payload["tool_input"]["timeout_ms"] = call.monitor_ms
+    if call.mode:
+        payload["permission_mode"] = call.mode
     if call.agent:
         payload.update(agent_id=call.agent, agent_type=call.agent_type)
     if call.home:
@@ -485,6 +488,19 @@ def poll_series(label, commands, agent, session, want_last, results, **call_fiel
     ok = not early and last == want_last
     results.append((ok, label, "" if ok else "  (early %s, last %s: %s)" % (early, last, text[:200])))
     return text
+
+
+def test_a_rewrite_note_rides_every_auto_mode_call_and_one_call_per_window_otherwise():
+    """In auto mode the dispatcher returns a rewrite as a deny (`_hook_parts.auto_rewrite_reason`), so the note that
+    says why must ride every rewrite, or the second deny in a window names no reason. Outside auto mode the rewrite
+    applies silently and its note lands once per window."""
+    for mode, session, want in (("auto", "fwg-auto-raised", [True, True]), ("", "fwg-dflt-raised", [True, False])):
+        got = []
+        for _ in want:
+            code, out, err = channel(Call("echo hi", timeout_ms=300000, session=session, mode=mode), raw=True)
+            assert code == 0 and out.get("updatedInput", {}).get("timeout") == 120000, (mode, out, err)
+            got.append("[wait] Clamped this call's 300000 ms timeout" in (out.get("additionalContext") or ""))
+        assert got == want, (mode, got)
 
 
 def test_s9_wait_rewrites():
@@ -1454,4 +1470,5 @@ if __name__ == "__main__":
     rc = main()
     test_s9_wait_rewrites()
     test_a_never_woken_callers_clamp_leaves_the_command_as_sent_and_a_seat_child_is_one()
+    test_a_rewrite_note_rides_every_auto_mode_call_and_one_call_per_window_otherwise()
     sys.exit(rc)

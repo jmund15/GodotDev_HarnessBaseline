@@ -44,6 +44,16 @@ def auto_rewrite_reason(payload, original, updated, why):
     changed = ", ".join(change(key) for key in sorted(set(before) | set(updated)) if before.get(key) != updated.get(key))
     return AUTO_REWRITE % (json.dumps(updated), changed, why or "none")
 
+
+def rewrite_note_due(payload, key):
+    """True when a member that rewrites this call should attach the note saying why. In auto mode every rewrite comes
+    back as a deny (`auto_rewrite_reason`), so the note rides every call; otherwise the rewrite applies silently on
+    every call and its note lands once per window (`key`, re-armed at compaction)."""
+    if (payload or {}).get("permission_mode") == "auto":
+        return True
+    from _hook_state import fire_once_since_compaction
+    return fire_once_since_compaction((payload or {}).get("session_id") or "", key)
+
 NL = chr(10)
 
 
