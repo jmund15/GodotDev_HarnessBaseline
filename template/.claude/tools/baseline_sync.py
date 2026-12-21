@@ -369,6 +369,16 @@ def add_worktree(repo: Path, args: list[str]) -> None:
     _git(repo, ["worktree", "add", *args])
 
 
+def attach_worktree(repo: Path, worktree: Path, branch: str, base: str) -> bool:
+    """A worktree of `repo` at `worktree` on `branch`: a kept branch is re-attached, a new one starts at `base`. Stale
+    registrations go first, so a folder deleted without `worktree remove` cannot refuse the add ("missing but already
+    registered worktree"). Returns whether the branch was kept."""
+    _git(repo, ["worktree", "prune"])
+    kept = _git(repo, ["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], check=False).returncode == 0
+    add_worktree(repo, [str(worktree), branch] if kept else ["-b", branch, str(worktree), base])
+    return kept
+
+
 def _clone_no_checkout(repo: str, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -1667,20 +1677,24 @@ def _upstream_text_at(source: BaselineSource | Path, relpath: str, commit: str |
     return None if data is None else rendered_upstream(relpath, data, subs)
 
 
-def _leaves_profile(source: BaselineSource | Path, relpath: str, entry: dict, layers: list[str]) -> bool:
-    """A shipped row (`tracked` or `forked`) whose path the manifest now ships only to layers outside the
+def _leaves_profile(source: BaselineSource | Path, lock: dict, relpath: str, entry: dict) -> bool:
+    """A shipped row (`tracked` or `forked`) whose path the manifest now ships only to layers outside the lock's
     profile. The lock still holds it in the profile, so the project holds a file it would never receive
-    again: it reads as a row upstream removed, and a pull retires it."""
+    again: it reads as a row upstream removed, and a pull retires it. A call's `--layers` narrows what it reads,
+    never the profile, so it moves no row out."""
     layer = _manifest_items_v2(source).get(relpath, {}).get("layer")
-    return _entry_status(entry) in ("tracked", "forked") and bool(layer) and layer not in layers
+    return (_entry_status(entry) in ("tracked", "forked") and bool(layer)
+            and layer not in resolve_layers_v2(lock, None))
 
 
-def _v2_state(root: Path, source: BaselineSource | Path, lock: dict,
-              relpath: str, entry: dict, layers: list[str] | None = None) -> str:
+def _v2_state(root: Path, source: BaselineSource | Path, lock: dict, relpath: str, entry: dict,
+              by_profile: bool = False) -> str:
+    """The row's sync state. `by_profile` (check and pull) also reads a row the manifest moved outside the lock's
+    profile as `removed-upstream`, the state a pull retires."""
     status = _entry_status(entry)
     if status in ("local", "watch"):
         return status
-    if layers is not None and _leaves_profile(source, relpath, entry, layers):
+    if by_profile and _leaves_profile(source, lock, relpath, entry):
         return "removed-upstream"
     if status == "forked":
         if lock.get("schema") != 2:
@@ -1777,11 +1791,11 @@ def move_pin(lock: dict, source: BaselineSource | Path, new_pin: str, taken: set
                 # A recorded unknown base (None) stays unknown: the move is no reconcile point.
                 entry["base"] = old
         before, after = _manifest_layers_at(source, [old, new_pin])
-        profile = [part.strip() for part in (lock.get("profile") or "").split(",") if part.strip()]
+        profile = resolve_layers_v2(lock, None)
         for relpath, entry in files.items():
             was, now = before.get(relpath), after.get(relpath)
             if (_entry_status(entry) in ("tracked", "forked") and was and now and now != was
-                    and entry.get("layer") == was and (not profile or now in profile)):
+                    and entry.get("layer") == was and now in profile):
                 entry["layer"] = now
     else:
         for relpath in taken:
@@ -1902,7 +1916,7 @@ def _check_results(root: Path, lock: dict, source: BaselineSource,
         if not in_profile(entry, layers, legacy_v1=legacy_v1):
             outside += 1
             continue
-        results[relpath] = _v2_state(root, source, lock, relpath, entry, layers)
+        results[relpath] = _v2_state(root, source, lock, relpath, entry, by_profile=True)
     items = _manifest_items_v2(source)
     for relpath, state in results.items():
         item = items.get(relpath)
@@ -3484,7 +3498,7 @@ def plan_pull(root: Path, source: BaselineSource, lock: dict, relpaths: list[str
         for path, entry in sorted(files.items()):
             if not in_profile(entry, layers):
                 continue
-            state = _v2_state(root, source, lock, path, entry, layers)
+            state = _v2_state(root, source, lock, path, entry, by_profile=True)
             if state in ("upstream-updated", "new-upstream", *MERGEABLE_STATES) or (
                 state == "removed-upstream" and _entry_status(entry) == "tracked"
             ):
@@ -3497,7 +3511,7 @@ def plan_pull(root: Path, source: BaselineSource, lock: dict, relpaths: list[str
     subs = lock.get("substitutions", {})
     for relpath in dict.fromkeys(targets):
         entry = files.get(relpath)
-        leaving = entry is not None and _leaves_profile(source, relpath, entry, layers)
+        leaving = entry is not None and _leaves_profile(source, lock, relpath, entry)
         upstream = None if leaving else upstream_text(source, relpath, subs)
         if upstream is None:
             if entry is None or _entry_status(entry) != "tracked":
@@ -4802,10 +4816,9 @@ def cmd_author_start(root: Path) -> int:
     finally:
         source.close()
     worktrees_dir.mkdir(parents=True, exist_ok=True)
-    # A worktree removed with its branch kept leaves this session's line: re-attach it, and a publish absorbs the
-    # newer pin into it.
-    kept = _git(cache, ["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], check=False).returncode == 0
-    add_worktree(cache, [str(worktree), branch] if kept else ["-b", branch, str(worktree), pinned])
+    # A worktree removed with its branch kept leaves this session's line: it is re-attached, and a publish absorbs
+    # the newer pin into it.
+    attach_worktree(cache, worktree, branch, pinned)
     _write_lf(owner_file, session + "\n")
     print(str(worktree))
     return 0

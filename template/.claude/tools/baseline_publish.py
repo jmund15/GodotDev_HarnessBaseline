@@ -543,19 +543,9 @@ def _materialize(root: Path, source: dict, records: list[dict], lock: dict,
     layers = _new_row_layers(records, lock, cache, baseline_sha, _source_layers(source))
     if worktree.exists():
         raise PublishError(f"publication worktree already exists: {worktree}")
-    # A `--resume` that redoes this step (worktree lost between runs) reuses the same
-    # journal id, hence the same branch name; that branch, and its administrative worktree
-    # registration, may still exist from the lost attempt even though its directory is
-    # gone. Prune stale registrations and reuse the branch instead of failing on "branch
-    # already exists" / "missing but already registered worktree".
-    _git(cache, ["worktree", "prune"])
-    branch_exists = _git(
-        cache, ["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], check=False
-    ).returncode == 0
-    if branch_exists:
-        sync.add_worktree(cache, [str(worktree), branch])
-    else:
-        sync.add_worktree(cache, ["-b", branch, str(worktree), baseline_sha])
+    # A `--resume` that redoes this step (worktree lost between runs) reuses the same journal id, hence the same
+    # branch, which the lost attempt may have left with its registration.
+    branch_exists = sync.attach_worktree(cache, worktree, branch, baseline_sha)
     repo, commit = Path(source["repo"]), source["commit"]
     shipped = [record["source_path"] for record in records if record["op"] != "D"]
     contents = _git_shows(repo, commit, shipped)

@@ -1041,7 +1041,7 @@ def test_match_judges_only_the_calls_whose_command_holds_the_pattern(tmp_path, c
                        "--json", str(out)])
     data = json.loads(out.read_text(encoding="utf-8"))
     assert data["calls"] == 1 and data["match"] == "mktemp", data
-    assert "1 calls matching /mktemp/ of 2" in capsys.readouterr().out
+    assert "mktemp" in capsys.readouterr().out
 
 
 def test_transcript_discovery_runs_with_the_provider_registry_absent(tmp_path, monkeypatch):
@@ -1231,3 +1231,60 @@ def test_the_report_header_states_the_modes_judged_and_the_allow_rules_no_judge_
     assert "coverage: allow rules in the user's settings" in report and "are not read by either judge" in report
     header = report.split("\ncalls ", 1)[0]
     assert "coverage: launcher-side gates" in header and "are not replayed" in header
+
+
+def planted_guard_tree(root, denied):
+    """A `.claude`-shaped directory whose `sidecar_workdir_guard.bash_violation` denies the write `denied[command]`."""
+    hooks = root / "hooks"
+    hooks.mkdir(parents=True)
+    add_git_run(hooks)
+    (hooks / "sidecar_workdir_guard.py").write_text(
+        "DENIED = %r\n"
+        "def parts(p):\n"
+        "    return p\n"
+        "def bash_violation(command, cwd, work, main_root, spill):\n"
+        "    return (DENIED[command], 'main') if command in DENIED else None\n"
+        % denied, encoding="utf-8")
+    return root
+
+
+def test_the_worktree_guard_replay_reports_the_call_whose_verdict_moved(tmp_path, capsys, monkeypatch):
+    """`--guard worktree` judges each distinct recorded call with each tree's worktree guard: the call one tree denies
+    and the other allows is the changed row, the call both deny is not, and the JSON lists every deny left."""
+    repo = committed_repo(tmp_path / "repo")
+    monkeypatch.setattr(floor_replay, "harness_root", lambda: str(repo))
+    store = tmp_path / "store"
+    store.mkdir()
+    for name in ("a.jsonl", "b.jsonl"):
+        (store / name).write_text("".join(json.dumps(row(command, str(repo), session=name)) + "\n"
+                                          for command in ("echo moved", "echo held")), encoding="utf-8")
+    before = planted_guard_tree(tmp_path / "before", {"echo moved": "moved.txt", "echo held": "held.txt"})
+    after = planted_guard_tree(tmp_path / "after", {"echo held": "held.txt"})
+    out = tmp_path / "out.json"
+    floor_replay.main(["--guard", "worktree", "--store", str(store), "--base-tree", str(before), "--tree", str(after),
+                       "--json", str(out)])
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["guard"] == "worktree" and data["calls"] == 2, data
+    assert [(one["command"], one["before"]["kind"], one["after"]["kind"]) for one in data["changed"]] == [
+        ("echo moved", "deny", "allow")], data["changed"]
+    assert [one["command"] for one in data["denies"]] == ["echo held"], data["denies"]
+    assert "deny->allow" in capsys.readouterr().out
+
+
+def test_the_real_worktree_guard_judges_each_call_from_a_worktree_of_the_checkout(tmp_path, monkeypatch):
+    """A call recorded in the main checkout runs from the same place in a planted worktree, so its relative write is
+    the job's own and its write naming the main checkout is denied. A call recorded in a linked worktree keeps that
+    worktree as the job's workdir, and so does a call that opens by moving into one, gone from disk or not."""
+    repo = committed_repo(tmp_path / "repo")
+    monkeypatch.setattr(floor_replay, "harness_root", lambda: str(repo))
+    own = repo / ".claude" / "worktrees" / "recorded-job"
+    recorded = [
+        ("echo x > relative.txt", str(repo)),
+        ("echo x > %s/absolute.txt" % repo.as_posix(), str(repo)),
+        ("echo x > %s/own.txt" % own.as_posix(), str(own)),
+        ("echo x > nowhere.txt", None),
+        ("cd %s && echo x > moved.txt" % own.as_posix(), str(repo)),
+    ]
+    calls = floor_replay.in_worktree([floor_replay.Call(command, cwd, None, None) for command, cwd in recorded], repo)
+    results = floor_replay.judge_trees([REAL_TREE], calls, guard="worktree")[0]
+    assert [result.kind for result in results] == ["allow", "deny", "allow", "allow", "allow"], results

@@ -16,11 +16,33 @@ of the text prints nothing. A text that needs more than N parts prints N parts, 
 `overflow(dropped_lines)` note in place of the lines that did not fit, so the session is told and nothing drops
 silently. One line wider than the cap sits alone in its part, over the cap: the caller's proof reds on it.
 """
+import json
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from amend_delivery import HOOK_TEXT_CAP  # noqa: E402
+
+# Auto mode's classifier refuses any call a hook changed and names no reason, so a rewrite costs the same turn as a
+# deny; the deny carries the call to re-issue and the members' notes.
+AUTO_REWRITE = ("A hook changed this call, and auto mode does not judge a changed call. Re-issue it with exactly this "
+                "input: %s\nChanged: %s\nWhy: %s")
+
+
+def auto_rewrite_reason(payload, original, updated, why):
+    """A dispatcher's deny reason for a call its members rewrote while auto mode judges it, else None. A string field
+    is named only, since the input printed above holds it whole; a number or flag shows its old and new value."""
+    if (payload or {}).get("permission_mode") != "auto" or updated is None or updated == original:
+        return None
+    before = original or {}
+
+    def change(key):
+        old, new = before.get(key), updated.get(key)
+        if isinstance(old, str) or isinstance(new, str):
+            return key
+        return "%s %s -> %s" % (key, json.dumps(old), json.dumps(new))
+    changed = ", ".join(change(key) for key in sorted(set(before) | set(updated)) if before.get(key) != updated.get(key))
+    return AUTO_REWRITE % (json.dumps(updated), changed, why or "none")
 
 NL = chr(10)
 

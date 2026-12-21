@@ -46,7 +46,7 @@ gate      Runs the project's `gate_cadence.main` command (`tools/adaptation.py`;
           a `PASSED_TEST=<id>` stdout line for each test it saw pass (not echoed to the job log): on exit 0, or on a fail naming
           its failed tests, finalize clears each open gate row whose id such a line names and no `FAILED_TEST=` line does. A test
           the run did not run or reach prints no line, so its row stays open, even on exit 0 (a land's gate may run only the
-          specs its range affects). A gate that prints no `PASSED_TEST=` line at all clears every open gate row on exit 0 and none on a fail.
+          specs its range affects), unless `gate_row_gone` shows the test no longer exists by that id. A gate that prints no `PASSED_TEST=` line at all clears every open gate row on exit 0 and none on a fail.
 finalize  Moves `checkedTo` to the tip on every close that finished, green or red, once the reds
           have their open rows, and when an owed gate passed or failed naming its failed tests. Only a
           close that did not finish (killed, superseded, a checkout or submodule fault) or an owed gate with no

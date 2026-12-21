@@ -30,7 +30,8 @@ Sub-hook contract: `process(payload)` returns one of
   {"fault": <line>}      a lost reference delivery (`_reach.fault_text`): the join tells it behind the contexts, where it
                          fits and once per window
   {"stderr": <text>}     non-blocking note on stderr
-  {"updatedInput": ...} corrected tool input, forwarded to later hooks and the client
+  {"updatedInput": ...} corrected tool input, forwarded to later hooks and the client; in auto mode a deny
+                         naming it instead (`_hook_parts.auto_rewrite_reason`)
   None                   nothing to say
 Only one content writer matches a call: pattern_enforcer for .cs; tres_format_guard for .tres.
 edit_line_break rewrites only an Edit's old/new pair, from the input the writers before it left;
@@ -57,7 +58,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _optional_hooks  # noqa: E402
-from _hook_parts import join_contexts, with_held  # noqa: E402
+from _hook_parts import auto_rewrite_reason, join_contexts, with_held  # noqa: E402
 
 CHAIN = (
     ("pattern_enforcer", "enforcement"),
@@ -104,6 +105,7 @@ def dispatch(input_data, chain=None):
     """Run the chain over one payload. Returns (exit_code, stdout_text, stderr_text)."""
     contexts, notes, lost = [], [], []
     updated = None
+    original = input_data.get("tool_input")
     started = _hook_state.spent_mark() if _hook_state else 0
     for entry in (chain if chain is not None else CHAIN):
         name, second = entry
@@ -152,6 +154,9 @@ def dispatch(input_data, chain=None):
     fields = {}
     text, faults = join_contexts(contexts, faults=lost, payload=input_data)
     notes.extend(faults)
+    rewrite = auto_rewrite_reason(input_data, original, updated, text)
+    if rewrite:
+        return 0, _payload(permissionDecision="deny", permissionDecisionReason=rewrite), "".join(notes)
     if text:
         fields["additionalContext"] = text
     if updated is not None:

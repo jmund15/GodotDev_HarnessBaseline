@@ -49,7 +49,7 @@ def login_env(parent: Path) -> dict[str, str]:
 def env(root: Path) -> dict[str, str]:
     """The environment an engine call runs in: no repository-local git variable, so a caller
     committing from a temporary index or another repository cannot redirect the scratch
-    repositories these proofs build; git stops looking for a repository above `root.parent`, and
+    repositories these proofs build; the runner's quiet config, so their git starts no background work; git stops looking for a repository above `root.parent`, and
     never prompts."""
     global _GIT_REPO_ENV
     if _GIT_REPO_ENV is None:
@@ -59,6 +59,8 @@ def env(root: Path) -> dict[str, str]:
     result = os.environ.copy()
     for key in _GIT_REPO_ENV:
         result.pop(key, None)
+    from _proof_runner.attempt import QUIET_GIT_CONFIG, add_git_config
+    add_git_config(result, QUIET_GIT_CONFIG)
     result["GIT_CEILING_DIRECTORIES"] = str(root.parent)
     result["GIT_TERMINAL_PROMPT"] = "0"
     result.update(login_env(root.parent))
