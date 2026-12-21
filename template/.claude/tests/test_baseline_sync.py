@@ -6091,7 +6091,8 @@ def test_carry_refuses_a_row_whose_dependency_is_local() -> None:
         assert _load_lock(root)["files"][_DEP_CITER]["judged"]["sha"] == _sha(_DEP_CITES)
 
 
-def test_carry_refuses_a_new_tool_whose_proof_is_local() -> None:
+def test_carry_moves_a_new_tool_whose_proof_is_local() -> None:
+    # A tool's proof is its author's judgment: carry moves the verdict whatever the proof's status.
     with _fixture() as path:
         tool, proof = ".claude/tools/fresh.py", ".claude/tests/test_fresh.py"
         rows = _proof_rows((tool, "local", b"x = 1\n"), (proof, "local", b"pass\n"))
@@ -6101,9 +6102,8 @@ def test_carry_refuses_a_new_tool_whose_proof_is_local() -> None:
         _write(root / tool, b"x = 2\n")
         _commit(root, "edit tool")
         result = _run_baseline(root, baseline, "judge", tool, "--carry", f"{base}..{_head(root)}")
-        assert result.returncode == 1, _out(result)
-        assert "shipped proof" in _out(result), _out(result)
-        assert _load_lock(root)["files"][tool]["judged"]["sha"] == _sha(b"x = 1\n")
+        assert result.returncode == 0, _out(result)
+        assert _load_lock(root)["files"][tool]["judged"]["sha"] == _sha(b"x = 2\n")
 
 
 def test_carry_refuses_a_citer_whose_named_dependency_is_not_carried() -> None:
@@ -7171,7 +7171,7 @@ def main() -> int:
         test_pull_delivers_a_binary_row_byte_for_byte,
         test_a_local_proof_whose_subjects_all_ship_is_listed_until_a_verdict_settles_it,
         test_judging_a_held_proof_keep_local_settles_it_and_shipping_it_removes_it,
-        test_carry_refuses_a_new_tool_whose_proof_is_local,
+        test_carry_moves_a_new_tool_whose_proof_is_local,
         test_carry_refuses_a_citer_whose_named_dependency_is_not_carried,
         test_dependency_check_failure_refuses_the_push,
         test_pull_chmods_a_100755_entry_and_leaves_a_100644_entry,
