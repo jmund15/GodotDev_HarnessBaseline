@@ -7,7 +7,7 @@ Usage:
   machine_slots.py run --count every -- COMMAND ...
                                         hold every lane, the reserve included: a planted load that fills every
                                         core, beside which no other timed run may start
-  machine_slots.py broker [--holder J]   print a JSON ready line, then hold until stdin closes;
+  machine_slots.py broker [--holder J]   print a JSON ready line {held, cores}, then hold until stdin closes;
                                         J (a holder note) names the work the broker holds for
   machine_slots.py holders [--json] [--folder D]
                                         print the live lane holders of pool D (default: `slot_dir`)
@@ -27,7 +27,7 @@ Windows broker: flock and Windows delete-sharing are not one lock protocol.
 HARNESS_SLOT_DIR isolates planted pools; HARNESS_MACHINE_ROOT preserves the real
 pool across proof HOME/temp changes. HARNESS_SLOT_BUDGET loans one held lane to a
 serial child. parallel_budget borrows only free extra lanes, never waits for them.
-`run` exports HARNESS_LANE_CORES, the held lanes' share of the machine's cores.
+`run` exports HARNESS_LANE_CORES, the held lanes' share of the machine's cores; `broker` prints that share as `cores`.
 Every take leaves its lease in the pool's leases.jsonl, which `lease_log.py` owns and queries.
 A dispatched job's bounded take that misses its deadline keeps its place in `places.json` (`PLACE_KEPT_S`), keyed by
 the job's label: the retry's ticket is named with the same key, so it sorts ahead of every waiter that came after the
@@ -1105,8 +1105,10 @@ def main():
             lanes = sum(getattr(handle, 'lanes', 1) for handle in held)
         else:
             lanes = _plan(args.exclusive, count, width, reserve)[0]
+        busy = busy_lanes(args.folder or slot_dir(), width, held) if held else None
+        cores = lane_cores(lanes, width, busy)
         if args.mode == 'broker':
-            print(json.dumps({'held': None if held is None else lanes}), flush=True)
+            print(json.dumps({'held': None if held is None else lanes, 'cores': cores}), flush=True)
             if held is not None:
                 sys.stdin.read()
             return 0 if held is not None else 2
@@ -1114,9 +1116,8 @@ def main():
             raise SlotStoreError('deadline passed before admission')
         if held and pytest_workers(command) is not None:
             command = with_workers(command, lanes)
-        busy = busy_lanes(args.folder or slot_dir(), width, held) if held else None
         env = dict(os.environ, HARNESS_SLOT_BUDGET='1', HARNESS_MACHINE_ROOT=machine_root(),
-                   HARNESS_LANE_CORES=str(lane_cores(lanes, width, busy)))
+                   HARNESS_LANE_CORES=str(cores))
         return _spawn(command, env)
     except SlotStoreError as exc:
         print(json.dumps({'error': str(exc)}) if args.mode == 'broker' else str(exc), flush=True)

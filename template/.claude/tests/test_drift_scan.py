@@ -1,6 +1,6 @@
 """Proof for tools/drift_scan.py: a removed string literal that a consumer file still holds is reported.
 
-Fixtures are planted git repos under the system temp directory, each with its own planted adaptation file.
+Fixtures are git repos under the system temp directory: one built base repository, copied per case.
 
     python3 .claude/tests/test_drift_scan.py
 """
@@ -11,6 +11,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+
+from _hook_call import copy_repo  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.abspath(os.path.join(HERE, "..", "tools", "drift_scan.py"))
@@ -36,19 +38,39 @@ def write(repo, rel, text):
         fh.write(text)
 
 
-def mkrepo(tmp, name, cfg, src, spec):
-    repo = os.path.join(tmp, name)
+TEMPLATE = "_template"
+
+
+def build_template(tmp):
+    """The one repository every case copies: CFG, SRC and SPEC committed on main, HEAD on work."""
+    repo = os.path.join(tmp, TEMPLATE)
     os.makedirs(repo)
     git(repo, "init", "-q", "-b", "main")
     git(repo, "config", "user.email", "t@t")
     git(repo, "config", "user.name", "t")
-    if cfg is not None:
-        write(repo, ADAPT, json.dumps({"drift_scan": cfg}))
-    write(repo, "src/Page.tsx", src)
-    write(repo, "e2e/page.spec.ts", spec)
+    write(repo, ADAPT, json.dumps({"drift_scan": CFG}))
+    write(repo, "src/Page.tsx", SRC)
+    write(repo, "e2e/page.spec.ts", SPEC)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "base")
     git(repo, "checkout", "-q", "-b", "work")
+    return repo
+
+
+def mkrepo(tmp, name, cfg, src, spec):
+    """A case's repo: a copy of the built template (`_hook_call.copy_repo`). A case whose base differs from the
+    template's rewrites that one base commit on its copy, so main and work hold the case's own base."""
+    repo = os.path.join(tmp, name)
+    copy_repo(os.path.join(tmp, TEMPLATE), repo)
+    if (cfg, src, spec) != (CFG, SRC, SPEC):
+        if cfg is None:
+            os.remove(os.path.join(repo, ADAPT))
+        else:
+            write(repo, ADAPT, json.dumps({"drift_scan": cfg}))
+        write(repo, "src/Page.tsx", src)
+        write(repo, "e2e/page.spec.ts", spec)
+        git(repo, "commit", "-q", "-a", "--amend", "-m", "base")
+        git(repo, "branch", "-f", "main", "HEAD")
     return repo
 
 
@@ -81,6 +103,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix="drift_scan_")
     cases = []
     try:
+        build_template(tmp)
         repo = mkrepo(tmp, "a", CFG, SRC, SPEC)
         write(repo, "src/Page.tsx", '<button aria-label="New key">New key</button>\nconst x = "cd";\nconst y = "data-new";\nconst k = \'Keep label\';\n')
         git(repo, "commit", "-q", "-am", "rename")
@@ -535,6 +558,32 @@ def main():
         code_p, out_p = run(rp)
         cases.append(("a removed template with an unbound hole is not held by another source's string",
                       code_p == 1 and "held:" not in out_p))
+
+        # a template another source file still renders in the same shape (its fixed words and its holes) is held, however many render it
+        # and however the holes are named: the phrase is still on screen, and a spec's concrete text fits it. The exit code is real drift's.
+        # One repo holds every case, each on its own words so no case holds another.
+        base_shape = ("const a = `Go to ${label}`;\nconst b = `Jump to ${label}`;\nconst c = `Open ${label}`;\nconst d = `Visit ${label}`;\n"
+                      'const w = "Add key";\n')
+        rs = mkrepo(tmp, "shape", CFG, base_shape,
+                    'x("Go to Settings"); x("Jump to Settings"); x("Open Settings"); x("Visit Settings"); x("Add key");\n')
+        write(rs, "src/A.tsx", "const a = `Go to ${place.title}`;\nconst b = `Jump to ${a} now`;\nconst c = 'Open Settings';\nconst d = `Visit ${x}`;\n")
+        write(rs, "src/B.tsx", "const a = `Go to ${x}`;\nconst b = `Jump home ${a}`;\nconst c = 'Open Home';\n")
+        git(rs, "add", "-A")
+        git(rs, "commit", "-q", "-m", "holders")
+        git(rs, "branch", "-f", "main", "HEAD")
+        write(rs, "src/Page.tsx", "const l = 1;\n")
+        git(rs, "commit", "-q", "-am", "drop the templates and the word")
+        code_s, out_s = run(rs)
+        cases.append(("a template two other sources render in the same shape is held, not a hit",
+                      'held: "Go to ${label}" left src/Page.tsx' in out_s and 'drift: "Go to' not in out_s))
+        cases.append(("a template one other source renders in the same shape is held too",
+                      'held: "Visit ${label}" left src/Page.tsx' in out_s and 'drift: "Visit' not in out_s))
+        cases.append(("a template whose fixed words another source's template does not share stays a hit",
+                      'drift: "Jump to ${label}" left src/Page.tsx' in out_s and 'held: "Jump' not in out_s))
+        cases.append(("a template other sources render only as plain text stays a hit",
+                      'drift: "Open ${label}" left src/Page.tsx' in out_s and 'held: "Open' not in out_s))
+        cases.append(("held templates leave the exit code to the real drift beside them",
+                      code_s == 1 and 'drift: "Add key"' in out_s and "2 moved to another source file" in out_s))
 
         # a consumer comment quoting a removed literal is not a use
         r36 = mkrepo(tmp, "m13", CFG, 'const a = "Add key";\n', "")

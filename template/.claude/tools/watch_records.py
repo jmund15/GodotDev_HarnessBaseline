@@ -18,8 +18,8 @@ session — on the first unacknowledged decision event, including at the first p
 DIED (not one this session stopped with `reap.py`, listed in `sidecar_stopped_launches`: it prints `STOPPED <label>` at the next wake, and a unit whose every job was stopped wakes nobody); a detached job's `waiting-memory` journal row (`WAITING-MEMORY` with its readings) prints as context, since the
 launcher resumes by itself; a record's `stalled` journal row appearing while its upstream traffic is stale (`UPSTREAM_LIVE_S`); a record's `usage-limit` journal row prints as context
 (`USAGE-LIMIT <label> <transport> resets <UTC time|unknown>`, the launcher's first usage-limit retry; the job's DONE is the wake); a running record whose stream (`<record>.stream`, else `<label>.stream`) has sat on a result written
-after its launch for `sidecar_resume_check.RESULT_LINGER_S` (`LINGERING <label>`, the reading `sidecar_fanout.py --status`
-gives the same run); a fan-out's own process gone while it still lists jobs
+after its launch for `sidecar_resume_check.RESULT_LINGER_S` with no `child-ended` journal row since (`LINGERING <label>`, the
+reading `sidecar_fanout.py --status` gives the same run); a fan-out's own process gone while it still lists jobs
 that will never start; or every record of one dispatch unit (one `wakeWith` group or ungrouped job of a fan-out, one benchmark campaign, or one
 direct launch) ending; or, while work still runs, `CHECKIN_SECONDS` after the later of the arm and the session transcript's last turn (its newest
 timestamped row, `_last_turn`; 50 min by default, inside the orchestrator's one-hour prompt cache and before its idle compaction
@@ -1781,7 +1781,11 @@ def result_lingering(record, now=None):
     """Seconds the run's stream has sat on its terminal result, when that is `RESULT_LINGER_S` or more and
     the result was written after this run's launch (`<record>.pid`); else None. The caller has established
     that the launcher still runs: then the child outlived its result, and a background task it started can
-    re-wake it for billed turns. One owner for the session watcher and `sidecar_fanout.py --status`."""
+    re-wake it for billed turns. One owner for the session watcher and `sidecar_fanout.py --status`.
+
+    A launcher journals `child-ended` once its child tree is gone and then reads the child's whole output, which on a
+    long run keeps it alive for minutes. That row, stamped no earlier than the stream's last write, says the launcher
+    is finishing; a row older than the stream's last write belongs to an earlier run of the same launch (a resume)."""
     stream = record_stream(record)
     if not stream:
         return None
@@ -1789,7 +1793,12 @@ def result_lingering(record, now=None):
         return None
     check = _stream_check()
     age = check.terminal_result_age(stream, time.time() if now is None else now)
-    return age if age is not None and age >= check.RESULT_LINGER_S else None
+    if age is None or age < check.RESULT_LINGER_S:
+        return None
+    wrote = os.path.getmtime(stream)
+    if any(row.get("event") == "child-ended" and epoch(row.get("ts")) >= int(wrote) for row in current_run(record)):
+        return None
+    return age
 
 
 def upstream_age(record, traffic_root=None, now=None):
