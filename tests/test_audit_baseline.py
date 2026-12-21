@@ -367,6 +367,16 @@ def test_coding_file_naming_four_godot_markers_is_a_warn() -> None:
     assert flagged == [("WARN", ".claude/commands/a.md")] and clean == [], (flagged, clean)
 
 
+def test_git_submodule_is_no_domain_or_coding_marker() -> None:
+    git_words = "git submodule foreach; git --namespace n status"
+    domain = _surface_findings({".claude/hooks/a.py": ("pure", git_words)}, "check_core_domain_nouns")
+    domain_control = _surface_findings({".claude/hooks/a.py": ("pure", "namespace dotnet")}, "check_core_domain_nouns")
+    coding = _surface_findings({".claude/hooks/a.py": ("pure", "csharp dotnet NuGet submodule")}, "check_layer_mistag")
+    coding_control = _surface_findings({".claude/hooks/a.py": ("pure", "csharp dotnet NuGet csproj")}, "check_layer_mistag")
+    assert domain == [] and domain_control == [("WARN", ".claude/hooks/a.py")], (domain, domain_control)
+    assert coding == [] and coding_control == [("INFO", ".claude/hooks/a.py")], (coding, coding_control)
+
+
 def test_staleness_accepts_an_offer_memory_row() -> None:
     audit = _load_audit()
     rel = next(r for _, r in audit.iter_template_files()
@@ -446,6 +456,7 @@ def main() -> int:
         test_surface_check_covers_claude_files_commands_and_the_coding_layer,
         test_surface_exemption_applies_to_its_own_path_only,
         test_coding_file_naming_four_godot_markers_is_a_warn,
+        test_git_submodule_is_no_domain_or_coding_marker,
         test_staleness_accepts_an_offer_memory_row,
         test_layer_closure_flags_a_pure_file_citing_a_godot_file,
         test_strict_exits_0_from_repo_root,
