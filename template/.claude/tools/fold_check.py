@@ -100,6 +100,7 @@ sys.path.insert(0, str(REPO / ".claude" / "hooks"))
 
 import adaptation  # noqa: E402
 import verify_claims  # noqa: E402
+import _git_objects  # noqa: E402
 from _git_run import run as _run_git  # noqa: E402
 
 _LINE = re.compile(r":[1-9]\d*(?:-[1-9]\d*)?$")
@@ -291,16 +292,16 @@ def _blob_ids(store, base, rels, in_git):
     time, so the refusal names the path it belongs to."""
     absolute = [(base / rel).as_posix() for rel in rels]
     try:
-        found = review_snapshot.hash_objects(store, absolute, write=True, raw=True)
+        found = _git_objects.store_paths(store, absolute, raw=True)
         return {rel: found[path] for rel, path in zip(rels, absolute)}
     except OSError:
         pass
     out = {}
     for rel in rels:
-        one = _git(store, "hash-object", "--no-filters", "-w", "--", rel if in_git else str(base / rel))
-        if one.returncode != 0:
-            raise Unusable(f"git hash-object failed for {rel}: {one.stderr.decode(errors='replace').strip()}")
-        out[rel] = one.stdout.decode().strip()
+        try:
+            out[rel] = _git_objects.store_path(store, rel if in_git else str(base / rel), raw=True)
+        except OSError as exc:
+            raise Unusable(f"git hash-object failed for {rel}: {exc}") from None
     return out
 
 

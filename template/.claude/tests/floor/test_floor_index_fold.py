@@ -216,10 +216,13 @@ def test_launcher_body_is_walked_once(repo, monkeypatch):
             walked.append(body.body)
         return body
     monkeypatch.setattr(seam, "literal_launcher_body", count)
+    import _shell_code  # the one production reads a launcher's body (`launcher_context`)
+    monkeypatch.setattr(_shell_code, "literal_launcher_body", count)
     import dangerous_shell_guard as dsg
     if getattr(dsg, "literal_launcher_body", None) is original:
         monkeypatch.setattr(dsg, "literal_launcher_body", count)
-    assert dsg.git_verdict(nested("git status"), str(repo)) is None  # v1 measured the git check alone
+    with seam.memoized():  # one tool call's memo, as `pre_bash_dispatch` holds it: the floor and the git reader share
+        assert dsg.git_verdict(nested("git status"), str(repo)) is None  # v1 measured the git check alone
     assert walked == ["git status"]
 
 

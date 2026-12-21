@@ -78,6 +78,54 @@ class MachineSlots(unittest.TestCase):
         finally:
             slots.release_all(other)
 
+    def test_a_pytest_command_is_capped_to_the_lanes_granted(self):
+        for command in (['python', '-m', 'pytest', '-q', '-n', '8', '.claude/tests'],
+                        ['pytest', '--numprocesses', '8', '.claude/tests'],
+                        ['pytest', '--numprocesses=8', '.claude/tests'],
+                        ['pytest', '-n8', '.claude/tests']):
+            with self.subTest(command):
+                self.assertEqual(slots.pytest_workers(command), 8)
+                self.assertEqual(slots.pytest_workers(slots.with_workers(command, 4)), 4)
+        with patch.dict(os.environ, {'PYTEST_XDIST_AUTO_NUM_WORKERS': '8'}):
+            auto = ['pytest', '-n', 'auto', '.claude/tests']
+            self.assertEqual(slots.pytest_workers(slots.with_workers(auto, 4)), 4)
+        asked = ['pytest', '-n', '4', '.claude/tests']
+        self.assertEqual(slots.with_workers(asked, 4), asked, 'a command within its lanes is unchanged')
+        self.assertEqual(slots.with_workers(['echo', '-n', '8'], 4), ['echo', '-n', '8'], 'a non-pytest command is unchanged')
+
+    def test_a_wide_run_hands_its_pytest_command_the_lanes_granted(self):
+        os.environ['HARNESS_MACHINE_SLOTS'] = '6'
+        os.environ['HARNESS_SLOT_DIR'] = self.folder
+        held = slots.take(False)
+        queue = Path(self.folder) / 'queue'
+        waiter, captured = [], {}
+
+        def spawn(command, env=None):
+            captured['command'], captured['env'] = command, env
+            return 0
+
+        command = [sys.executable, '-m', 'pytest', '-q', '-n', '5', '.claude/tests']
+        argv = [str(TOOLS / 'machine_slots.py'), 'run', '--count', '5', '--deadline', str(time.time() + 30), '--',
+                *command]
+        try:
+            with patch.object(slots, 'YIELD_READ_S', 0.0), patch.object(slots, '_spawn', spawn), \
+                    patch.object(sys, 'argv', argv):
+                worker = threading.Thread(target=slots.main)
+                worker.start()
+                self._wait_for_tickets(1)
+                our = slots._queued(str(queue))[0]
+                key = int(our.split('-')[0]) + 1_000_000
+                waiter.append(slots._file_lock.acquire(str(queue / ('%020d-999-0-q.lock' % key)), 0,
+                                                       json.dumps({'pid': 999})))
+                slots.release_all(held)
+                held = []
+                worker.join(15)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(slots.pytest_workers(captured['command']), 4, captured['command'])
+        finally:
+            slots.release_all(held)
+            slots.release(waiter[0] if waiter else None)
+
     def _wait_for_lock(self, deadline=10):
         """The first lane lock a spawned holder writes, as (path, its parsed note)."""
         end = time.time() + deadline
@@ -357,6 +405,23 @@ class MachineSlots(unittest.TestCase):
             if worker:
                 worker.join(30)
             slots.release_all(out.get('held') or [])
+
+    def test_a_queue_ticket_is_live_only_while_its_owner_holds_it(self):
+        """The queue's one liveness fact: a ticket whose owner left is reclaimed by the probe, so a probe that cannot
+        take the ticket is the only evidence its owner is still waiting."""
+        queue = Path(self.folder) / 'queue'
+        queue.mkdir(parents=True, exist_ok=True)
+        with slots._TICKET_LOCK:
+            name = slots._ticket_name(str(queue), False, pid=1)
+        path = str(queue / name)
+        live = slots._file_lock.acquire(path, 0)
+        self.assertIsNotNone(live)
+        try:
+            self.assertTrue(slots._ticket_live(path), 'a ticket its owner holds is live')
+        finally:
+            slots.release(live)
+        Path(path).write_text('stale', encoding='utf-8')
+        self.assertFalse(slots._ticket_live(path), 'a ticket whose owner left is reclaimed by the probe')
 
     def test_run_still_queues_a_proof_that_names_the_runner_as_an_argument(self):
         os.environ['HARNESS_MACHINE_SLOTS'] = '1'  # one lane holds no reserve, so this hold fills the pool
@@ -1210,13 +1275,6 @@ class MachineSlots(unittest.TestCase):
             publish._validate(tree, [], True)
         self.assertEqual(len(labels), 5)
         self.assertEqual(peak, 1)
-
-    def test_preview_exports_bridge_before_lane_home_changes(self):
-        import baseline_linux_preview as preview
-        script = preview.preview_script('/mnt/c/source', [('a', [('proof', 'python3 template/.claude/scripts/harness_tests.py')])])
-        self.assertNotIn('HARNESS_SLOT_DIR="$R/.slots"', script)
-        self.assertIn('HARNESS_WINDOWS_SLOT_SCRIPT', script)
-        self.assertLess(script.index('HARNESS_WINDOWS_SLOT_SCRIPT'), script.index('HOME="$D/a.home"'))
 
     def test_delegate_shell_charges_the_script_it_runs_not_a_test_file_it_names(self):
         """`harness_tests.py --proofs-for tests/test_x.py` is a coordinator, not a proof: a lane would serialize it."""

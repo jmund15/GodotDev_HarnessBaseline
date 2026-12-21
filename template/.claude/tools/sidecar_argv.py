@@ -1,5 +1,7 @@
 """The one reader of sidecar launch argv: which `*_sidecar.sh` and `sidecar_fanout.py` calls a shell
-command executes, and the launcher flags each call carries. Stdlib only."""
+command executes, the launcher flags each call carries, and the launcher exit-code vocabulary those calls
+share. The launches are read from the hooks' one production of the code a command holds (`launch_segments`);
+the rest is stdlib only."""
 import functools
 import json
 import os
@@ -49,6 +51,45 @@ def __getattr__(name):
     if name == 'SIDECAR_VALUE_FLAGS':
         return _sidecar_value_letters()
     raise AttributeError(name)
+
+
+# Launcher exit codes the launchers share (lib/sidecar_common.sh's header owns the shell side). Reported by name,
+# never renumbered; 9 is retired with the stall kill (a silent run appends a `stalled` journal row and keeps
+# running), 14 is retired. One vocabulary for both Python readers: sidecar_fanout.py reports them and moves a job
+# past a pre-spawn refusal, hooks/sidecar_dispatch_context.py keeps its --check refusal's code and names the
+# launcher's reason.
+CAPACITY_EXIT = 8        # the capacity runner is missing, failed or malformed; no override
+USAGE_LIMIT_EXIT = 10    # before spawn: dispatch floor, spent allowance or live exhausted marker; after spawn: provider usage limit
+CAPACITY_REFUSAL_EXIT = USAGE_LIMIT_EXIT
+PEAK_EXIT = 11           # peak pricing window on a peakPolicy=refuse row; only -W lifts it
+DUPLICATE_LAUNCH_EXIT = 13
+ENDPOINT_DOWN_EXIT = 16  # the row's endpoint is unavailable right now (live probe no answer, 429 or 5xx); nothing ran
+LAUNCHER_EXITS = {
+    0: "ok",
+    1: "the child CLI failed or stopped early",
+    2: "bad usage, unresolvable model, or unusable registry",
+    3: "credential missing",
+    4: "child CLI missing",
+    5: "band gate refusal (pass --authorize to override)",
+    6: "balance floor unmet (NOT overridable)",
+    7: "model unavailable in the registry",
+    8: "provider capacity/band-reading failure (NOT overridable; repair the capacity check)",
+    10: "capacity admission refused before spawn (dispatch floor, spent allowance or usage-limit marker); "
+        "after spawn, provider usage limit (NOT overridable; wait for reset)",
+    11: "peak pricing window refused (-W only on the user's word)",
+    12: "launch refused for Windows memory headroom; nothing started (NOT overridable)",
+    13: "duplicate launch: a live launcher or seat child already runs this job (this prompt under the "
+        "same label or record) or resumes this session; stop it first (NOT overridable)",
+    15: "re-pay refused: the spend ledger holds a finished row for this work, or cannot be read; nothing started "
+        "(finished work repeats under its own label, an unreadable ledger is repaired first; NOT overridable)",
+    16: "endpoint unavailable right now: the live probe got no answer, HTTP 429 or a 5xx; nothing started "
+        "(another row may serve it; NOT overridable)",
+}
+# Classification of a launcher refusal: a plan refusal (PLAN_REFUSAL_EXITS) ran nothing and billed nothing, so a
+# fan-out moves the job to its next listed plan. 10, 11 and 16 are also pauses a wait clears (a spent allowance's
+# reset, an off-peak window, an endpoint's recovery): 10 and 16 are in both classes, 11 is a pause alone (a fan-out
+# does not move past a peak window), and 5, 6 and 8 need an override, a top-up or a repair.
+PLAN_REFUSAL_EXITS = frozenset({5, 6, 8, USAGE_LIMIT_EXIT, ENDPOINT_DOWN_EXIT})
 
 
 _HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
@@ -278,33 +319,94 @@ _LAUNCHER_TEXT = re.compile(_LAUNCHER_STEM, re.IGNORECASE)
 
 
 def may_run_launcher(command):
-    """False when no executed word of `command` can be a launcher. The walk reads a launcher word literally, so one
-    that ends in a launcher name leaves those characters in the command once its quotes, backslashes and
-    whitespace are removed, however it was quoted. A command that fails this holds no launch, so a caller skips
-    the shell walk, the cost of every Bash call a transcript scan reads."""
+    """False when no word of `command` spells a launcher name once its quotes, backslashes and whitespace are removed.
+    A text prefilter for a transcript scan's rating attribution, which skips the reading of every call that fails it:
+    it misses a launcher name the command assembles from a variable (`S=_sidecar.sh; bash a/x$S`), which
+    `launch_segments` reads, so no guard decides on it."""
     return bool(_LAUNCHER_TEXT.search(re.sub(r"[\s\"'\\]+", "", command)))
 
 
-def names_launcher(segment):
-    """True when a shell-walk `segment`, or a body it runs (`bash -c`, `eval`, a substitution), has a word naming a
-    launcher. Callers hold a `_shell_lex` segment, so `_shell_lex` is already importable."""
-    from _shell_lex import bodies, walk
-    if any(_LAUNCHER_NAME.search(word.value) for word in segment.words):
-        return True
-    return any(_LAUNCHER_NAME.search(word.value) for kind, body in bodies(segment)
-               for _kind, _text, segments, _depth in walk(body, kind) for seg in segments for word in seg.words)
+def _hooks():
+    """Make the hooks directory importable: the launches are read from its one production of a command's code."""
+    hooks = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'hooks')
+    if hooks not in sys.path:
+        sys.path.insert(0, hooks)
+
+
+def launch_segments(command, cwd=None):
+    """(piece, lexed segment, tokens, index) for each segment that runs a program or script word, in every shell body
+    of the one production of the code `command` holds (`hooks/_shell_code.py`: the command, a substitution, `eval`,
+    `bash -c`, a heredoc or stdin a shell reads, a script the command wrote and runs, a command a Python program
+    launches, the code a git call runs). `tokens` are the segment's words as bash passes them there
+    (`_shell_writes.passed`; a word the walk does not hold keeps its text) and `index` the program or script word
+    (`program_index`). `cwd` None or '' is an unknown directory."""
+    _hooks()
+    import _shell_code
+    from _shell_writes import passed
+    for piece in _shell_code.pieces(command, cwd or None):
+        if piece.values is None:
+            continue  # an interpreter's program: the production holds what it launches
+        for seg in piece.values.segments:
+            tokens = passed(seg.words, piece.values.at(seg.start), stand_ins=False)  # a record path outlives the call
+            index = program_index(tokens)
+            if index is not None:
+                yield piece, seg, tokens, index
+
+
+def program_index(segment):
+    """Index of the program or script word the token list `segment` runs, past reserved words, `NAME=value`, wrapper
+    prefixes and an interpreter's options, or None: a segment that hands its code to another body (`eval`,
+    `bash -c`, `python -c`), whose body the production reads, `python -m`, and `bash -n`, which runs nothing."""
+    index = 0
+    while index < len(segment) and (segment[index] in _RESERVED or _ENV_ASSIGNMENT.match(segment[index])):
+        index += 1
+    index = _skip_wrappers(segment, index)
+    if index >= len(segment) or literal_launcher_body(segment, index) is not None:
+        return None
+    executable = os.path.basename(segment[index].replace('\\', '/')).lower()
+    script_index = index
+    if _PYTHON.fullmatch(executable):
+        script_index += 1
+        while script_index < len(segment) and segment[script_index].startswith('-'):
+            if segment[script_index] in ('-c', '-m'):
+                return None
+            script_index += 1
+    elif executable in ('bash', 'sh'):
+        script_index, command_string = _shell_operand(segment, index)
+        if command_string:
+            return None
+    return script_index if script_index < len(segment) else None
+
+
+def launches(segment, index, kind):
+    """True when the token list `segment` runs a launcher of `kind` ('sidecar', or 'fanout' with `prepare`) at its
+    program or script word `index` (`program_index`)."""
+    script = os.path.basename(segment[index].replace('\\', '/')).lower()
+    if kind == 'sidecar':
+        return script.endswith('_sidecar.sh')
+    return script == 'sidecar_fanout.py' or _prepares(segment, index)
+
+
+def launch_offset(command):
+    """The offset in `command` of the top-level segment whose code runs its first launcher, else None."""
+    for piece, seg, tokens, index in launch_segments(command):
+        if launches(tokens, index, 'sidecar') or launches(tokens, index, 'fanout'):
+            offset = seg.start
+            while piece.parent is not None:
+                offset, piece = piece.at, piece.parent
+            return offset
+    return None
 
 
 def launcher_invocations(command, cwd=None):
-    """[Invocation(kind, script, path, args)] for each executed segment that runs a launcher.
-    kind is 'sidecar' or 'fanout', script the lowercase basename, path the invoked token as
-    written, args the launcher's own arguments. Segments inside subshells, brace groups and
-    if/while/until/for bodies count; reserved words, `NAME=value` and wrapper prefixes are stepped
-    over; `$(...)`/backtick/`<(...)` bodies (each leaves a `${SUBST}` word in its place, so the surrounding argument keeps its slot), `eval` arguments and `bash -c` / `sh -c` strings (after any
-    `-o <option>`) are read as the commands they run. `bash -n` runs nothing. `cwd` is the
-    directory the command runs in, for a `prepare` call's relative `--spec`/`--out`."""
+    """[Invocation(kind, script, path, args)] for each segment that runs a launcher, in every body of the code
+    `command` holds (`launch_segments`). kind is 'sidecar' or 'fanout', script the lowercase basename, path the
+    invoked word as bash passes it, args the launcher's own arguments as bash passes them (a word the walk does not
+    hold keeps its text). Segments inside subshells, brace groups and if/while/until/for bodies count; reserved
+    words, `NAME=value` and wrapper prefixes are stepped over. `bash -n` runs nothing. `cwd` is the directory the
+    command runs in, for a `prepare` call's relative `--spec`/`--out`."""
     calls = []
-    for segment, script_index in _program_words(command):
+    for _piece, _seg, segment, script_index in launch_segments(command, cwd):
         path = segment[script_index]
         script = os.path.basename(path.replace('\\', '/')).lower()
         if script == 'sidecar_fanout.py':
@@ -320,9 +422,9 @@ def launcher_invocations(command, cwd=None):
 
 
 def runs_prepare(command):
-    """Whether `command` executes a `lens_briefs.py prepare` call, read as `launcher_invocations` reads a launch
-    (quotes removed), whether or not its spec can be read from where the reader stands."""
-    return any(_prepares(segment, index) for segment, index in _program_words(command))
+    """Whether `command` executes a `lens_briefs.py prepare` call, read as `launcher_invocations` reads a launch,
+    whether or not its spec can be read from where the reader stands."""
+    return any(_prepares(segment, index) for _piece, _seg, segment, index in launch_segments(command))
 
 
 def _prepares(segment, script_index):
@@ -330,71 +432,14 @@ def _prepares(segment, script_index):
             and segment[script_index + 1:script_index + 2] == ['prepare'])
 
 
-def launch_places(command, kind):
-    """(direct, nested): where `command` itself runs a launcher of `kind` ('sidecar', or 'fanout' with `prepare`),
-    and the bodies it runs, for a reader that follows each place's directory. `direct` holds one bool per launch,
-    True where a wrapper option before it moves its directory (`env -C`). `nested` holds `(body, inherits, moved)`
-    per substitution, `eval` or `bash -c` body, `inherits` False for a child shell that gets only the environment."""
-    nested, direct = [], []
-    for segment, index in _program_words(command, nested):
-        script = os.path.basename(segment[index].replace('\\', '/')).lower()
-        if (script.endswith('_sidecar.sh') if kind == 'sidecar'
-                else script == 'sidecar_fanout.py' or _prepares(segment, index)):
-            direct.append(_moves_directory(segment[:index]))
-    return direct, nested
-
-
 def launch_count(command, kind):
-    """How many places `command` runs a launcher of `kind`, its bodies included."""
-    direct, nested = launch_places(command, kind)
-    return len(direct) + sum(launch_count(body, kind) for body, _inherits, _moved in nested)
+    """How many places `command` runs a launcher of `kind`, in every body of the code it holds."""
+    return sum(1 for _piece, _seg, segment, index in launch_segments(command) if launches(segment, index, kind))
 
 
-def _moves_directory(words):
+def moves_directory(words):
+    """True when a wrapper option among `words`, the tokens before a launch, moves its directory (`env -C`)."""
     return any(word.startswith(('-C', '--chdir')) for word in words)
-
-
-def _program_words(command, nested=None):
-    """(segment tokens, index of the program or script word it runs) per executed segment `launcher_invocations`
-    reads, substitution, `eval` and `bash -c` bodies included. A `nested` list takes those bodies instead, as
-    `launch_places` describes them."""
-    command, substituted = command_substitutions(strip_heredocs(command, quoted_only=True), '${SUBST}')
-    for body in substituted:
-        if nested is None:
-            yield from _program_words(body)
-        else:
-            nested.append((body, True, False))
-    for raw_segment in shell_segments(command):
-        segment = strip_redirections(raw_segment)
-        index = 0
-        while index < len(segment) and (segment[index] in _RESERVED
-                                        or _ENV_ASSIGNMENT.match(segment[index])):
-            index += 1
-        index = _skip_wrappers(segment, index)
-        if index >= len(segment):
-            continue
-        executable = os.path.basename(segment[index].replace('\\', '/')).lower()
-        body = literal_launcher_body(segment, index)
-        if body is not None:
-            if nested is None:
-                yield from _program_words(body.body)
-            else:
-                nested.append((body.body, not body.scoped, _moves_directory(segment[:index])))
-            continue
-        script_index = index
-        if _PYTHON.fullmatch(executable):
-            script_index += 1
-            while script_index < len(segment) and segment[script_index].startswith('-'):
-                if segment[script_index] in ('-c', '-m'):
-                    script_index = len(segment)
-                    break
-                script_index += 1
-        elif executable in ('bash', 'sh'):
-            script_index, command_string = _shell_operand(segment, index)
-            if command_string:
-                continue
-        if script_index < len(segment):
-            yield segment, script_index
 
 
 def prepare_fanout_args(args, cwd=None):

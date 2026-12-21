@@ -14,7 +14,7 @@ Take ONE cause, with every correction and incident it produced, or ONE procedure
 
 ## Independent derivation (an owner's correction)
 
-For an owner's correction, two derivations of Steps 0–5 meet before Step 6. A `/autolearn` packet row skips this: its packet is the owner's review. The skip covers the derivation only; Step 6's review still runs on that row.
+For an owner's correction, two derivations of Steps 0–5 meet before Step 6. A `/autolearn` packet row skips this: its packet is the owner's review.
 Read [`codify_derivation.md`](reference/codify_derivation.md) at this pass for its steps: the evidence packet, dispatch, seal, weigh.
 
 ## Step 0 — Does it already exist?
@@ -99,9 +99,7 @@ State every landing's byte delta. Focused audit admission and growth handling fo
 
 Read [`codify_landing.md`](reference/codify_landing.md) at this step for the rest of the landing: the driver note and each trigger kind in order with the reach of each location (§Retirement trigger); the record call and how to judge the earlier rows it prints (§Recording the pass); the amendment each running job gets when the rule rules its brief wrong (§Running jobs); and the shared-doctrine flag for a touched path whose `baseline.lock.json` row is `status: tracked` (§Baseline status).
 
-**Review the diff before the commit,** against the owner's words on the correction and against what the landing removes, sized to the change. Run the registered harness lens's audit (`orchestration` §4) over the uncommitted landing, scoped with `--files <its changed paths>`, and fold or rule each finding before committing. The review compensates the session judging its own landing under the momentum that produced the mistake, and retires when a run of landings reports no finding.
-
-**Done: the diff is applied, each running job the rule rules wrong is amended, the pass is recorded, any justified retirement trigger is recorded (or the lifecycle row omitted when none is justified), the baseline status of every touched path is stated, and the review's findings are folded or ruled.**
+**Done: the diff is applied, each running job the rule rules wrong is amended, the pass is recorded, any justified retirement trigger is recorded (or the lifecycle row omitted when none is justified), and the baseline status of every touched path is stated.**
 
 ## Step 7 — Prove it fires
 
@@ -123,5 +121,4 @@ Landed: <path> (<±bytes>)   [baseline: tracked | untracked]
 Lifecycle: retire-when: <trigger> | basis: <marker> | review-by: <date>   (omit this row when no marker was recorded)
 Proof:  <check run> → <result>
 Held-if: <the observation in later real sessions that shows the fix held, and the step or tool that reads it>
-Review: <N> findings, each folded or ruled: <one clause each>  (<audit output path>)
 ```

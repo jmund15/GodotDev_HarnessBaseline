@@ -13,6 +13,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 import shutil
 import sys
 import tempfile
@@ -288,14 +289,24 @@ def main():
                 and norm(default) == norm(os.path.expanduser("~/.claude/projects"))), repr((got, default))
     case("projects_dir is <expanded login dir>/projects, the default login's for None", projects_dir_forms)
 
+    def facts_of(block):
+        """The NAME='value' shell assignments `launch-fields` prints, unquoted."""
+        pairs = {}
+        for line in block.splitlines():
+            name, _, quoted = line.partition("=")
+            pairs[name] = shlex.split(quoted)[0] if quoted else ""
+        return pairs
+
     def plan_for_launcher_var_default():
         d = forced()
         os.environ["MR_TEST_HOME"] = os.path.expanduser("~")
         d["transports"][PRIMARY]["configDir"] = "$MR_TEST_HOME/.claude"
-        _, base = capture(mr._cmd_plan_for_launcher, [BASE_LAUNCHER], d)
-        fields = base.rstrip("\n").split("\t")
-        return (fields[2:] == ["1", "", ""] and "$" not in fields[1]), repr(base)
-    case("plan-for-launcher expands a $VAR spelling of ~/.claude, flags it the default login and leaves "
+        _, base = capture(mr._cmd_launch_fields, ["--launcher", BASE_LAUNCHER], d)
+        got = facts_of(base)
+        return (got.get("SC_PLAN") == PRIMARY and got.get("SC_PLAN_DEFAULT_LOGIN") == "1"
+                and got.get("SC_PLAN_CREDENTIAL_VAR") == "" and got.get("SC_PLAN_CREDENTIAL_FILE") == ""
+                and "$" not in got.get("SC_PLAN_CONFIG_DIR", "$")), repr(base)
+    case("launch-fields --launcher expands a $VAR spelling of ~/.claude, flags it the default login and leaves "
          "a login plan's credential fields empty", plan_for_launcher_var_default)
 
     def plan_for_launcher_credential_fields():
@@ -303,16 +314,16 @@ def main():
         d = live()
         for name in (CONSOLE, CONSOLE_SECOND):
             d["transports"][name]["credentialFile"] = "$MR_TEST_HOME/.env.ai-worker.cmd"
-        _, key = capture(mr._cmd_plan_for_launcher, [CONSOLE_SECOND_LAUNCHER], d)
-        _, login = capture(mr._cmd_plan_for_launcher, [SECOND_LAUNCHER], d)
-        kf = key.rstrip("\n").split("\t")
-        lf = login.rstrip("\n").split("\t")
-        ok = (len(kf) == 5 and kf[0] == CONSOLE_SECOND and kf[2] == "0"
-              and kf[3] == "ANTHROPIC_CONSOLE_KEY_SECONDARY" and "$" not in kf[4]
-              and kf[4].replace("\\", "/").endswith("/.env.ai-worker.cmd")
-              and len(lf) == 5 and lf[3:] == ["", ""])
+        _, key = capture(mr._cmd_launch_fields, ["--launcher", CONSOLE_SECOND_LAUNCHER], d)
+        _, login = capture(mr._cmd_launch_fields, ["--launcher", SECOND_LAUNCHER], d)
+        kf, lf = facts_of(key), facts_of(login)
+        ok = (kf.get("SC_PLAN") == CONSOLE_SECOND and kf.get("SC_PLAN_DEFAULT_LOGIN") == "0"
+              and kf.get("SC_PLAN_CREDENTIAL_VAR") == "ANTHROPIC_CONSOLE_KEY_SECONDARY"
+              and "$" not in kf.get("SC_PLAN_CREDENTIAL_FILE", "$")
+              and kf.get("SC_PLAN_CREDENTIAL_FILE", "").replace("\\", "/").endswith("/.env.ai-worker.cmd")
+              and lf.get("SC_PLAN_CREDENTIAL_VAR") == "" and lf.get("SC_PLAN_CREDENTIAL_FILE") == "")
         return ok, repr((key, login))
-    case("plan-for-launcher prints the credential variable and the expanded credential file after the "
+    case("launch-fields --launcher prints the credential variable and the expanded credential file after the "
          "three original fields", plan_for_launcher_credential_fields)
 
     def facts(data, row, plan=None):
@@ -345,16 +356,19 @@ def main():
 
     def plan_for_launcher_cli():
         d = forced()
-        _, second = capture(mr._cmd_plan_for_launcher, ["/c/r/.claude/scripts/anthropic_secondary_sidecar.sh"], d)
-        _, base = capture(mr._cmd_plan_for_launcher, [r"C:\r\.claude\scripts\anthropic_sidecar.sh"], d)
-        code, none = capture(mr._cmd_plan_for_launcher, ["/c/r/other.sh"], d)
-        s2, b2 = second.rstrip("\n").split("\t"), base.rstrip("\n").split("\t")
-        ok = (len(s2) == 5 and len(b2) == 5
-              and s2[0] == SECONDARY and s2[1].replace("\\", "/").endswith("/.claude-secondary") and s2[2] == "0"
-              and b2[0] == PRIMARY and b2[1].replace("\\", "/").endswith("/.claude") and b2[2] == "1"
+        _, second = capture(mr._cmd_launch_fields,
+                            ["--launcher", "/c/r/.claude/scripts/anthropic_secondary_sidecar.sh"], d)
+        _, base = capture(mr._cmd_launch_fields,
+                          ["--launcher", r"C:\r\.claude\scripts\anthropic_sidecar.sh"], d)
+        code, none = capture(mr._cmd_launch_fields, ["--launcher", "/c/r/other.sh"], d)
+        s2, b2 = facts_of(second), facts_of(base)
+        ok = (s2.get("SC_PLAN") == SECONDARY and s2.get("SC_PLAN_DEFAULT_LOGIN") == "0"
+              and s2.get("SC_PLAN_CONFIG_DIR", "").replace("\\", "/").endswith("/.claude-secondary")
+              and b2.get("SC_PLAN") == PRIMARY and b2.get("SC_PLAN_DEFAULT_LOGIN") == "1"
+              and b2.get("SC_PLAN_CONFIG_DIR", "").replace("\\", "/").endswith("/.claude")
               and code == 1 and none == "")
         return ok, repr((second, base, code, none))
-    case("plan-for-launcher prints plan, expanded configDir, default flag and empty credential fields",
+    case("launch-fields --launcher prints plan, expanded configDir, default flag and empty credential fields",
          plan_for_launcher_cli)
     case("`--check` accepts the shipped registry", lambda: (mr._cmd_check([]) == 0, ""))
 

@@ -146,14 +146,62 @@ def test_a_file_that_changes_within_the_process_is_decided_again(tmp_path, bridg
 
 @pytest.mark.parametrize("line,marked", [
     ("FAIL: test_a (m.C)", True), ("FAILED t.py::test_x - assert 1 == 2", True), ("ERROR t.py - ImportError: x", True),
-    ("not ok 2 b", True), ("AssertionError: 1 != 2", True), ("E       assert 1 == 2", True),
+    ("not ok 2 b", True), ("AssertionError: 1 != 2", True), ("AssertionError", True),
+    ("subprocess.CalledProcessError: Command failed", True), ("E       assert 1 == 2", True),
     ("____ test_x ____", True), ("t.py:3: AssertionError", True),
     ("FAILED (failures=1)", False), ("1 failed, 2 passed in 0.1s", False), ("    def test_x():", False),
+    ("Error handling: the proof printed prose", False),
 ])
 def test_the_shared_failure_line_marks_a_failure_and_never_a_count(line, marked):
     """One definition of a failure-marked line serves the runner's reports, the flaky log, the red identity and the main
     check's rows; a unittest's `FAILED (failures=N)` count names no failure."""
     assert bool(excerpt.FAILURE_LINE.search(line)) is marked
+
+
+def test_red_line_names_a_red_once_for_the_reports_and_the_rows():
+    """One picker names a red: a cause line first, else pytest's first short-summary line, else the last
+    failure-marked line (never a run's tally), else the last line."""
+    unittest_error = ("..E.\n" + "=" * 70 + "\nERROR: test_case (m.Seat.test_case)\n" + "-" * 70
+                      + "\nTraceback (most recent call last):\n  KeyError: 'X'\n\n"
+                      + "-" * 70 + "\nRan 4 tests in 1.000s\n\nFAILED (errors=1)")
+    pytest_summary = ("___ test_a ___\nE   assert 1 == 2\nt.py:3: AssertionError\n"
+                      "FAILED t.py::test_a - assert 1 == 2\nFAILED t.py::test_b - assert 2 == 3\n")
+    assert excerpt.red_line(unittest_error) == "KeyError: 'X'"
+    assert excerpt.red_line(pytest_summary) == "FAILED t.py::test_a - assert 1 == 2"
+    assert excerpt.red_line("TIMEOUT after 120s\nFAIL: partial output") == "TIMEOUT after 120s"
+    assert excerpt.red_line("worker 'gw3' crashed while running 'proof'\nFAIL: partial") \
+        == "worker 'gw3' crashed while running 'proof'"
+    assert excerpt.red_line("ran 3\nFAILED (failures=1)") == "ran 3"
+    assert excerpt.red_line("one\ntwo") == "two"
+    assert excerpt.red_line("Traceback (most recent call last):\n"
+                            "subprocess.CalledProcessError: boom\nnote") == "subprocess.CalledProcessError: boom"
+    assert excerpt.red_line("", None) == ""
+
+
+@pytest.mark.parametrize("line,tally", [
+    ("15 failed, 2083 passed, 1 skipped in 650.97s (0:10:50)", "15 failed, 2083 passed, 1 skipped"),
+    ("=========== 2 passed, 1 error in 3.08s ===========", "2 passed, 1 error"),
+    ("no tests ran in 0.01s", "no tests ran"),
+    ("FAILED (failures=1)", None), ("Ran 4 tests in 1.000s", None),
+])
+def test_pytest_end_reads_the_closing_count_line_and_no_other(line, tally):
+    """The main check reads a baseline lane's pytest count off this line; a unittest's count names none."""
+    found = excerpt.PYTEST_END.match(line)
+    assert (found.group(1) if found else None) == tally
+
+
+def test_tally_counts_reads_every_outcome_the_closing_line_names():
+    assert excerpt.tally_counts("15 failed, 2083 passed, 1 skipped") == {"run": 2099, "pass": 2083, "fail": 15, "cannot_run": 1}
+    assert excerpt.tally_counts("2 passed, 1 error, 1 xfailed") == {"run": 4, "pass": 3, "fail": 1, "cannot_run": 0}
+    assert excerpt.tally_counts("no tests ran") == {"run": 0, "pass": 0, "fail": 0, "cannot_run": 0}
+
+
+def test_the_short_summary_names_each_failed_proof_file_and_not_a_unittest_count():
+    assert excerpt.SUMMARY_HEAD.match("=========================== short test summary info ============================")
+    assert not excerpt.SUMMARY_HEAD.match("short test summary info")
+    assert excerpt.PROOF_FAIL.match("FAILED tests/test_a.py::test_x - assert 1 == 2").group(1) == "tests/test_a.py"
+    assert excerpt.PROOF_FAIL.match("ERROR tests/test_b.py - ImportError").group(1) == "tests/test_b.py"
+    assert not excerpt.PROOF_FAIL.match("FAILED (failures=1)")
 
 
 def test_a_pytest_file_is_collected_by_pytest_and_a_hybrid_runs_whole(tmp_path):

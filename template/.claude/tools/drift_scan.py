@@ -75,6 +75,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
 import _git_run  # noqa: E402
 import adaptation  # noqa: E402
 from _checkout_root import harness_root  # noqa: E402
+from source_text import has_line_comments, mask_comments, template_parts  # noqa: E402
 
 ACCEPTS = "drift_scan.py [--repo DIR] [--base REF | --diff-file FILE] [--paths PATH ...]"
 EXAMPLE = "python3 .claude/tools/drift_scan.py --base main --paths src/Board.tsx"
@@ -206,40 +207,6 @@ def pats_relate(a, b):
 
 def _first_group(groups):
     return next((g for g in groups if g is not None), None)
-
-
-def template_parts(raw):
-    """[('lit', text) | ('expr', text)] chunks of a template body, or None when a hole is unbalanced."""
-    chunks, buf, i, n = [], [], 0, len(raw)
-    while i < n:
-        if raw.startswith("${", i):
-            if buf:
-                chunks.append(("lit", "".join(buf)))
-                buf = []
-            depth, j = 1, i + 2
-            while j < n and depth:
-                c = raw[j]
-                if c in "'\"`":
-                    q, j = c, j + 1
-                    while j < n and raw[j] != q:
-                        j += 2 if raw[j] == "\\" else 1
-                    j += 1
-                    continue
-                if c == "{":
-                    depth += 1
-                elif c == "}":
-                    depth -= 1
-                j += 1
-            if depth:
-                return None
-            chunks.append(("expr", raw[i + 2:j - 1]))
-            i = j
-        else:
-            buf.append(raw[i])
-            i += 1
-    if buf:
-        chunks.append(("lit", "".join(buf)))
-    return chunks
 
 
 _BIND_EQ = re.compile(
@@ -700,45 +667,6 @@ def norm(s, fold):
     """`s` as a locator reads it: whitespace collapsed, and case ignored when `fold`."""
     s = " ".join(s.split())
     return s.casefold() if fold else s
-
-
-def mask_comments(lines, line_comments=True):
-    """The lines with comment text blanked to spaces (columns kept); strings are kept whole, so a `//` in one stays."""
-    out, in_block, quote = [], False, None
-    for line in lines:
-        res, i, n = [], 0, len(line)
-        while i < n:
-            c, two = line[i], line[i:i + 2]
-            if in_block:
-                in_block = two != "*/"
-                res.append(" " if in_block else "  ")
-                i += 1 if in_block else 2
-            elif quote:
-                res.append(c)
-                if c == "\\" and i + 1 < n:
-                    res.append(line[i + 1])
-                    i += 2
-                    continue
-                quote = None if c == quote else quote
-                i += 1
-            elif two == "/*":
-                in_block = True
-                res.append("  ")
-                i += 2
-            elif line_comments and two == "//":
-                res.append(" " * (n - i))
-                break
-            else:
-                quote = c if c in "'\"`" else None
-                res.append(c)
-                i += 1
-        quote = quote if quote == "`" else None
-        out.append("".join(res))
-    return out
-
-
-def has_line_comments(path):
-    return not path.endswith(".css")
 
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)")

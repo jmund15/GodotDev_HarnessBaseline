@@ -130,7 +130,8 @@ class Contention(unittest.TestCase):
         self.assertIn("contended (exit 2", out, "the summary names the proof among those the run could not judge")
         for attempt in ("pool:", "alone:"):
             shown = next((ln for ln in out.splitlines() if ln.split("|", 1)[-1].strip().startswith(attempt)), "")
-            self.assertIn("TIMEOUT after 120s", shown, "each attempt's line says it was ended at its bound: %r" % shown)
+            self.assertIn("TIMEOUT after 120s, last output: OK   a case the proof finished before it was ended", shown,
+                          "each attempt's line says it was ended at its bound and where the proof stopped: %r" % shown)
         self.assertNotIn("FAIL ", out)
         self.assertEqual(calls["test_hang.py"], 2)
         self.assertEqual(len(room.waits), 1, "the alone retry waits for room once, then runs whatever it finds")

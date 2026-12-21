@@ -32,8 +32,8 @@
       {
         "runner": "(?i)(?:(?:\\S*/)?(?:python[0-9.]*|py)(?:\\.exe)?\\s+-m\\s+)?pytest\\b",
         "exempt": ["^--help$", "^--collect-only$"],
-        "narrow": {"requires": ["\\btest_[\\w.-]+\\.py\\b"]},
-        "hint": "narrow: `python3 -m pytest .claude/tests/test_<unit>.py`; the whole battery runs at the dispatcher's merge: dispatch a `gate` job"
+        "narrow": {"requires": ["\\btest_[\\w.-]+\\.py\\b|^(?:[^-=\\s][^=\\s]*[/\\\\])?tests[/\\\\]floor[/\\\\]?$"]},
+        "hint": "narrow: `python3 -m pytest .claude/tests/test_<unit>.py`, or the loss floor's rows as one unit, `.claude/tests/floor`; the whole battery runs at the dispatcher's merge: dispatch a `gate` job"
       }
     ]
   },
@@ -73,7 +73,6 @@
     "test_sidecar_dispatch_context.py": 4
   },
   "proof_excluded": {
-    "test_ai_worker_metrics.py": "usage report; no guard reads it",
     "test_claude_profile_functions.ps1": "profile convenience function",
     "test_extract_subagent_tools.py": "tool listing from transcripts",
     "test_freesound_fetch.py": "media fetch convenience script",

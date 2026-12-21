@@ -1,26 +1,37 @@
 #!/usr/bin/env python3
 """The paths a shell command writes, read from its text: one extractor for the guards that judge a write by where it lands.
 
-`written_targets(command, tool, cwd)` returns `Write(path, source, base, verb, at, scope)` rows. `path` is the operand as
-typed, `base` the directory the command runs in after any earlier `cd`, so the caller resolves `path` against `base` and
-applies its own predicate (a governed harness file, the main checkout). `source` is the copied file of a
-`cp`/`mv`/`install`, or the blob path of a redirected `git show <rev>:<path>` / `git cat-file -p <rev>:<path>`; `verb` is
-the command word. `at` is the offset of the writing segment in the text it stands in, for a caller that reads the shell's
-values there: the command itself (`scope` None), or for a write inside shell code the call runs, `scope` = (that code, the
-directory it starts in).
+`written_targets(command, tool, cwd)` returns `Write(path, source, base, verb, at, scope, held)` rows. `path` is the
+operand as bash passes it there (`passed`: a name the walk holds is read through its value, and `held` is True for
+such a path; a word it does not hold keeps its text, so the caller keeps its posture for it), `base` the directory the command runs in as the shell walk holds it there at that segment
+(`_shell_walk.literal_values`, the one directory model): known only where the command text fixes the shell's
+directory on every path the shell can take to the command, None where it admits another directory (a branch, loop or
+condition that may not run, a move that may fail before the write, an expansion, a glob, `CDPATH` that may redirect a
+relative move, an unread `eval` or `source`, a redefined command, an option that changes what a later `cd` runs). A
+wrapper's own directory option (`env -C`, `sudo -D`/`--chdir`) moves only the wrapped command; a redirect on the
+segment still lands in the shell's directory. A caller places an absolute `path` still and treats a relative one
+against None as unplaced. So the caller
+resolves `path` against `base` and applies its own predicate (a governed harness file, the main checkout). `source` is
+the copied file of a `cp`/`mv`/`install`, or the blob path of a redirected `git show <rev>:<path>` /
+`git cat-file -p <rev>:<path>`; `verb` is the command word. `at` is the offset of the writing segment in the text it
+stands in, for a caller that reads the shell's values there: the command itself (`scope` None), or for a write inside
+shell code the call runs, `scope` = (that code, the directory it starts in, None when unknown).
 
 Forms `written_targets` reads: `>`/`>>` redirects, `tee`, `sed -i`/`perl -i`, `dd of=`, `truncate`, `touch`, `shred`,
 `cp`/`mv`/`install`/`ln` (destination, `-t`, `--target-directory`, a bundle), behind a reserved word or a wrapper
-(`then`, `do`, `timeout 60`, `env`, `sudo`: `_shell_lex.command_index`), an interpreter's inline code (heredoc body,
-`-c`/`-e`/`-Command`: `open(<path>, 'w')`, `.write_text`, `shutil`/`os` copy and move, Node `writeFile*`,
-`[IO.File]::Write*`, the PowerShell cmdlets), and, for the PowerShell tool, the same cmdlets and redirects. An
-interpreter's code is its inline argument, else the script it names when this call wrote that script (flags skipped;
-`source`, a script run by its path and a copy of one too), else its stdin: its heredoc, here-string, `<` file or the
-pipe that feeds it. A shell's code is read as commands. It reports no removal: neither a remover's operand (`rm
-.claude/rules/x.md` yields no row) nor a move's source. A path computed at run time is not decidable from the text.
+(`then`, `do`, `timeout 60`, `env`, `sudo`, `builtin`: `_shell_lex.command_prefix`), an interpreter's code
+(`open(<path>, 'w')`, `.write_text`, `shutil`/`os` copy and move, Node `writeFile*`, `[IO.File]::Write*`, the
+PowerShell cmdlets), and, for the PowerShell tool, the same cmdlets and redirects. It reads them in every piece of code
+the command holds (`_shell_code.pieces`, the one production): the command, each body it runs (a substitution, `eval`,
+`bash -c`, a trap's action, a shell `xargs` or `find` runs, stdin a shell reads, the code a git call runs, a Python
+launch), and each file the command writes that a program then runs as code (a script, a sourced file, a hook, the
+configuration git reads). A body's rows carry its `scope` and the directory the walk holds there; an interpreter's own
+program (its `-c` operand, a script or module the command wrote, its stdin) is read at the segment that runs it. It
+reports no removal: neither a remover's operand (`rm .claude/rules/x.md` yields no row) nor a move's source. A path
+computed at run time is not decidable from the text.
 
-`deleted_targets(command, cwd)` returns the same rows for what an inline python body deletes or moves away (os, shutil
-and Path removals, a rename's or replace's source), and for nothing else.
+`deleted_targets(command, cwd)` returns the same rows for what an interpreter's code removes or moves away (os, shutil
+and Path removals, a rename's or replace's source), in every piece `written_targets` reads.
 
 `program_writes(words)` is the one utility-operand grammar under both readers: the floor's write report
 (`segment_writes`, over the words as bash passes them, which reads the removers and a move's source too) and the text
@@ -29,9 +40,6 @@ shell runs the program the row is named for (a bare name while the call sets no 
 walk trusts it to leave every path in place (`_shell_walk.leaves_paths`); any other command, code it reads only in
 part, and git run with an environment or a same-call configuration that names a program, may write a path its words
 do not name.
-
-`segment_states(command, cwd)` yields `(base, segment, words)` per simple command with `cd` tracked, for a caller that
-reads a form this module does not own (a `git -C` writer).
 """
 import os
 import posixpath
@@ -41,14 +49,16 @@ from collections import namedtuple
 from itertools import takewhile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _git_options import (CONFIG_READ_FLAGS, CONFIG_WRITE_FLAGS, GIT_OPTIONS, GLOBAL_FLAG, GLOBAL_VALUE,  # noqa: E402
-                          NO_OPTIONS, RISKY, WORKTREE_OPTIONS, leading)
-from _shell_lex import (command_index, executable_spans, is_python, lex, literal_launcher_body,  # noqa: E402
-                        options)
-from _shell_walk import (_UNPROVABLE, _head, changed_environment, command_environment, leaves_paths,  # noqa: E402
-                         literal_word, moves_configuration, names_program, resolve_cd, resolve_path, writes_named_file)
+from _git_options import NO_OPTIONS, code as git_code, expanded, form as git_form, leading  # noqa: E402
+from _shell_lex import command_prefix, is_python, lex, literal_launcher_body, may_split, options  # noqa: E402
+from _shell_walk import (_UNPROVABLE, _head, changed_environment, command_environment, command_readings,  # noqa: E402
+                         is_stand_in, leaves_paths,
+                         literal_word, moves_configuration, names_program, resolve_path,
+                         writes_named_file)
 
-Write = namedtuple("Write", "path source base verb at scope", defaults=(None, None))
+# `held`: the path reads a value the walk holds (a name the command or its environment sets), so the text alone does
+# not spell it.
+Write = namedtuple("Write", "path source base verb at scope held", defaults=(None, None, False))
 
 _UNRESOLVED = re.compile(r"[$`*?\[\]{}()~]")
 _OTHER_INTERPRETERS = {"node", "perl", "ruby", "pwsh", "powershell", "bash", "sh"}
@@ -86,26 +96,28 @@ _PS_SWITCHES = {"-append", "-force", "-nonewline", "-noclobber", "-whatif", "-co
 
 
 def _redirect_targets(segment):
-    """Targets of the output redirects outside quoted data (`>`, `>>`, `>|`, `&>`; never an fd duplication)."""
+    """Targets of the output redirects outside quoted data (`>`, `>>`, `>|`, `&>`; never an fd duplication), as typed:
+    the PowerShell reader's, which holds no shell values."""
     for seg in lex(segment):
         for r in seg.redirects:
             if r.op in (">", ">>", ">|", "&>", "&>>") and r.target is not None:
                 yield r.target.value
 
 
-def _args(segment):
-    """The segment's words with redirects and leading `NAME=value` assignments removed."""
-    words = [w.value for seg in lex(segment) for w in seg.words]
-    while words and re.match(r"[A-Za-z_]\w*=", words[0]):
-        words.pop(0)
-    return words
+def passed(words, state, stand_ins=True):
+    """Each lexed word of `words` as bash passes it at `state` (`_shell_walk.literal_word`), or its text where the walk
+    does not hold it, so a caller keeps the posture it documents for a word it cannot read. A caller that keeps a word's
+    string past the call (a record path) passes `stand_ins=False`: a reading that holds a stand-in path, whose place
+    the walk knows and whose name it does not (`_shell_walk.is_stand_in`), keeps its text too."""
+    return [word.value if reading is None or (not stand_ins and is_stand_in(reading)) else reading
+            for word, reading in zip(words, (literal_word(word, state) for word in words))]
 
 
-def _verb(words):
-    i = 0
-    while i < len(words) and (_ASSIGNMENT.match(words[i]) or _base(words[i]) in _WRAPPERS):
-        i += 1
-    return (_base(words[i]), words[i + 1:]) if i < len(words) else ("", [])
+def redirect_writes(seg, state):
+    """[(target, op, spelled)] for the lexed `seg`'s output redirects (`>`, `>>`, `>|`, `&>`, `&>>`; never an fd
+    duplication), each target as bash passes it at `state` (`passed`) and as the text spells it."""
+    redirects = [r for r in seg.redirects if r.op in _OUTPUT_REDIRECTS and r.target is not None]
+    return [(target, r.op, r.target.value) for r, target in zip(redirects, passed([r.target for r in redirects], state))]
 
 
 def _lines(text):
@@ -185,7 +197,7 @@ def _bound_targets(body, use_for, path_only=False, spans=()):
     targets = []
     bindings = [(m.start(), m.group(1), m.group("p")) for m in _BINDING.finditer(body)
                 if not _in_string(m.start(), spans) and (not path_only or re.search(r"=\s*Path\(", m.group(0)))]
-    for name in {b[1] for b in bindings}:
+    for name in dict.fromkeys(b[1] for b in bindings):
         for use in use_for(re.escape(name)).finditer(body):
             if _in_string(use.start(), spans):
                 continue
@@ -326,80 +338,29 @@ _EACH_OPERAND = {"tee", "truncate", "touch", "shred"}
 # A write to a path the words do not name, beside the targets a command's words do name (held inline code may call a
 # writer its body readers do not list).
 _UNREAD = Target(None, bound="unknown")
+# A write of one file its words do not name, which creates or truncates it and removes or moves no path: an unread word of
+# git call whose option names a file is at most that file (`_git_options.FILE_OPTIONS`). `segment_writes` reads it as `_UNREAD`;
+# the walk (`_shell_walk._proved_by_grammar`) is the one reader that tells them apart.
+_FILE = Target(None, bound="file")
 
-# The `-c` keys whose value never names a program git runs (git's global options are `_git_options`'). Any other
-# global option, `-c` key, `--config-env` or `--exec-path` may run a program, so no path is proved.
-_GIT_INERT_KEYS = ("user.name", "user.email", "core.quotepath", "core.autocrlf", "safe.directory",
-                   "init.defaultbranch")
-_GIT_INERT_SECTIONS = ("color.", "advice.")
-# The git subcommands that write no path outside the repository's git directory, whose index, refs and configuration
-# the floor's git checks own (its same-call rule reads `_commit_scope.writes_git_state`); `init` creates a git
-# directory and overwrites no file.
-_GIT_INSIDE = frozenset((
-    "status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree", "cat-file", "merge-base", "blame", "describe",
-    "shortlog", "grep", "branch", "tag", "rev-list", "for-each-ref", "show-ref", "symbolic-ref", "update-ref",
-    "update-index", "add", "commit", "fetch", "push", "ls-remote", "remote", "config", "check-ignore", "check-attr",
-    "check-ref-format", "name-rev", "reflog", "hash-object", "write-tree", "commit-tree", "mktree", "count-objects",
-    "fsck", "gc", "prune", "repack", "pack-refs", "var", "version", "help", "cherry", "range-diff", "diff-tree",
-    "diff-files", "diff-index", "whatchanged", "show-branch", "verify-commit", "verify-tag", "archive", "init",
-))
-# The git subcommands that write paths of their repository's work tree, never one outside it or in its git directory
-# (`_WORKTREE`), but in the index-only and report-only forms `_git_some` proves.
-_GIT_WORKTREE = frozenset((
-    "checkout", "switch", "restore", "reset", "rm", "mv", "clean", "stash", "merge", "pull", "rebase", "cherry-pick",
-    "revert", "am", "apply", "read-tree", "sparse-checkout", "submodule", "bisect",
-))
-# A subcommand's first operand that runs a command line.
-_GIT_RUNS = (("bisect", "run"), ("submodule", "foreach"))
-# `git config`'s subcommand words with whether each writes (its option keys are `_git_options`').
-CONFIG_SUBCOMMANDS = {"get": False, "list": False, "set": True, "unset": True, "rename-section": True,
-                      "remove-section": True, "edit": True}
-
-
-def git_config_form(rest, unread=None):
-    """(sub, writes, operands, flags, scope_file) of `git config` over `rest`, its words after `config`, where a word
-    equal to `unread` is one the shell does not hold: `sub` its subcommand word (`set`, `get`, ...) or None, `writes`
-    whether it may change a setting (an unread word may make it a write), `operands` its key and value words after
-    any subcommand word, `flags` its option keys (`options`: a long name a typed prefix can mean, every candidate when
-    it is ambiguous, and a short letter), and `scope_file` its `-f`/`--file` value (None when absent). A `--blob`
-    reads."""
-    parsed = options(list(rest), *GIT_OPTIONS["config"])
-    flags, operands = parsed.flags, list(parsed.operands)
-    scope_file = (parsed.values.get("f") or [None])[-1] or None
-    sub = operands[0] if operands and operands[0] in CONFIG_SUBCOMMANDS else None
-    if "blob" in flags:
-        writes = False
-    elif sub is not None:
-        writes, operands = CONFIG_SUBCOMMANDS[sub], operands[1:]
-    elif flags & set(CONFIG_WRITE_FLAGS):
-        writes = True
-    elif flags & set(CONFIG_READ_FLAGS):
-        writes = False
-    else:
-        writes = len(operands) != 1 or operands[0] == unread
-    return sub, writes, operands, flags, scope_file
-
-
-def _inert_key(key):
-    """True when the configuration key `key` never names a program git runs (`_GIT_INERT_KEYS`, by git's case rule
-    for section and key names); an unread key may be any."""
-    key = None if key is None else key.lower()
-    return key is not None and (key in _GIT_INERT_KEYS or key.startswith(_GIT_INERT_SECTIONS))
+def _runs_nothing(text, path_set=False):
+    """True when the shell code `text` is one program word the walk trusts to leave every path in place (`true`, `:`,
+    `cat`), so the code a git call runs writes no path."""
+    return len(text.split()) == 1 and leaves_paths(text.strip(), path_set)
 
 
 def _git_env_runs(env, path_set=False):
     """True when the environment `env` a git invocation runs with (`_shell_walk.command_environment`'s overlay, the
     names whose value differs from the baseline: None is unset, `_UNPROVABLE` a value the shell does not hold) may
-    make git run a program its words do not name: a program name other than one word the walk trusts to leave every
-    path in place (`true`, `cat`), or any value that moves where git finds its configuration or subcommands; or write
+    make git run a program its words do not name: a program name (`_git_options.PROGRAM_ENV`) other than one word the
+    walk trusts (`_runs_nothing`), or any value that moves where git finds its configuration or subcommands; or write
     a file it names (`writes_named_file`). An unset name adds none."""
     for name, value in (env or {}).items():
         if value is None:
             continue
         if moves_configuration(name) or writes_named_file(name, value):
             return True
-        if names_program(name) and (value == _UNPROVABLE or len(value.split()) != 1
-                                    or not leaves_paths(value.strip(), path_set)):
+        if names_program(name) and (value == _UNPROVABLE or not _runs_nothing(value, path_set)):
             return True
     return False
 
@@ -408,123 +369,44 @@ def _git_env_runs(env, path_set=False):
 _WORKTREE = Target(None, bound="worktree", subtree=True)
 
 
-def _git_worktree_targets(rest, moved, offset):
-    """The targets of `git worktree` over `rest` (its words after the subcommand, at `offset` in the git words):
-    none for `list` and `prune`, which touch only the git directory; the tree `add` creates and the tree `remove`
-    deletes, each a subtree at its path operand; for `move`, the source removed and the destination written. None for
-    any other form, an unread word, or a relative operand once a global option moved the directory git resolves it
-    from."""
-    if None in rest or not rest:
-        return None
-    action, words = rest[0], rest[1:]
-    if action in ("list", "prune"):
-        return []
-    values = {"add": ("-b", "-B", "--reason")}.get(action, ())
-    operands, k = [], 0
-    while k < len(words):
-        if words[k] == "--":
-            operands += [(k, word) for word in words[k + 1:]]
-            break
-        if words[k] in values:
-            k += 2
-            continue
-        if not words[k].startswith("-"):
-            operands.append((k, words[k]))
-        k += 1
-    shape = {"add": 1, "remove": 1, "move": 2}.get(action)
-    if shape is None or len(operands) < shape or (action != "add" and len(operands) != shape):
-        return None
-    paths = operands[:shape]
-    if moved and not all(os.path.isabs(path) or path.startswith("/") for _k, path in paths):
-        return None
-    at = offset + 1
-    if action == "move":
-        (src_k, src), (dst_k, dst) = paths
-        return [Target(src, at + src_k, None, True, subtree=True), Target(dst, at + dst_k, subtree=True)]
-    (k0, path), = paths
-    return [Target(path, at + k0, None, action == "remove", subtree=True)]
-
-
-def _dry_run(sub, parsed):
-    """True when `git clean`, `rm` or `mv` runs as a dry run over its parsed options (`_shell_lex.Options`): `--dry-run`
-    spelled in full, or the letter `-n`, which a value option's word never supplies (`clean -e -n` names a pattern).
-    Only these three: `-n` is `--no-commit` for `merge` and `revert`, which still write the work tree."""
-    return sub in ("clean", "rm", "mv") and ("n" in parsed.flags or "dry-run" in parsed.exact)
-
-
-def _git_some(sub, parsed):
-    """True when the work-tree-writing `sub` runs, over its parsed options (`_shell_lex.Options` of its words before
-    `--`), in a form that writes only the index or nothing: `rm --cached`, `apply --cached` or a report-only apply, a
-    reset that keeps the work tree, `restore --staged`, `stash list|show`, `submodule status|summary`, `--quit` of a
-    sequencer or merge, `merge --continue`, and a dry run of `clean`, `rm` or `mv` (`_dry_run`). A form proves itself
-    by an option spelled in full; a prefix never does, and a prefix that could mean a `WORKTREE_OPTIONS` option
-    voids it."""
-    if _dry_run(sub, parsed):
-        return True  # it lists what it would change and changes nothing
-    if sub in ("merge", "cherry-pick", "revert", "rebase", "am") and "quit" in parsed.exact:
-        return True  # it drops the operation's state and leaves the work tree as it is
-    if sub == "merge" and "continue" in parsed.exact:
-        return True  # it records the merge commit from the index
-    if sub == "rm":
-        return "cached" in parsed.exact
-    wide = bool(parsed.flags & set(WORKTREE_OPTIONS.get(sub, ())))
-    if sub == "apply":
-        if parsed.exact & {"check", "stat", "numstat", "summary"} and "apply" not in parsed.flags:
-            return True  # a report applies nothing
-        return "cached" in parsed.exact and not wide
-    if sub == "reset":
-        return not wide
-    if sub == "restore":
-        return ("staged" in parsed.exact or "S" in parsed.flags) and not wide
-    first = parsed.operands[0] if parsed.operands else None
-    return first in {"stash": ("list", "show"), "submodule": ("status", "summary")}.get(sub, ())
-
-
-def _git_writes(args, env=None, path_set=False):
-    """The targets of the git call over `args`, run with `env` (`_git_env_runs`): [] when it writes no path outside
-    its git directory (`_GIT_INSIDE`, or a `_GIT_WORKTREE` form `_git_some` proves), [`_WORKTREE`] for a work-tree
-    writer, else None: an environment that names a program or a configuration, an unread global word, a global
-    option or `-c` key that may run a program, a `_git_options.RISKY` option or an unread word that may be one, a
-    command line it runs, a `git config` write of a key that may name a program (a later git command of the call may
-    run it), or a subcommand neither row holds (an alias, an extension, `worktree`, `clone`). A configuration git
-    already holds when the hook runs is the state the floor reads, as it reads an installed program."""
+def _git_writes(args, env=None, path_set=False, splits=None):
+    """The targets of the git call over `args`, run with `env` (`_git_env_runs`); `splits` marks each word that may be
+    several. [] when it writes no path outside its git directory, [`_WORKTREE`] for a work-tree writer, and a target
+    per file its words name, as `_git_options.form` (the one reader of what a call writes) places each; else None: an
+    environment that names a program or a configuration, an unread global word, a global option or `-c` key that may
+    run a program, shell code the call runs (`_git_options.code`: a code option's value, the words after `bisect run`
+    or `submodule foreach`, a `-c` or `git config` value of a key that names a command) unless every body is one word
+    the walk trusts (`_runs_nothing`), code the words do not hold (an unread value, a key that may name a command,
+    `--config-env`, an unread global word), a form that runs a program its words do not name, a file its words leave
+    unnamed (a clone into the directory git runs in), a relative file once a global option moved the directory git
+    resolves it from, or a subcommand no row holds (an alias, an extension). A configuration git already holds when
+    the hook runs is the state the floor reads, as it reads an installed program."""
     if _git_env_runs(env, path_set):
         return None
-    moved = False
+    ran = git_code(args)
+    if ran.unheld or not all(_runs_nothing(body.text, path_set) for body in ran.bodies):
+        return None
+    called, args = args, expanded(args)  # an alias the call sets for itself is the subcommand git runs
+    if args is None:
+        return None
     globals_, i = leading(args)
-    for option in globals_:
-        if option.name == "-c":
-            if not option.takes or option.value is None or not _inert_key(option.value.partition("=")[0]):
-                return None
-        elif option.name in GLOBAL_VALUE and option.name != "--config-env":
-            moved |= option.name in ("-C", "--git-dir", "--work-tree")
-        elif option.name not in GLOBAL_FLAG:
-            return None  # an unread word, `--exec-path`, `--config-env` or an option git may read as one
+    if splits is not None and len(args) != len(called):
+        splits = list(splits[:i]) + [False] * (len(args) - len(called) + 1) + list(splits[i + 1:])
+    moved = any(option.name in ("-C", "--git-dir", "--work-tree") for option in globals_)
     if i >= len(args):
         return []
     sub, rest = args[i], args[i + 1:]
-    if sub not in _GIT_INSIDE and sub not in _GIT_WORKTREE and sub != "worktree":
+    form = git_form(sub, rest, splits=None if splits is None else splits[i + 1:])
+    if form.extra == "any":
         return None
-    head = rest[:rest.index("--")] if "--" in rest else rest
-    risky = RISKY.get(sub, ())
-    if None in head and (risky or sub in dict(_GIT_RUNS)):
-        return None
-    parsed = options([word for word in head if word is not None], *GIT_OPTIONS.get(sub, NO_OPTIONS))
-    if parsed.flags & set(risky):
-        return None
-    first = parsed.operands[0] if parsed.operands else None
-    if (sub, first) in _GIT_RUNS:
-        return None
-    if sub == "worktree":
-        return _git_worktree_targets(rest, moved, i + 1)
-    if sub == "config":
-        config, writes, operands, flags, _scope = git_config_form(rest)
-        if writes and not (operands and _inert_key(operands[0])
-                           and not (config == "rename-section" or "rename-section" in flags)):
-            return None  # a setting that may name a program, which a later git command of the call runs
-    if sub in _GIT_INSIDE:
-        return []
-    return [] if None not in head and _git_some(sub, parsed) else [_WORKTREE]
+    targets = [_WORKTREE] if "tree" in form.kinds else []
+    for file in form.files:
+        if file.at is None and sub in ("init", "init-db"):
+            continue  # the git directory `init` makes in the directory it runs in: no path outside its git directory
+        if file.path is None or (moved and not (os.path.isabs(file.path) or file.path.startswith("/"))):
+            return None  # the grammar does not know the directory git resolves the path from
+        targets.append(Target(file.path, i + 1 + file.at, None, file.removed, subtree=file.subtree))
+    return targets + [_FILE] if form.extra == "file" else targets
 
 
 def _sed_runs_or_writes(script):
@@ -718,7 +600,7 @@ def program_writes(words, *, code="", splits=None, leaves=None, path_set=False, 
     it is not one: the paths it writes and removes, as `Target` rows whose `operand` indexes `words`. The one grammar
     the floor's write report and this module's guards read. `targets` is None when the command may write a path its
     words do not name: an unread program word, a wrapper option, code the reader does not hold (unread inline code, a
-    script file), a git call `_git_writes` does not prove, and any program no row names that the walk does not trust
+    script file), a git call `_git_writes` does not prove (an unread word it proves only as one output file is the `_FILE` target), and any program no row names that the walk does not trust
     to leave every path in place: `leaves`, the walk's verdict on this command, else `_shell_walk.leaves_paths` of its
     program word. A target with bound "unknown" (`_UNREAD`) marks such a write beside the targets the words do name:
     held inline code the walk does not read as commands (a literal `bash`/`sh` body is read there), perl code, a sed
@@ -806,7 +688,7 @@ def program_writes(words, *, code="", splits=None, leaves=None, path_set=False, 
         return verb, [Target(path, subtree=True) for path in _body_targets(body)] + [
             Target(path, None, None, True, subtree=True) for path in _body_deletes(body)] + ([] if walked else [_UNREAD])
     if verb == "git":
-        targets = _git_writes(args, env, path_set)
+        targets = _git_writes(args, env, path_set, splits[first:])
         return verb, None if targets is None else rows(targets)
     if verb == "find":
         return verb, _find_writes(args)
@@ -816,42 +698,57 @@ def program_writes(words, *, code="", splits=None, leaves=None, path_set=False, 
     return verb, [] if (leaves if leaves is not None else leaves_paths(words[at], path_set)) else None
 
 
-def _segment_entries(command, cwd=""):
-    """(base, lexed segment, source text, words) for each simple command outside quoted data with `cd` tracked."""
-    base = cwd
-    text = str(command or "")
-    for seg in lex(text):
-        segment = text[seg.start:seg.end]
-        words = _args(segment)
-        verb, args = _verb(words)
-        if verb == "cd" and args:
-            if not _UNRESOLVED.search(args[-1]):
-                base = resolve_cd(base, args[-1])
-            continue
-        yield base, seg, segment, words
+def _chdir_target(base, value):
+    """The directory a wrapper's directory option value names from `base`, None when the value names none: an
+    empty or unheld value names no directory, and from an unknown base only an absolute path names one."""
+    if not value:
+        return None
+    if base is None:
+        resolved = resolve_path("", value)
+        return resolved if (os.path.isabs(resolved) or resolved.startswith("/")) else None
+    return resolve_path(base, value)
 
 
-def segment_states(command, cwd=""):
-    """(base, segment, words) for each simple command outside quoted data; `cd <path>` moves `base` and yields nothing."""
-    for base, _seg, segment, words in _segment_entries(command, cwd):
-        yield base, segment, words
+def _wrapper_directory(base, chdirs, words, state):
+    """`base` after the wrapper directory options `chdirs` (`command_prefix`) over the lexed `words` at `state`:
+    each operand is the one word bash passes (`literal_word`); one the state does not hold leaves the directory
+    unknown."""
+    for index, prefix in chdirs:
+        if index is None or index >= len(words):
+            return None
+        reading = literal_word(words[index], state)
+        if reading is None:
+            return None
+        base = _chdir_target(base, reading[prefix:] if prefix else reading)
+        if base is None:
+            return None
+    return base
+
+
+def command_at(words, state, base=None):
+    """(program index, directory the wrapped program runs in, argv) for the lexed `words` at `state`, `base` the
+    shell's directory. Each word is read as bash passes it (`passed`): the program sits where `command_prefix` reads
+    it, a wrapper directory option moves only that program and its children, and `argv` is the words from the program
+    on, a git call's words before its subcommand as `_shell_walk.command_readings` reads them. The one reading of a
+    segment's command for the path reader and the production's file map."""
+    state = state or {}
+    at, chdirs = command_prefix(passed(words, state), through=("sudo", "builtin"))
+    argv = [word.value if reading is None else reading
+            for word, reading in zip(words[at:], command_readings(words[at:], state))]
+    return at, _wrapper_directory(base, chdirs, words, state), argv
 
 
 def deleted_targets(command, cwd=""):
-    """The `Write` rows (verb = the interpreter) for each path an inline python body removes or moves away: os remove,
+    """The `Write` rows (verb = the interpreter) for each path an interpreter's code removes or moves away: os remove,
     unlink, rmdir, removedirs and a rename's or replace's source; shutil move's source and rmtree; Path unlink, rmdir and
-    a rename's or replace's source. A name bound to a literal resolves as it does for `written_targets`."""
-    found = []
-    for base, _segment, words in segment_states(command, cwd):
-        verb, targets = program_writes(words, code=command if "<<" in command else "")
-        if is_interpreter(verb):
-            found += [Write(t.path, None, base, verb) for t in targets or () if t.removed and t.path is not None]
-    return found
+    a rename's or replace's source. A name bound to a literal resolves as it does for `written_targets`; `base` is
+    None where the command text admits more than one directory. The same reading finds them as finds the writes
+    (`_targets` over `_shell_code.pieces`): a delete in any code the command holds is found where its write would be."""
+    return _targets(command, "Bash", cwd)[1]
 
 
 # -- the code an interpreter runs ---------------------------------------------------------------------------------------
 _SHELLS = {"bash", "sh"}
-_SOURCERS = {"source", "."}
 # Per interpreter family: the options whose value is the next word, and the option that takes inline code.
 _VALUE_OPTIONS = {
     "python": {"-W", "-X", "--check-hash-based-pycs"},
@@ -872,9 +769,20 @@ _CODE_OPTION = {
 }
 _FAMILY = {"node": "node", "bash": "shell", "sh": "shell", "perl": "perl", "ruby": "ruby", "pwsh": "pwsh",
            "powershell": "pwsh"}
-# A segment that closes a compound: what it pipes on is what the commands inside it printed.
-_CLOSERS = {"", "}", "done", "fi", "esac"}
-_GROUP_PIPE = re.compile(r"\s*\)\s*\|(?!\|)")  # a `( )` whose output is piped on; the pipe is no segment's `op`
+
+
+def _reads_only(args):
+    """True when a shell's leading options carry `-n`: it reads the program and runs nothing. An option that takes a
+    value (`-o pipefail`, `-O extglob`, `--rcfile r`) is read with it; `-c` ends the options at its command string."""
+    i = 0
+    while i < len(args) and args[i][:1] in ("-", "+") and args[i] not in ("-", "--"):
+        arg = args[i]
+        if re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", arg):
+            return True
+        if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", arg):
+            return False
+        i += 2 if arg in _VALUE_OPTIONS["shell"] else 1
+    return False
 
 
 def _program_source(verb, args):
@@ -908,102 +816,69 @@ def _program_source(verb, args):
     return "stdin", None
 
 
-def _body_key(base, path):
-    return os.path.normcase(os.path.normpath(resolve_path(base, path)))
-
-
-def _stdin_text(seg, base, bodies, piped):
-    """What the lexed `seg` reads on stdin, as far as the call's own text holds it: its heredocs, a here-string, a `<`
-    file this call wrote, else what the pipe before it carries."""
-    own = [hd.body for hd in seg.heredocs]
-    for redirect in seg.redirects:
-        if redirect.target is None:
-            continue
-        if redirect.op == "<<<":
-            own.append(redirect.target.value)
-        elif redirect.op == "<":
-            own.append(bodies.get(_body_key(base, redirect.target.value), ""))
-    return "\n".join(own) if own else piped
-
-
-def _output_text(verb, args, stdin, base, bodies):
-    """What a command prints, as far as the call's own text holds it: `echo`/`printf` their words, `cat` the files it
-    names that this call wrote, an interpreter nothing the text holds, and any other command what it reads."""
-    if verb in ("echo", "printf"):
-        return " ".join(a for a in args if not re.match(r"-[neE]+$", a))
-    if verb == "cat":
-        files = [a for a in args if not a.startswith("-")]
-        if files:
-            return "\n".join(bodies.get(_body_key(base, a), "") for a in files)
-    return "" if is_interpreter(verb) else stdin
-
-
 def written_targets(command, tool="Bash", cwd=""):
-    """The `Write` rows for `command`, in the forms the module docstring lists."""
+    """The `Write` rows for `command`, in the forms the module docstring lists. `cwd` None is an unknown directory:
+    only an absolute target is then placeable, and a relative one is still reported with `base` None."""
+    return _targets(command, tool, cwd)[0]
+
+
+def _targets(command, tool, cwd):
+    """`(writes, deletes)`: the `Write` rows for what `command` writes and for what an inline interpreter body in it
+    removes or moves away (`deleted_targets`), over every piece of code it holds (`_shell_code.pieces`, the one
+    production: the command, each body it runs, and each file it writes that a program then runs as code). A shell
+    piece is read segment by segment from the directory and values the walk holds there, and a row inside a body
+    carries that body's `scope`. A Python piece a program runs by its interpreter line (a script, a hook) is read by
+    its patterns; an interpreter's own program is read at its segment (`program_writes`' `code`)."""
     if tool == "PowerShell":
         return [Write(p, None, cwd, "") for line in _lines(command)
-                for p in _ps_targets(line) + list(_redirect_targets(line))]
+                for p in _ps_targets(line) + list(_redirect_targets(line))], []
+    import _shell_code  # the production reads this module's grammar, so it loads after it
 
-    found = []
-    bodies = {}  # resolved path -> the text this command writes there, for a script it runs later
-    piped, printed = "", []  # what the pipe into the next segment carries, and everything printed so far
-    group_end = None  # where the last segment ended, when a `)` closed it
-    for base, seg, segment, words in _segment_entries(command, cwd):
-        if group_end is not None and _GROUP_PIPE.match(str(command), group_end):
-            piped = "\n".join(printed)
-        group_end = seg.end if seg.op == ")" else None
-        argv = words[command_index(words, through=("sudo",)):]  # past `then`, `do`, `timeout 60`, `env X=1`
-        if argv and is_python(argv[0]):
-            argv = ["python3", *argv[1:]]
-        verb, args = (_base(argv[0]), argv[1:]) if argv else ("", [])
-        blob = _git_blob_source(args) if verb == "git" else None
-        redirects = list(_redirect_targets(segment))
-        found += [Write(p, blob, base, verb, seg.start) for p in redirects]
-        stdin = _stdin_text(seg, base, bodies, piped)
-        code = "\n".join(hd.body for hd in seg.heredocs)
-        shell_code = None  # code this segment runs as shell commands
-        if is_interpreter(verb):
-            kind, value = _program_source(verb, args)
-            if kind == "script":
-                code = bodies.get(_body_key(base, value), "")
-            elif kind == "stdin":
-                code = stdin
-            elif kind == "module":  # its code when this call wrote it; what it reads is data
-                code = bodies.get(_body_key(base, value.replace(".", "/") + ".py"), "")
-            elif kind == "inline" and not any(a in _INLINE_FLAGS for a in args):
-                code = value  # a bundled flag (`-lc`); `program_writes` reads the word after an exact one itself
-            dry = any(re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", a) for a in takewhile(lambda a: a.startswith("-"), args))
-            if verb in _SHELLS and not dry:  # `-n` reads the program and runs nothing
-                shell_code = value if kind == "inline" else code
-        else:
-            program = argv[0] if argv else ""
-            script = args[0] if verb in _SOURCERS and args else program if "/" in program else None
-            body = bodies.get(_body_key(base, script), "") if script else ""
-            if re.match(r"#!.*python", body):
-                found += [Write(p, None, base, verb, seg.start) for p in _body_targets(body)]
-            else:
-                shell_code = body
-        _program, targets = program_writes(argv, code=code)
-        rows = [Write(t.path, t.source, base, verb, seg.start) for t in targets or ()
-                if not t.removed and t.path is not None]
-        found += rows
-        if verb in _COPIERS:  # a script this call wrote keeps its text under its new name
-            bodies.update({_body_key(base, row.path): bodies[_body_key(base, row.source)] for row in rows
-                           if row.source and _body_key(base, row.source) in bodies})
-        if shell_code:
-            found += [w if w.scope else w._replace(scope=(shell_code, base))
-                      for w in written_targets(shell_code, "Bash", base)]
-        output = _output_text(verb, args, stdin, base, bodies)
-        if output:
-            appended = {r.target.value for r in seg.redirects if r.op in (">>", "&>>") and r.target is not None}
-            for dest in redirects + [w.path for w in rows if verb == "tee"]:
-                key = _body_key(base, dest)
-                bodies[key] = "%s\n%s" % (bodies.get(key, ""), output) if dest in appended else output
-        printed.append(output)
-        piped = ""
-        if seg.op in ("|", "|&"):
-            piped = "\n".join(printed) if verb in _CLOSERS else output
-    return found
+    found, deleted = [], []
+    for piece in _shell_code.pieces(command, cwd or None):
+        if piece.kind == "py" and not piece.program:
+            outer = piece.parent
+            scope = None if outer is None or outer.depth == 0 else (outer.text, outer.base)
+            found += [Write(p, None, piece.base, "python3", piece.at, scope) for p in _body_targets(piece.text)]
+            deleted += [Write(p, None, piece.base, "python3", piece.at, scope) for p in _body_deletes(piece.text)]
+            continue
+        if piece.kind != "sh":
+            continue  # another language's program is read by its interpreter's row, at the segment that runs it
+        scope = None if piece.depth == 0 else (piece.text, piece.base)
+        values = piece.values
+        for seg in values.segments:
+            state = values.at(seg.start)
+            base = _shell_code.placed(state.get("PWD"))
+            at, cmd_base, argv = command_at(seg.words, state, base)  # past `then`, `do`, `timeout 60`, `env X=1`
+            spelled = [word.value for word in seg.words[at:]]
+            if argv and is_python(argv[0]):
+                argv = ["python3", *argv[1:]]
+            verb, args = (_base(argv[0]), argv[1:]) if argv else ("", [])
+            blob = _git_blob_source(args) if verb == "git" else None
+            found += [Write(p, blob, base, verb, seg.start, scope, p != typed)
+                      for p, _op, typed in redirect_writes(seg, state)]
+            code = "\n".join(hd.body for hd in seg.heredocs)
+            if is_interpreter(verb):
+                source, value = _program_source(verb, args)
+                program = piece.program_at(seg.start)
+                if source in ("script", "module", "stdin"):
+                    code = program.text if program is not None and program.source == source else ""
+                elif source == "inline" and not any(a in _INLINE_FLAGS for a in args):
+                    code = value  # a bundled flag (`-lc`); `program_writes` reads the word after an exact one itself
+            _program, targets = program_writes(argv, code=code)
+
+            def held(target):
+                """True when the target's own word, or for a path composed from several words any word, reads a
+                held value."""
+                if target.operand is None:
+                    return argv[1:] != spelled[1:]
+                return argv[target.operand] != spelled[target.operand]
+            found += [Write(t.path, t.source, cmd_base, verb, seg.start, scope, held(t)) for t in targets or ()
+                      if not t.removed and t.path is not None]
+            if is_interpreter(verb):
+                deleted += [Write(t.path, None, cmd_base, verb, seg.start, scope, held(t)) for t in targets or ()
+                            if t.removed and t.path is not None]
+    return found, deleted
 
 
 _OUTPUT_REDIRECTS = (">", ">>", ">|", "&>", "&>>")
@@ -1018,12 +893,6 @@ Dest = namedtuple("Dest", "reading word removed name within bound subtree",
 # The write a command may make to a path its words do not name (an unread program word, a wrapper option, inline code
 # the reader does not hold): compared by identity.
 UNNAMED = Dest(None, None, bound="unknown")
-
-
-def may_split(word):
-    """True when bash may turn the lexed `word` into several words: an unquoted expansion splits on IFS, and an
-    unquoted brace makes one word per alternative."""
-    return any(kind == "u" and re.search(r"[$`{]", text) for text, kind in word.parts)
 
 
 def _word_bound(word, split_ok):
@@ -1060,7 +929,7 @@ def segment_writes(seg, state, *, leaves=None, path_set=False):
            for r in seg.redirects if r.op in _OUTPUT_REDIRECTS]
     words = list(seg.words)
     at = _head(words)
-    readings = [literal_word(word, state) for word in words[at:]]
+    readings = command_readings(words[at:], state)
     splits = [reading is None and may_split(word) for word, reading in zip(words[at:], readings)]
     _program, targets = program_writes(readings, code="\n".join(hd.body for hd in seg.heredocs), splits=splits,
                                        leaves=leaves, path_set=path_set,
@@ -1068,7 +937,7 @@ def segment_writes(seg, state, *, leaves=None, path_set=False):
     if targets is None:
         return out + [UNNAMED]
     for t in targets:
-        if t.bound == "unknown":
+        if t.bound in ("unknown", "file"):
             out.append(UNNAMED)
         elif t.bound == "worktree":
             out.append(Dest(None, None, t.removed, bound="worktree", subtree=True))

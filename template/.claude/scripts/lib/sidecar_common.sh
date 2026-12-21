@@ -17,7 +17,7 @@
 #   sc_resolve_model                            fills SC_MODEL/SC_ALIAS/gates from the registry
 #   sc_gate_availability / sc_gate_band / sc_gate_capacity / sc_gate_price_window
 #   sc_build_disclosure                         fills SC_RUN_CWD and SC_APPEND_ARGS
-#   sc_scrub_env                                fills SC_SCRUB for a `claude` child
+#   sc_scrub_env                                fills SC_SCRUB for the launcher's child
 #   sc_write_record <raw-output> <exit-code>
 #
 # EXIT CODES are a shared contract, keyed on by several consumers — never renumber:
@@ -408,8 +408,13 @@ sc_detach_launch() {
   sc_journal_started "$child"  # the job's process, the one a reader checks for liveness
   SC_FINISH_HANDED_OFF=1   # A closed receipt pipe must not let the parent finish the live job.
   # The watcher reads the last pid= line; exiting before the job writes its own leaves the launcher's.
-  local waited=0
-  while [ "$(grep -c 'pid=' "$pidf" 2>/dev/null)" -lt 2 ] && [ "$waited" -lt 100 ]; do
+  local waited=0 line n
+  while [ "$waited" -lt 100 ]; do
+    n=0
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in *pid=*) n=$((n + 1)) ;; esac
+    done 2>/dev/null < "$pidf"
+    [ "$n" -ge 2 ] && break
     sleep 0.05; waited=$((waited + 1))
   done
 
@@ -689,8 +694,8 @@ sc_dispatch_launch() {
   sc_native launcher_native "$SC_INVOKED_LAUNCHER"
   SC_DISPATCH_DEFAULT_MODEL="$SC_MODEL" python3 "$SC_ROOT/hooks/sidecar_dispatch_context.py" \
     --launcher "$launcher_native" "$@" || { rc=$?; [ "$rc" = 1 ] && rc=2; exit "$rc"; }
-  # The hook owns which refusal keeps its code (10 capacity, 11 peak, 16 endpoint down) and maps the rest to 2;
-  # only its crash (python exit 1) is mapped here.
+  # The hook returns its --check's own refusal code, or 2 for a refusal it made itself; only its crash (python
+  # exit 1) is mapped here.
   SC_DISPATCH_CHECKED=1
 }
 
@@ -861,7 +866,10 @@ sc_resolve_tools() {
   }
   rm -f "$err" 2>/dev/null || :
   local deny=""
-  IFS=$'\x1f' read -r SC_TOOL_PROFILE SC_RESOLVED_BUILTINS SC_RESOLVED_TOOL_SPEC deny SC_GIT_INSTRUCTIONS <<< "$out"
+  IFS=$'\x1f' read -r SC_TOOL_PROFILE SC_RESOLVED_BUILTINS SC_RESOLVED_TOOL_SPEC deny SC_GIT_INSTRUCTIONS SC_MCP_CONFIG_JSON <<< "$out"
+  _SC_MCP_CONFIG_JSON_SPEC="${SC_RESOLVED_TOOL_SPEC:-}"
+  _SC_MCP_CONFIG_JSON_DIR="${SC_MCP_CONFIG_DIR:-${CLAUDE_CONFIG_DIR:-}}"
+  _SC_MCP_CONFIG_JSON_WORKDIR="${SC_WORKDIR:-}"
   # The kind's withheld MCP tools (a read-only kind holds ai-worker minus write_doc) join the denial.
   [ -n "$deny" ] && SC_DISALLOWED="${SC_DISALLOWED:+$SC_DISALLOWED,}$deny"
   # `--allowedTools` pre-approves and never bounds, but it must still name what this child may
@@ -1160,7 +1168,8 @@ sc_gate_repay() {
   [ "${SC_DISPATCH_PENDING:-0}" = 1 ] || return 0
   local ledger="$SC_LEDGER" harness rc=0 prompt_arg=() check_arg=() text_file="" nat
   { [ -n "$ledger" ] && [ "$ledger" != "__default__" ]; } || ledger="$SC_LEDGER_DEFAULT"
-  harness="$(sc_harness_revision)"
+  sc_harness_revision
+  harness="$SC_HARNESS_REVISION"
   if [ -n "${SC_PROMPT_FILE:-}" ]; then
     sc_native nat "$SC_PROMPT_FILE"; prompt_arg=(--prompt-file "$nat")
   else
@@ -1193,11 +1202,19 @@ sc_gate_repay() {
 # bench_overlay_doctrine (the bench plugin's benchmark_campaign/lib.sh) drops the .bench-doctrine-sha marker when it refreshes
 # $SC_WORKDIR/.claude from BENCH_DOCTRINE_REF; absent on a root whose .claude/ is still the task tag's own
 # frozen copy (BENCH_DOCTRINE_REF=none, or a non-benchmark dispatch entirely).
-sc_harness_head() { git -C "$SC_WORKDIR" rev-parse HEAD 2>/dev/null || echo unknown; }
+# sc_harness_head -> SC_HARNESS_HEAD: `rev-parse HEAD`, or unknown, read once per launcher process, since the
+# re-pay key and the run record name the same revision.
+sc_harness_head() {
+  if [ "${SC_HARNESS_HEAD_SET:-0}" != 1 ]; then
+    SC_HARNESS_HEAD="$(git -C "$SC_WORKDIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+    SC_HARNESS_HEAD_SET=1
+  fi
+}
 sc_doctrine_sha() { sc_slurp "$1" "$SC_WORKDIR/.claude/.bench-doctrine-sha" || printf -v "$1" ''; }
+# sc_harness_revision -> SC_HARNESS_REVISION: SC_HARNESS_HEAD plus the doctrineSha when one is stamped.
 sc_harness_revision() {
-  local dsha; sc_doctrine_sha dsha
-  printf '%s%s' "$(sc_harness_head)" "${dsha:+/$dsha}"
+  local dsha; sc_doctrine_sha dsha; sc_harness_head
+  SC_HARNESS_REVISION="$SC_HARNESS_HEAD${dsha:+/$dsha}"
 }
 
 sc_gate_availability() {
@@ -2003,7 +2020,7 @@ sc_run_watched() {
   fi
   sc_mktemp tmp
   _sc_last=$EPOCHSECONDS
-  local _sc_cpu="" _sc_cpu_note="" _sc_cpu_at="$_sc_last" _sc_stalled=0 _sc_stall_row=0
+  local _sc_cpu="" _sc_cpu_note="" _sc_cpu_at="$_sc_last" _sc_stalled=0 _sc_stall_row=0 _sc_final_watch=0 _sc_gone
   # Watch only this run's bytes: a resumed run appends to the previous segment's -P file.
   _sc_off=$(stat -c %s "$progress" 2>/dev/null || echo 0)
   ( "$run_fn" | tee -a "$progress" > "$tmp" ) &
@@ -2013,18 +2030,25 @@ sc_run_watched() {
   sc_tree_working "$w" || :
   while kill -0 "$w" 2>/dev/null; do
     sc_poll_wait "$w"
+    _sc_gone=0; kill -0 "$w" 2>/dev/null || _sc_gone=1
     sc_watch_step "$progress"
     if [ "$SC_USAGE_LIMITED" = 1 ]; then
       echo "[sidecar] usage-limit rejection in the -P stream — killing the child tree" >&2
       sc_kill_tree "$w"
       break
     fi
+    # A child that already ended has no silence to judge: when the poll saw it gone, this watch read its last bytes
+    # and no CPU reading or stalled row follows; one that ends during the watch also ends the loop without a row.
+    if [ "$_sc_gone" = 1 ]; then _sc_final_watch=1; break; fi
+    kill -0 "$w" 2>/dev/null || break
     now=$EPOCHSECONDS
     # A stream-silent child whose process tree burns CPU (a long test run inside a tool) is working.
     if [ $((now - _sc_last)) -ge "${SC_WATCH_POLL_SEC:-10}" ] && [ $((now - _sc_cpu_at)) -ge "$SC_CPU_WINDOW_SEC" ]; then
       sc_tree_working "$w" && _sc_last=$now
       _sc_cpu_at=$now
     fi
+    # The CPU reading is slow enough for the child to end inside it; a gone tree is no stall.
+    kill -0 "$w" 2>/dev/null || break
     idle=$((now - _sc_last))
     if [ -n "$_sc_result_at" ] && [ "${SC_RESULT_GRACE_SEC:-0}" -gt 0 ] \
         && [ $((now - _sc_result_at)) -ge "$SC_RESULT_GRACE_SEC" ] && kill -0 "$w" 2>/dev/null; then
@@ -2060,8 +2084,9 @@ sc_run_watched() {
   [ "$_sc_stalled" = 1 ] && rc=124
   SC_RUN_FINISHED=1
   sc_slurp OUTPUT "$tmp"; rm -f "$tmp"
-  # The child can exit on its terminal usage-limit result between two polls.
-  [ "$SC_USAGE_LIMITED" = 1 ] || sc_watch_step "$progress"
+  # The child can exit on its terminal usage-limit result between two polls. A watch taken after it was already
+  # gone read every byte, so the extra read runs only when the child may have ended after the last watch.
+  [ "$SC_USAGE_LIMITED" = 1 ] || [ "$_sc_final_watch" = 1 ] || sc_watch_step "$progress"
   sc_finish_usage_limit "$progress"
   return 0
 }
@@ -2166,16 +2191,6 @@ sc_register_finish_row() {
   sc_on_exit 'sc_write_finish_row "$rc"'
 }
 
-# sc_rotate_ledger <ledger path or __default__> -- the ledger's one bound: before a row is appended, a ledger past
-# tools/spend_ledger.py's size limit is renamed to a segment the readers list. Never fails the launch.
-sc_rotate_ledger() {
-  local ledger="${1:-}"
-  [ "$ledger" = "__default__" ] && ledger="$SC_LEDGER_DEFAULT"
-  [ -n "$ledger" ] || return 0
-  local ledger_native; sc_native ledger_native "$ledger"
-  python3 "$SC_ROOT/tools/spend_ledger.py" rotate --path "$ledger_native" >/dev/null 2>&1 || :
-}
-
 sc_write_finish_row() {
   local rc="$1" ledger outcome reason=""
   [ "$SC_FINISH_HANDED_OFF" = 1 ] && return 0
@@ -2184,7 +2199,6 @@ sc_write_finish_row() {
   ledger="$SC_LEDGER"
   [ "$ledger" = "__default__" ] && ledger="$SC_LEDGER_DEFAULT"
   [ -n "$ledger" ] || return 0
-  sc_rotate_ledger "$ledger"
   if [ "$SC_RUN_FINISHED" = 1 ] && [ -z "$SC_RECORD" ] && [ -z "$SC_FINISH_REASON" ]; then
     outcome="finished-without-record"
   else
@@ -2197,11 +2211,13 @@ sc_write_finish_row() {
     fi
   fi
   local ledger_native; sc_native ledger_native "$ledger"
-  LEDGER_V="$ledger_native" RC_V="$rc" OUTCOME_V="$outcome" REASON_V="$reason" \
+  LEDGER_V="$ledger_native" TOOLS_V="$SC_ROOT/tools" RC_V="$rc" OUTCOME_V="$outcome" REASON_V="$reason" \
     PARENT_V="$SC_PARENT_SESSION_ID" LABEL_V="$SC_LABEL" TRANSPORT_V="${SC_TRANSPORT:-}" STARTED_V="$SC_RUN_STARTED" \
     python3 - <<'PY' 2>/dev/null || :
-import json, os
+import json, os, sys
 from datetime import datetime, timezone
+sys.path.insert(0, os.environ["TOOLS_V"])
+import spend_ledger
 row = {"timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
        "parentSessionId": os.environ.get("PARENT_V") or None, "label": os.environ.get("LABEL_V") or None,
        "transport": os.environ.get("TRANSPORT_V") or None, "exitCode": int(os.environ["RC_V"]),
@@ -2210,8 +2226,7 @@ if os.environ.get("REASON_V"):
     row["reason"] = os.environ["REASON_V"]
 if os.environ.get("STARTED_V") != "1":
     row["costUSD"] = 0
-with open(os.environ["LEDGER_V"], "a", encoding="utf-8") as fh:
-    fh.write(json.dumps(row) + "\n")
+spend_ledger.append(os.environ["LEDGER_V"], row)
 PY
 }
 
@@ -2454,7 +2469,17 @@ sc_scrub_env() {
   SC_SCRUB=()
   local name _
   while IFS='=' read -r name _; do
-    case "$name" in CLAUDE*|ANTHROPIC*|SIDECAR_LAUNCH_ID|SIDECAR_SEAT_LAUNCH_ID|SIDECAR_CHECK_OWNER) SC_SCRUB+=(-u "$name") ;; esac
+    case "$name" in
+      CLAUDE*|ANTHROPIC*|SIDECAR_LAUNCH_ID|SIDECAR_SEAT_LAUNCH_ID|SIDECAR_CHECK_OWNER)
+        SC_SCRUB+=(-u "$name") ;;
+      SC_*)
+        # A launcher-input SC_ name is the launcher's own, never the child's: the child reads the launcher's
+        # output as CLAUDE_CODE_* names, and a nested launch must not re-read this job's input as its own
+        # (SC_JOB_RUNS would become its child's CLAUDE_CODE_SIDECAR_RUNS, SC_JOB_WRITES the next job's declared
+        # writes, which launch_settings bakes into its workdir guard). SC_LABEL stays because
+        # tools/machine_slots.py job_label falls back to it.
+        [ "$name" = SC_LABEL ] || SC_SCRUB+=(-u "$name") ;;
+    esac
   done < <(env)
   # PASS-THROUGH after the unsets (`env -u X X=v` re-sets): the print-mode background-wait
   # ceiling. `claude -p` kills a child whose background task is still running at 600 s and exits 0
@@ -2596,7 +2621,8 @@ sc_write_record() {
   sc_ensure_launch_id || return 1
   local hb hs dsha raw_tmp ledger_default publish_rc=0
   hb="$(git -C "$SC_WORKDIR" describe --tags --exact-match HEAD 2>/dev/null || echo unknown)"
-  hs="$(sc_harness_head)"
+  sc_harness_head
+  hs="$SC_HARNESS_HEAD"
   sc_doctrine_sha dsha
   # Payload goes via temp file: `python3 -` reads its PROGRAM from stdin, so a heredoc and a
   # data pipe cannot share the channel.
@@ -2610,7 +2636,6 @@ sc_write_record() {
     printf '%s' "$SC_PROMPT" > "$brief_tmp"
   fi
   ledger_default="$SC_LEDGER_DEFAULT"
-  sc_rotate_ledger "$SC_LEDGER"
   sc_check_completion "$SC_RECORD" "$SC_WORKDIR" "$raw_tmp"
 
   local n_lib n_raw n_rec n_schema n_progress n_brief n_append
@@ -2656,6 +2681,7 @@ sys.path.insert(0, os.environ["LIBDIR_V"])
 sys.path.insert(0, os.path.join(os.environ["LIBDIR_V"], "..", "..", "hooks"))
 import model_registry as _reg
 import plugin_registry as _plugin_registry
+import spend_ledger
 from _hook_state import replace_path
 
 if parser == "codex":
@@ -3048,8 +3074,7 @@ if ledger == "__default__":
     ledger = os.environ["LEDGER_DEFAULT_V"]
 if ledger:
     try:
-        with open(ledger, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record) + "\n")
+        spend_ledger.append(ledger, record)
     except Exception:
         pass  # spend ledger is advisory; never fail the run over it
 PYEOF
@@ -3091,6 +3116,11 @@ sc_builtin_tools() {
 # spend. This function is the mechanism; `sc_resolve_tools` is the fail-closed validation.
 sc_mcp_config() { # <-t csv> [config-dir] -> {"mcpServers":{...}} on stdout
   local cfg="${2:-${CLAUDE_CONFIG_DIR:-}}"
+  # sc_resolve_tools already built this strict config from the same resolved spec and inputs in its one process.
+  if [ -n "${SC_MCP_CONFIG_JSON+x}" ] && [ "${1:-}" = "${_SC_MCP_CONFIG_JSON_SPEC:-}" ] \
+     && [ "$cfg" = "${_SC_MCP_CONFIG_JSON_DIR:-}" ] && [ "${SC_WORKDIR:-}" = "${_SC_MCP_CONFIG_JSON_WORKDIR:-}" ]; then
+    printf '%s' "$SC_MCP_CONFIG_JSON"; return 0
+  fi
   # The child is a native process: an MSYS /tmp path would reach it as a missing file.
   if command -v cygpath >/dev/null 2>&1 && [ -n "$cfg" ]; then
     cfg="$(cygpath -m "$cfg")"

@@ -304,21 +304,22 @@ _chmod_and_retry = _attempt._chmod_and_retry
 
 
 def run_proof(path, timeout=None, root=None, *, reads_sink=None, reuse_cases=None, stretch=None, typed=False,
-              shard=None, shards=None, usage=None):
+              shard=None, shards=None, usage=None, lanes=None):
     """(status, seconds, detail), or the typed `AttemptResult` with `typed=True`. The timeout policy lives with
     the runner's proof tables, so it resolves here; everything else is `_proof_runner.attempt.run_proof`.
-    `usage`, when a dict, asks the attempt to fill it with the proof's counted processes and CPU."""
+    `usage`, when a dict, asks the attempt to fill it with the proof's counted processes and CPU; `lanes` caps
+    how many shard children run at once."""
     if timeout is None:
         timeout = _timeout_for(path, _known_durations())
     return _attempt.run_proof(path, timeout, root, reads_sink=reads_sink, reuse_cases=reuse_cases, stretch=stretch,
-                              typed=typed, shard=shard, shards=shards, usage=usage)
+                              typed=typed, shard=shard, shards=shards, usage=usage, lanes=lanes)
 
 
 def _default_launch(job):
     """The context's launch function, looked up here so a proof that stubs `run_proof` at module level still
     intercepts the scheduler's calls."""
     return run_proof(job.proof, job.timeout, job.root, reads_sink=job.reads_sink, reuse_cases=job.reuse_cases,
-                     stretch=job.stretch, typed=True, shards=job.shards, usage=job.usage)
+                     stretch=job.stretch, typed=True, shards=job.shards, usage=job.usage, lanes=job.lanes)
 
 
 def _run_context(options=None, *, root=None, stop=None, pace=None):
@@ -3135,21 +3136,15 @@ def _last_line(detail):
 
 
 def _red_line(detail):
-    """The one line a reader judges a red by: the runner's own timeout line with the proof's last output (a raised
-    timeout already ends its traceback), else the last line that names a failure (a raised exception, a FAIL line),
-    else the last line; never a tally a proof prints after its failure (unittest's `FAILED (errors=1)`)."""
-    lines = (detail or "").strip().splitlines()
-    tail = lines[-1] if lines else ""
-    if lines and lines[0].startswith("TIMEOUT"):
-        return lines[0] if tail == lines[0] else "%s, last output: %s" % (lines[0], tail)
-    marked = [line.strip() for line in lines if FAILURE_LINE.search(line)]
-    return marked[-1] if marked else tail
+    """The one line a reader judges a red by (`excerpt.red_line`), with a runner timeout's own line joined to the
+    proof's last output (a raised timeout already ends its traceback)."""
+    line = _excerpt.red_line(detail)
+    tail = _last_line(detail)
+    if line and tail and tail.strip() != line and _excerpt.TIMEOUT_LINE.fullmatch(line):
+        return "%s, last output: %s" % (line, tail)
+    return line
 
 
-_FAILURE_MARK_RE = re.compile(r"FAIL|ERROR|AssertionError|not ok")
-# tests/_platform_skip.py's marker: a proof that skipped on this platform asserted nothing, so it is never a pass.
-# `node --test` in TAP mode prints a child's stdout line as a `# ` comment, so the marker may carry that prefix.
-_UNITTEST_SUMMARY_RE = re.compile(r"^FAILED \(")
 _VOLATILE_RES = (
     (re.compile(r"(?:[A-Za-z]:)?[\\/][^\s'\"]*(?:harness_\w+|[Tt]emp|tmp)[\\/][^\s'\"]*"), "<path>"),
     (re.compile(r"\bharness_\w+"), "<temp>"),
@@ -3171,10 +3166,10 @@ def _checkout_normalized(detail, root):
 
 
 def _failure_lines(detail, root=None):
-    """The identity of a red proof: its failure-marked output lines (unittest `FAIL:`/`ERROR:` headers, a
-    Traceback's final exception line, any line naming FAIL, ERROR, AssertionError or `not ok`) with
-    durations, temp paths and hex ids normalized. The unittest `FAILED (...)` count line is left out: a
-    count names no failure. Empty when the output carries no failure line."""
+    """The identity of a red proof: its failure-marked output lines (`excerpt.FAILURE_LINE`: unittest
+    `FAIL:`/`ERROR:` headers, a Traceback's final exception line, pytest's `E` lines and test headers, a TAP
+    `not ok`) with durations, temp paths and hex ids normalized. A run's tally line is left out: a count names no
+    failure. Empty when the output carries no failure line."""
     marked, in_traceback = set(), False
     for raw in _checkout_normalized(detail, root).splitlines():
         line = raw.rstrip()
@@ -3187,7 +3182,7 @@ def _failure_lines(detail, root=None):
             marked.add(line)
         elif line.startswith("Traceback (most recent call last)"):
             in_traceback = True
-        elif (_FAILURE_MARK_RE.search(line) or FAILURE_LINE.search(line)) and not _UNITTEST_SUMMARY_RE.match(line):
+        elif FAILURE_LINE.search(line):
             marked.add(line)
     out = set()
     for line in marked:

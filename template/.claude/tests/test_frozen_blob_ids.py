@@ -1,78 +1,31 @@
-"""A blob id that a later step resolves must be stored when it is computed.
+"""A blob id that a later step resolves is stored when it is computed, and one git seam owns `git hash-object`.
 
-`git hash-object` without `-w` only computes an id. A tool that records that id for a later reader (a review
-ledger row, a fold snapshot) strands it the moment the file moves on: the object was never written and the disk
-no longer holds the bytes. Every unwritten hash-object call site therefore sits on COMPARE_ONLY with the reason it
-is only ever compared against a fresh hash; a new call site must either pass `-w` or join that list.
-
-What counts as a call site is what the code runs, never a word that reads like one: in Python a string constant
-that IS the command word (a docstring or a dict key never runs as one, and neither does a message that mentions
-it), and in a shell, PowerShell or JavaScript file a line outside that language's comments.
+`git hash-object` without `-w` only computes an id: a tool that records that id for a later reader strands it the
+moment the file moves on. `hooks/_git_objects.py` is the one seam that runs the subcommand: its `store_*` calls pass
+`-w` and return the stored id, and its compare-only calls return no id a caller can record (`matches_paths` answers
+a bool per path, `unstored` names the paths the store lacks, and the `--worktree-shas` CLI serves TreeDigest's
+content digest). No module outside the seam holds the command word as a standalone string constant: code that
+classifies git words imports `_git_objects.SUBCOMMAND`.
 """
 import ast
-import re
+import hashlib
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+SEAM = ".claude/hooks/_git_objects.py"
 SCANNED = [".claude/tools", ".claude/hooks", ".claude/scripts", ".claude/workflows"]
-CALL = re.compile(r"hash-object")
-# path -> a text fragment of the call line; each is compared with a fresh hash in the same run, never resolved later.
-COMPARE_ONLY = {
-    ".claude/hooks/_delete_rule.py": 'ids = run(["hash-object", "--stdin-paths"]',
-    ".claude/hooks/dangerous_shell_guard.py": 'work = run_git(["hash-object", "--"] + paths, root, git_env)',
-    ".claude/scripts/TreeDigest.ps1": "hash-object --stdin-paths",
-    ".claude/tools/citer_coverage.py": '"hash-object", str(subject)',
-    ".claude/tools/citers.py": 'git(repo, "hash-object", str(plan))',
-    ".claude/tools/review_snapshot.py": '["hash-object", "--stdin-paths"]',
-}
 WORD = "hash-object"
-
-
-def names_a_subcommand(text):
-    """True when every `hash-object` on the line is a table key (`"hash-object": ...`), not an argument or a
-    command word: a dispatch table lists the subcommand, it never invokes it."""
-    return all(re.match(r"""["']?\s*:""", text[m.end():].lstrip())
-               for m in re.finditer(r"hash-object", text))
-
-
-def command_word_lines(source):
-    """Line numbers (1-based) where Python code holds `hash-object` as a whole string constant — the command word
-    of a call or an argument list. A docstring or a dict key names it without running it, and a message that
-    mentions it carries the word inside a longer or formatted string."""
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return set()
-    prose = set()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
-            first = node.body[0]
-            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) \
-                    and isinstance(first.value.value, str):
-                prose.update(range(first.lineno, first.end_lineno + 1))
-        if isinstance(node, ast.Dict):
-            prose.update(key.lineno for key in node.keys if isinstance(key, ast.Constant))
-    # A membership table lists the word to ask whether another word is it: a set literal, or the collection a
-    # `set(...)`/`frozenset(...)` call builds. Its elements never run.
-    tables = [node for node in ast.walk(tree) if isinstance(node, ast.Set)]
-    tables += [arg for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-               and node.func.id in ("set", "frozenset") for arg in node.args
-               if isinstance(arg, (ast.Tuple, ast.List, ast.Set))]
-    listed = {id(element) for table in tables for element in table.elts}
-    # A comparison (`sub == "hash-object"`, `word in rest`) tests a word the caller already holds.
-    listed.update(id(operand) for node in ast.walk(tree) if isinstance(node, ast.Compare)
-                  for operand in [node.left, *node.comparators])
-    return {node.lineno for node in ast.walk(tree)
-            if isinstance(node, ast.Constant) and node.value == WORD and id(node) not in listed} - prose
+sys.path.insert(0, str(ROOT / ".claude" / "hooks"))
 
 
 def comment_lines(lines, suffix):
     """1-based line numbers a source file's comments span, by its own language's syntax: `#` in a shell and a
     PowerShell file, a `<# #>` block in PowerShell, `//` and `/* */` in JavaScript."""
-    pairs = {"#": None} if suffix == ".sh" else (("<#", "#>"), ("#", None)) if suffix == ".ps1" \
+    pairs = (("#", None),) if suffix == ".sh" else (("<#", "#>"), ("#", None)) if suffix == ".ps1" \
         else (("//", None), ("/*", "*/"))
     out, closing = set(), ""
     for number, line in enumerate(lines, 1):
@@ -89,104 +42,123 @@ def comment_lines(lines, suffix):
     return out
 
 
-def unwritten_calls(root, scanned=SCANNED):
-    """[(path, line)] of every hash-object call line with no -w that COMPARE_ONLY does not name."""
+def call_sites(root, scanned=SCANNED, seam=SEAM):
+    """[(path, line)] of every `hash-object` call site outside the seam; line 0 marks an unparseable Python file.
+    In Python the word is a call site only as a standalone string constant; in a shell, PowerShell or JavaScript file
+    it is one on a line outside that language's comments."""
+    root = Path(root)
+    seam_path = (root / seam).resolve()
     out = []
-    for rel in scanned:
-        base = Path(root) / rel
+    for folder in scanned:
+        base = root / folder
         if not base.is_dir():
             continue
         for path in sorted(base.rglob("*")):
-            if path.suffix not in (".py", ".ps1", ".sh", ".js", ".mjs") or not path.is_file():
+            if not path.is_file() or path.suffix not in (".py", ".ps1", ".sh", ".js", ".mjs"):
+                continue
+            if path.resolve() == seam_path:
                 continue
             key = path.relative_to(root).as_posix()
             source = path.read_text(encoding="utf-8", errors="replace")
-            if not CALL.search(source):
+            if WORD not in source:
                 continue
-            lines = source.splitlines()
             if path.suffix == ".py":
-                candidates = [(number, lines[number - 1].strip()) for number in sorted(command_word_lines(source))]
+                try:
+                    tree = ast.parse(source)
+                except SyntaxError:
+                    out.append((key, 0))
+                    continue
+                out.extend((key, node.lineno) for node in ast.walk(tree)
+                           if isinstance(node, ast.Constant) and node.value == WORD)
             else:
-                prose = comment_lines(lines, path.suffix)
-                candidates = [(number, line.strip()) for number, line in enumerate(lines, 1)
-                              if number not in prose and CALL.search(line) and not names_a_subcommand(line.strip())]
-            for _number, text in candidates:
-                if re.search(r"""(?:^|[\s"'\[,])-w(?:$|[\s"',\]])""", text):
-                    continue
-                if COMPARE_ONLY.get(key) and COMPARE_ONLY[key] in text:
-                    continue
-                out.append((key, text))
+                lines = source.splitlines()
+                comments = comment_lines(lines, path.suffix)
+                out.extend((key, number) for number, line in enumerate(lines, 1)
+                           if number not in comments and WORD in line)
     return out
 
 
+def _blob_id(data):
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
 class FrozenBlobIds(unittest.TestCase):
-    def test_every_unwritten_hash_object_is_compare_only(self):
-        self.assertEqual(unwritten_calls(ROOT), [],
-                         "pass -w where the id is recorded for a later reader; add a compare-only site to "
-                         "COMPARE_ONLY with its reason")
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory(prefix="blobseam_")
+        cls.repo = Path(cls._tmp.name) / "repo"
+        subprocess.run(["git", "init", "-q", str(cls.repo)], check=True, capture_output=True)
 
-    def test_every_compare_only_entry_still_matches_a_call(self):
-        for rel, fragment in COMPARE_ONLY.items():
-            self.assertIn(fragment, (ROOT / rel).read_text(encoding="utf-8"), f"stale COMPARE_ONLY entry: {rel}")
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
 
-    def test_a_planted_recorder_without_w_is_caught_and_with_w_is_not(self):
+    def test_no_call_site_outside_the_seam_runs_hash_object(self):
+        self.assertEqual(call_sites(ROOT), [],
+                         "run git hash-object only through .claude/hooks/_git_objects.py; classify git words through "
+                         "its SUBCOMMAND")
+
+    def test_a_planted_call_outside_the_seam_is_caught_and_mentions_are_not(self):
         with tempfile.TemporaryDirectory() as td:
-            tools = Path(td) / ".claude/tools"
-            tools.mkdir(parents=True)
-            (tools / "recorder.py").write_text('blob = git(root, "hash-object", "--", path)\n', encoding="utf-8")
-            (tools / "stored.py").write_text('blob = git(root, "hash-object", "-w", "--", path)\n', encoding="utf-8")
-            (tools / "described.py").write_text(
-                'def store(paths):\n    """Ids for `paths`, written in one `hash-object` call.\n'
-                '    Each id is one hash-object row."""\n    return git("hash-object", "-w", "--stdin-paths")\n',
-                encoding="utf-8")
-            found = unwritten_calls(td, [".claude/tools"])
-        self.assertEqual([p for p, _ in found], [".claude/tools/recorder.py"])
-
-    def test_prose_that_never_runs_is_no_call_site(self):
-        """A message string, a JavaScript `//` or `/* */` comment and a PowerShell `<# #>` block all name the verb
-        without running it; only the real recorder line is a site."""
-        with tempfile.TemporaryDirectory() as td:
-            tools = Path(td) / ".claude/tools"
-            tools.mkdir(parents=True)
-            (tools / "recorder.py").write_text('blob = git(root, "hash-object", "--", path)\n', encoding="utf-8")
-            (tools / "message.py").write_text(
-                'def store(paths):\n    errors.append("git hash-object failed for %s" % paths)\n'
+            tools, hooks, scripts = (Path(td) / ".claude" / name for name in ("tools", "hooks", "scripts"))
+            for folder in (tools, hooks, scripts):
+                folder.mkdir(parents=True)
+            (hooks / "_git_objects.py").write_text('args = ["hash-object", "-w", "--stdin"]\n', encoding="utf-8")
+            (tools / "caller.py").write_text('blob = git(root, "hash-object", "--", path)\n', encoding="utf-8")
+            (hooks / "classify.py").write_text(
+                'from _git_objects import SUBCOMMAND\nSET = frozenset(("status", SUBCOMMAND))\n'
+                'if sub == SUBCOMMAND:\n    pass\n', encoding="utf-8")
+            (tools / "prose.py").write_text(
+                'def store(paths):\n    """Ids for `paths`, written in one `hash-object` call."""\n'
                 '    raise ValueError(f"git hash-object failed: {paths}")\n', encoding="utf-8")
-            (tools / "notes.js").write_text(
-                "// ids come from `git hash-object --stdin-paths`\nconst found = 1;\n"
-                "/* a hash-object call without -w */\nconst other = 2;\n", encoding="utf-8")
-            (tools / "block.ps1").write_text(
-                "<#\ngit hash-object --stdin-paths\n#>\n$found = 1\n", encoding="utf-8")
-            found = unwritten_calls(td, [".claude/tools"])
-        self.assertEqual([p for p, _ in found], [".claude/tools/recorder.py"])
+            (scripts / "call.sh").write_text("git hash-object --stdin-paths\n# git hash-object\n", encoding="utf-8")
+            (scripts / "call.ps1").write_text("<#\ngit hash-object\n#>\n& git hash-object --stdin-paths\n",
+                                              encoding="utf-8")
+            (scripts / "call.js").write_text("// git hash-object\n/* a hash-object call */\n"
+                                             "run('git', ['hash-object'])\n", encoding="utf-8")
+            found = call_sites(td, [".claude/tools", ".claude/hooks", ".claude/scripts"])
+        self.assertEqual(sorted(found), [
+            (".claude/scripts/call.js", 3),
+            (".claude/scripts/call.ps1", 4),
+            (".claude/scripts/call.sh", 1),
+            (".claude/tools/caller.py", 1),
+        ])
 
+    def test_store_calls_write_ids_that_resolve_after_the_file_moves_on(self):
+        import _git_objects
+        (self.repo / "a.txt").write_text("first\n", encoding="utf-8")
+        (self.repo / "b.txt").write_text("second\n", encoding="utf-8")
+        ids = [
+            _git_objects.store_paths(self.repo, ["a.txt"])["a.txt"],
+            _git_objects.store_blob(self.repo, b"from stdin\n"),
+            _git_objects.store_path(self.repo, "b.txt"),
+        ]
+        (self.repo / "a.txt").write_text("changed\n", encoding="utf-8")
+        (self.repo / "b.txt").unlink()
+        done = subprocess.run(["git", "-C", str(self.repo), "cat-file", "--batch-check"],
+                              input="\n".join(ids) + "\n", capture_output=True, text=True, encoding="utf-8")
+        lines = done.stdout.splitlines()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(lines), 3, done.stdout)
+        self.assertFalse([line for line in lines if line.endswith(" missing")], done.stdout)
 
-    def test_a_membership_table_of_subcommand_names_is_no_call_site(self):
-        """A set or frozenset that lists git subcommands asks whether a word is one; it never runs it. A list or an
-        argument that holds the word runs it."""
-        with tempfile.TemporaryDirectory() as td:
-            tools = Path(td) / ".claude/tools"
-            tools.mkdir(parents=True)
-            (tools / "table.py").write_text(
-                'INSIDE = frozenset((\n    "status", "log",\n    "hash-object", "write-tree",\n))\n'
-                'READS = {"cat-file", "hash-object"}\nOTHER = set(["hash-object"])\n', encoding="utf-8")
-            (tools / "recorder.py").write_text('ids = run(["hash-object", "--stdin-paths"])\n'
-                                               'blob = git(root, "hash-object", "--", path)\n', encoding="utf-8")
-            found = unwritten_calls(td, [".claude/tools"])
-        self.assertEqual(sorted(p for p, _ in found), [".claude/tools/recorder.py"] * 2)
-
-    def test_a_comparison_against_the_subcommand_name_is_no_call_site(self):
-        """`if sub == "hash-object":` classifies a word a caller already holds; it runs nothing. The same word as
-        an argument of a call or an element of a list a call receives runs it."""
-        with tempfile.TemporaryDirectory() as td:
-            tools = Path(td) / ".claude/tools"
-            tools.mkdir(parents=True)
-            (tools / "classify.py").write_text(
-                'def writes(sub, rest):\n    if sub == "hash-object":\n        return "-w" in rest\n'
-                '    return "hash-object" in rest or sub != "hash-object"\n', encoding="utf-8")
-            (tools / "recorder.py").write_text('blob = git(root, "hash-object", "--", path)\n', encoding="utf-8")
-            found = unwritten_calls(td, [".claude/tools"])
-        self.assertEqual([p for p, _ in found], [".claude/tools/recorder.py"])
+    def test_compare_only_answers_without_storing_an_id(self):
+        import _git_objects
+        content_c, content_d, content_e = b"compare only\n", b"other\n", b"third\n"
+        (self.repo / "c.txt").write_bytes(content_c)
+        (self.repo / "d.txt").write_bytes(content_d)
+        (self.repo / "e.txt").write_bytes(content_e)
+        id_c, id_d = _blob_id(content_c), _blob_id(content_d)
+        got = _git_objects.matches_paths(self.repo, {
+            "c.txt": id_c,
+            "d.txt": {id_d, "0" * 40},
+            "e.txt": id_c,
+        })
+        self.assertEqual(got, {"c.txt": True, "d.txt": True, "e.txt": False})
+        self.assertTrue(all(isinstance(value, bool) for value in got.values()))
+        done = subprocess.run(["git", "-C", str(self.repo), "cat-file", "--batch-check"],
+                              input=id_c + "\n" + id_d + "\n", capture_output=True, text=True, encoding="utf-8")
+        self.assertTrue(all(line.endswith(" missing") for line in done.stdout.splitlines()), done.stdout)
 
 
 if __name__ == "__main__":

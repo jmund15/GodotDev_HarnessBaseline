@@ -122,7 +122,7 @@ Write a new Workflow script only where no existing engine fits: literal metadata
 
 ## 10. Goal Tracking and Context Checkpointing (long-horizon runs)
 
-A long run (a drive, an `/overnight` or `/goal` run, any task with a record) is steered by its goal's requirements, never its plan's step list. At each checkpoint (a job's return, a compaction, a finished slice, a wait on jobs) judge each task-record requirement met, partial or not met against current evidence; the unmet ones are the next work. That reading steers the work and never closes the drive: closeout starts when every requirement reads met or blocked by an owner fork, and the close review judges each requirement against the owner's words. Read `reference/checkpointing.md` for the task state kept across compactions.
+A long run (a drive, an `/overnight` or `/goal` run, any task with a record) is steered by its goal's requirements, never its plan's step list. At each checkpoint (a job's return, a compaction, a finished slice, a wait on jobs) judge each task-record requirement, by the owner's aim behind it, met, partial or not met against current evidence; the unmet ones are the next work. That reading steers the work and never closes the drive: closeout starts when every requirement reads met or blocked by an owner fork, and the close review judges each requirement against the owner's words. Read `reference/checkpointing.md` for the task state kept across compactions.
 
 ## 11. Dispatch Doctrine (efficiency-to-quality)
 

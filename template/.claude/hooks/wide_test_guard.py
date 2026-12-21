@@ -18,9 +18,10 @@ payload `agent_type` is the gate kind's `agentType`, and a sidecar whose `CLAUDE
 `gate`. The `agentType` is read from `guards/tool_profiles.json`'s gate row, and an unreadable table
 refuses a native job with that cause. Every other caller, an unknown type included, is refused.
 
-Reach: `hooks/_wide_runs.py`'s -- shell segments, `bash -c`/`pwsh -Command` bodies, Python `-c` and
-`.py` literal process calls, and launched scripts to depth 2. Not seen from the hook: a command built
-at run time, and a script chain deeper than the scan.
+Reach: `hooks/_wide_runs.py`'s -- the code the command holds as typed (`hooks/_shell_code.py`: every body a
+program runs, a heredoc or stdin a shell reads included, and the files the command writes and runs), Python `-c` and
+`.py` literal process calls, and launched scripts to depth 2. A heredoc a program reads as data is no code. Not seen
+from the hook: a command built at run time, and a script chain deeper than the scan.
 
 `--command "<invocation>" [--cwd <dir>]` asks the same question from a runner script's entry check, for runs
 that host no Claude hooks: exit 2 and the reason on stdout when refused, else 0. `--cwd` names the checkout the
@@ -42,8 +43,8 @@ sys.path.insert(0, os.path.join(ROOT, ".claude", "tools"))
 
 import _wide_runs  # noqa: E402
 import adaptation  # noqa: E402
-from _command_text import executable_text  # noqa: E402
-from _shell_lex import base, command_index, walk  # noqa: E402
+from _shell_lex import base, command_index  # noqa: E402
+from _shell_code import walk  # noqa: E402
 
 ADMIT_VAR = "HARNESS_WIDE_RUN_ADMITTED"
 
@@ -105,7 +106,7 @@ def sets_admit(command):
 def hook(payload):
     if payload.get("tool_name") not in ("Bash", "PowerShell"):
         return None
-    command = executable_text((payload.get("tool_input") or {}).get("command") or "")
+    command = (payload.get("tool_input") or {}).get("command") or ""
     root = ROOT
     wide = _wide_runs.classify(command, payload.get("cwd") or os.getcwd(), root)
     if sets_admit(command):

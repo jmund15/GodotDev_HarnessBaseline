@@ -13,6 +13,7 @@ import os
 import sys
 import tempfile
 import time
+import types
 import unittest.mock as mock
 from pathlib import Path
 
@@ -182,28 +183,52 @@ def reader_cases():
 
 
 def writer_case():
-    """The launcher's own function, cut out of lib/sidecar_common.sh and run: it rotates a ledger past the limit
-    (the default ledger when its argument is __default__) and leaves a small one."""
-    import re
-    import subprocess
+    """`append`, the one writer the launcher's rows go through: past the limit it rotates first, so the row starts a
+    fresh live file; under it the row joins the file; an unwritable path returns False instead of raising."""
     import spend_ledger as sl
-    text = (ROOT / "scripts" / "lib" / "sidecar_common.sh").read_text(encoding="utf-8")
-    found = re.search(r"^sc_rotate_ledger\(\) \{\n.*?^\}\n", text, re.S | re.M)
-    require(found is not None, "lib/sidecar_common.sh defines sc_rotate_ledger")
-    if not found:
-        return
     led = fresh("writer")
-    led.write_text("x" * (sl.ROTATE_BYTES + 10) + "\n", encoding="utf-8")
+    led.write_text("x" * 20 + "\n", encoding="utf-8")
+    require(sl.append(str(led), {"label": "after"}, limit=10, now=NOW) is True, "append reports a written row")
+    segs = sl.segments(str(led))
+    require(len(segs) == 1, "a ledger past the limit is rotated before the row: %r" % segs)
+    live = [json.loads(line) for line in led.read_text(encoding="utf-8").splitlines()]
+    require(live == [{"label": "after"}], "the row starts the fresh live file: %r" % live)
     small = fresh("writer-small")
-    small.write_text("x\n", encoding="utf-8")
-    script = "sc_native() { printf -v \"$1\" '%s' \"$2\"; }\nSC_ROOT=\"$1\"\nSC_LEDGER_DEFAULT=\"$2\"\n" + found.group(0) \
-        + "sc_rotate_ledger __default__\nsc_rotate_ledger \"$3\"\nsc_rotate_ledger ''\n"
-    import _msys  # System32's bash.exe is the WSL shim, which sees neither these paths nor python3
-    done = subprocess.run([_msys.tool("bash"), "-c", script, "bash", str(ROOT).replace("\\", "/"), str(led).replace("\\", "/"),
-                           str(small).replace("\\", "/")], capture_output=True, text=True, timeout=60)
-    require(done.returncode == 0, "sc_rotate_ledger never fails the launch: %r" % done.stderr)
-    require(not led.exists() and len(sl.segments(str(led))) == 1, "the launcher rotates the default ledger past the limit")
-    require(small.exists() and sl.segments(str(small)) == [], "the launcher leaves a small ledger alone")
+    small.write_text(json.dumps({"label": "before"}) + "\n", encoding="utf-8")
+    require(sl.append(str(small), {"label": "next"}, limit=10 ** 6, now=NOW) is True, "append writes under the limit")
+    rows = [json.loads(line)["label"] for line in small.read_text(encoding="utf-8").splitlines()]
+    require(rows == ["before", "next"] and sl.segments(str(small)) == [], "a small ledger takes the row in place: %r" % rows)
+    blocker = fresh("writer-blocker")
+    blocker.write_text("a file where the ledger's folder would be\n", encoding="utf-8")
+    require(sl.append(str(blocker / "ledger.jsonl"), {"label": "x"}) is False,
+            "an unwritable ledger returns False, never raises")
+    import _file_lock
+    import _hook_state
+    held = fresh("writer-held")
+    handle = _file_lock.acquire(str(held) + ".lock", 5)
+    require(handle is not None, "the case holds the ledger's lock")
+    real_sleep = time.sleep
+    released = []
+
+    def release_on_poll(_seconds):
+        if not released:
+            released.append(True)
+            _file_lock.release(handle)
+        real_sleep(0)
+
+    saved_time, saved_wait = _hook_state._file_lock.time, _hook_state._LOCK_WAIT_SECONDS
+    _hook_state._file_lock.time = types.SimpleNamespace(monotonic=time.monotonic, sleep=release_on_poll)
+    _hook_state._LOCK_WAIT_SECONDS = 0
+    try:
+        wrote = sl.append(str(held), {"label": "while-held"}, limit=10 ** 6, now=NOW)
+    finally:
+        _hook_state._file_lock.time, _hook_state._LOCK_WAIT_SECONDS = saved_time, saved_wait
+        if not released:
+            _file_lock.release(handle)
+    rows = [json.loads(line)["label"] for line in held.read_text(encoding="utf-8").splitlines()] if held.exists() else []
+    require(wrote is True and released == [True] and rows == ["while-held"],
+            "a contended append waits on the lock every writer of the shared ledger takes, then lands its row: %r %r %r"
+            % (wrote, released, rows))
 
 
 def main():

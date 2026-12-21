@@ -246,7 +246,8 @@ import uuid
 from typing import NamedTuple
 from pathlib import Path
 
-sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parent.parent          # .claude/
 REPO = ROOT.parent
@@ -257,6 +258,8 @@ import model_registry  # noqa: E402
 from _hook_state import replace_path  # noqa: E402
 import provider_bands  # noqa: E402  -- owns a plan's room; a job naming no plan pays where it is largest
 import sidecar_argv  # noqa: E402  -- owns the out-dir rule the launch hook reads too
+from sidecar_argv import (  # noqa: E402  -- the launcher exit vocabulary; one home with the dispatch hook
+    DUPLICATE_LAUNCH_EXIT, ENDPOINT_DOWN_EXIT, LAUNCHER_EXITS, PLAN_REFUSAL_EXITS, USAGE_LIMIT_EXIT)
 import sidecar_launch  # noqa: E402  -- owns the shell choice; see plan_job's argv[0]
 from _supervised_launch import launch as supervised_launch, MEMORY_REFUSED
 import sidecar_resume_check as stream_check  # noqa: E402  -- owns stream-event classification
@@ -286,37 +289,6 @@ WRITE_BUILTINS = frozenset(("Edit", "Write", "NotebookEdit"))   # dispatch.js `c
 # The review deliverable's shape, shipped so `-S` needs no caller decision. `_dispatch_checks.REVIEW_SCHEMA` is
 # this file, so a job that returns it is a review seat to `check_row` and to the provider guard alike.
 DEFAULT_REVIEW_SCHEMA = ROOT / "schemas" / "review_findings.json"
-
-# Exit codes the launchers share (sidecar_common.sh header). Reported by name, never renumbered.
-# 9 is retired with the stall kill; a silent run appends a `stalled` journal row and keeps running.
-LAUNCHER_EXITS = {
-    0: "ok",
-    1: "the child CLI failed or stopped early",
-    2: "bad usage, unresolvable model, or unusable registry",
-    3: "credential missing",
-    4: "child CLI missing",
-    5: "band gate refusal (pass --authorize to override)",
-    6: "balance floor unmet (NOT overridable)",
-    7: "model unavailable in the registry",
-    8: "provider capacity/band-reading failure (NOT overridable; repair the capacity check)",
-    10: "capacity admission refused before spawn (dispatch floor, spent allowance or usage-limit marker); "
-        "after spawn, provider usage limit (NOT overridable; wait for reset)",
-    11: "peak pricing window refused (-W only on the user's word)",
-    12: "launch refused for Windows memory headroom; nothing started (NOT overridable)",
-    13: "duplicate launch: a live launcher or seat child already runs this job (this prompt under the "
-        "same label or record) or resumes this session; stop it first (NOT overridable)",
-    15: "re-pay refused: the spend ledger holds a finished row for this work, or cannot be read; nothing started "
-        "(finished work repeats under its own label, an unreadable ledger is repaired first; NOT overridable)",
-    16: "endpoint unavailable right now: the live probe got no answer, HTTP 429 or a 5xx; nothing started "
-        "(another row may serve it; NOT overridable)",
-}
-DUPLICATE_LAUNCH_EXIT = 13
-USAGE_LIMIT_EXIT = 10
-ENDPOINT_DOWN_EXIT = 16
-# A detached launch that exits one of these from its own call refused before it spawned (band gate, balance
-# floor, capacity read, dispatch floor, spent allowance or usage-limit marker, endpoint down at its live probe):
-# nothing ran and nothing was billed.
-PLAN_REFUSAL_EXITS = frozenset({5, 6, 8, USAGE_LIMIT_EXIT, ENDPOINT_DOWN_EXIT})
 
 
 class RefusedLaunch:

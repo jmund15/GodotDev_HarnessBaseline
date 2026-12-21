@@ -33,6 +33,7 @@ if _TOOLS_DIR not in sys.path:
 import adaptation  # noqa: E402
 
 sys.path.insert(0, _HOOKS_DIR)
+from _git_options import form  # noqa: E402
 from _shell_lex import is_python  # noqa: E402
 
 # Pattern: command starts with cd (possibly quoted path) followed by &&
@@ -114,7 +115,7 @@ def _segment_safe(words, safe_commands: frozenset) -> bool:
             args = args[2:]
         if not args or args[0] not in READ_ONLY_GIT:
             return False
-        return not any(a.startswith(("--output", "-O", "--open-files-in-pager")) for a in args)
+        return not form(args[0], args[1:]).kinds  # the owner reads the form: `branch -D`, `log --output=f` write
     if head == "find":
         return not any(a in FIND_ACTIONS for a in args)
     if head == "sort":

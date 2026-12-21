@@ -69,6 +69,7 @@ from pathlib import Path
 
 import _checkout_root
 import _git_commit
+import _git_objects
 import _git_run
 from _shell_walk import resolve_cd
 
@@ -1147,19 +1148,13 @@ def _orphan_admin(target: Path) -> Path | None:
 def unstored_files(files: list[str], run) -> list[str] | None:
     """The files in `files` whose working-tree content the object store lacks, in order; None when git cannot say.
     `run(args, stdin)` returns git's stdout, or None on failure."""
-    ids = run(["hash-object", "--stdin-paths"], "\n".join(files) + "\n")
-    if ids is None or len(ids.split()) != len(files):
-        return None
-    held = run(["cat-file", "--batch-check"], ids)
-    if held is None:
-        return None
-    return [path for path, line in zip(files, held.splitlines()) if line.endswith(" missing")]
+    return _git_objects.unstored(files, run)
 
 
 def worktree_unstored(cwd: str, files: list[str]) -> list[str] | None:
     """`unstored_files` for the repository checked out at `cwd`; `files` are relative to `cwd`, which may lie below the
-    checkout's top. `_git` cannot read a repository from below its top (its ceiling is the cwd's parent) and
-    `hash-object --stdin-paths` reads paths from the top, so git runs at the top with absolute paths."""
+    checkout's top. `_git` cannot read a repository from below its top (its ceiling is the cwd's parent) and the
+    seam's `hash-object --stdin-paths` reads paths from the top, so git runs at the top with absolute paths."""
     top = _checkout_root.nearest_checkout(cwd)
     if top is None:
         return None

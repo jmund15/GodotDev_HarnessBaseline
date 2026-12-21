@@ -44,6 +44,7 @@ if str(CLAUDE_DIR / "hooks") not in sys.path:
     sys.path.insert(0, str(CLAUDE_DIR / "hooks"))
 
 import _checkout_root  # noqa: E402
+import _git_objects  # noqa: E402
 from _bounded_run import ProcessTree  # noqa: E402
 from _git_run import remaining as _remaining, root_relative as _root_relative, run as _git  # noqa: E402
 
@@ -430,42 +431,6 @@ def cat_blob(root: Path, sha: str):
     return found[2] if found else None
 
 
-def hash_object(root: Path, data: bytes, rel: str | None = None, *, write=False, filters=False) -> str:
-    """The blob id of `data`. `rel` with `filters=True` applies the checkout's clean filters to the bytes; `write`
-    stores the object. Raises OSError when git cannot hash."""
-    args = ["hash-object"] + (["-w"] if write else []) + (["--path", rel] if filters and rel else []) + ["--stdin"]
-    done = _call(args, root, input=data)
-    if isinstance(done, Unreadable) or done.returncode != 0:
-        reason = done.reason if isinstance(done, Unreadable) else _text(done.stderr).strip()
-        raise OSError(reason or "git hash-object failed")
-    return _text(done.stdout).strip()
-
-
-def hash_objects(root: Path, paths, *, write=False, raw=False) -> dict:
-    """path -> blob id for each worktree file, in one call, keyed by the path as given: an absolute path is used
-    as it is, so a fold hashes a subject's files into another checkout's store. `raw` hashes the worktree bytes
-    with `--no-filters`, the id a fold replays; without it the clean filters apply, giving the id a commit or
-    index entry for the same bytes carries, so the two differ wherever a checkout filter (autocrlf) rewrites
-    them. `write` stores each object for a later reader."""
-    ordered = list(paths)
-    if not ordered:
-        return {}
-    # An id is compare-only unless the caller stores it for a later reader; the frozen-blob proof lists this line.
-    # `--stdin-paths` resolves a relative path from the toplevel, not the cwd, so the input is absolute.
-    args = ["hash-object", "--stdin-paths"] + (["--no-filters"] if raw else [])
-    if write:
-        args.insert(1, "-w")
-    absolute = [(Path(root) / path).as_posix() for path in ordered]
-    done = _call(args, root, input=("\n".join(absolute) + "\n").encode("utf-8"))
-    if isinstance(done, Unreadable) or done.returncode != 0:
-        reason = done.reason if isinstance(done, Unreadable) else _text(done.stderr).strip()
-        raise OSError(reason or "git hash-object failed")
-    ids = _text(done.stdout).split()
-    if len(ids) != len(ordered):
-        raise OSError(f"hash-object gave {len(ids)} ids for {len(ordered)} files")
-    return dict(zip(ordered, ids))
-
-
 def object_kinds(root: Path, shas) -> dict:
     """sha -> object type in `root`'s store (`missing` when absent)."""
     ordered = sorted(set(shas))
@@ -715,7 +680,7 @@ class Snapshot:
         try:
             # The command's own files do not change while it runs, so every snapshot it opens shares this answer.
             for path, sha in facts("disk blob", top, present,
-                                   lambda keys: hash_objects(top, keys, write=True)).items():
+                                   lambda keys: _git_objects.store_paths(top, keys)).items():
                 self._cache[path] = Blob(sha)
             return
         except OSError as exc:

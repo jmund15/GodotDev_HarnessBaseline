@@ -18,7 +18,7 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
-import _git_run  # noqa: E402
+import _git_objects  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 BLOCKING = True
@@ -71,8 +71,11 @@ def coverage_reason(job, *, root=REPO, stage=None):
     if recorded and not body.startswith("<!-- lens brief:"):
         problems.append("raw prompt (no lens brief header)")
     for subject in dict.fromkeys(recorded):
-        run = _git_run.run(["hash-object", str(subject)], prefix=("-C", str(root)), timeout=None)
-        if run.returncode or run.text.strip() not in recorded[subject]:
+        try:
+            matched = _git_objects.matches_paths(root, {str(subject): recorded[subject]})[str(subject)]
+        except OSError:
+            matched = False
+        if not matched:
             problems.append(f"missing or stale sweep for {subject}")
     return f"citer coverage {label}: {'; '.join(problems)}. {REMEDY}" if problems else None
 

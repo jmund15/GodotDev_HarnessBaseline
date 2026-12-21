@@ -2339,9 +2339,8 @@ def _walk_launch_cwd(command, cwd, fallback):
     command before the launch may have moved the shell, or a loop's `cd` uses words only the loop enumerates."""
     try:
         import _shell_walk
-        from _shell_lex import lex
         values = _shell_walk.literal_values(command, cwd, inherit_environment=False)
-        launcher = next((seg.start for seg in lex(command) if sidecar_argv.names_launcher(seg)), None)
+        launcher = sidecar_argv.launch_offset(command)
         if launcher is None:
             return fallback
         pwd = values.at(launcher).get('PWD')
@@ -3409,7 +3408,7 @@ def main():
         w((f'unrated dispatches: unknown ({len(items)} listed; the sidecar census failed: {unknown})'
            if unknown else f'unrated dispatches: {len(items)}')
           + (f" (+{len(detail['sampled_out'])} sampled out: saturated lens)" if detail['sampled_out'] else ''))
-        for rid, lab in items[:10]:
+        for rid, lab in items:
             w(f'  {rid}:{lab}')
         for line in pending_file_warning(session):
             w(line)

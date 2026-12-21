@@ -301,8 +301,9 @@ def _plan(exclusive, count, width, reserve=True):
 # A wide take that wants most of the general lanes leaves free, for the one-lane takes already queued behind it, up to a
 # quarter of them. Each needs one lane for a short run, while the wide take holds its lanes for a long one (a gate's
 # whole run), so the lanes it keeps are worth little to it and the lanes it leaves end many waits. It leaves a lane only
-# for a take that is waiting, so an idle pool gives it every lane. Its callers size their work by what they asked for,
-# so a lane left is a lane its work runs beyond.
+# for a take that is waiting, so an idle pool gives it every lane. The lanes returned are the grant: a take can grant
+# fewer than it asked for, and a caller that sizes workers reads `len(held)` (or `_Proxy.lanes` through the broker), never
+# its ask.
 YIELD_READ_S = 1.0
 
 
@@ -336,8 +337,8 @@ def claim_width(folder, count):
 
 
 class _Proxy:
-    def __init__(self, proc):
-        self.proc = proc
+    def __init__(self, proc, lanes=1):
+        self.proc, self.lanes = proc, lanes
 
 
 def release(handle):
@@ -398,7 +399,7 @@ def _proxy_take(exclusive, count, folder, width, deadline, notice, holder=None, 
             proc.wait()
             proc.stdout.close()
             return None
-        return [_Proxy(proc)]
+        return [_Proxy(proc, int(answer.get('held') or 1))]
     except (OSError, ValueError) as exc:
         proc.stdin.close()
         proc.wait()
@@ -446,7 +447,9 @@ def take(exclusive=False, count=1, *, folder=None, width=None, deadline=None, in
     receives the seconds this take spent `behind` an older ticket, `drain` (head, another process holds
     drain.lock) and `collect` (head, holding drain.lock, slots short). `_plan` sizes the take; `reserve=False`
     keeps a one-lane take (a borrowed extra) off the reserved lanes. `place`, a dispatched job's label, keeps the
-    job's queue place across its bounded calls (`_Place`)."""
+    job's queue place across its bounded calls (`_Place`). The returned handles are the grant: a wide take may
+    return fewer lanes than `count` when one-lane takes wait behind it (`yield_cap`), so a caller that sizes its
+    workers reads `len(held)`, never `count`."""
     if inherit and inherited():
         return []
     folder = folder or slot_dir()
@@ -807,6 +810,18 @@ def _ticket_note():
     return json.dumps({'pid': os.getpid(), 'wait_tag': tag}) if tag else None
 
 
+def _ticket_live(path):
+    """Whether the ticket's owner still holds it: a probe that takes the lock (reclaiming it when its owner left)
+    proves the owner gone and releases the lock and the ticket. A failed probe whose ticket file is gone met an
+    owner releasing it (Windows reports a delete-pending file as held), so only a probe blocked by a ticket that
+    is still there is live."""
+    probe = _file_lock.acquire(path, 0)
+    if probe:
+        _file_lock.release(probe)
+        return False
+    return os.path.exists(path)
+
+
 def waiting_tags(folder=None):
     """The wait tags (`WAIT_TAG_ENV`) of the live queue tickets in `folder` (default `slot_dir`): a take holds its
     ticket from joining the queue until it is served or gives up, so a tag listed here is a process waiting for lanes
@@ -819,9 +834,7 @@ def waiting_tags(folder=None):
         return tags
     for name in names:
         path = os.path.join(queue, name)
-        probe = _file_lock.acquire(path, 0)
-        if probe:
-            _file_lock.release(probe)
+        if not _ticket_live(path):
             continue
         try:
             with open(path, encoding='utf-8', errors='replace') as fh:
@@ -845,10 +858,8 @@ def _live_ticket_before(queue, name):
         ahead = (not mine or other < name) if other.endswith(_EXCLUSIVE + '.lock') else (not mine and other < name)
         if not ahead:
             continue
-        probe = _file_lock.acquire(os.path.join(queue, other), 0)
-        if not probe:
+        if _ticket_live(os.path.join(queue, other)):
             return other
-        _file_lock.release(probe)
     return None
 
 
@@ -859,10 +870,7 @@ def _one_lane_waiting(queue, name):
     for other in _queued(queue):
         if other == name or other.endswith(_EXCLUSIVE + '.lock') or other.endswith(_WIDE + '.lock'):
             continue
-        probe = _file_lock.acquire(os.path.join(queue, other), 0)
-        if probe:
-            _file_lock.release(probe)
-        else:
+        if _ticket_live(os.path.join(queue, other)):
             count += 1
     return count
 
@@ -975,6 +983,32 @@ def pytest_workers(command):
         return cores
 
 
+def with_workers(command, lanes):
+    """`command` with its pytest xdist worker count no more than `lanes`, the lanes a take granted: every spelling
+    `pytest_workers` reads is rewritten where it stands, and a count that came only from `PYTEST_ADDOPTS` is overridden
+    by a `-n` appended to the command's own arguments. A command that runs no pytest, or asks for no more than `lanes`,
+    comes back unchanged."""
+    asked = pytest_workers(command)
+    if asked is None or asked <= lanes:
+        return command
+    out, rewritten = list(command), False
+    for i in range(1, len(out)):
+        arg = out[i]
+        if arg in ('-n', '--numprocesses'):
+            out[i + 1:i + 2] = [str(lanes)]
+            rewritten = True
+        elif arg.startswith('--numprocesses='):
+            out[i] = '--numprocesses=%d' % lanes
+            rewritten = True
+        elif arg.startswith('-n') and not arg.startswith('--') and len(arg) > 2:
+            out[i] = '-n%d' % lanes
+            rewritten = True
+    if rewritten:
+        return out
+    cut = out.index('--') if '--' in out else len(out)
+    return out[:cut] + ['-n', str(lanes)] + out[cut:]
+
+
 def lane_count(value):
     """`--count`'s value: a lane number, or `EVERY`."""
     return EVERY if value == EVERY else int(value)
@@ -1065,7 +1099,12 @@ def main():
             print(owed_line(command), file=sys.stderr, flush=True)
             return 2
         width = args.width or capacity(args.folder)
-        lanes = _plan(args.exclusive, count, width, reserve)[0]
+        if isinstance(held, _Lease):
+            lanes = len(held)
+        elif held:
+            lanes = sum(getattr(handle, 'lanes', 1) for handle in held)
+        else:
+            lanes = _plan(args.exclusive, count, width, reserve)[0]
         if args.mode == 'broker':
             print(json.dumps({'held': None if held is None else lanes}), flush=True)
             if held is not None:
@@ -1073,6 +1112,8 @@ def main():
             return 0 if held is not None else 2
         if held is None:
             raise SlotStoreError('deadline passed before admission')
+        if held and pytest_workers(command) is not None:
+            command = with_workers(command, lanes)
         busy = busy_lanes(args.folder or slot_dir(), width, held) if held else None
         env = dict(os.environ, HARNESS_SLOT_BUDGET='1', HARNESS_MACHINE_ROOT=machine_root(),
                    HARNESS_LANE_CORES=str(lane_cores(lanes, width, busy)))

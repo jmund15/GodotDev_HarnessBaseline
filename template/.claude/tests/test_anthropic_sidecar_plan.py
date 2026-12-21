@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -76,11 +77,15 @@ def cache_reading(plan, band):
 
 
 def plan_for_launcher(env, launcher):
-    """`model_registry.py plan-for-launcher` in process over the proof's environment; (exit, fields)."""
+    """`model_registry.py launch-fields --launcher` in process over the proof's environment; (exit, facts)."""
     out = io.StringIO()
     with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out):
-        rc = model_registry.main(["plan-for-launcher", launcher])
-    return rc, (out.getvalue().rstrip("\n").split("\t") if rc == 0 else [])
+        rc = model_registry.main(["launch-fields", "--launcher", launcher])
+    facts = {}
+    for line in out.getvalue().splitlines():
+        name, _, quoted = line.partition("=")
+        facts[name] = shlex.split(quoted)[0] if quoted else ""
+    return rc, (facts if rc == 0 else {})
 
 
 def read_published(path, deadline):
@@ -163,10 +168,31 @@ class PlanPlacement(PlanFixture):
                 with self.subTest(launcher=launcher, env=name):
                     rc, got = plan_for_launcher(env, launcher)
                     self.assertEqual(rc, 0, (launcher, got))
-                    self.assertEqual((got[0], got[3], got[4], got[2]),
+                    self.assertEqual((got.get("SC_PLAN"), got.get("SC_PLAN_CREDENTIAL_VAR"),
+                                      got.get("SC_PLAN_CREDENTIAL_FILE"), got.get("SC_PLAN_DEFAULT_LOGIN")),
                                      (plan, cred_var, cred_file, "1" if plan == "anthropic" else "0"), got)
+                    # `~` expands the HOME the launch env plants, not the caller's own.
+                    want_dir = os.path.join(env["HOME"], ".claude") if config_dir == "~/.claude" else config_dir
+                    self.assertEqual(os.path.normcase(got.get("SC_PLAN_CONFIG_DIR", "")),
+                                     os.path.normcase(want_dir), got)
         rc, got = plan_for_launcher(self.env, ".claude/scripts/no_such_sidecar.sh")
-        self.assertEqual((rc, got), (1, []), "no single plan owns a path outside the table")
+        self.assertEqual((rc, got), (1, {}), "no single plan owns a path outside the table")
+
+    def test_launch_fields_names_the_plan_and_the_session_plan(self):
+        """`launch-fields --launcher` prints the named launcher's plan facts, the calling session's plan resolved in
+        the same process before a launcher drops CLAUDE_CONFIG_DIR: a secondary login reads anthropic-secondary and
+        the default login reads anthropic, while a hostile SC_PLAN moves neither."""
+        def call(env):
+            return plan_for_launcher(env, BASE)
+        rc, plain = call(dict(self.env, CLAUDE_CONFIG_DIR=str(self.work / "home" / ".claude")))
+        self.assertEqual((rc, plain.get("SC_PLAN"), plain.get("SC_SEAT_PLAN")), (0, "anthropic", "anthropic"))
+        rc, secondary = call(dict(self.env, CLAUDE_CONFIG_DIR=str(self.work / "secondary"), SC_PLAN="anthropic"))
+        self.assertEqual((rc, secondary.get("SC_PLAN"), secondary.get("SC_SEAT_PLAN")),
+                         (0, "anthropic", "anthropic-secondary"))
+        rc, base = call(dict(self.env, CLAUDE_CONFIG_DIR=str(self.work / "secondary"),
+                             SC_INVOKED_LAUNCHER=str(ROOT / WRAP)))
+        self.assertEqual((rc, base.get("SC_PLAN"), base.get("SC_SEAT_PLAN")),
+                         (0, "anthropic", "anthropic-secondary"))
 
     def test_the_band_table(self):
         """`provider_capacity.host_band_fields`: the band and floor comparison `sc_gate_band` reduces."""
@@ -398,11 +424,18 @@ class PlanConsole(PlanFixture):
                    ANTHROPIC_AUTH_TOKEN="<parent-auth-sentinel>",
                    ANTHROPIC_CONSOLE_KEY_LEAK="parent-console-leak-sentinel",
                    SIDECAR_LEDGER_PATH=str(self.work / "env-ignored.jsonl"),
-                   CLAUDE_CONFIG_DIR=str(self.work / "home" / ".claude"))
+                   CLAUDE_CONFIG_DIR=str(self.work / "home" / ".claude"),
+                   SC_JOB_RUNS='["/codify"]', SC_JOB_WRITES='["/planted/return.md"]',
+                   SC_STALL_SEC="12", SC_COMPARISON="fanout --compare")
         result = self.launch(CONSOLE, record, env=env, extra=("-L", str(self.work / "explicit-ignored.jsonl")))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         child = json.loads(dump.read_text(encoding="utf-8"))
         self.assertEqual(child["env"].get("ANTHROPIC_API_KEY"), FAKE_KEY_PRIMARY)
+        # The job's declared runs reach the child as the launcher's own output; the launcher-input SC_ names stay
+        # behind, so a launcher started from this child inherits none of them as its input.
+        self.assertEqual(child["env"].get("CLAUDE_CODE_SIDECAR_RUNS"), '["/codify"]')
+        self.assertFalse([n for n in ("SC_JOB_RUNS", "SC_JOB_WRITES", "SC_STALL_SEC", "SC_COMPARISON")
+                          if n in child["env"]], "a launcher-input SC_ name reached the child")
         self.assertEqual(os.path.normcase(child["env"].get("CLAUDE_CONFIG_DIR", "")),
                          os.path.normcase(str(self.work / "anthropic-console")))
         self.assertEqual(child["env"].get("CLAUDE_CODE_TRANSPORT"), "anthropic-console")

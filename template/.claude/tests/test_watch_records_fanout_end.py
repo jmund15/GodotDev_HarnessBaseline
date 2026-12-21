@@ -12,20 +12,32 @@ paths, labels and times moved into a planted session.
 
     python3 .claude/tests/test_watch_records_fanout_end.py
 """
+import ctypes
+import importlib.util
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import traceback
 import unittest
 import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.join(HERE, "..", "tools")
 sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
+sys.path.insert(0, TOOLS)
 import _hook_state  # noqa: E402
+import wake_digest  # noqa: E402
+# The child's sitecustomize sets the same; the real grace is test_wake_digest.py's.
+wake_digest.DELIVERABLE_GRACE_SEC = 0
+import model_registry  # noqa: E402
+# The transcript lookup walks every login's projects dir: the planted home holds an empty `.claude`, and the
+# session's own login (the planted one) is the only provider login here.
+model_registry.login_dirs = lambda data=None: [os.environ["CLAUDE_CONFIG_DIR"]]
 SID = "00000000-0000-4000-8000-000000000380"
 LIVE, ENDED = "derive-live", "derive-ended"
 LAUNCH = "72abcd6d-439f-45d1-9d5a-aeebb937980e"
@@ -60,17 +72,24 @@ class Session:
         with open(os.path.join(project, SID + ".jsonl"), "w", encoding="utf-8", newline="\n") as fh:
             fh.write(json.dumps({"timestamp": stamp(time.time() - 3600)}) + "\n")
         self.now = time.time()
-        # wake_digest waits DELIVERABLE_GRACE_SEC (3 s) for a fan-out deliverable before it reads none, and every
-        # DONE line of a case that plants none paid it: the proof ran 140 s against a 16.8 s record. Each watcher
-        # starts with the grace at 0.2 s, as `test_watch_records.py` plants it (a sitecustomize behind the read recorder).
+        # wake_digest waits DELIVERABLE_GRACE_SEC (3 s) for a fan-out deliverable before it reads none, and
+        # sidecar_lines builds every DONE job's lines on every poll: a held job's line paid that wait on every
+        # poll and a wake paid it per ended job (the proof ran 140 s against a 16.8 s record; at 0.2 s it still
+        # paid per poll). test_wake_digest.py owns the grace; each watcher starts with it at 0 s (a sitecustomize
+        # behind the read recorder).
         self.plant = os.path.join(self.root, "plant")
         os.makedirs(self.plant)
         with open(os.path.join(self.plant, "sitecustomize.py"), "w", encoding="utf-8", newline="\n") as fh:
-            fh.write("import sys\nsys.path.append(%r)\ntry:\n    import wake_digest\n    wake_digest.DELIVERABLE_GRACE_SEC = 0.2\n"
+            fh.write("import sys\nsys.path.append(%r)\ntry:\n    import wake_digest\n    wake_digest.DELIVERABLE_GRACE_SEC = 0\n"
                      "except Exception:\n    pass\n" % os.path.abspath(TOOLS))
         recorder = os.environ.get("HARNESS_READ_RECORDER") if os.environ.get("HARNESS_READ_LOG") else None
         rest = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p and p != recorder]
         self.pythonpath = os.pathsep.join(([recorder] if recorder else []) + [self.plant] + rest)
+        # The watcher reads machine state outside this session: the home login stores (the closing UNRATED line
+        # and a transcript lookup walk them), the bench plugin's live roster logs, the task record store behind
+        # UNRATED, and the metrics archive under CLAUDE_PROJECT_DIR. Plant each under this session's root.
+        self.home = os.path.join(self.root, "home")
+        os.makedirs(os.path.join(self.home, ".claude", "projects"))
 
     def record(self, label):
         return os.path.join(self.dir, label + ".record.json")
@@ -132,15 +151,26 @@ class Session:
         return {"timestamp": stamp(at), "parentSessionId": session, "label": label, "transport": "anthropic",
                 "exitCode": code, "outcome": outcome, "reason": ENDED_REASON, "costUSD": 0}
 
-    def watch(self, extra_env=None):
+    def watch(self, extra_env=None, live=False):
+        """Arm a session watcher: in process (`InProcessWatcher`), or as the real child process when `live`."""
         env = dict(os.environ, CLAUDE_CODE_SESSION_ID=SID, CLAUDE_CONFIG_DIR=self.config, HARNESS_HOOK_STATE_DIR=self.state,
-                   SIDECAR_LEDGER_PATH=self.ledger_path, WATCH_RECORDS_POLL_SEC="0.1", PYTHONIOENCODING="utf-8",
+                   SIDECAR_LEDGER_PATH=self.ledger_path, WATCH_RECORDS_POLL_SEC="0.05", PYTHONIOENCODING="utf-8",
                    WATCH_RECORDS_POLL_MARK=os.path.join(self.root, "polls.log"), PYTHONPATH=self.pythonpath,
+                   CLAUDE_PROJECT_DIR=self.root, HOME=self.home, USERPROFILE=self.home,
+                   BENCH_ROOTS=json.dumps({"BenchmarkArms": os.path.join(self.root, "bench_arms")}),
+                   HARNESS_TASK_RECORD_DIR=os.path.join(self.root, "tasks"),
                    **(extra_env or {}))
-        open(os.path.join(self.root, "polls.log"), "w").close()
-        proc = subprocess.Popen([sys.executable, os.path.join(TOOLS, "watch_records.py"), "--session", "--wake"],
-                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
-        proc.mark = os.path.join(self.root, "polls.log")
+        mark = os.path.join(self.root, "polls.log")
+        open(mark, "w").close()
+        if live:
+            proc = subprocess.Popen([sys.executable, os.path.join(TOOLS, "watch_records.py"), "--session", "--wake"],
+                                    env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+            proc.mark = mark
+            return proc
+        self._watches = getattr(self, "_watches", 0) + 1
+        proc = InProcessWatcher(env, os.path.join(self.root, "watcher%d.out" % self._watches),
+                                os.path.join(self.root, "watcher%d.err" % self._watches))
+        proc.mark = mark
         return proc
 
     def close(self):
@@ -181,6 +211,118 @@ def outcome(proc, polls=0):
         return proc.communicate()[0].strip(), True
     out, _err = proc.communicate(timeout=HANG_BOUND)
     return out.strip(), True
+
+
+class _Router:
+    """sys.stdout / sys.stderr while an in-process watcher runs: its thread writes to the watcher's own file, every other
+    thread to the stream the proof had."""
+
+    def __init__(self, real, slot):
+        self.real, self.slot = real, slot
+
+    def _target(self):
+        return getattr(_WATCHER_IO, self.slot, None) or self.real
+
+    def write(self, text):
+        target = self._target()
+        count = target.write(text)
+        if target is not self.real:
+            target.flush()
+        return count
+
+    def flush(self):
+        self._target().flush()
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+
+_WATCHER_IO = threading.local()
+# The process environment is one region: each watcher installs its own for its whole run and restores it after.
+# A kill is asynchronous, so without this lock a killed watcher's restore lands inside the next watcher's run.
+_WATCHER_ENV = threading.Lock()
+sys.stdout, sys.stderr = _Router(sys.stdout, "out"), _Router(sys.stderr, "err")
+
+
+class _Killed(BaseException):
+    """Raised into a stopped in-process watcher, as a kill ends the child at its next instruction."""
+
+
+class InProcessWatcher:
+    """The watcher's `main`, run on a thread with its own copy of the module and its own environment: the stand-in
+    for the child process on every case whose decision is a wake line or an exit code computed from planted records and
+    hook state. It answers `poll()`, `communicate()` and `kill()` like the child it replaces. What only a real process
+    shows (an OS-level start, stdout through a pipe) is the `live=True` arm's. The bench plugin is absent (the
+    plugin's states are the plugin section's)."""
+    count = 0
+
+    def __init__(self, env, out, err):
+        InProcessWatcher.count += 1
+        self.returncode = None
+        self._env, self._out_path, self._err_path = env, out, err
+        self._out, self._err = open(out, "w", encoding="utf-8"), open(err, "w", encoding="utf-8")
+        self._saved = {}
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._name = "watch_records_fanout%d" % InProcessWatcher.count
+        self._thread.start()
+
+    def _run(self):
+        try:
+            _WATCHER_ENV.acquire()
+        except _Killed:
+            self.returncode = -9
+            return
+        try:
+            self._run_watcher()
+        finally:
+            _WATCHER_ENV.release()
+
+    def _run_watcher(self):
+        _WATCHER_IO.out, _WATCHER_IO.err = self._out, self._err
+        try:
+            self._saved = {key: os.environ.get(key) for key in self._env}
+            os.environ.update(self._env)
+            spec = importlib.util.spec_from_file_location(self._name, os.path.join(TOOLS, "watch_records.py"))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            module._bench = lambda: None  # no bench plugin: the real one polls the machine's live rosters through `ps`
+            self.returncode = module.main(["--session", "--wake"])
+        except SystemExit as stop:
+            self.returncode = stop.code if isinstance(stop.code, int) else (0 if stop.code is None else 1)
+        except _Killed:
+            self.returncode = -9
+        except BaseException:  # noqa: BLE001 -- a crash fails the case through its exit code and its err text
+            traceback.print_exc(file=self._err)
+            self.returncode = 1
+        finally:
+            for key, value in self._saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+            self._out.close()
+            self._err.close()
+
+    def poll(self):
+        return self.returncode if not self._thread.is_alive() else None
+
+    def wait(self, timeout=None):
+        self._thread.join(timeout)
+        if self._thread.is_alive():
+            raise subprocess.TimeoutExpired("watch_records --session --wake", timeout)
+        return self.returncode
+
+    def communicate(self, timeout=None):
+        self.wait(timeout)
+        with open(self._out_path, encoding="utf-8", errors="replace") as fh:
+            out = fh.read()
+        with open(self._err_path, encoding="utf-8", errors="replace") as fh:
+            err = fh.read()
+        return out, err
+
+    def kill(self):
+        if self._thread.is_alive():
+            ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(self._thread.ident), ctypes.py_object(_Killed))
 
 
 class FanoutEnd(unittest.TestCase):
@@ -423,7 +565,8 @@ class WakeUnit(unittest.TestCase):
         """The default group holds a clean end until the last one, so the check-in is what bounds the wait."""
         self.fanout({"a": "call", "b": "call"})
         self.finish("a")
-        proc = self.s.watch({"WATCH_RECORDS_CHECKIN_SEC": "1"})
+        # The one spawned watcher proves the CLI entry runs from its command and exits.
+        proc = self.s.watch({"WATCH_RECORDS_CHECKIN_SEC": "0.3"}, live=True)
         text, exited = outcome(proc)
         self.assertTrue(exited, "the check-in wakes the session; printed: %r" % text)
         self.assertEqual(text.count("DONE a exit=0"), 1, text)

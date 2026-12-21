@@ -644,6 +644,16 @@ BLIND_CASES = [  # (label, Call, want): a backgrounded progress-streaming job pi
                                                       background=True), "pass"),
     # A short read is not a long producer: the rule backs a LONG job's output file, which tail/head empty until exit.
     ("must-allow: background git log piped to tail is a short read", Call("git log --oneline | tail -5", background=True), "pass"),
+    # Which git calls are short reads is the owner's fact (`_git_options.form`): a call that writes nothing is one, a
+    # call that writes is not, whatever its subcommand is called.
+    ("must-allow: a background git cherry piped to tail writes nothing", Call("git cherry -v | tail -5", background=True), "pass"),
+    ("must-allow: a background git branch list piped to head writes nothing", Call("git branch --list 'a*' | head -5", background=True), "pass"),
+    ("must-allow: a background git config read piped to head", Call("git config --get user.name | head -1", background=True), "pass"),
+    ("blind: a background git branch delete piped to tail writes", Call("git branch -D x | tail -1", background=True), "rewrite-blind"),
+    ("blind: a background git config write piped to tail writes", Call("git config user.name x | tail -1", background=True), "rewrite-blind"),
+    ("blind: a background git log written to a file piped to tail writes", Call("git log --output=o.txt | tail -1", background=True), "rewrite-blind"),
+    # A git call that runs shell code (`_git_options.code`: a `-c` key that names a command, `rebase -x`) is a runner.
+    ("blind: a background git read that runs a -c command piped to tail", Call("git -c core.fsmonitor=./watch.sh status | tail -1", background=True), "rewrite-blind"),
     ("must-allow: a command that only names the runner is a short grep", Call("grep -n harness_tests.py notes.md | tail -3",
                                                                               background=True), "pass"),
     ("must-allow: F6961 verbatim, a script redirected to a file then a grep|cut|tail of its log", Call(F6961, background=True), "pass"),

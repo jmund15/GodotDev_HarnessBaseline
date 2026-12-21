@@ -36,6 +36,7 @@ _KINDS = guard._table()["kinds"]
 GATE_TYPE, AUTHOR_TYPE = _KINDS["gate"]["agentType"], _KINDS["author"]["agentType"]
 
 TMP = tempfile.mkdtemp(prefix="wide_guard_")
+LIVE_ROOT = guard.ROOT
 CLOSE = "python3 .claude/scripts/harness_tests.py --close"
 RUNNER_ROW = {"runner": r"(?:(?:\S*/)?(?:python[0-9.]*|py)(?:\.exe)?\s+)?(?:\S*/)?harness_tests\.py\b",
               "exempt": ["^--help$"], "narrow": None}
@@ -367,6 +368,82 @@ def case_declared_narrowing():
         guard.ROOT = saved
 
 
+def case_floor_proof_unit():
+    """The loss floor's rows each judge the whole floor, so a change to any floor module selects every row
+    (`scripts/_proof_runner/catalog.py` FLOOR_MODULES): the floor directory is one unit's proof file set, and
+    the live pytest row admits it as it admits one `test_<unit>.py`. The rest of the battery stays wide."""
+    for command in ("python3 -m pytest .claude/tests/floor/test_floor_delete.py",
+                    "python3 -m pytest -q .claude/tests/floor -p no:cacheprovider",
+                    "python3 -m pytest -q .claude/tests/floor/ -p no:cacheprovider --no-header",
+                    "python3 -m pytest .claude/tests/floor/test_floor_delete.py::test_x"):
+        check("the floor proof runs directly: %s" % command,
+              wide_runs.classify(command, TMP, LIVE_ROOT) == [], str(wide_runs.classify(command, TMP, LIVE_ROOT)))
+    for command in ("python3 -m pytest .claude/tests", "python3 -m pytest -n auto -q .claude/tests",
+                    "python3 -m pytest .claude/tests/floor_extra", "python3 -m pytest .claude/tests/floor/../",
+                    "python3 -m pytest .claude", "python3 -m pytest --rootdir=.claude/tests/floor .claude/tests"):
+        check("the battery stays wide: %s" % command, bool(wide_runs.classify(command, TMP, LIVE_ROOT)), command)
+
+
+def case_held_code():
+    """The runs a command starts are read from the code it holds (`_shell_code`): a script it writes and then runs,
+    each body from the directory that body starts in, each word as bash passes it where the walk holds its value, and
+    a `for` loop over held words as one run per word."""
+    clear_env()
+    check("a wide run in a script the command writes and runs is refused",
+          bool(verdict("echo '%s' > s.sh; bash s.sh" % CLOSE, cwd=TMP)))
+    check("a wide run in a heredoc a shell reads is refused",
+          bool(verdict("bash <<'EOF'\n%s\nEOF" % CLOSE, cwd=TMP)))
+    check("a heredoc a program reads as data starts no run",
+          verdict("cat > notes.md <<'EOF'\n%s\nEOF" % CLOSE, cwd=TMP) is None)
+    write("sub/wide_here.sh", CLOSE + "\n")
+    check("a body's cd stays in that body: a later body's script is found from the call's directory",
+          bool(verdict("bash -c 'cd /'; bash -c 'bash sub/wide_here.sh'", cwd=TMP)))
+    import _shell_code
+    built, original = [], _shell_code._produce
+    _shell_code._produce = lambda text, cwd, kind: built.append(text) or original(text, cwd, kind)
+    try:
+        write("sub/many.sh", "".join("echo %d\n" % n for n in range(40)))
+        wide_runs.classify("bash sub/many.sh", TMP, LIVE_ROOT)
+    finally:
+        _shell_code._produce = original
+    check("a script on disk is read by the lexer, never as code the command holds: one production per call",
+          built == ["bash sub/many.sh"], "%d productions" % len(built))
+    import ast
+    import _git_commit
+    write("sub/prog.py", "print(1)\n")
+    parsed, parse = [], ast.parse
+    ast.parse = lambda source, *a, **k: parsed.append(source) or parse(source, *a, **k)
+    try:
+        with _git_commit.memoized():
+            wide_runs.classify("for n in a b c; do python3 sub/prog.py $n; done", TMP, LIVE_ROOT)
+    finally:
+        ast.parse = parse
+    check("a program a loop runs once per word is parsed once per call", parsed.count("print(1)\n") == 1,
+          "%d parses" % parsed.count("print(1)\n"))
+    write("run.py", "import subprocess\nsubprocess.run('%s', shell=True)\n" % CLOSE)
+    check("the program an interpreter runs is the one its options name: python3 -X utf8 run.py",
+          bool(wide_runs.classify("python3 -X utf8 run.py", TMP, LIVE_ROOT)))
+    for command in ("for t in shell_walk shell_writes; do python3 -m pytest .claude/tests/test_$t.py; done",
+                    "for t in a b; do python3 -m pytest -q .claude/tests/floor/test_floor_$t.py -p no:cacheprovider; done"):
+        check("each literal word of a loop is one narrow run: %s" % command,
+              wide_runs.classify(command, TMP, LIVE_ROOT) == [], str(wide_runs.classify(command, TMP, LIVE_ROOT)))
+    for command in ("F=.claude/tests/test_shell_walk.py; python3 -m pytest -q \"$F::case_a\" \"$F::case_b\"",
+                    "export T=shell_walk; python3 -m pytest .claude/tests/test_${T}.py"):
+        check("a word the walk holds is read as bash passes it: %s" % command,
+              wide_runs.classify(command, TMP, LIVE_ROOT) == [], str(wide_runs.classify(command, TMP, LIVE_ROOT)))
+    write("data.txt", CLOSE + "\n")
+    command = "F=data.txt; python3 - \"$F\" <<'EOF'\nprint(1)\nEOF"
+    check("a word after `-` is an argument of the program stdin holds, never a script to read",
+          wide_runs.classify(command, TMP, LIVE_ROOT) == [], str(wide_runs.classify(command, TMP, LIVE_ROOT)))
+    for command in ("for d in tests; do python3 -m pytest .claude/$d; done",
+                    "for t in shell_walk ''; do python3 -m pytest .claude/tests/$t; done",
+                    "for t in $(ls); do python3 -m pytest .claude/tests/test_$t.py; done",
+                    "F=.claude/tests; python3 -m pytest \"$F\"",
+                    "python3 -m pytest \"$UNSET_NAME\""):
+        check("a word that runs the battery, or a word the walk does not hold, stays wide: %s" % command,
+              bool(wide_runs.classify(command, TMP, LIVE_ROOT)), command)
+
+
 OPERAND_TABLE = {
     "slice": [], "merge": [], "close": [],
     "wide": [
@@ -473,7 +550,8 @@ if __name__ == "__main__":
     try:
         for fn in (case_classifier, case_delegate_verdicts,
                    case_versioned_interpreter, case_sidecar, case_print_child, case_reach, case_reads, case_gate_type_owner, case_unreadable_table,
-                   case_invalid_rows, case_declared_narrowing, case_operand_narrowing, case_must_allow,
+                   case_invalid_rows, case_declared_narrowing, case_operand_narrowing, case_floor_proof_unit, case_held_code,
+                   case_must_allow,
                    case_command_mode):
             try:
                 fn()

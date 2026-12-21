@@ -11,7 +11,8 @@ Every invocation that commits the index (`--continue` included) is judged, not o
     publishes_index(sub, rest)              -> bool    whether the invocation commits the index
     writes_index(args)                      -> bool    whether a git invocation changes the index or HEAD
     writes_git_state(sub, rest)             -> bool    whether it may change the index, a ref, the configuration or
-                                                       a tracked file (the floor's same-call rule counts these)
+                                                       a tracked file (the floor's same-call rule counts these); both
+                                                       read what the call writes from `_git_options.form`
     incoming_heads(cwd, git_env=None)       -> list    the ref holding the incoming side, or []
     stage_record_path(index) -> Path, stage_record_base(record) -> str|None
                                             the record `tools/index_commit.py stage` writes beside a private
@@ -116,90 +117,26 @@ def publishes_index(sub, rest):
     return sub == "commit" or any(a in _CONTINUE_FLAGS.get(sub, ()) for a in rest)
 
 
-# Subcommands that change the index or HEAD a later commit publishes against. `stash list|show` and a
-# plain `apply` (worktree only) read or touch nothing a commit publishes.
-_INDEX_WRITERS = {"add", "stage", "rm", "mv", "reset", "restore", "update-index", "read-tree", "checkout",
-                  "switch", "stash", "merge", "cherry-pick", "revert", "pull", "rebase", "am", "apply"}
-
-
+# What a call writes is `_git_options.form`'s, the one reader of it: a subcommand's row (`WRITES`) reduced to the form the
+# call takes (a list, dry-run or index-only form of one writes less).
 def writes_index(args):
-    """True when `git <args>` changes the index or HEAD, so a commit later in the same command would be
-    judged by every commit guard against an index the command has not yet written."""
-    if not args or args[0] not in _INDEX_WRITERS:
-        return False
-    if args[0] == "stash":
-        return not (len(args) > 1 and args[1] in ("list", "show"))
-    if args[0] == "apply":
-        return any(a in ("--cached", "--index", "-3", "--3way") for a in args[1:])
-    return True
-
-
-# The git subcommands that change no index, ref, configuration or tracked file. `init` makes a repository or leaves
-# one as it is; the floor reads a repository the call creates on its own (`dangerous_shell_guard.git_verdict`).
-_READS = frozenset((
-    "status", "log", "show", "diff", "rev-parse", "ls-files", "ls-tree", "cat-file", "rev-list", "describe",
-    "shortlog", "blame", "grep", "for-each-ref", "show-ref", "merge-base", "name-rev", "check-ignore", "check-attr",
-    "check-ref-format", "var", "version", "help", "ls-remote", "count-objects", "cherry", "range-diff", "diff-tree",
-    "diff-files", "diff-index", "whatchanged", "show-branch", "verify-commit", "verify-tag", "fsck", "archive",
-    "format-patch", "patch-id", "init"))
-# The first words that keep a subcommand in its list or show form; no word at all lists too, except for a bare
-# `git stash`, which is `git stash push`.
-_LISTS = {"stash": ("list", "show"), "worktree": ("list",), "reflog": ("show", "exists"), "notes": ("list", "show"),
-          "submodule": ("status", "summary"), "sparse-checkout": ("list",),
-          "remote": ("show", "get-url", "-v", "--verbose")}
-# The option keys (`_shell_lex.options`: a long name, or the short letter git spells it with) of each subcommand's dry
-# run. `-n` is a dry run only where git means it so: `commit -n` skips the hooks and `fetch -n` fetches no tags.
-_DRY_RUNS = {"add": {"n", "dry-run"}, "rm": {"n", "dry-run"}, "mv": {"n", "dry-run"}, "clean": {"n", "dry-run"},
-             "push": {"n", "dry-run"}, "fetch": {"dry-run"}, "commit": {"dry-run"}}
-# `git branch`'s options that write a branch, and the ones that put it in list mode.
-_BRANCH_WRITES = frozenset(("d", "D", "delete", "m", "M", "move", "c", "C", "copy", "f", "force", "u",
-                            "set-upstream-to", "unset-upstream", "edit-description", "track", "no-track"))
-_BRANCH_LISTS = frozenset(("l", "list", "a", "all", "r", "remotes", "contains", "no-contains", "merged", "no-merged",
-                           "points-at", "show-current"))
-# `git tag`'s options that put it in list mode (`--sort` and `--format` do not: `git tag --sort=x v1` creates v1), and
-# the ones that create, sign or delete a tag.
-_TAG_LISTERS = frozenset(("l", "n", "contains", "no-contains", "points-at", "merged", "no-merged"))
-_TAG_MAKERS = frozenset(("a", "s", "u", "f", "m", "F", "e", "d", "cleanup", "trailer", "create-reflog"))
-_APPLY_READS = frozenset(("check", "stat", "numstat", "summary"))
+    """True when `git <args>` changes the index or HEAD, so a commit later in the same command would be judged by every
+    commit guard against an index the command has not yet written: the forms the owner says write the index, but
+    `commit`, which every commit guard judges itself."""
+    from _git_options import form
+    from _shell_walk import _UNPROVABLE
+    return bool(args) and args[0] != "commit" and "index" in form(args[0], args[1:], unread=_UNPROVABLE).kinds
 
 
 def writes_git_state(sub, rest):
-    """True when `git <sub> <rest>` may change the index, a ref, the configuration or a tracked file: everything but
-    a read subcommand, the list or show form of one that can write, and a dry run. A word the shell does not hold is
-    `_shell_walk._UNPROVABLE`; an unread or unknown subcommand writes."""
-    from _git_options import GIT_OPTIONS
-    from _shell_lex import options
+    """True when `git <sub> <rest>` may change the index, a ref, the configuration or a tracked file: the owner's form
+    (`_git_options.form`) writes a place but `files`. A word the shell does not hold is `_shell_walk._UNPROVABLE`; an
+    unread or unknown subcommand writes."""
+    from _git_options import form
     from _shell_walk import _UNPROVABLE
-    rest = list(rest)
     if not sub or sub == _UNPROVABLE:
         return True
-    if sub in _READS:
-        return False
-    if sub in _LISTS:
-        return rest[0] not in _LISTS[sub] if rest else sub == "stash"
-    if sub == "hash-object":
-        return "-w" in rest or _UNPROVABLE in rest
-    if sub == "symbolic-ref":
-        return len([word for word in rest if not word.startswith("-")]) != 1 or bool({"-d", "--delete"} & set(rest))
-    if sub == "config":
-        from _shell_writes import git_config_form
-        return bool(git_config_form(rest, _UNPROVABLE)[1])
-    flags = options(rest, *GIT_OPTIONS[sub]) if sub in GIT_OPTIONS else None
-    if sub == "add":
-        return not {"-n", "--dry-run"} & set(rest)
-    if flags is None:
-        return True
-    if flags.flags & _DRY_RUNS.get(sub, set()):
-        return False
-    if sub == "branch":
-        return bool(flags.flags & _BRANCH_WRITES) or (bool(flags.operands) and not flags.flags & _BRANCH_LISTS)
-    if sub == "tag":
-        if not flags.flags & _TAG_MAKERS and flags.flags & (_TAG_LISTERS | {"v"}):
-            return False
-        return bool(flags.operands)
-    if sub == "apply":
-        return not flags.flags & _APPLY_READS or "apply" in flags.flags
-    return True
+    return bool(form(sub, rest, unread=_UNPROVABLE).kinds - {"files"})
 
 
 def _blobs(refs, paths, cwd, git_env):

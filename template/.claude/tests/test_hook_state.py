@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks"))
 import _hook_state  # noqa: E402
@@ -806,8 +807,41 @@ with io.open(_append_log, encoding="utf-8") as _fh:
 check("eight concurrent appenders leave every row whole", _rows == 960 and _torn == 0,
       "rows %d of 960, torn %d" % (_rows, _torn))
 
-# The append takes the file's lock itself, which is not re-entrant: a caller holding that lock around it waits
-# out the lock timeout and drops its rows. Drive the real caller that once did.
+# A contended append waits for the lock instead of dropping its rows. The lock is held by this process,
+# and the wait's own first poll releases it, so the case needs no clock: code that gives up at the
+# deadline drops the row before it ever polls.
+_waited_log = os.path.join(_append_dir, "waited.jsonl")
+_lock_mod = _hook_state._file_lock
+_holder = _lock_mod.acquire(_waited_log + ".lock", 2.0) if _lock_mod is not None else None
+if _holder is not None:
+    _real_sleep = time.sleep
+    _released = []
+
+    def _release_on_poll(_seconds):
+        if not _released:
+            _released.append(True)
+            _lock_mod.release(_holder)
+        _real_sleep(0)
+
+    _saved_time, _saved_wait = _lock_mod.time, _hook_state._LOCK_WAIT_SECONDS
+    _lock_mod.time = types.SimpleNamespace(monotonic=time.monotonic, sleep=_release_on_poll)
+    _hook_state._LOCK_WAIT_SECONDS = 0
+    try:
+        _waited_ok = _hook_state.append_jsonl_rotating(_waited_log, [{"waited": True}], max_bytes=None) is True
+    finally:
+        _lock_mod.time, _hook_state._LOCK_WAIT_SECONDS = _saved_time, _saved_wait
+        if not _released:
+            _lock_mod.release(_holder)
+    _waited_lines = (io.open(_waited_log, encoding="utf-8").read().splitlines()
+                     if os.path.exists(_waited_log) else [])
+else:
+    _waited_ok, _waited_lines = False, []
+check("a contended append waits for the lock and lands its row",
+      _waited_ok and len(_waited_lines) == 1 and json.loads(_waited_lines[0]).get("waited") is True,
+      "wrote %r, rows %r" % (_waited_ok, _waited_lines))
+
+# The append takes the file's lock itself, which is not re-entrant: a caller holding that lock around it would
+# wait forever. Drive the real caller that once did.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
 import review_ledger  # noqa: E402
 from pathlib import Path  # noqa: E402

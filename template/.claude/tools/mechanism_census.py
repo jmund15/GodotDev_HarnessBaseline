@@ -1021,52 +1021,57 @@ def zero_use_kept(tool_rows, rulings, statuses, cut_epoch):
 
 
 def commits_since(repo, rulings):
-    """item -> ["<hash> <subject>", ...] newest first: the commits since the item's ruling date that touched it or a
-    name it had before a rename. One `git log` over the oldest ruling date serves every item, because one
-    `log --follow` per item cost seconds each on this history and a single timeout ended the census."""
+    """item -> (its name now, ["<hash> <subject>", ...] newest first): each ruled item followed forward through the
+    renames after its ruling date to the name it has now, with the fix commits since that date that touched any of its
+    names. Only a fix commit lists, because a bulk commit (a baseline pull, a cutover) touches every item it carries.
+    One `git log` over the oldest ruling date, read oldest first, serves every item, because one `log --follow` per
+    item cost seconds each on this history and a single timeout ended the census."""
     if not rulings:
         return {}
-    text = git(repo, "log", "--since=%s" % _midnight(min(rulings.values())), "-M", "--name-status",
+    text = git(repo, "log", "--reverse", "--since=%s" % _midnight(min(rulings.values())), "-M", "--name-status",
                "--format=%x1e%h %cs %s", "--", ".claude")
-    names = {item: {item} for item in rulings}
+    names = {item: item for item in rulings}
     found = {item: [] for item in rulings}
     for block in text.split("\x1e")[1:]:
         lines = [line for line in block.splitlines() if line.strip()]
         if not lines:
             continue
         sha, day, subject = (lines[0].split(" ", 2) + ["", ""])[:3]
-        touched = []
-        for line in lines[1:]:
-            parts = line.split("\t")
-            touched.append((parts[0][:1], parts[1:]))
+        touched = [(line.split("\t")[0][:1], line.split("\t")[1:]) for line in lines[1:]]
         for item, since in rulings.items():
             if day < since[:10]:
                 continue
             hit = False
             for status, paths in touched:
-                if names[item] & set(paths):
+                if names[item] in paths:
                     hit = True
-                    if status == "R" and len(paths) == 2 and paths[1] in names[item]:
-                        names[item].add(paths[0])
-            if hit:
-                found[item].append("%s %s" % (sha, subject))
-    return found
+                    if status == "R" and len(paths) == 2 and paths[0] == names[item]:
+                        names[item] = paths[1]
+            if hit and FIX_RE.match(subject):
+                found[item].insert(0, "%s %s" % (sha, subject))
+    return {item: (names[item], found[item]) for item in rulings}
 
 
 def changed_since_rulings(repo, args, now, flaky_rows, deny_by_hook, events):
     out = []
     rulings, _statuses = load_rulings(args.rulings or os.path.join(repo, ".claude", "census_reviews.jsonl"))
     history = commits_since(repo, rulings)
-    for item, since in sorted(rulings.items()):
+    present = set(tree_files(repo, "HEAD"))
+    newest = {}
+    for item, since in rulings.items():
+        name = history[item][0]
+        if name in present and (name not in newest or since > newest[name][0]):
+            newest[name] = (since, item)
+    for name, (since, item) in sorted(newest.items()):
         when = _parse_ts(since) or now
-        base = os.path.basename(item)
-        commits = history[item]
+        base = os.path.basename(name)
+        commits = history[item][1]
         reds = sum(1 for ts, _head, st, _mode in events.get(base, []) if st == "fail" and ts >= when.timestamp())
         flaky = sum(1 for row in flaky_rows
                     if row.get("proof") == base and float(row.get("ts") or 0) >= when.timestamp())
         denies = sum(1 for t in deny_by_hook.get(base, {}).get("times", []) if t.timestamp() >= when.timestamp())
         if commits or reds or flaky or denies:
-            out.append({"item": item, "date": since, "commits": commits, "reds": reds, "flaky": flaky,
+            out.append({"item": name, "date": since, "commits": commits, "reds": reds, "flaky": flaky,
                         "denies": denies})
     return out
 

@@ -124,28 +124,26 @@ PY = "from pathlib import Path\nPath('%s').write_text('y')" % RULE
 WRITE_SCRIPT = "cat > .claude/scratch/s.py <<'EOF'\n%s\nEOF\n" % PY
 WRITE_SHELL = "cat > .claude/scratch/s.sh <<'EOF'\necho y > %s\nEOF\n" % RULE
 
-# A variable the command itself settles does not move a path out of the checkout, and one it cannot settle does not
-# excuse a `.claude/` doctrine tail.
-VARIABLE_CASES = [
-    ("$CLAUDE_PROJECT_DIR", 'echo x > "$CLAUDE_PROJECT_DIR/%s"' % RULE, "Bash", DENY),
-    ("$PWD", 'echo x > "$PWD/%s"' % RULE, "Bash", DENY),
-    ("${PWD}", 'echo x > "${PWD}/%s"' % RULE, "Bash", DENY),
-    ("literal assignment", 'ROOT=%s; echo x > "$ROOT/%s"' % (REPO, RULE), "Bash", DENY),
-    ("git top level", 'echo x > "$(git rev-parse --show-toplevel)/%s"' % RULE, "Bash", DENY),
-    ("git top level held in a name", 'R=$(git rev-parse --show-toplevel); tee "$R/%s" <<<y' % RULE, "Bash", DENY),
-    ("git -C top level", 'cp .claude/scratch/n.md "$(git -C . rev-parse --show-toplevel)/%s"' % RULE, "Bash", DENY),
-    ("variable leaf below a literal doctrine dir", "f=x; echo x > .claude/rules/$f.md", "Bash", DENY),
-    ("unknown leaf below a literal doctrine dir", "echo x > .claude/rules/$1.md", "Bash", DENY),
-    ("unsettled root with a doctrine tail", 'echo x > "$SOMEWHERE/%s"' % RULE, "Bash", DENY),
-    ("loop variable root", 'for r in a b; do echo x > "$r/%s"; done' % RULE, "Bash", DENY),
-    ("python heredoc path the shell expands", "python3 - <<EOF\nopen('$PWD/%s','w')\nEOF" % RULE, "Bash", DENY),
-    ("PowerShell $PWD", 'Set-Content "$PWD/%s" y' % RULE, "PowerShell", DENY),
-    ("PowerShell $env:CLAUDE_PROJECT_DIR", '"y" > "$env:CLAUDE_PROJECT_DIR/%s"' % RULE, "PowerShell", DENY),
-    ("PowerShell literal assignment", '$r = "%s"; "y" > "$r/%s"' % (REPO, RULE), "PowerShell", DENY),
-    ("PowerShell unsettled root", '"y" > "$dest/%s"' % RULE, "PowerShell", DENY),
-    ("PowerShell temp variable is allowed", '"y" > "$env:TEMP/hswg/%s"' % RULE, "PowerShell", ALLOW),
+# A path holding a shell expansion, a substitution or an interpreter-computed value is not decidable from the
+# command text: the pre-call deny reads only the literal paths `_shell_writes` extracts, and `harness_shell_write_check`
+# owns the observed change (`test_harness_shell_write_check.py` carries the variable-path advisory).
+EXPANSION_CASES = [
+    ("shell variable root", 'echo x > "$CLAUDE_PROJECT_DIR/%s"' % RULE, "Bash", ALLOW),
+    ("shell $PWD", 'echo x > "$PWD/%s"' % RULE, "Bash", ALLOW),
+    ("literal assignment root", 'ROOT=%s; echo x > "$ROOT/%s"' % (REPO, RULE), "Bash", ALLOW),
+    ("git top level", 'echo x > "$(git rev-parse --show-toplevel)/%s"' % RULE, "Bash", ALLOW),
+    ("variable leaf below a literal doctrine dir", "f=x; echo x > .claude/rules/$f.md", "Bash", ALLOW),
+    ("unsettled root with a doctrine tail", 'echo x > "$SOMEWHERE/%s"' % RULE, "Bash", ALLOW),
+    ("python heredoc path the shell expands", "python3 - <<EOF\nopen('$PWD/%s','w')\nEOF" % RULE, "Bash", ALLOW),
+    # the outer shell expands `$ROOT` inside the double quotes, so `bash -c` receives a literal path and writes it
+    ("outer name inside bash -c", 'ROOT=%s; bash -c "echo y > $ROOT/%s"' % (REPO, RULE), "Bash", DENY),
+    ("outer name a single-quoted bash -c body leaves unset", "ROOT=%s; bash -c 'echo y > $ROOT/%s'" % (REPO, RULE),
+     "Bash", ALLOW),
+    ("settled root inside a heredoc script",
+     "bash <<'EOF'\necho y > \"$CLAUDE_PROJECT_DIR/%s\"\nEOF" % RULE, "Bash", ALLOW),
+    ("PowerShell $PWD", 'Set-Content "$PWD/%s" y' % RULE, "PowerShell", ALLOW),
+    ("PowerShell literal assignment", '$r = "%s"; "y" > "$r/%s"' % (REPO, RULE), "PowerShell", ALLOW),
     ("mktemp fixture, quoted, is allowed", 'D="$(mktemp -d)"; printf x > "$D/%s"' % RULE, "Bash", ALLOW),
-    ("cd into a mktemp dir is allowed", 'D=$(mktemp -d); cd "$D" && printf x > %s' % RULE, "Bash", ALLOW),
     ("mktemp template under temp is allowed",
      'D=`mktemp -d /tmp/hswg.XXXX`; printf x > $D/%s' % RULE, "Bash", ALLOW),
     ("TMPDIR with a default is allowed", 'printf x > "${TMPDIR:-/tmp}/r/%s"' % RULE, "Bash", ALLOW),
@@ -188,33 +186,9 @@ SCRIPT_CASES = [
      'source ./env.sh; printf x > "$(mktemp -d)/%s"' % RULE, "Bash", ALLOW),
 ]
 
-# Temp and scratch fixtures recorded calls build where the walk cannot read the shell: after a `source` or a `cd` that
-# may fail, and inside a script whose root is its own argument.
-FIXTURE_CASES = [
-    ("mktemp name in a sourcing bash -c is allowed",
-     "bash -c '. ./lib.sh\nt=\"$(mktemp -d)\"; printf x > \"$t/.claude/CLAUDE.md\"'", "Bash", ALLOW),
-    ("mktemp name after a source is allowed",
-     'source ./env.sh; t="$(mktemp -d)"; printf x > "$t/%s"' % RULE, "Bash", ALLOW),
-    ("scratch name held from $(pwd) after a cd is allowed",
-     "cd %s/.claude/worktrees/w; T=$(pwd)/.claude/scratch/t; : > $T/home/.claude/CLAUDE.md" % REPO, "Bash", ALLOW),
-    ("a written script rooted at its own argument is allowed",
-     "cat > .claude/scratch/s.sh <<'EOF'\nT=$1/plant\nprintf x > \"$T/%s\"\nEOF\nbash .claude/scratch/s.sh d" % RULE,
-     "Bash", ALLOW),
-    ("a literal root stays judged after a source", 'source ./env.sh; R=%s; echo x > "$R/%s"' % (REPO, RULE),
-     "Bash", DENY),
-    ("an unset named root in bash -c is judged", "bash -c 'echo y > \"$UNSET_ROOT/%s\"'" % RULE, "Bash", DENY),
-    ("an unset named root in a written script is judged",
-     "cat > .claude/scratch/s.sh <<'EOF'\necho y > \"$UNSET_ROOT/%s\"\nEOF\nbash .claude/scratch/s.sh" % RULE,
-     "Bash", DENY),
-    ("a positional root in bash -c is allowed", "bash -c 'echo y > \"$1/%s\"' _ /elsewhere" % RULE, "Bash", ALLOW),
-    ("a settled root inside a script is judged","bash <<'EOF'\necho y > \"$CLAUDE_PROJECT_DIR/%s\"\nEOF" % RULE,
-     "Bash", DENY),
-]
-
 PY_HEREDOC = "python3 - <<'EOF'\n%s\nEOF" % PY
 
-# The command word behind a reserved word or a wrapper, a script under a new name, and the two reads that must stay
-# strict: a copy's source and a name a later `read` sets.
+# The command word behind a reserved word or a wrapper, a script under a new name, and a copy's unread source.
 POSITION_CASES = [
     ("interpreter under timeout", "timeout 60 " + PY_HEREDOC, "Bash", DENY),
     ("versioned interpreter", "python3.12 - <<'EOF'\n%s\nEOF" % PY, "Bash", DENY),
@@ -225,9 +199,6 @@ POSITION_CASES = [
     ("moved script run", WRITE_SCRIPT + "mv .claude/scratch/s.py .claude/scratch/t.py && python3 .claude/scratch/t.py",
      "Bash", DENY),
     ("unread copy source authors text", 'cp "$SOMEWHERE/%s" %s' % (RULE, RULE), "Bash", DENY),
-    ("outer name inside bash -c", 'ROOT=%s; bash -c "echo y > $ROOT/%s"' % (REPO, RULE), "Bash", DENY),
-    ("outer name inside a shell heredoc", "ROOT=%s; bash <<EOF\necho y > $ROOT/%s\nEOF" % (REPO, RULE), "Bash", DENY),
-    ("read replaces an earlier temp value", 'R=/tmp/z; read -r R < f; echo y > "$R/%s"' % RULE, "Bash", DENY),
     ("outer temp name inside bash -c is allowed", 'D=$(mktemp -d); bash -c "echo y > $D/%s"' % RULE, "Bash", ALLOW),
     ("copied script not run is allowed", WRITE_SCRIPT + "cp .claude/scratch/s.py .claude/scratch/t.py", "Bash", ALLOW),
     ("command -v probe is allowed", "command -v python3 >/dev/null && echo ok", "Bash", ALLOW),
@@ -239,7 +210,7 @@ POSITION_CASES = [
     ("a script's own -n argument still runs it", WRITE_SHELL + "bash .claude/scratch/s.sh -n", "Bash", DENY),
 ]
 
-CASES = VARIABLE_CASES + SCRIPT_CASES + FIXTURE_CASES + POSITION_CASES + [
+CASES = EXPANSION_CASES + SCRIPT_CASES + POSITION_CASES + [
     # The incident's shape and every other write form on a governed path.
     ("python heredoc write_text to a hook .py is allowed (harness code)", HEREDOC_WRITE, "Bash", ALLOW),
     ("python heredoc write_text to a skill .md is denied",
@@ -336,6 +307,50 @@ CASES = VARIABLE_CASES + SCRIPT_CASES + FIXTURE_CASES + POSITION_CASES + [
     # time, so the command text decides nothing; `harness_shell_write_check` observes the change after the call.
     ("script on disk taking the harness root as an argument is the coverage limit",
      "cd %s/.claude && git status --short | head; python3 scratch/drive/fanout/edit_docs.py ." % REPO, "Bash", ALLOW),
+    # An unresolved cd leaves the base unknown: a relative target after it is the post-call check's, as an unexpanded
+    # path is; an absolute target is still placed, and a resolvable cd still moves the base.
+    ("relative write after a mktemp cd is left to the post-call check",
+     'D=$(mktemp -d); cd "$D" && printf x > .claude/rules/x.md', "Bash", ALLOW),
+    ("relative write after a cd through a literal assignment is denied",
+     'D=%s; cd "$D" && printf x > .claude/rules/x.md' % REPO, "Bash", DENY),
+    ("relative write after a cd through a literal assignment elsewhere is allowed",
+     'D=%s; cd "$D" && printf x > .claude/rules/x.md' % ELSEWHERE, "Bash", ALLOW),
+    ("absolute governed write after an unresolved cd is denied",
+     'cd "$D" && printf x > %s/%s' % (REPO, RULE), "Bash", DENY),
+    ("absolute other write after an unresolved cd is allowed",
+     'cd "$D" && printf x > %s/x.md' % ELSEWHERE, "Bash", ALLOW),
+    ("relative write after a resolvable cd to elsewhere is allowed",
+     'cd %s && printf x > %s' % (ELSEWHERE, RULE), "Bash", ALLOW),
+    # Every other way the shell's directory moves sets the base the same way: pushd/popd, the prefixes that reach
+    # the moving builtins, eval and source; a move in a child shell does not move the base after it.
+    ("pushd into .claude, relative write", "pushd .claude && echo x >> guards/common.md", "Bash", DENY),
+    ("pushd into scratch, relative write", "pushd .claude/scratch/t1 && echo x > guards.md", "Bash", ALLOW),
+    ("relative write after an unresolvable pushd is left to the post-call check",
+     'D=$(mktemp -d); pushd "$D" && printf x > .claude/rules/x.md', "Bash", ALLOW),
+    ("absolute governed write after an unresolvable pushd is denied",
+     'pushd "$D" && printf x > %s/.claude/rules/x.md' % REPO, "Bash", DENY),
+    ("relative write after popd is left to the post-call check",
+     "popd; printf x > .claude/rules/x.md", "Bash", ALLOW),
+    ("builtin cd into .claude, relative write", "builtin cd .claude && echo x >> guards/common.md", "Bash", DENY),
+    ("command -p cd into .claude, relative write", "command -p cd .claude && echo x >> guards/common.md",
+     "Bash", DENY),
+    ("eval cd into .claude, relative write", "eval 'cd .claude' && echo x >> guards/common.md", "Bash", DENY),
+    ("relative write after an unreadable eval is left to the post-call check",
+     'eval "$C" && printf x > .claude/rules/x.md', "Bash", ALLOW),
+    ("relative write after source is left to the post-call check",
+     'source ./env.sh && printf x > .claude/rules/x.md', "Bash", ALLOW),
+    ("redirect on a cd segment is placed before the move", "cd .claude > .claude/rules/x.md", "Bash", DENY),
+    ("subshell cd does not move the base after it", "(cd .claude); echo x >> guards/common.md", "Bash", ALLOW),
+    ("pipeline stage cd does not move the base after it",
+     "cd .claude | cat; echo x >> guards/common.md", "Bash", ALLOW),
+    ("background cd does not move the base after it", "cd .claude & echo x >> guards/common.md", "Bash", ALLOW),
+    # Wrapper directory options, `builtin eval`, and a branch that does not run reach the same base.
+    ("builtin eval writes a rule", "builtin eval 'echo y > .claude/rules/x.md'", "Bash", DENY),
+    ("env -C moves a shell write into rules", "env -C .claude sh -c 'echo y > rules/x.md'", "Bash", DENY),
+    ("env -C with an unknown directory leaves a relative write to the post-call check",
+     'env -C "$D" sh -c "echo y > .claude/rules/x.md"', "Bash", ALLOW),
+    ("a branch that does not run does not move to .claude",
+     "if false; then cd .claude; fi; echo x > rules/x.md", "Bash", ALLOW),
 ]
 
 
@@ -357,7 +372,7 @@ def main():
         failures.append("dispatcher: want deny got %s %s" % (got, reason[:300]))
 
     # Spawned: the registered command runs as its own interpreter, imports, and denies with the same channel.
-    got, reason = run('echo x > "$PWD/%s"' % RULE, spawned=True)
+    got, reason = run('echo x > %s/%s' % (REPO, RULE), spawned=True)
     if got != DENY:
         failures.append("spawned guard: want deny got %s %s" % (got, reason[:300]))
 

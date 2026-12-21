@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -89,17 +90,22 @@ def write_cache(path, transport, reading):
 
 def plan_of(root, launcher, env):
     """The registry's plan for `launcher`: plan, configDir, default-login flag, credentialVar, credentialFile,
-    through `model_registry.plan-for-launcher` in process over the launcher's environment."""
+    through `model_registry.py launch-fields --launcher` in process over the launcher's environment."""
     tools = str(Path(root) / ".claude" / "tools")
     if tools not in sys.path:
         sys.path.insert(0, tools)
     import model_registry
     out = io.StringIO()
     with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out):
-        rc = model_registry.main(["plan-for-launcher", launcher])
+        rc = model_registry.main(["launch-fields", "--launcher", launcher])
     if rc != 0:
-        raise AssertionError(f"plan-for-launcher {launcher} exit {rc}")
-    return out.getvalue().rstrip("\n").split("\t")
+        raise AssertionError(f"launch-fields --launcher {launcher} exit {rc}")
+    facts = {}
+    for line in out.getvalue().splitlines():
+        name, _, quoted = line.partition("=")
+        facts[name] = shlex.split(quoted)[0] if quoted else ""
+    return (facts["SC_PLAN"], facts["SC_PLAN_CONFIG_DIR"], facts["SC_PLAN_DEFAULT_LOGIN"],
+            facts["SC_PLAN_CREDENTIAL_VAR"], facts["SC_PLAN_CREDENTIAL_FILE"])
 
 
 def transport_cost_model(root, plan):

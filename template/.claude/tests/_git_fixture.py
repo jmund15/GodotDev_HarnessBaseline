@@ -109,11 +109,33 @@ def _make_writable(path):
                 pass
 
 
+def _writable(func, path, _exc):
+    # A read-only git object file, which Windows refuses to unlink.
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
 def remove(path):
-    """Delete `path` and everything below it, read-only git files included."""
-    if os.path.exists(path):
-        _make_writable(path)
-        shutil.rmtree(path, ignore_errors=True)
+    """Delete `path` and everything below it, read-only git files included. A directory a just-exited child or a
+    scanner holds for a moment (Windows WinError 32) is retried briefly, then left: the proof runner sweeps its
+    temp root once the proof ends."""
+    if not os.path.exists(path):
+        return
+    for attempt in range(5):
+        try:
+            _make_writable(path)
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(path, onexc=_writable)
+            else:
+                shutil.rmtree(path, onerror=_writable)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            if attempt == 4:
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                time.sleep(0.5)
 
 
 @contextlib.contextmanager

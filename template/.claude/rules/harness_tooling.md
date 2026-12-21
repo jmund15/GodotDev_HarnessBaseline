@@ -149,6 +149,16 @@ sidecar shells inherit admission.
 
 A child of a console-less process allocates its own console, which Windows hands to the default terminal: a visible window per child, and a persistent error window when the child dies before the handoff finishes. A worker that outlives its launcher takes `detach_options()` (`hooks/_bounded_run.py`; the keywords carry the worker's `env` with its job id, so a spawn is `**detach_options(env)`, never a hand-written `env=`). Never `DETACHED_PROCESS`, `CREATE_NEW_CONSOLE`, Node `detached: true` or a `Start-Process` with neither `-WindowStyle Hidden` nor `-NoNewWindow`; a spawn-shape proof scans for each. A new spawn shape proves itself the way the shape was found: spawn a console child, then count new terminal windows.
 
+## A shell guard stops an honest mistake, not a deliberate bypass
+
+The loss floor (`hooks/dangerous_shell_guard.py`) and the worktree guard (`hooks/sidecar_workdir_guard.py`) read a
+command to stop an agent's honest mistake: a loss it cannot see, a write into the wrong checkout. They read the spellings an honest agent writes (a held `$GIT`, quotes, `-C`, `cd`, a
+substitution, a launched body, a script the command wrote). A form only a deliberate respelling reaches, which no
+recorded call shows, is out of their scope: a review does not mark such a finding `critical`, grades it `thorough`
+(below the bar at `normal`, `orchestration` reference `rigor.md`), and a fix job lists it as residual instead of coding it, because a reader of shell text always has one more spelling and chasing each one
+grows the guard without end. Evidence that an agent respelled a command on purpose changes the threat, and the answer
+is isolation, never more parsing.
+
 ## Unknown values fail CLOSED, on the safe side of the comparison
 
 A lookup with a permissive default (`WIDTH.get(tier, 2)` where 2 means "widest") turns an unrecognized

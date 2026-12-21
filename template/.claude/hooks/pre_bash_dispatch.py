@@ -61,6 +61,9 @@ try:
         raise ImportError("_shell_lex: " + _git_commit.LEXER_ERROR)
     import _shell_lex  # noqa: E402
 
+    _bootstrap = '_shell_code'  # the one production of the code a command holds
+    import _shell_code  # noqa: E402
+
     _bootstrap = 'sidecar_argv'  # _git_commit tolerates its absence; the shell guards need it
     import sidecar_argv  # noqa: E402,F401
 
@@ -168,10 +171,10 @@ _STOP_MEMBERS = frozenset({'kill_guard'})
 
 
 def _resolved_text(command):
-    """The words the shell passes in `command` and every body it runs (`_shell_lex.walk`), plus each heredoc body:
+    """The words the shell passes in `command` and every body it holds (`_shell_code.walk`), plus each heredoc body:
     a quoted or escaped spelling (`pk""ill`, `dot\\net`) reads as the word it runs, so a stub's matcher sees it."""
     parts = []
-    for _kind, _text, segments, _depth in _shell_lex.walk(command):
+    for _kind, _text, segments, _depth in _shell_code.walk(command):
         for segment in segments:
             parts.extend(word.value for word in segment.words)
             parts.extend(heredoc.body for heredoc in segment.heredocs)
@@ -382,6 +385,21 @@ def _bounded(module):
     return module is _git_commit or getattr(module, 'FAIL_CLOSED', False) or module.__name__ in _FLOOR_MEMBERS
 
 
+def _read_command(payload):
+    """Read the code the payload's command holds once, at the payload's directory, before any member asks
+    (`_shell_code.code`): a member that asks with no directory then shares this production, whatever order the
+    members ask in. The dispatch reads it again after a member rewrites the command. A reading that fails here is left
+    to the members, whose own faults the chain judges."""
+    command = (payload.get("tool_input") or {}).get("command")
+    if not isinstance(command, str):
+        return
+    try:
+        _shell_code.code(_shell_lex.PowerShellText(command) if payload.get("tool_name") == "PowerShell" else command,
+                         payload.get("cwd") or None)
+    except Exception:  # noqa: BLE001 - each member reads it again under its own fault handling
+        pass
+
+
 def _dispatch(raw_payload, hooks, ends):
     decision, reason, contexts, extra, user_stderr, lost = None, None, [], {}, [], []
     started = _spent_mark()  # before the router: its once-lines drop with every other hook's on a block
@@ -405,6 +423,7 @@ def _dispatch(raw_payload, hooks, ends):
         raw_payload = json.dumps(payload)
         extra['updatedInput'] = updated
     contexts.extend(("run_call_router", line) for line in routing_context)  # a route's line states whose code the call runs even when no rewrite was needed
+    _read_command(payload)
     for module, argv_tail in hooks:
         before = _spent_mark()
         member_payload = raw_payload
@@ -459,6 +478,7 @@ def _dispatch(raw_payload, hooks, ends):
             payload['tool_input'] = dict(payload.get('tool_input') or {}, **hso['updatedInput'])
             raw_payload = json.dumps(payload)
             extra['updatedInput'] = payload['tool_input']
+            _read_command(payload)  # the later members judge the rewrite
         for key, value in hso.items():
             if key not in ("hookEventName", "permissionDecision", "permissionDecisionReason",
                            "additionalContext", "updatedInput", FAULT_FIELD) and key not in extra:

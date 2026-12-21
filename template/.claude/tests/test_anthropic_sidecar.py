@@ -1,10 +1,11 @@
 """Proof for anthropic_sidecar.sh, the `anthropic` plan's launcher: `--check` and `--check --deep` run through a stub claude with the
 plan's credential planted, a bad flag is refused, and the child's prompt-cache TTL follows the kind and `SIDECAR_CACHE_TTL`.
-The kind rows' cacheTtl and the plan-for-launcher lookup are read in process; the launcher's own boundaries launch live.
+The kind rows' cacheTtl and the launch-fields --launcher lookup are read in process; the launcher's own boundaries launch live.
 No network, no paid call."""
 import contextlib
 import io
 import os
+import shlex
 import sys
 import tempfile
 from pathlib import Path
@@ -58,12 +59,17 @@ def kind_row_ttl(kind):
 
 
 def launcher_plan(launcher, env):
-    """`model_registry.py plan-for-launcher` in process over the launch's environment."""
+    """`model_registry.py launch-fields --launcher` in process over the launch's environment."""
     out = io.StringIO()
     with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out):
-        rc = model_registry.main(["plan-for-launcher", launcher])
+        rc = model_registry.main(["launch-fields", "--launcher", launcher])
     assert rc == 0, (launcher, rc)
-    return out.getvalue().rstrip("\n").split("\t")
+    facts = {}
+    for line in out.getvalue().splitlines():
+        name, _, quoted = line.partition("=")
+        facts[name] = shlex.split(quoted)[0] if quoted else ""
+    return (facts["SC_PLAN"], facts["SC_PLAN_CONFIG_DIR"], facts["SC_PLAN_DEFAULT_LOGIN"],
+            facts["SC_PLAN_CREDENTIAL_VAR"], facts["SC_PLAN_CREDENTIAL_FILE"])
 
 
 if __name__ == "__main__":
