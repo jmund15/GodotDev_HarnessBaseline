@@ -349,6 +349,22 @@ def test_a_proof_under_xdist_runs_one_case_job_at_a_time(tmp_path):
     assert code == 0 and recorded() == ["2", "2"], (recorded(), out)
 
 
+def test_only_a_shared_xdist_run_records_the_passes_its_bounds_read(tmp_path):
+    """The bridge under `-n` writes each proof's and each shard's pass for the next such run to bound from; a run
+    without xdist writes none."""
+    ok = "import sys\n\nif __name__ == '__main__':\n    sys.exit(0)\n"
+    tests = plant(tmp_path, {"test_a.py": ok, "test_b.py": ok}, {"proof_shards": {"test_b.py": 2}})
+    store = tests.parent / "logs" / "harness_proof_durations.json"
+
+    def recorded():
+        return sorted(json.loads(store.read_text()).get("__shared_passes__", {})) if store.exists() else []
+
+    code, out = run_pytest(tests, "-p", "no:xdist")
+    assert code == 0 and recorded() == [], (recorded(), out)
+    code, out = run_pytest(tests, "-n", "2")
+    assert code == 0 and recorded() == ["test_a.py", "test_b.py[1/2]", "test_b.py[2/2]"], (recorded(), out)
+
+
 NATIVE_ENV = (
     "import os\n\n\n"
     "def test_a_native_case_sees_the_proof_environment():\n"

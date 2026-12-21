@@ -356,6 +356,7 @@ def case_a_pushed_history_clones_and_commits_on_top():
 
 
 def main():
+    fx.warm()  # one layout for every case process to copy
     return run_cases([value for name, value in globals().items() if name.startswith("case_")])
 
 

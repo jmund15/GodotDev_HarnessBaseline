@@ -15,7 +15,8 @@ that runs the file the way `harness_tests.py` does
 `pytest -n auto` run covers the battery. A pytest file collected in process gets the same environment and the same
 deadline per case (`_proof_environment`). A proof's deadline is the runner's own (`_deadline.timeout_for`), and
 the run's live pace stretches it while the proof runs (`_deadline.LivePace`). A run with no recorded passes and
-no passing peers keeps the flat bound.
+no passing peers keeps the flat bound. Under xdist each proof item also records its own pass and is bounded from it
+(`_deadline.SHARED_PASSES`), since the local runner's pass was timed unlike this run.
 A proof whose file has a `proof_shards` row collects as one `proof` item per shard (`proof[2/3]`), each a child told
 its `HARNESS_PROOF_SHARD` and `HARNESS_PROOF_SHARDS`, so xdist spreads a slow proof's cases over the workers.
 `proof_excluded` and `proof_heavy` skip with their reason unless `--harness-all` (the runner's `--all`);
@@ -98,6 +99,8 @@ _KNOWN = _deadline.read_known(str(CLAUDE))
 _deadline._git_run.local_env_vars()
 # The run's pace: this worker's own passes until `pytest_configure` names the file the workers share.
 _PACE = _deadline.LivePace(None)
+# Whether this process is an xdist worker sharing the machine, as `pytest_configure` finds it.
+_SHARED_RUN = False
 
 
 def _here(path):
@@ -139,10 +142,12 @@ def _bridged(path, config):
     return True
 
 
-def _timeout(path):
+def _timeout(path, item=None):
     """A proof's base deadline: the runner's own decision (`_deadline.timeout_for`), so a proof whose honest run
-    is close to the flat bound is not timed out on a quiet machine, let alone a loaded one."""
-    return _deadline.timeout_for(str(path), _TIMEOUTS, _KNOWN)
+    is close to the flat bound is not timed out on a quiet machine, let alone a loaded one. `item` adds that
+    child's shared pass. Collection order leaves it out: every worker must sort alike, and these passes are written
+    while the run goes."""
+    return _deadline.timeout_for(str(path), _TIMEOUTS, _KNOWN, item=item)
 
 
 # The temp folder the run started in, before any case points TMP at its own root: a worker and its controller share it.
@@ -300,9 +305,10 @@ def _run_case(path, shard=None, shards=1):
     load a peer answers for. In the main check the proof goes through the pass cache: a would-hit pass reuses the
     row it stands on, and about one in five runs anyway (`evidence.attempt`). Returns `(result, row, verified)`."""
     cache = _pass_cache() if _reusable(path) else None
+    item = _deadline.item_name(str(path), shard, shards) if _SHARED_RUN else None
 
     def launch(recheck, sink):
-        return _attempt.run_proof(str(path), timeout=_timeout(path), root=str(CLAUDE.parent), pytest_lane=True,
+        return _attempt.run_proof(str(path), timeout=_timeout(path, item), root=str(CLAUDE.parent), pytest_lane=True,
                                   stretch=_PACE.factor, shard=shard, shards=shards, typed=True, reads_sink=sink)
 
     outcome = _evidence.attempt(cache, str(path), launch, verify=cache is not None,
@@ -311,6 +317,8 @@ def _run_case(path, shard=None, shards=1):
                                 shard=shard, shards=shards)
     if outcome.result.status == "pass":
         _PACE.observe(outcome.result.run_s, _deadline.recorded_time(str(path), _KNOWN))
+        if item and outcome.row is None:
+            _deadline.record_shared_pass(str(CLAUDE), item, outcome.result.run_s)
     return outcome.result, outcome.row, outcome.verified, outcome.unobserved, outcome.evict_failed, outcome.missed
 
 
@@ -414,7 +422,8 @@ def _shared(config):
 
 
 def pytest_configure(config):
-    global _PACE
+    global _PACE, _SHARED_RUN
+    _SHARED_RUN = _shared(config)
     # xdist sets the run's uid in every worker's environment, so the workers of one run share one pace file and two
     # runs on the machine never mix. Only a worker's uid is its own run's: a run with no workers inherits a parent
     # run's uid, so it keeps its pace in memory, and so does a proof's own nested pytest (`HARNESS_PROOF_TIMEOUT_S`).

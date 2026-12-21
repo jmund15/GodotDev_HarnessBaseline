@@ -4,6 +4,11 @@ runs, so only a proof slower than the rest of its run ever reaches the bound. Th
 slows most proofs of the run is absorbed, and load that hits only some of them (a spike while the rest ran
 quick) barely moves it, so those proofs can still reach their bound.
 
+A pass bounds well only a run like the one that timed it. The local runner records a whole proof run alone, with its
+own case width; a shared xdist run gives each proof or shard one case job beside peers on every core, and can take
+many times as long. So such a run also records its own passes (`SHARED_PASSES`, one per proof or shard) and bounds
+from the longer of that pass and the local one.
+
 Both callers make the same decisions here rather than each keeping a copy: `scripts/harness_tests.py` for a local
 run, and the pytest bridge (`tests/conftest.py`) for the main check. Under xdist every worker is its own process
 and the proofs with the largest bound start first, so a worker's own passes arrive too late to stretch the proof
@@ -16,13 +21,14 @@ import threading
 import time
 
 import _git_run
-from _hook_state import read_json_salvage
+from _hook_state import read_json_salvage, update_json_locked
 
 from _proof_runner import attempt
 
 LOAD_FACTOR = 3        # a proof's base bound is this many times its last whole pass
 DEFAULT_TIMEOUT = attempt.DEFAULT_TIMEOUT  # seconds, for a proof with no cap and no recorded time
 DURATIONS = "proof_durations.json"
+SHARED_PASSES = "__shared_passes__"  # in the durations file: {item: seconds}, the last pass in a shared xdist run
 
 _COMMON_DIRS = {}  # {claude dir: its repository's common git dir}
 COMMON_DIR_KEY = "HARNESS_GIT_COMMON_DIR"  # JSON [claude dir, common dir]: the first answer of a run, for its children
@@ -85,16 +91,37 @@ def recorded_time(path, known):
     return None
 
 
-def timeout_for(path, caps, known, default=DEFAULT_TIMEOUT, factor=LOAD_FACTOR):
+def item_name(path, shard=None, shards=1):
+    """The name one child of a proof records its shared pass under: the file, or one of its shards."""
+    name = os.path.basename(path)
+    return name if shard is None else "%s[%d/%d]" % (name, shard + 1, shards)
+
+
+def record_shared_pass(claude_dir, item, seconds):
+    """Keeps `item`'s pass in a shared run. A write that fails is dropped: the next run keeps the older bound."""
+    def update(state):
+        rows = state.get(SHARED_PASSES)
+        if not isinstance(rows, dict):
+            rows = state[SHARED_PASSES] = {}
+        rows[item] = round(seconds, 1)
+    update_json_locked(durations_path(claude_dir), update)
+
+
+def timeout_for(path, caps, known, default=DEFAULT_TIMEOUT, factor=LOAD_FACTOR, item=None):
     """A proof's base deadline at recorded pace: its `proof_timeouts` cap (`caps`), else `factor` times its
-    `recorded_time` when that beats `default`, else `default`. A cap that is not a positive whole number of
+    recorded seconds when that beats `default`, else `default`. Those are its `recorded_time`, or, for a child of a
+    shared run (`item`, from `item_name`), the longer of that and the item's shared pass. A cap that is not a positive whole number of
     seconds is no cap: the table is authored data, and a value the child could not be bounded by must not become
     the bound. While the proof runs, the run's live pace stretches it."""
     seconds = caps.get(os.path.basename(path))
     if isinstance(seconds, int) and not isinstance(seconds, bool) and seconds > 0:
         return seconds
-    recorded = recorded_time(path, known)
-    return max(default, factor * recorded) if recorded else default
+    rows = known.get(SHARED_PASSES)
+    shared = rows.get(item) if item and isinstance(rows, dict) else None
+    if not isinstance(shared, (int, float)) or isinstance(shared, bool):
+        shared = 0
+    recorded = max(recorded_time(path, known) or 0, shared)
+    return max(default, factor * recorded) if recorded > 0 else default
 
 
 PACE_PREFIX = "harness_proof_pace_"

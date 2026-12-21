@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -364,6 +365,64 @@ def case_the_bridge_asks_git_for_its_variable_list_before_its_workers_start(fail
                         % (done.returncode, done.stdout[-200:], done.stderr[-200:]))
 
 
+def case_a_shared_runs_bound_reads_the_pass_of_its_own_item(failures):
+    """A shared xdist run runs a proof unlike the local runner (one case job, peers on every core), so its bound
+    comes from that item's own earlier pass there. The local pass stays a floor, a cap still wins, another shard's
+    pass bounds nothing, and a run that is not shared reads none of it."""
+    known = {"__last_passes__": {name: {"run_s": 26.0} for name in ("test_a.py", "test_b.py", "test_c.py")},
+             "__shared_passes__": {"test_a.py": 100.0, "test_b.py": 10.0, "test_c.py": 100.0, "test_d.py[2/3]": 90.0,
+                                   "test_bad.py": "100"}}
+    with patch.object(bridge, "_TIMEOUTS", {"test_c.py": 45}), patch.object(bridge, "_KNOWN", known):
+        def bound(name, shard=None, shards=1, shared=True):
+            with patch.object(bridge, "_SHARED_RUN", shared, create=True):
+                seen = {}
+
+                def fake_run_proof(proof, **kwargs):
+                    seen.update(kwargs)
+                    return bridge._attempt.AttemptResult("fail", 1.0, "")
+
+                with patch.object(bridge._attempt, "run_proof", fake_run_proof):
+                    bridge._run_case(Path(name), shard, shards)
+                return seen["timeout"]
+
+        got = {"own pass": bound("test_a.py"), "local is the floor": bound("test_b.py"), "cap": bound("test_c.py"),
+               "its shard": bound("test_d.py", 1, 3), "another shard": bound("test_d.py", 0, 3),
+               "not a number": bound("test_bad.py"), "not shared": bound("test_a.py", shared=False)}
+    want = {"own pass": 300.0, "local is the floor": 120, "cap": 45, "its shard": 270.0, "another shard": 120,
+            "not a number": 120, "not shared": 120}
+    ok = got == want
+    print("%-4s a shared run's bound reads the pass of its own item" % ("ok" if ok else "FAIL"))
+    if not ok:
+        failures.append("shared bound: got %r want %r" % (got, want))
+
+
+def case_a_shared_runs_pass_is_recorded_for_its_item(failures):
+    """Only a shared run's own whole pass is written: a failure, a reused row and a run that is not shared leave the
+    store as it was, and the local runner's receipts are untouched."""
+    claude = os.path.join(tempfile.mkdtemp(prefix="proof_shared_"), ".claude")
+
+    def run(name, status, seconds, shard=None, shards=1, shared=True, row=None):
+        outcome = SimpleNamespace(result=bridge._attempt.AttemptResult(status, seconds, ""), row=row, verified=False,
+                                  unobserved=None, evict_failed=None, missed=None)
+        with patch.object(bridge, "CLAUDE", Path(claude)), patch.object(bridge, "_KNOWN", {}), \
+                patch.object(bridge, "_PACE", deadline.LivePace(None)), \
+                patch.object(bridge, "_SHARED_RUN", shared, create=True), \
+                patch.object(bridge._evidence, "attempt", lambda *a, **k: outcome):
+            bridge._run_case(Path(name), shard, shards)
+
+    run("test_a.py", "pass", 100.0)
+    run("test_a.py", "fail", 5.0)
+    run("test_a.py", "pass", 0.1, row={"tip": "t"})
+    run("test_a.py", "pass", 7.0, shared=False)
+    run("test_d.py", "pass", 50.0, shard=1, shards=3)
+    got = deadline.read_known(claude)
+    want = {"__shared_passes__": {"test_a.py": 100.0, "test_d.py[2/3]": 50.0}}
+    ok = got == want
+    print("%-4s a shared run's pass is recorded for its item" % ("ok" if ok else "FAIL"))
+    if not ok:
+        failures.append("shared record: got %r want %r" % (got, want))
+
+
 CASES = (
     case_a_peers_pass_stretches_the_proof_already_running,
     case_a_line_caught_mid_append_is_not_a_ratio,
@@ -381,6 +440,8 @@ CASES = (
     case_a_handed_down_common_dir_is_asked_again_when_it_cannot_hold,
     case_an_unanswered_common_dir_is_not_handed_down,
     case_the_bridge_asks_git_for_its_variable_list_before_its_workers_start,
+    case_a_shared_runs_bound_reads_the_pass_of_its_own_item,
+    case_a_shared_runs_pass_is_recorded_for_its_item,
 )
 
 
