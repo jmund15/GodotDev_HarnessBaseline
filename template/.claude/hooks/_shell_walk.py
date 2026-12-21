@@ -1510,13 +1510,13 @@ class LiteralValues:
 
     def _body_state(self, segment, state):
         """`state` a compound's own header or closer is read at: a body there runs before the compound's body, so
-        every later command's directory is already unknown."""
+        every later command keeps the directory it stood in and carries the removal a later `cd` may fail on."""
         return self._body_removal(state) if self._body_removes_here(segment, state) else state
 
     def _apply_body(self, segment, state, outcome):
         """`outcome` after `segment` ran: the command's own word expansions run in subshells, so they leave its own
-        directory certain (a body that took it makes the command fail, not move), but any later command's directory
-        is not, and the body may have taken any path a later command runs against."""
+        directory certain (a body that took it makes the command fail, not move); a later command keeps that
+        directory and carries the removal, and the body may have taken any path a later command runs against."""
         if not self._body_removes_here(segment, state):
             return outcome
         return tuple(None if side is None else self._body_removal(side) for side in outcome)
