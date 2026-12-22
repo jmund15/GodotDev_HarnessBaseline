@@ -41,8 +41,8 @@ MOVES = {
     "Irreversible Local Destruction": "name the exact path, or copy it aside first; never a glob or variable.",
     "Auto-Mode Bypass": "do not retry it another way: drop it, or ask the user one AskUserQuestion naming the action.",
 }
-GENERIC = ("if the owner asked for this action, ask them one AskUserQuestion naming it and re-issue it on their yes; "
-           "otherwise drop it (CLAUDE.core.md §Shell Discipline, Processes and permissions).")
+GENERIC = ("if the owner asked for this action, get their yes for it as CLAUDE.interactive.md §Answering and asking the "
+           "owner says; otherwise drop it (CLAUDE.core.md §Shell Discipline, Processes and permissions).")
 OVERNIGHT = ("/overnight is armed, so no one can answer: follow commands/overnight.md §Step 2 "
              "to decide or park with the actual blocker and default; the classifier denial still "
              "stands. Record the exact denied command in the Q row evidence; do not ask or bypass it.")
