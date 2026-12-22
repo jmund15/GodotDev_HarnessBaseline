@@ -54,7 +54,7 @@ def _load_audit():
 def _run(cwd: Path) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, str(AUDIT), "--strict"], cwd=cwd,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
 
 
@@ -67,7 +67,7 @@ def _env(root: Path) -> dict:
 
 def _git(cwd: Path, *args: str) -> bytes:
     result = subprocess.run(["git", *args], cwd=cwd, env=_env(cwd),
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
     return result.stdout
 
 

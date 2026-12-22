@@ -71,13 +71,6 @@ Then follow the printed next-steps checklist, and walk the **Known adaptation po
 
 ## Keeping projects and baseline in sync
 
-A project still on a schema-1 lock (its `.claude/baseline.lock.json` has `"schema": 1`) upgrades in one
-run of this checkout's engine, then clears the remaining judgment rows with `/sync_baseline`:
-
-```bash
-python3 template/.claude/tools/baseline_sync.py upgrade --project /path/to/Game --baseline-dir . --layers pure,coding,godot
-```
-
 The contract: **the baseline never changes for project-specific edits; every
 universal improvement flows back here, and every arrival at `main` goes through
 one gated transaction.**
@@ -102,7 +95,7 @@ Mechanism (per consumer project):
     (`.claude/.cache/baseline-worktrees/<session>`) for universal work that is
     authored baseline-first, then pulled;
   - `publish` — the eight-step publication transaction (below);
-  - `fork` / `track` / `ignore` / `forget` / `gc` / `migrate` / `paths` / `candidates`
+  - `fork` / `track` / `ignore` / `forget` / `gc` / `paths` / `candidates` / `never-ship`
     round out row lifecycle and lock maintenance.
 - `/sync_baseline` — the judgment wrapper around the engine: runs `check`,
   surfaces `triage` batches for the model or owner to `judge`, and drives
@@ -114,7 +107,7 @@ Mechanism (per consumer project):
 
 ### Publication: one gated transaction
 
-`baseline_sync.py publish (--from-commit <sha> | --from-worktree <path>) [--rows FILE] [--dry-run] [--no-ci]`
+`baseline_sync.py publish (--from-commit <sha> | --from-worktree <path>) [--rows FILE] [--dry-run]`
 runs eight steps — `collect → classify → materialize → scrub → validate → publish
 → update-lock → check` — against one journal
 (`.claude/.cache/baseline-publish/<id>.json`) written atomically before each step
@@ -154,10 +147,10 @@ Typical lifecycles:
 
 - `python3 tools/gen_manifest.py` after any add/remove/move under `template/` —
   the manifest drives bootstrap layer-filtering and consumer lock generation.
-  Layer and sync-kind (seed/offer/auto) assignment is pattern-based at the top of that script; extend the
-  pattern lists when adding files of a new kind. **Layer assignment has NO
-  fallback**; `gen_manifest.py` fails loudly listing any unclassified file, so
-  every new file must be added to exactly one layer pattern list.
+  `tools/layer_entries.json` names each file's layer; a publish adds the entry for each file it ships, and a
+  file added by hand needs its entry added by hand. **There is no fallback layer**: `gen_manifest.py` lists
+  each file without an entry and fails. The sync kind (seed/offer/auto) comes from the patterns at the top
+  of that script.
 - `python3 tools/audit_baseline.py` (also `/sync_baseline audit`) — the separation
   gate. Verifies no source-project identifiers / secrets / concrete machine paths
   leak into `template/`, the manifest matches disk and the generator, every shipped
@@ -175,7 +168,7 @@ Typical lifecycles:
   (`feat`/`fix`/`refactor`/`chore`).
 - Model/tooling evolution (new models, new plugin capabilities, superior
   workflows) lands here exactly like any universal improvement: change it in
-  whichever project discovered it, upstream via `/sync_baseline push`, and other
+  whichever project discovered it, upstream via `/sync_baseline publish`, and other
   projects adopt via `pull`.
 
 ## Publishing
@@ -227,8 +220,6 @@ keeps this list honest: its judgment pass flags adaptation-shaped files missing 
   under your `adaptation.json`, so put project values in `adaptation.json`, never in these files.
 - [pure] `reference/external_models.local.json` (local) — this machine's provider account fields (credit,
   credentialFile) layered over the shipped `reference/external_models.json`, which holds none.
-- [pure] `index_composition_baseline.json` (local, written by `tools/index_composition.py --set-baseline`) — the
-  corpus size and auto-memory share `/reindex_search` compares against; absent, the report prints `no baseline set`.
 - [pure] `tools/load_census.project.json` (local) — your project's load-census budgets and tripwires over the
   generic caps in `tools/load_census.py`.
 - [godot, coding] `commands/agents/structure_audit_agents.md` + `skills/architecture_philosophy/structure_rules.md` —
@@ -236,13 +227,12 @@ keeps this list honest: its judgment pass flags adaptation-shaped files missing 
   for justified folder/namespace-alias exceptions.
 - [coding] `skills/architecture_philosophy/SKILL.md` — the design-philosophy skill reflects
   the source projects' architectural conventions; prune to taste on first use.
-- [pure] `workflows/doc_architecture_audit.js` / `commands/doc_architecture_audit.md` —
-  assumes the 4-doc Obsidian documentation system; adapt vocabulary if your doc
-  tree differs.
+- [pure] `commands/doc_architecture.md` — assumes the 4-doc Obsidian documentation system; adapt
+  vocabulary if your doc tree differs.
 - [godot, pure] `cloud-setup.sh` / `hooks/session_context_loader.py` / `commands/reference/workstation_setup_toolchain.md` —
   pin your Godot/.NET/LSP versions (config constants at the top of each; the
   workstation toolchain reference carries them as defaults).
-- [godot] `scripts/regression_gate.ps1` — `$script:DigestExcl` lists engine-regenerated
+- [godot] `scripts/TreeDigest.ps1` — `$script:DigestExcl` lists engine-regenerated
   artifact paths excluded from the tree digest; add your project's.
 - [godot] `scripts/run_integration_batched.ps1` — `$quarantine` reads `adaptation.json`
   `test_quarantine_filter`, the filter appended to every Integration batch; ships empty.
@@ -266,8 +256,7 @@ keeps this list honest: its judgment pass flags adaptation-shaped files missing 
 - [pure] pure files with example domain nouns as inline examples only (mechanism is
   domain-agnostic): `commands/agents/orchestrator_action_protocol.md`,
   `commands/autolearn.md`, `commands/reindex_search.md`,
-  `skills/instruction_quality/SKILL.md`,
-  `workflows/review_fanout.js`. Allowlisted in `tools/audit_baseline.py`'s
+  `skills/instruction_quality/SKILL.md`. Allowlisted in `tools/audit_baseline.py`'s
   core-domain-noun check — swap the examples for your domain's when you first touch each file.
 - [pure] `commands/clean_pull.md`, `clean_push.md`, `commit_push.md`, `create_pr.md` — the paired-repo
   steps read `adaptation.json` `paired_repos` for the list; empty skips the step.

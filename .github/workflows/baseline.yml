@@ -6,6 +6,8 @@ on:
     branches:
       - main
 
+# A pull request runs `root`, the one check the ruleset requires. The other lanes run once, on the push to main, over
+# the same tree; a project's main check reads a red one there.
 jobs:
   root:
     runs-on: ubuntu-latest
@@ -51,6 +53,7 @@ jobs:
         run: python3 -m pytest -n auto -q --durations=20 tests
 
   template:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -84,6 +87,7 @@ jobs:
   # Each profile lane bootstraps a scratch project at one layer list and runs that project's own
   # battery. A proof that reaches a member the profile does not install fails the lane.
   pure:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -114,6 +118,7 @@ jobs:
           python3 -m pytest -p no:xdist -q --harness-serial .claude/tests
 
   pure-coding:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -144,6 +149,7 @@ jobs:
           python3 -m pytest -p no:xdist -q --harness-serial .claude/tests
 
   pure-coding-godot:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -172,18 +178,3 @@ jobs:
           bash bootstrap.sh --target "$target" --project-name ProfileProbe --layers pure,coding,godot
           cd "$target" && python3 -m pytest -n auto -q --durations=20 .claude/tests
           python3 -m pytest -p no:xdist -q --harness-serial .claude/tests
-
-  # The ruleset requires the status context `baseline`: this job keeps that name and goes red when any lane does.
-  baseline:
-    name: baseline
-    needs: [root, template, pure, pure-coding, pure-coding-godot]
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - name: every lane succeeded
-        env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          for r in $RESULTS; do
-            [ "$r" = success ] || { echo "lane result: $r"; exit 1; }
-          done

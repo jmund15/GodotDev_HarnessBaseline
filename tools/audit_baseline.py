@@ -118,7 +118,6 @@ CORE_DOMAIN_ALLOWLIST = {
     # Core memories whose *evidence* sections cite source-domain incidents.
     # The rule text is generic; evidence stays verbatim by memory convention.
     ".claude/auto-memory/feedback_recommended_fix_means_implement.md",
-    ".claude/auto-memory/feedback_session_end_full_scope.md",
     ".claude/auto-memory/feedback_verify_explore_agent_empirical_claims.md",
     ".claude/auto-memory/feedback_verify_plan_integration_target_is_live.md",
     # Known adaptation points (README) — mechanism core, source-domain nouns
@@ -152,7 +151,6 @@ CORE_DOMAIN_ALLOWLIST = {
     # the archetype-home rule, but its plan-check targets are code/engine nouns.
     ".claude/commands/plan_check.md",
     ".claude/skills/instruction_quality/SKILL.md",
-    ".claude/workflows/review_fanout.js",
 }
 # Universal doctrine that legitimately discusses framework types as examples.
 LAYER_MISTAG_ALLOWLIST = {
@@ -214,12 +212,12 @@ def check_manifest_staleness(f: Findings, manifest: dict) -> None:
         layer = gm.classify(rel)
         if layer is None:
             f.add("ERROR", "manifest-staleness", rel,
-                  "unclassified by layer patterns -- add to a pattern list")
+                  "no layer -- add it to tools/layer_entries.json")
             continue
         sync = gm.sync_kind(rel)
         if on_disk[rel] != (layer, sync):
             f.add("ERROR", "manifest-staleness", rel,
-                  f"manifest says {on_disk[rel]}, patterns say {(layer, sync)} "
+                  f"manifest says {on_disk[rel]}, its layer and sync kind are {(layer, sync)} "
                   "-- regenerate the manifest")
 
 

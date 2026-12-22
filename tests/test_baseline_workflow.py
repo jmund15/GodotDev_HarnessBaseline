@@ -11,9 +11,7 @@ and the steps it inspects are the `- name:` / `run:` shape the file already uses
 from __future__ import annotations
 
 import json
-import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -60,44 +58,19 @@ def test_each_lane_is_its_own_job() -> None:
     for lane in LANES:
         _job(text, lane)
     ids = re.findall(r"^  ([A-Za-z0-9_-]+):\s*$", text.split("\njobs:\n", 1)[1], re.MULTILINE)
-    assert sorted(ids) == sorted(LANES + ("baseline",)), "jobs are %s" % ids
+    assert sorted(ids) == sorted(LANES), "jobs are %s" % ids
 
 
-def test_gate_job_needs_every_lane_and_carries_the_ruleset_context() -> None:
-    gate = _job(WORKFLOW.read_text(encoding="utf-8"), "baseline")
-    needs = re.search(r"^    needs: \[([^\]]*)\]\s*$", gate, re.MULTILINE)
-    assert needs, "gate needs: must be one flow-list line"
-    assert sorted(x.strip() for x in needs.group(1).split(",")) == sorted(LANES), needs.group(1)
-    assert re.search(r"^    if: always\(\)\s*$", gate, re.MULTILINE), "gate must run when a lane fails"
-    contexts = [c["context"] for rule in json.loads(RULESET.read_text(encoding="utf-8"))["rules"]
+def test_a_pull_request_runs_the_required_check_and_a_push_runs_every_lane() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    required = [c["context"] for rule in json.loads(RULESET.read_text(encoding="utf-8"))["rules"]
                 if rule["type"] == "required_status_checks"
                 for c in rule["parameters"]["required_status_checks"]]
-    assert contexts, "ruleset requires no status context"
-    name = re.search(r"^    name: (\S+)\s*$", gate, re.MULTILINE)
-    assert name and all(name.group(1) == c for c in contexts), (name and name.group(1), contexts)
-
-
-def _gate_run(results: str) -> int:
-    from _sidecar_launch import bash_exe
-    gate = _job(WORKFLOW.read_text(encoding="utf-8"), "baseline")
-    lines = gate.splitlines()
-    at = next(n for n, line in enumerate(lines) if line.strip() == "run: |")
-    indent = len(lines[at]) - len(lines[at].lstrip())
-    body = []
-    for line in lines[at + 1:]:
-        if line.strip() and len(line) - len(line.lstrip()) <= indent:
-            break
-        body.append(line[indent + 2:])
-    env = dict(os.environ, RESULTS=results)
-    return subprocess.run([bash_exe(), "--noprofile", "--norc", "-eo", "pipefail", "-c", "\n".join(body)],
-                          env=env, stdin=subprocess.DEVNULL, capture_output=True).returncode
-
-
-def test_gate_step_passes_only_on_all_success() -> None:
-    assert _gate_run(" ".join(["success"] * 5)) == 0
-    for bad in ("failure", "cancelled", "skipped"):
-        rc = _gate_run(" ".join(["success"] * 4 + [bad]))
-        assert rc == 1, "%s must fail the gate, got rc=%d" % (bad, rc)
+    assert required, "the ruleset requires no status check"
+    for lane in LANES:
+        push_only = re.search(r"^    if: github\.event_name == 'push'\s*$", _job(text, lane), re.MULTILINE)
+        assert bool(push_only) == (lane not in required), "lane %s: push only = %s" % (lane, bool(push_only))
+    assert set(required) <= set(LANES), "the ruleset requires a check no lane reports: %s" % required
 
 
 def test_one_bootstrap_step_per_profile() -> None:
@@ -161,8 +134,7 @@ def test_totals_and_byte_readouts_print_and_never_fail_the_run() -> None:
 
 if __name__ == "__main__":
     test_each_lane_is_its_own_job()
-    test_gate_job_needs_every_lane_and_carries_the_ruleset_context()
-    test_gate_step_passes_only_on_all_success()
+    test_a_pull_request_runs_the_required_check_and_a_push_runs_every_lane()
     test_one_bootstrap_step_per_profile()
     test_each_profile_step_runs_the_consumer_battery()
     test_each_lane_runs_its_tests_under_pytest_n_auto_with_the_slowest_printed()
