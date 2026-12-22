@@ -33,6 +33,8 @@ MTIME_LAG_S = 0.05
 sys.path.insert(0, os.path.join(CLAUDE_DIR, "tools"))
 import model_registry
 FLASH_VERSION = model_registry.resolve("flash")["version"]
+# What the table prints for a pin by bare alias, so a version move turns no case red.
+OPUS, SONNET = (model_registry.resolve(a)["id"].removeprefix("claude-") for a in ("opus", "sonnet"))
 
 
 def in_process(mode, stdin_text, env):
@@ -318,8 +320,8 @@ def test_dispatch_omitted_pins_show_unknown():
                                   "args": {"jobs": [{"label": "k1", "model": "opus", "effort": "low", "kind": "reviewer"},
                                                     {"label": "k2", "kind": "reviewer"}]}}),
                 "--launch")
-    assert msg.splitlines()[0] == "▶ 2 agents · opus-5-5 low: k1", msg
-    assert cells(msg, "k1") == ["k1", "opus-5-5", "low"], msg
+    assert msg.splitlines()[0] == f"▶ 2 agents · {OPUS} low: k1", msg
+    assert cells(msg, "k1") == ["k1", OPUS, "low"], msg
     assert "high" not in msg, msg  # the session's level is never shown for a pin the engine will refuse
 
 
@@ -333,7 +335,7 @@ def test_a_one_group_launch_is_one_line_naming_model_effort_and_task_only():
                                                     {"label": "ul-c8", "model": "sonnet", "effort": "high",
                                                      "agentType": "lane-author", "shape": "author"}]}}),
                 "--launch")
-    assert msg == "▶ 2 agents · sonnet-5-5 high: ul-m11, ul-c8", msg
+    assert msg == f"▶ 2 agents · {SONNET} high: ul-m11, ul-c8", msg
     assert "tools " not in msg and "lane-author" not in msg and "dispatch" not in msg, msg
 
 
@@ -343,7 +345,7 @@ def test_a_two_group_launch_adds_one_line_per_extra_group():
                                   "args": {"jobs": [{"label": "a", "model": "sonnet", "effort": "high"},
                                                     {"label": "b", "model": "haiku45", "effort": "low"}]}}),
                 "--launch")
-    assert msg == "▶ 2 agents · sonnet-5-5 high: a\n  haiku-4-5 none: b", msg
+    assert msg == f"▶ 2 agents · {SONNET} high: a\n  haiku-4-5 none: b", msg
 
 
 def test_an_agent_launch_carries_no_tools_line():
@@ -376,8 +378,8 @@ def test_inline_script_literal_pins():
     e = Env()
     script = "export const meta = {name:'p'}\nconst r = await agent('go', {label: 'x1', model: 'opus', effort: 'high', agentType: 'Explore'})"
     msg = e.run(workflow_payload({"script": script}), "--launch")
-    assert msg == "▶ 1 agent · opus-5-5 high: x1", msg
-    assert cells(msg, "x1") == ["x1", "opus-5-5", "high"], msg
+    assert msg == f"▶ 1 agent · {OPUS} high: x1", msg
+    assert cells(msg, "x1") == ["x1", OPUS, "high"], msg
 
 
 def test_inline_script_job_table_literals():
@@ -391,8 +393,8 @@ def test_inline_script_job_table_literals():
               "await parallel(JOBS.map(j => () => agent(j.prompt, { label: j.label, model: j.model, effort: j.effort })))\n"
               "await agent('z', { label: 'k:' + n, model: 'opus', effort: 'low' })")
     msg = e.run(workflow_payload({"script": script}), "--launch")
-    assert msg.splitlines()[0] == "▶ 2 agents · opus-5-5 medium: a1" and "sonnet-5-5 high: a2" in msg, msg
-    assert cells(msg, "a1")[1:3] == ["opus-5-5", "medium"] and cells(msg, "a2")[2] == "high", msg
+    assert msg.splitlines()[0] == f"▶ 2 agents · {OPUS} medium: a1" and f"{SONNET} high: a2" in msg, msg
+    assert cells(msg, "a1")[1:3] == [OPUS, "medium"] and cells(msg, "a2")[2] == "high", msg
     assert "k:" not in msg, msg
 
 
@@ -1520,7 +1522,7 @@ def test_sidecar_that_finished_without_a_record_resolves_silently():
 def test_unlabeled_sidecar_without_record_prints_its_row_but_is_not_tracked():
     e = Env()
     msg = e.run(bash_payload("bash .claude/scripts/anthropic_sidecar.sh -m sonnet -e low -f p.md"), "--launch")
-    assert cells(msg, "(unlabeled)") == ["(unlabeled)", "sonnet-5-5", "low"], msg
+    assert cells(msg, "(unlabeled)") == ["(unlabeled)", SONNET, "low"], msg
     assert e.pending() == [], e.pending()
 
 
@@ -1633,7 +1635,7 @@ def test_running_workflow_prints_one_line_with_pins_and_elapsed():
     _age(e, 7 * 60 + 5)
     block = _block(e.run(stop_payload(), "--complete"))
     assert block[:1] == ["⏳ still running · 1"] and len(block) == 2, block
-    assert "3 agents" in block[1] and "haiku-4-5 · low ×2" in block[1] and "sonnet-5-5 · medium ×1" in block[1] \
+    assert "3 agents" in block[1] and "haiku-4-5 · low ×2" in block[1] and f"{SONNET} · medium ×1" in block[1] \
         and block[1].endswith(" · 7m"), block
 
 
@@ -3200,8 +3202,8 @@ def test_a_workflow_launch_line_names_the_session_plan_and_none_when_it_is_unkno
     jobs = {"jobs": [{"label": "a", "model": "sonnet", "effort": "high"}]}
     call = {"scriptPath": ".claude/workflows/dispatch.js", "args": jobs}
     assert Env().on_plan("anthropic-secondary").run(workflow_payload(call), "--launch") == \
-        "▶ 1 agent · sonnet-5-5 high anthropic-secondary: a"
-    assert Env().run(workflow_payload(call), "--launch") == "▶ 1 agent · sonnet-5-5 high: a"
+        f"▶ 1 agent · {SONNET} high anthropic-secondary: a"
+    assert Env().run(workflow_payload(call), "--launch") == f"▶ 1 agent · {SONNET} high: a"
 
 
 def test_an_agent_launch_line_names_the_session_plan():
