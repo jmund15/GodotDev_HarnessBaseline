@@ -37,29 +37,6 @@
       }
     ]
   },
-  "proof_timeouts": {
-    "test_main_check.py": 480,
-    "test_baseline_publish.py": 1200,
-    "test_scratch_prune.py": 600,
-    "test_harness_tests_pass_cache.py": 960,
-    "test_semantic_search_idle_proxy.mjs": 720,
-    "test_script_proofs.py": 600,
-    "test_anthropic_console_credentials.sh": 540,
-    "test_sidecar_tool_profiles.sh": 480,
-    "test_baseline_sync.py": 480,
-    "test_baseline_classification_guard.py": 420,
-    "test_wide_test_guard.py": 300,
-    "test_index_commit.py": 300,
-    "test_overnight_ask_guard.py": 300,
-    "test_session_audit_inputs.py": 300,
-    "test_review_rounds_replay.py": 300,
-    "test_semantic_search_idle_install.py": 300,
-    "test_sidecar_detach.sh": 300,
-    "test_sidecar_review_cli.py": 300,
-    "test_vault_sync_sync.py": 300,
-    "test_session_digest_workflow_results.py": 300,
-    "test_anthropic_sidecar_plan.py": 340
-  },
   "proof_shards": {
     "test_baseline_publish.py": 2,
     "test_baseline_sync.py": 3,

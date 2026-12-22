@@ -1,12 +1,9 @@
-"""Re-runnable proof for scripts/harness_tests.py's `adaptation.json` `proof_excluded` and
-`proof_timeouts` seam -- the runner seam (Design Doc §8, owner ruling 2026-09-15 R1).
+"""Re-runnable proof for scripts/harness_tests.py's `adaptation.json` `proof_excluded` seam -- the runner seam
+(Design Doc §8, owner ruling 2026-09-15 R1).
 
-Three shapes: adaptation.json absent -> EXCLUDED and _PROOF_TIMEOUTS stay empty; present with
-valid entries -> `proof_excluded` merges into EXCLUDED and `proof_timeouts` merges into
-_PROOF_TIMEOUTS; a wrong-typed top-level key (not a dict) -> that table stays empty plus one
-stderr line (from the shared loader). Validation case: a `proof_timeouts` value that is not a
-positive int is skipped with one stderr line, and a valid sibling entry in the same dict still
-merges.
+Three shapes: adaptation.json absent -> EXCLUDED stays empty; present with valid entries ->
+`proof_excluded` merges into EXCLUDED; a wrong-typed top-level key (not a dict) -> that table stays empty plus one
+stderr line (from the shared loader).
 
 Each case builds a scratch `.claude`-shaped tree (`scripts/`, `hooks/`, `tools/`,
 `skills/project_subsystems/`) and imports `harness_tests.py` fresh under a unique module name
@@ -82,20 +79,16 @@ def main():
         scratches.append(tmp)
         mod, err = import_fresh(tmp)
         cases.append(("absent adaptation.json: EXCLUDED stays empty", mod.EXCLUDED == {}))
-        cases.append(("absent adaptation.json: _PROOF_TIMEOUTS stays empty", mod._PROOF_TIMEOUTS == {}))
         cases.append(("absent adaptation.json: no stderr", err == ""))
 
-        # --- present: proof_excluded and proof_timeouts merge in -----------------------------
+        # --- present: proof_excluded merges in -----------------------------------------------
         tmp = make_scratch(real_runner, seed={
             "proof_excluded": {"test_flaky_thing.py": "known flaky on CI"},
-            "proof_timeouts": {"test_slow_thing.py": 600},
         })
         scratches.append(tmp)
         mod, err = import_fresh(tmp)
         cases.append(("present adaptation.json: proof_excluded merges into EXCLUDED",
                       mod.EXCLUDED.get("test_flaky_thing.py") == "known flaky on CI"))
-        cases.append(("present adaptation.json: proof_timeouts merges into _PROOF_TIMEOUTS",
-                      mod._PROOF_TIMEOUTS.get("test_slow_thing.py") == 600))
         cases.append(("present adaptation.json: no stderr on valid entries", err == ""))
 
         # --- proof_heavy merges into HEAVY; a wrong-typed value leaves it empty ----------------
@@ -130,26 +123,6 @@ def main():
         cases.append(("wrong-typed proof_excluded: EXCLUDED stays empty", mod.EXCLUDED == {}))
         cases.append(("wrong-typed proof_excluded: one stderr line names the key",
                       err.count("\n") == 1 and "proof_excluded" in err))
-
-        # --- wrong-typed: proof_timeouts is not a dict --------------------------------------
-        tmp = make_scratch(real_runner, seed={"proof_timeouts": "not-a-dict"})
-        scratches.append(tmp)
-        mod, err = import_fresh(tmp)
-        cases.append(("wrong-typed proof_timeouts: _PROOF_TIMEOUTS stays empty", mod._PROOF_TIMEOUTS == {}))
-        cases.append(("wrong-typed proof_timeouts: one stderr line names the key",
-                      "proof_timeouts" in err))
-
-        # --- validation: a non-positive/non-int timeout entry is skipped, sibling merges ---
-        tmp = make_scratch(real_runner, seed={"proof_timeouts": {
-            "test_bad_negative.py": -5, "test_bad_float.py": 1.5, "test_good.py": 30,
-        }})
-        scratches.append(tmp)
-        mod, err = import_fresh(tmp)
-        cases.append(("validation: a negative timeout is skipped", "test_bad_negative.py" not in mod._PROOF_TIMEOUTS))
-        cases.append(("validation: a non-int (float) timeout is skipped", "test_bad_float.py" not in mod._PROOF_TIMEOUTS))
-        cases.append(("validation: a valid sibling timeout still merges", mod._PROOF_TIMEOUTS.get("test_good.py") == 30))
-        cases.append(("validation: each bad entry gets one stderr line",
-                      "test_bad_negative.py" in err and "test_bad_float.py" in err))
     finally:
         for tmp in scratches:
             rm(tmp)

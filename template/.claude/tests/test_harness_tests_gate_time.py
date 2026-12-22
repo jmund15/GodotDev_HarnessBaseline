@@ -328,10 +328,6 @@ def close_repo(proofs, durations, planted=False):
     for name, source in proofs.items():
         case.write(".claude/tests/" + name,
                    source % {"log": case.tmp_path(name), "marker": case.tmp_path(name + ".marker")})
-    # Only a sleeping proof is meant to time out, and its sleep outlasts the cap. A loaded machine that starts a
-    # proof late must not turn it into a timeout, so every other proof gets a cap no start delay reaches.
-    case.write(".claude/skills/project_subsystems/adaptation.json", json.dumps(
-        {"proof_timeouts": {name: 6 if name in SLEEPERS else 60 for name in proofs}}))
     durations_path = case.tmp_path("proof_durations.json")
     with open(durations_path, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(durations, fh)
@@ -367,7 +363,6 @@ def starts(case, name):
 # What each planted proof does. `unit.py` reads `bad` in the working tree and `good` at the range start, as in `RED`.
 PLANTED = {"test_green.py": "ok", "test_red.py": "red", "test_red2.py": "red2", "test_flaky.py": "flaky", "test_slow.py": "slow_once",
            "test_hang.py": "hang", "test_also_hang.py": "hang"}
-SLEEPERS = ("test_slow.py", "test_hang.py", "test_also_hang.py")  # the proofs that would run past their 6 s cap
 
 
 def planted_close(case):

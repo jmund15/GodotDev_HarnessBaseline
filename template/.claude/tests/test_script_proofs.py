@@ -26,19 +26,18 @@ SCRIPT_OK = "import sys\n\nif __name__ == '__main__':\n    print('ok ran')\n"
 SCRIPT_BAD = "import sys\n\nif __name__ == '__main__':\n    print('FAIL planted script failure')\n    sys.exit(1)\n"
 
 
-PACE_FILE = "".join(
-    "import conftest\nimport os\n\n\ndef test_pace_%d():\n"
-    "    path = conftest._PACE._path\n"
-    "    assert path, 'no shared pace file: an xdist worker must see the run\\'s'\n"
-    "    with open(os.path.join(os.path.dirname(__file__), 'pace_%d.txt'), 'w', encoding='utf-8') as fh:\n"
-    "        fh.write(path)\n" % (index, index)
-    for index in range(4))
-
-
-def plant(tmp_path, files, adaptation=None):
+def plant(tmp_path, files, adaptation=None, limit=None, durations=None):
+    """A folder holding a copy of the conftest. `limit` sets that copy's one time limit small, so a case can show a hang
+    ending without waiting out the real one; `durations` is the recorded passes the copy reads."""
     tests = tmp_path / ".claude" / "tests"
     tests.mkdir(parents=True)
     shutil.copy(HERE / "conftest.py", tests / "conftest.py")
+    if limit is not None:
+        with open(tests / "conftest.py", "a", encoding="utf-8", newline="\n") as fh:
+            fh.write("\n_attempt.DEFAULT_TIMEOUT = %d\n" % limit)
+    if durations is not None:
+        (tests.parent / "logs").mkdir()
+        (tests.parent / "logs" / "harness_proof_durations.json").write_text(json.dumps(durations), encoding="utf-8")
     for name, text in files.items():
         (tests / name).write_text(text, encoding="utf-8", newline="\n")
     if adaptation is not None:
@@ -311,13 +310,6 @@ def test_excluded_and_heavy_proofs_skip_with_their_reason_unless_harness_all(tmp
     assert "test_ok.py::proof PASSED" in out and "test_bad.py::proof FAILED" in out, out
 
 
-def test_a_proof_timeout_cap_ends_the_proof(tmp_path):
-    slow = "import time\n\nif __name__ == '__main__':\n    time.sleep(30)\n"
-    tests = plant(tmp_path, {"test_slow.py": slow}, {"proof_timeouts": {"test_slow.py": 2}})
-    code, out = run_pytest(tests, "-p", "no:xdist")
-    assert "test_slow.py::proof FAILED" in out and "TIMEOUT" in out, out
-
-
 def test_a_serial_proof_skips_when_workers_share_the_machine(tmp_path):
     tests = plant(tmp_path, {"test_ok.py": SCRIPT_OK, "test_alone.py": SCRIPT_OK},
                   {"proof_serial": {"test_alone.py": "asserts a deadline another proof would stretch"}})
@@ -386,30 +378,18 @@ def test_the_conftest_appends_to_the_callers_git_config(tmp_path):
     assert code == 0 and "1 passed" in out, out
 
 
-def test_a_native_case_that_hangs_ends_the_run_at_its_files_cap(tmp_path):
+def test_a_native_case_that_hangs_ends_the_run_at_the_limit(tmp_path):
     """A pytest file ran under `run_proof`'s timeout; collected in process, a hang has no one to end it. The case gets
-    its file's `proof_timeouts` cap (default 120 s) and a hang names the case and ends the process, which under xdist is
-    one worker that the controller reports as crashed. The hang line's `its bound 2s` shows the file's 2 s cap ended it
-    rather than the 120 s default. The hang report carries what the case printed before it hung."""
+    the one time limit (set to 2 s here) and a hang names the case and ends the process, which under xdist is
+    one worker that the controller reports as crashed. The hang report carries what the case printed before it hung."""
     hang = "import time\n\n\ndef test_hangs():\n    print('reached the planted step')\n    time.sleep(600)\n"
-    tests = plant(tmp_path, {"test_hang.py": hang}, {"proof_timeouts": {"test_hang.py": 2}})
+    tests = plant(tmp_path, {"test_hang.py": hang}, limit=2)
     for args, named in ((("-p", "no:xdist"), "HANG: test_hang.py::test_hangs"),
                         (("-n", "2"), "crashed while running 'test_hang.py::test_hangs'")):
         code, out = run_pytest(tests, *args)
         assert code != 0 and named in out, out
-        assert "its bound 2s" in out, (args, out)
+        assert "ran past 2s" in out, (args, out)
         assert "reached the planted step" in out, (args, out)
-
-
-def test_xdist_workers_share_one_pace_file(tmp_path):
-    """Under xdist each worker is its own process and the longest proofs start first, so a worker's own passes
-    arrive too late to stretch the proof it is running: every worker of a run opens the one file the run's uid
-    names, and no worker keeps its pace in memory."""
-    tests = plant(tmp_path, {"test_pace.py": PACE_FILE})
-    code, out = run_pytest(tests, "-n", "2")
-    written = [path.read_text(encoding="utf-8") for path in sorted(tests.glob("pace_*.txt"))]
-    assert code == 0 and len(written) == 4, out
-    assert len(set(written)) == 1 and "harness_proof_pace_" in written[0], out
 
 
 def test_a_quarantined_proof_still_runs_and_reports_but_its_failure_is_no_red(tmp_path):
@@ -426,16 +406,29 @@ def test_a_quarantined_proof_still_runs_and_reports_but_its_failure_is_no_red(tm
     assert "test_steady.py::proof FAILED" in out and code == 1, out
 
 
-def test_a_proof_with_a_longer_bound_starts_before_the_short_ones(tmp_path):
+def test_a_proof_with_a_longer_recorded_time_starts_before_the_short_ones(tmp_path):
     """Under `-n` the workers take cases in collection order, so a long proof collected late (`test_r...`) sets the run's
-    tail. The `proof_timeouts` rows name the long proofs, so their order is the start order: longest bound first."""
+    tail. The recorded passes name the long proofs, so their order is the start order: longest recorded time first."""
     tests = plant(tmp_path, {"test_a_short.py": SCRIPT_OK, "test_0_native.py": "def test_a():\n    pass\n",
                              "test_b_short.py": SCRIPT_OK, "test_z_long.py": SCRIPT_OK, "test_m_longer.py": SCRIPT_OK},
-                  {"proof_timeouts": {"test_z_long.py": 300, "test_m_longer.py": 600}})
+                  durations={"test_z_long.py": 300, "test_m_longer.py": 600})
     code, out = run_pytest(tests, "-p", "no:xdist", "--collect-only", "-q")
     order = re.findall(r"<(?:ProofFile|Module) (test_\w+\.py)>", out)
     assert code == 0 and order == ["test_m_longer.py", "test_z_long.py", "test_a_short.py", "test_b_short.py",
                                    "test_0_native.py"], out
+
+
+def test_workers_that_read_different_recorded_times_still_start_in_one_order(tmp_path):
+    """Another run can rewrite the recorded times between two workers' imports. xdist refuses workers whose collections
+    differ, so every worker sorts by the times the controller read."""
+    names = ["test_a.py", "test_b.py", "test_c.py"]
+    tests = plant(tmp_path, {name: "def test_x():\n    pass\n" for name in names},
+                  durations={"test_a.py": 300, "test_b.py": 200, "test_c.py": 100})
+    with open(tests / "conftest.py", "a", encoding="utf-8", newline="\n") as fh:
+        fh.write("\nif os.environ.get('PYTEST_XDIST_WORKER') == 'gw1':\n"
+                 "    _KNOWN = {'test_a.py': 1, 'test_b.py': 2, 'test_c.py': 3}\n")
+    code, out = run_pytest(tests, "-n", "2")
+    assert code == 0 and "Different tests were collected" not in out, out
 
 
 def test_under_xdist_the_longest_proofs_start_on_different_workers(tmp_path):
@@ -448,45 +441,24 @@ def test_under_xdist_the_longest_proofs_start_on_different_workers(tmp_path):
               % str(marks).replace("\\", "/"))
     longs = {"test_long_a.py": 600, "test_long_b.py": 500, "test_long_c.py": 400, "test_long_d.py": 300}
     short = "".join("def test_short_%d():\n    pass\n\n\n" % n for n in range(20))
-    tests = plant(tmp_path / "run", {**{name: record for name in longs}, "test_short.py": short},
-                  {"proof_timeouts": longs})
+    tests = plant(tmp_path / "run", {**{name: record for name in longs}, "test_short.py": short}, durations=longs)
     code, out = run_pytest(tests, "-n", "2")
     worker = {mark.name: mark.read_text() for mark in marks.iterdir()}
     assert code == 0 and len(worker) == 4, (worker, out)
     assert worker["test_long_a"] != worker["test_long_b"], (worker, out)
 
 
-def test_a_script_proof_that_outruns_its_bound_is_a_named_red(tmp_path):
-    """The bound is the file's `proof_timeouts` entry, else 120 s; the red names the proof and the expiry, and carries
+def test_a_script_proof_that_outruns_the_limit_is_a_named_red(tmp_path):
+    """The limit is the one flat time limit (set to 2 s here); the red names the proof and the expiry, and carries
     what the proof printed before it was ended, unflushed lines included, so the red names where it stopped. The
     expiry line survives an output longer than the excerpt's tail."""
-    # The planted proof passes if it reaches its own end at 60 s, which the 120 s default would let it do: a red is
-    # the 2 s entry, however far the run's pace stretched it, ending it first.
+    # The planted proof passes if it reaches its own end at 60 s: a red is the 2 s limit ending it first.
     slow = ("import time\n\nif __name__ == '__main__':\n    for n in range(80):\n        print('line %d' % n)\n"
             "    print('reached the planted step')\n    time.sleep(60)\n")
-    tests = plant(tmp_path, {"test_slow.py": slow}, {"proof_timeouts": {"test_slow.py": 2}})
+    tests = plant(tmp_path, {"test_slow.py": slow}, limit=2)
     code, out = run_pytest(tests, "-p", "no:xdist")
     assert code == 1 and "test_slow.py: fail" in out and re.search(r"TIMEOUT after \d+s", out), out
     assert "reached the planted step" in out, out
-
-
-def test_a_run_without_workers_never_reads_a_parent_runs_pace(tmp_path):
-    """Only an xdist worker's uid names its own run: a run without workers inherits its parent run's uid, and that
-    run's pace must not stretch this one's bounds."""
-    import uuid
-    import _proof_runner.deadline as deadline
-    uid = "parent-%s" % uuid.uuid4().hex
-    pace = Path(deadline.pace_path(uid))
-    pace.write_text("5.0\n5.0\n5.0\n", encoding="utf-8")
-    try:
-        # The parent's pace (5.0) would stretch the 2 s bound to 10 s, and the proof ends itself at 6 s: it passes under
-        # the stretched bound, so a red is the 2 s bound having applied.
-        slow = "import time\n\nif __name__ == '__main__':\n    time.sleep(6)\n"
-        tests = plant(tmp_path, {"test_slow.py": slow}, {"proof_timeouts": {"test_slow.py": 2}})
-        code, out = run_pytest(tests, "-p", "no:xdist", env={"PYTEST_XDIST_TESTRUNUID": uid})
-        assert code == 1 and re.search(r"TIMEOUT after \d+s", out), out
-    finally:
-        pace.unlink(missing_ok=True)
 
 
 MARK = "open(os.path.join(os.environ['PLANT_MARKS'], %r), 'a').write('x\\n')"
@@ -703,10 +675,6 @@ def check():
         "HARNESS_SLOT_BUDGET": None, "HARNESS_LANE_CORES": "1", "PLANT_LIVE_POOL": str(blocker),
     })
     assert code == 0 and "2 passed" in out, out
-
-
-def test_pytest_default_bound_uses_the_120_second_proof_limit(bridge):
-    assert bridge._timeout(Path("test_no_override.py")) == 120
 
 
 def test_serial_pass_rejects_xdist_instead_of_reporting_an_empty_green(tmp_path):

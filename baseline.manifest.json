@@ -6667,11 +6667,6 @@
       "sync": "auto"
     },
     {
-      "path": ".claude/tests/test_proof_bounds.py",
-      "layer": "pure",
-      "sync": "auto"
-    },
-    {
       "path": ".claude/tests/test_proof_cost.py",
       "layer": "pure",
       "sync": "auto"

@@ -16,6 +16,7 @@ from pathlib import Path
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import _hook_call  # noqa: E402
+from _case_pool import exit_with_parent  # noqa: E402
 TOOL = os.path.join(HERE, "..", "tools", "task_record.py")
 sys.stdout.reconfigure(encoding="utf-8")
 FAILURES = []
@@ -887,7 +888,7 @@ def main():
     check("CLI open then show round-trips", r.returncode == 0 and r2.returncode == 0
           and json.loads(r2.stdout)["task_id"] == "c-1", (r.stderr, r2.stdout[:200]))
     tr.open_record("t-lock", session_id="l", title="Lock")
-    with multiprocessing.Pool(4) as pool:
+    with multiprocessing.Pool(4, initializer=exit_with_parent) as pool:
         pool.map(worker, [(root, i) for i in range(12)])
     check("12 concurrent adds through the lock all survive", len(tr.load("t-lock")["requirements"]) == 12,
           len(tr.load("t-lock")["requirements"]))

@@ -44,18 +44,6 @@ class Durations(unittest.TestCase):
         with patch.object(runner, 'select_for', return_value=['test_a.py']), patch.object(runner, '_jobs', return_value=1):
             self.assertIn('~3s at recorded times', runner._selection_estimate(['test_a.py']))
 
-    def test_timeout_reads_the_last_whole_pass_which_carries_the_load_the_proof_meets(self):
-        runner._record_durations({'test_a.py': ('pass', 40.0, '')})
-        runner._record_durations({'test_a.py': ('pass', 150.0, '')})
-        self.assertEqual(self.read()['test_a.py'], 40.0)
-        self.assertEqual(runner._timeout_for('test_a.py', self.read()), 450.0)
-        runner._record_durations({'test_a.py': ('fail', 450.0, 'TIMEOUT after 450s')})
-        self.assertEqual(runner._timeout_for('test_a.py', self.read()), 450.0)
-        runner._record_durations({'test_a.py': ('pass', 30.0, '')})
-        self.assertEqual(runner._timeout_for('test_a.py', self.read()), runner._TIMEOUT_SEC)
-        self.assertEqual(runner._timeout_for('test_b.py', {'test_b.py': 50.0}), 150.0)
-        self.assertEqual(runner._timeout_for('test_b.py', {'test_b.py': 50.0, '__last_passes__': 'torn'}), 150.0)
-
     def test_failure_forgets_retry_eligibility_but_timeout_keeps_it(self):
         runner._record_durations({'test_a.py': ('pass', 3.0, '')})
         runner._record_durations({'test_a.py': ('fail', 120.0, 'TIMEOUT after 120s')})
@@ -84,7 +72,7 @@ class Durations(unittest.TestCase):
 
     def test_a_deadline_cut_proof_is_skipped_and_leaves_no_trace(self):
         """A proof the run's deadline cut short is skipped: it reaches neither the flaky nor the red path and
-        records no duration, so its timeout never stretches on a run that did not measure it."""
+        records no duration, so the recorded time never takes a run that did not measure it."""
         runner._record_durations({'test_a.py': ('pass', 3.0, '')})
         runner._record_durations({'test_a.py': ('skipped', 9.0, 'not run: HARNESS_DEADLINE passed')})
         self.assertEqual(self.read()['test_a.py'], 3.0)

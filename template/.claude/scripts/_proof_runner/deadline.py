@@ -1,27 +1,17 @@
-"""How long a proof may run: its base — a `proof_timeouts` cap, else `LOAD_FACTOR` times its last whole pass when
-that beats `DEFAULT_TIMEOUT`, else `DEFAULT_TIMEOUT` — and the live pace that stretches the base while the proof
-runs, so only a proof slower than the rest of its run ever reaches the bound. The pace is a median: load that
-slows most proofs of the run is absorbed, and load that hits only some of them (a spike while the rest ran
-quick) barely moves it, so those proofs can still reach their bound.
+"""Where a proof's recorded time lives, shared by both callers: `scripts/harness_tests.py` for a local run and the
+pytest bridge (`tests/conftest.py`) for the main check.
 
-Both callers make the same decisions here rather than each keeping a copy: `scripts/harness_tests.py` for a local
-run, and the pytest bridge (`tests/conftest.py`) for the main check. Under xdist every worker is its own process
-and the proofs with the largest bound start first, so a worker's own passes arrive too late to stretch the proof
-it is already running; `LivePace` with a path reads the ratios every worker appends to one file the run shares.
+A proof's time limit is one flat number (`attempt.DEFAULT_TIMEOUT`) that exists to end a proof that never finishes. It is
+no estimate of how long a proof takes: a bound computed from recorded passes, a per-proof cap or the run's load ended
+proofs that were only slow, and slowness is the close's growth line to report. The recorded durations feed the
+start order and that growth line, and bound nothing.
 """
 import json
 import os
-import tempfile
-import threading
-import time
 
 import _git_run
 from _hook_state import read_json_salvage
 
-from _proof_runner import attempt
-
-LOAD_FACTOR = 3        # a proof's base bound is this many times its last whole pass
-DEFAULT_TIMEOUT = attempt.DEFAULT_TIMEOUT  # seconds, for a proof with no cap and no recorded time
 DURATIONS = "proof_durations.json"
 
 _COMMON_DIRS = {}  # {claude dir: its repository's common git dir}
@@ -47,7 +37,7 @@ def _handed_down(claude_dir):
 def shared_path(claude_dir, name):
     """`harness_<name>` as every checkout of `claude_dir`'s repository shares it, under its common git dir; under
     `logs/` in `claude_dir` when git cannot name that dir. Shared because a recorded duration is a fact about the
-    proof, so a pass recorded in one worktree bounds the next run in any other. The common dir is asked of git
+    proof, so a pass recorded in one worktree orders the next run in any other. The common dir is asked of git
     once per run, not per process: no command moves its own checkout's git dir, so the first process of a run
     exports its answer (`COMMON_DIR_KEY`) and every child that reads the same `claude_dir` takes it from there.
     An unanswered ask is not kept, and a redirected repository is never handed down."""
@@ -68,7 +58,7 @@ def durations_path(claude_dir, override=None):
 
 def read_known(claude_dir, override=None):
     """Its rows: `{name: fastest pass}`, plus `__last_passes__` (`{name: {run_s: seconds}}`). Empty in a checkout
-    with no recorded run (a fresh clone, a hosted runner), so every proof keeps `DEFAULT_TIMEOUT`."""
+    with no recorded run (a fresh clone, a hosted runner)."""
     return read_json_salvage(durations_path(claude_dir, override))
 
 
@@ -83,111 +73,3 @@ def recorded_time(path, known):
         if isinstance(recorded, (int, float)) and not isinstance(recorded, bool) and recorded > 0:
             return float(recorded)
     return None
-
-
-def timeout_for(path, caps, known, default=DEFAULT_TIMEOUT, factor=LOAD_FACTOR):
-    """A proof's base deadline at recorded pace: its `proof_timeouts` cap (`caps`), else `factor` times its
-    `recorded_time` when that beats `default`, else `default`. A cap that is not a positive whole number of
-    seconds is no cap: the table is authored data, and a value the child could not be bounded by must not become
-    the bound. While the proof runs, the run's live pace stretches it."""
-    seconds = caps.get(os.path.basename(path))
-    if isinstance(seconds, int) and not isinstance(seconds, bool) and seconds > 0:
-        return seconds
-    recorded = recorded_time(path, known)
-    return max(default, factor * recorded) if recorded else default
-
-
-PACE_PREFIX = "harness_proof_pace_"
-STALE_PACE_S = 86400  # no proof run lasts a day, so an older pace file has no reader left
-
-
-def pace_path(uid):
-    """Where one run's workers share their pace: a file named by the run's uid (xdist's
-    `PYTEST_XDIST_TESTRUNUID`), so two runs on the machine never mix ratios. `None` for a run with no uid."""
-    return os.path.join(tempfile.gettempdir(), "%s%s.txt" % (PACE_PREFIX, uid)) if uid else None
-
-
-def sweep_paces(folder=None):
-    """Removes the pace files of runs that have ended (older than `STALE_PACE_S`), since each run leaves one."""
-    folder = folder or tempfile.gettempdir()
-    cutoff = time.time() - STALE_PACE_S
-    try:
-        entries = list(os.scandir(folder))
-    except OSError:
-        return
-    for entry in entries:
-        if entry.name.startswith(PACE_PREFIX) and entry.name.endswith(".txt"):
-            try:
-                if entry.stat().st_mtime < cutoff:
-                    os.remove(entry.path)
-            except OSError:
-                pass  # a peer swept it first, or it is open elsewhere: the next run tries again
-
-
-def _appended(path):
-    """The ratios a peer worker appended. Read on every call, since a proof's deadline is re-read while it runs.
-    A last line with no newline is one a peer is still writing, and is not a ratio yet."""
-    if not path:
-        return []
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            text = fh.read()
-    except OSError:
-        return []
-    ratios = []
-    for line in text.splitlines(keepends=True):
-        if not line.endswith("\n"):
-            break
-        try:
-            ratios.append(float(line))
-        except ValueError:
-            continue
-    return ratios
-
-
-def factor_of(ratios):
-    """The pace a list of elapsed-over-recorded ratios names: their median, never below 1. No ratio yet (a run
-    whose proofs have not finished) is a pace of 1, so every proof keeps its own base deadline."""
-    if not ratios:
-        return 1.0
-    ordered = sorted(ratios)
-    mid = len(ordered) // 2
-    return max(1.0, ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2)
-
-
-class LivePace:
-    """How much slower than recorded this run's passing proofs ran: the median of elapsed over recorded seconds,
-    never below 1. A proof's deadline stretches by it while the proof runs, so load that most proofs of the run
-    share does not time one out, and a proof slower than its peers still does. Load that hits only some proofs
-    moves the median little, so those proofs can time out.
-
-    With `path` (`pace_path`), every worker of the run shares one file: each pass appends its ratio there and a
-    proof still running reads the median of all of them. A pass is counted once, from the file when it reached
-    the file, else from memory; with no path the pace is this process's own passes."""
-
-    def __init__(self, path=None):
-        self._lock = threading.Lock()
-        self._ratios = []
-        self._path = path
-
-    def reset(self):
-        with self._lock:
-            self._ratios = []
-
-    def observe(self, elapsed, recorded):
-        if not (recorded and recorded > 0 and elapsed > 0):
-            return
-        if self._path:
-            try:
-                with open(self._path, "a", encoding="utf-8", newline="\n") as fh:
-                    fh.write("%.6f\n" % (elapsed / recorded))
-                return
-            except OSError:
-                pass  # an unwritable pace file keeps this pass in memory, for this worker alone
-        with self._lock:
-            self._ratios.append(elapsed / recorded)
-
-    def factor(self):
-        with self._lock:
-            ratios = list(self._ratios)
-        return factor_of(ratios + _appended(self._path))

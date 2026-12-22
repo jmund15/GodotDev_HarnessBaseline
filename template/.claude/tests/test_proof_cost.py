@@ -271,14 +271,9 @@ def case_base_checkout_is_real_and_removed(template):
 def case_measure_drives_real_runs_once_per_side(template):
     repo, base, pass_proof, red_proof = copy_fixture(template)
     saved = {name: os.environ.get(name) for name in ("HARNESS_SLOT_DIR", "HARNESS_MACHINE_SLOTS")}
-    real_durations = harness_tests.durations_path
     try:
         os.environ["HARNESS_SLOT_DIR"] = os.path.join(repo, "slots")
         os.environ["HARNESS_MACHINE_SLOTS"] = "1"
-        durations = os.path.join(repo, "planted_durations.json")
-        with open(durations, "w", encoding="utf-8") as fh:
-            json.dump({os.path.basename(pass_proof): 100.0}, fh)
-        harness_tests.durations_path = lambda: durations
         ctx = harness_tests._run_context(root=repo)
         real_launch = ctx.launch
         repo_norm = os.path.normcase(os.path.abspath(repo))
@@ -313,8 +308,8 @@ def case_measure_drives_real_runs_once_per_side(template):
         check("a passing proof gets both sides, and a delta where the platform counts",
               not passing["base"]["failed"] and not passing["change"]["failed"]
               and (passing["delta"]["processes"] is not None) == (os.name == "nt"), passing)
-        check("a proof whose recorded pass took 100 s runs both sides under the runner's 300 s cap, not 120 s",
-              timeouts.get(os.path.basename(pass_proof)) == {300.0}, timeouts)
+        check("every proof runs under the runner's own time limit on both sides",
+              set().union(*timeouts.values()) == {proof_cost._attempt.DEFAULT_TIMEOUT}, timeouts)
         if os.name == "nt":
             check("every attempt answer carries the processes and CPU it counted",
                   all(isinstance(answer.processes, int) and answer.processes >= 1
@@ -327,7 +322,6 @@ def case_measure_drives_real_runs_once_per_side(template):
                       for _side, _name, answer in answers),
                   [(side, name, answer.processes, answer.cpu_s) for side, name, answer in answers])
     finally:
-        harness_tests.durations_path = real_durations
         for name, value in saved.items():
             if value is None:
                 os.environ.pop(name, None)

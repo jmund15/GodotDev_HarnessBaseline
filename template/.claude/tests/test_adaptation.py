@@ -188,6 +188,12 @@ def case_the_retired_free_seat_key_is_named_and_no_longer_a_key():
     assert "seat_forbidden_trees" not in adaptation.DEFAULTS and "seat_forbidden_trees" not in adaptation._TYPES, "still a key"
 
 
+def case_the_retired_proof_timeouts_key_is_named_and_no_longer_a_key():
+    got = adaptation.retired_keys({"proof_timeouts": {"test_a.py": 300}})
+    assert len(got) == 1 and got[0].startswith("proof_timeouts") and "DEFAULT_TIMEOUT" in got[0], got
+    assert "proof_timeouts" not in adaptation.DEFAULTS and "proof_timeouts" not in adaptation._TYPES, "still a key"
+
+
 def case_proof_skip_base_copies_defaults_off_and_rejects_a_wrong_type():
     tmp = tempfile.mkdtemp(prefix="adaptation_skip_base_copies_")
     try:
@@ -222,6 +228,7 @@ def main():
                  case_a_table_row_is_one_path_and_walks_nested_lists,
                  case_a_path_ending_in_a_list_names_each_row_and_never_crashes,
                  case_the_retired_free_seat_key_is_named_and_no_longer_a_key,
+                 case_the_retired_proof_timeouts_key_is_named_and_no_longer_a_key,
                  case_proof_skip_base_copies_defaults_off_and_rejects_a_wrong_type,
                  case_the_shipped_table_is_well_formed_and_no_shipped_adaptation_file_holds_a_retired_key):
         try:

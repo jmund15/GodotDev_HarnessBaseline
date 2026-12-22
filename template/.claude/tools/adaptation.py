@@ -155,7 +155,6 @@ DEFAULTS: dict = {
     "proof_excluded": {},
     "proof_heavy": {},
     "proof_serial": {},
-    "proof_timeouts": {},
     "proof_shards": {},
     "proof_quarantine": {},
     "proof_skip_base_copies": False,
@@ -220,7 +219,6 @@ _TYPES: dict = {
     "proof_excluded": dict,
     "proof_heavy": dict,
     "proof_serial": dict,
-    "proof_timeouts": dict,
     "proof_shards": dict,
     "proof_quarantine": dict,
     "proof_skip_base_copies": bool,
@@ -340,6 +338,9 @@ RETIRED_KEYS: list = [
      "replacement": "delete it: its only reader, prompt_memory_loader's drive branch, was removed"},
     {"path": "instruction_scope.behavior_paths",
      "replacement": "delete it: its only reader, rule_units' behavior-claim ledger, was removed (`paths` and `rows_dir` stay)"},
+    {"path": "proof_timeouts",
+     "replacement": "delete it: every proof runs under one flat time limit (`_proof_runner/attempt.py` `DEFAULT_TIMEOUT`), "
+                    "so no reader of a per-proof cap remains"},
     {"path": "seat_forbidden_trees",
      "replacement": "delete it: its only reader, the free OpenCode CLI launcher (`opencode_run_sidecar.sh`), was removed"},
 ]
