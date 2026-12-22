@@ -267,10 +267,10 @@ class _Facts:
         self.trailers, self.invocations, self.first, self.last = set(), 0, None, None
 
 
-def _commit_invocations(command, cwd):
+def _git_commit():
     if str(HOOKS_DIR) not in sys.path:
         sys.path.insert(0, str(HOOKS_DIR))
-    return len(importlib.import_module("_git_commit").commit_invocations(command, cwd))
+    return importlib.import_module("_git_commit")
 
 
 def _transcript_facts(transcript, candidates):
@@ -286,7 +286,9 @@ def _transcript_facts(transcript, candidates):
     named = set()
     needles = {n for path in candidates for n in (path, _repo_relative(path))}
     tools = {}
-    with open(transcript, encoding="utf-8", errors="replace") as fh:
+    git_commit = _git_commit()
+    # Reading a command asks git for the aliases of its folder; a long session holds thousands of commands and few folders.
+    with git_commit.memoized(), open(transcript, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             if not line.lstrip().startswith("{"):
                 continue
@@ -324,7 +326,7 @@ def _transcript_facts(transcript, candidates):
                     tools[block.get("id")] = block.get("name")
                     command = (block.get("input") or {}).get("command") if isinstance(block.get("input"), dict) else None
                     if block.get("name") in _SHELL_TOOLS and isinstance(command, str):
-                        facts.invocations += _commit_invocations(command, record.get("cwd") or ".")
+                        facts.invocations += len(git_commit.commit_invocations(command, record.get("cwd") or "."))
                 elif block.get("type") == "tool_result" and tools.get(block.get("tool_use_id")) in _SHELL_TOOLS:
                     text = _result_text(block.get("content"))
                     facts.commits.extend(_COMMIT_SUMMARY.findall(text))

@@ -581,6 +581,22 @@ class SessionChangeTests(unittest.TestCase):
         facts = cp._transcript_facts(named, {"-"})
         self.assertEqual(facts.named, set())
 
+    def test_one_pass_reads_the_git_aliases_once_however_many_commands_it_holds(self):
+        session_repo(self.repo)
+        lines = [json.dumps({"type": "assistant", "cwd": str(self.repo), "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "id": f"t{i}", "input": {"command": f"git log -{i + 1}"}}]}})
+            for i in range(5)]
+        path = Path(self.tmp.name) / "many.jsonl"
+        write(path, "\n".join(lines) + "\n")
+        import _git_commit
+        asked, real = [], _git_commit.run_git
+        _git_commit.run_git = lambda args, *rest, **kw: (asked.append(list(args)), real(args, *rest, **kw))[1]
+        try:
+            cp._transcript_facts(str(path), set())
+        finally:
+            _git_commit.run_git = real
+        self.assertEqual(len([a for a in asked if a[:1] == ["config"]]), 1)
+
     def test_a_gitignored_session_write_is_dropped_from_the_scope(self):
         tr = session_repo(self.repo)
         write(self.repo / ".gitignore", ".claude/scratch/\n")
