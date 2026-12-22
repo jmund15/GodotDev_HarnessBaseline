@@ -23,6 +23,5 @@
   "structure_exceptions": [],
   "pr_domains": [],
   "content_nouns": [],
-  "proof_excluded": {},
-  "proof_timeouts": {}
+  "proof_excluded": {}
 }

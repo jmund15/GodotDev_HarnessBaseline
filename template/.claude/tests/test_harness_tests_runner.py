@@ -853,28 +853,6 @@ def _timing_repo(name, durations):
     return repo, path
 
 
-def case_a_recorded_slow_proof_gets_three_times_its_recorded_time(failures):
-    """A proof that once passed in 1 s runs with 3 s, not the 1 s default."""
-    repo, path = _timing_repo("test_slow.py", {"test_slow.py": 1.0})
-    status, seen = _run_stubbed(repo, path, 1, [("pass", 0.5, "")])
-    ok = status == "pass" and seen == [3.0]
-    print("%-4s a proof with a recorded pass runs with three times that time when that beats the default"
-          % ("ok" if ok else "FAIL"))
-    if not ok:
-        failures.append("recorded-duration timeout: status=%s timeouts=%s" % (status, seen))
-
-
-def case_a_timeout_with_no_record_is_retried_with_a_longer_timeout(failures):
-    """A proof never recorded that times out in the pool is retried at three times the timeout."""
-    repo, path = _timing_repo("test_unrecorded.py", {})
-    status, seen = _run_stubbed(repo, path, 1, [("fail", 1.0, "TIMEOUT after 1s"), ("pass", 0.5, "")])
-    ok = status == "pass" and seen == [1, 3]
-    print("%-4s a pool timeout with no recorded pass is retried with three times the timeout"
-          % ("ok" if ok else "FAIL"))
-    if not ok:
-        failures.append("unrecorded timeout retry: status=%s timeouts=%s" % (status, seen))
-
-
 def case_a_timeout_keeps_the_recorded_duration(failures):
     """A timeout says nothing about correctness, so the proof keeps its record and its retry."""
     repo, path = _timing_repo("test_hang.py", {"test_hang.py": 0.1})
@@ -898,78 +876,6 @@ def case_an_assertion_confirmation_holds_no_machine(failures):
     print("%-4s timeout and assertion confirmations hold no whole-machine lease" % ("ok" if ok else "FAIL"))
     if not ok:
         failures.append("retry hold: timeout=%s %s assertion=%s %s" % (timed, held_timeout, raced, held_assert))
-
-
-def case_live_pace_is_the_median_slowdown_of_passes_and_never_below_one(failures):
-    """A run's pace is how much slower than recorded its passing proofs ran: the median ratio, floored at 1."""
-    pace = harness_tests._proof_deadline.LivePace()
-    empty = pace.factor()
-    pace.observe(0.5, 1.0)
-    floored = pace.factor()
-    pace.observe(4.0, 1.0)
-    pace.observe(12.0, 2.0)
-    ok = empty == 1.0 and floored == 1.0 and pace.factor() == 4.0
-    print("%-4s the live pace is the median slowdown of passes, never below one" % ("ok" if ok else "FAIL"))
-    if not ok:
-        failures.append("live pace: empty=%s floored=%s three=%s" % (empty, floored, pace.factor()))
-
-
-def case_a_run_feeds_each_pass_into_its_live_pace(failures):
-    """A pass that took five times its recorded time sets the pace the run's later deadlines stretch by."""
-    repo, path = _timing_repo("test_paced.py", {"test_paced.py": 2.0})
-    holder = {}
-    real_make = harness_tests._run_context
-
-    def make(*args, **kwargs):
-        holder["ctx"] = ctx = real_make(*args, **kwargs)
-        return ctx
-
-    harness_tests._run_context = make
-    try:
-        status = _run_stubbed(repo, path, 1, [("pass", 10.0, "")])[0]
-    finally:
-        harness_tests._run_context = real_make
-    factor = holder["ctx"].pace.factor()
-    ok = status == "pass" and factor == 5.0
-    print("%-4s a run feeds each pass into its live pace" % ("ok" if ok else "FAIL"))
-    if not ok:
-        failures.append("pace feed: status=%s factor=%s" % (status, factor))
-
-
-def case_the_live_pace_stretches_a_running_proofs_deadline(failures):
-    """A child past its timeout but inside the stretched deadline finishes; unstretched, it times out."""
-    out = os.path.join(tempfile.mkdtemp(), "out.txt")
-    cmd = [sys.executable, "-c", "import time; time.sleep(3)"]
-    stretched = harness_tests._attempt._run_child(cmd, dict(os.environ), 1, out, stretch=lambda: 20.0)[0]
-    flat = harness_tests._attempt._run_child(cmd, dict(os.environ), 1, out, stretch=lambda: 1.0)[0]
-    ok = stretched == 0 and flat is None
-    print("%-4s the live pace stretches a running proof's deadline" % ("ok" if ok else "FAIL"))
-    if not ok:
-        failures.append("stretch: stretched rc=%s flat rc=%s" % (stretched, flat))
-
-
-def case_a_stretched_deadline_never_passes_harness_deadline(failures):
-    """HARNESS_DEADLINE caps a proof's timeout, and the live pace stretches it only up to that cap."""
-    seen, saved = [], os.environ.get("HARNESS_DEADLINE")
-    env = {"HARNESS_DEADLINE": str(time.time() + 2)}
-
-    def launch(job):
-        seen.append((job.timeout, job.stretch))
-        return ("pass", 0.1, "")
-
-    with patch.dict(os.environ, env):
-        ctx = harness_tests._run_context(root=None)
-        ctx.launch = launch
-        harness_tests._attempt.run(ctx, harness_tests._attempt.AttemptJob(proof="/x/test_slow.py", timeout=120))
-    if saved is None:
-        os.environ.pop("HARNESS_DEADLINE", None)
-    else:
-        os.environ["HARNESS_DEADLINE"] = saved
-    waited = seen[0][0] * seen[0][1]() if seen and seen[0][1] else None
-    ok = waited is not None and waited <= 2.5
-    print("%-4s a stretched deadline never passes HARNESS_DEADLINE" % ("ok" if ok else "FAIL"))
-    if not ok:
-        failures.append("deadline: a proof cut to the deadline may wait %s s" % waited)
 
 
 def _attempt_proof(tmp, name, text):
@@ -1113,7 +1019,7 @@ def case_a_sharded_run_never_runs_more_children_than_its_grant(failures):
         proof = _attempt_proof(root, "test_planted_shards.py", "import sys\nsys.exit(0)\n")
         seen, widths, lock = [], [], threading.Lock()
 
-        def child(path, timeout, root_, reuse_cases, reads_sink, stretch, pytest_lane, index, count, usage=None):
+        def child(path, timeout, root_, reuse_cases, reads_sink, pytest_lane, index, count, usage=None):
             with lock:
                 seen.append((index, count))
             return ("pass", "", False, None, None)
@@ -1199,13 +1105,7 @@ CASES = (
     case_git_failure_raises,
     case_snapshot_precedes_proof_selection,
     case_overlapping_scoped_run_keeps_the_other_runs_entries,
-    case_a_recorded_slow_proof_gets_three_times_its_recorded_time,
-    case_a_timeout_with_no_record_is_retried_with_a_longer_timeout,
     case_an_assertion_confirmation_holds_no_machine,
-    case_live_pace_is_the_median_slowdown_of_passes_and_never_below_one,
-    case_a_run_feeds_each_pass_into_its_live_pace,
-    case_the_live_pace_stretches_a_running_proofs_deadline,
-    case_a_stretched_deadline_never_passes_harness_deadline,
     case_a_timeout_keeps_the_recorded_duration,
     case_an_attempts_status_follows_its_argv_and_exit,
     case_the_timeout_is_a_field_not_a_text_match,

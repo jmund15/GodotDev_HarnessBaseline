@@ -608,7 +608,7 @@ def main():
     pure_file, godot_file = defaults % "pure", defaults % "godot"
     own, high, ghost, local = (".claude/tests/test_" + n + ".py" for n in ("own", "high", "ghost", "local"))
     layers = {pure_file: "pure", godot_file: "godot", own: "pure", high: "godot"}
-    rows = {"proof_timeouts": {"test_own.py": 400}, "proof_excluded": {"test_high.py": "a reason"},
+    rows = {"proof_excluded": {"test_high.py": "a reason"},
             "proof_shards": {"test_ghost.py": 2}, "proof_heavy": {"test_local.py": "slow"}}
     got = kinds(planted({pure_file: json.dumps(rows), godot_file: "{}"}, layers, extra=(local,)))
     check("a defaults row names a proof its layer's consumers lack: higher layer, absent file, unshipped file",

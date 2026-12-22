@@ -54,8 +54,8 @@ WORK="$(mktemp -d "$TMPBASE/sidecar-detach-test.XXXXXX" 2>/dev/null)" || { echo 
 export SIDECAR_LEDGER_PATH="$WORK/ledger.jsonl"
 . "$HERE/lib/tick.sh"
 # One give-up budget for every wait in this proof, read against wall time so a saturated host's stretched
-# ticks never trip a guard that waits for a marker. It sits below the runner's 300 s bound for this proof
-# (its adaptation.pure.defaults.json proof_timeouts entry), so a wait that never ends fails its named case before the runner ends the proof.
+# ticks never trip a guard that waits for a marker. It sits far below the runner's one time limit, so a wait that
+# never ends fails its named case before the runner ends the proof.
 HANG_SEC=240
 read_file() { [ -f "$1" ] && printf '%s' "$(<"$1")"; }
 KILLED_PIDS_FILE="$WORK/.owned_pids"

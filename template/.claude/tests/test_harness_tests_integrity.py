@@ -96,22 +96,15 @@ class HarnessIntegrityTests(unittest.TestCase):
         run.assert_not_called()
 
     def test_direct_run_takes_the_default_or_its_explicit_timeout(self):
-        with patch.object(runner._attempt, '_run_child', return_value=(0, '')) as process, \
-                patch.dict(runner._PROOF_TIMEOUTS, {}, clear=True):
+        with patch.object(runner._attempt, '_run_child', return_value=(0, '')) as process:
             runner.run_proof('test_ordinary.py')
-            self.assertEqual(process.call_args.args[2], 120)
+            self.assertEqual(process.call_args.args[2], runner._TIMEOUT_SEC)
             runner.run_proof('test_baseline_publish.py', timeout=10)
             self.assertEqual(process.call_args.args[2], 10)
 
-    def test_recorded_duration_sets_a_proof_timeout_red(self):
-        # A proof with no `proof_timeouts` row: its time comes from the recorded duration alone.
-        name = 'test_with_no_row.py'
-        self.assertEqual(runner._timeout_for(name, {name: 300}), 900)
-        self.assertEqual(runner._timeout_for(name, {name: 100}), 300)
-        self.assertEqual(runner._timeout_for(name, {}), 120)
-
-    def test_cold_timed_out_proof_reruns_alone_at_three_times_the_default_red(self):
-        # A checkout with no durations record, a proof with no `proof_timeouts` row times out at its first attempt.
+    def test_cold_timed_out_proof_reruns_alone_at_the_same_limit(self):
+        # A checkout with no durations record: a proof that times out at its first attempt reruns alone, and the rerun
+        # gets the same flat limit, not a longer one.
         seen = []
         def proof(_path, _timeout=None, _root=None, **_):
             seen.append(_timeout)
@@ -119,7 +112,7 @@ class HarnessIntegrityTests(unittest.TestCase):
                 return 'fail', 0.0, 'TIMEOUT after %ss' % _timeout
             return 'pass', 0.0, ''
         self.run_pool(proof, ['test_with_no_row.py'], jobs=1)
-        self.assertEqual(seen, [120, 360])
+        self.assertEqual(seen, [runner._TIMEOUT_SEC, runner._TIMEOUT_SEC])
 
     def run_pool(self, proof, names, serial=(), jobs=2, durations=None, with_timing=False, flaky_seed=None):
         with tempfile.TemporaryDirectory(prefix='harness-pool-') as tmp:
@@ -277,7 +270,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(calls['test_known_red.py'], 1)
 
-    def test_a_timeout_with_no_recorded_pass_is_retried_once_with_a_longer_timeout(self):
+    def test_a_timeout_with_no_recorded_pass_is_retried_once_under_the_same_limit(self):
         calls = {}
         def proof(path, timeout=None, _root=None, **_):
             calls.setdefault(path, []).append(timeout)
@@ -285,7 +278,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         code, _, _, _ = self.run_pool(proof, ['test_ok.py', 'test_slow.py'])
         self.assertEqual(code, 1)
         self.assertEqual(len(calls['test_slow.py']), 2)
-        self.assertGreater(calls['test_slow.py'][1], calls['test_slow.py'][0])
+        self.assertEqual(calls['test_slow.py'], [runner._TIMEOUT_SEC] * 2)
 
     def test_slowest_recorded_proof_starts_first(self):
         order = []
@@ -387,7 +380,7 @@ class HarnessIntegrityTests(unittest.TestCase):
         # that change every few minutes, and a sibling's rewrite could land mid-read.
         seen = {}
 
-        def child(cmd, env, timeout, out_path, cwd=None, stretch=None):
+        def child(cmd, env, timeout, out_path, cwd=None):
             path = env.get('PROVIDER_CAPACITY_CACHE')
             seen.update(path=path, warm=env.get('HARNESS_CAPACITY_WARM'), temp=env.get('TMP'),
                         text=Path(path).read_text(encoding='utf-8') if path and os.path.exists(path) else None)

@@ -802,7 +802,7 @@ def _scan_script(tree: Tree, source: str, text: str):
 
 
 ADAPTATION_DEFAULTS = re.compile(r"\.claude/skills/project_subsystems/adaptation\.(?:%s)\.defaults\.json" % "|".join(LAYERS))
-PROOF_TABLES = ("proof_excluded", "proof_heavy", "proof_serial", "proof_timeouts", "proof_shards", "proof_quarantine",
+PROOF_TABLES = ("proof_excluded", "proof_heavy", "proof_serial", "proof_shards", "proof_quarantine",
                 "proof_corpus", "proof_bindings")
 _TESTS = ".claude/tests/"
 
