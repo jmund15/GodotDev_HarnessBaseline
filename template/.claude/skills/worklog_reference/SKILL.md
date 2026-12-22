@@ -107,7 +107,7 @@ An item is made only when you defer work for one of the Do-now gate's reasons be
 
 ### Do-now gate (runs before any logging)
 
-**Relevant work surfaced mid-session is done now by default.** Do it inline when it is smaller than its handoff; otherwise dispatch it through `orchestration` in the background and keep the main task moving. Never ask "do now or log?". Needing an agent, touching many files, taking longer than expected or sitting off the session's topic are not defer reasons.
+**Relevant work surfaced mid-session is done now by default.** Do it inline when it is smaller than its handoff; otherwise dispatch it through `orchestration` in the background and keep the main task moving. Never ask "do now or log?", except where reason 7 says to. Needing an agent, touching many files, taking longer than expected or sitting off the session's topic are not defer reasons by themselves.
 
 An item's Context names which of these gate reasons holds, and the route it takes:
 1. **Owner judgment** — ask the owner about a fork blocking the current task. If they defer owner-only work, route its concrete action to User-Tasks (or leave a roadmap-owned Part in `user-owned`); do not create a Claude-ready Worklog item for the unanswered question.
@@ -116,6 +116,7 @@ An item's Context names which of these gate reasons holds, and the route it take
 4. **Owner deferral** — the owner said defer, or typed `/worklog add`.
 5. **Collision** — the work writes into the current task's write set or a gate in progress. Do it once that closes, in this session when it can.
 6. **Own plan** — the work, below scope 4, needs its own design or plan and lies outside the session's goal; name it in the reply, and it joins the current drive only when the owner adds it. Work the goal covers is done or dispatched in this session, however much design it needs.
+7. **Harness fault in project work** — the session's goal is project work (an app, a game), and it met a fault in the harness's tooling (a failure in how agents decide runs `/codify` instead, per `CLAUDE.interactive.md` §Corrections and surfaced work). Judge what leaving the fault would do to the development ahead. Fix it now when it blocks the goal or would seriously hurt that development. Otherwise ask the owner, in your next question packet, whether to fix it now, and log it when they are away or say later, because side fixes to the harness keep a session running long after the owner's work has shipped. A session whose goal is the harness fixes what it finds.
 
 A watch for a recurrence, a lead or a measurement no decision waits on follows `CLAUDE.interactive.md` §Corrections and surfaced work; a recurrence surfaces again on its own. A defect named in a turn ends that turn fixed, dispatched, logged with one of these reasons, or declined with a reason and an offer.
 
