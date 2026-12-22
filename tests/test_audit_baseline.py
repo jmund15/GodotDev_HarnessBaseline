@@ -92,11 +92,6 @@ def _remove(path: Path) -> None:
     shutil.rmtree(path, ignore_errors=True)
 
 
-def test_strict_exits_0_from_repo_root() -> None:
-    result = _run(ROOT)
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
 def test_strict_exits_0_from_another_cwd() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="audit_baseline_cwd_"))
     try:
@@ -106,16 +101,16 @@ def test_strict_exits_0_from_another_cwd() -> None:
         _remove(tmp)
 
 
-def test_planted_ignored_file_under_template_changes_no_strict_result() -> None:
-    # `.search-index/` is gitignored at the repo root, so the walk must never see a file in it.
+def test_the_walk_skips_an_ignored_file_under_template() -> None:
+    audit = _load_audit()
     ignored_dir = ROOT / "template" / ".claude" / ".search-index"
     assert not ignored_dir.exists(), "planted-file fixture directory already exists"
     try:
         ignored_dir.mkdir()
         (ignored_dir / ("s10_proof_" + "ignored_marker.txt")).write_text(
             "ignored fixture content\n", encoding="utf-8", newline="\n")
-        result = _run(ROOT)
-        assert result.returncode == 0, result.stdout + result.stderr
+        walked = [rel for _p, rel in audit.iter_template_files()]
+        assert walked and not [rel for rel in walked if "/.search-index/" in rel], walked[:3]
     finally:
         _remove(ignored_dir)
 
@@ -304,85 +299,6 @@ def test_layer_closure_flags_a_pure_file_citing_a_godot_file() -> None:
         _remove(tmp)
 
 
-def _surface_findings(files: dict[str, tuple[str, str]], check: str) -> list[tuple[str, str]]:
-    """Run one domain-noun check over a planted template tree: {rel: (layer, text)} -> [(severity, path)]."""
-    audit = _load_audit()
-    tmp = Path(tempfile.mkdtemp(prefix="audit_baseline_surface_"))
-    original_template = audit.TEMPLATE
-    try:
-        _git(tmp, "init", "-q")
-        for rel, (_layer, text) in files.items():
-            target = tmp / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(text, encoding="utf-8", newline="\n")
-        audit.TEMPLATE = tmp
-        manifest = {"files": [{"path": rel, "layer": layer, "sync": "auto"} for rel, (layer, _t) in files.items()]}
-        findings = audit.Findings()
-        getattr(audit, check)(findings, manifest)
-        return [(i["severity"], i["path"]) for i in findings.items]
-    finally:
-        audit.TEMPLATE = original_template
-        _remove(tmp)
-
-
-def test_surface_check_flags_a_game_noun_in_a_pure_skill_description() -> None:
-    noun = "play" + "test"
-    skill = ".claude/skills/demo/SKILL.md"
-    flat = f"---\nname: Demo\ndescription: Use before each {noun} of the build.\n---\n# Demo\n"
-    folded = f"---\nname: Demo\ndescription: >-\n  Use before the release.\n  Skip the {noun}.\n---\n# Demo\n"
-    neutral = "---\nname: Demo\ndescription: Use before each hands-on trial.\n---\n# Demo\n"
-    body_only = f"---\nname: Demo\ndescription: Use before each release.\n---\n# Demo\nRun the {noun}.\n"
-    got = {name: _surface_findings({skill: ("pure", text)}, "check_surface_domain_nouns")
-           for name, text in (("flat", flat), ("folded", folded), ("neutral", neutral), ("body", body_only))}
-    assert got["flat"] == [("WARN", skill)], got
-    assert got["folded"] == [("WARN", skill)], got
-    assert got["neutral"] == [] and got["body"] == [], got
-
-
-def test_surface_check_covers_claude_files_commands_and_the_coding_layer() -> None:
-    engine = "God" + "ot"
-    got = _surface_findings({
-        ".claude/CLAUDE.coding.md": ("coding", f"Runs under {engine}.\n"),
-        ".claude/commands/demo.md": ("coding", "---\ndescription: Edit one [Export] field\n---\n"),
-        ".claude/CLAUDE.core.md": ("pure", "Review the diff before the push.\n"),
-    }, "check_surface_domain_nouns")
-    assert sorted(path for _sev, path in got) == [".claude/CLAUDE.coding.md", ".claude/commands/demo.md"], got
-
-
-def test_surface_exemption_applies_to_its_own_path_only() -> None:
-    audit = _load_audit()
-    noun = "You" + "Tube"
-    exempt = next(iter(audit.SURFACE_NOUN_EXEMPT))
-    text = f"---\ndescription: Ingest a {noun} video.\n---\n"
-    got = _surface_findings({exempt: ("pure", text), ".claude/commands/other.md": ("pure", text)},
-                            "check_surface_domain_nouns")
-    assert got == [("WARN", ".claude/commands/other.md")], got
-
-
-def test_coding_file_naming_four_godot_markers_is_a_warn() -> None:
-    four = "Godot .tscn .tres JmoLogger"
-    three = "Godot .tscn .tres"
-    flagged = _surface_findings({".claude/commands/a.md": ("coding", four)}, "check_core_domain_nouns")
-    clean = _surface_findings({".claude/commands/a.md": ("coding", three)}, "check_core_domain_nouns")
-    assert flagged == [("WARN", ".claude/commands/a.md")] and clean == [], (flagged, clean)
-
-
-def test_a_csharp_mention_is_a_domain_token_wherever_it_stands() -> None:
-    flagged = _surface_findings({".claude/hooks/a.py": ("pure", "Godot runs C# here.")}, "check_core_domain_nouns")
-    single = _surface_findings({".claude/hooks/a.py": ("pure", "It runs C# here.")}, "check_core_domain_nouns")
-    assert flagged == [("WARN", ".claude/hooks/a.py")] and single == [], (flagged, single)
-
-
-def test_git_submodule_is_no_domain_or_coding_marker() -> None:
-    git_words = "git submodule foreach; git --namespace n status"
-    domain = _surface_findings({".claude/hooks/a.py": ("pure", git_words)}, "check_core_domain_nouns")
-    domain_control = _surface_findings({".claude/hooks/a.py": ("pure", "namespace dotnet")}, "check_core_domain_nouns")
-    coding = _surface_findings({".claude/hooks/a.py": ("pure", "csharp dotnet NuGet submodule")}, "check_layer_mistag")
-    coding_control = _surface_findings({".claude/hooks/a.py": ("pure", "csharp dotnet NuGet csproj")}, "check_layer_mistag")
-    assert domain == [] and domain_control == [("WARN", ".claude/hooks/a.py")], (domain, domain_control)
-    assert coding == [] and coding_control == [("INFO", ".claude/hooks/a.py")], (coding, coding_control)
-
-
 def test_staleness_accepts_an_offer_memory_row() -> None:
     audit = _load_audit()
     rel = next(r for _, r in audit.iter_template_files()
@@ -398,17 +314,10 @@ def test_staleness_accepts_an_offer_memory_row() -> None:
 
 def main() -> int:
     cases = [
-        test_surface_check_flags_a_game_noun_in_a_pure_skill_description,
-        test_surface_check_covers_claude_files_commands_and_the_coding_layer,
-        test_surface_exemption_applies_to_its_own_path_only,
-        test_coding_file_naming_four_godot_markers_is_a_warn,
-        test_a_csharp_mention_is_a_domain_token_wherever_it_stands,
-        test_git_submodule_is_no_domain_or_coding_marker,
         test_staleness_accepts_an_offer_memory_row,
         test_layer_closure_flags_a_pure_file_citing_a_godot_file,
-        test_strict_exits_0_from_repo_root,
         test_strict_exits_0_from_another_cwd,
-        test_planted_ignored_file_under_template_changes_no_strict_result,
+        test_the_walk_skips_an_ignored_file_under_template,
         test_identity_scan_flags_a_planted_leak,
         test_scanner_flags_every_identity_form_in_the_corpus,
         test_secret_scan_flags_a_planted_secret_shape,

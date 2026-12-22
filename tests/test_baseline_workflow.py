@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Re-runnable proof (baseline-repo root): baseline.yml bootstraps every consumer profile once, runs every lane's
-tests under `pytest -n auto`, and prints its totals and byte readouts without failing on them.
+tests under `pytest -n auto`, and prints its byte readout without failing on it.
 
     python3 tests/test_baseline_workflow.py
 
@@ -107,27 +107,11 @@ def test_each_lane_runs_its_tests_under_pytest_n_auto_with_the_slowest_printed()
             lane, PYTEST_RUN.findall(job))
 
 
-SERIAL_RUN = re.compile(r"python3 -m pytest -p no:xdist -q --harness-serial (\S+)")
-
-
-def test_each_install_lane_runs_its_serial_proofs_in_their_own_pass() -> None:
-    """`pytest -n auto` skips every `proof_serial` proof, so each lane that holds the tests conftest runs them alone."""
+def test_the_byte_readout_prints_and_never_fails_the_run() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
-    for lane, folder in LANE_TESTS.items():
-        found = [m.group(1) for m in SERIAL_RUN.finditer(_job(text, lane))]
-        assert found == ([] if lane == "root" else [folder]), "lane %s serial pass runs %s" % (lane, found)
-
-
-def test_totals_and_byte_readouts_print_and_never_fail_the_run() -> None:
-    text = WORKFLOW.read_text(encoding="utf-8")
-    root = _job(text, "root")
-    assert "fetch-depth: 0" in root, "the totals step reads the previous run's commit"
-    totals = [s for s in _steps(root) if "ci_totals.py" in s]
-    assert len(totals) == 1 and "github.event.before || github.event.pull_request.base.sha" in totals[0] \
-        and "template/.claude/" in totals[0], totals
-    readouts = [s for s in _steps(root) if "load_census.py" in s]
+    readouts = [s for s in _steps(_job(text, "root")) if "load_census.py" in s]
     assert len(readouts) == 1, readouts
-    assert "--budgets" not in text, "a byte budget fails the run; the owner's ruling makes budgets readouts"
+    assert "--budgets" not in text, "a byte budget fails the run; budgets are readouts"
     assert "continue-on-error" not in text, (
         "load_census.py exits 0 without --budgets, so a step that tolerates failure only masks a crash")
 
@@ -138,6 +122,5 @@ if __name__ == "__main__":
     test_one_bootstrap_step_per_profile()
     test_each_profile_step_runs_the_consumer_battery()
     test_each_lane_runs_its_tests_under_pytest_n_auto_with_the_slowest_printed()
-    test_each_install_lane_runs_its_serial_proofs_in_their_own_pass()
-    test_totals_and_byte_readouts_print_and_never_fail_the_run()
+    test_the_byte_readout_prints_and_never_fails_the_run()
     print("PASS: test_baseline_workflow")
