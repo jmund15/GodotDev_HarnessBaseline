@@ -135,8 +135,7 @@ def _with_layer_entries(root: Path, entries: dict, action) -> None:
             layer_entries.write_bytes(before)
 
 
-def test_exact_layer_entry_classifies_a_path_no_pattern_matches() -> None:
-    # A publication adds template files no pattern list names; their layer arrives as data.
+def test_a_layer_entry_classifies_a_new_file() -> None:
     root = _mirror()
     manifest = root / "baseline.manifest.json"
     rel = ".claude/" + "s9_proof_" + "layer_entry" + "_marker.unclassified"
@@ -244,7 +243,7 @@ def main() -> int:
         test_check_exits_1_on_unclassified_file_and_writes_nothing,
         test_planted_ignored_file_under_template_changes_no_check_result,
         test_classify_returns_none_for_an_unknown_path,
-        test_exact_layer_entry_classifies_a_path_no_pattern_matches,
+        test_a_layer_entry_classifies_a_new_file,
         test_a_layer_entry_naming_no_template_file_fails_the_check_and_generation_prunes_it,
         test_invalid_layer_entry_exits_1_naming_the_path,
         test_sync_kind_offers_memory_and_seeds_its_index,
