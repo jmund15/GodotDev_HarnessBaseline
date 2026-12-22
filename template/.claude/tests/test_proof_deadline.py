@@ -1,9 +1,9 @@
-"""A proof's deadline: its base — a cap, else three times its last whole pass, else the default — and the run's
-live pace that stretches it while it runs. `scripts/harness_tests.py` and the pytest bridge (`tests/conftest.py`)
-make the same decisions, so a proof times out only when it is slower than its peers on that run.
+"""A proof's time limit: one flat bound that ends a proof that never finishes, and nothing that ends one for being
+slow. `scripts/harness_tests.py` and the pytest bridge (`tests/conftest.py`) both read it from the launcher
+(`_proof_runner/attempt.py` `DEFAULT_TIMEOUT`); the recorded durations still order the bridge's start and bound nothing.
 
-RED before the bridge had them: under machine load the main check killed proofs at the flat bound while its
-passing proofs ran well over their recorded time.
+RED before the flat limit: a proof bounded by three times its last pass, a cap, a shared-run pass and the run's pace
+was ended by the main check for being slow, never for hanging.
 
     python3 .claude/tests/test_proof_deadline.py
 """
@@ -14,8 +14,8 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -32,101 +32,6 @@ sys.modules[_spec.name] = bridge
 _spec.loader.exec_module(bridge)
 
 
-def case_a_peers_pass_stretches_the_proof_already_running(failures):
-    """Each worker is its own process and the longest proofs start first, so a worker's own passes arrive too
-    late to stretch the proof it is running. A ratio a peer wrote to the run's file is there in time."""
-    tmp = tempfile.mkdtemp(prefix="proof_pace_")
-    path = os.path.join(tmp, "pace.txt")
-    peer, running = deadline.LivePace(path), deadline.LivePace(path)
-    before = running.factor()
-    peer.observe(100.0, 40.0)  # a peer's pass took 2.5x its recorded time
-    ok = before == 1.0 and running.factor() == 2.5
-    print("%-4s a peer's pass stretches the proof already running" % ("ok" if ok else "FAIL"))
-    if not ok:
-        failures.append("peer pace: before=%s after=%s" % (before, running.factor()))
-
-
-def case_a_line_caught_mid_append_is_not_a_ratio(failures):
-    """Two workers append to the one file: a reader must not read the half line the other is still writing."""
-    tmp = tempfile.mkdtemp(prefix="proof_pace_")
-    path = os.path.join(tmp, "pace.txt")
-    with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write("2.0\n3.")  # the second line has no newline yet
-    pace = deadline.LivePace(path)
-    ok = pace.factor() == 2.0
-    print("%-4s a line caught mid-append is not a ratio" % ("ok" if ok else "FAIL"))
-    if not ok:
-        failures.append("torn line: factor=%s" % pace.factor())
-
-
-def case_the_pace_is_the_runs_median_never_below_one(failures):
-    """The pace is the median of the run's ratios, floored at 1: a proof faster than its recorded time never
-    shortens another's deadline, and an unrecorded pass is no ratio at all."""
-    tmp = tempfile.mkdtemp(prefix="proof_pace_")
-    path = os.path.join(tmp, "pace.txt")
-    pace = deadline.LivePace(path)
-    pace.observe(1.0, 10.0)  # faster than recorded
-    floored = pace.factor()
-    pace.observe(10.0, 1.0)
-    pace.observe(5.0, 1.0)
-    pace.observe(0.0, 5.0)  # a pass with no elapsed seconds
-    pace.observe(5.0, 0.0)  # a proof with no recorded time
-    median = pace.factor()
-    ok = floored == 1.0 and median == 5.0
-    print("%-4s the pace is the run's median, never below one" % ("ok" if ok else "FAIL"))
-    if not ok:
-        failures.append("median pace: floored=%s median=%s" % (floored, median))
-
-
-def case_a_workers_own_pass_counts_once(failures):
-    """A worker's pass lands in the run's file, which every worker reads: counting it again from memory would
-    weigh that worker's passes twice in the median."""
-    tmp = tempfile.mkdtemp(prefix="proof_pace_")
-    path = os.path.join(tmp, "pace.txt")
-    slow, peer = deadline.LivePace(path), deadline.LivePace(path)
-    slow.observe(4.0, 1.0)
-    peer.observe(1.0, 1.0)
-    peer.observe(1.0, 1.0)
-    ok = slow.factor() == 1.0 and peer.factor() == 1.0
-    print("%-4s a worker's own pass counts once" % ("ok" if ok else "FAIL"))
-    if not ok:
-        failures.append("own pass twice: slow=%s peer=%s" % (slow.factor(), peer.factor()))
-
-
-def case_a_finished_runs_pace_file_is_swept(failures):
-    """One pace file per run: a file older than any run can last has no reader left and goes; a live run's file,
-    and any other file in the folder, stay."""
-    tmp = tempfile.mkdtemp(prefix="proof_pace_")
-    old = os.path.join(tmp, "harness_proof_pace_old.txt")
-    live = os.path.join(tmp, "harness_proof_pace_live.txt")
-    other = os.path.join(tmp, "unrelated_old.txt")
-    for name in (old, live, other):
-        with open(name, "w", encoding="utf-8") as fh:
-            fh.write("1.0\n")
-    aged = time.time() - deadline.STALE_PACE_S - 60
-    os.utime(old, (aged, aged))
-    os.utime(other, (aged, aged))
-    deadline.sweep_paces(tmp)
-    ok = not os.path.exists(old) and os.path.exists(live) and os.path.exists(other)
-    print("%-4s a finished run's pace file is swept" % ("ok" if ok else "FAIL"))
-    if not ok:
-        failures.append("sweep: old=%s live=%s other=%s"
-                        % (os.path.exists(old), os.path.exists(live), os.path.exists(other)))
-
-
-def case_a_run_with_no_peer_file_keeps_its_pace_in_memory(failures):
-    """A single-process run (no xdist, so no run uid) has no file to share and keeps today's pace: its own
-    passes, in memory, and no path to plant anywhere."""
-    pace = deadline.LivePace(deadline.pace_path(None))
-    pace.observe(4.0, 1.0)
-    named = deadline.pace_path("0123456789abcdef")
-    ok = deadline.pace_path(None) is None and pace.factor() == 4.0 and named.endswith("0123456789abcdef.txt")
-    print("%-4s a run with no peer file keeps its pace in memory" % ("ok" if ok else "FAIL"))
-    if not ok:
-        failures.append("no-file pace: path=%r named=%r factor=%s"
-                        % (deadline.pace_path(None), named, pace.factor()))
-
-
 def case_the_bridge_reads_the_file_the_runner_writes(failures):
     """The bridge and the runner must read one durations file, or the bridge's base is read from a file no run
     writes. It is the shared one under the repository's common dir, and beside the claude dir when that dir is
@@ -141,111 +46,6 @@ def case_the_bridge_reads_the_file_the_runner_writes(failures):
     print("%-4s the bridge reads the file the runner writes" % ("ok" if ok else "FAIL"))
     if not ok:
         failures.append("durations path: shared=%r planted=%r common=%r" % (shared, planted, common))
-
-
-def case_the_bridge_timeout_is_the_runners_decision(failures):
-    """A proof's bound is its `proof_timeouts` cap, else three times its last whole pass when that beats the
-    default, else the default. The bridge gives at least what the runner does."""
-    caps = {"test_capped.py": 45}
-    known = {"test_slow.py": 200.0, "test_quick.py": 5.0, "__last_passes__": {"test_last.py": {"run_s": 90.0}}}
-    with patch.object(bridge, "_TIMEOUTS", caps), patch.object(bridge, "_KNOWN", known):
-        got = {"capped": bridge._timeout(Path("test_capped.py")),
-               "recorded": bridge._timeout(Path("test_slow.py")),
-               "last whole pass": bridge._timeout(Path("test_last.py")),
-               "quick": bridge._timeout(Path("test_quick.py")),
-               "no record": bridge._timeout(Path("test_unrecorded.py"))}
-    want = {"capped": 45, "recorded": 600.0, "last whole pass": 270.0, "quick": 120.0, "no record": 120}
-    ok = got == want
-    print("%-4s the bridge timeout is the runner's decision" % ("ok" if ok else "FAIL"))
-    if not ok:
-        failures.append("bridge timeout: got %r want %r" % (got, want))
-
-
-def case_a_malformed_cap_is_not_a_deadline(failures):
-    """`proof_timeouts` is authored data: a value that is not a positive whole number of seconds is no bound at
-    all, and the proof keeps the one its record gives it. The bridge reads the table as authored, so the check
-    that admits a value belongs with the decision, not in one caller."""
-    known = {"test_zero.py": 100.0, "test_string.py": 100.0}
-    caps = {"test_zero.py": 0, "test_string.py": "300", "test_bool.py": True, "test_float.py": 45.5,
-            "test_none.py": None}
-    got = {name: deadline.timeout_for(name, caps, known) for name in known}
-    got.update({name: deadline.timeout_for(name, caps, known) for name in ("test_bool.py", "test_float.py",
-                                                                          "test_none.py")})
-    want = {"test_zero.py": 300.0, "test_string.py": 300.0, "test_bool.py": 120, "test_float.py": 120,
-            "test_none.py": 120}
-    ok = got == want
-    print("%-4s a malformed cap is not a deadline" % ("ok" if ok else "FAIL"))
-    if not ok:
-        failures.append("malformed cap: got %r want %r" % (got, want))
-
-
-def case_the_bridge_stretches_its_proof_and_feeds_the_pace(failures):
-    """The bridge hands `run_proof` the run's pace, so the proof already running is stretched, and a pass feeds
-    its own ratio back for the proofs that start next. A failure feeds nothing: the run's load is measured on
-    proofs that finished, and a slow failure is not a load a peer answers for."""
-    tmp = tempfile.mkdtemp(prefix="proof_bridge_")
-    path = os.path.join(tmp, "test_paced.py")
-    open(path, "w", encoding="utf-8").close()
-    pace = deadline.LivePace(deadline.pace_path(None))
-    answers, seen = [("pass", 10.0, "")], {}
-
-    def fake_run_proof(proof, **kwargs):
-        seen.update(kwargs)
-        return bridge._attempt.AttemptResult(*answers[0]) if kwargs.get("typed") else answers[0]
-
-    with patch.object(bridge._attempt, "run_proof", fake_run_proof), \
-            patch.object(bridge, "_PACE", pace), \
-            patch.object(bridge, "_KNOWN", {"test_paced.py": 5.0}), \
-            patch.object(bridge, "_TIMEOUTS", {}):
-        status = bridge._run_case(path)[0].status
-        passed = pace.factor()
-        answers[0] = ("fail", 40.0, "boom")
-        bridge._run_case(path)
-    ok = (status == "pass" and seen.get("stretch") == pace.factor and seen.get("timeout") == 120
-          and passed == 2.0 and pace.factor() == 2.0)
-    print("%-4s the bridge stretches its proof and feeds the pace" % ("ok" if ok else "FAIL"))
-    if not ok:
-        failures.append("bridge wiring: status=%s stretch=%r timeout=%r passed=%s after=%s"
-                        % (status, seen.get("stretch"), seen.get("timeout"), passed, pace.factor()))
-
-
-def case_the_watchdog_ends_a_hang_at_the_stretched_bound(failures):
-    """A pytest file's cases run in the worker's own process, where no child's wait loop can end them: the
-    watchdog does. It ends the case at the base when the run is quiet, waits past the base when the run's pace
-    says the load is shared, and ends nothing once the case is done."""
-    fired = threading.Event()
-
-    def record(item, seconds, factor):
-        fired.set()
-
-    def observed(base, factor, finish_after=None, early_window=3.0):
-        """(fired within `early_window`, fired at all): `finish_after` ends the case instead."""
-        fired.clear()
-        pace = deadline.LivePace(deadline.pace_path(None))
-        pace.observe(factor, 1.0)
-        done = threading.Event()
-        with patch.object(bridge, "_hang", record), patch.object(bridge, "_PACE", pace):
-            thread = threading.Thread(target=bridge._watch, args=(object(), base, done), daemon=True)
-            thread.start()
-            if finish_after is not None:
-                time.sleep(finish_after)
-                done.set()
-                thread.join(1.0)
-                return fired.is_set(), fired.is_set()
-            early = fired.wait(early_window)
-            late = early or fired.wait(3.0)
-            done.set()
-            thread.join(1.0)
-        return early, late
-
-    # Each window leaves the watchdog's own timer a margin a loaded machine's scheduling delay cannot cross.
-    quiet = observed(0.2, 1.0)
-    stretched = observed(0.2, 10.0, early_window=0.5)  # the base is 0.2 s; the pace makes it 2 s
-    finished = observed(5.0, 1.0, finish_after=0.05)
-    ok = quiet[0] and not stretched[0] and stretched[1] and not any(finished)
-    print("%-4s the watchdog ends a hang at the stretched bound" % ("ok" if ok else "FAIL"))
-    if not ok:
-        failures.append("watchdog: quiet=%s stretched=%s finished=%s" % (quiet, stretched, finished))
 
 
 def case_the_runner_reads_the_same_durations_file(failures):
@@ -364,18 +164,117 @@ def case_the_bridge_asks_git_for_its_variable_list_before_its_workers_start(fail
                         % (done.returncode, done.stdout[-200:], done.stderr[-200:]))
 
 
+SLOWEST_PASS_ON_RECORD_S = 1670  # test_harness_tests_pass_cache.py in a main check, the longest pass seen
+
+
+def _bound_handed_to_the_launcher(name, known, shard=None, shards=1):
+    """The `timeout` the bridge gives `run_proof` for `name` when its recorded passes are `known`."""
+    seen = {}
+
+    def fake_run_proof(proof, **kwargs):
+        seen.update(kwargs)
+        return bridge._attempt.AttemptResult("fail", 1.0, "")
+
+    with patch.object(bridge._attempt, "run_proof", fake_run_proof), patch.object(bridge, "_KNOWN", known):
+        bridge._run_case(Path(name), shard, shards)
+    return seen
+
+
+def case_a_proof_slower_than_its_old_bound_is_given_the_flat_limit(failures):
+    """A proof's recorded time, a peer's pass and a shard name set no bound: each proof gets the one limit, and it is
+    longer than the slowest pass on record, so a slow proof that finishes is never ended."""
+    known = {"test_slow.py": 200.0, "test_quick.py": 5.0, "__last_passes__": {"test_last.py": {"run_s": 90.0}}}
+    got = {name: _bound_handed_to_the_launcher(name, known) for name in
+           ("test_slow.py", "test_quick.py", "test_last.py", "test_unrecorded.py")}
+    got["shard"] = _bound_handed_to_the_launcher("test_slow.py", known, 1, 3)
+    timeouts = {name: seen.get("timeout") for name, seen in got.items()}
+    ok = (len(set(timeouts.values())) == 1 and timeouts["test_slow.py"] > SLOWEST_PASS_ON_RECORD_S
+          and not any("stretch" in seen for seen in got.values()))
+    print("%-4s a proof slower than its old bound is given the flat limit" % ("ok" if ok else "FAIL"))
+    if not ok:
+        failures.append("bridge bounds: %r, stretch passed: %r" % (timeouts, [n for n, s in got.items() if "stretch" in s]))
+
+
+def case_the_runner_gives_a_proof_with_no_timeout_the_flat_limit(failures):
+    """`harness_tests.run_proof` with no timeout hands the launcher the same limit the bridge does, whatever the
+    proof's recorded time."""
+    seen = {}
+
+    def fake_run_proof(proof, timeout=None, *args, **kwargs):
+        seen.update(timeout=timeout, **kwargs)
+        return ("pass", 1.0, "")
+
+    recorded = os.path.join(tempfile.mkdtemp(prefix="proof_durations_"), "durations.json")
+    with open(recorded, "w", encoding="utf-8") as fh:
+        json.dump({"test_slow.py": 200.0}, fh)
+    with patch.object(runner._attempt, "run_proof", fake_run_proof), patch.object(runner, "DURATIONS_PATH", recorded):
+        runner.run_proof("test_slow.py")
+    ok = seen.get("timeout") == bridge._attempt.DEFAULT_TIMEOUT and seen["timeout"] > SLOWEST_PASS_ON_RECORD_S \
+        and "stretch" not in seen
+    print("%-4s the runner gives a proof with no timeout the flat limit" % ("ok" if ok else "FAIL"))
+    if not ok:
+        failures.append("runner bound: %r" % (seen,))
+
+
+def case_a_proof_that_never_finishes_is_ended_and_reads_as_a_timeout(failures):
+    """A proof that runs past its limit ends there and says so: the typed result carries `timeout`, and its detail
+    opens with the runner's TIMEOUT line. The limit is set small in the case."""
+    tmp = tempfile.mkdtemp(prefix="proof_hang_")
+    path = os.path.join(tmp, "test_never_ends.py")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("import time\nprint('started', flush=True)\ntime.sleep(600)\n")
+    result = bridge._attempt.run_proof(path, timeout=2, typed=True)
+    ok = (result.timeout is True and result.status == "fail" and str(result.detail).startswith("TIMEOUT")
+          and "started" in result.detail)
+    print("%-4s a proof that never finishes is ended and reads as a timeout" % ("ok" if ok else "FAIL"))
+    if not ok:
+        failures.append("hang: status=%s timeout=%s detail=%r" % (result.status, result.timeout, result.detail[:200]))
+
+
+def case_the_watchdog_ends_a_case_that_never_finishes_and_spares_one_that_does(failures):
+    """A pytest file's cases run in the worker's own process, where no child's wait loop can end them: the watchdog
+    does, at the limit it is given, and ends nothing once the case is done."""
+    fired = []
+    with patch.object(bridge, "_hang", lambda item, seconds: fired.append(seconds)):
+        never = threading.Event()
+        watcher = threading.Thread(target=bridge._watch, args=(object(), 0.05, never), daemon=True)
+        watcher.start()
+        watcher.join(30)
+        ended = list(fired)
+        fired.clear()
+        finished = threading.Event()
+        finished.set()
+        bridge._watch(object(), 0.05, finished)
+    ok = ended == [0.05] and not fired
+    print("%-4s the watchdog ends a case that never finishes and spares one that does" % ("ok" if ok else "FAIL"))
+    if not ok:
+        failures.append("watchdog: never=%r finished=%r" % (ended, fired))
+
+
+def case_the_longest_recorded_proof_starts_first(failures):
+    """The recorded durations order the bridge's start, longest first, so the limit stays flat while the schedule
+    still follows the record; a proof with no record sorts after every recorded one."""
+    names = ("test_none.py", "test_mid.py", "test_slow.py", "test_quick.py")
+    items = [SimpleNamespace(path=Path(HERE) / name, add_marker=lambda marker: None) for name in names]
+    config = SimpleNamespace(getoption=lambda option, default=None: default, hook=SimpleNamespace(),
+                             workerinput={"workercount": 1})
+    with patch.object(bridge, "_KNOWN", {"test_slow.py": 500.0, "test_mid.py": 50.0, "test_quick.py": 2.0}):
+        bridge.pytest_collection_modifyitems(config, items)
+    got = [item.path.name for item in items]
+    want = ["test_slow.py", "test_mid.py", "test_quick.py", "test_none.py"]
+    ok = got == want
+    print("%-4s the longest recorded proof starts first" % ("ok" if ok else "FAIL"))
+    if not ok:
+        failures.append("start order: got %r want %r" % (got, want))
+
+
 CASES = (
-    case_a_peers_pass_stretches_the_proof_already_running,
-    case_a_line_caught_mid_append_is_not_a_ratio,
-    case_the_pace_is_the_runs_median_never_below_one,
-    case_a_workers_own_pass_counts_once,
-    case_a_finished_runs_pace_file_is_swept,
-    case_a_run_with_no_peer_file_keeps_its_pace_in_memory,
+    case_a_proof_slower_than_its_old_bound_is_given_the_flat_limit,
+    case_the_runner_gives_a_proof_with_no_timeout_the_flat_limit,
+    case_a_proof_that_never_finishes_is_ended_and_reads_as_a_timeout,
+    case_the_watchdog_ends_a_case_that_never_finishes_and_spares_one_that_does,
+    case_the_longest_recorded_proof_starts_first,
     case_the_bridge_reads_the_file_the_runner_writes,
-    case_the_bridge_timeout_is_the_runners_decision,
-    case_a_malformed_cap_is_not_a_deadline,
-    case_the_bridge_stretches_its_proof_and_feeds_the_pace,
-    case_the_watchdog_ends_a_hang_at_the_stretched_bound,
     case_the_runner_reads_the_same_durations_file,
     case_a_child_process_reads_the_common_dir_its_parent_asked_for,
     case_a_handed_down_common_dir_is_asked_again_when_it_cannot_hold,

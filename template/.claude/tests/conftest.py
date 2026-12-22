@@ -13,9 +13,9 @@ hybrid `test_*.py`, a pytest file with a script body, each `.js`, `.mjs`, `.sh` 
 that runs the file the way `harness_tests.py` does
 (`_proof_runner.attempt.run_proof`: its interpreter, isolated environment, temp root and timeout), so one
 `pytest -n auto` run covers the battery. A pytest file collected in process gets the same environment and the same
-deadline per case (`_proof_environment`). A proof's deadline is the runner's own (`_deadline.timeout_for`), and
-the run's live pace stretches it while the proof runs (`_deadline.LivePace`). A run with no recorded passes and
-no passing peers keeps the flat bound.
+time limit per case (`_proof_environment`). A proof's limit is the runner's one flat limit (`_attempt.DEFAULT_TIMEOUT`):
+it ends a proof that never finishes and bounds no slow one. The recorded passes (`_deadline.read_known`) only order the
+start, longest first.
 A proof whose file has a `proof_shards` row collects as one `proof` item per shard (`proof[2/3]`), each a child told
 its `HARNESS_PROOF_SHARD` and `HARNESS_PROOF_SHARDS`, so xdist spreads a slow proof's cases over the workers.
 `proof_excluded` and `proof_heavy` skip with their reason unless `--harness-all` (the runner's `--all`);
@@ -36,6 +36,7 @@ pytest otherwise passes it silently, so a proof would read green without running
 """
 import faulthandler
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -81,23 +82,19 @@ def _runner_modules():
 
 
 _attempt, _catalog, _deadline, _evidence, _excerpt, _adaptation = _runner_modules()
-DEFAULT_TIMEOUT_S = _deadline.DEFAULT_TIMEOUT
 # Fixture repos are copied while their template's git may still be writing: `git commit` detaches `maintenance run --auto`
 # (an `objects/maintenance.lock`, then packs), and a `copytree` racing it raises `shutil.Error`. No test wants background
 # git work, so every git a test spawns (also the floor's own, and `git init` templates) starts with it off. The entries
 # join the caller's `GIT_CONFIG_COUNT` list; they never replace it.
 _attempt.add_git_config(os.environ, _attempt.QUIET_GIT_CONFIG)
 _POLICY = _catalog.Policy.read_worktree(str(CLAUDE))
-_TIMEOUTS = _adaptation.get(str(CLAUDE), "proof_timeouts")
 _QUARANTINE = _adaptation.get(str(CLAUDE), "proof_quarantine")
-# The recorded passes every deadline is read from: the same shared file a local run writes, and empty in a
-# checkout with no recorded run, where every proof keeps the default bound.
+# The recorded passes the start order is read from: the same shared file a local run writes, and empty in a
+# checkout with no recorded run, where the proofs start in collection order.
 _KNOWN = _deadline.read_known(str(CLAUDE))
 # Git's list of repository-local variables belongs to the installed git. The master asks it here, before a worker
 # starts, and every worker and proof child inherits the answer in its environment (`_git_run.local_env_vars`).
 _deadline._git_run.local_env_vars()
-# The run's pace: this worker's own passes until `pytest_configure` names the file the workers share.
-_PACE = _deadline.LivePace(None)
 
 
 def _here(path):
@@ -139,24 +136,43 @@ def _bridged(path, config):
     return True
 
 
-def _timeout(path):
-    """A proof's base deadline: the runner's own decision (`_deadline.timeout_for`), so a proof whose honest run
-    is close to the flat bound is not timed out on a quiet machine, let alone a loaded one."""
-    return _deadline.timeout_for(str(path), _TIMEOUTS, _KNOWN)
+def _recorded(path):
+    """A proof's recorded seconds for the start order, 0 when it has none."""
+    return _deadline.recorded_time(str(path), _KNOWN) or 0
 
 
 # The temp folder the run started in, before any case points TMP at its own root: a worker and its controller share it.
 _RUN_TEMP = tempfile.gettempdir()
 
 
+_HANG_PREFIX = "harness_proof_hang_"
+_STALE_HANG_S = 86400  # no proof run lasts a day, so an older report has no controller left to read it
+
+
 def _hang_path(uid, nodeid):
-    """Where an xdist worker leaves a hung case's report for its controller. The name carries the pace files' prefix,
-    so `_deadline.sweep_paces` removes one a controller never read."""
+    """Where an xdist worker leaves a hung case's report for its controller; `_sweep_hangs` removes one a controller
+    never read."""
     digest = hashlib.sha1(nodeid.encode("utf-8")).hexdigest()[:16]
-    return os.path.join(_RUN_TEMP, "%s%s_hang_%s.txt" % (_deadline.PACE_PREFIX, uid, digest))
+    return os.path.join(_RUN_TEMP, "%s%s_%s.txt" % (_HANG_PREFIX, uid, digest))
 
 
-def _hang(item, seconds, factor):
+def _sweep_hangs():
+    """Removes the hang reports of runs that have ended (older than `_STALE_HANG_S`)."""
+    cutoff = time.time() - _STALE_HANG_S
+    try:
+        entries = list(os.scandir(_RUN_TEMP))
+    except OSError:
+        return
+    for entry in entries:
+        if entry.name.startswith(_HANG_PREFIX) and entry.name.endswith(".txt"):
+            try:
+                if entry.stat().st_mtime < cutoff:
+                    os.remove(entry.path)
+            except OSError:
+                pass  # a peer swept it first, or it is open elsewhere: the next run tries again
+
+
+def _hang(item, seconds):
     """The watchdog of a case that outran its deadline. A hung test has no one to end it, so this names the case on the
     real stderr with what it printed so far and every thread's stack and ends the process: under `-p no:xdist` the
     run, under xdist one worker, which the controller reports as crashed while running the case. A worker's stderr
@@ -169,8 +185,7 @@ def _hang(item, seconds, factor):
             capture.suspend_global_capture()
             out, err = capture.read_global_capture()
             printed = (out or "") + (err or "")
-        text = ("\nHANG: %s ran past %gs (its bound %gs, x%.1f at the run's pace); ending the process\n"
-                % (item.nodeid, seconds * factor, seconds, factor))
+        text = "\nHANG: %s ran past %gs; ending the process\n" % (item.nodeid, seconds)
         if printed:
             text += "HANG output so far:\n%s\n" % printed.rstrip("\n")
         sys.__stderr__.write(text)
@@ -203,29 +218,20 @@ def pytest_handlecrashitem(crashitem, report, sched):
 
 
 def _watch(item, seconds, done):
-    """Ends the process when `item` runs past `seconds` stretched by the run's pace, read again every
-    `STRETCH_RECHECK_S` while the case runs: load that most cases of the run share does not end one, a case slower
-    than its peers still ends, and load that hits only some cases moves the pace little, so those can end too. A case that ends first is left alone."""
-    began = time.monotonic()
-    while True:
-        factor = _PACE.factor()
-        left = began + seconds * factor - time.monotonic()
-        if left <= 0:
-            _hang(item, seconds, factor)
-        if done.wait(min(left, _attempt._STRETCH_RECHECK_S)):
-            return
+    """Ends the process when `item` runs past `seconds`. A case that ends first is left alone."""
+    if not done.wait(seconds):
+        _hang(item, seconds)
 
 
 @pytest.fixture(autouse=True)
 def _proof_environment(request):
     """A pytest file ran under `run_proof`: a clean runner's environment, a temp root and home of its own, and its file's
     deadline. Collected in process it gets the same for each case: the environment `proof_env` builds is applied
-    around the case and the caller's put back, and a watchdog ends a hang past the deadline, stretched by the run's
-    pace. Inside a proof the runner already did both, so nothing is applied twice."""
+    around the case and the caller's put back, and a watchdog ends a hang past the time limit. Inside a proof the runner already did both, so nothing is applied twice."""
     if os.environ.get("HARNESS_PROOF_TIMEOUT_S"):
         yield
         return
-    timeout = _timeout(Path(str(request.node.path)))
+    timeout = _attempt.DEFAULT_TIMEOUT
     temp_root = tempfile.mkdtemp(prefix="harness_proof_")
     caller = dict(os.environ)
 
@@ -295,22 +301,18 @@ def _reusable(path):
 
 
 def _run_case(path, shard=None, shards=1):
-    """One bridged proof (or one of its shards): the run's pace stretches its deadline while it runs, and a pass
-    feeds its own ratio back for the proofs that start next. A failure feeds nothing, since a slow failure is no
-    load a peer answers for. In the main check the proof goes through the pass cache: a would-hit pass reuses the
+    """One bridged proof (or one of its shards), under the one time limit. In the main check the proof goes through the pass cache: a would-hit pass reuses the
     row it stands on, and about one in five runs anyway (`evidence.attempt`). Returns `(result, row, verified)`."""
     cache = _pass_cache() if _reusable(path) else None
 
     def launch(recheck, sink):
-        return _attempt.run_proof(str(path), timeout=_timeout(path), root=str(CLAUDE.parent), pytest_lane=True,
-                                  stretch=_PACE.factor, shard=shard, shards=shards, typed=True, reads_sink=sink)
+        return _attempt.run_proof(str(path), timeout=_attempt.DEFAULT_TIMEOUT, root=str(CLAUDE.parent),
+                                  pytest_lane=True, shard=shard, shards=shards, typed=True, reads_sink=sink)
 
     outcome = _evidence.attempt(cache, str(path), launch, verify=cache is not None,
                                 tip=cache.tip if cache else None,
                                 run_id=os.environ.get("HARNESS_MAIN_CHECK_RUN"),
                                 shard=shard, shards=shards)
-    if outcome.result.status == "pass":
-        _PACE.observe(outcome.result.run_s, _deadline.recorded_time(str(path), _KNOWN))
     return outcome.result, outcome.row, outcome.verified, outcome.unobserved, outcome.evict_failed, outcome.missed
 
 
@@ -413,16 +415,20 @@ def _shared(config):
     return getattr(config, "workerinput", {}).get("workercount", 1) > 1
 
 
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node):
+    """Hands each xdist worker the recorded times the controller read. Any run on the machine can rewrite that file, and
+    xdist refuses a worker, a late replacement included, whose collection order differs from its peers'."""
+    node.workerinput["recorded_times"] = json.dumps(_KNOWN)
+
+
 def pytest_configure(config):
-    global _PACE
-    # xdist sets the run's uid in every worker's environment, so the workers of one run share one pace file and two
-    # runs on the machine never mix. Only a worker's uid is its own run's: a run with no workers inherits a parent
-    # run's uid, so it keeps its pace in memory, and so does a proof's own nested pytest (`HARNESS_PROOF_TIMEOUT_S`).
-    nested = os.environ.get("HARNESS_PROOF_TIMEOUT_S")
-    worker = hasattr(config, "workerinput") and not nested
-    _PACE = _deadline.LivePace(_deadline.pace_path(os.environ.get("PYTEST_XDIST_TESTRUNUID") if worker else None))
-    if not nested and not hasattr(config, "workerinput"):
-        _deadline.sweep_paces()  # once per run, from the controller: each run leaves one pace file behind
+    global _KNOWN
+    handed = getattr(config, "workerinput", {}).get("recorded_times")
+    if handed:
+        _KNOWN = json.loads(handed)
+    if not os.environ.get("HARNESS_PROOF_TIMEOUT_S") and not hasattr(config, "workerinput"):
+        _sweep_hangs()  # once per run, from the controller: a hung worker leaves a report the controller never read
     if config.getoption("harness_serial") and config.getoption("numprocesses", default=0):
         raise pytest.UsageError("--harness-serial requires -p no:xdist (or -n 0)")
     if config.getoption("harness_targets"):
@@ -457,9 +463,9 @@ def pytest_collection_modifyitems(config, items):
         kept = [item for item in items if _here(item.path) and Path(str(item.path)).name in _POLICY.serial]
         config.hook.pytest_deselected(items=[item for item in items if item not in kept])
         items[:] = kept
-    # Workers take cases in collection order: the proofs with a named bound are the long ones, so they start first, and
-    # within a bound a bridged proof (a whole file) starts before a single pytest case.
-    items.sort(key=lambda item: (-_timeout(Path(str(item.path))), not isinstance(item, ProofItem)) if _here(item.path)
+    # Workers take cases in collection order: the proofs with the longest recorded time are the long ones, so they start
+    # first, and within a time a bridged proof (a whole file) starts before a single pytest case.
+    items.sort(key=lambda item: (-_recorded(item.path), not isinstance(item, ProofItem)) if _here(item.path)
                else (0, True))
     if shared:
         items[:] = _spread_opening_pairs(items, config.workerinput["workercount"])

@@ -251,8 +251,8 @@ keeps this list honest: its judgment pass flags adaptation-shaped files missing 
   folders; match them to your `Tests/` layout.
 - [godot] `hooks/refcounted_free_guard.py` — `TESTS_ROOT` and `EXEMPT` read `adaptation.json`
   `tests_root` and `teardown_helpers` (e.g. `Tests/Framework/Helpers/TestObjectTeardown.cs`).
-- [pure] `scripts/harness_tests.py` — `EXCLUDED` and `_PROOF_TIMEOUTS` merge in `adaptation.json`
-  `proof_excluded` and `proof_timeouts` for project-specific proof exclusions and overrides.
+- [pure] `scripts/harness_tests.py` — `EXCLUDED` merges in `adaptation.json`
+  `proof_excluded` for project-specific proof exclusions.
 - [godot] `hooks/duplicate_test_double_baseline.json` — ships empty (`{}`); regenerate with
   `duplicate_test_double_guard.py --write-baseline` once your project carries a
   test-double backlog it wants grandfathered.

@@ -1017,7 +1017,6 @@
     ".claude/tests/test_prompt_git_state_delta_emission.py": "pure",
     ".claude/tests/test_prompt_provenance.py": "pure",
     ".claude/tests/test_pronoun_fact_report.py": "pure",
-    ".claude/tests/test_proof_bounds.py": "pure",
     ".claude/tests/test_proof_cost.py": "pure",
     ".claude/tests/test_proof_deadline.py": "pure",
     ".claude/tests/test_provenance_label_guard.py": "pure",

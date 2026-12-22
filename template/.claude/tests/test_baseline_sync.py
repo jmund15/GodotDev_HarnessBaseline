@@ -5659,30 +5659,6 @@ def test_judge_push_leaves_a_proof_row_to_the_publish_ci_when_the_baseline_has_o
         assert _load_lock(root)["files"][proof]["judged"]["verdict"] == "push"
 
 
-def test_the_shipped_set_run_takes_its_timeout_from_the_runners_rule() -> None:
-    """A slow proof the runner gives a `proof_timeouts` cap or a recorded-pass allowance gets the same time here,
-    never a second constant that refuses a correct slow proof as red."""
-    engine = _load_engine()
-    ht = engine._harness_tests()
-    proof = ".claude/tests/test_slow_proof.py"
-    saved = dict(ht._PROOF_TIMEOUTS)
-    durations = ht.durations_path
-    with tempfile.TemporaryDirectory() as tmp:
-        recorded = Path(tmp) / "durations.json"
-        recorded.write_text(json.dumps({"test_slow_proof.py": 100}), encoding="utf-8")
-        try:
-            ht._PROOF_TIMEOUTS["test_slow_proof.py"] = 777
-            assert engine._proof_timeout(proof) == 777
-            ht._PROOF_TIMEOUTS.pop("test_slow_proof.py")
-            ht.durations_path = lambda: str(recorded)
-            assert engine._proof_timeout(proof) == ht._LOAD_FACTOR * 100
-            assert engine._proof_timeout(".claude/tests/test_unrecorded.py") == ht._TIMEOUT_SEC
-        finally:
-            ht.durations_path = durations
-            ht._PROOF_TIMEOUTS.clear()
-            ht._PROOF_TIMEOUTS.update(saved)
-
-
 def test_judge_push_allows_a_proof_green_in_the_shipped_set() -> None:
     """The same proof reading a file that ships (here a baseline row) passes."""
     cases = (
@@ -5874,7 +5850,7 @@ def test_the_shipped_set_proofs_run_side_by_side_and_only_a_red_reruns_alone() -
 
 def test_the_judge_launches_through_the_runners_attempt_in_the_shipped_tree() -> None:
     """The judge has no launcher of its own: each run is the runner's launch, rooted in the shipped tree, with the
-    runner's timeout, and a rerun after a timeout gets the runner's longer retry timeout."""
+    runner's time limit, and a rerun after a timeout gets the same one."""
     engine = _load_engine()
     ht = engine._harness_tests()
     proof = ".claude/tests/test_unrecorded_proof.py"
@@ -5903,12 +5879,12 @@ def test_the_judge_launches_through_the_runners_attempt_in_the_shipped_tree() ->
             else:
                 os.environ[key] = value
     assert [(rel, timeout) for rel, _root, timeout in calls] == [
-        (proof, ht._TIMEOUT_SEC), (proof, ht._TIMEOUT_SEC * ht._LOAD_FACTOR)], calls
+        (proof, ht._TIMEOUT_SEC), (proof, ht._TIMEOUT_SEC)], calls
     assert all(root and os.path.basename(root).startswith("shipped_set_") for _rel, root, _t in calls), calls
 
 
 def test_a_shipped_set_red_reruns_in_one_lane_beside_other_work() -> None:
-    """A red side by side reruns to tell load from a defect, in one lane at the runner's retry timeout, as the
+    """A red side by side reruns to tell load from a defect, in one lane at the runner's time limit, as the
     runner's own confirmations do: it never takes the whole machine, so other work keeps its lanes."""
     engine = _load_engine()
     ht = engine._harness_tests()
@@ -5986,12 +5962,12 @@ def test_a_shipped_set_proof_that_outlives_its_timeout_ends_with_every_process_i
         proof.write_text("import subprocess, sys, time\n"
                          "subprocess.Popen([sys.executable, '-c', %r])\n"
                          "time.sleep(60)\n" % child, encoding="utf-8")
-        real = engine._proof_timeout
-        engine._proof_timeout = lambda _path, _timed_out=False: 3
+        ht = engine._harness_tests()
+        real, ht._TIMEOUT_SEC = ht._TIMEOUT_SEC, 3
         try:
             result = engine._judge_proof(".claude/tests/test_holds.py", Path(tree))
         finally:
-            engine._proof_timeout = real
+            ht._TIMEOUT_SEC = real
         waited = ended.exists()
     assert result.timeout and result.status == "fail", result
     assert not waited, "the judge waited for the proof's child to end on its own"
@@ -7334,7 +7310,6 @@ def main() -> int:
         test_carry_usage_errors_exit_two_naming_the_flag,
         test_judge_push_refuses_a_proof_that_is_red_in_the_shipped_set,
         test_judge_push_leaves_a_proof_row_to_the_publish_ci_when_the_baseline_has_one,
-        test_the_shipped_set_run_takes_its_timeout_from_the_runners_rule,
         test_judge_push_allows_a_proof_green_in_the_shipped_set,
         test_judge_push_records_its_verdict_when_the_shipped_set_tree_is_still_held,
         test_merge3_returns_its_merge_when_its_temporary_tree_is_still_held,

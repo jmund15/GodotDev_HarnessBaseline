@@ -102,11 +102,5 @@
     ".claude/guards/common.godot.md": ["test_harness_policy_contracts.py"],
     ".claude/rules/harness_tooling.md": ["test_harness_policy_contracts.py"],
     ".claude/commands/agents/pr_test_checklist_conventions.md": ["test_prose_adaptation_seams.py"]
-  },
-  "proof_timeouts": {
-    "test_regression_gate_held.ps1": 600,
-    "test_runtime_slots.ps1": 1560,
-    "test_CommentOnlyGate.py": 960,
-    "test_regression_gate_reuse.py": 480
   }
 }

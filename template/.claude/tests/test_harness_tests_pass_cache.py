@@ -1830,32 +1830,30 @@ def case_a_waiting_run_reuses_a_peer_pass():
           runs(counter) == 0 and result.get(proof) == "pass", "runs=%d status=%s" % (runs(counter), result))
 
 
-def case_a_capped_proof_retries_at_its_cap():
-    """A `proof_timeouts` cap already holds the load headroom, so its timeout retry runs at the cap, not
-    three times it: a 1400 s cap retried at 4200 s held every machine slot for over an hour."""
+def case_a_timeout_retries_at_the_same_limit():
+    """The one flat limit already holds the headroom, so a timeout's retry runs at it, not at a multiple: a retry at
+    three times a limit held every machine slot for over an hour. The limit is set small in the case."""
     repo, _proof, _counter = make_repo()
     hang = write(repo, ".claude/tests/test_hang.py", "import time\ntime.sleep(30)\n")
     seen = []
-    real_run, real_caps = harness_tests.run_proof, dict(harness_tests._PROOF_TIMEOUTS)
+    real_run, real_limit = harness_tests.run_proof, harness_tests._TIMEOUT_SEC
 
     def recording(path, timeout=None, root=None, **_):
         seen.append(timeout)
         return ("fail", timeout, "TIMEOUT after %ss" % timeout)
 
     harness_tests.run_proof = recording
-    harness_tests._PROOF_TIMEOUTS["test_hang.py"] = 5
+    harness_tests._TIMEOUT_SEC = 5
     try:
         run(repo, [hang], {"HARNESS_NO_PASS_CACHE": "1"})
     finally:
         harness_tests.run_proof = real_run
-        harness_tests._PROOF_TIMEOUTS.clear()
-        harness_tests._PROOF_TIMEOUTS.update(real_caps)
-    check("a capped proof that times out retries at its cap", seen == [5, 5], "timeouts=%s" % seen)
+        harness_tests._TIMEOUT_SEC = real_limit
+    check("a proof that times out retries at the same limit", seen == [5, 5], "timeouts=%s" % seen)
 
 
 def case_a_timeout_retry_takes_one_slot():
-    """A pool timeout's retry takes one slot, not the machine: the live pace already stretched its deadline,
-    and holding every slot for it would stall every other run there. (A red's exclusive retry:
+    """A pool timeout's retry takes one slot, not the machine: holding every slot for it would stall every other run there. (A red's exclusive retry:
     test_harness_tests_gate_time.py.)"""
     repo, _proof, _counter = make_repo()
     slow = write(repo, ".claude/tests/test_slow.py", "import sys\nsys.exit(0)\n")

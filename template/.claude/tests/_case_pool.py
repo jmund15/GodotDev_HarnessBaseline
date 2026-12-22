@@ -28,8 +28,10 @@ so the runner records a pass per case and later skips a case whose recorded pass
 import json
 import os
 import multiprocessing
+import multiprocessing.connection
 import subprocess
 import sys
+import threading
 import traceback
 import unittest
 import urllib.parse
@@ -106,8 +108,25 @@ def case_log_dir(base, name):
     return os.path.join(base, "cases", urllib.parse.quote(name, safe=""))
 
 
+def exit_with_parent():
+    """In a pool worker (a `ProcessPoolExecutor` or `multiprocessing.Pool` initializer): end this process when the
+    process that started it ends. A worker whose parent was killed otherwise waits forever for a next task nobody
+    sends, and it holds the parent's stdout and stderr, so a caller reading them never sees them close."""
+    parent = multiprocessing.parent_process()
+    if parent is None:
+        return
+
+    def watch():
+        multiprocessing.connection.wait([parent.sentinel])
+        os._exit(1)
+
+    threading.Thread(target=watch, name="exit-with-parent", daemon=True).start()
+
+
 def _case_reads(name):
-    """In the case's worker, before the case runs: its reads, and its children's, go to its own folder."""
+    """In the case's worker, before the case runs: it ends with its proof process (`exit_with_parent`), and its
+    reads, and its children's, go to its own folder."""
+    exit_with_parent()
     base = os.environ.get("HARNESS_READ_LOG")
     if base:
         import sitecustomize

@@ -184,30 +184,16 @@ def durations_path():
 
 
 _PROOF_EXTS, _PATTERNS = _catalog.PROOF_EXTS, _catalog.PATTERNS
-_TIMEOUT_SEC = _proof_deadline.DEFAULT_TIMEOUT
-# The deadline these feed is `_proof_deadline.timeout_for`'s decision.
-_PROOF_TIMEOUTS = {}
-_LOAD_FACTOR = _proof_deadline.LOAD_FACTOR
+_TIMEOUT_SEC = _attempt.DEFAULT_TIMEOUT  # every proof's one time limit, which only ends a proof that never finishes
 # The wall seconds a run's alone retries wait, in all, for a machine its pool reds found crowded to quiet.
 _ROOM_WAIT_S = 600
 
 
-def _timeout_for(path, known):
-    """A proof's base deadline: `_proof_deadline.timeout_for` over this runner's tables, the decision the pytest
-    bridge makes too. While the proof runs, the run's live pace (`_proof_deadline.LivePace`) stretches it."""
-    return _proof_deadline.timeout_for(path, _PROOF_TIMEOUTS, known, _TIMEOUT_SEC, _LOAD_FACTOR)
-
-
 def _known_durations():
-    """The recorded passes every deadline reads: the shared durations file, or nothing in a checkout with none."""
+    """The recorded passes the schedule and the alone retry's admission read: the shared durations file, or nothing in a
+    checkout with none."""
     durations = durations_path()
     return read_json_salvage(durations) if os.path.exists(durations) else {}
-
-
-def _retry_timeout(path, known, timed_out):
-    """An alone retry's timeout: `_timeout_for`, times `_LOAD_FACTOR` after a timeout unless a cap names the proof."""
-    capped = os.path.basename(path) in _PROOF_TIMEOUTS
-    return _timeout_for(path, known) * (_LOAD_FACTOR if timed_out and not capped else 1)
 
 
 def _launch_options(path, root, keyed, reusable):
@@ -223,8 +209,8 @@ def _launch_options(path, root, keyed, reusable):
 
 def _merge_adaptation_proof_config(claude_dir=_CLAUDE_DIR) -> None:
     """Merge `claude_dir`'s adaptation values (the layer defaults, then `adaptation.json`): `proof_excluded` into `EXCLUDED`, `proof_heavy` into `HEAVY` and
-    `proof_serial` into `SERIAL` and `proof_timeouts` into `_PROOF_TIMEOUTS`. A `proof_timeouts` value that is not a positive int is skipped with
-    one stderr line, as is a `proof_corpus` value that is not a list of paths; `proof_excluded` values are reasons and need no
+    `proof_serial` into `SERIAL`. A `proof_corpus` value that is not a list of paths is skipped with
+    one stderr line; `proof_excluded` values are reasons and need no
     further validation. `proof_bindings` fills `PROOF_BINDINGS`; `proof_corpus` fills `PROOF_CORPUS`."""
     policy = _catalog.Policy.read_worktree(claude_dir)
     EXCLUDED.update(policy.excluded)
@@ -232,22 +218,13 @@ def _merge_adaptation_proof_config(claude_dir=_CLAUDE_DIR) -> None:
     PROOF_CORPUS.update(policy.corpus)
     PROOF_BINDINGS.update(policy.declared)
     SERIAL.update(adaptation.get(claude_dir, "proof_serial"))
-    for name, seconds in adaptation.get(claude_dir, "proof_timeouts").items():
-        if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds <= 0:
-            print(
-                f"harness_tests: proof_timeouts entry {name!r}={seconds!r} is not a "
-                "positive integer -- skipped",
-                file=sys.stderr,
-            )
-            continue
-        _PROOF_TIMEOUTS[name] = seconds
 
 
 @contextmanager
 def _policy_from(claude_dir):
     """Proof policy read from `claude_dir` alone for the block (close reads the HEAD snapshot's, never
     the working tree's), then the policy loaded before it."""
-    tables = (EXCLUDED, HEAVY, SERIAL, _PROOF_TIMEOUTS, PROOF_BINDINGS, PROOF_CORPUS)
+    tables = (EXCLUDED, HEAVY, SERIAL, PROOF_BINDINGS, PROOF_CORPUS)
     saved = [dict(t) for t in tables]
     for table in tables:
         table.clear()
@@ -303,15 +280,15 @@ _remove_temp_root = _attempt._remove_temp_root
 _chmod_and_retry = _attempt._chmod_and_retry
 
 
-def run_proof(path, timeout=None, root=None, *, reads_sink=None, reuse_cases=None, stretch=None, typed=False,
+def run_proof(path, timeout=None, root=None, *, reads_sink=None, reuse_cases=None, typed=False,
               shard=None, shards=None, usage=None, lanes=None):
-    """(status, seconds, detail), or the typed `AttemptResult` with `typed=True`. The timeout policy lives with
-    the runner's proof tables, so it resolves here; everything else is `_proof_runner.attempt.run_proof`.
+    """(status, seconds, detail), or the typed `AttemptResult` with `typed=True`. A proof with no `timeout` runs under
+    `_TIMEOUT_SEC`, read here so a case can set it small; everything else is `_proof_runner.attempt.run_proof`.
     `usage`, when a dict, asks the attempt to fill it with the proof's counted processes and CPU; `lanes` caps
     how many shard children run at once."""
     if timeout is None:
-        timeout = _timeout_for(path, _known_durations())
-    return _attempt.run_proof(path, timeout, root, reads_sink=reads_sink, reuse_cases=reuse_cases, stretch=stretch,
+        timeout = _TIMEOUT_SEC
+    return _attempt.run_proof(path, timeout, root, reads_sink=reads_sink, reuse_cases=reuse_cases,
                               typed=typed, shard=shard, shards=shards, usage=usage, lanes=lanes)
 
 
@@ -319,10 +296,10 @@ def _default_launch(job):
     """The context's launch function, looked up here so a proof that stubs `run_proof` at module level still
     intercepts the scheduler's calls."""
     return run_proof(job.proof, job.timeout, job.root, reads_sink=job.reads_sink, reuse_cases=job.reuse_cases,
-                     stretch=job.stretch, typed=True, shards=job.shards, usage=job.usage, lanes=job.lanes)
+                     typed=True, shards=job.shards, usage=job.usage, lanes=job.lanes)
 
 
-def _run_context(options=None, *, root=None, stop=None, pace=None):
+def _run_context(options=None, *, root=None, stop=None):
     """The one `RunContext` a run builds. The proof cwd resolves here, never at launch: a `--repo` run proves
     that checkout, and a run with none proves the runner's own. A runner on an inherited lane (one a proof drives
     over its fixture) judges no room: the CPU it would read is its parent's load, a wait for room spends the parent
@@ -332,9 +309,8 @@ def _run_context(options=None, *, root=None, stop=None, pace=None):
         stop = options.stop
     inherited = _slot_pool.inherited()
     return _attempt.RunContext(
-        root=proof_root, deadline=_deadline, pace=pace or _proof_deadline.LivePace(), take=_take_slots,
+        root=proof_root, deadline=_deadline, take=_take_slots,
         release=_slot_pool.release_all, slot_error=SlotStoreError, stop=stop, launch=_default_launch,
-        default_timeout=lambda proof: _timeout_for(proof, _known_durations()),
         inherited=inherited, room=None if inherited else _slot_pool.Room())
 
 
@@ -1128,15 +1104,12 @@ _unpack_manifest = _evidence.unpack_manifest
 
 _RUNNER_SOURCE = os.path.abspath(__file__)
 _ATTEMPT_SOURCE = os.path.abspath(_attempt.__file__)
-_DEADLINE_SOURCE = os.path.abspath(_proof_deadline.__file__)
 # Where the launcher's local imports resolve: its own package and the hooks it may start.
 _LAUNCH_HELPER_ROOTS = (_SCRIPTS_DIR, os.path.join(_CLAUDE_DIR, "hooks"))
-# The runner code a proof's launch depends on: the timeout that bounds it, the launch keywords and the delegation
-# to the launcher. Scheduling (slots, order, width, progress, whether a failed run is retried alone, the live pace)
-# and the pass store's bookkeeping stay out: neither changes what a passing proof's run returns.
-_LAUNCH_POLICY = ("run_proof", "_timeout_for", "_retry_timeout", "_launch_options")
-# The deadline decision itself, which `_timeout_for` delegates to so the pytest bridge makes the same one.
-_LAUNCH_DEADLINE_POLICY = ("recorded_time", "timeout_for")
+# The runner code a proof's launch depends on: the launch keywords and the delegation to the launcher. Scheduling
+# (slots, order, width, progress, whether a failed run is retried alone) and the pass store's bookkeeping stay out:
+# neither changes what a passing proof's run returns.
+_LAUNCH_POLICY = ("run_proof", "_launch_options")
 
 
 def _interpreter():
@@ -1146,25 +1119,21 @@ def _interpreter():
 
 def _launch_fingerprint():
     """The launch world every pass key holds: the launcher's implementation (`attempt`), the local helper it
-    imports and the recorders it installs, the interpreter, the runner's launch-policy code, the deadline
-    decision that code delegates to (`_proof_deadline`) and the declared proof policy (`_PROOF_TIMEOUTS`, `_TIMEOUT_SEC`,
-    `_LOAD_FACTOR`). No checkout path, session id or proof name joins it, so a pass recorded in one checkout holds
+    imports and the recorders it installs, the interpreter, the runner's launch-policy code and the time limit
+    (`_TIMEOUT_SEC`). No checkout path, session id or proof name joins it, so a pass recorded in one checkout holds
     in a compatible one. None when an input cannot be read."""
     try:
         with open(_RUNNER_SOURCE, encoding="utf-8") as fh:
             source = fh.read()
-        with open(_DEADLINE_SOURCE, encoding="utf-8") as fh:
-            deadline_source = fh.read()
     except (OSError, UnicodeDecodeError):
         return None
     policy = _evidence.launch_policy(source, _LAUNCH_POLICY)
-    deadline_policy = _evidence.launch_policy(deadline_source, _LAUNCH_DEADLINE_POLICY)
-    if policy is None or deadline_policy is None:
+    if policy is None:
         return None
     return _evidence.launch_key(
         _ATTEMPT_SOURCE, _LAUNCH_HELPER_ROOTS,
         [os.path.join(_RECORDER_DIR, "sitecustomize.py"), _NODE_RECORDER], _interpreter(),
-        [policy, deadline_policy, sorted(_PROOF_TIMEOUTS.items()), _TIMEOUT_SEC, _LOAD_FACTOR])
+        [policy, _TIMEOUT_SEC])
 
 
 class _PassCache(_evidence.Reach):
@@ -2793,22 +2762,20 @@ def _proof_rows(cache, selected, results, partial, reused, waits):
 
 def _run_selected(selected, verbose, statuses=None, details=None, options=RunOptions()):
     """Run the pool-safe proofs in one pool of `min(machine slots, _jobs())` width, slowest recorded
-    first, then each `SERIAL` proof alone, each with `_timeout_for`. Every proof first takes a machine slot (`_take_slots`; a `SERIAL`
+    first, then each `SERIAL` proof alone, each under `_TIMEOUT_SEC`. Every proof first takes a machine slot (`_take_slots`; a `SERIAL`
     proof takes all of them), so overlapping runs queue instead of timing each other out. An `options.cache`
     (`_PassCache`) reuses a proof whose reach is unchanged since its last pass, checked again once
     the slot is taken so a pass a peer run landed meanwhile counts, and records each pass as it lands
     unless a reached input moved since its key was taken. A Python proof the cache cannot reuse whole
     skips the `_case_pool` cases whose own pass rows hold; its pass then rests on their recorded reads
     too, and its time, which covers only some cases, is not recorded as the proof's duration.
-    Each passing proof feeds the run's live pace (`_proof_deadline.LivePace`), which stretches every running proof's deadline.
     After releasing the initial `SERIAL` hold, confirm failures in a pool of the same width, each taking its
     own lane as a pool proof did. Only an assertion confirmation runs one at a time, and only where the latch can
     fire: it can fail alone, and when `options.red` may agree that makes the run red, the order is what stops
     every later one. A timeout confirmation adds no red, so the timeouts confirm in parallel once the assertions
     are judged; `RedRule.never_red()` never stops any, so all of its confirmations run in parallel. An assertion failure with a recorded pass is
     confirmed once: a pass is FLAKY and logged; a second failure is red. A cold assertion failure is not
-    confirmed unless it ran crowded (`_crowded`). A timeout is confirmed even with no recorded pass, at `_LOAD_FACTOR` times its timeout or at
-    its `proof_timeouts` cap; a pass is FLAKY unless the proof had no recorded duration.
+    confirmed unless it ran crowded (`_crowded`). A timeout is confirmed even with no recorded pass, under the same `_TIMEOUT_SEC`; a pass is FLAKY unless the proof had no recorded duration.
     Assertion failures retry first, shortest recorded first. Once a confirmation fails and `options.red`
     agrees it makes the run red, no later confirmation runs.
     A pool red that ran while the machine's CPU was saturated (`_crowded`) is the exception: its failure may be
@@ -2824,9 +2791,7 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
     it was reused) and the row is appended to `harness_runs.json`."""
     start = time.time()
     phases = {}
-    ctx = options.ctx if options.ctx is not None else _run_context(options, pace=_proof_deadline.LivePace())
-    run_pace = ctx.pace
-    run_pace.reset()
+    ctx = options.ctx if options.ctx is not None else _run_context(options)
     cache, root, mode = options.cache, options.root, options.mode
     known = _known_durations()
     keys = {}
@@ -2892,8 +2857,6 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
         `_PROGRESS_MIN`: a whole close otherwise prints nothing until it ends. Each line also states the
         recorded seconds the unfinished proofs need at this pool width, and the pace: elapsed over the
         recorded time of the proofs that ran, so a reader sees whether the run keeps its recorded schedule."""
-        if result[0] == "pass" and path not in reused and path not in partial:
-            run_pace.observe(result[1], _proof_deadline.recorded_time(path, known))
         with done_lock:
             done["n"] += 1
             done["left"] -= expected(path)
@@ -2920,7 +2883,7 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
     phases["setup"] = phase_start - start
     with ThreadPoolExecutor(max_workers=width) as pool:
         futures = {pool.submit(
-            lambda p=p: progressed(p, attempt(p, _timeout_for(p, known)))): p for p in pooled}
+            lambda p=p: progressed(p, attempt(p, _TIMEOUT_SEC))): p for p in pooled}
         for future in as_completed(futures):
             results[futures[future]] = future.result()
     phases["pool"] = time.time() - phase_start
@@ -2986,7 +2949,7 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
         if crowded:
             wait_for_room(path, first)
         watch = ctx.room.watch() if crowded and ctx.room else None
-        again = attempt(path, _retry_timeout(path, known, timed_out))
+        again = attempt(path, _TIMEOUT_SEC)
         if crowded and again.status == "fail" and _crowded(again):
             again = _contended(first, again, ctx.room.running(watch))
         with retry_lock:
@@ -3009,7 +2972,7 @@ def _run_selected(selected, verbose, statuses=None, details=None, options=RunOpt
         phases["serial_wait"] = time.time() - phase_start
         phase_start = time.time()
         for path in alone:
-            results[path] = progressed(path, attempt(path, _timeout_for(path, known)))
+            results[path] = progressed(path, attempt(path, _TIMEOUT_SEC))
         phases["serial"] = time.time() - phase_start
     pool_s = time.time() - start
     # Try the likely reds first: assertion failures before timeouts, shortest recorded first. A proof that ran
