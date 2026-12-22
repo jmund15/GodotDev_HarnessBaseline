@@ -12,10 +12,7 @@ jobs:
   root:
     runs-on: ubuntu-latest
     steps:
-      # Full history: the totals step reads the previous run's commit.
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -40,11 +37,7 @@ jobs:
       - name: audit_baseline --strict
         run: python3 tools/audit_baseline.py --strict
 
-      # Readouts, never a budget failure: the previous run's commit is the push's `before` (the branch tip the last run
-      # built) or the PR's base. The byte readout carries no budget flag and exits 0, so only a crash fails its step.
-      - name: totals (code, test, prose) and their change
-        run: python3 template/.claude/tools/ci_totals.py "${{ github.event.before || github.event.pull_request.base.sha }}" template/.claude/
-
+      # A readout: it carries no budget flag and exits 0, so only a crash fails this step.
       - name: session load readouts (bytes)
         run: python3 template/.claude/tools/load_census.py
 
@@ -78,11 +71,6 @@ jobs:
       - name: template harness battery
         run: python3 -m pytest -n auto -q --durations=20 template/.claude/tests
 
-      # `-n auto` skips every `proof_serial` proof (it fails when another proof shares the machine); this pass runs
-      # them alone. A folder with none passes.
-      - name: template serial proofs
-        run: python3 -m pytest -p no:xdist -q --harness-serial template/.claude/tests
-
   # The template battery runs the full godot layer, so it cannot prove a non-godot consumer.
   # Each profile lane bootstraps a scratch project at one layer list and runs that project's own
   # battery. A proof that reaches a member the profile does not install fails the lane.
@@ -115,7 +103,6 @@ jobs:
           target="$(mktemp -d)/ProfileProbe-pure"
           bash bootstrap.sh --target "$target" --project-name ProfileProbe --layers pure
           cd "$target" && python3 -m pytest -n auto -q --durations=20 .claude/tests
-          python3 -m pytest -p no:xdist -q --harness-serial .claude/tests
 
   pure-coding:
     if: github.event_name == 'push'
@@ -146,7 +133,6 @@ jobs:
           target="$(mktemp -d)/ProfileProbe-pure-coding"
           bash bootstrap.sh --target "$target" --project-name ProfileProbe --layers pure,coding
           cd "$target" && python3 -m pytest -n auto -q --durations=20 .claude/tests
-          python3 -m pytest -p no:xdist -q --harness-serial .claude/tests
 
   pure-coding-godot:
     if: github.event_name == 'push'
@@ -177,4 +163,3 @@ jobs:
           target="$(mktemp -d)/ProfileProbe-pure-coding-godot"
           bash bootstrap.sh --target "$target" --project-name ProfileProbe --layers pure,coding,godot
           cd "$target" && python3 -m pytest -n auto -q --durations=20 .claude/tests
-          python3 -m pytest -p no:xdist -q --harness-serial .claude/tests

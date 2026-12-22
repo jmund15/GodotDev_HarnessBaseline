@@ -153,17 +153,11 @@ Typical lifecycles:
   of that script.
 - `python3 tools/audit_baseline.py` (also `/sync_baseline audit`) — the separation
   gate. Verifies no source-project identifiers / secrets / concrete machine paths
-  leak into `template/`, the manifest matches disk and the generator, every shipped
-  tool has a shipped proof bound by name or importer at or below its layer, and flags (INFO)
-  a `pure` file naming >=4 godot/coding markers, or a `coding` file naming >=4 godot
-  markers (layer-gate check). It also warns on pure-tagged files naming code/engine or
-  consumer-domain nouns (core-domain-noun check). ERROR exit blocks publish; run it
+  leak into `template/`, the manifest matches disk and the generator, and each file cites,
+  imports and runs only files its layer's consumers receive. ERROR exit blocks publish; run it
   after any template change. Its judgment pass (in the `/sync_baseline audit`
-  command) covers what the script can't: game-domain-noun leaks and the
-  adaptation-points list below. The standing layer-gate INFO rows (`/explore`,
-  `/merge_pr`, `/plan_check`, `/test_compact`, review agents, code-quality checklist,
-  `debugging` skill) are confirmed engine-agnostic tools whose
-  bodies use Godot examples — they stay in their layer.
+  command) covers what the script can't: text that fits only one project's domain, and the
+  adaptation-points list below.
 - Commit messages follow the same categorical convention as consumer projects
   (`feat`/`fix`/`refactor`/`chore`).
 - Model/tooling evolution (new models, new plugin capabilities, superior
@@ -256,8 +250,7 @@ keeps this list honest: its judgment pass flags adaptation-shaped files missing 
 - [pure] pure files with example domain nouns as inline examples only (mechanism is
   domain-agnostic): `commands/agents/orchestrator_action_protocol.md`,
   `commands/autolearn.md`, `commands/reindex_search.md`,
-  `skills/instruction_quality/SKILL.md`. Allowlisted in `tools/audit_baseline.py`'s
-  core-domain-noun check — swap the examples for your domain's when you first touch each file.
+  `skills/instruction_quality/SKILL.md`. Swap the examples for your domain's when you first touch each file.
 - [pure] `commands/clean_pull.md`, `clean_push.md`, `commit_push.md`, `create_pr.md` — the paired-repo
   steps read `adaptation.json` `paired_repos` for the list; empty skips the step.
 - [pure] `hooks/prompt_git_state_delta.py` — `WATCHED_SUBMODULES` reads `adaptation.json`
