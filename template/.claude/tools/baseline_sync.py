@@ -1353,6 +1353,15 @@ def _manifest_layers_v2(source: BaselineSource | Path, root: Path) -> dict[str, 
     return {relpath: item.get("layer") for relpath, item in _manifest_items_v2(source).items()}
 
 
+def _adopted_row(relpath: str, layer: str | None) -> dict:
+    """The row of a shipped path a project takes for the first time. An output each project builds from its own
+    inputs is `composed`: tracked, the shared copy would overwrite the project's own part at every pull."""
+    inputs = WATCH_COMPOSED_INPUTS.get(relpath)
+    if inputs is None:
+        return {"status": "tracked", "layer": layer}
+    return {"status": "composed", "layer": layer, "inputs": list(inputs)}
+
+
 def _seed_rows(root: Path, relpath: str, layer: str | None, files: dict,
                layers: list[str]) -> dict[str, dict]:
     """A manifest `sync: seed` path is project-owned once it exists locally: a `local` row. Its
@@ -3521,9 +3530,9 @@ def _apply_merge(state: _PullApply, relpath: str, content: str | None) -> None:
 
 
 def _apply_adopt(state: _PullApply, relpath: str, content: str | None) -> None:
-    """A path upstream ships that has no lock row: it is written and tracked at the manifest's layer."""
+    """A path upstream ships that has no lock row: it is written and adopted at the manifest's layer."""
     _write_row(state.root, state.source, relpath, content)
-    state.files[relpath] = {"status": "tracked", "layer": state.plan.manifest_layers.get(relpath)}
+    state.files[relpath] = _adopted_row(relpath, state.plan.manifest_layers.get(relpath))
     state.taken.add(relpath)
 
 
@@ -4118,7 +4127,7 @@ def v2_init(root: Path, baseline_dir: str, repo: str, ref: str,
         if item.get("sync") == "seed":
             files.update(_seed_rows(root, relpath, item.get("layer"), files, layers))
         elif upstream is not None:
-            files[relpath] = {"status": "tracked", "layer": item.get("layer")}
+            files[relpath] = _adopted_row(relpath, item.get("layer"))
     lock = {
         "schema": 2,
         "profile": ",".join(layers),

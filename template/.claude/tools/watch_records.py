@@ -53,6 +53,8 @@ CHECKIN_SECONDS = float(os.environ.get("WATCH_RECORDS_CHECKIN_SEC", _hook_state.
 # returned. Basis: a completed Haiku seat compaction, the longest observed gap between rows of a healthy seat,
 # took 3-6 min (A2b rail250 replay, 2026-10-14); the stalled seats of that run and of H3 sat 31+ min.
 WORKFLOW_STALL_SECONDS = float(os.environ.get("WATCH_RECORDS_STALL_SEC", "600"))
+# The Bash tool's longest foreground call: an agent inside one (a test run, a wait for a machine lane) is quiet that long.
+SHELL_CALL_SECONDS = 600
 # The proxy writes one traffic file per upstream reasoning item, every 20-40 s while a turn reasons (2026-09-30
 # sol high), so a file younger than this bound means the provider is still working on the turn.
 UPSTREAM_LIVE_S = 180
@@ -477,6 +479,19 @@ def _stall_text(job, age=None):
                                      " (upstream traffic %ds ago: the provider is still reasoning this turn)" % age)
 
 
+def _open_call(transcript):
+    """The tool an agent waits on: its last call with no result yet, None when the provider holds the turn."""
+    calls = {}
+    for row in job_state.json_rows(transcript):
+        content = (row.get("message") or {}).get("content")
+        for block in content if isinstance(content, list) else ():
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                calls[block.get("id")] = block.get("name")
+            elif isinstance(block, dict) and block.get("type") == "tool_result":
+                calls.pop(block.get("tool_use_id"), None)
+    return list(calls.values())[-1] if calls else None
+
+
 def _workflow_news(run, now):
     out = []
     for agent, label, done in run.agents():
@@ -487,12 +502,15 @@ def _workflow_news(run, now):
         if _cycling(seen):
             out.append(News("compacting:%s:%s" % (run.id, agent), True, "COMPACTING workflow %s %s compacted %d, re-read %s"
                             % (run.id, label, seen["count"], seen["reread"])))
-        if now - stat.st_mtime >= WORKFLOW_STALL_SECONDS:
+        idle = now - stat.st_mtime
+        call = _open_call(path) if idle >= WORKFLOW_STALL_SECONDS else None
+        if idle >= WORKFLOW_STALL_SECONDS + (SHELL_CALL_SECONDS if call else 0):
             # The key carries the size: an agent that grows and stalls again is a new event.
             out.append(News("stall:%s:%s:%d" % (run.id, agent, stat.st_size), True,
                             "STALLED workflow %s %s idle=%d min: its transcript stopped growing while the run is alive, so "
-                            "its request has not returned; stop it with tools/reap.py or wait for the client's retry"
-                            % (run.id, label, (now - stat.st_mtime) // 60)))
+                            "%s; stop it with tools/reap.py or wait for the client's retry"
+                            % (run.id, label, idle // 60, "its %s call has not returned" % call if call
+                               else "its request has not returned")))
     return out
 
 

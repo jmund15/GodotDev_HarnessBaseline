@@ -29,6 +29,9 @@ MARKER_0 = "Dispatch Shape — decide this " + "FIRST"
 MARKER_1 = "Every dispatched agent " + "pins both"
 
 
+CHECKOUT = os.path.realpath(os.path.join(HERE, "..", ".."))
+
+
 def checked_run(args, **kwargs):
     result = subprocess.run(args, **kwargs)
     combined = (result.stdout or "") + "\n" + (result.stderr or "")
@@ -40,13 +43,13 @@ def checked_run(args, **kwargs):
 
 def run(payload, ladder=True, cwd=None, project_dir=None, skill=True, spawned=False):
     if isinstance(payload, dict) and payload.get("tool_name") in ("Workflow", "Agent") and (ladder or skill):
-        root = project_dir or os.environ.get("CLAUDE_PROJECT_DIR") or cwd or os.getcwd()
+        root = project_dir or os.environ.get("CLAUDE_PROJECT_DIR") or cwd or CHECKOUT
         _hook_call.arm_doctrine(payload.get("session_id") or "", STATE, root=root, skill=skill, ladder=ladder)
     env = dict(os.environ, HARNESS_HOOK_STATE_DIR=STATE)
     # The gate reads the session's checkout from CLAUDE_PROJECT_DIR to tell a Skill delivery's copy from
     # the judged checkout's; the runner sets it, a direct run may not, and an unknown delivery names the
     # Read alone. Default it to this checkout so a run outside the runner sees the same deny.
-    env.setdefault("CLAUDE_PROJECT_DIR", os.path.realpath(os.path.join(HERE, "..", "..")))
+    env.setdefault("CLAUDE_PROJECT_DIR", CHECKOUT)
     if project_dir:
         env["CLAUDE_PROJECT_DIR"] = project_dir
     if cwd and isinstance(payload, dict):

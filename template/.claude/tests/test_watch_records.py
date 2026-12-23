@@ -196,7 +196,7 @@ class WhatWakes(Base):
                                  ["overdue"] if wakes else [])
 
     def test_a_workflow_agent_that_stalls_or_cycles_wakes_and_a_run_that_ended_does_not(self):
-        run = self.plant.workflow(agents=[("x", "one", False, CYCLE), ("y", "two", False, [READ]), ("z", "three", True, CYCLE)])
+        run = self.plant.workflow(agents=[("x", "one", False, CYCLE), ("y", "two", False, [BOUNDARY]), ("z", "three", True, CYCLE)])
         old = time.time() - watch.WORKFLOW_STALL_SECONDS - 60
         os.utime(os.path.join(run, "agent-y.jsonl"), (old, old))
         first = watch.news(watch.View(self.plant.jobs()))
@@ -207,6 +207,20 @@ class WhatWakes(Base):
         self.assertNotEqual(watch.news(watch.View(self.plant.jobs()))[1].key, first[1].key, "a later stall is a new event")
         self.plant.workflow(status="completed", agents=[("x", "one", False, CYCLE)])
         self.assertEqual([item for item in watch.news(watch.View(self.plant.jobs()[1:]))], [])
+
+    def test_a_workflow_agent_inside_a_tool_call_is_quiet_as_long_as_one_shell_call_may_run(self):
+        call = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}]}}
+        answer = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}
+        past_request = watch.WORKFLOW_STALL_SECONDS + 60
+        for rows, quiet, cause in (([call], past_request, None),
+                                   ([call], past_request + watch.SHELL_CALL_SECONDS, "its Bash call has not returned"),
+                                   ([call, answer], past_request, "its request has not returned")):
+            with self.subTest(rows=len(rows), quiet=quiet), JobPlant() as plant:
+                run = plant.workflow(agents=[("y", "two", False, rows)])
+                old = time.time() - quiet
+                os.utime(os.path.join(run, "agent-y.jsonl"), (old, old))
+                heads = [item.head for item in watch.news(watch.View(plant.jobs()))]
+                self.assertEqual([cause in head for head in heads], [True] if cause else [])
 
     def test_a_native_hand_off_nobody_issued_wakes(self):
         job_state.opened(SID, "native", "n1", file="native.args.json", labels=["a"])

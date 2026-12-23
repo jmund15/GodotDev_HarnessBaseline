@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Re-runnable proof that every setup surface dereferences `reference/project_stack.md`.
 
-`project_stack.md` is the pins SSOT, and four surfaces hard-code a copy of one of its values: the
-cloud script's engine and .NET pins, the SessionStart loader's Godot pin, the `.mcp.json` server's
-package version and the cloud script's copy of it. Nothing compared them, so each could drift on its
-own. This proof reads all of them.
+`project_stack.md` is the pins SSOT, and three surfaces hard-code a copy of one of its values: the
+cloud script's engine and .NET pins, the `.mcp.json` server's package version and the cloud script's
+copy of it. Nothing compared them, so each could drift on its own. This proof reads all of them.
 
 Every assertion runs twice: green against this checkout, and RED against a planted copy carrying the
 drift it is meant to catch. The RED arm is what proves the assertion binds a real value instead of
@@ -12,7 +11,6 @@ comparing a source with itself.
 
     python3 .claude/tests/test_setup_surface_parity.py
 """
-import ast
 import importlib.util
 import json
 import os
@@ -28,13 +26,9 @@ HERE = Path(__file__).resolve().parent
 CLAUDE = HERE.parent
 REPO = CLAUDE.parent
 
-SURFACES = ("cloud-setup.sh", "project_stack.md", "session_context_loader_godot.py", ".mcp.json",
-            "workstation_setup.md", "cloud_dev.md")
-
 COPIES = {
     "cloud-setup.sh": ".claude/cloud-setup.sh",
     "project_stack.md": ".claude/reference/project_stack.md",
-    "session_context_loader_godot.py": ".claude/hooks/session_context_loader_godot.py",
     ".mcp.json": ".mcp.json",
     "workstation_setup.md": ".claude/commands/workstation_setup.md",
     "cloud_dev.md": ".claude/rules/cloud_dev.md",
@@ -76,17 +70,6 @@ def project_stack_pins(root):
     }
 
 
-def _assignments(text):
-    """{NAME: value} for every top-level `NAME = <literal str>` in a Python source."""
-    found = {}
-    for node in ast.parse(text).body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1 \
-                and isinstance(node.targets[0], ast.Name) \
-                and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
-            found[node.targets[0].id] = node.value.value
-    return found
-
-
 def cloud_script_pins(root):
     """`KEY="value"` assignments in the cloud script, plus a literal `godot-mcp-runtime@<v>`."""
     text = _read(root, "cloud-setup.sh")
@@ -111,19 +94,12 @@ def mcp_package_version(root):
 # ---------------------------------------------------------------- the assertions
 
 def godot_pin_agrees(root):
-    """(a) the cloud script's engine pins and the loader's Godot pin equal the SSOT's."""
-    pins = project_stack_pins(root)
+    """(a) the cloud script's engine pins equal the SSOT's."""
+    pins, script = project_stack_pins(root), cloud_script_pins(root)
     wanted = (pins["godot"], pins["godot_release"])
-    got = []
-    script = cloud_script_pins(root)
-    got.append(("cloud-setup.sh GODOT_VERSION/GODOT_RELEASE",
-                (script.get("GODOT_VERSION"), script.get("GODOT_RELEASE"))))
-    loader = _assignments(_read(root, "session_context_loader_godot.py")).get("GODOT_VERSION")
-    version, _sep, release = (loader or "").partition("-")
-    got.append(("session_context_loader_godot.py GODOT_VERSION", (version or None, release or None)))
-    disagreements = ["%s is %s, SSOT says %s" % (who, value, wanted) for who, value in got
-                     if value != wanted]
-    return not disagreements, "; ".join(disagreements)
+    got = (script.get("GODOT_VERSION"), script.get("GODOT_RELEASE"))
+    return got == wanted and all(wanted), "cloud-setup.sh GODOT_VERSION/GODOT_RELEASE is %s, SSOT says %s" % (
+        got, wanted)
 
 
 def dotnet_pin_agrees(root):
@@ -179,8 +155,7 @@ def _workstation_profile():
 
 # (label, check, drift arms, surfaces the check reads). `.mcp.json` is project-local with no baseline
 # row, so a consumer that carries none proves only the surfaces it has.
-CHECKS = (("(a) the cloud script's engine pins and the loader's Godot pin match the SSOT",
-           godot_pin_agrees, ("godot_script", "godot_loader"), ()),
+CHECKS = (("(a) the cloud script's engine pins match the SSOT", godot_pin_agrees, ("godot_script",), ()),
           ("(a) the cloud script's .NET channel matches the SSOT", dotnet_pin_agrees, ("dotnet",), ()),
           ("(a) the cloud script's PowerShell version matches the SSOT", powershell_pin_agrees, ("pwsh_script",), ()),
           ("(b) the MCP package version in .mcp.json and the cloud script matches the SSOT",
@@ -194,7 +169,7 @@ CHECKS = (("(a) the cloud script's engine pins and the loader's Godot pin match 
 # ---------------------------------------------------------------- the planted drift arms
 
 def drift_root(tmp, edits):
-    """A copy of the setup surface with `edits` applied. {SURFACES key: (old, new)}."""
+    """A copy of the setup surface with `edits` applied. {COPIES key: (old, new)}."""
     root = Path(tmp) / ("drift_" + re.sub(r"\W+", "_", "".join(edits))[:40])
     for key, rel in COPIES.items():
         if not (REPO / rel).is_file():
@@ -212,8 +187,10 @@ def drift_root(tmp, edits):
 
 
 def _live(key, pattern):
-    """The pin's current text, so a plant replaces whatever version this checkout pins."""
-    match = re.search(pattern, (REPO / COPIES[key]).read_text(encoding="utf-8"))
+    """The pin's current text, so a plant replaces whatever version this checkout pins. A surface the checkout
+    lacks has none, and its check is skipped before the plant is used."""
+    path = REPO / COPIES[key]
+    match = re.search(pattern, path.read_text(encoding="utf-8")) if path.is_file() else None
     return match.group(0) if match else pattern
 
 
@@ -222,8 +199,6 @@ def drift_plants():
     return {
         "godot_script": {"cloud-setup.sh": (_live("cloud-setup.sh", r'GODOT_VERSION="[^"]*"'),
                                             'GODOT_VERSION="0.0.0"')},
-        "godot_loader": {"session_context_loader_godot.py": (
-            _live("session_context_loader_godot.py", r'GODOT_VERSION = "[^"]*"'), 'GODOT_VERSION = "0.0.0-stable"')},
         "dotnet": {"cloud-setup.sh": (_live("cloud-setup.sh", r'DOTNET_CHANNEL="[^"]*"'), 'DOTNET_CHANNEL="0.0"')},
         "pwsh_script": {"cloud-setup.sh": (_live("cloud-setup.sh", r'POWERSHELL_VERSION="[^"]*"'),
                                            'POWERSHELL_VERSION="0.0.0"')},
