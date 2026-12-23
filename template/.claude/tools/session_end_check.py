@@ -389,9 +389,18 @@ def land_prefix():
     return prefix if isinstance(prefix, str) else ''
 
 
+def published_ref(repo):
+    """The ref HEAD's commits are published on: its upstream, or for a branch that tracks nothing (a lane) the
+    remote's default branch, where a land puts them. None when the repo has neither."""
+    for ref in ('@{u}', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master'):
+        if git_run(['rev-parse', '--verify', '-q', ref], cwd=repo, timeout=30).returncode == 0:
+            return ref
+    return None
+
+
 def unpushed_commits(repo):
-    """Commits on HEAD that its upstream and every remote land branch (`land_prefix`) lack: an int, or None
-    when the count cannot be read (no repo, no upstream). Phase 7 runs /commit_push, and pushing is part of
+    """Commits on HEAD that `published_ref` and every remote land branch (`land_prefix`) lack: an int, or None
+    when the count cannot be read (no repo, no remote branch). Phase 7 runs /commit_push, and pushing is part of
     it; a land push hands the commits to the runner before the upstream moves. A commit whose patch a ref
     carries under another sha (a land replayed from a scratch worktree) counts as published."""
     land = land_prefix()
@@ -399,7 +408,10 @@ def unpushed_commits(repo):
     def git(*a):
         return git_run(a, cwd=repo, timeout=60)
     try:
-        refs = ['@{u}']
+        base = published_ref(repo)
+        if base is None:
+            return None
+        refs = [base]
         if land:
             r = git('for-each-ref', '--format=%(refname)', 'refs/remotes/*/' + land + '*')
             if r.returncode != 0:
@@ -407,11 +419,14 @@ def unpushed_commits(repo):
             refs += r.text.split()
         unpublished = None
         for ref in refs:
-            r = git('cherry', ref, 'HEAD')
+            # The limit keeps an old land branch from comparing its patches against every commit since.
+            r = git('cherry', ref, 'HEAD', base)
             if r.returncode != 0:
                 return None
             plus = {line[2:] for line in r.text.splitlines() if line.startswith('+ ')}
             unpublished = plus if unpublished is None else unpublished & plus
+            if not unpublished:
+                return 0
     except (OSError, subprocess.SubprocessError):
         return None
     return len(unpublished)
@@ -425,7 +440,10 @@ def unpublished_peer_sessions(repo, transcript):
     if not own:
         return None
     try:
-        r = git_run(['log', '--format=%(trailers:key=Claude-Session,valueonly)', '@{u}..HEAD'],
+        base = published_ref(repo)
+        if base is None:
+            return None
+        r = git_run(['log', '--format=%(trailers:key=Claude-Session,valueonly)', base + '..HEAD'],
                     cwd=repo, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return None
