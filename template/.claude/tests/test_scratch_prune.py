@@ -277,6 +277,18 @@ class ScratchPruneTests(unittest.TestCase):
         self.assertNotIn('ghost', rows)
         self.assertEqual('KEEP-REFERENCED', rows['real']['bucket'])
 
+    def test_a_lane_sweeps_the_main_checkouts_scratch(self):
+        self.entry('a')
+        shutil.copy2(prune.REPO / '.claude/baseline.lock.json', self.repo / '.claude')
+        _git_fixture.commit_all(self.repo, 'lock')
+        lane, out = Path(self.temp) / 'lane', Path(self.temp) / 'lane.json'
+        _git(self.repo, 'worktree', 'add', '-q', '--detach', str(lane))
+        copy_closure(lane / '.claude', 'tools/scratch_prune.py')
+        run = subprocess.run([sys.executable, '-B', str(lane / '.claude/tools/scratch_prune.py'), 'inventory',
+                              '--vault', str(self.vault), '--out', str(out)], capture_output=True, text=True)
+        self.assertEqual(0, run.returncode, run.stdout + run.stderr)
+        self.assertIn('a', [row['name'] for row in json.loads(out.read_text(encoding='utf-8'))['rows']])
+
     def test_bucket_totals_reconcile_on_the_cli(self):
         self.entry('a')
         self.entry('b', days=1)

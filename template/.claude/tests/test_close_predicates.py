@@ -316,6 +316,11 @@ class PredicateTests(unittest.TestCase):
         for i in range(cp.PRUNE_SCRATCH_ENTRIES - 1):
             write(self.repo / ".claude" / "scratch" / f"entry{i}.txt", "x")
         self.assertIs(run("harness_prune", self.repo)["value"], True)
+        lane = Path(self.tmp.name) / "lane"
+        for args in (["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"],
+                     ["worktree", "add", "-q", "--detach", str(lane)]):
+            subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True)
+        self.assertIs(run("harness_prune", lane)["value"], True, "a close from a lane counts the main checkout's scratch")
         (self.repo / ".claude" / "scratch" / "entry.txt").unlink()
         self.assertIs(run("harness_prune", self.repo)["value"], False)
         self.assertIsNone(run("harness_prune", Path(self.tmp.name) / "not-a-repo")["value"])
